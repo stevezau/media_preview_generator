@@ -22,14 +22,11 @@ on:
       - 'LICENSE'
       - 'unraid-templates/**'
       - 'docker-compose.example.yml'
+  # No paths-ignore on PRs: the dev ruleset requires `test` and `lint`, and a docs-only PR
+  # that skips this workflow never reports them, so it can't merge. `unit` also builds the
+  # docs site (tests/test_docs_site.py), so docs changes need it anyway.
   pull_request:
     branches: [main, dev]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - 'LICENSE'
-      - 'unraid-templates/**'
-      - 'docker-compose.example.yml'
   workflow_dispatch:
 
 env:
