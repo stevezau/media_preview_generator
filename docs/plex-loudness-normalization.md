@@ -57,7 +57,7 @@ Skipped without error: tracks Plex or an earlier job already analysed, and track
 
 ## Undoing it
 
-Before each write, the app saves an undo record in `loudness-writes.jsonl` in its config folder. Through a Plex database node, the node keeps this record in its own `/config` instead (on the Windows node, in `%LOCALAPPDATA%\MediaPreviewGenerator\node`), because undo has to run beside the database file. If the record can't be saved, the write is cancelled.
+Before each write, the app saves an undo record in `loudness-writes.jsonl` in its config folder. Through a Plex database node, the node keeps this record in its own `/config` instead (on the Windows node, in `%LOCALAPPDATA%\MediaPreviewGenerator\node`; on the macOS node, in `~/Library/Application Support/MediaPreviewGenerator/node`), because undo has to run beside the database file. If the record can't be saved, the write is cancelled.
 
 If the app warns that it couldn't confirm a write, the loudness data is still in Plex's database. Keep `loudness-writes.jsonl`. Undo won't restore an unconfirmed write on its own.
 
@@ -71,6 +71,8 @@ docker exec -it media-preview-generator python3 -m media_preview_generator.loudn
 `--db` is Plex's database as the container sees it. Add `--dry-run` to count what would be restored first.
 
 On the Windows Plex database node there is no container. Stop Plex and run `PlexDbNode-debug.exe --undo-loudness` from `%LOCALAPPDATA%\Programs\MediaPreviewGenerator\PlexDbNode` (add `--dry-run` first). It finds its own record, and Plex's database from that record.
+
+On the macOS Plex database node, quit Plex and run `PlexDbNode --undo-loudness` from `~/Library/Application Support/MediaPreviewGenerator/PlexDbNode` (add `--dry-run` first). It finds its record and Plex's database the same way.
 
 Use the original database at the same mounted location. Undo refuses a copied, replaced or different database, and logs without database identity. Records for other servers and changed audio sources are left alone.
 

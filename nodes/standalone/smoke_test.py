@@ -1,11 +1,11 @@
-"""Smoke test of a built Windows Plex database node (``.github/workflows/windows-node.yml``).
+"""Smoke test of a built Windows or macOS Plex database node (``windows-node.yml``, ``macos-node.yml``).
 
-Starts the exe against a throwaway Plex folder holding a WAL database, then asks it what the app asks: its health
+Starts the program against a throwaway Plex folder holding a WAL database, then asks it what the app asks: its health
 (no key), ``/v1/ping`` with and without the key, and the database file checks while another process holds the database
-open (the lock proof, through ``winplatform`` inside the frozen build) and after it closed. Standard library only, so
-it runs with any Python.
+open (the lock proof inside the frozen build: ``winplatform`` on Windows, ``fcntl`` with the BSD ``struct flock`` on
+macOS) and after it closed. Standard library only, so it runs with any Python.
 
-Usage: python nodes/windows/smoke_test.py dist/PlexDbNode/PlexDbNode.exe
+Usage: python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode.exe   (or dist/PlexDbNode/PlexDbNode on macOS)
 """
 
 from __future__ import annotations

@@ -2,7 +2,7 @@
 
 Plex on Windows keeps its preferences -- its machine identifier among them -- in the registry
 (``HKCU\\Software\\Plex, Inc.\\Plex Media Server``), never in a Preferences.xml, and names its files ``D:\\Media\\...``.
-The Windows entry point (``nodes/windows/plex_db_node.py``) has no container ``/config``. ``windows-node.yml`` runs this
+The Windows entry point (``nodes/standalone/plex_db_node.py``) has no container ``/config``. ``windows-node.yml`` runs this
 file on a real Windows machine too.
 """
 
@@ -199,7 +199,9 @@ class TestLibraryHealthReadsOnlyALocalDrive:
 
 
 def _entry_point():
-    spec = importlib.util.spec_from_file_location("plex_db_node", REPO_ROOT / "nodes" / "windows" / "plex_db_node.py")
+    spec = importlib.util.spec_from_file_location(
+        "plex_db_node", REPO_ROOT / "nodes" / "standalone" / "plex_db_node.py"
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -257,7 +259,7 @@ class TestTheWindowsEntryPoint:
         assert settings["channel_timeout"] == wsgi.CHANNEL_TIMEOUT_S
         assert settings["max_request_body_size"] == wsgi.MAX_REQUEST_BODY_BYTES
         assert settings["connection_limit"] in (wsgi.CONNECTION_LIMIT, wsgi.SELECT_CONNECTION_LIMIT)
-        assert settings["asyncore_use_poll"] is True and settings["ident"] == "mpg-plex-db-node"
+        assert settings["asyncore_use_poll"] is wsgi.USE_POLL and settings["ident"] == "mpg-plex-db-node"
         assert settings["outbuf_overflow"] == wsgi.OUTBUF_OVERFLOW_BYTES > settings["outbuf_high_watermark"]
 
     @pytest.mark.parametrize(

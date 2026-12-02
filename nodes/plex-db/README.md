@@ -6,7 +6,8 @@ Library Health's database counts (1.2.0 and newer).
 
 The image and container are named `plex-marker-agent`. `AGENT_TOKEN` still works as the key.
 
-Plex on Windows without Docker: use the [Windows node](../windows/README.md) instead.
+Plex on Windows without Docker: use the [Windows node](../windows/README.md) instead. Plex on a Mac without Docker: use
+the [macOS node](../macos/README.md).
 
 ## Do you need it?
 
