@@ -30,7 +30,7 @@ import requests
 from defusedxml import ElementTree as ET
 
 from media_preview_generator.loudness.analyze import run
-from media_preview_generator.markers.publishers.plex_db import TESTED_PMS_LABEL, is_tested_pms_version
+from media_preview_generator.markers.publishers.plex_db import MIN_PMS_LABEL, is_supported_pms_version
 
 FIELDS = ("loudness", "peak", "lra", "threshold", "gainOffset", "loudnessAnalysisVersion")
 
@@ -76,8 +76,8 @@ def main() -> int:
 
     identity = get("/identity")
     version = identity.get("version", "")
-    if not is_tested_pms_version(version) or identity.get("claimed") != "1":
-        raise ValueError(f"Use a claimed, tested Plex {TESTED_PMS_LABEL} lab")
+    if not is_supported_pms_version(version) or identity.get("claimed") != "1":
+        raise ValueError(f"Use a claimed Plex {MIN_PMS_LABEL} or newer lab")
     work: list[dict[str, Any]] = []
     for item_id in ids:
         root = get("/library/metadata/" + item_id)

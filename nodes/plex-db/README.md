@@ -245,7 +245,7 @@ into its Plex what was meant for that node's.
 | `POST /v1/items/shown` | What items show of what the app left on them (a read-back). | `result.batch` |
 | `POST /v1/item/exists` | Does this Plex still have that item? | `result.exists` |
 | `POST /v1/chapters/{check,read,register}` | Chapter thumbnails (capability `chapters_v1`, below). | `result.report` / `result.target` / `result.registered` |
-| `POST /v1/loudness/{file_checks,check,streams,snapshot,write,mark}` | Loudness (capability `loudness_v1`): the database's checks, a file's audio streams, an item's snapshot before analysis, one stream's write, the item's mark. Every one but `file_checks` carries the identity the app read from Plex (`machine_identifier`, `pms_version`), which must match `Preferences.xml` and a tested Plex version. | `result.report` / `result.streams`, `result.in_plex` / `result.snapshot` / `result.written` / `result.marked` |
+| `POST /v1/loudness/{file_checks,check,streams,snapshot,write,mark}` | Loudness (capability `loudness_v1`): the database's checks, a file's audio streams, an item's snapshot before analysis, one stream's write, the item's mark. Every one but `file_checks` carries the identity the app read from Plex (`machine_identifier`, `pms_version`), which must match `Preferences.xml` and be Plex 1.43.4 or newer. | `result.report` / `result.streams`, `result.in_plex` / `result.snapshot` / `result.written` / `result.marked` |
 | `POST /v1/library-health/rows` | Library Health's fixed counting queries for the named sections (capability `library_health_v1`). | `result.rows` |
 
 Status codes: `200` a result, `400` a body the node can't read, `401` no key or the wrong key (and nothing else, so
@@ -267,8 +267,8 @@ can't answer, and nothing is written.
 ### Chapter capability
 
 `chapters_v1` advertises fixed authenticated `/v1/chapters/check`, `/read`, and `/register` operations.
-Chapter writes are verified on Plex Media Server **1.43.4.x, 1.43.5.x and 1.43.6.x**, with matching database schema.
-Other versions are refused until verified. Readiness does not require any chapter or marker rows to exist.
+Chapter writes need Plex Media Server **1.43.4 or newer**, and the database tables and columns they use must match.
+Older versions are refused. Readiness does not require any chapter or marker rows to exist.
 
 Each request requires a positive match between the connected Plex identity and this folder's
 `ProcessedMachineIdentifier`. Registration rechecks the exact item, media part, source hash, size, modification

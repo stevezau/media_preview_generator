@@ -93,7 +93,7 @@ for Skip Intro, and Jellyfin and Emby need this app's plugin. It is off until yo
 ### Plex chapter thumbnails and loudness
 
 Chapter thumbnails fill Plex's chapter menu. Loudness analysis measures each file's audio so Plex can even out volume.
-Both need Plex 1.43.4 to 1.43.6 and are off until you turn them on. See
+Both need Plex 1.43.4 or newer and are off until you turn them on. See
 [chapter thumbnails](docs/guides.md#plex-chapter-thumbnails) and [loudness](docs/plex-loudness-normalization.md).
 
 ### Shows what's missing and why

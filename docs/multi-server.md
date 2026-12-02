@@ -35,7 +35,7 @@ Or install the app on the GPU machine and leave Plex, Emby or Jellyfin on the me
 - Emby previews: the container needs write access to the media, because the preview file is saved next to each video.
 - Jellyfin previews: the default is next to each video as well. [Off-media mode](guides/previews-readiness.md#jellyfin-config-folder) needs a writable Jellyfin config mount and the Media Preview Bridge plugin, and then the media may stay read-only.
 - Plex Intro & Credits and chapter thumbnails: run a [Plex database node](remote-nodes.md) beside Plex.
-- Plex loudness: needs Plex 1.43.4.x, 1.43.5.x or 1.43.6.x and database access, either local or through a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6). A database on a network share is not supported. See [Plex loudness requirements](plex-loudness-normalization.md).
+- Plex loudness: needs Plex 1.43.4 or newer and database access, either local or through a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later). A database on a network share is not supported. See [Plex loudness requirements](plex-loudness-normalization.md).
 
 Start with one file and compare the worker's activity with each server's result. A network share or a slow disk can limit speed even when the GPU is idle.
 

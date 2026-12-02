@@ -3,7 +3,7 @@
 Plex has no API for intro/credits markers. It serves markers from ``taggings`` rows on its single
 ``tags(tag_type=12, tag='')`` row, and rebuilds those rows from ``media_parts.extra_data`` when it re-detects, so
 both places are written in one short transaction. Proven on PMS 1.43.4 in the lab (1.43.5 and 1.43.6: same schema,
-see ``TESTED_PMS_VERSIONS``); anything unexpected stops writes.
+see ``MIN_PMS_VERSION``); anything unexpected stops writes.
 
 SQLite is only safe to share when both processes lock the very same file, so ``capability()``, every write and every
 read-back first prove that another process (Plex) holds the database open through the path this app sees; only then
@@ -80,23 +80,49 @@ SAME_HOST_PATH_ADVICE = (
 # A caller that must answer sooner passes its own ``db_timeout_s`` (the Inspector's publish).
 BUSY_TIMEOUT_S = 120.0
 
-# Plex releases the direct database writers (loudness, chapter registration) were proven against. 1.43.5 has the same
-# tables and columns as 1.43.4 for everything they read or write (compared on a live 1.43.5 database, 2026-10-11).
-# 1.43.6.11212 creates a schema identical to 1.43.5.11079's (fresh databases of both compared, 2026-12-02).
-TESTED_PMS_VERSIONS = ("1.43.4", "1.43.5", "1.43.6")
-TESTED_PMS_LABEL = ", ".join(f"{v}.x" for v in TESTED_PMS_VERSIONS[:-1]) + f" or {TESTED_PMS_VERSIONS[-1]}.x"
-_TESTED_PMS_RE = re.compile(
-    r"(?:" + "|".join(re.escape(v) for v in TESTED_PMS_VERSIONS) + r")\.[0-9]+(?:-[A-Za-z0-9]+)?"
-)
+# The oldest Plex release the direct database writers (loudness, chapter registration) were proven on. There is no
+# upper limit: each writer checks the exact tables and columns it uses before writing and reads its result back through
+# Plex's API afterwards, which is what catches a newer Plex storing things differently (Intro & Credits has always
+# written without a version limit). 1.43.5 and 1.43.6 were compared against 1.43.4 and match.
+MIN_PMS_VERSION = (1, 43, 4)
+MIN_PMS_LABEL = ".".join(map(str, MIN_PMS_VERSION))
+# Plex's /identity version: four numbers and an optional build hash, e.g. ``1.43.6.11212-fa660d0cd``.
+_PMS_VERSION_RE = re.compile(r"([0-9]+)\.([0-9]+)\.([0-9]+)\.[0-9]+(?:-[A-Za-z0-9]+)?")
 
 
-def is_tested_pms_version(version: object) -> bool:
-    """Whether ``version`` (as Plex's ``/identity`` reports it) is a release the database writers were proven on."""
-    return isinstance(version, str) and _TESTED_PMS_RE.fullmatch(version) is not None
+def _pms_release(version: object) -> tuple[int, int, int] | None:
+    """The ``(major, minor, patch)`` of a version as Plex's ``/identity`` reports it, or None when it doesn't parse."""
+    match = _PMS_VERSION_RE.fullmatch(version) if isinstance(version, str) else None
+    return (int(match[1]), int(match[2]), int(match[3])) if match else None
 
 
-# The first Plex database node build that accepts each Plex release added after 1.43.4. An older node refuses that Plex
-# with its own "only verified" message, so the app names the update instead.
+# Added to a refusal because Plex's database differs from what a writer uses: the likely cause is a newer Plex.
+NEWER_PLEX_HINT = "If Plex was updated recently, check for a newer version of this app."
+
+
+def pms_version_refusal(feature: str, version: object) -> str:
+    """The message refusing ``feature`` on a Plex that fails :func:`is_supported_pms_version`.
+
+    Args:
+        feature: What is refused, as a sentence's subject, e.g. ``"Loudness analysis"``.
+        version: Plex's version as ``/identity`` reported it.
+
+    Returns:
+        A user-facing sentence naming what to do.
+    """
+    if _pms_release(version) is None:
+        return f"{feature} couldn't read Plex's version. Check the Plex connection, then try again."
+    return f"{feature} needs Plex {MIN_PMS_LABEL} or newer. Update Plex."
+
+
+def is_supported_pms_version(version: object) -> bool:
+    """Whether ``version`` (as Plex's ``/identity`` reports it) is ``MIN_PMS_VERSION`` or newer."""
+    release = _pms_release(version)
+    return release is not None and release >= MIN_PMS_VERSION
+
+
+# The first Plex database node build that accepts Plex releases from this one on. Nodes before 1.2.1 refuse any Plex
+# newer than the ones they were built for, with their own "only verified" message, so the app names the update instead.
 NODE_FOR_PMS = {"1.43.5": "1.1.2", "1.43.6": "1.2.1"}
 
 
@@ -107,13 +133,16 @@ def node_needed_for_pms(version: object) -> tuple[str, str]:
         version: Plex's version as ``/identity`` reports it, e.g. ``1.43.6.11212-fa660d0cd``.
 
     Returns:
-        ``(release, node_version)``, e.g. ``("1.43.6", "1.2.1")``.
+        ``(release, node_version)``, e.g. ``("1.44.0", "1.2.1")``.
     """
-    if isinstance(version, str):
-        for release, node_version in NODE_FOR_PMS.items():
-            if version.startswith(release + "."):
-                return release, node_version
-    return "", ""
+    release = _pms_release(version)
+    if release is None:
+        return "", ""
+    needed = ""
+    for first, node_version in sorted(NODE_FOR_PMS.items(), key=lambda pair: _pms_release(pair[0] + ".0")):
+        if release >= _pms_release(first + ".0"):
+            needed = node_version
+    return (".".join(map(str, release)), needed) if needed else ("", "")
 
 
 # A job's worker holds a GPU or CPU worker previews need, so its publish waits this long instead, when the job retries a
