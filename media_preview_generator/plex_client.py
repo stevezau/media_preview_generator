@@ -95,7 +95,8 @@ def retry_plex_call(func, *args, max_retries=3, retry_delay=1.0, **kwargs):
             else:
                 logger.error(
                     "Plex kept giving unreadable replies after {} tries, so this call was dropped. "
-                    "Plex may be overloaded or restarting. Wait a minute and try again.",
+                    "Plex may be overloaded or restarting. Wait a minute and try again. If it keeps happening, "
+                    "restart Plex Media Server. Other work continues; only this call failed.",
                     max_retries + 1,
                 )
         except (
@@ -382,7 +383,7 @@ def get_library_sections(plex, config: Config, cancel_check=None, progress_callb
         ) as e:
             logger.error(
                 "Can't read library {!r} after several tries ({}). Skipped for this job. "
-                "If Plex is slow, raise its timeout on the server's Connection tab.",
+                "Other libraries are still processed. If Plex is slow, raise its timeout on the server's Connection tab.",
                 section.title,
                 e,
             )

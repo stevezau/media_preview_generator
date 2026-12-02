@@ -72,6 +72,7 @@ from ..servers.plex_scheduled_jobs import (
     window_open,
     window_text,
 )
+from ..utils import JOB_CONTINUES
 from . import plex_held_rereads
 from .frame_cache import get_frame_cache
 from .generator import (
@@ -253,7 +254,8 @@ def _adapter_for_server(
         if not plex_config_folder:
             logger.warning(
                 "Can't write Plex previews for server {!r}: its Plex config folder isn't set. "
-                "Set it on the server's Connection tab (the folder that holds 'Media/localhost').",
+                "Set it on the server's Connection tab (the folder that holds 'Media/localhost'). "
+                "Other servers are not affected.",
                 server_config.name,
             )
             return None
@@ -2252,10 +2254,11 @@ def _process_canonical_path_previews(
             # server.name (line ~685). Here we identify the source config view.
             _server_tag = getattr(config, "server_display_name", None) or "shared"
             logger.info(
-                "{}: starting FFmpeg on {} ({})",
+                "{}: starting FFmpeg on {} ({}) using {}",
                 canonical_path,
                 gpu or "the CPU",
                 _server_tag,
+                gpu_device_path or "no device",
             )
             # A remote worker's frames come from its node; everything around them stays here.
             extract = remote_ops.generate_images if executor.current_placement() else generate_images
@@ -2318,7 +2321,9 @@ def _process_canonical_path_previews(
                 logger.exception(
                     "Could not extract preview frames from {} ({}: {}). "
                     "The file is marked failed. It may be damaged, use an unsupported codec, or hit a crash in "
-                    "FFmpeg's hardware acceleration. The traceback above shows the failure. If it keeps "
+                    "FFmpeg's hardware acceleration. "
+                    + JOB_CONTINUES
+                    + " The traceback above shows the failure. If it keeps "
                     "happening on the same file, turn hardware acceleration off in Settings → Processing options → GPU device tuning.",
                     canonical_path,
                     type(exc).__name__,

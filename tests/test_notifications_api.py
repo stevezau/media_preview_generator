@@ -424,7 +424,7 @@ class TestSchemaMigrationNotification:
 
             migration = [c for c in cards if c["id"] == "schema_migration_completed"]
             assert len(migration) == 1
-            assert "Your settings were updated for this version." in migration[0]["body_html"]
+            assert "Your settings were updated from version 15 to 16." in migration[0]["body_html"]
         finally:
             sm.set("_pending_migration_notice", None)
             sm.reset_dismissed_notifications()

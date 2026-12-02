@@ -27,7 +27,7 @@ from loguru import logger
 from ...servers.connection_messages import timed_out_message, unreachable_message
 from ..auth import api_token_required
 from . import api
-from ._helpers import PLEX_NOT_CONFIGURED, _param_to_bool, resolve_plex_credentials
+from ._helpers import PLEX_NOT_CONFIGURED, SERVER_CLIENT_FAILED, _param_to_bool, resolve_plex_credentials
 
 _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
 
@@ -161,7 +161,7 @@ def _libraries_for_configured_server(server_id: str) -> tuple[list[dict] | None,
 
     server = registry.get(server_id)
     if server is None:
-        return None, f"server {server_id!r} not instantiable", 500
+        return None, SERVER_CLIENT_FAILED, 500
 
     rows: list[dict] = []
     try:
@@ -367,7 +367,7 @@ def get_libraries():
 
         return jsonify({"libraries": libraries})
 
-    except req_lib.ConnectionError:
+    except req_lib.ConnectionError as e:
         logger.error(
             "Plex libraries: could not connect to Plex at {} (network unreachable / refused). "
             "The library picker will fail until Plex is reachable. "
@@ -376,7 +376,7 @@ def get_libraries():
         )
         return jsonify(
             {
-                "error": unreachable_message("Plex", plex_url),
+                "error": unreachable_message("Plex", plex_url, e),
                 "libraries": [],
             }
         ), 502

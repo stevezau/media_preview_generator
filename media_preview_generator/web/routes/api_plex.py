@@ -257,7 +257,7 @@ def get_plex_libraries():
                 "libraries": [],
             }
         ), 502
-    except requests.ConnectionError:
+    except requests.ConnectionError as e:
         logger.error(
             "Plex libraries: could not connect to Plex at {} (network unreachable / refused). "
             "The Settings page library picker will fail until this is fixed. "
@@ -266,7 +266,7 @@ def get_plex_libraries():
         )
         return jsonify(
             {
-                "error": unreachable_message("Plex", plex_url),
+                "error": unreachable_message("Plex", plex_url, e),
                 "libraries": [],
             }
         ), 502
@@ -378,7 +378,7 @@ def test_plex_connection():
             {
                 "success": False,
                 "server_name": None,
-                "error": timed_out_message("Plex", plex_url),
+                "error": timed_out_message("Plex", plex_url, 10),
             }
         )
     except requests.exceptions.ConnectionError as e:
@@ -394,7 +394,7 @@ def test_plex_connection():
             {
                 "success": False,
                 "server_name": None,
-                "error": unreachable_message("Plex", plex_url),
+                "error": unreachable_message("Plex", plex_url, e),
             }
         )
     except requests.exceptions.HTTPError as e:

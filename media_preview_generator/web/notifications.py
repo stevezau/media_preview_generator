@@ -132,7 +132,7 @@ def _vulkan_card_body(failures: list[tuple[dict[str, Any], Any]]) -> str:
     if any(gpu.get("type") in _WEBGPU_VENDORS for gpu, _ in failures):
         effects.append("Credits text is read on the CPU: just as accurate, slower.")
     effects.append("Dolby Vision Profile 5 previews get a green and purple tint.")
-    effects.append("Previews still use the GPU.")
+    effects.append("Previews and Intro & Credits still use the GPU.")
     html = "<strong>What this means</strong><ul>" + "".join(f"<li>{escape(e)}</li>" for e in effects) + "</ul>"
 
     why_items, fix_items = [], []
@@ -279,7 +279,7 @@ def _build_schema_migration_notification() -> dict[str, Any] | None:
             + "</ul></details>"
         )
     backup_html = (
-        f"<div class='small mt-2'>A backup of your previous settings is at <code>{backup}</code>.</div>"
+        f"<div class='small mt-2'>A backup of your previous settings is at <code>{backup}</code>. You only need it to roll back.</div>"
         if backup
         else ""
     )
@@ -289,7 +289,7 @@ def _build_schema_migration_notification() -> dict[str, Any] | None:
     if from_v is None or to_v is None or from_v == to_v:
         headline = "<p class='mb-0'>Your settings were updated.</p>"
     else:
-        headline = "<p class='mb-0'>Your settings were updated for this version.</p>"
+        headline = f"<p class='mb-0'>Your settings were updated from version {from_v} to {to_v}.</p>"
     body = f"{headline}{backup_html}{notes_html}"
     return {
         "id": SCHEMA_MIGRATION_ID,
@@ -391,8 +391,8 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
         "files exist on the host:</p>"
         f"<ul class='mb-1'>{rows}</ul>"
         "<p class='mb-0 small text-muted'>The volume is usually not mounted (a stale bind mount or an "
-        "unmounted network share). Mount the share, then recreate the container. Check the path mappings "
-        "in Edit server, Path mappings tab.</p>"
+        "unmounted network share). Mount the share, then recreate the container, or use slave bind-mount propagation "
+        "on the media volume. Check the path mappings in Edit server, Path mappings tab.</p>"
     )
     return {
         "id": MEDIA_MOUNT_UNHEALTHY_ID,
@@ -471,7 +471,7 @@ def _build_gpu_keeps_failing_notifications() -> list[dict[str, Any]]:
     for state in get_gpu_fallback_tracker().flagged():
         node_id = _gpu_streak_node_id(state.key)
         if node_id is None:
-            todo = "Check the GPU driver, and the GPU in Settings → Processing → GPU device tuning."
+            todo = "Check the GPU driver, and the GPU in Settings → Processing options → GPU device tuning."
         else:
             todo = f"Check the GPU driver on {_node_name(node_id)}, then Rescan GPUs on its Nodes page."
         body = (

@@ -124,9 +124,16 @@ media_preview_generator/
 ├── config/       # Config dataclass, paths, validation
 ├── gpu/          # GPU discovery, VAAPI/Vulkan probes, FFmpeg capability probing
 ├── jobs/         # Orchestrator, dispatcher, worker pool, GPU fallback
+├── job_kinds.py  # Job kinds and their settings
+├── worker_groups.py  # Worker groups
+├── scan_filters.py   # Date added, recent seasons and release-year filters
+├── plex_client.py    # Plex library queries and path resolution
+├── bif_reader.py     # BIF parsing for the preview viewer
 ├── processing/   # Per-file preview pipeline: routing, FFmpeg, frame cache, retry queue, HDR
-├── servers/      # Plex, Emby and Jellyfin clients, ownership, registry
+├── servers/      # Plex, Emby and Jellyfin clients, registry
+│                 # ownership.py maps a file path to the servers that own it
 ├── output/       # Preview publishers: Plex bundle BIF, Emby sidecar BIF, Jellyfin trickplay
+│                 # journal.py writes the .meta sidecar that fingerprints the last publish
 ├── markers/      # Intro & Credits detection, decisions, per-server publishers
 ├── loudness/     # Loudness analysis jobs, resume and undo
 ├── inspector/    # Per-file status for the Inspector page
@@ -134,6 +141,9 @@ media_preview_generator/
 ├── nodes/        # Worker nodes: the app's client side, and the node server for MODE=node
 ├── upgrade.py    # Settings migrations
 └── web/          # Flask app, auth, jobs, settings, scheduler, webhooks, templates, static files
+    ├── config_health.py    # Setup Health
+    ├── webhook_router.py   # /api/webhooks/incoming
+    ├── job_gate.py         # Job start-up gate
     └── routes/   # HTTP and REST API blueprints (api_*.py per area)
 ```
 

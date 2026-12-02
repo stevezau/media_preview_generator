@@ -123,7 +123,7 @@
                 const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/refresh-libraries`);
                 if (r.ok) loadServers();
                 else {
-                    showFailure('refresh libraries', reasonOf(r));
+                    showFailure('refresh libraries', reasonOf(r) || `HTTP ${r.status}`);
                     target.disabled = false;
                     target.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
                 }
@@ -171,7 +171,7 @@
                     }
                 } else {
                     target.checked = !enabled;  // revert on error
-                    showFailure('update the server', reasonOf(r));
+                    showFailure('update the server', reasonOf(r) || `HTTP ${r.status}`);
                 }
             });
         });
@@ -596,7 +596,7 @@
             if (document.getElementById('serverList')) loadServers();
             return true;
         }
-        showFailure('delete the server', reasonOf(r));
+        showFailure('delete the server', reasonOf(r) || `HTTP ${r.status}`);
         return false;
     }
 
@@ -1850,6 +1850,9 @@
         };
         previewOutput.textContent = previewDescriptions[(server.type || '').toLowerCase()]
             || 'As set for this server';
+        previewOutput.title = (server.type || '').toLowerCase() === 'jellyfin'
+            ? 'Setup Health checks the plugin and storage requirements.'
+            : '';
 
         // Jellyfin-only: "store trickplay off the media drive" toggle + the
         // config-folder field it reveals. Mirrors the Plex config-folder block.
@@ -2377,7 +2380,7 @@
             }
         } catch (e) {
             result.className = 'sm-tres bad';
-            result.textContent = "Couldn't test the connection.";
+            result.textContent = `Couldn't test the connection: ${(e && e.message) || e}`;
         } finally {
             btn.disabled = false;
             btn.innerHTML = original;
@@ -3687,7 +3690,7 @@
         try {
             const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/refresh-libraries`);
             if (!r.ok) {
-                showFailure('refresh libraries', reasonOf(r));
+                showFailure('refresh libraries', reasonOf(r) || `HTTP ${r.status}`);
                 return;
             }
             // Re-fetch the server payload so the Libraries tab repaints with

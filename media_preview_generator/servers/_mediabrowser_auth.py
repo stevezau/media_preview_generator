@@ -134,11 +134,11 @@ def authenticate_with_password(
     except requests.exceptions.SSLError as exc:
         return MediaBrowserAuthResult(ok=False, message=ssl_failed_message(exc))
     except requests.exceptions.Timeout:
-        return MediaBrowserAuthResult(ok=False, message=timed_out_message(vendor, base_url))
-    except requests.exceptions.ConnectionError:
+        return MediaBrowserAuthResult(ok=False, message=timed_out_message(vendor, base_url, timeout))
+    except requests.exceptions.ConnectionError as exc:
         return MediaBrowserAuthResult(
             ok=False,
-            message=unreachable_message(vendor, base_url),
+            message=unreachable_message(vendor, base_url, exc),
         )
     except requests.RequestException as exc:
         return MediaBrowserAuthResult(ok=False, message=f"Request failed: {exc}")

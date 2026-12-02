@@ -202,7 +202,7 @@ function dismissNotificationPermanent(notificationId) {
         .then(function (data) {
             if (data && data.ok) {
                 if (typeof showToast === 'function') {
-                    showToast('Dismissed permanently', '', 'info');
+                    showToast('Dismissed permanently', 'It will not appear again.', 'info');
                 }
                 loadNotifications();
             } else {
@@ -223,7 +223,7 @@ function resetDismissedNotifications() {
         .then(function (data) {
             if (data && data.ok) {
                 if (typeof showToast === 'function') {
-                    showToast('Notifications reset', '', 'info');
+                    showToast('Notifications reset', 'Dismissed notifications show again.', 'info');
                 }
                 loadNotifications();
             }

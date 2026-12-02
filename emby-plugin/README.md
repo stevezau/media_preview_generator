@@ -2,7 +2,7 @@
 
 Lets [Media Preview Generator](https://github.com/stevezau/media_preview_generator) show Skip Intro and Skip Credits in Emby, and keeps those markers when Emby refreshes an item's metadata.
 
-Emby has no API for writing intro or credits markers, so this plugin adds one. It writes the markers next to the file's own chapters, which it never changes, and it removes only the markers it wrote. Markers from Emby's own intro detection or from other plugins stay unless you ask for ours to replace them.
+Emby has no API for writing intro or credits markers, so this plugin adds one. Emby stores markers as chapter rows of type `IntroStart`, `IntroEnd` and `CreditsStart`, and `POST /Items/{id}` ignores chapters. It writes the markers next to the file's own chapters, which it never changes, and it removes only the markers it wrote. Markers from Emby's own intro detection or from other plugins stay unless you ask for ours to replace them.
 
 Emby's "Replace all metadata" and "Search for missing metadata" refreshes delete every marker. The plugin keeps a copy of what it was sent and writes the markers back during that refresh, as long as the file on disk is still the one the markers were detected on. Normal refreshes, library scans and restarts don't touch the markers.
 

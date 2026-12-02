@@ -121,7 +121,7 @@
                             <input type="password" class="form-control form-control-sm" id="manualPlexToken"
                                    placeholder="X-Plex-Token value">
                             <div class="form-text">
-                                How to find it: <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank" rel="noopener">Plex support article</a>.
+                                Open any item in the Plex web app and copy <code>X-Plex-Token</code> from the page URL. See the <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank" rel="noopener">Plex support article</a>.
                             </div>
                         </div>
                         <div class="form-check mb-3">
@@ -212,7 +212,7 @@
 
                 <fieldset class="setup-group" id="librariesCard" style="display: none;">
                     <legend>Libraries to monitor</legend>
-                    <p class="setup-helper">Jobs of every kind only touch the libraries you tick. Tick none to monitor all of them.</p>
+                    <p class="setup-helper">Jobs of every kind only touch the libraries you tick. Tick none to monitor all of them. To run one job on other libraries, use Start new job on the Dashboard.</p>
 
                     <div id="libraryLoading" class="text-center py-3 d-none">
                         <div class="spinner-border text-primary" role="status">
@@ -266,7 +266,7 @@
                         <div class="invalid-feedback small"></div>
                         <div class="valid-feedback small">Looks like a valid Plex config folder</div>
                     </div>
-                    <div class="form-text">Enter the path <strong>inside this container</strong>, where previews are written. If Plex's config folder is mounted as <code>/plex</code> here, enter <code>/plex</code>.</div>
+                    <div class="form-text">Enter the path <strong>inside this container</strong>, where previews are written. If Plex's config folder is mounted as <code>/plex</code> here, enter <code>/plex</code>. This is the folder that contains <code>Media</code>, for example <code>/config/plex/Library/Application Support/Plex Media Server</code> inside the Plex container. You can change it later under Servers, your Plex server, Edit, Connection.</div>
                 </fieldset>
 
                 <section class="setup-path-preview" aria-labelledby="setupPathPreviewHeading">

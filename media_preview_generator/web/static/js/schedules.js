@@ -402,7 +402,7 @@ function _renderScheduleLoadBanner() {
 // Trigger backend restore from the newest schedules.json[.<stamp>].bak file.
 // Used by the recovery banner above. On success, refreshes the list.
 async function recoverSchedulesFromBackup() {
-    if (!confirm('Replace your schedules with the newest backup?')) {
+    if (!confirm('Replace your schedules (schedules.json) with the newest backup? Your current schedules are overwritten.')) {
         return;
     }
     let result;

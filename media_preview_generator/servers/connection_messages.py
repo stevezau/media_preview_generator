@@ -8,9 +8,13 @@ def ssl_failed_message(reason: object) -> str:
     )
 
 
-def timed_out_message(name: str, url: str) -> str:
-    return f"Connection to {name} at {url} timed out. Check that it is running and not overloaded."
+def timed_out_message(name: str, url: str, seconds: float | None = None) -> str:
+    after = f" after {seconds:g}s" if seconds else ""
+    return f"Connection to {name} at {url} timed out{after}. Check that it is running and not overloaded."
 
 
-def unreachable_message(name: str, url: str) -> str:
-    return f"Couldn't connect to {name} at {url}. Check the URL and that the server is running and reachable from this app."
+def unreachable_message(name: str, url: str, reason: object) -> str:
+    return (
+        f"Couldn't connect to {name} at {url}: {reason}. "
+        "Check the URL, that the server is running, and that no firewall or VPN blocks it from this container."
+    )

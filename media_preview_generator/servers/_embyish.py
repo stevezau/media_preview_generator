@@ -464,12 +464,12 @@ class EmbyApiClient(MediaServer):
         except requests.exceptions.Timeout:
             return ConnectionResult(
                 ok=False,
-                message=timed_out_message(self.vendor_name, self._config.url),
+                message=timed_out_message(self.vendor_name, self._config.url, int(self._config.timeout or 30)),
             )
-        except requests.exceptions.ConnectionError:
+        except requests.exceptions.ConnectionError as exc:
             return ConnectionResult(
                 ok=False,
-                message=unreachable_message(self.vendor_name, self._config.url),
+                message=unreachable_message(self.vendor_name, self._config.url, exc),
             )
         except requests.exceptions.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else None

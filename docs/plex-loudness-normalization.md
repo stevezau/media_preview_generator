@@ -14,7 +14,7 @@ Plex's **Normalize Loudness** needs each audio track analysed first. Plex does t
 3. On the **Libraries** tab, choose movie and TV libraries in the **Loudness** column. Both start on. Music and other non-video libraries can't be selected.
 4. In **Settings → Workers**, enable a group with a CPU device that allows **Plex loudness**, with hours outside the **Pause schedule**. One worker runs one audio analysis at a time. GPU-only setups need CPU capacity added.
 
-Loudness has its own switch. **Intro & Credits** can stay off, and its database-write confirmation isn't required. **Setup Health** checks the connection, server identity, database and Plex version before you start a backfill.
+Loudness has its own switch. **Intro & Credits** can stay off, and its database-write confirmation isn't required. **Setup Health** checks the connection, server identity, database and Plex version before you start a backfill. Before each write the app checks that the file still matches Plex's record. A file that changed is left unwritten and checked again later.
 
 Trailers and other extras are skipped, because Plex doesn't take loudness for them. Music libraries aren't supported: Plex's music analysis includes album gain and fades that this feature doesn't produce.
 
@@ -49,13 +49,17 @@ Either fix asks for confirmation. It is available when this app has video librar
 
 ## What it measures
 
-For every audio track Plex has no loudness for yet, the app runs FFmpeg's `loudnorm` filter over the whole track and stores the results in Plex under the names Plex uses. The source media is never rewritten, and the rest of the track's data is kept. Once every audio track of a movie or episode has loudness, the app also marks the item as analysed, as Plex does, so Plex doesn't analyse it again.
+For every audio track Plex has no loudness for yet, the app runs FFmpeg's `loudnorm` filter (target -16 LUFS, true peak -1 dBTP, loudness range 9 LU, the settings Plex Media Server 1.43.4 uses) over the whole track and stores the results in Plex under the names Plex uses. The source media is never rewritten, and the rest of the track's data is kept. Once every audio track of a movie or episode has loudness, the app also marks the item as analysed, as Plex does, so Plex doesn't analyse it again.
 
-Skipped without error: tracks Plex or an earlier job already analysed, and tracks FFmpeg can't decode (for example AV3A "Audio Vivid"), which Library Health doesn't count as to do. Existing partial or unrecognised loudness data is kept, and the track reports a failure that advises running Plex's own analysis.
+FFmpeg decodes audio differently from Plex, so a measurement can differ slightly from the one Plex would make, most of all for Dolby Digital Plus (EAC3) tracks.
+
+Skipped without error: tracks Plex or an earlier job already analysed, and tracks FFmpeg can't decode (for example AV3A "Audio Vivid") and tracks whose audio format changes partway through for too long to measure, which Library Health doesn't count as to do. Existing partial or unrecognised loudness data is kept, and the track reports a failure that advises running Plex's own analysis.
 
 ## Undoing it
 
-Before each write, the app saves an undo record in `loudness-writes.jsonl` in its config folder. Through a Plex database node, the node keeps this record in its own `/config` instead (on the Windows node, in `%LOCALAPPDATA%\MediaPreviewGenerator\node`), because undo has to run beside the database file.
+Before each write, the app saves an undo record in `loudness-writes.jsonl` in its config folder. Through a Plex database node, the node keeps this record in its own `/config` instead (on the Windows node, in `%LOCALAPPDATA%\MediaPreviewGenerator\node`), because undo has to run beside the database file. If the record can't be saved, the write is cancelled.
+
+If the app warns that it couldn't confirm a write, the loudness data is still in Plex's database. Keep `loudness-writes.jsonl`. Undo won't restore an unconfirmed write on its own.
 
 To restore the affected tracks and items, stop Plex and run, in the app's container (or the node's):
 

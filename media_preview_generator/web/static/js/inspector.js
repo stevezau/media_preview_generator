@@ -72,7 +72,7 @@
     const SAME_EDGE_MS = 2000;
 
     const TIPS = {
-        regenerate: 'Rebuilds this file\'s preview on every server that has it. Runs as a Dashboard job.',
+        regenerate: 'Rebuilds this file\'s preview on every server that has it and replaces the one there now. Runs as a Dashboard job.',
         redetect: 'Looks this file up again and asks every source afresh. Runs as a Dashboard job.',
         adjust: 'Move the intro and credits one second at a time on the video\'s frames. Saving sends them to your servers and keeps them.',
         lock: 'Keep these times exactly as they are. Later checks won\'t change them, and your servers get them now.',

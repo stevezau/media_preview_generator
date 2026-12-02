@@ -1137,7 +1137,7 @@ class JellyfinServer(EmbyApiClient):
             ),
             "disable_body": (
                 "Jellyfin will stop watching for new files. Files imported by Sonarr or Radarr won't "
-                "show up in Jellyfin, or get previews, until a manual scan runs."
+                "show up in Jellyfin, or get previews, until a manual scan runs. You can turn it back on."
             ),
         },
     }
@@ -1816,7 +1816,7 @@ class JellyfinServer(EmbyApiClient):
                     "<ul>"
                     "<li>With the plugin, new previews appear in the player right after they are made.</li>"
                     "<li>Without it, Jellyfin finds them at its next library scan, usually within minutes, "
-                    "or at the 3 AM task at the latest.</li>"
+                    "or at the 3 AM Generate Trickplay Images task at the latest.</li>"
                     "</ul>"
                     "<p>The plugin is required when scan-time extraction is off in any library. Without it "
                     "nothing registers the previews and none appear in the player. Install the plugin or turn "

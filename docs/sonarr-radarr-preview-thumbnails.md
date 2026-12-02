@@ -30,6 +30,8 @@ Field-by-field steps: [Configure Radarr](guides.md#configure-radarr) and [Config
 
 Payload fields and the one-URL endpoint are in [Webhook endpoints](reference.md#webhook-endpoints).
 
+The app reads the path from `movieFile.path` (Radarr) or `episodeFile.path` (Sonarr), or joins the folder path with `relativePath`. A template or proxy that rewrites the body must keep those fields.
+
 ## What happens after the webhook
 
 - **Batching.** On the Radarr, Sonarr and Sportarr URLs, files are queued per source. A batch runs once the delay (default 60 seconds) passes with no new files from that source, and each new file restarts the wait. A batch also runs 10 minutes after its first file, or after the longest delay in it if that is longer, so a long import doesn't wait forever. A season pack becomes one job. The Delay before processing setting takes 10 to 300 seconds in the web UI, and a `delay` value from 1 to 3600 in the webhook URL overrides it ([Batching and the delay](guides.md#batching-and-the-delay)).

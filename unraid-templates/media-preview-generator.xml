@@ -14,6 +14,8 @@
 Media Preview Generator makes scrubbing previews and Skip Intro and Skip Credits markers for Plex, Emby and Jellyfin.
 It runs in Docker and uses an NVIDIA, Intel or AMD GPU (NVIDIA only on Windows), or the CPU.
 
+If you installed the old plex_generate_vid_previews image, switch this container's repository to stevezzau/media_preview_generator. The old image is no longer updated.
+
 Open http://[IP]:8080 after the container starts. The setup wizard connects your servers. This template seeds a Plex connection below. Add Emby and Jellyfin servers in the web UI.
 
 To use a GPU in another machine, run this image there with MODE=node and add it under Settings > Nodes.
@@ -25,7 +27,7 @@ GPU setup, Intel and AMD: pass /dev/dri through. The "Intel GPU Device" field be
 GPU setup, NVIDIA:
   1. Install the Nvidia-Driver plugin from Community Applications. It bundles the NVIDIA driver and the container toolkit that --runtime=nvidia needs.
   2. Add --runtime=nvidia to "Extra Parameters" on this template. Don't use --gpus all: on Unraid it fails with "AMD CDI spec not found".
-  3. Set the NVIDIA_VISIBLE_DEVICES and NVIDIA_DRIVER_CAPABILITIES variables below. Use "all" for the capabilities: Dolby Vision profile 5 needs the graphics capability.
+  3. Set the NVIDIA_VISIBLE_DEVICES and NVIDIA_DRIVER_CAPABILITIES variables below. Use "all" for the capabilities: Dolby Vision profile 5 needs the graphics capability. Narrower lists such as 'compute,video,utility' cover only CUDA and NVDEC.
   4. If your host has no Intel iGPU and the container fails with a /dev/dri error, remove the Intel GPU Device field.
     </Overview>
     <Category>MediaApp:Video MediaServer:Video</Category>
@@ -62,7 +64,7 @@ GPU setup, NVIDIA:
 
     <!-- Processing Options (seed values; configure per-GPU in Web UI Settings after first run) -->
     <Config Name="Frame Interval (seconds)" Target="PLEX_BIF_FRAME_INTERVAL" Default="5" Mode="" Description="Starting interval between thumbnails, in seconds. This template seeds 5; the app's own default is 10. It is copied into Settings on first start, so change it there later." Type="Variable" Display="advanced" Required="false" Mask="false">5</Config>
-    <Config Name="Thumbnail Quality" Target="THUMBNAIL_QUALITY" Default="4" Mode="" Description="Thumbnail quality from 1 to 10. Lower = better quality and larger files (default 4). Copied into Settings on first start." Type="Variable" Display="advanced" Required="false" Mask="false">4</Config>
+    <Config Name="Thumbnail Quality" Target="THUMBNAIL_QUALITY" Default="4" Mode="" Description="Thumbnail quality from 1 to 10. Lower = better quality and larger files. 1 and 2 look the same. Default 4. Copied into Settings on first start." Type="Variable" Display="advanced" Required="false" Mask="false">4</Config>
     <Config Name="CPU Threads" Target="CPU_THREADS" Default="1" Mode="" Description="Number of CPU workers used as a fallback (default 1). Copied into Settings on first start. GPU workers are set under Settings > Workers." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
 
     <!-- Web Authentication -->
@@ -79,7 +81,7 @@ GPU setup, NVIDIA:
 
     <!-- GPU Support (NVIDIA) -->
     <Config Name="NVIDIA Driver Capabilities (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_DRIVER_CAPABILITIES" Default="all" Mode="" Description="Needs --runtime=nvidia in Extra Parameters. Use 'all': Dolby Vision profile 5 needs the graphics capability." Type="Variable" Display="advanced" Required="false" Mask="false">all</Config>
-    <Config Name="NVIDIA Visible Devices (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_VISIBLE_DEVICES" Default="" Mode="" Description="Needs --runtime=nvidia in Extra Parameters. Which NVIDIA GPUs the container can use: 'all' or a GPU UUID." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+    <Config Name="NVIDIA Visible Devices (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_VISIBLE_DEVICES" Default="" Mode="" Description="Needs --runtime=nvidia in Extra Parameters. Without it this variable is ignored and the container fails to start or uses the CPU. Which NVIDIA GPUs the container can use: 'all' or a GPU UUID." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 
     <!-- Advanced -->
     <Config Name="Log Level" Target="LOG_LEVEL" Default="INFO" Mode="" Description="DEBUG, INFO, WARNING or ERROR." Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>

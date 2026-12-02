@@ -10,6 +10,8 @@ Media Preview Generator tone-maps HDR to SDR automatically, so thumbnails come o
 - Dolby Vision Profiles 7 and 8 carry an HDR10 layer, which is tone-mapped the same way.
 - Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU with a hardware Vulkan driver in the container. Intel, NVIDIA and AMD each have a supported path. More in [HDR & Dolby Vision](guides.md#hdr--dolby-vision).
 
+A Dolby Vision file that also carries an HDR10 or HLG layer is tone-mapped through that layer. A file with neither is treated as Profile 5.
+
 If you stay on a server's built-in generator, HDR thumbnails can come out washed out or green. The [comparison](comparison.md) lists what each server does and links the sources. Jellyfin only tone-maps trickplay when tone mapping is on in its transcoding settings, so turn that on first.
 
 ## The one setup step: NVIDIA and Dolby Vision Profile 5
@@ -62,7 +64,7 @@ The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping`. After 
 
 Intel and AMD need no extra step beyond passing `/dev/dri`, which also brings the Mesa Vulkan driver.
 
-Without a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign.
+Without a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
 
 ## Checking the result
 

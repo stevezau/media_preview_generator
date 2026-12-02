@@ -70,7 +70,7 @@ Yes, optionally, for Plex Media Server **1.43.4.x or 1.43.5.x**. It is off by de
 
 ### Do I need a GPU to use Media Preview Generator?<a id="can-i-use-this-without-a-gpu"></a>
 
-No. Without one it runs on CPU workers; set how many in **Settings → Workers**. With a GPU, decoding moves off the CPU. A file one GPU can't decode goes to your other GPUs first, then the CPU.
+No. Without one it runs on CPU workers; set how many in **Settings → Workers**. Remove the GPU devices from your worker groups, or turn off the groups that use them. With a GPU, decoding moves off the CPU. A file one GPU can't decode goes to your other GPUs first, then the CPU.
 
 ### Is there a Windows .exe, or do I need Docker?<a id="is-docker-required-is-there-a-standalone-exe"></a>
 

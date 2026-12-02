@@ -21,7 +21,7 @@ In **Servers → Add server**, choose the server type and follow its flow:
 
 - **Plex:** click **Sign in with Plex** (one sign-in at plex.tv). **Discovered Plex servers** lists every server the account can reach. Pick one to fill in its URL and name, set its Plex config folder, then click **Test connection** and **Save server**. To add a second server from the same account, sign in again after saving the first. You can also enter a server URL and token by hand.
 - **Emby:** enter the server URL, then a username and password or an API key.
-- **Jellyfin:** enter the server URL, then use **Quick Connect**, a username and password, or an API key. A Jellyfin admin must have turned Quick Connect on. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu, under **Quick Connect**.
+- **Jellyfin:** enter the server URL, then use **Quick Connect**, a username and password, or an API key. A Jellyfin admin must first turn on Quick Connect under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu, under **Quick Connect**.
 
 To add servers from a script, see [Multi-Media-Server Endpoints](reference.md#multi-media-server-endpoints).
 
@@ -49,7 +49,7 @@ The webhook URL for Sonarr, Radarr and the media servers is on the **Automation*
 |---|---|---|
 | Plex | BIF bundle | In the Plex config folder: `Media/localhost/{hash}/.../index-sd.bif` |
 | Emby | BIF file | Next to the video: `{basename}-{width}-{interval}.bif` |
-| Jellyfin | Trickplay tiles (10×10 JPG sheets) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or in Jellyfin's data folder in off-media mode |
+| Jellyfin | Trickplay tiles (10×10 JPG sheets) | Next to the video: `{basename}.trickplay/{width} - 10x10/{0,1,…}.jpg`, or, in off-media mode, in Jellyfin's data folder at `<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/` |
 
 Emby and default-layout Jellyfin write next to the video, so this container needs the media mounted `:rw` for them. A `:ro` mount makes each write fail with "Read-only file system". Plex writes only into its config folder. See [Volume mounts](getting-started.md#volume-mounts).
 
@@ -157,7 +157,7 @@ Each retry is its own "Retry" job that covers only the files still pending. On t
 
 ## Setup Health<a id="previews-readiness--the-unified-is-everything-set-up-right-panel"></a>
 
-Setup Health checks each server's settings and fixes the ones that stop previews showing up. Open **Servers**, and click the warning icon next to a server's name. The server's **Edit** dialog opens on the **Setup Health** tab. Every check is listed there with an ⓘ explanation, a link to the [Setup Health guide](guides/previews-readiness.md), and a button to fix it where the app can.
+Setup Health checks each server's settings and fixes the ones that stop previews showing up. Open **Servers**, and click the red **must fix** or amber **recommended** pill next to a server's name. The server's **Edit** dialog opens on the **Setup Health** tab. Every check is listed there with an ⓘ explanation, a link to the [Setup Health guide](guides/previews-readiness.md), and a button to fix it where the app can.
 
 Turning off Jellyfin's trickplay extraction deletes every tile this app has written, so the app asks you to type `disable trickplay` first. See [Trickplay extraction](guides/previews-readiness.md#enable-trickplay).
 

@@ -69,10 +69,10 @@ LOCAL_DB_TOOLTIP_AGENT = (
     "Markers go straight into Plex's database, so the Plex database node must run on the Plex machine with that "
     "machine's own copy of Plex's config folder."
 )
-LOCAL_DB_TODO = "<p>Run this app on the Plex machine, or add a Plex database node beside Plex.</p>"
+LOCAL_DB_TODO = "<p>Run this app on the Plex machine, or add a Plex database node beside Plex. Everything else about this server keeps working.</p>"
 LOCAL_DB_TODO_AGENT = (
     "<p>The Plex database node does this write, so this app can stay where it is. Run the node on the Plex "
-    "machine with Plex's config folder on one of that machine's own disks (in Docker, mount it from one).</p>"
+    "machine with Plex's config folder on one of that machine's own disks (in Docker, mount it from one). Everything else about this server keeps working.</p>"
 )
 
 # Any other refusal by the capability check (the database not found or not writable, a layout this app doesn't know,
@@ -97,7 +97,7 @@ AGENT_STATES: dict[str, tuple[str, str, str]] = {
     "unreachable": (
         "The Plex database node isn't answering",
         "can't be reached",
-        "Markers wait here until it answers again.",
+        "Markers wait here until it answers again. Nothing is lost.",
     ),
     "rejected": (
         "The Plex database node refused this app's key",
@@ -946,7 +946,8 @@ def outdated_plugin_check(facts: MarkerFacts, *, vendor: str, offer_update: bool
         tooltip=OUTDATED_TOOLTIP,
         explanation=(
             "<p>The installed Media Preview Bridge build is older than intro and credits markers. Previews keep "
-            "working. Markers wait until the plugin is updated to the newest build.</p>"
+            "working and nothing already published is lost. Markers wait until the plugin is updated to the "
+            "newest build.</p>"
         ),
         current=facts.plugin_version or _UNKNOWN_STATE,
         recommended=NEWEST,

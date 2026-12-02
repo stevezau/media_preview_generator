@@ -128,7 +128,7 @@ def _check_ffmpeg_version() -> bool:
         )
         return True
     logger.warning(
-        "FFmpeg {}.{}.{} is older than the {}.{}.{} this app needs, so hardware acceleration may not work. "
+        "FFmpeg {}.{}.{} is older than the {}.{}.{} this app needs, so hardware acceleration may not work and the CPU will be slow. "
         "Rebuild the Docker image (it ships a recent FFmpeg) or upgrade FFmpeg on your host.",
         version[0],
         version[1],

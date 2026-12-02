@@ -98,13 +98,14 @@ The GPU can be in another machine. Add it as a [worker node](docs/remote-nodes.m
 
 - Plex gets a BIF in Plex's config folder. Emby gets a BIF next to the video. Jellyfin gets trickplay tiles next to the video, or in Jellyfin's data folder with the Media Preview Bridge plugin.
 - Setup Health checks each server's settings and offers fixes one library at a time.
-- Filter manual or scheduled jobs by date added, keep the most recent X available TV seasons, or select a movie release-year range. See the [library scan guide](docs/guides.md#choosing-media-for-a-library-scan).
-- HDR10, HLG and HDR10+ are tone-mapped to the right colours. Dolby Vision profile 5 needs a GPU with a hardware Vulkan driver.
+- Filter manual or scheduled jobs by date added, keep the most recent X available TV seasons, or select a movie release-year range. Filters can be combined, and files with current previews are skipped. See the [library scan guide](docs/guides.md#choosing-media-for-a-library-scan).
+- HDR10, HLG and HDR10+ are tone-mapped to the right colours. Dolby Vision profiles 7 and 8 use their HDR10 layer. Profile 5 needs a GPU with a hardware Vulkan driver.
 
 ### Skip Intro and Skip Credits
 
 The app finds intros and end credits from the file's chapters, online skip databases (TheIntroDB, IntroDB.app, SkipDB), the season's theme song or the credit roll itself (read on the GPU when that's faster). Then it sends the markers to every server. It is off until you [turn it on](docs/guides.md#turning-it-on) for a server.
 
+- Setup Health checks each server's Intro & Credits setup.
 - Tools → Inspector adjusts, adds and locks a file's markers by hand.
 - Plex needs Plex Pass on the server and for viewers (or their Plex Home). The app runs on the Plex machine, or next to it through a [Plex database node](docs/guides.md#plex-on-another-machine-the-plex-database-node).
 - Jellyfin needs 10.11 or 12.0 and the Media Preview Bridge plugin, the same plugin off-media trickplay uses. Previews alone need Jellyfin 10.10 or newer.
@@ -149,7 +150,7 @@ docker run -d \
 - Intel or AMD: keep `--device /dev/dri` as above. NVIDIA: use `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all` instead. No GPU, or on Windows or macOS: delete the `--device /dev/dri` line.
 - Plex writes into `/plex`, so the media mount can be `:ro`. Emby, and Jellyfin in its default layout, write next to each video, so for them the media mount must be read-write. Without Plex, drop the `/plex` mount.
 - Open `http://YOUR_IP:8080` and sign in with the access token saved in `auth.json` in your app config folder (or set your own with `-e WEB_AUTH_TOKEN=...`). Then follow the setup wizard.
-- The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`.
+- The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`. The old `plex_generate_vid_previews` image is no longer updated: switch to this one.
 
 Docker Compose, Unraid and GPU details: [Getting started](docs/getting-started.md).
 

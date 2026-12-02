@@ -141,7 +141,7 @@ class EmbyBifAdapter(OutputAdapter):
         if not sidecar.name.endswith(f"-{self._width}-{self._frame_interval}.bif"):
             logger.warning(
                 "Saved {}, but Emby only reads previews named '<video-name>-<width>-<interval>.bif', "
-                "so it will probably ignore this one. Please report it.",
+                "so it will probably ignore this one. Previews on other servers are fine. Please report it.",
                 sidecar.name,
             )
 

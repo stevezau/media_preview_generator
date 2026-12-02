@@ -441,7 +441,7 @@ class TestNotIndexedMessage:
                 False,
                 0,
                 0,
-                "2 file(s) weren't indexed by the media server yet, and retries are off (Settings → Processing → Retry policy). "
+                "2 file(s) weren't indexed by the media server yet, and retries are off (Settings → Processing options → Retry policy). "
                 "The next scheduled scan will pick them up.",
             ),
             (

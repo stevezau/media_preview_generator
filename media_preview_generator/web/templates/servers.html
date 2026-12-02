@@ -176,7 +176,7 @@
                             <div class="sm-fld">
                                 <label class="sm-lab" for="editPlexConfigFolder">Plex config folder
                                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
-                                            title="The path to Plex's config folder inside this container."><i class="bi bi-info-circle"></i></button>
+                                            title="The path to Plex's config folder inside this container. It is the folder that contains Media, for example /config/plex/Library/Application Support/Plex Media Server inside the Plex container."><i class="bi bi-info-circle"></i></button>
                                 </label>
                                 <div class="input-group sm-vf has-validation">
                                     <input type="text" id="editPlexConfigFolder" class="form-control font-monospace">
@@ -198,8 +198,9 @@
                             <div class="sm-line">
                                 <div>
                                     <label class="sm-lab" for="editJellyfinSaveOffMedia">Store trickplay off the media drive
+                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="On: previews go in &lt;config&gt;/data/trickplay/ under Jellyfin's config folder."><i class="bi bi-info-circle"></i></button>
                                     </label>
-                                    <div class="sm-hint">Off (default): previews go next to each video, in <code>&lt;media&gt;.trickplay/</code>. On: they go in Jellyfin's config folder, in <code>&lt;config&gt;/data/trickplay/</code>.
+                                    <div class="sm-hint">Off (default): next to each video, in <code>&lt;media&gt;.trickplay/</code>. On: Jellyfin's config folder.
                                     </div>
                                 </div>
                                 <div class="form-check form-switch markers-switch mb-0"><input type="checkbox" role="switch" id="editJellyfinSaveOffMedia" class="form-check-input"></div>
@@ -218,7 +219,7 @@
                                     <div class="valid-feedback small">Valid Jellyfin config folder</div>
                                 </div>
                                 <div class="sm-warnline" id="editJellyfinOffMediaWarning">
-                                    <i class="bi bi-exclamation-triangle-fill"></i><span>Previews are written to Jellyfin's config folder. Mount it read-write (:rw). In Jellyfin, "Save trickplay with media" must be off. The <strong>Setup Health</strong> tab checks both.</span>
+                                    <i class="bi bi-exclamation-triangle-fill"></i><span>Previews are written to Jellyfin's config folder. This needs the Media Preview Bridge plugin, and the folder mounted read-write (:rw). In Jellyfin, "Save trickplay with media" must be off. The <strong>Setup Health</strong> tab checks all three.</span>
                                 </div>
                             </div>
                         </section>
@@ -271,7 +272,7 @@
                                         <label class="sm-lab" for="editReauthPlexToken">Plex token
                                             <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="To switch Plex accounts, delete this server and add it again with Sign in with Plex." data-explain-title="Plex token" data-explain-template="infoEditPlexTokenTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditPlexTokenTpl">
-    <p>See <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank">how to find your Plex token</a>. To switch Plex accounts, delete this server and add it again with Sign in with Plex.</p>
+    <p>Open any item in the Plex web app and copy <code>X-Plex-Token</code> from the page URL. See the <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank">Plex support article</a>. To switch Plex accounts, delete this server and add it again with Sign in with Plex.</p>
 </template>
                                         </label>
                                         <input type="password" id="editReauthPlexToken" class="form-control" placeholder="Paste a new Plex token" autocomplete="off">
@@ -412,7 +413,7 @@
                     <div class="tab-pane fade" id="edit-tab-libraries">
                         <div class="sm-line">
                             <p class="sm-hint mb-0">
-                                Webhooks, schedules and the Recently added scan use these libraries. Untick Previews to skip a library. To run one job on other libraries, use Start new job on the Dashboard.
+                                Webhooks, schedules and the Recently added scan use these libraries. Untick Previews to skip. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="To run one job on other libraries, use Start new job on the Dashboard."><i class="bi bi-info-circle"></i></button>
                             </p>
                             <button type="button" class="btn btn-sm btn-outline-secondary" id="editRefreshLibrariesBtn">
                                 <i class="bi bi-arrow-clockwise me-1"></i>Refresh libraries
@@ -445,7 +446,7 @@
                          collapsed disclosure and in the (i). -->
                     <div class="tab-pane fade" id="edit-tab-paths">
                         <p class="sm-hint mb-0">
-                            Only needed when your server and this app see the same files at different paths. Leave the table empty if the paths are the same.
+                            Only needed when your server and this app see the same files at different paths.
                         </p>
                         <details class="sm-ex">
                             <summary>Example</summary>
@@ -524,7 +525,7 @@
                          at modal-open time). -->
                     <div class="tab-pane fade" id="edit-tab-automation">
                         <p class="sm-hint mb-0">
-                            Webhook jobs wait for the delay set in Automation &rarr; Triggers. To change it for one URL, add <code>?delay=30</code> (or <code>&amp;delay=30</code> if the URL already has a <code>?</code>). Values run from 1 to 3600 seconds.
+                            Webhook jobs wait for the delay in Automation &rarr; Triggers. Override per URL with <code>?delay=30</code>. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Use &amp;delay=30 if the URL already has a ?. Values run from 1 to 3600 seconds."><i class="bi bi-info-circle"></i></button>
                         </p>
                         <div id="editPlexWebhookServerCaption" class="sm-hint"></div>
 
@@ -536,7 +537,7 @@
                                 <span class="pill" id="editVendorWebhookStatusPill">No webhook yet</span>
                             </div>
                             <div class="sm-card-b">
-                                <div class="sm-hint">Point your server's webhook at this URL. Each server has its own URL, so previews from it go only to this server, even if another server has the same file.</div>
+                                <div class="sm-hint">Point your server's webhook at this URL. Previews from it go only to this server. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Each server has its own URL, even if another server has the same file."><i class="bi bi-info-circle"></i></button></div>
                                 <div class="sm-fld">
                                     <label class="sm-lab" for="editVendorWebhookUrl">Webhook URL</label>
                                     <div class="input-group">
@@ -635,7 +636,7 @@
                             </div>
                             <div class="sm-card-b">
                                 <div class="sm-hint" id="editRecentlyAddedBlurb">
-                                    Checks this server's recently added items on a schedule, so files the webhook missed (server down, plugin not set up) still get previews.
+                                    Checks recently added items on a schedule, so files the webhook missed still get previews. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="A webhook can be missed when the server is down or the plugin is not set up."><i class="bi bi-info-circle"></i></button>
                                 </div>
                                 <div id="recentlyAddedScannerSummary" class="sm-hint">
                                     <span class="spinner-border spinner-border-sm me-1"></span>Loading scanners…
@@ -766,7 +767,7 @@
                                     <i class="bi bi-info-circle"></i> <span>Loudness is written through the Plex database node, which needs version 1.2.0 or newer.</span>
                                 </div>
                                 <div class="sm-hint" id="loudnessLibrariesPointer">
-                                    Once this is on, choose movie and TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab. Music libraries are not supported. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Normalize Loudness playback" data-explain-template="infoEditLoudnessPlaybackTpl"><i class="bi bi-info-circle"></i></button>
+                                    Once this is on, choose movie or TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Normalize Loudness playback" data-explain-template="infoEditLoudnessPlaybackTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditLoudnessPlaybackTpl">
     <p>Playing with Normalize Loudness needs Plex Pass or Plex Home and Plex audio transcoding.</p>
 </template>

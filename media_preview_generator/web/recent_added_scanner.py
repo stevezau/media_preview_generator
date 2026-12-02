@@ -279,7 +279,7 @@ def scan_recently_added(
     except Exception as exc:
         logger.warning(
             "Recently Added scan: could not list Plex libraries ({}: {}). "
-            "This run is skipped: verify the Plex server is reachable and the token in Settings is still valid.",
+            "This run is skipped: verify the Plex server is reachable and the token on the server's Connection tab is still valid.",
             type(exc).__name__,
             exc,
         )
@@ -411,7 +411,7 @@ def _build_plex_client(settings):
     except Exception as exc:
         logger.warning(
             "Recently Added scan: could not connect to Plex ({}: {}). "
-            "This run is skipped: check the Plex URL and token in Settings, and that the server is up.",
+            "This run is skipped: check the Plex URL and token on the server's Connection tab, and that the server is up.",
             type(exc).__name__,
             exc,
         )

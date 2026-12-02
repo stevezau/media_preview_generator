@@ -106,7 +106,10 @@ def _v14_record_failure(sm) -> None:
 # backup; that's enough on its own.
 # -------------------------------------------------------------------------
 _USER_FACING_NOTES: dict[int, str] = {
-    24: ("Your Plex helper is now a Plex database node on the Nodes page. It works as before."),
+    24: (
+        "Your Plex helper is now a Plex database node on the Nodes page, which holds its address and key. "
+        "It works as before."
+    ),
     23: "The Max concurrent jobs setting is gone. A job now starts as soon as a worker that handles it is free.",
     22: "Worker groups can now include several devices. Your existing groups are unchanged.",
     21: "Your worker counts are now worker groups. Your hours and pauses are kept.",
@@ -114,7 +117,7 @@ _USER_FACING_NOTES: dict[int, str] = {
     11: (
         "The frame cache is now on by default. When several files need the same frame, it is "
         "reused instead of extracted again, which saves time on large libraries. Change it under "
-        "Settings → Processing."
+        "Settings → Processing options."
     ),
     12: (
         "Your Plex server's internal id was renamed to match Emby and Jellyfin. Existing Plex webhooks "
@@ -699,7 +702,7 @@ def _migrate_to_v2(sm) -> list:
             logger.warning(
                 "Old GPU settings (gpu_threads={!r}, ffmpeg_threads={!r}) aren't valid numbers: "
                 "they can't be migrated to the new per-GPU layout. Defaulting to 0 GPU workers + 2 ffmpeg threads. "
-                "Open Settings → Processing → GPU device tuning and configure your devices manually.",
+                "Open Settings → Processing options → GPU device tuning and configure your devices manually.",
                 old_threads_val,
                 sm.get("ffmpeg_threads"),
             )
@@ -1365,7 +1368,9 @@ def _migrate_to_v11(sm) -> list:
             }
         }
     )
-    return ["v11: seeded frame_reuse defaults (enabled, ttl=60min, max_disk=2GB): tunable under Settings → Processing"]
+    return [
+        "v11: seeded frame_reuse defaults (enabled, ttl=60min, max_disk=2GB): tunable under Settings → Processing options"
+    ]
 
 
 def _migrate_to_v12(sm) -> list:
@@ -2077,7 +2082,7 @@ def _build_gpu_config_from_env() -> list[dict[str, Any]] | None:
         logger.warning(
             "The legacy GPU_THREADS ({!r}) or FFMPEG_THREADS ({!r}) environment variable wasn't a valid number. "
             "Falling back to defaults (1 GPU worker, 2 ffmpeg threads). "
-            "Open Settings → Processing → GPU device tuning after startup and configure the values you actually want.",
+            "Open Settings → Processing options → GPU device tuning after startup and configure the values you actually want.",
             gpu_threads_str,
             ffmpeg_threads_str,
         )

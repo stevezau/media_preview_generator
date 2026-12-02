@@ -36,8 +36,10 @@ walks through them. Add more servers later from the **Servers** page.
 
 To test a path mapping, open **Where are your files?**, paste a **File path on the server or webhook** under **Check a
 real file** and choose **Check file**. It applies the mappings in the form and shows the container path and whether it
-is a readable file, missing, a folder or unreadable. Use **Setup Health** and a one-file job to verify the whole output
-path.
+is a readable file, missing, a folder or unreadable. Check file starts no job and doesn't say which library owns the
+file. Use **Setup Health** and a one-file job to verify the whole output path.
+
+Reopening an unfinished setup resumes at the saved step and server. Saved path choices return. Unsaved field edits do not.
 
 ### Open the dashboard
 
@@ -199,7 +201,8 @@ The app runs two daily jobs of its own. They have their own card below your sche
 **Disable**. You can change their time or switch them off, but not delete them.
 
 - **Library Health check** counts what every library still needs, by default at 03:00. Afterwards it starts a
-  low-priority catch-up job for each Plex library with 500 files or fewer still to do. You can change its time, turn the
+  low-priority catch-up job for each Plex library with 500 files or fewer still to do. The 500-file limit is fixed.
+  Catch-up jobs show **Library Health** as their source in the jobs list. You can change its time, turn the
   daily check off, and turn the catch-up jobs off. **Check now** on the Library Health page works even when the daily
   check is off.
 - **Check servers** puts back markers a server lost, by default at 04:30. It sits idle while Intro & Credits is off for
@@ -211,11 +214,13 @@ The app runs two daily jobs of its own. They have their own card below your sche
 Open **Tools → Logs** to follow application output. **View** switches between **Structured** rows and **Raw** text. The
 **Source** filter narrows the loaded records, and **Wrap lines** controls long messages. **Group by source** keeps records
 in time order within each source. **Copy** and **Download** keep the timestamp, level, module, function, line and message of
-the visible records. The live status shows whether new entries are arriving and whether the view follows them.
+the visible records, and only those already loaded. The live status shows whether new entries are arriving and whether
+the view follows them.
 
 Open **Tools → Webhook activity** to see recent incoming deliveries. Filter by **Title or file**, **Source**, **Outcome** or
 **Server**. The list is recent history in memory, not an archive. **Reset filters** restores the full list, and
-**Refresh** fetches the current history.
+**Refresh** fetches the current history. An empty list can mean the filters hid every delivery, or that the history failed to
+load. Neither proves no webhook was sent.
 
 ### Settings
 
@@ -345,7 +350,13 @@ Server summaries count previews and chapters separately, in files, not images. T
 already existed**, **Chapters waiting for Plex** and **Chapters failed**. Open **Files** for per-file details. A chapter
 retry reuses completed output and doesn't regenerate a current preview. If seeking in the video stalls or the video's seek
 index is damaged, the app tries to recover missing chapter images from its own previews, at lower resolution. A chapter
-extraction stops after five minutes of active time. A file with no verified frame keeps a chapter failure.
+extraction stops after five minutes of active time. A file with no verified frame keeps a chapter failure. A chapter that
+starts after the video ends is reported as past the end and gets no image.
+
+Recovery uses the app's own previews only when they match the current file, so a preview file Plex made on its own isn't
+used. The frame must fall within 5 seconds of the chapter start. A stall follows the retry policy. Proven file corruption
+isn't retried. A partial chapter set is never registered with Plex, and the app never overwrites references another
+publisher changed. **Ready** also needs Plex's API to show the expected image references.
 
 The Jobs page reports how many past jobs ended with chapter issues. **Review chapter warnings** opens those saved results.
 The count is of past jobs. A completed job with warnings can have working previews and incomplete chapters. Its details
@@ -355,7 +366,8 @@ offer **Re-run job**, which starts a new job with the original full selection an
 Plex's normal file checks can rewrite chapter image references even when its own generation is set to **Never**. A later
 Previews job restores those references without decoding images again. Plex can keep showing an older chapter image after
 regeneration, even after reloading Plex Web. **Never** doesn't clear Plex's cached images. The first job after you turn
-the toggle on rebuilds chapter images Plex made earlier, using Plex's existing chapter times. Turning the toggle off keeps
+the toggle on rebuilds chapter images Plex made earlier, using Plex's existing chapter times. Plex's chapters and other
+marker types are kept. Turning the toggle off keeps
 the images already written. For connection and native-generation problems, see the
 [chapter Setup Health checks](guides/previews-readiness.md#chapter-thumbnails).
 
@@ -478,7 +490,8 @@ Two notices can appear here and in the bell at the top of every page:
   **Review & fix** asks Plex to re-read those videos one at a time, in the background. Plex can take a few seconds each, so
   thousands take hours. No previews are made again. A re-read clears chapter thumbnails, so if those are on, a preview job
   adds them back afterwards. Dismiss the bell notice if a few never clear. A failed check shows in the bell too.
-- **"New previews only show in Plex after its maintenance window (…)"** (the hours are Plex's own). No action needed. To see
+- **"New previews only show in Plex after its maintenance window (…)"** (the hours are Plex's own, under Plex Settings →
+  Scheduled Tasks). No action needed. To see
   new previews within a minute, set the Plex jobs listed there to "As a scheduled task and when media is added". Setup
   Health offers the change. A server this app makes chapter thumbnails for is asked straight away, because those need Plex
   to re-read the file first.
@@ -487,7 +500,8 @@ Two notices can appear here and in the bell at the top of every page:
 
 To expose the web UI outside your local network, for example with HTTPS or a custom domain, put it behind a reverse proxy
 such as Nginx, Apache or Traefik. The app listens on port `8080` (HTTP) and the proxy forwards requests to it. The web UI
-uses WebSocket (Socket.IO) for live updates, so the proxy must forward WebSocket upgrade requests. To let a proxy that has
+uses WebSocket (Socket.IO) for live updates, so the proxy must forward WebSocket upgrade requests. The events are in
+[WebSocket events](reference.md#websocket-events). To let a proxy that has
 its own sign-in log users in, see [Reverse proxy sign-in](reference.md#reverse-proxy-sign-in-auth_methodproxy).
 
 #### Nginx
@@ -553,6 +567,9 @@ The web interface signs in with an access token. It comes from one of three plac
 2. **Custom:** set your own in the setup wizard (**Set your access token**).
 3. **Fixed:** set the `WEB_AUTH_TOKEN` environment variable. It overrides the wizard setting.
 
+A media server token, API key or password inside an error shows as `****` in the app log (tracebacks included), in a job's
+error and log, and in the Files panel.
+
 If a button says the page's security token is out of date, reload the page. **Sign out** signs out this browser only. Other
 browsers stay signed in, even after you change the token. To sign every browser out, delete `flask_secret.key` from the
 config folder (or change `FLASK_SECRET_KEY`, if you set it) and restart the container.
@@ -617,7 +634,7 @@ docker run -d --name media-preview-node -p 9494:9494 \
    the same files at, then click **Test access** and **Save**. You can change the mappings later on the node's **Media**
    tab.
    - **Test access** takes 3 real files per library and checks that the node sees each one with the same size and modified
-     time. A wrong mapping shows the exact path tried.
+     time (within 2 seconds, for shares that store coarser times). A wrong mapping shows the exact path tried.
    - A library with no mapping row is skipped: the node never takes its files, so other workers do. To keep one library
      off the node, give every other library its own row and leave that one out.
    - If a library's files are links into another folder, the node follows a link only into a folder it has a row for, so
@@ -666,7 +683,8 @@ first. On Windows, remove the node with its `uninstall.ps1`, which keeps the rec
 Run a Plex database node beside Plex: the
 [Linux image](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md) or the
 [Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md). Add it under
-**Settings → Nodes**, then pick it in **Servers → your Plex → Edit → Connection → Plex database**.
+**Settings → Nodes**, then pick it in **Servers → your Plex → Edit → Connection → Plex database**. A Plex marker agent from
+before nodes moves to the Nodes page on upgrade and keeps working with its `AGENT_TOKEN`.
 
 Plex on Windows with this app in Docker Desktop on the same PC needs the Windows node too. Its address is
 `http://host.docker.internal:9494`. If Plex runs as a service or starts before anyone signs in, install the Windows node
@@ -744,7 +762,7 @@ token or webhook secret. The `Authorization: Bearer` header works too.
 2. In Sonarr, go to **Settings → Connect → + → Webhook**.
 3. Set **Name** to `Media Preview Generator` and **URL** to the Sonarr Webhook URL.
 4. Under **Events**, turn on **On File Import** and **On File Upgrade**. **On Import Complete** can stay on. Files it lists
-   that a per-file event already sent are skipped.
+   that a per-file event already sent are skipped. A file only it lists is still processed.
 5. Authenticate as described in [Webhook secret](#webhook-secret).
 6. Click **Test**, then **Save**.
 
@@ -767,6 +785,12 @@ http://your-server:8080/api/webhooks/radarr?server_id=plex-main&delay=30
 
 Without `delay`, every webhook URL uses the global setting. `delay` sets the initial wait only. Automatic retries keep their
 own backoff, and a manual **Reprocess** skips the initial wait.
+
+For Plex, Emby or Jellyfin, use `/api/webhooks/incoming?token=YOUR_TOKEN&delay=30`.
+
+Keep the delay the same on every URL of one source: when requests in a batch use different delays, the latest sets the
+timer. Duplicate notifications don't reset it. Pending webhook jobs keep their deadline across a restart when automatic job
+recovery is on. Media-server scan requests still happen when each import arrives.
 
 ### Custom webhook (Tdarr, scripts, etc.)
 
@@ -981,12 +1005,12 @@ source's ⓘ says what it is and when it's used.
 
 | Source | Notes |
 |---|---|
-| Chapters inside the file | Free, and exact when present. On a TV episode (a file whose name has a season and an episode number) a chapter named `Ending` counts as credits. On a movie it doesn't, because it is usually the last scene. `End` alone never counts. An intro chapter much longer than the rest of the season's doesn't decide alone: another source that isn't a server's own marker has to agree. |
-| TheIntroDB | Optional **API key** (masked once saved). Works without one, with a lower daily limit. Off by default. See below. |
+| Chapters inside the file | Free, and exact when present. On a TV episode (a file whose name has a season and an episode number) a chapter named `Ending` counts as credits. On a movie it doesn't, because it is usually the last scene. `End` alone never counts. An intro chapter counts as much longer than the rest of the season's when it is more than twice their median and more than 30 seconds longer than it, and at least 2 other episodes have one. It doesn't decide alone: another source that isn't a server's own marker has to agree. |
+| TheIntroDB | Optional **API key** (masked once saved). Works without a key (500 lookups a day). Your own free key raises that. Off by default. See below. |
 | IntroDB.app | No key needed. TV only. |
 | SkipDB | Free. Counts only an answer matched to your file's own length, and only once another source agrees with it. |
 | Matching audio across a season | TV intros. Finds the theme tune a season's episodes share and publishes an intro by itself when nothing else answers, so a show no online database has still gets intros. Needs an ffmpeg with chromaprint, which the amd64 Docker image has. Elsewhere Settings shows **Not available** and why. It uses the CPU on the worker that runs the file. |
-| On-screen credit text | Finds where the credit roll starts from text on screen in the last 15 minutes of a movie (7.5 minutes of an episode, or the window you set under Advanced). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. |
+| On-screen credit text | Finds where the credit roll starts from text on screen in the last 15 minutes of a movie (7.5 minutes of an episode, or the window you set under Advanced). It publishes credits on its own, and stops the skip at the last credit when a scene follows the roll. A GPU worker uses its GPU when a quick self-test shows it finds the same text as the CPU. A CPU worker uses the CPU. On TV recordings with a channel logo or other on-screen graphics it is about as accurate as Plex's own credits detection. It can miss credits that start more than about 1½ minutes before the search window, and it gives no answer for a file with text on screen through most of its ending (a burnt-in timecode). On TV recordings with channel graphics it can skip into the story, and it can put credits on sports broadcasts, which have none. A file that stops before the length it says it has (a download cut short) has no ending to read: the job log says so, and the file isn't read again until it changes. A file that times out is left alone for a day unless it changes or you **Re-detect** it. |
 | Markers already on your servers | A second opinion only. See below. |
 
 How a file is decided:
@@ -1019,7 +1043,10 @@ A marker you lock is never replaced by detection. To let detection decide a type
 **Advanced → Where to look for credits** (collapsed by default) sets how far from the end of a file the on-screen credit
 text is searched for, separately for **TV episodes** and **Movies**. Each is **Automatic** (the last 7½ minutes of an
 episode, the last 15 minutes of a movie or of a file that isn't recognised as an episode) or 5, 10, 15, 20 or 30 minutes.
-Automatic fits nearly every library. Raise a window only if credits are being missed because they start earlier than it
+Automatic fits nearly every library. When credits are already rolling at the start of the window, the search reads back 2
+minutes at a time, only as far as a start could still be used: the last quarter of the file, and for a movie 15 minutes
+from the end (or your movie window, if that is longer). One decode stops after 10 minutes. A file that runs out of time is
+tried again the next day. Raise a window only if credits are being missed because they start earlier than it
 reaches. A longer window takes longer to decode for every file. Credits never start before the middle of the file. Changing
 a window reads files again on the new window (files on Automatic are not read again). Locked markers are unaffected.
 
@@ -1030,7 +1057,8 @@ the daily limit. When the limit runs out it reads "Daily limit reached: lookups 
 TheIntroDB are tried again by the next Intro & Credits job that includes them after the limit resets. To choose when that
 happens, create a schedule with **Intro & Credits** ticked under **Automation → Schedules**, with your preferred cron
 expression and libraries. A show TheIntroDB has no entry for (talk shows, for example) is left alone for 7 days after 3 of its
-episodes come back empty. **Re-detect** in the Inspector always asks.
+episodes come back empty. After the 7 days the show is asked again, and 3 more empty episodes pause it again. The log says so
+once per pause: "TheIntroDB has no entry for 3 or more episodes of \<show\> …". **Re-detect** in the Inspector always asks.
 
 A database that had no entry for a file is asked again once that answer is 14 to 28 days old, by the next job that includes
 the file. For regular re-checks, create a schedule with **Intro & Credits** ticked and set its cron expression (for example
@@ -1038,9 +1066,65 @@ the file. For regular re-checks, create a schedule with **Intro & Credits** tick
 online sources again when their answers are due.
 
 After an update that improves detection, run an Intro & Credits job (or create a schedule) for the libraries you want to
-revisit. Locked markers stay unchanged. When a file is replaced by one of the same length (within a second) and no source
-finds anything for a marker type in it, the marker you had keeps its place. Anything the new file's own sources find is used
-instead, and a file of another length is decided from scratch.
+revisit. Locked markers stay unchanged. A marker already on your servers that the new rules alone would leave out stays until a new
+or changed answer disagrees with it. The log says "kept: published before a rule change". When a file is replaced by one of
+the same length (within a second) and no source finds anything for a marker type in it, the marker you had keeps its place,
+and the job log says "carried over from the file it replaced (same length)". A marker that only season audio or credit text
+found is not kept if a newer version of that check reads the new file and finds nothing. Anything the new file's own
+sources find is used instead, and a file of another length is decided from scratch.
+
+### How it decides
+
+These rules cover what the table and the list above leave open.
+
+#### Agreement and order
+
+- Once a type is settled by anything other than chapters alone or season audio alone, the sources after it are skipped as
+  not needed. Your servers' own markers are always read.
+- If SkipDB's credits disagree with a credits chapter, credit text is read too. If it agrees with SkipDB, those two decide.
+  If not, the chapter stands.
+- When a credits chapter is off the credit roll, the skip starts at the first credit text and still ends where the chapter
+  ends.
+- When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
+  when it is more than 5 seconds from that one.
+- An online database's credits may end up to 5 seconds past the end of your file. The skip then stops at the end of the file.
+- A lone SkipDB answer never publishes: its credits often start minutes before the real credit roll, and some of its
+  intros cover only part of the title sequence. Previous season audio never publishes alone either.
+
+#### Server markers
+
+- Once credits are decided, a server's own credits start can move this app's later: when none of that server's markers
+  covers the decided start and one starts more than 10 seconds after it. The job log then says "start moved to the
+  server's own marker". Intro ends never move this way.
+- Season audio and a server's own marker never confirm each other.
+- Markers a Jellyfin or Emby plugin imported from an online database (an AniSkip importer, say) count with the online
+  databases, not as a second opinion.
+- Markers this app wrote never count as the server's own on Jellyfin, or on Emby while the Media Preview Bridge plugin is
+  installed.
+- Emby keeps each version's markers apart, so only the file's own version is read.
+
+#### Season audio
+
+Season audio compares an episode with the other episodes of its season.
+
+- It uses the video files in the same folder whose names carry the same season number. In a folder with more than 40 of
+  them, it uses the 40 nearest by episode number.
+- If a season is split across disks, the show's folders for that season on every disk of the library count as one season.
+  Shows are told apart by the id in the folder name (`{tvdb-…}`, then `{tmdb-…}`, then `{imdb-…}`), or by the folder name
+  when there is none. If one disk can't be read, season audio waits instead of deciding without it.
+- It ignores a channel logo or music under the cold open that repeats in every episode. A show whose title card after the
+  cold open lasts only a few seconds gets no intro, as with Plex. An intro still playing 15 minutes into the file is left
+  out rather than cut short.
+- A season can mix releases that play at slightly different speeds (European broadcasts, some web releases). Season audio
+  matches them at the season's speed and publishes the intro in the file's own time.
+- An episode that can't be fingerprinted (damaged audio, a stalled network read) is left out of the other episodes'
+  matching for a day while the file stays unchanged. Its own check and **Re-detect** still try it.
+- A new season's first episode has nothing to compare with yet. If its folder is named like a season (`Season 2` next to
+  `Season 1`), it is compared with up to 4 fingerprinted episodes of the previous season. The Inspector shows this as
+  **Previous season audio**.
+- Saved fingerprints take up to about 28 KB per episode. The app clears the fingerprints of files that are gone while their
+  folder is still there. A file whose folder is missing (an unmounted library) keeps its fingerprint until it has been
+  missing for 30 days.
 
 ### When nothing is found
 
@@ -1065,9 +1149,12 @@ read its length.
 - Saving locks. A saved marker is locked and published straight away to every server that has the file and has Intro &
   Credits on. Detection and later jobs leave it alone. Your times are saved before any server is contacted, so a server that
   fails can't lose your edit. When a server's row comes back waiting or failed, the save creates a High-priority Intro &
-  Credits job for the file that sends your markers (it doesn't detect again).
+  Credits job for the file that sends your markers (it doesn't detect again). A save waits at most 8 seconds on each server
+  and doesn't start a server it hasn't reached within 25 seconds. That row says "Couldn't publish to this server in time;
+  the next Intro & Credits run publishes it". If a job is already running on the file, the row says "Intro & Credits is
+  running for this file; the next run publishes your marker". Saving again before that job starts reuses it.
 - **Lock** (beside Adjust) locks the times the app already decided, unchanged, and publishes them. It lists the times and
-  where they go first (**Lock and send to …** / **Leave them as they are**).
+  where they go first (**Lock and send to …** / **Leave them as they are**). A type no server with Intro & Credits on can show is left out.
 - **Back to automatic** replaces Lock once anything on the file is locked. It asks first, then drops the lock. Your times
   stay on the servers for now. The next check decides those types again and may move them, and **Re-detect** does that
   straight away. It publishes nothing.
@@ -1082,9 +1169,10 @@ For a TV episode, the Inspector has a **This episode** / **Whole season** switch
 episodes, each with its intro (blue) and credits (orange) drawn on one shared scale, the times, the sources behind them, a
 lock icon when you locked one, and one dot per server (green: shows this app's markers, amber: waiting, red: failed, grey:
 off, skipped or nothing sent yet). A season of more than 40 episodes lists the 40 nearest, and the header says so. An episode
-with nothing found shows an empty dash (hover for the reason). Choosing a row opens that episode.
+with nothing found shows an empty dash (hover for the reason). Choosing a row opens that episode. **Whole season** reads only this app's own records, so a whole season loads at once. Use
+**This episode** to see what a server shows right now.
 
-**Publish N to M servers** creates a Normal-priority Intro & Credits job named `Intro & Credits: <show> · Season N` (or
+**Publish N to M servers** (N is the number of episodes with a decided marker) creates a Normal-priority Intro & Credits job named `Intro & Credits: <show> · Season N` (or
 `· Specials`) for exactly the listed episodes: decided episodes go to every server that doesn't show them yet, and the rest are
 checked again. Clicking it again while that job is still pending or running reuses it. Searching for a show also lists every
 episode of a season with its state, right in the search results.
@@ -1121,12 +1209,16 @@ still watches that marker. Once Plex no longer has it, or the server is switched
 that are simply gone are written again either way. **Keep Plex's** keeps only markers that can be right for the file. When
 every one of them starts or ends after the file does, or has no length, the file is read for that type and this app's markers
 are written. Plex's marker is also kept when it shows markers of a type this app has no record of writing on that item, unless
-they already match this app's.
+they already match this app's. That covers markers from before Intro & Credits was turned on, markers Plex filled in after
+this app removed its own, and markers on an item after the app's Intro & Credits data was reset. The app remembers what it
+kept per Plex item.
 
 Plex keeps an item's markers when its file is replaced, so they can be the old file's. A type counts as **made for an earlier
 file** when Plex's database has no record of detecting it on the current file and its markers are older than that file. When
 the new file gives an answer, this app's replaces Plex's marker. When it gives none, **Keep Plex's** keeps Plex's. The job
-log marks those markers **(made for an earlier file)**.
+log marks those markers **(made for an earlier file)**, and the file's row says "Replaced Plex's intro: it was detected for
+an earlier file". When Plex's database can't tell (busy, or an older Plex database node), every Plex marker counts as
+before and the next job asks again.
 
 A marker you adjust or lock in the Inspector is the exception. It is written over Plex's own markers of that type even on a
 server set to **Keep Plex's**. Emby works the same way with **Keep Emby's**. Unlock the marker and that type goes back to the
@@ -1159,8 +1251,8 @@ Without it that Plex stays read-only for markers. If the app and Plex share a ma
    gets nothing until you type its key again on its Settings tab.
 
 For Intro & Credits, the node writes one item's marker rows into Plex's library database. A compatible node also supports
-[chapter thumbnails](#plex-chapter-thumbnails), updating only existing chapter image references. A node on the version in its
-compose file also writes [loudness](plex-loudness-normalization.md) and runs Library Health's database counts. It refuses a
+[chapter thumbnails](#plex-chapter-thumbnails), updating only existing chapter image references. A Plex database node on
+1.2.0 or newer also writes [loudness](plex-loudness-normalization.md) and runs Library Health's database counts. It refuses a
 database that isn't on a local disk of its own machine, a database schema it doesn't know, and a Plex with no marker list
 yet, with the same messages a same-machine setup gives. While the node isn't answering, markers wait in this app and the next
 Intro & Credits job sends them. Setup Health shows a row for it (see [Setup Health](guides/previews-readiness.md#intro-credits)).
@@ -1222,7 +1314,10 @@ what that server shows and writes this app's markers again when they're gone or 
 After a webhook job publishes to a file that was replaced (same path, new file), servers often rescan it shortly after. The
 job therefore creates one **Verify: …** job for those files. It waits three times the first retry delay (at least 10
 minutes, and its row reads **Checking again in 10 min**) and then checks them again. It follows **Settings → Processing
-options → Retry policy** (none when the retry count is 0).
+options → Retry policy** (none when the retry count is 0). Only jobs for files a sender gave (webhooks and retries) queue
+one. Manual, Inspector and library jobs don't. A Verify job holds at most 500 files and never queues another Verify. For
+Jellyfin and Emby, a replaced file is always sent again when the plugin still holds the old file's size, even if the markers
+are unchanged.
 
 In the Inspector, a server whose markers differ shows **Will replace** or **Will add**, or **Keeps Plex's** / **Keeps Emby's**
 when the server's own markers replaced this app's and that server is set to keep them. Every server card also says what that
@@ -1244,7 +1339,24 @@ job already there is paused, the message is **A Check servers job is paused. Res
 on a finished Check servers job clears **Pause all**, as it does for any job. A marker you locked that a server didn't get is
 published again on every run until the server has it. One run takes at most 500 files, and the job warns **N more changed
 file(s) are checked on a later run**. A run with nothing to fix finishes at once and logs **Every server checked still shows
-what this app published**. [Reference](reference.md#intro--credits) has the retry schedule for items whose last publish failed.
+what this app published**.
+Check servers reads items 500 at a time, so progress moves. Pausing the job holds it until you resume. Only files whose
+markers are gone or different, whose Plex item gained or lost a version, or that the server replaced with a new item go
+through the normal rules again. A server set back to **Use this app's markers** gets this app's for the types it was keeping.
+
+Items whose last publish failed (Plex's database still busy, a server that stopped answering) aren't read back. Their files
+run again 1 day after the failure, then 2, 4, 8 and 16 days after each retry that fails too. After 5 retries they wait for
+the next job that runs those files. For files with decided credits, Check servers also re-reads a server's own markers when
+that server had none, because its own detection may have run since and can shorten this app's credits. It waits 1 day, then
+2, 4, 8 and 16 days, and stops after 5 empty re-reads.
+
+An item the server no longer has is dropped from the check without a message. If a file's row is **Waiting** because the server doesn't have it yet,
+and the server confirms the item is gone, the file gets one retry job first. If that job is cancelled or fails, or retries
+are off, nothing is dropped and the next run checks again. "Skipped Home Plex: …" means that server can't take markers.
+"Couldn't check Home Plex" means reading it raised an error, or a Jellyfin or Emby server failed 20 reads in a row.
+
+If the app restarts during a Check servers job, it continues with the files it had already listed and skips the ones it
+finished. Old Check servers schedules are deleted at startup, with a warning in the log.
 
 ### Webhook follow-ups
 
@@ -1261,7 +1373,8 @@ server with Intro & Credits on. The job runs at Normal priority, or at Low when 
 If a file isn't on disk yet, a server hasn't indexed it, or Plex didn't answer its Plex Pass check, the job retries it with the
 same backoff as previews (see [Retries and attempts](#retries-and-attempts)). It stays one row in the list: **Pending** with a
 **Retry 1/5** chip, then **Running** while the retry checks the files still waiting. Files that were already done keep their
-results. The row turns **Completed** once every file is in, or **Failed** when the retries run out with files still waiting
+results. A retry resolves the path the sender gave again, so a file that landed on a different disk than the first mapped one
+is still found. The row turns **Completed** once every file is in, or **Failed** when the retries run out with files still waiting
 (the Files panel lists them). **Retry now** starts the waiting retry at once. A retry batch holds at most 500 files at a time.
 A bigger backlog (a brand new library, say) is picked up on the next job.
 
@@ -1292,13 +1405,23 @@ is a film whose credit text a GPU worker read:
 
 - Each source you turned on gets one "Checking …" line with its answer, or why it wasn't asked. **(asked now)** means this job
   asked. **(saved \<date\>)** means it reused the answer stored that day.
-- **Decided** gives each type and the sources behind it, or the reason nothing was found.
+- A source that wasn't asked says why: "not needed (already decided)", "skipped (daily limit reached, resets 00:00 UTC)",
+  "skipped (no data for this show; asked again after \<date\>)" or "not read (every server keeps its own credits)". A film
+  leaves out IntroDB and season audio.
+- **Decided** gives each type and the sources behind it, or the reason nothing was found. It says when frames or audio
+  corrected a chapter or an online answer, for example "moved to the first credit card by credit text".
+- Credit text logs "the file ends before its stated length (27:10 of 44:02 readable)" for a cut-short file, and "read on the
+  CPU after the GPU read nothing" when the CPU read the ending instead.
 - Each server gets one line starting with its name: `[Plex] Added …`, `Replaced …`, `Already up to date`, `Kept Plex's own
   credits`, `Failed (…)`, `Waiting (…)` or `Not in Plex's library yet (…)` (the job tries it again).
 - A file that failed has its lines as warnings, with the reason.
 - A read that fails on a worker's GPU logs a warning with FFmpeg's last lines, then the worker reads the file again on the
   CPU.
-- Every job ends with a totals line.
+- A file checked again with nothing changed logs every line with "(saved \<date\>)", needs no worker, and ends "(nothing new
+  to send)".
+- Files waiting for a retry get one line, for example "2 file(s) not in a server's library yet; retry 1 of 5 in 60s".
+- A file that a newer one replaced gets "Skipped: replaced by a newer file".
+- Every job ends with a totals line. It can end "· TheIntroDB skipped for 3 files".
 
 ### Troubleshooting Intro & Credits
 
@@ -1318,7 +1441,7 @@ The first table covers what that check and Settings can report. The second cover
 | Plex: "Plex doesn't have its database open through this folder right now…" | Start Plex and check the mounted path. Markers are written only while Plex is running. |
 | Plex: "Plex hasn't created its marker tag yet…" | Run Plex's own intro or credits analysis once on any item, then check again. |
 | Plex: "…data has an unknown shape; not writing markers." or "…more than one marker tag row…" | A Plex version this app doesn't recognise changed its database. Check for an app update and report your Plex version in an issue. |
-| Plex: "Plex's database was busy (held by another program) for N s…" or "Another task is still using this Plex database…" | Plex itself (a big scan or database optimize) or a tool that writes to Plex's database (Kometa and the like) kept it locked longer than a job waits. Usually nothing to do: the job tries again on the retry schedule. If it keeps happening, schedule that tool outside your Intro & Credits jobs. |
+| Plex: "Plex's database was busy (held by another program) for N s…" or "Another task is still using this Plex database…" | Plex itself (a big scan or database optimize) or a tool that writes to Plex's database (Kometa and the like) kept it locked longer than a job waits (up to 2 minutes, or 10 seconds on a GPU or CPU worker). Cancelling the job stops the wait within a second when this app opens Plex's database itself. Through a Plex database node, the node's own wait (up to 2 minutes) runs out first. Usually nothing to do: the job tries again on the retry schedule. If it keeps happening, schedule that tool outside your Intro & Credits jobs. |
 | Plex: "This app (user N) can't write …" or "The Plex database node (user N) can't write …" | `PUID` or `PGID` doesn't match. Set this container's (or the node's) `PUID` and `PGID` to the user that owns Plex's files. |
 | Plex: "… the folder is read-only." | Plex's config folder is mounted read-only (`:ro`) or doesn't allow writes. Mount it read-write. |
 | Plex: "Disk full: Plex's database can't take any writes (…)." | Free up space on the disk that holds Plex's database. |
@@ -1333,7 +1456,7 @@ The first table covers what that check and Settings can report. The second cover
 | Settings: **Matching audio across a season** shows "ffmpeg didn't answer the check for the chromaprint muxer; it is checked again in 10 minutes" | ffmpeg timed out or couldn't start. Nothing to do. Saved season audio answers still count, and the check runs again after 10 minutes. |
 | Settings: **On-screen credit text** shows "Not available" ("Needs ONNX Runtime and OpenCV…", "Needs the text detection model…" and similar) | The packages or model file are missing or damaged, which happens when running outside the Docker image, or the check timed out. Use the Docker image. Every other source keeps working. A timeout clears itself after 10 minutes. |
 | Log: "Credit text detection on \<device\>: CPU (\<reason\>)" although this host has a GPU | The GPU can't run text detection in this container (for example "Vulkan reports no hardware GPU"). Check the GPU is passed into the container the way previews use it. arm64 has no GPU path for credit text. |
-| Log: "Credits on \<device\>: read on the CPU until the app restarts…" (and a bell card "Credits are being read on the CPU") | This GPU read the accuracy-check test pictures differently from the CPU. Its workers read credit text on the CPU until the app restarts, and previews still use the GPU. If the log also mentions "GPU HANG", check the host's kernel log. On an Intel Tiger Lake or Alder Lake GPU, adding `i915.enable_guc=3` to the host's kernel options may fix it. When opening an issue, include the "Credit text details for a bug report" line. |
+| Log: "Credits on \<device\>: read on the CPU until the app restarts…" (and a bell card "Credits are being read on the CPU") | This GPU read the accuracy-check test pictures differently from the CPU. Its workers read credit text on the CPU until the app restarts, and previews still use the GPU. If the log also mentions "GPU HANG", check the host's kernel log. On an Intel Tiger Lake or Alder Lake GPU, adding `i915.enable_guc=3` to the host's kernel options may fix it. On Unraid, add it to the `append` line of the flash drive's Syslinux config. On other Linux, put `options i915 enable_guc=3` in `/etc/modprobe.d/i915.conf` and rebuild the initramfs. Then reboot. When opening an issue, include the "Credit text details for a bug report" line. |
 | Log: "Credits on \<device\>: the GPU crashed (…) while reading credits" | That file is read on the CPU and the GPU is tried again after a wait that doubles with each failure in a row, up to 10 minutes. If it keeps failing, check the host's kernel log (`dmesg`) and include the "Credit text details for a bug report" line in an issue. |
 | Log: "Credits decoding on \<device\> doesn't match the reference decode…" | The GPU's decoded frames differ slightly from the CPU's, or it couldn't decode the test clip. Credits are still read on the GPU, and no fix is needed for the answers. For a decode error or timeout, check the GPU is passed into the container. If frames differ, open an issue with the line. |
 | Log: "Not fingerprinting \<episode\>: N earlier fingerprint ffmpegs are still stuck…" or "Not reading \<path\>: N earlier ffprobes are still stuck…" | Earlier reads stalled on the media mount. Check the mount (NFS or SMB) is responding. It clears on its own once the stuck reads finish, and the files are tried again on the next job. |
@@ -1345,7 +1468,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 |---|---|
 | **Waiting**: "Can't reach Plex to confirm Plex Pass" or "Not in this server's library yet" | The file is retried, up to your retry count. |
 | **Waiting**: "Emby doesn't show which of this item's versions is this file yet…" | Wait while Emby scans. Otherwise fix the server's path mappings. |
-| **Waiting**: "Another Intro & Credits job is running this file; this job tries again in a few minutes" | Two jobs have the same file. The retry runs it. |
+| **Waiting**: "Another Intro & Credits job is running this file; this job tries again in a few minutes" | Two jobs have the same file. The retry runs it, and the log says "N file(s) not released by another job yet; retry 1 of 5 in 60s". If no retry is left, the worker waits up to 15 minutes for the other job, or not at all while that job is paused. |
 | **Up to date**: "Keeping Plex's intro" (or credits), "Keeping Emby's intro" | The server is set to **Keep Plex's** or **Keep Emby's** and shows its own markers of that type. Switch it to **Use this app's markers** if you want this app's. The next job that checks the file writes them. |
 | **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Unlock it to get the server's own back. |
 | Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, but Emby's Skip Credits always skips to the end. Nothing to fix. |
@@ -1353,9 +1476,9 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Skipped**: "This file is excluded on this server" | The file matches one of that server's exclude paths. Remove the exclusion if it's wrong. |
 | **Failed**: "This file is Emby item 55, another version of item 53; markers not written" | The job found another version's item for this file. Check how Emby grouped this item's versions. |
 | **Failed**: "Couldn't read this server's saved settings (…)" | Check the config volume and the log. The next job tries again. |
-| **Failed**: "Plex's database was busy (held by another program) for N s; this job tries again in a few minutes" | The job's retry writes it. A file still refused after the last retry stays **Failed**, and Check servers tries it again the next day. |
+| **Failed**: "Plex's database was busy (held by another program) for N s; this job tries again in a few minutes" | The job's retry writes it. The log says "N file(s) not written to Plex's busy database yet; retry 1 of 5 in 60s". A file still refused after the last retry stays **Failed**, and Check servers tries it again the next day. |
 | Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. Check the server's path mappings and that the disk is mounted. |
-| **Not Found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
+| **Not Found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
 | Job warning: "TheIntroDB's daily lookup limit was reached: N files were checked without it…", or a file reason ending "…; TheIntroDB not checked (daily limit reached)" | The daily limit ran out partway through the job. After 00:00 UTC, run an Intro & Credits job or create a schedule. Add your own TheIntroDB API key for a higher limit. |
 | Evidence detail: "Couldn't read this server's plugins, so its markers aren't used" | A Jellyfin or Emby server's plugin list couldn't be read. Its markers are read again on a later job. |
 | Evidence detail: "Markers on this server look imported from …; not a second opinion for that database" | That server's markers came from a plugin that imports a skip database, so they don't confirm that database's own answer. Expected. |
@@ -1403,6 +1526,9 @@ your GPU:
 | NVIDIA | Needs a Vulkan driver. See the warning below. |
 | AMD Radeon | Untested. |
 | CPU only | No hardware Vulkan, so previews come out with a green and purple tint. |
+
+The container re-adds DRI symlinks that NVIDIA's runtime hides from an Intel iGPU, and on hosts with two GPUs it retries up
+to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan probe retries are these.
 
 > [!IMPORTANT]
 > NVIDIA users: set `NVIDIA_DRIVER_CAPABILITIES=all` (or include `graphics`).
@@ -1483,7 +1609,7 @@ against them rather than lose data. To revert from a release that changed the se
 >
 > The older version also runs each Intro & Credits schedule as a full preview scan on every tick. While the newer version is
 > still running, open **Automation → Schedules** and delete (or disable) every schedule with the **Intro & Credits** badge.
-> Editing `schedules.json` by hand isn't enough. Then keep the current `schedules.json`: in step 2, don't restore a
+> Editing `schedules.json` by hand isn't enough, because the older version also starts the jobs stored in `scheduler.db`. Then keep the current `schedules.json`: in step 2, don't restore a
 > `schedules.json` backup from before that change, or the schedules come back.
 >
 > An older version can't open the Intro & Credits database after it was upgraded and logs "markers.db was created by a newer

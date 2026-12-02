@@ -557,7 +557,7 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                 logger.info(
                     "WSL2 detected: only NVIDIA GPUs work here (through CUDA passthrough). "
                     "Detection is less reliable than on a native Linux host. "
-                    "Turn off Intel and AMD GPUs in {}.",
+                    "Turn off Intel and AMD GPUs in {}. If GPU jobs misbehave, run the container on Linux.",
                     gpu_settings_hint(),
                 )
             for g in smi_gpus:
@@ -684,7 +684,7 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                         logger.warning(
                             "WSL2 detected and the GPU vendor couldn't be identified, so it is treated as NVIDIA "
                             "because nvidia-smi worked. Only NVIDIA GPUs work under WSL2. "
-                            "Turn off Intel and AMD GPUs in {}.",
+                            "Turn off Intel and AMD GPUs in {}. If GPU jobs misbehave, run the container on Linux.",
                             gpu_settings_hint(),
                         )
                 else:
@@ -702,7 +702,7 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                             logger.warning(
                                 "CUDA hardware-decode works on this GPU but the vendor couldn't be confirmed, so it is "
                                 "treated as NVIDIA. Only NVIDIA GPUs work under WSL2. "
-                                "Turn off Intel and AMD GPUs in {}.",
+                                "Turn off Intel and AMD GPUs in {}. If GPU jobs misbehave, run the container on Linux.",
                                 gpu_settings_hint(),
                             )
                             # Fall through to normal NVIDIA processing
@@ -930,7 +930,7 @@ def _detect_macos_gpus() -> list[tuple[str, str, dict]]:
     else:
         logger.warning(
             "Apple VideoToolbox hardware-decode test failed on this Mac. "
-            "Previews are made on the CPU instead. "
+            "Previews are made on the CPU instead, which is slow on large libraries. "
             "Fix: confirm `ffmpeg -hwaccels` lists 'videotoolbox' on this machine, "
             "and that you're not running ffmpeg under Rosetta. See {} for details.",
             gpu_details_hint(),

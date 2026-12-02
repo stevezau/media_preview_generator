@@ -616,7 +616,7 @@ class EmbyServer(EmbyApiClient):
             ),
             "disable_body": (
                 "Emby will stop watching for new files. Files imported by Sonarr or Radarr won't show up in "
-                "Emby, or get previews, until a manual scan runs."
+                "Emby, or get previews, until a manual scan runs. You can turn it back on."
             ),
         },
     }

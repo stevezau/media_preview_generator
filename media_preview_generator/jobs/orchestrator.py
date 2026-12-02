@@ -1069,8 +1069,8 @@ def _run_full_scan_multi_server(
         # library type that filters to no Movies/Episodes. Surface it loudly.
         logger.warning(
             "Scanned {} server(s){} and found no items. Check that the libraries still exist "
-            "(use Refresh libraries on the Servers page), that the token can see them, and that the "
-            "server has finished its own scan.",
+            "(use Refresh libraries on the Servers page), that the token can see them, that the "
+            "server has finished its own scan, and that the libraries hold movies or episodes.",
             len(candidates),
             f" for libraries {', '.join(str(i) for i in library_ids)}" if library_ids else "",
         )
@@ -2291,7 +2291,7 @@ def run_processing(
         return None
     except Exception:
         logger.exception(
-            "This job stopped on an unexpected error (details above). Please report it at "
+            "This job stopped on an unexpected error (details above). Other jobs keep running. Please report it at "
             "https://github.com/stevezau/media_preview_generator/issues."
         )
         raise

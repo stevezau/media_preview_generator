@@ -97,7 +97,7 @@ If they don't match, the tiles stay on disk but Jellyfin can't see them until th
 ### Store trickplay off the media drive  <a id="jellyfin-config-folder"></a>
 *Jellyfin only. Shown when the server's **Store trickplay off the media drive** is on.*
 
-The app writes trickplay into Jellyfin's data folder (`<config>/data/trickplay/...`) instead of next to each video, the way Plex keeps its previews. This keeps the media drive clean and works with media mounted read-only.
+The app writes trickplay into Jellyfin's data folder (`<config>/data/trickplay/<first two characters of the item id>/<item id>/<width> - 10x10/`) instead of next to each video, the way Plex keeps its previews. This keeps the media drive clean and works with media mounted read-only.
 
 It needs all of these:
 
@@ -171,7 +171,7 @@ Both servers have a daily **Generate Trickplay Images** task (3 AM by default) t
 ## Server trickplay options  <a id="trickplay-options"></a>
 *Jellyfin only.*
 
-Jellyfin's server-wide trickplay options (tile width, tile height, interval and resolution widths) must match the values this app writes. If they differ, previews appear to load but render wrongly. **Sync options** changes them to match. It is safe to click again.
+Jellyfin's server-wide trickplay options (tile width, tile height, interval and resolution widths) must match the values this app writes. If they differ, previews appear to load but render wrongly. **Sync options** changes them to match. It sets only tile width, tile height and interval, and adds this app's width at the front of Jellyfin's list of resolution widths if it is missing. Other options are left as they are. It is safe to click again.
 
 ---
 

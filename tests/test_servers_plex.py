@@ -3115,7 +3115,7 @@ class TestPlexMarkerAgentReadiness(_MarkerReadinessHarness):
                 {"state": "unreachable"},
                 "The Plex database node isn't answering",
                 "can't be reached",
-                "Markers wait here until it answers again.",
+                "Markers wait here until it answers again. Nothing is lost.",
             ),
             (
                 {"state": "rejected"},
@@ -3142,7 +3142,7 @@ class TestPlexMarkerAgentReadiness(_MarkerReadinessHarness):
                 {"state": "connected"},
                 "The Plex database node isn't answering",
                 "can't be reached",
-                "Markers wait here until it answers again.",
+                "Markers wait here until it answers again. Nothing is lost.",
             ),
         ],
         ids=[

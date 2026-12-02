@@ -10,6 +10,8 @@ There are two kinds:
 | Worker node | Lend a GPU or CPU for previews, Intro & Credits detection and loudness. | Any machine that can read your media. |
 | Plex database node | Get markers, chapter thumbnails, loudness and Library Health counts into a Plex that runs on another machine. | The machine Plex runs on. |
 
+The Plex database node image is named `plex-marker-agent`, and its release tags are `marker-agent-v*`. An existing install keeps working.
+
 Overview with screenshots: [Remote nodes](https://mediapreviewgenerator.dev/remote-nodes/).
 
 ## Worker node

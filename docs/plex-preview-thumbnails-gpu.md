@@ -19,7 +19,7 @@ Plex makes preview thumbnails inside Plex Media Server, on the CPU. It documents
 1. Limit it to the libraries that need it. Preview generation can be turned off per library, in the advanced settings when you create or edit the library. Home videos and rarely watched libraries may not need previews.
 2. Keep key-frame-only extraction on. `GenerateBIFKeyframesOnly` "greatly speeds up processing and reduces CPU usage" and is on by default. Check that nobody turned it off.
 3. Raise the frame interval. `GenerateBIFFrameInterval` sets the seconds between thumbnails. Going from 2 to 5 or 10 means far fewer frames and coarser scrubbing.
-4. Don't turn on "as a scheduled task and when media is added" right before a big import.
+4. Don't turn on "as a scheduled task and when media is added" right before a big import. Plex's other choices are "never" and "as a scheduled task".
 
 Both settings in steps 2 and 3 are hidden settings. They live in `Preferences.xml` on Linux, the registry on Windows and a `.plist` file on macOS. Restart Plex after changing them. Plex documents them in [Advanced, Hidden Server Settings](https://support.plex.tv/articles/201105343-advanced-hidden-server-settings/), last modified 8 December 2022, so they may behave differently on a current release.
 
@@ -34,7 +34,7 @@ Pass the GPU through to the container:
 - NVIDIA: `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES=all`. Use `all`, not `compute,video,utility`: Dolby Vision Profile 5 thumbnails need the `graphics` capability that `all` includes ([HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md)).
 - Intel or AMD: `--device /dev/dri`.
 
-The full `docker run` and Compose files, Unraid, `/dev/dri` permissions, and what works on Windows, macOS and with no GPU are in [Getting started](getting-started.md#gpu-acceleration). A GPU in another machine joins as a [worker node](remote-nodes.md).
+The full `docker run` and Compose files, Unraid, `/dev/dri` permissions, and what works on Windows, macOS and with no GPU are in [Getting started](getting-started.md#gpu-acceleration). A GPU in another machine joins as a [worker node](remote-nodes.md). You can also run the whole app there, if it can reach Plex over the network and has the Plex config folder mounted read-write.
 
 ### What Plex needs
 
@@ -51,7 +51,7 @@ Then open `http://YOUR_IP:8080`, sign in with the access token saved in `auth.js
 2. Start a job and watch the **Workers** panel on the Dashboard. A yellow **CPU fallback** badge means no GPU could do that file, so the CPU did. The job log says why ([CPU fallback](guides.md#automatic-gpu--cpu-fallback)).
 3. On the host, `nvidia-smi` lists the processes using an NVIDIA GPU, and `intel_gpu_top` (from `intel-gpu-tools`) shows Intel video engine load.
 
-Before a full library, use **Process a file or folder** on the Dashboard to process one movie or episode. Open its **Job details** to see each server's result, then scrub the same video in Plex. For a separate GPU machine, check the mounts in [Offload preview generation](multi-server.md#offload-preview-generation-to-another-machine) first.
+Before a full library, use **Process a file or folder** on the Dashboard to process one movie or episode. Open its **Job details** to see each server's result (**Open logs and files** shows the saved result or error for each file), then scrub the same video in Plex. For a separate GPU machine, check the mounts in [Offload preview generation](multi-server.md#offload-preview-generation-to-another-machine) first.
 
 ### Tuning
 
@@ -62,5 +62,6 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 
 ### Limits
 
+- It runs only in Docker and is used through its web UI. There is no command line ([Getting started](getting-started.md#prerequisites)).
 - File and folder jobs and path-based webhooks can make previews before Plex scans a file, including while Plex is offline. Plex has to scan the file before it can serve the preview, so new files are retried ([generation without waiting for Plex](multi-server.md#plex-generation-without-waiting-for-plex), [retry queue](multi-server.md#slow-backoff-retry-queue)).
-- GPU acceleration applies to previews. Optional [chapter thumbnails](guides.md#plex-chapter-thumbnails) use the CPU and are off by default.
+- GPU acceleration applies to previews. Optional [chapter thumbnails](guides.md#plex-chapter-thumbnails) use the CPU, are off by default and support Plex 1.43.4.x or 1.43.5.x.

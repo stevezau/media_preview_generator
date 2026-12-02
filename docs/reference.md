@@ -172,7 +172,7 @@ to it. A Plex database node opens Plex's database for a Plex on another machine 
 | Field | Rules |
 |---|---|
 | `id` | Set by the app. Worker group members (`node`) and Plex servers (`markers.plex.agent.node_id`) refer to it. |
-| `node_uid` | The id the machine reported last. Set by the app, not posted. |
+| `node_uid` | The id the machine reported last. Set by the app, not posted. Each request to a Plex database node names it, so a different machine answering at the same address and key refuses the request and writes nothing. |
 | `name` | 1-80 characters, no line breaks, tabs or hidden characters. Unique: names that look the same (`Café`, `CAFÉ`) count as one. |
 | `url` | `http` or `https` address, for example `http://nuc.lan:9494`. A trailing `/` is dropped and the scheme and host are lower-cased. `400` for a query string, fragment, user name, password or an unusable host name. |
 | `key` | The node's key: its `NODE_KEY`, or the key it printed in its log on first start. Up to 200 printable ASCII characters, no spaces. Never returned or logged. Posting `****`, or leaving it out, keeps the stored key. |
@@ -232,9 +232,9 @@ These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`
 | `loudness_nice_level` | Processing → Job execution → Loudness analysis nice level | `10` | How far loudness analysis FFmpeg yields the CPU to previews and Intro & Credits detection. 0-19. `0` runs at the same priority. Applies to the next file analysed, on worker nodes too. |
 | `webhook_retry_count` | Processing → Retry policy → Retry count | `5` | Attempts for files a server hasn't indexed yet. 0-10. `0` turns retries off. |
 | `webhook_retry_delay` | Processing → Retry policy → Initial retry delay | `30` | Base delay in seconds. 10-300. At 30, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. |
-| `auto_requeue_on_restart` | Processing → Restart recovery | `true` | Restart jobs a restart interrupted. |
+| `auto_requeue_on_restart` | Processing → Restart recovery | `true` | Restart jobs a restart interrupted. Jobs waiting for worker capacity come back after a restart whatever this is set to. It only controls jobs that were running. |
 | `requeue_max_age_minutes` | Processing → Restart recovery → Max requeue age | `720` | Interrupted jobs older than this are marked failed. 5-1440. |
-| `scan_workers` | Processing → Library scanning → Files checked at once | `0` (Auto) | Full library jobs: how many files are checked in parallel for an existing preview. `0` = Auto (`max(32, workers)`). Otherwise 1-256. Lower it on a single spinning disk. |
+| `scan_workers` | Processing → Library scanning → Files checked at once | `0` (Auto) | Full library jobs: how many files are checked in parallel for an existing preview. This is light disk reading and adds no FFmpeg or GPU load. `0` = Auto (`max(32, workers)`). Otherwise 1-256. Lower it on a single spinning disk. |
 | `thumbnail_interval` | Processing → Thumbnails | `10` | Seconds between preview images. 1-60. |
 | `thumbnail_quality` | Processing → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
 | `tonemap_algorithm` | Processing → Thumbnails → HDR tone mapping | `hable` | `hable`, `reinhard`, `mobius`, `clip`, `gamma` or `linear`. |
@@ -342,6 +342,8 @@ These are not copied to settings.json and stay in effect:
 | `CONFIG_BACKUP_MAX_AGE_DAYS` | `0` | Drop snapshots older than this many days (`0` = off), until you set it in **Settings → Backups**. 0-365. |
 
 Docker starts the web server (gunicorn) on `WEB_PORT`.
+
+For development only: `DEV_RELOAD=true` starts gunicorn with live reload. `MEDIA_PREVIEW_TEXTDET_MODEL` and `MEDIA_PREVIEW_TEXTREC_MODEL` override the paths of the on-screen credit text models (defaults `/app/models/ch_PP-OCRv4_det_infer.onnx` and `/app/models/latin_PP-OCRv5_rec_mobile.onnx`).
 
 ### Reverse proxy sign-in (AUTH_METHOD=proxy)
 
@@ -494,6 +496,8 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
   how far before the end a movie's credits may start.
 - Changing the window decides files again.
 
+An old `publish_when` key in a saved or posted `markers` block is ignored.
+
 How the sources are weighed against each other is in the [Intro & Credits guide](guides.md#intro--credits). To refresh
 answers after an update, run **Find markers** again.
 
@@ -578,17 +582,19 @@ Intro & Credits jobs have `kind` `intro_credits` and share the queue, priorities
 | `retry_attempt` | int | Present on a retry job: which retry (from 1). |
 | `verify` | bool | Present on a verify job: the delayed check of files published after they were replaced. |
 | `reconcile` | bool | Present on a Check servers job. |
+| `retry_not_before` | ISO-8601 timestamp | On a job queued to wait (a retry or verify job): when it is due. It survives a restart. |
+| `paused_by_schedule` | bool | Set when a schedule's stop time paused the job. That schedule's next start, or **Run now**, resumes it. |
 
 Retries cover files not yet on disk, not yet in a server's library, or on a Plex whose Plex Pass check didn't answer.
 They use `webhook_retry_count` and `webhook_retry_delay`, with at most 500 files per retry job. A job that publishes to
-replaced files also queues one verify job ("Verify: …"), unless `webhook_retry_count` is `0`. A job that finishes with a
+replaced files also queues one verify job ("Verify: …"), unless `webhook_retry_count` is `0`. Only jobs for files a sender gave (webhooks and retries) queue one, not manual, Inspector or library jobs. A job that finishes with a
 failed read-back of a server warns `Couldn't check what N file(s) show on <server>`. A job where an online source's daily
 budget ran out warns once per source and queues no retry for it. The next run asks that source again.
 
 **Check servers** (`reconcile: true`, `source: "reconcile"`, named "Intro & Credits · Check servers") is created by
 `POST /api/markers/reconcile` and by a built-in daily job (04:30 by default) while Intro & Credits is on anywhere. It
 waits while processing is paused. Its priority is LOW unless the request sets one. Only one runs or waits at a time:
-asking again returns that job. It reads back the items this app published on each enabled server with Intro & Credits on,
+asking again returns that job. Items whose last publish failed aren't read back. Their files are listed 1 day after the failure, then 2, 4, 8 and 16 days after each retry that fails, with at most 5 retries per failure. A success starts the count over. It reads back the items this app published on each enabled server with Intro & Credits on,
 and queues the files whose markers are missing, replaced or changed, at most 500 files per run. When more wait, the job
 warns "N more changed file(s) are checked on a later run". Other warnings: `Skipped <server>: <reason>`,
 `Couldn't check <server>`, `Couldn't check <server>: no connection to it`, `Couldn't read what N item(s) show on <server>`.
@@ -1085,7 +1091,7 @@ or start work. Available during initial setup. After setup it needs the access t
 }
 ```
 
-`path_mappings` is optional and defaults to an empty list. Windows drive and UNC source paths can be mapped to container
+`path_mappings` is optional and defaults to an empty list. `plex_prefix` is accepted as another name for `remote_prefix`. Windows drive and UNC source paths can be mapped to container
 paths. The resolved path must stay within `MEDIA_ROOT`, symlinks included.
 
 **Response:** `200` with `input_path`, `local_path`, `mapping_applied`, `exists`, `is_file` and `readable`. A missing file
@@ -1253,6 +1259,8 @@ All use the normal session or access token authentication and are also available
 | PUT | `/api/worker-groups` | Replace the complete group list with `{"groups":[...],"revision":N}`. `400` for an invalid configuration. `409` when another change advanced the revision: reload and reconcile before resubmitting. |
 | POST | `/api/worker-groups/{id}/scale` | Atomic saved adjustment: exactly `{"delta":1}`, `{"delta":-1}` or `{"enabled":true/false}`. `delta` works on single-member groups. On a group with several members it returns `409` (use the member route). `404` for an unknown group, `400` for an invalid action or capacity limit. |
 | POST | `/api/worker-groups/{id}/members/{member_id}/scale` | Add or remove one worker on one device: exactly `{"delta":1}` or `{"delta":-1}`. `404` for an unknown group or member, `409` when the group is disabled, `400` outside 1-64 workers or past a capacity limit. |
+
+A group sent without `members` but with `resource`, `device`, `count` and `job_types` is read as one member. When `members` is also sent, a group-level field that disagrees with the only member is refused with `400`.
 
 For example, after loading revision 3, replace the configuration with one group that runs previews on a GPU and loudness
 on the CPU overnight:
@@ -1616,9 +1624,11 @@ Per-server details are in [Multi-server](multi-server.md).
 | POST | `/api/servers/{id}/plex-loudness-analysis` | Plex only. The recommended **Set to Never** fix, with a confirmation dialog in Setup Health. Body `{}`. Affects Plex's native analysis in every library, including music. Existing measurements are kept. Needs the loudness switch on, eligible selected video libraries, CPU loudness hours outside the pause schedule and a fresh successful writer-readiness check. `409` when the server is disabled, the selection is empty, no eligible CPU hours exist or the writer is unavailable. `400` for a non-Plex server or loudness off. `404` for an unknown server. Check `ok` in the response even on `200`, because Plex can refuse the update. |
 | POST | `/api/servers/{id}/plex-loudness-library-analysis` | Plex only. Setup Health's **Turn off in this app's libraries** fix, offered when Plex has libraries this app doesn't measure. Body `{library_ids: [...]}`, each one of this app's selected loudness libraries. Same requirements and status codes as the row above, plus `400` when `library_ids` is empty or names a library outside the selection. Music and other libraries keep Plex's own analysis. |
 | POST | `/api/servers/{id}/previews-readiness/dismiss` and `/undismiss` | Hide or show again one recommended Setup Health check. Body `{"check_id": "..."}`. Stored in the server's `health_dismissals`. |
-| GET | `/api/bif/servers/{id}/search?q=<query>` | One server's preview search. Returns `preview_kind` (`bif` or `trickplay`) per result. Limited to 10 per minute. The Inspector searches every server through `GET /api/media/search`. |
+| GET | `/api/bif/servers/{id}/search?q=<query>` | One server's preview search. Returns up to 15 results, each `{title, type, year, media_file, preview_path, preview_kind, preview_exists}`. `preview_kind` is `bif` (Plex, Emby) or `trickplay` (Jellyfin). Limited to 10 per minute. The Inspector searches every server through `GET /api/media/search`. |
 | GET | `/api/bif/trickplay/info?server_id=...&path=...` | Parse a Jellyfin trickplay manifest and report sheet metadata. |
 | GET | `/api/bif/trickplay/frame?server_id=...&sheets_dir=...&index=N&tile_width=10&tile_height=10` | One thumbnail JPEG sliced from a trickplay tile sheet. |
+
+Sign-in flows for scripts. Emby: `POST /api/servers/auth/emby/password` with `{"url","username","password"}` returns `{"access_token","user_id","server_id"}`. Put those into the `auth` block of `POST /api/servers` with `method` `password`, or skip the call and use `{"method": "api_key", "api_key": "..."}`. Jellyfin password works the same way at `/api/servers/auth/jellyfin/password`. Jellyfin Quick Connect (an admin must turn it on): `initiate` with `{"url"}` returns `{"code","secret"}`. Show the code to the user. `poll` with `{"url","secret"}` returns `{"authenticated": false}` until approved, then `true`. `exchange` with `{"url","secret"}` returns `{"access_token","user_id",...}`. Save with `auth.method` `quick_connect`.
 
 `GET /api/servers/{id}/previews-readiness` returns
 `{vendor, overall_ok, sections: [{id, title, docs_anchor, ok, severity, checks: [{id, label, docs_anchor, tooltip, ok, severity, current, recommended, actions: {enable?, disable?}, reason, meta}]}]}`.
@@ -1711,6 +1721,8 @@ readiness), `source`, `source_note`, `state`, `note` and `streams`. `state` is `
 `codec`, `language`, `channels`, `title`, `default`, and a result with `state`, `note`, `analysis_version`,
 `normalization_available`, `integrated_lufs`, `true_peak_dbtp`, `lra_lu`, `threshold_lufs` and `gain_offset_db`.
 Measurements are finite JSON numbers or `null`. Silence and very short tracks use the strings `"-inf"` and `"inf"`.
+
+`available` means Plex reports measurements. It doesn't prove Plex measured a replacement file of the same size at the same path. Plex's own values show even when loudness is off in this app.
 
 `400` when `path` isn't an absolute path inside the media folder.
 

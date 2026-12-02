@@ -550,7 +550,7 @@ function connectSocket() {
         loadWorkerStatuses();
         removeActiveJob(job.id);
         if (!_isUserVisibleJob(job)) return;
-        showToast('Job failed', job.error || `Job ${job.id.substring(0, 8)} failed. Open the job logs for the reason.`, 'danger');
+        showToast('Job failed', job.error ? `Job ${job.id.substring(0, 8)}: ${job.error}` : `Job ${job.id.substring(0, 8)} failed. Open the job logs for the reason.`, 'danger');
         showNotification('Job failed', job.error || 'Open the job logs for the reason.', 'error');
     });
 
@@ -4845,7 +4845,7 @@ async function checkConfigHealth() {
     });
     (data.media_mount_issues || []).forEach((m) => {
         const msg = m.issue === 'empty'
-            ? `The folder ${m.path} is empty inside the container. The share may not be mounted. Previews for files on it will fail as "missing on disk".`
+            ? `The folder ${m.path} is empty inside the container. The share may not be mounted, or the container started before it was. Mount the share, then restart the container. Previews for files on it will fail as "missing on disk".`
             : `The folder ${m.path} doesn't exist inside the container. Check the volume mount and the path mapping on the Servers page.`;
         cards.push(`
             <div class="alert alert-warning d-flex align-items-start mb-2" role="alert">

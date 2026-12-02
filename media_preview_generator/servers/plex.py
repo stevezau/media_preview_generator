@@ -348,12 +348,12 @@ class PlexServer(MediaServer):
         except requests.exceptions.Timeout:
             return ConnectionResult(
                 ok=False,
-                message=timed_out_message("Plex", url),
+                message=timed_out_message("Plex", url, int(getattr(self._config, "plex_timeout", 10) or 10)),
             )
-        except requests.exceptions.ConnectionError:
+        except requests.exceptions.ConnectionError as e:
             return ConnectionResult(
                 ok=False,
-                message=unreachable_message("Plex", url),
+                message=unreachable_message("Plex", url, e),
             )
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code if e.response is not None else None

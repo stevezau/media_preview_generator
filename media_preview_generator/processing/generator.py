@@ -52,7 +52,14 @@ from loguru import logger
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
 from ..shutdown import is_shutting_down
-from ..utils import cpu_workers_hint, debug_logging_hint, gpu_details_hint, is_node_mode, working_folder_hint
+from ..utils import (
+    JOB_CONTINUES,
+    cpu_workers_hint,
+    debug_logging_hint,
+    gpu_details_hint,
+    is_node_mode,
+    working_folder_hint,
+)
 from .ffmpeg_runner import (
     GPU_CANT_DECODE_LINE,
     GPU_CANT_DECODE_VERDICT,
@@ -654,7 +661,7 @@ def gpu_fallback_announcement(kind: str, video_file: str) -> str:
         return f"FFmpeg was stopped by a signal on the GPU for {video_file}."
     if kind == FALLBACK_HWACCEL:
         return f"The GPU's decoder or filters failed on {video_file}."
-    return f"Hardware acceleration could not handle the codec for {video_file}. The GPU doesn't support it."
+    return f"Hardware acceleration could not handle the codec for {video_file}. The GPU doesn't support it, so another device takes over. No action needed."
 
 
 def gpu_fallback_advice(kind: str) -> str:
@@ -2195,18 +2202,22 @@ def generate_images(
                         else "See the dashboard notification center for steps to enable Vulkan."
                     )
                     logger.warning(
-                        "{} is Dolby Vision profile 5, which needs a GPU with working Vulkan. "
+                        "{} is Dolby Vision profile 5 (HDR format: {}, transfer: {}), which needs a GPU with working Vulkan. "
                         "No working Vulkan device was found (detected device: {!r}), so its thumbnails will "
                         "come out green and purple. It is still processed. {}",
                         video_file,
+                        hdr_fmt,
+                        transfer,
                         vk_device,
                         how_to_fix,
                     )
                     dv5_software_fallback = True
                 else:
                     logger.info(
-                        "Dolby Vision profile 5 detected for {}. Using libplacebo tone mapping.",
+                        "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using libplacebo tone mapping.",
                         video_file,
+                        hdr_fmt,
+                        transfer,
                     )
                     use_libplacebo = True
                     # Pick the DV5 filter chain based on GPU vendor.
@@ -2262,8 +2273,11 @@ def generate_images(
                 # by default, so the standard zscale/tonemap chain works
                 # correctly.  This avoids all libplacebo/RPU complexity.
                 logger.info(
-                    "Dolby Vision with an HDR10/HLG base layer detected for {}. Tone mapping the base layer.",
+                    "Dolby Vision with an HDR10/HLG base layer detected for {} (HDR format: {}, transfer: {}). "
+                    "Tone mapping the base layer.",
                     video_file,
+                    hdr_fmt,
+                    transfer,
                 )
             # For both DV-with-fallback (above) and non-DV HDR, use
             # the zscale/tonemap chain.  Skip for DV5 software fallback:
@@ -2529,7 +2543,7 @@ def generate_images(
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_retry = True
         logger.warning(
-            "Fast keyframe-only decode produced no thumbnails for {}. Retrying with a full decode (slower).",
+            "Fast keyframe-only decode produced no thumbnails for {}. Retrying with a full decode (slower). This is automatic. No action needed.",
             video_file,
         )
         # Clean up any partial files from first attempt (no need to rename if we're retrying)
@@ -2672,7 +2686,7 @@ def generate_images(
             )
             logger.warning(
                 "{} for {}. Retrying with simpler filters that skip tone mapping. "
-                "Thumbnails may come out with the wrong colors.",
+                "This is automatic. No action needed. Thumbnails may come out with the wrong colors.",
                 diag_label,
                 video_file,
             )
@@ -2730,7 +2744,7 @@ def generate_images(
                     # Already on CPU: no further fallback available without remuxing/bitstream filtering.
                     logger.error(
                         "{} for {}: the GPU and the CPU both failed, even with simpler filters. "
-                        "The file is skipped. Try a newer FFmpeg, or remux the file "
+                        "The file is skipped. " + JOB_CONTINUES + " Try a newer FFmpeg, or remux the file "
                         "with `ffmpeg -i input -map 0 -c copy -bsf:v hevc_metadata=remove_dovi=1 output` to "
                         "strip the Dolby Vision data.",
                         diag_label,
@@ -2775,7 +2789,7 @@ def generate_images(
             logger.warning(
                 "{} failed on the CPU too (exit code {}). It is skipped. The file is probably damaged "
                 "or uses a codec this FFmpeg can't read. Try playing it in a media player. "
-                "If it plays, FFmpeg may need an upgrade.",
+                "If it plays, FFmpeg may need an upgrade. " + JOB_CONTINUES,
                 video_file,
                 rc,
             )
@@ -2861,7 +2875,7 @@ def generate_images(
                 logger.error(
                     "FFmpeg produced no preview frames for {}: {}. The file may be damaged or use a codec "
                     "this FFmpeg can't read. Try playing it in a media player, then {} to see FFmpeg's "
-                    "own output. The file is skipped.",
+                    "own output. The file is skipped. " + JOB_CONTINUES,
                     video_file,
                     reason,
                     debug_logging_hint(),
@@ -2980,7 +2994,8 @@ def generate_bif(
     except PermissionError as e:
         logger.error(
             "Can't read the temporary thumbnails folder {}: permission denied ({}). "
-            "Check that the user running this app can read it (in Docker, check PUID/PGID). The file is skipped.",
+            "Check that the user running this app can read it (in Docker, check PUID/PGID). The file is skipped. "
+            + JOB_CONTINUES,
             images_path,
             e,
         )
@@ -3006,7 +3021,7 @@ def generate_bif(
             "Can't write the preview file {}: permission denied ({}). "
             "The user running this app needs write access to {}. In Docker, check that the "
             "Plex config volume is mounted read-write and PUID/PGID match the folder's owner. "
-            "The file is skipped.",
+            "The file is skipped. " + JOB_CONTINUES,
             bif_filename,
             e,
             os.path.dirname(bif_filename),
@@ -3033,7 +3048,7 @@ def generate_bif(
                     logger.error(
                         "Can't read a thumbnail file {}: permission denied ({}). "
                         "Check that the user running this app can read {} (in Docker, check PUID/PGID). "
-                        "The file is skipped.",
+                        "The file is skipped. " + JOB_CONTINUES,
                         os.path.join(images_path, image),
                         e,
                         images_path,
@@ -3056,7 +3071,7 @@ def generate_bif(
                     logger.error(
                         "Can't read a thumbnail file {}: permission denied ({}). "
                         "Check that the user running this app can read {} (in Docker, check PUID/PGID). "
-                        "The file is skipped.",
+                        "The file is skipped. " + JOB_CONTINUES,
                         os.path.join(images_path, image),
                         e,
                         images_path,

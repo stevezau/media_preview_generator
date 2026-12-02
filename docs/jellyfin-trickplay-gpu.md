@@ -46,7 +46,7 @@ Movie (2010).trickplay/
         1.jpg
 ```
 
-Jellyfin adopts these tiles as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same tiles go into Jellyfin's config folder instead. Details are in [Per-vendor output formats](multi-server.md#per-vendor-output-formats).
+Jellyfin adopts these tiles as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same tiles go to `<Jellyfin config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` in Jellyfin's config folder instead. Details are in [Per-vendor output formats](multi-server.md#per-vendor-output-formats).
 
 What that needs:
 
@@ -89,6 +89,7 @@ Install Jellyfin's **Webhook** plugin. Add a Generic destination pointing at `ht
 
 ## Limits
 
+- It runs only in Docker and is used through its web UI. There is no command line ([Getting started](getting-started.md#prerequisites)).
 - New files are retried while Jellyfin indexes them ([retry queue](multi-server.md#slow-backoff-retry-queue)).
 - It doesn't make chapter thumbnails.
 - Platform limits for GPUs are in [Getting started](getting-started.md#gpu-acceleration).

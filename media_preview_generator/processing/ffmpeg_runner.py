@@ -39,6 +39,7 @@ from loguru import logger
 from ..logging_config import per_file_logger
 from ..utils import (
     FFMPEG_LOG_PREFIX,
+    JOB_CONTINUES,
     dies_with_node,
     gpu_settings_hint,
     is_node_mode,
@@ -767,7 +768,8 @@ def create_ffmpeg_runner(
                 if time.time() - last_progress_time > FFMPEG_STALL_TIMEOUT_SEC:
                     logger.warning(
                         "FFmpeg stopped making progress for {}s on {} and was killed. The file is marked failed. "
-                        "Likely causes are a slow disk or network share, a stuck hardware decoder or a damaged file. "
+                        + JOB_CONTINUES
+                        + " Likely causes are a slow disk or network share, a stuck hardware decoder or a damaged file. "
                         "If it keeps happening on the same file, turn hardware acceleration off in {}.",
                         FFMPEG_STALL_TIMEOUT_SEC,
                         video_file,
@@ -880,7 +882,7 @@ def create_ffmpeg_runner(
                 fix = folder_write_fix(refused)
                 (logger.warning if handed_back else logger.error)(
                     "FFmpeg couldn't write thumbnails for {} to {} {}: {} (exit code {}). None of them are kept. "
-                    "{}, or {}.",
+                    "{}, or {}. " + JOB_CONTINUES,
                     video_file,
                     folder,
                     output_folder,
@@ -893,12 +895,12 @@ def create_ffmpeg_runner(
                 # The file's only failure line: the caller neither reruns it nor logs it again.
                 logger.error(
                     "This file's video can't be decoded by any device (an unknown or protected codec, such as an "
-                    "encrypted track), so it is skipped and not retried on the CPU: {}.",
+                    "encrypted track), so it is skipped and not retried on the CPU: {}. " + JOB_CONTINUES,
                     video_file,
                 )
             else:
                 per_file_logger.info(
-                    "FFmpeg failed while extracting frames from {} (exit code {}: {}). "
+                    "FFmpeg failed while extracting frames from {} (exit code {}: {}). " + JOB_CONTINUES + " "
                     "The FFmpeg lines below usually show the cause (unsupported codec, broken hardware "
                     "acceleration, damaged file, full disk). "
                     "If this keeps happening on the same file, turn hardware acceleration off in {}.",

@@ -78,12 +78,12 @@
                         </div>
                         <div class="sm-fld">
                             <label class="sm-lab" for="addNodeKey">Key
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The NODE_KEY you set, or the key the node prints on first start."><i class="bi bi-info-circle"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The NODE_KEY you set, or the key the node prints on first start. On Windows the installer prints it. This app does not write the key to its logs."><i class="bi bi-info-circle"></i></button>
                             </label>
                             <input type="password" class="form-control" id="addNodeKey" autocomplete="new-password">
                         </div>
                     </div>
-                    <div class="sm-hint">The node prints its key in its log on first start. On Windows the installer prints it and node.json holds it. This app does not write the key to its logs.</div>
+                    <div class="sm-hint">The node prints its key in its log on first start. On Windows, node.json holds it.</div>
                     <div class="sm-warnline bad d-none" id="addNodeError" role="alert"></div>
                     <div class="sm-card d-none" id="addNodeProbe" role="status"></div>
                 </section>

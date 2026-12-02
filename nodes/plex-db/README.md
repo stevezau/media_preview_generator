@@ -104,6 +104,8 @@ it needs an update. Update the node before the app: a newer node still speaks th
 If loudness reports "Mount a volume at /config", your compose file or `docker run` has no `/config` volume. Add
 `-v plex-db-node-config:/config` (or the compose file's `volumes:` line).
 
+Upgrading from the Plex marker agent: replace the old compose file with this one and run `docker compose up -d`. The service, container name, image and settings stay the same, and an old `.env` with `AGENT_TOKEN` keeps working.
+
 ## Remove
 
 1. In the app, stop using the node: turn off **Plex database** for the server under **Servers → your Plex → Edit →

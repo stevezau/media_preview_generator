@@ -31,7 +31,7 @@ from ..processing.generator import (
     gpu_fallback_advice,
 )
 from ..processing.types import ProcessableItem
-from ..utils import format_display_title, redact_secrets, redacted_traceback
+from ..utils import JOB_CONTINUES, format_display_title, redact_secrets, redacted_traceback
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
     EMPTY_NODE_HARDWARE,
@@ -847,7 +847,7 @@ class Worker:
                         except Exception as fallback_exc:
                             ctx_logger.exception(
                                 "{} also couldn't process {} on CPU after the GPU attempt failed. "
-                                "The file is marked failed. The traceback is above.",
+                                "The file is marked failed. " + JOB_CONTINUES + " The traceback is above.",
                                 self.display_name,
                                 display_name,
                             )
@@ -858,8 +858,7 @@ class Worker:
                     # CPU worker received codec error — unexpected, treat as failure.
                     ctx_logger.error(
                         "CPU worker {} couldn't decode {}: {}. The file may be corrupt or use a codec "
-                        "FFmpeg doesn't support. Marking this file as failed; other items keep "
-                        "processing.",
+                        "FFmpeg doesn't support. The file is marked failed. " + JOB_CONTINUES,
                         self.display_name,
                         display_name,
                         e,
@@ -871,7 +870,9 @@ class Worker:
                 self._give_back(exc, display_name)
             except Exception as exc:
                 ctx_logger.exception(
-                    "{} failed to generate a preview for {}. The file is marked failed. The traceback is above.",
+                    "{} failed to generate a preview for {}. The file is marked failed. "
+                    + JOB_CONTINUES
+                    + " The traceback is above.",
                     self.display_name,
                     display_name,
                 )
@@ -1075,7 +1076,7 @@ class Worker:
             # with its token: masked, and the traceback kept out of the job's own log.
             def _failed(message: str, exc: Exception) -> ItemOutcome:
                 text = redact_secrets(message)
-                logger.error("{} failed on {}: {}", self.display_name, display_name, text)
+                logger.error("{} failed on {}: {}. {}", self.display_name, display_name, text, JOB_CONTINUES)
                 logger.bind(**{JOB_LOG_SKIP: True}).error(
                     "Traceback of {} on {}:\n{}", self.display_name, display_name, redacted_traceback(exc)
                 )

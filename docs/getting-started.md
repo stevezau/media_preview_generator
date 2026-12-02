@@ -71,7 +71,7 @@ Install the app with Docker, connect your servers and choose your GPU. For jobs 
 
 ## Prerequisites
 
-1. Docker on the machine that will run the app.
+1. Docker on the machine that will run the app. The app runs only in Docker and is used through its web UI. There is no command line.
 2. A Plex, Emby or Jellyfin server this container can reach over the network. You can add more than one, in any mix.
 
 ---
@@ -93,7 +93,7 @@ Which servers need the media mounted `:rw`:
 - **Jellyfin, default layout:** yes. Tiles are written next to each video (`<video>.trickplay/`).
 - **Jellyfin, off-media mode:** no. Tiles go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
 
-With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
+With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Regenerate all**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
 
 ---
 
@@ -138,7 +138,7 @@ To choose your own token instead, set `WEB_AUTH_TOKEN` on the container. See [Ac
    - **Server type:** click **Plex**, **Emby** or **Jellyfin**.
      - **Plex:** click **Sign in with Plex**, then **Next**. If plex.tv is blocked, open **Can't reach plex.tv? Enter server details manually**, enter the URL and token, and click **Test connection**.
      - **Emby:** enter the server URL, then choose **Username + Password** or **API Key**. Click **Test connection**, then **Save server**.
-     - **Jellyfin:** enter the server URL, then choose **Quick Connect**, **Username + Password** or **API Key**. For Quick Connect, a Jellyfin admin must have turned it on. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu. Then click **Test connection** and **Save server**.
+     - **Jellyfin:** enter the server URL, then choose **Quick Connect**, **Username + Password** or **API Key**. For Quick Connect, a Jellyfin admin must first turn it on under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu. Then click **Test connection** and **Save server**.
      - **Skip for now** ends the wizard and takes you to **Servers**, where you can add servers later.
    - **Connect** (Plex only): pick the Plex server, then tick the libraries to monitor. Tick none to monitor all. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
    - **Paths:** for Plex, confirm the Plex config folder (usually `/plex` in this container). **Check a real file** confirms this container can read a media file at the path your server reports. Under **Advanced**, add path mappings and excluded paths if you need them.
@@ -290,7 +290,7 @@ Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). 
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](remote-nodes.md) on a Linux machine with the GPU.
 
-**Plex installed on Windows (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails and loudness, run a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex and add it as `http://host.docker.internal:9494`. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
+**Plex installed on Windows (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Windows folder, run a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex and add it as `http://host.docker.internal:9494`. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
 
 ### macOS
 
@@ -370,6 +370,8 @@ Add the mapping in the wizard (**Paths**, **Advanced**) or later in **Servers �
 - **Path in this app:** `/media`
 
 See [Path mappings](reference.md#path-mappings) for more examples.
+
+If you follow the TRaSH Guides, give the Plex container a second path (container path `/server/media/plex/`, host path `/mnt/user/media/plex/`), then point each Plex library at `/server/media/plex/<media-folder>`, for example `/server/media/plex/tv`. Mount the same host path in this container at the same container path and no mapping is needed.
 
 ---
 
