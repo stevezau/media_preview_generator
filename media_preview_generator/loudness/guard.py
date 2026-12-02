@@ -208,9 +208,10 @@ def _verify_streams(server: Any, streams: list[AudioStream]) -> None:
                 if audio.get("canNormalizeLoudness") not in (("0", "1") if silent else ("1",)):
                     raise ValueError(f"Plex hasn't turned on loudness for {track}")
                 for key in ("loudness", "peak", "lra", "threshold", "gainOffset"):
+                    shown, written = audio.get(key), fields.get(f"ln:{key}")
                     try:
-                        same = float(audio.get(key)) == float(fields.get(f"ln:{key}"))
-                    except (TypeError, ValueError):
+                        same = shown is not None and written is not None and float(shown) == float(written)
+                    except ValueError:
                         same = False
                     if not same:
                         raise ValueError(f"Plex shows a different {key} for {track}")
