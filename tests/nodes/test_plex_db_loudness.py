@@ -330,12 +330,31 @@ class TestTheNodeProvesWhichPlexItWrites:
             "Cannot prove this database belongs to the connected Plex server",
         )
 
-    def test_an_untested_plex_version_writes_nothing(self, node, folder):
-        db, _ = _remote(node, _plex(version="1.99.0.1-new"))
+    def test_a_plex_older_than_1_43_4_writes_nothing(self, node, folder):
+        db, _ = _remote(node, _plex(version="1.43.3.1-old"))
         with pytest.raises(PublishError) as ei:
             loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
         assert ei.value.state is Capability.UNSUPPORTED_SCHEMA
+        assert "needs Plex 1.43.4 or newer" in str(ei.value)
         assert _extra(folder, "media_streams", 11) == BEFORE
+
+    def test_a_newer_plex_with_a_changed_database_writes_nothing(self, node, folder):
+        conn = sqlite3.connect(plex_db.plex_db_path(str(folder)))
+        conn.execute("CREATE TRIGGER newer AFTER UPDATE ON media_streams BEGIN SELECT 1; END")
+        conn.commit()
+        conn.close()
+        db, session = _remote(node, _plex(version="1.99.0.1-new"))
+        with pytest.raises(PublishError) as ei:
+            loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
+        assert ei.value.state is Capability.UNSUPPORTED_SCHEMA
+        assert "check for a newer version of this app" in str(ei.value)
+        assert _extra(folder, "media_streams", 11) == BEFORE
+
+    def test_a_newer_plex_with_the_same_schema_is_written(self, node, folder):
+        db, session = _remote(node, _plex(version="1.99.0.1-new"))
+        loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
+        assert "/v1/loudness/write" in session.paths
+        assert _extra(folder, "media_streams", 11) != BEFORE
 
     def test_a_plex_that_cant_say_who_it_is_is_unreachable_and_nothing_is_sent(self, node):
         server = MagicMock()
@@ -375,16 +394,26 @@ class TestAnOlderHelper:
         assert session.paths == ["/v1/ping"]
         assert _extra(folder, "media_streams", 11) == BEFORE
 
-    @pytest.mark.parametrize(("node_version", "refused"), [("1.2.0", True), ("1.2.1", False)])
-    def test_plex_1_43_6_names_the_node_update_it_needs(self, node, folder, monkeypatch, node_version, refused):
+    @pytest.mark.parametrize(
+        ("node_version", "plex_version", "refused"),
+        [
+            ("1.2.0", "1.43.6.11212-fa660d0cd", True),
+            ("1.2.1", "1.43.6.11212-fa660d0cd", False),
+            ("1.2.0", "1.44.0.1-new", True),
+            ("1.2.1", "1.44.0.1-new", False),
+        ],
+    )
+    def test_plex_1_43_6_and_later_names_the_node_update_it_needs(
+        self, node, folder, monkeypatch, node_version, plex_version, refused
+    ):
         monkeypatch.setattr(plex_db_role, "AGENT_VERSION", node_version)
-        db, session = _remote(node, _plex(version="1.43.6.11212-fa660d0cd"))
+        db, session = _remote(node, _plex(version=plex_version))
         if refused:
             with pytest.raises(PublishError) as ei:
                 loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
             assert ei.value.state is Capability.PLUGIN_OUTDATED
             assert str(ei.value).endswith(
-                f"is version {node_version}; loudness analysis for Plex 1.43.6 needs version 1.2.1 or newer. "
+                f"is version {node_version}; loudness analysis for Plex {plex_version[:6]} needs version 1.2.1 or newer. "
                 "Update the node."
             )
             assert "/v1/loudness/write" not in session.paths

@@ -34,7 +34,7 @@ To fix it, correct the URL or credential on the **Connection** tab of **Edit**, 
 
 ## Server version  <a id="version"></a>
 
-Jellyfin must be 10.10 or newer. Older versions don't read the tiles this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4.x, 1.43.5.x or 1.43.6.x**.
+Jellyfin must be 10.10 or newer. Older versions don't read the tiles this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4 or newer**.
 
 ---
 
