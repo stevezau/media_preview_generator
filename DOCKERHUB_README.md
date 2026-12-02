@@ -34,68 +34,55 @@ than one server holds the file, it decodes the file once and writes each server'
 It also finds each file's intro and end credits once and sends the markers to every server that has the file. When it
 isn't sure, it sends nothing. You can add or adjust a marker in the Inspector.
 
-The GPU can be in another machine. Add it as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/); the app keeps the queue and every write.
-
 ## What it looks like
 
-| It finds every server with that file |
+| Dashboard |
 | --- |
-| ![Servers page with one card each for Home Plex, Home Jellyfin and Home Emby, each showing its address and enabled libraries](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/tour-resolve.webp) |
+| ![The Dashboard: three connected servers, GPU and CPU workers making previews with speed and ETA, and the job queue](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/dashboard.webp) |
 
-| One decode per file |
-| --- |
-| ![Workers panel as a table: busy GPU and CPU workers with percent, speed and ETA, idle workers folded into one line, and a worker group on the gpu-box node](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/tour-extract.webp) |
-
-| Each server gets its own format |
+| A finished job: one file, previews on all three servers |
 | --- |
 | ![A completed job's details with the Files tab open: one file marked Generated, with Home Plex, Home Jellyfin and Home Emby listed as its servers](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/tour-publish.webp) |
 
-| It waits for slow servers |
+| Automation: the webhook URL to paste into Sonarr or Radarr |
 | --- |
-| ![The Jobs queue with four rows: Tears of Steel running at 62%, Sintel pending with Retry 2/5 and Retry starting in 4 min, Big Buck Bunny completed, and Elephants Dream pending](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/tour-retry.webp) |
+| ![The Automation page's Sonarr and Radarr card with the Sonarr webhook URL](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/tour-trigger.webp) |
 
 ## Features
 
-### GPU first, CPU when needed
+### Fast previews on your GPU
 
-- NVIDIA, Intel and AMD GPUs on Linux. NVIDIA on Windows through WSL2.
-- Worker groups set each group's devices, job types, worker count and weekly hours. See the [worker guide](https://mediapreviewgenerator.dev/guides/#worker-groups-and-availability).
-- A GPU or CPU on another machine works as a worker node. For a Plex on another machine, including Plex on Windows, a Plex database node opens Plex's database beside Plex. See the [nodes guide](https://mediapreviewgenerator.dev/remote-nodes/).
-- A file one GPU can't decode tries your other GPUs first, then the CPU.
-- When a file's key-frame spacing allows it, the app jumps between key frames instead of decoding every frame.
+NVIDIA, Intel or AMD on Linux, NVIDIA on Windows, or the CPU. If one GPU can't read a file, your other GPUs try, then
+the CPU. HDR and Dolby Vision previews keep their colors (see [HDR](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
 
-### Starts on its own
+### Starts when a file arrives
 
-- Webhooks from Sonarr, Radarr, Sportarr, Tdarr, FileFlows, Plex (Plex Pass), Emby (Premiere) and Jellyfin, or any JSON with a path. Sonarr, Radarr and the three servers can share one URL.
-- Recently added scans and cron or interval schedules.
-- Search your servers by title (a whole show, a movie or one episode), or browse the media folders, and make previews for just those.
-- File and folder jobs and path-based webhooks make previews without waiting for a Plex scan, even while Plex is offline or hasn't indexed the file.
-- While a server indexes a new file, the app retries after 1, 2, 5, 15 and 60 minutes by default. It skips files whose previews are current.
+Sonarr, Radarr, Tdarr and your media server can tell the app about new files. Schedules and the Recently added scan
+catch the rest, or pick a show, movie or folder yourself. See [webhooks and schedules](https://mediapreviewgenerator.dev/guides/).
 
-### One decode for every server
+### One file, every server
 
-- Plex gets a BIF in Plex's config folder. Emby gets a BIF next to the video. Jellyfin gets trickplay tiles next to the video, or in Jellyfin's data folder with the Media Preview Bridge plugin.
-- Setup Health checks each server's settings and offers fixes one library at a time.
-- Filter manual or scheduled jobs by date added, keep the most recent X available TV seasons, or select a movie release-year range. Filters can be combined, and files with current previews are skipped. See the [library scan guide](https://mediapreviewgenerator.dev/guides/#choosing-media-for-a-library-scan).
-- HDR10, HLG and HDR10+ are tone-mapped to the right colors. Dolby Vision profiles 7 and 8 use their HDR10 layer. Profile 5 needs a GPU with a hardware Vulkan driver.
+Plex and Emby get BIF files, Jellyfin gets trickplay. If a server hasn't picked up a new file yet, the app tries again
+a few minutes later. Setup Health checks each server's settings and offers fixes.
 
 ### Skip Intro and Skip Credits
 
-The app finds intros and end credits from the file's chapters, online skip databases (TheIntroDB, IntroDB.app, SkipDB), the season's theme song or the credit roll itself (read on the GPU when that's faster). Then it sends the markers to every server. It is off until you [turn it on](https://mediapreviewgenerator.dev/guides/#turning-it-on) for a server.
-
-- Setup Health checks each server's Intro & Credits setup.
-- Tools → Inspector adjusts, adds and locks a file's markers by hand.
-- Plex needs Plex Pass on the server and for viewers (or their Plex Home). The app runs on the Plex machine, or next to it through a [Plex database node](https://mediapreviewgenerator.dev/guides/#plex-on-another-machine-the-plex-database-node).
-- Jellyfin needs 10.11 or 12.0 and the Media Preview Bridge plugin, the same plugin off-media trickplay uses. Previews alone need Jellyfin 10.10 or newer.
-- Emby needs 4.9 or 4.10 and the Media Preview Bridge for Emby plugin. Skip Intro needs Emby Premiere. Skip Credits doesn't.
+The app finds intros and end credits and sends the markers to each server. Plex needs Plex Pass, Emby needs Premiere
+for Skip Intro, and Jellyfin and Emby need this app's plugin. It is off until you turn it on. See
+[what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
 
 ### Plex loudness
 
-Loudness analysis measures audio tracks on CPU worker groups and stores the results in Plex. It is off until you [turn it on](https://mediapreviewgenerator.dev/plex-loudness-normalization/) for a Plex 1.43.4.x, 1.43.5.x or 1.43.6.x server. It is independent of Intro & Credits.
+Measures each file's audio loudness and stores it in Plex 1.43.4 to 1.43.6, so Plex can even out volume. Off until you
+[turn it on](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
+
+### Use another machine's GPU
+
+Add a GPU in another machine as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/). The app keeps the queue and every write.
 
 ## Where it fits
 
-Plex [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) and [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) write Plex's database, so they need this app on the Plex machine or a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it.
+Plex Skip Intro and Skip Credits markers, [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) and [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) write Plex's database, so they need this app on the Plex machine or a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it.
 
 This app sits next to Sonarr, Radarr and Tdarr and takes over the server's own preview job. Once it runs, the server's own
 generation is the same work done twice. The [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/) tab says which setting to
