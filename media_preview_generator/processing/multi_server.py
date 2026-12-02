@@ -1760,6 +1760,8 @@ def _process_canonical_path_previews(
         registry,
         item_id_by_server=item_id_by_server,
     )
+    # A job pinned to one server still borrows another server's fresh preview of the same file (#441).
+    reuse_sources = publishers
     if server_id_filter:
         # Job/webhook is pinned to a specific server — drop all other publishers
         # so we only publish previews for that server. Avoids the same-named-
@@ -2188,7 +2190,7 @@ def _process_canonical_path_previews(
                     frame_count,
                 )
 
-        if not cache_hit and use_frame_cache and not regenerate and len(publishers) > 1:
+        if not cache_hit and use_frame_cache and not regenerate and len(reuse_sources) > 1:
             _phase("Looking for another server's preview to reuse…")
             # Cross-server BIF reuse: if another publisher (typically
             # Plex) already has a fresh BIF for this canonical_path,
@@ -2199,15 +2201,15 @@ def _process_canonical_path_previews(
             # for staleness so a re-encoded source file still triggers a
             # genuine re-extract.
             #
-            # Gated on len(publishers) > 1 because with a single owning
-            # publisher the all_fresh short-circuit above has already
-            # taken the "reuse the BIF" path; reaching here with one
-            # publisher means *its* BIF is stale, so unpacking it would
-            # serve frames from the previous source-file revision.
+            # Gated on more than one owning server because with a single
+            # one the all_fresh short-circuit above has already taken the
+            # "reuse the BIF" path; reaching here with one means *its* BIF
+            # is stale, so unpacking it would serve frames from the
+            # previous source-file revision.
             unpack_dest = str(cache.frame_dir_for(canonical_path))
             slot_emptied = True
             recovered = _try_reuse_existing_bif(
-                publishers,
+                reuse_sources,
                 canonical_path,
                 unpack_dest,
                 _probe_bundle,
