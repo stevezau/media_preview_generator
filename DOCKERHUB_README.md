@@ -96,7 +96,7 @@ range. Combine filters while keeping existing previews. See the
 - **Emby.** Emby 4.9 or 4.10, with the Media Preview Bridge for Emby plugin. Skip Intro needs Emby Premiere; Skip Credits doesn't.
 
 **Plex loudness**
-- **Loudness analysis.** Measures audio tracks on CPU worker groups and stores the results in Plex. Off until you [turn it on](https://mediapreviewgenerator.dev/plex-loudness-normalization/) for a Plex 1.43.4.x or 1.43.5.x server; independent of Intro & Credits.
+- **Loudness analysis.** Measures audio tracks on CPU worker groups and stores the results in Plex. Off until you [turn it on](https://mediapreviewgenerator.dev/plex-loudness-normalization/) for a Plex 1.43.4.x, 1.43.5.x or 1.43.6.x server; independent of Intro & Credits.
 
 ## Where it fits
 

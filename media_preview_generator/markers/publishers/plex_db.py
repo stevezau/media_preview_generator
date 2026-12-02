@@ -2,7 +2,8 @@
 
 Plex has no API for intro/credits markers. It serves markers from ``taggings`` rows on its single
 ``tags(tag_type=12, tag='')`` row, and rebuilds those rows from ``media_parts.extra_data`` when it re-detects, so
-both places are written in one short transaction. Proven on PMS 1.43.4 in the lab (1.43.5: same schema, see ``TESTED_PMS_VERSIONS``); anything unexpected stops writes.
+both places are written in one short transaction. Proven on PMS 1.43.4 in the lab (1.43.5 and 1.43.6: same schema,
+see ``TESTED_PMS_VERSIONS``); anything unexpected stops writes.
 
 SQLite is only safe to share when both processes lock the very same file, so ``capability()``, every write and every
 read-back first prove that another process (Plex) holds the database open through the path this app sees; only then
@@ -81,8 +82,9 @@ BUSY_TIMEOUT_S = 120.0
 
 # Plex releases the direct database writers (loudness, chapter registration) were proven against. 1.43.5 has the same
 # tables and columns as 1.43.4 for everything they read or write (compared on a live 1.43.5 database, 2026-10-11).
-TESTED_PMS_VERSIONS = ("1.43.4", "1.43.5")
-TESTED_PMS_LABEL = " or ".join(f"{v}.x" for v in TESTED_PMS_VERSIONS)
+# 1.43.6.11212 creates a schema identical to 1.43.5.11079's (fresh databases of both compared, 2026-12-02).
+TESTED_PMS_VERSIONS = ("1.43.4", "1.43.5", "1.43.6")
+TESTED_PMS_LABEL = ", ".join(f"{v}.x" for v in TESTED_PMS_VERSIONS[:-1]) + f" or {TESTED_PMS_VERSIONS[-1]}.x"
 _TESTED_PMS_RE = re.compile(
     r"(?:" + "|".join(re.escape(v) for v in TESTED_PMS_VERSIONS) + r")\.[0-9]+(?:-[A-Za-z0-9]+)?"
 )
@@ -91,6 +93,27 @@ _TESTED_PMS_RE = re.compile(
 def is_tested_pms_version(version: object) -> bool:
     """Whether ``version`` (as Plex's ``/identity`` reports it) is a release the database writers were proven on."""
     return isinstance(version, str) and _TESTED_PMS_RE.fullmatch(version) is not None
+
+
+# The first Plex database node build that accepts each Plex release added after 1.43.4. An older node refuses that Plex
+# with its own "only verified" message, so the app names the update instead.
+NODE_FOR_PMS = {"1.43.5": "1.1.2", "1.43.6": "1.2.1"}
+
+
+def node_needed_for_pms(version: object) -> tuple[str, str]:
+    """The Plex release ``version`` belongs to and the node version that accepts it, or ``("", "")`` for any node.
+
+    Args:
+        version: Plex's version as ``/identity`` reports it, e.g. ``1.43.6.11212-fa660d0cd``.
+
+    Returns:
+        ``(release, node_version)``, e.g. ``("1.43.6", "1.2.1")``.
+    """
+    if isinstance(version, str):
+        for release, node_version in NODE_FOR_PMS.items():
+            if version.startswith(release + "."):
+                return release, node_version
+    return "", ""
 
 
 # A job's worker holds a GPU or CPU worker previews need, so its publish waits this long instead, when the job retries a

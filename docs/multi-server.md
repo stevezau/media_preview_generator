@@ -34,7 +34,7 @@ each server's API. Map the server's media paths to the paths inside this contain
 - **Emby previews:** the container needs write access beside each video for the BIF sidecar.
 - **Jellyfin trickplay:** the default writes beside the video. [Off-media mode](guides/previews-readiness.md#jellyfin-config-folder) needs a writable Jellyfin config mount and the Media Preview Bridge plugin; the media may then stay read-only.
 - **Plex markers and chapter thumbnails:** a [Plex database node](guides.md#plex-on-another-machine-the-plex-database-node) supports operations that must happen beside Plex. Check each feature's requirements before enabling it.
-- **Plex loudness:** it requires Plex 1.43.4.x or 1.43.5.x database access, either local or through a Plex database node (version 1.2.0 or newer); network-mounted databases are unsupported. See [Plex loudness requirements](plex-loudness-normalization.md).
+- **Plex loudness:** it requires Plex 1.43.4.x, 1.43.5.x or 1.43.6.x database access, either local or through a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6); network-mounted databases are unsupported. See [Plex loudness requirements](plex-loudness-normalization.md).
 
 Start with one file and watch both the worker's activity and each server's saved result. A network
 share, slow disk or server indexing delay can be the limit even when the GPU has spare capacity.
