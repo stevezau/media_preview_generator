@@ -166,7 +166,7 @@ Limits:
 
 Nodes are other machines that run work for this app. Add them on the **Nodes** page. Setup is in
 [Remote nodes](remote-nodes.md) and the [remote nodes guide](guides.md#remote-nodes). A worker node runs the files sent
-to it. A Plex database node opens Plex's database for a Plex on another machine or on Windows. Nodes are stored in
+to it. A Plex database node opens Plex's database for a Plex on another machine, on Windows or on macOS. Nodes are stored in
 `settings.json["nodes"]`:
 
 | Field | Rules |
@@ -530,7 +530,7 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 | `emby.on_emby_redetect` | `"restore"` or `"keep_emby"` | `"restore"` | **When Emby has its own markers.** `restore` ("Use this app's markers") has the Media Preview Bridge for Emby plugin replace them. `keep_emby` ("Keep Emby's") keeps Emby's markers of a type and shows this app's markers only for the other types. |
 | `plex.db_write_confirmed_at` | ISO-8601 timestamp or `null` | `null` | Set when you accept the one-time "Send intro & credits markers to Plex?" confirmation. Clearing it while `enabled` stays `true` is refused (`400`). Send `enabled: false` in the same `PUT` to revoke. |
 | `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** `restore` ("Use this app's markers") writes this app's markers over Plex's. `keep_plex` ("Keep Plex's") keeps Plex's markers of a type until you switch back to `restore` or Plex has none of that type. |
-| `plex.agent` | object | `{"enabled": false, "node_id": null}` | **Edit → Connection → Plex database.** The [Plex database node](#plex-marker-agent) that opens this Plex's database, for a Plex on another machine or on Windows. Address and key are on the node's record in [`nodes`](#nodes). |
+| `plex.agent` | object | `{"enabled": false, "node_id": null}` | **Edit → Connection → Plex database.** The [Plex database node](#plex-marker-agent) that opens this Plex's database, for a Plex on another machine, on Windows or on macOS. Address and key are on the node's record in [`nodes`](#nodes). |
 | `plex.agent.enabled` | bool | `false` | `false`: this app opens Plex's database. `true`: the node named by `node_id` does, for Intro & Credits, chapter thumbnails, loudness and Library Health counts. Needs `node_id` (`400`: "Choose the node that opens this Plex server's database before turning it on"). The database write confirmation still applies. |
 | `plex.agent.node_id` | string or `null` | `null` | The `id` of a node in `nodes`. A newly chosen node must be on the Nodes page and, once it has answered, have its Plex database role on (`400` otherwise). Kept while `enabled` is `false`. |
 
@@ -552,7 +552,7 @@ Notes on the two re-detect settings:
 
 The container for a Plex on another machine (`nodes/plex-db/`, image `ghcr.io/stevezau/plex-marker-agent`), or the
 [Windows program](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) for Plex on
-Windows. Add it on the Nodes page and choose it per server in `plex.agent`. Setup, the compose file and version rules are
+Windows, or the [macOS program](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) for Plex on a Mac. Add it on the Nodes page and choose it per server in `plex.agent`. Setup, the compose file and version rules are
 in its [README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md). It takes the
 variables in [A node's own settings](#a-nodes-own-settings), plus:
 

@@ -1,4 +1,4 @@
-name: Plex marker agent — build and publish image and the Windows download
+name: Plex marker agent — build and publish image and the Windows and macOS downloads
 
 on:
   push:
@@ -213,7 +213,7 @@ jobs:
       - name: Smoke-test the windowed build
         shell: pwsh
         run: |
-          python nodes/windows/smoke_test.py dist/PlexDbNode/PlexDbNode.exe
+          python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode.exe
           exit $LASTEXITCODE
 
       - name: Package the download (the PlexDbNode folder with install.ps1 beside it, as the README says)
@@ -233,6 +233,57 @@ jobs:
         with:
           name: PlexDbNode-windows-zip
           path: dist/PlexDbNode-windows.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    # The same build, self-test and smoke test macos-node.yml runs on every pull request that touches the node, here
+    # from the tag, so the download is the code the image runs.
+    name: Build the macOS Plex database node
+    needs: resolve
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.resolve.outputs.tag }}
+          fetch-depth: 0  # setuptools-scm works the app version out from the tags
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: "3.12"
+
+      - name: Build
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+          # The app version the image's wheel carries, so every download of one release says the same.
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ needs.resolve.outputs.app_version }}
+        run: nodes/macos/build.sh
+
+      - name: Self-test the build (everything the role imports is in it)
+        run: dist/PlexDbNode/PlexDbNode --self-test
+
+      - name: Smoke-test the build
+        run: python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode
+
+      - name: Package the download (the PlexDbNode folder with install.sh beside it, as the README says)
+        run: |
+          set -euo pipefail
+          package="dist/PlexDbNode-macos"
+          rm -rf "$package"
+          mkdir -p "$package"
+          cp -R dist/PlexDbNode "$package/PlexDbNode"
+          cp nodes/macos/install.sh nodes/macos/uninstall.sh nodes/macos/README.md "$package/"
+          tar -C dist -czf dist/PlexDbNode-macos.tar.gz PlexDbNode-macos
+
+      - name: Upload the archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: PlexDbNode-macos-tar
+          path: dist/PlexDbNode-macos.tar.gz
           if-no-files-found: error
           retention-days: 1
 
@@ -308,8 +359,8 @@ jobs:
     # The Windows node has no registry to live in: its download is a release asset. Never the "latest" release:
     # version_check.py reads /releases/latest, and a marker-agent-v* release must not become the app's own latest
     # version (refresh_release_notes.py already keeps only bare app tags).
-    name: Attach the Windows download to the release
-    needs: [resolve, publish, windows]
+    name: Attach the Windows and macOS downloads to the release
+    needs: [resolve, publish, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -318,6 +369,12 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: PlexDbNode-windows-zip
+          path: dist
+
+      - name: Download the macOS archive
+        uses: actions/download-artifact@v8
+        with:
+          name: PlexDbNode-macos-tar
           path: dist
 
       - name: Create / update GitHub release
@@ -334,7 +391,11 @@ jobs:
               (setup: `nodes/plex-db/README.md`).
             - Plex installed on Windows: download `PlexDbNode-windows.zip` below, unzip it and run `install.ps1` as
               the Windows user Plex runs as (setup: `nodes/windows/README.md`).
-          files: dist/PlexDbNode-windows.zip
+            - Plex installed on a Mac with Apple silicon: download `PlexDbNode-macos.tar.gz` below, unpack it and run
+              `./PlexDbNode-macos/install.sh` as the macOS user Plex runs as (setup: `nodes/macos/README.md`).
+          files: |
+            dist/PlexDbNode-windows.zip
+            dist/PlexDbNode-macos.tar.gz
           fail_on_unmatched_files: true
 
       - name: Summary
@@ -343,8 +404,8 @@ jobs:
           TAG: ${{ needs.resolve.outputs.tag }}
         run: |
           {
-            echo "## Windows download attached"
+            echo "## Windows and macOS downloads attached"
             echo ""
             echo "- Release: https://github.com/$REPOSITORY/releases/tag/$TAG (not marked latest)"
-            echo "- Asset: \`PlexDbNode-windows.zip\`"
+            echo "- Assets: \`PlexDbNode-windows.zip\`, \`PlexDbNode-macos.tar.gz\`"
           } >> "$GITHUB_STEP_SUMMARY"

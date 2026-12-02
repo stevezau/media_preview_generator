@@ -1,7 +1,7 @@
 ---
 title: Use another machine's GPU for Plex, Emby and Jellyfin previews
 heading: Use another machine's GPU, or reach Plex on another machine
-description: Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex on Linux or Windows for markers and loudness.
+description: Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex on Linux, Windows or macOS for markers and loudness.
 ---
 
 A **node** is another machine that runs part of the app's work. The app keeps the queue, the schedules, your server tokens and
@@ -16,8 +16,8 @@ You need a node if any of these is true:
 - Your GPU is in a different machine from the app, or you have GPUs in more than one machine. Use a **worker node**.
 - Plex runs on another machine and you want Intro & Credits markers, chapter thumbnails or loudness in it. Use a
   **Plex database node**. Previews alone don't need one: they only need Plex's config folder mounted.
-- Plex is installed on Windows without Docker. Use a **Plex database node** for Windows. Docker Desktop can't open
-  Plex's database safely through a Windows folder mount.
+- Plex is installed on Windows or macOS without Docker. Use a **Plex database node** for Windows or macOS. Docker
+  Desktop can't open Plex's database safely through a Windows or Mac folder mount.
 
 If the app runs on the same machine as the GPU and Plex, you don't need a node.
 
@@ -26,7 +26,7 @@ If the app runs on the same machine as the GPU and Plex, you don't need a node.
 - A **worker node** lends its GPU or CPU for previews, Intro & Credits detection and loudness. Run it on any machine
   that can read your media. It never gets a server token and writes nothing outside its own temp folder.
 - A **Plex database node** runs on the machine Plex runs on and opens Plex's database there. It runs in Docker or
-  natively on Windows.
+  natively on Windows or macOS.
 
 One container on the Plex machine can be both.
 
@@ -67,6 +67,11 @@ no work.
   or starts before anyone signs in, add `-AtStartup` (that user must be an administrator), plus `-AddFirewallRule`
   when the app is on another machine. With the app in Docker Desktop on the same PC, the node's address is
   `http://host.docker.internal:9494`. See the [Windows node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md).
+- **Plex installed on a Mac with Apple silicon:** download `PlexDbNode-macos.tar.gz` from the same release. In Terminal,
+  signed in as the user Plex runs as, run `tar -xzf PlexDbNode-macos.tar.gz` and `./PlexDbNode-macos/install.sh`. Add
+  `--allow-firewall` when the macOS firewall is on and the app is on another machine. With the app in Docker Desktop
+  on the same Mac, the node's address is `http://host.docker.internal:9494`. See the
+  [macOS node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
 
 Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex → Edit → Connection → Plex database**.
 

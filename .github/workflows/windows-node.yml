@@ -102,7 +102,7 @@ jobs:
         if: steps.ready.outputs.run == 'true'
         shell: pwsh
         run: |
-          python nodes/windows/smoke_test.py dist/PlexDbNode/PlexDbNode.exe
+          python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode.exe
           exit $LASTEXITCODE
       - name: Package the download (the PlexDbNode folder with install.ps1 beside it, as the README says)
         if: steps.ready.outputs.run == 'true'

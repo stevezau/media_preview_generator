@@ -1411,10 +1411,11 @@ class TestLockDomain:
         # Why every connection and the probe share one per-path lock: this is the kernel's POSIX-lock rule.
         _folder, db = self._db(tmp_path)
         checker = (
-            "import fcntl, os, struct, sys\n"
+            "import fcntl, os, sys\n"
+            "from media_preview_generator.markers.publishers.plex_db import _flock_request, _flock_type\n"
             "fd = os.open(sys.argv[1], os.O_RDONLY)\n"
-            "req = struct.pack('hhqqi', fcntl.F_WRLCK, 0, 128, 1, 0)\n"
-            "print(struct.unpack('hhqqi', fcntl.fcntl(fd, fcntl.F_GETLK, req))[0] != fcntl.F_UNLCK)\n"
+            "req = _flock_request(fcntl.F_WRLCK, 128, 1)\n"
+            "print(_flock_type(fcntl.fcntl(fd, fcntl.F_GETLK, req)) != fcntl.F_UNLCK)\n"
         )
 
         def held() -> bool:

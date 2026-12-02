@@ -148,8 +148,8 @@ def undo_record_problem(*, mountinfo_path: str = "/proc/self/mountinfo") -> str:
     The record is ``<CONFIG_DIR>/loudness-writes.jsonl`` (``loudness.plex_db.write_log_path``). In a container whose
     ``CONFIG_DIR`` is no mount of its own, it lives in the container's writable layer and goes with the container on
     the next update (and so do the node's id and generated key), whatever storage driver that layer sits on (overlay,
-    rootless Podman's fuse-overlayfs, unRAID's btrfs, ZFS). The Windows node keeps it in its own folder under
-    ``%LOCALAPPDATA%`` (its entry point sets ``CONFIG_DIR`` to it), and a Linux node outside a container keeps it on
+    rootless Podman's fuse-overlayfs, unRAID's btrfs, ZFS). The Windows and macOS nodes keep it in their own folder
+    (``%LOCALAPPDATA%``, ``~/Library/Application Support``; the entry point sets ``CONFIG_DIR`` to it), and a Linux node outside a container keeps it on
     the machine's own disk; neither needs a volume.
 
     The plex-db image declares ``VOLUME /config``, so a container started without a volume of its own gets an unnamed
