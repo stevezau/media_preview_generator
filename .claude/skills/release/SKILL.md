@@ -18,7 +18,8 @@ or "do it all" does NOT authorize a release on its own.
 - Never force-push. Never delete tags or releases.
 - Never touch `/data` (read-only Plex media).
 - The `plugin-v*`, `emby-plugin-v*` and `marker-agent-v*` tags belong to separate components — ignore them entirely
-  when finding the last release or computing the next version.
+  when finding the last release or computing the next version. The Plex database node (`marker-agent-v*`) is the
+  exception to "separate": step 2b checks it on every release, because an app release never rebuilds it.
 - Stop and report if any preflight check fails. Do not "fix" a dirty tree or
   divergence automatically.
 
@@ -65,6 +66,23 @@ Write release notes for **end users**, not commit-speak:
   upgrade** section when the reader must act, no internal names, `@` mentions, measurements or dashes. The body is
   shown in the app's "What's new" popup, so run `python scripts/check_prose.py` on a draft file before publishing.
 
+### 2b. Does the Plex database node need a release too?
+
+The node (Docker image, Windows zip, macOS tar.gz) is built only from a `marker-agent-vX.Y.Z` tag. Node fixes on dev
+reach nobody until that tag is pushed, so check on every release:
+
+```bash
+python scripts/node_release_check.py --ref dev
+```
+
+- Exit 0: the node is unchanged since its last release. Nothing to do; say so in the confirmation block.
+- Exit 1, "Node code changed": the node goes out with this release. Run it again with `--bump`, check the diff (only
+  `AGENT_VERSION` and the two image tags change), and commit on dev before step 4:
+  `git commit -am "chore(nodes): Plex database node <NEW>"`. If the commits since the last node tag changed what a node
+  user sees, add a line to the notes telling them to update the node (link the node release).
+- Exit 1, "AGENT_VERSION is X but the last node release is Y": dev was bumped and never tagged. Release X with it.
+- Exit 2: stop and report.
+
 ### 3. Suggest the next version
 
 Parse the commit subjects from step 2 against `$LAST_TAG` (MAJOR.MINOR.PATCH):
@@ -78,8 +96,9 @@ tag**. Always wait for their answer — the tag is theirs to decide.
 
 ### 4. Confirmation gate
 
-Show the user one block: final **tag**, **title**, and **description**. State
-plainly that approving runs **push dev → advance main → publish release**, and
+Show the user one block: final **tag**, **title**, **description**, and the **Plex database node** line from step 2b
+(unchanged, or `marker-agent-v<NEW>`). State
+plainly that approving runs **push dev → advance main → publish release** (and the node tag when there is one), and
 that advancing `main` is the point of no return (it triggers any CI/release
 pipeline). Wait for an explicit OK. Do not proceed on silence or ambiguity.
 
@@ -96,6 +115,18 @@ Pass the captured `$COMMIT` SHA as `--target`, not `main` — this tags the exac
 commit the notes were drafted from, even if `main` advances concurrently.
 `gh release create` creates the tag and publishes the release in one step.
 Report the release URL it prints.
+
+When step 2b bumped the node, tag the same commit right after the app release (the app tag first, so the node reports
+this app version):
+
+```bash
+git tag -a "marker-agent-v<NEW>" "$COMMIT" -m "Plex database node <NEW>"
+git push --no-verify origin "marker-agent-v<NEW>"
+```
+
+`marker-agent.yml` then builds the Docker image, the Windows zip and the macOS tar.gz, and publishes the node release
+(not marked latest, so the app's update check still sees the app release). Wait for it and report its URL. A job that
+fails on a registry rate limit (HTTP 429) is not the code: rerun the failed jobs once the run finishes.
 
 ## Failure handling
 
