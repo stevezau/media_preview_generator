@@ -368,9 +368,18 @@ class TestQueue:
                 handed_back.set()
             return process(item, gpu_device_path=gpu_device_path, **kwargs)
 
+        def waits_in_the_queue() -> bool:
+            with dispatcher._trackers_lock:  # the requeue appends under it
+                return any(item.canonical_path == "/m/hevc.mkv" for item in holder["tracker"].item_queue)
+
         def cancel_while_waiting():
             handed_back.wait(timeout=10)
-            time.sleep(0.3)
+            # Until the file is back in the queue: a fixed sleep lost the race on a loaded CI runner, and the cancel
+            # then found the file still on the Quadro, which this test isn't about.
+            deadline = time.monotonic() + 10
+            while not waits_in_the_queue() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            holder["queued"] = waits_in_the_queue()
             holder["tracker"].cancel()
             release_intel.set()
 
@@ -391,6 +400,7 @@ class TestQueue:
         finally:
             dispatcher.shutdown()
 
+        assert holder["queued"], "the file never went back in the queue"
         assert process.runs_of("/m/hevc.mkv") == [QUADRO]
         assert "/m/hevc.mkv" in holder["tracker"].failed_paths
 
