@@ -20,13 +20,8 @@
   <h1 align="center">Media Preview Generator</h1>
 
   <p align="center">
-    <strong>Your media server's slowest jobs, done on your GPU.</strong>
-    <br />
-    Media Preview Generator makes the preview thumbnails and the Skip Intro and Skip Credits markers for
-    Plex, Emby and Jellyfin. It starts the moment Sonarr or Radarr imports a file and sends the results
-    to every server at once.
-    <br />
-    Self-hosted, in Docker.
+    Media Preview Generator makes scrubbing previews and Skip Intro and Skip Credits markers for Plex, Emby and Jellyfin.
+    It runs in Docker and uses an NVIDIA, Intel or AMD GPU (NVIDIA only on Windows), or the CPU.
     <br />
     <br />
     <a href="https://mediapreviewgenerator.dev/"><strong>Explore the docs »</strong></a>
@@ -50,18 +45,16 @@ thumbnails were made by this app. Tears of Steel, (CC) Blender Foundation | mang
 
 ## What it does
 
-Plex, Emby and Jellyfin can make preview thumbnails themselves, but they do it inside the server, mostly
-on the CPU, and mostly on a schedule. On a big library that can take days, and the episode that arrived
-tonight can sit with a blank timeline until the next maintenance window.
+Plex, Emby and Jellyfin make previews inside the server, mostly on the CPU and on a schedule. On a big library that
+takes days, and the episode that arrived tonight has a blank timeline until the next maintenance window.
 
-**Media Preview Generator makes them on your GPU, for each file as it arrives.** When more than one
-server holds the same file, it decodes it once and writes each server's own format.
+This app makes the previews on your GPU as each file arrives, for example when Sonarr or Radarr imports it. When more
+than one server holds the file, it decodes the file once and writes each server's own format.
 
-**It also adds Skip Intro and Skip Credits.** It finds each file's intro and end credits once and sends
-the markers to every server that has the file. When it isn't sure, it sends nothing; you can add or adjust
-a marker in the Inspector.
+It also finds each file's intro and end credits once and sends the markers to every server that has the file. When it
+isn't sure, it sends nothing. You can add or adjust a marker in the Inspector.
 
-**The GPU can be in another machine.** Add it as a [worker node](docs/remote-nodes.md); the app keeps the queue and every write.
+The GPU can be in another machine. Add it as a [worker node](docs/remote-nodes.md); the app keeps the queue and every write.
 
 ## What it looks like
 
@@ -85,59 +78,60 @@ a marker in the Inspector.
 
 ## Features
 
-**GPU first, CPU when needed**
-- **Every GPU you pass in.** NVIDIA, Intel and AMD on Linux; NVIDIA on Windows through WSL2.
-- **Named worker groups.** Pick each group's devices, job types, worker count and weekly hours. [Worker guide](docs/guides.md#worker-groups-and-availability).
-- **Remote nodes.** Use a GPU or CPU on another machine as a worker node. For a Plex on another machine, including Plex on Windows, a Plex database node opens Plex's database beside Plex. The app keeps the queue, tokens and every write. [Nodes guide](docs/remote-nodes.md).
-- **CPU fallback built in.** A file one GPU can't decode tries your other GPUs first, then the CPU.
-- **Key-frame skipping.** Jumps between key frames when a file's key-frame spacing allows it.
+### GPU first, CPU when needed
 
-**Starts on its own**
-- **Webhooks.** Sonarr, Radarr, Sportarr, Tdarr, FileFlows, Plex (Plex Pass), Emby (Premiere) and Jellyfin, or any JSON with a path. Sonarr, Radarr and the three servers can share one URL.
-- **Schedules.** Recently Added polling, plus cron and interval schedules.
-- **Process a file or folder.** Search your servers by title (a whole show, a movie or one episode), or browse the media folders, and make previews for just those.
-- **Plex without waiting for a scan.** File/folder jobs and path-based webhooks generate from the media itself, even while Plex is offline or has not indexed the file.
-- **Retries and skips.** Retries after 1, 2, 5, 15 and 60 minutes by default while a server indexes a new file, and skips files whose previews are current.
+- NVIDIA, Intel and AMD GPUs on Linux. NVIDIA on Windows through WSL2.
+- Worker groups set each group's devices, job types, worker count and weekly hours. See the [worker guide](docs/guides.md#worker-groups-and-availability).
+- A GPU or CPU on another machine works as a worker node. For a Plex on another machine, including Plex on Windows, a Plex database node opens Plex's database beside Plex. See the [nodes guide](docs/remote-nodes.md).
+- A file one GPU can't decode tries your other GPUs first, then the CPU.
+- When a file's key-frame spacing allows it, the app jumps between key frames instead of decoding every frame.
 
-**Every server from one decode**
-- **Each server's own format.** A BIF in Plex's data folder, a BIF next to the video for Emby, and Jellyfin trickplay tiles (next to the video, or in Jellyfin's data folder with the companion plugin).
-- **Setup Health.** Checks each server's settings and offers fixes one library at a time.
+### Starts on its own
 
-**Choose what to generate.** Filter manual or scheduled library scans by date
-added, keep the most recent X available TV seasons, or select a movie release-year
-range. Combine filters while keeping existing previews. See the
-[library-scan guide](docs/guides.md#choosing-media-for-a-library-scan).
+- Webhooks from Sonarr, Radarr, Sportarr, Tdarr, FileFlows, Plex (Plex Pass), Emby (Premiere) and Jellyfin, or any JSON with a path. Sonarr, Radarr and the three servers can share one URL.
+- Recently added scans and cron or interval schedules.
+- Search your servers by title (a whole show, a movie or one episode), or browse the media folders, and make previews for just those.
+- File and folder jobs and path-based webhooks make previews without waiting for a Plex scan, even while Plex is offline or hasn't indexed the file.
+- While a server indexes a new file, the app retries after 1, 2, 5, 15 and 60 minutes by default. It skips files whose previews are current.
 
-**Right colours**
-- **HDR tone mapping.** Tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision profiles 7 and 8. Profile 5 needs a GPU with a hardware Vulkan driver.
+### One decode for every server
 
-**Skip Intro and Skip Credits**
-- **Found once, sent to every server.** Finds intros and end credits from the file's chapters, online skip databases (TheIntroDB, IntroDB.app, SkipDB), the season's theme song or the credit roll itself (read on the GPU when that's faster), then sends the markers to every server. When it isn't sure, it sends nothing instead of a guess; you can add or adjust a marker in the Inspector. Off until you [turn it on](docs/guides.md#turning-it-on) for a server.
-- **Yours to correct.** Tools → Inspector adjusts, adds and locks a file's markers by hand, and Setup Health checks each server's Intro & Credits setup.
-- **Plex.** Needs Plex Pass on the server, and for viewers (or their Plex Home). The app runs on the Plex machine, or next to it through a [Plex database node](docs/guides.md#plex-on-another-machine-the-plex-database-node).
-- **Jellyfin.** Jellyfin 10.11 or 12.0, with the Media Preview Bridge plugin (the one trickplay uses).
-- **Emby.** Emby 4.9 or 4.10, with the Media Preview Bridge for Emby plugin. Skip Intro needs Emby Premiere; Skip Credits doesn't.
+- Plex gets a BIF in Plex's config folder. Emby gets a BIF next to the video. Jellyfin gets trickplay tiles next to the video, or in Jellyfin's data folder with the Media Preview Bridge plugin.
+- Setup Health checks each server's settings and offers fixes one library at a time.
+- Filter manual or scheduled jobs by date added, keep the most recent X available TV seasons, or select a movie release-year range. See the [library scan guide](docs/guides.md#choosing-media-for-a-library-scan).
+- HDR10, HLG and HDR10+ are tone-mapped to the right colours. Dolby Vision profile 5 needs a GPU with a hardware Vulkan driver.
 
-**Plex loudness**
-- **Loudness analysis.** Measures audio tracks on CPU worker groups and stores the results in Plex. Off until you [turn it on](docs/plex-loudness-normalization.md) for a Plex 1.43.4.x or 1.43.5.x server; independent of Intro & Credits.
+### Skip Intro and Skip Credits
+
+The app finds intros and end credits from the file's chapters, online skip databases (TheIntroDB, IntroDB.app, SkipDB), the season's theme song or the credit roll itself (read on the GPU when that's faster). Then it sends the markers to every server. It is off until you [turn it on](docs/guides.md#turning-it-on) for a server.
+
+- Tools → Inspector adjusts, adds and locks a file's markers by hand.
+- Plex needs Plex Pass on the server and for viewers (or their Plex Home). The app runs on the Plex machine, or next to it through a [Plex database node](docs/guides.md#plex-on-another-machine-the-plex-database-node).
+- Jellyfin needs 10.11 or 12.0 and the Media Preview Bridge plugin, the same plugin off-media trickplay uses. Previews alone need Jellyfin 10.10 or newer.
+- Emby needs 4.9 or 4.10 and the Media Preview Bridge for Emby plugin. Skip Intro needs Emby Premiere. Skip Credits doesn't.
+
+### Plex loudness
+
+Loudness analysis measures audio tracks on CPU worker groups and stores the results in Plex. It is off until you [turn it on](docs/plex-loudness-normalization.md) for a Plex 1.43.4.x or 1.43.5.x server. It is independent of Intro & Credits.
 
 ## Where it fits
 
 Plex [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) and [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) write Plex's database, so they need this app on the Plex machine or a [Plex database node](docs/remote-nodes.md) beside it.
 
-It sits next to Sonarr, Radarr and Tdarr and takes over the media server's own preview job. Once it
-runs, the server's own generation is the same work done twice. The app's
-[Setup Health](docs/guides/previews-readiness.md) tab says which setting to turn off on each
-server, and which to leave on: switching Jellyfin's trickplay off deletes the tiles this app wrote.
-If your server's own generator keeps up, you don't need this: see
-[how it compares](https://mediapreviewgenerator.dev/comparison/).
+This app sits next to Sonarr, Radarr and Tdarr and takes over the server's own preview job. Once it runs, the server's own
+generation is the same work done twice. The [Setup Health](docs/guides/previews-readiness.md) tab says which setting to
+turn off on each server and which to leave on. Switching Jellyfin's trickplay off deletes the tiles this app wrote.
+
+If your server's own generator keeps up, you don't need this. See [how it compares](https://mediapreviewgenerator.dev/comparison/).
 
 ## Quick start
 
-**You'll need:** Docker · Plex, Emby or Jellyfin (Jellyfin 10.10 or newer), reachable from the
-container · write access where previews go: Plex's data folder, or the media folder for Emby and
-Jellyfin. A GPU is optional: its driver on the host, plus the NVIDIA Container Toolkit for NVIDIA on
-Linux.
+You need:
+
+- Docker.
+- Plex, Emby or Jellyfin (10.10 or newer), reachable from the container.
+- Write access where previews go: Plex's config folder, or the media folder for Emby and Jellyfin.
+- Optionally a GPU: its driver on the host, plus the NVIDIA Container Toolkit for NVIDIA on Linux.
 
 ```bash
 docker run -d \
@@ -152,10 +146,10 @@ docker run -d \
   stevezzau/media_preview_generator:latest
 ```
 
-- Intel or AMD: `--device /dev/dri` as above. NVIDIA: `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all` instead. No GPU, or on Windows or macOS? Delete the `--device /dev/dri` line.
-- Plex writes into `/plex`, so the media can be `:ro`. Emby, and Jellyfin in its default layout, write next to each video, so for them the media mount must be read-write. No Plex? Drop the `/plex` mount.
-- Open `http://YOUR_IP:8080` and sign in with the token saved in `auth.json` in your app config folder (or pin your own with `-e WEB_AUTH_TOKEN=...`), then follow the setup wizard.
-- The image is `stevezzau/media_preview_generator`. The double z is the Docker Hub account's name, not a typo.
+- Intel or AMD: keep `--device /dev/dri` as above. NVIDIA: use `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all` instead. No GPU, or on Windows or macOS: delete the `--device /dev/dri` line.
+- Plex writes into `/plex`, so the media mount can be `:ro`. Emby, and Jellyfin in its default layout, write next to each video, so for them the media mount must be read-write. Without Plex, drop the `/plex` mount.
+- Open `http://YOUR_IP:8080` and sign in with the access token saved in `auth.json` in your app config folder (or set your own with `-e WEB_AUTH_TOKEN=...`). Then follow the setup wizard.
+- The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`.
 
 Docker Compose, Unraid and GPU details: [Getting started](docs/getting-started.md).
 
@@ -166,36 +160,30 @@ The docs are also a website: **[mediapreviewgenerator.dev](https://mediapreviewg
 | Page | What's in it |
 | --- | --- |
 | [Getting started](docs/getting-started.md) | Docker, GPUs, mounts, Unraid, networking |
-| [How it compares](docs/comparison.md) | Plex, Jellyfin and Emby built-in generation, side by side |
 | [Guides](docs/guides.md) | The web UI, webhooks, schedules, troubleshooting |
 | [Remote nodes](docs/remote-nodes.md) | Another machine's GPU, and Plex on another machine or Windows |
 | [Multi-server](docs/multi-server.md) | Plex, Emby and Jellyfin from one instance |
 | [Reference](docs/reference.md) | Every setting, environment variable and API endpoint |
 | [FAQ](docs/faq.md) | Windows, GPUs, RAM, skipped files |
-| [Why Plex previews are slow](docs/plex-preview-thumbnails-slow.md) | What Plex does, and what to change |
-| [Plex previews with a GPU](docs/plex-preview-thumbnails-gpu.md) | Moving Plex's preview job to a GPU |
-| [Faster Jellyfin trickplay](docs/jellyfin-trickplay-gpu.md) | Jellyfin's own settings first, then a GPU |
-| [Emby BIF previews with a GPU](docs/emby-bif-thumbnails-gpu.md) | Emby BIFs made on a GPU, next to each video |
-| [Previews on Sonarr or Radarr import](docs/sonarr-radarr-preview-thumbnails.md) | Webhooks, quiet period, retries |
-| [HDR and Dolby Vision previews](docs/hdr-dolby-vision-thumbnails.md) | Tone mapping, and the Dolby Vision 5 caveat |
+| [How it compares](docs/comparison.md) | Plex, Jellyfin and Emby built-in generation, side by side |
 | [Skip Intro and Skip Credits](docs/skip-intro-credits.md) | What each server needs, how they're found, limits |
 
 ## Support the project
 
-It's free and MIT licensed. Helping is optional.
+This app is free and MIT licensed.
 
-- **[Star it on GitHub](https://github.com/stevezau/media_preview_generator)**: free, and it's how other server owners find it.
-- **[Buy me a coffee on Ko-fi](https://ko-fi.com/stevezau)**: no account needed.
+- [Star it on GitHub](https://github.com/stevezau/media_preview_generator) to help other server owners find it.
+- [Buy me a coffee on Ko-fi](https://ko-fi.com/stevezau). No account needed.
 
 ## Get help
 
-- **Previews don't show up?** Open the server's Setup Health tab in the app. It names the setting that's in the way.
-- **Not sure it's a bug?** Ask in [Discussions](https://github.com/stevezau/media_preview_generator/discussions).
-- **Found a bug?** [Open an issue](https://github.com/stevezau/media_preview_generator/issues/new?labels=bug) with the app version and what you tried.
+- Previews don't show up? Open the server's Setup Health tab in the app. It names the setting that's in the way.
+- Not sure it's a bug? Ask in [Discussions](https://github.com/stevezau/media_preview_generator/discussions).
+- Found a bug? [Open an issue](https://github.com/stevezau/media_preview_generator/issues/new?labels=bug) with the app version and what you tried.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Development is AI-assisted (Claude); every change is reviewed and tested.
+MIT, see [LICENSE](LICENSE). Development is AI-assisted (Claude).
 
 <!-- Amber #a06a00, not the brand #e5a00d: shields.io always draws white text, and white on #e5a00d fails
      contrast. Value badges take `color=`; build, coverage and issues take `labelColor=` so their message

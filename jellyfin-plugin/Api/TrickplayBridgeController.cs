@@ -106,7 +106,7 @@ public class TrickplayBridgeController : ControllerBase
         }
         catch (Exception exc)
         {
-            _logger.LogDebug(exc, "MediaPreviewBridge: could not derive relative trickplay root");
+            _logger.LogDebug(exc, "Media Preview Bridge: could not derive relative trickplay root");
             return Path.Combine("data", "trickplay");
         }
     }
@@ -226,7 +226,7 @@ public class TrickplayBridgeController : ControllerBase
         }
         if (item is not Video)
         {
-            return BadRequest(new { error = $"item {itemId:D} is not a Video ({item.GetType().Name})" });
+            return BadRequest(new { error = $"item {itemId:D} is not a video" });
         }
 
         // We always use Jellyfin's standard 10x10 tile layout — matches
@@ -246,8 +246,8 @@ public class TrickplayBridgeController : ControllerBase
         {
             return NotFound(new
             {
-                error = $"sheet directory does not exist: {sheetsDir}",
-                hint = "Did the publisher write tiles before calling this endpoint?",
+                error = $"tile folder does not exist: {sheetsDir}",
+                hint = "Write the tiles to that folder first, then call this endpoint again.",
             });
         }
 
@@ -266,7 +266,7 @@ public class TrickplayBridgeController : ControllerBase
 
         if (sheetFiles.Count == 0)
         {
-            return NotFound(new { error = $"no numeric .jpg tiles in {sheetsDir}" });
+            return NotFound(new { error = $"no tiles named 0.jpg, 1.jpg and so on in {sheetsDir}" });
         }
 
         // Measure both the first sheet (for thumb dimensions) and the
@@ -286,7 +286,7 @@ public class TrickplayBridgeController : ControllerBase
             using var firstSheet = SKBitmap.Decode(firstSheetPath);
             if (firstSheet is null)
             {
-                return BadRequest(new { error = $"could not decode first sheet {firstSheetPath}" });
+                return BadRequest(new { error = $"couldn't read the first tile image {firstSheetPath}; check that it is a valid JPEG" });
             }
             thumbWidth = firstSheet.Width / tileWidth;
             thumbHeight = firstSheet.Height / tileHeight;
@@ -294,18 +294,18 @@ public class TrickplayBridgeController : ControllerBase
             using var lastSheet = SKBitmap.Decode(lastSheetPath);
             if (lastSheet is null)
             {
-                return BadRequest(new { error = $"could not decode last sheet {lastSheetPath}" });
+                return BadRequest(new { error = $"couldn't read the last tile image {lastSheetPath}; check that it is a valid JPEG" });
             }
             lastSheetFilled = CountFilledTiles(lastSheet, tileWidth, tileHeight, thumbWidth, thumbHeight);
         }
         catch (Exception exc)
         {
-            return BadRequest(new { error = $"could not decode sheet: {exc.Message}" });
+            return BadRequest(new { error = $"couldn't read a tile image: {exc.Message}" });
         }
 
         if (thumbWidth <= 0 || thumbHeight <= 0)
         {
-            return BadRequest(new { error = $"invalid thumb size {thumbWidth}x{thumbHeight} from {firstSheetPath}" });
+            return BadRequest(new { error = $"couldn't work out the thumbnail size from {firstSheetPath} (got {thumbWidth}x{thumbHeight})" });
         }
 
         var tilesPerSheet = tileWidth * tileHeight;

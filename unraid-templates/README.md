@@ -1,29 +1,20 @@
-# Unraid Templates
+# Unraid templates
 
-This folder contains the [Community Applications](https://forums.unraid.net/topic/38582-plug-in-community-applications/) template for Unraid.
+This folder holds the [Community Applications](https://forums.unraid.net/topic/38582-plug-in-community-applications/) template for Unraid.
 
-## Installation
-
-### Option 1: Community Applications (Recommended)
+## Install
 
 Search for **media-preview-generator** in the Community Applications plugin.
 
-### Option 2: Manual Template URL
+Or add the template by URL:
 
-1. Go to **Docker** → **Add Container** → **Template** dropdown
-2. Click **Add Template Repository**
-3. Enter: `https://github.com/stevezau/media_preview_generator`
-4. Save, then select **media-preview-generator** from templates
+1. Go to **Docker** → **Add Container** and open the **Template** dropdown.
+2. Click **Add Template Repository** and enter `https://github.com/stevezau/media_preview_generator`.
+3. Save, then select **media-preview-generator** from the templates.
 
 ## Files
 
-- `media-preview-generator.xml` - Unraid Docker template
-- `ca_profile.xml` - Community Applications author profile
+- `media-preview-generator.xml`: the Unraid Docker template.
+- `ca_profile.xml`: the Community Applications author profile.
 
-## Documentation
-
-See [Unraid Guide](../docs/getting-started.md#unraid) for complete setup instructions including:
-- GPU passthrough (Intel QuickSync, NVIDIA)
-- Network configuration (bridge vs custom)
-- Path mapping for Plex
-- Troubleshooting
+GPU passthrough, networking, path mapping and troubleshooting are in the [Unraid guide](../docs/getting-started.md#unraid).

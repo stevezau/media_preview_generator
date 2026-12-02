@@ -2,14 +2,14 @@
 #
 # It is the app's own image started with MODE=node. It only reads your media and sends results back; the app does
 # every write. Mount the media read-only. If you mount it at the same path as in the app's container, the mappings
-# Add node fills in are right as they are. At any other path, set them on the node's Media tab (Settings -> Nodes).
+# Add node fills in are right as they are. At any other path, set them on the node's Media tab (Settings → Nodes).
 #
-# Start: docker compose up -d. Then add the node in the app (Settings -> Nodes -> Add node) with
+# Start: docker compose up -d. Then add the node in the app (Settings → Nodes → Add node) with
 # http://THIS_MACHINE:9494 and the key the node prints once in `docker logs` on first start (or your own NODE_KEY).
 #
 # Update: whenever you update the app, set the same tag below and run docker compose pull && docker compose up -d.
-# Until then the node says "Update needed" and gets no work. /config stays, so its id and key do too. Watchtower can
-# update it like the app.
+# Until then the node shows "Update needed" and gets no work. /config stays, so its id and key do too. Watchtower can
+# update it the same way as the app.
 
 services:
   media-preview-node:

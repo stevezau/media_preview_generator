@@ -1,4 +1,4 @@
-# The Plex database node (formerly the Plex marker agent). Run it on the machine Plex runs on.
+# The Plex database node. Run it on the machine Plex runs on.
 #
 # 1. Create a .env file beside this one:
 #
@@ -12,15 +12,12 @@
 #
 # 2. Start it: docker compose up -d
 #
-# 3. In the app, add the node (Settings -> Nodes -> Add node) with http://<this-host>:9494 and the same key. Then
-#    choose it in Servers -> your Plex -> Edit -> Connection -> Plex database.
+# 3. In the app, add the node (Settings → Nodes → Add node) with http://<this-host>:9494 and the same key. Then
+#    choose it in Servers → your Plex → Edit → Connection → Plex database.
 #
 # PLEX_CONFIG has no default: leave it out and compose stops with a message naming it. Without NODE_KEY the node makes
 # a key and prints it once in `docker logs`. PUID/PGID fall back to 1000:1000; set them if Plex runs as anyone else,
 # because a node running as the wrong user starts, looks healthy and writes nothing.
-#
-# Upgrading from the Plex marker agent: the service, container name, image and settings are the same, and an old
-# .env's AGENT_TOKEN keeps working. Replace the old compose file with this one and run `docker compose up -d`.
 #
 # Updating: set the new version's tag below, then `docker compose pull && docker compose up -d`. The /config volume
 # stays. The node only has to be new enough for the app: the app says when it needs an update.

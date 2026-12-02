@@ -1,19 +1,19 @@
 name: Bug report
-description: Something isn't working — job fails, GPU not detected, Plex scan is wrong, etc.
+description: "Something isn't working: a job fails, a GPU isn't detected, previews or markers are wrong."
 title: "[Bug]: "
 labels: ["bug", "triage"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report this! Please fill in as much as you can — log excerpts and the Settings page details are the most useful.
+        Log excerpts and your GPU details help most.
 
   - type: textarea
     id: what-happened
     attributes:
       label: What happened?
       description: What did you expect, and what did you see instead?
-      placeholder: e.g. "Started a Full Library Scan on my Movies library — job ends immediately with 0 items processed."
+      placeholder: 'e.g. "Started a job on my Movies library. It ends immediately with 0 files processed."'
     validations:
       required: true
 
@@ -24,8 +24,8 @@ body:
       description: Shortest path from a fresh container start to the bug.
       placeholder: |
         1. docker run … stevezzau/media_preview_generator:latest
-        2. Log into the web UI
-        3. Start a Full Library Scan on Movies
+        2. Sign in to the web UI
+        3. Start a job on the Movies library
         4. …
     validations:
       required: true
@@ -34,8 +34,8 @@ body:
     id: version
     attributes:
       label: App version
-      description: Shown in the web UI footer, or run `docker inspect <container> | grep GIT_SHA`.
-      placeholder: "3.5.0 / sha abc1234"
+      description: Shown in the top bar of the web UI, or run `docker inspect <container> | grep GIT_SHA`.
+      placeholder: "x.y.z, or the sha for a :dev image"
     validations:
       required: true
 
@@ -57,7 +57,7 @@ body:
     id: gpu
     attributes:
       label: GPU / acceleration
-      description: What the web UI shows under Settings → Detected GPUs. "None" is fine if you're on CPU only.
+      description: What the web UI shows under Settings → Processing Options → GPU device tuning. "None" is fine if you're on CPU only.
       placeholder: "Intel Arc A770 (VAAPI) + NVIDIA RTX 3080 (CUDA)"
 
   - type: textarea
@@ -71,4 +71,4 @@ body:
     id: extra
     attributes:
       label: Anything else?
-      description: Screenshots, related issues, recent changes to your setup, etc.
+      description: Screenshots, related issues, recent changes to your setup.
