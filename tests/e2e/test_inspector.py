@@ -132,7 +132,7 @@ class TestCheckedEpisode:
             "Plex has both. Jellyfin gets them on the next job."
         )
         expect(tiles.locator("[data-tile='found'] .insp-stat-title > div > div")).to_have_text(
-            ["Intro 2:45 – 2:59", "Credits 24:59 → end"]
+            ["Intro 2:45-2:59", "Credits 24:59 → end"]
         )
         expect(tiles.locator("[data-tile='found'] .insp-stat-sub")).to_have_text(
             "From Season audio, Chapters and Credit text"
@@ -140,7 +140,7 @@ class TestCheckedEpisode:
         expect(tiles.locator("[data-tile='preview'] .insp-stat-title")).to_have_text("828 frames · every 2 s")
         expect(tiles.locator("[data-tile='preview'] .insp-stat-sub")).to_contain_text("16.6 MB · covers 27:36")
         expect(tiles.locator("[data-tile='checked'] .insp-stat-sub")).to_have_text("Intro found · credits found")
-        for label in ("Regenerate preview", "Re-detect intro & credits", "Adjust"):
+        for label in ("Regenerate preview", "Re-detect Intro & Credits", "Adjust"):
             expect(authed_page.get_by_role("button", name=label, exact=True)).to_be_visible()
 
         # The strip's images are real frames from the preview.
@@ -148,13 +148,13 @@ class TestCheckedEpisode:
         expect(img).to_have_attribute("src", re.compile(r"^/api/bif/frame\?path="))
         assert quote(fx.PLEX_BIF, safe="") in (img.get_attribute("src") or "")
         found = authed_page.locator("#inspStrip .insp-lane[data-lane='found']")
-        expect(found.locator(".insp-band")).to_have_text(["Intro 2:45 – 2:59", "Credits 24:59 → end"])
+        expect(found.locator(".insp-band")).to_have_text(["Intro 2:45-2:59", "Credits 24:59 → end"])
         plex = authed_page.locator("#inspStrip .insp-lane[data-server-id='plex-1']")
         expect(plex.locator(".insp-band.is-tint")).to_have_text(
-            ["Ours · Intro 2:45 – 2:59", "Ours · Credits 24:59 → end"]
+            ["This app · Intro 2:45-2:59", "This app · Credits 24:59 → end"]
         )
         jf = authed_page.locator("#inspStrip .insp-lane[data-server-id='jf-1']")
-        expect(jf).to_have_text("Nothing yet · the next job adds intro 2:45 – 2:59 and credits 24:59 → end")
+        expect(jf).to_have_text("Nothing yet · the next job adds intro 2:45-2:59 and credits 24:59 → end")
 
     def test_evidence_and_servers(self, authed_page: Page, app_url: str) -> None:
         fx.install(authed_page)
@@ -172,12 +172,12 @@ class TestCheckedEpisode:
         )
 
         plex = authed_page.locator("#inspServers .insp-server[data-server-id='plex-1']")
-        expect(plex.locator(".insp-server-shows")).to_have_text("Ours · intro 2:45 – 2:59 and credits 24:59 → end")
-        expect(plex.locator(".insp-server-plan")).to_have_text("Intro & credits up to date · sent by this app")
+        expect(plex.locator(".insp-server-shows")).to_have_text("This app · intro 2:45-2:59 and credits 24:59 → end")
+        expect(plex.locator(".insp-server-plan")).to_have_text("Intro & Credits up to date · sent by this app")
         expect(plex.locator(".insp-server-preview")).to_have_text("Preview in place · 828 frames")
         jf = authed_page.locator("#inspServers .insp-server[data-server-id='jf-1']")
-        expect(jf.locator(".insp-server-plan")).to_have_text("Intro & credits: adds them on the next job")
-        expect(jf.locator(".insp-server-preview")).to_have_text("Preview in place · trickplay tiles · 166 frames")
+        expect(jf.locator(".insp-server-plan")).to_have_text("Intro & Credits: the next job adds them")
+        expect(jf.locator(".insp-server-preview")).to_have_text("Preview in place · trickplay · 166 frames")
         authed_page.locator("#inspServers .insp-locations summary").click()
         expect(authed_page.locator("#inspServers .insp-locations div[data-server-id='plex-1']")).to_have_text(
             f"Plex · Preview: {fx.PLEX_BIF}"
@@ -297,7 +297,7 @@ class TestAdjust:
         expect(authed_page.locator("#inspAdjustPanel")).to_have_count(0)
         expect(authed_page.locator("#inspAdjust")).to_have_text("Adjust")
         expect(authed_page.locator("#inspTiles [data-tile='found'] [data-type='intro']")).to_have_text(
-            "Intro 2:45 – 2:59"
+            "Intro 2:45-2:59"
         )
         assert api.saves == []
 

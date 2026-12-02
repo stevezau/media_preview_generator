@@ -17,9 +17,9 @@ let _manualOpeningSequence = 0;
 let _manualSubmitting = false;
 // help is the one visible line under the type cards; the long version lives in each type's (i) dialog.
 const _MANUAL_KINDS = {
-    previews: { label: 'Previews', icon: 'bi-film', start: 'Start previews job', endpoint: '/api/jobs/manual', help: 'Creates previews on every server that owns these files.' },
-    intro_credits: { label: 'Intro & Credits', icon: 'bi-skip-forward', start: 'Start intro & credits job', endpoint: '/api/markers/jobs', help: 'Finds skip markers on enabled servers that own these files.' },
-    loudness: { label: 'Plex loudness', icon: 'bi-soundwave', start: 'Start loudness job', endpoint: '/api/loudness/jobs', help: 'Analyzes audio loudness on owning Plex servers.' },
+    previews: { label: 'Previews', icon: 'bi-film', start: 'Start previews job', endpoint: '/api/jobs/manual', help: 'Creates previews on every server that has these files.' },
+    intro_credits: { label: 'Intro & Credits', icon: 'bi-skip-forward', start: 'Start intro & credits job', endpoint: '/api/markers/jobs', help: 'Finds Intro & Credits markers on enabled servers that have these files.' },
+    loudness: { label: 'Plex loudness', icon: 'bi-soundwave', start: 'Start loudness job', endpoint: '/api/loudness/jobs', help: 'Analyzes audio loudness on Plex servers that have these files.' },
 };
 const _MANUAL_PRIORITY_NAMES = { 1: 'High', 2: 'Normal', 3: 'Low' };
 
@@ -35,7 +35,7 @@ function _manualPaths() {
 function _manualPathError(paths) {
     if (!paths.length) return 'Pick at least one show, movie, file or folder.';
     if (paths.some(path => typeof path !== 'string' || !path.startsWith('/') || path.includes('\0') || path.split('/').includes('..'))) {
-        return 'Use absolute container paths starting with /, without parent-directory (..) segments.';
+        return 'Paths must start with / and can\'t contain ..';
     }
     return '';
 }
@@ -112,12 +112,12 @@ async function _populateManualServerScopePicker() {
         const servers = (data.servers || []).filter(server => server.enabled !== false);
         pickers.forEach((select, index) => {
             const chosen = select.value;
-            select.replaceChildren(new Option(index ? 'All enabled servers' : 'All servers (publish to whoever owns the file)', ''));
+            select.replaceChildren(new Option(index ? 'All enabled servers' : 'All servers that have the file', ''));
             servers.forEach(server => select.add(new Option(`${server.name} (${(server.type || '').toUpperCase()})`, server.id)));
             if ([...select.options].some(option => option.value === chosen)) select.value = chosen;
         });
     } catch (error) {
-        if (opening === _manualOpeningSequence) document.getElementById('manualSubmissionError').textContent = 'Could not load server choices. Search and publishing remain set to all servers; reopen this dialog to try again.';
+        if (opening === _manualOpeningSequence) document.getElementById('manualSubmissionError').textContent = 'Couldn\'t load servers. Using all servers. Reopen this dialog to try again.';
     }
 }
 
@@ -205,7 +205,7 @@ function manualRenderSearchResults(results) {
         const year = r.year ? ` <small>(${r.year})</small>` : '';
         const bits = [];
         if (r.kind === 'show') {
-            if (r.child_count) bits.push(`${r.child_count} eps`);
+            if (r.child_count) bits.push(`${r.child_count} episodes`);
             if ((r.paths || []).length > 1) bits.push(`${r.paths.length} folders`);
         }
         const meta = bits.length ? `<span class="ov-meta">${escapeHtml(bits.join(' · '))}</span>` : '';
@@ -224,7 +224,7 @@ function manualRenderSearchResults(results) {
     const q = (document.getElementById('manualSearchInput') || {}).value || '';
     const typedEpisode = /\bS\d{1,2}E\d{1,3}\b|\b\d{1,2}x\d{1,3}\b/i.test(q);
     if (results.some(r => r.kind === 'show') && !typedEpisode) {
-        rows.unshift('<div class="ov-tip"><i class="bi bi-lightbulb" aria-hidden="true"></i>Tip: add an episode like <code>S01E01</code> to pick just one episode.</div>');
+        rows.unshift('<div class="ov-tip"><i class="bi bi-lightbulb" aria-hidden="true"></i>Add <code>S01E01</code> to the search to pick one episode.</div>');
     }
     // Sticky batch-add bar — only shown once something is ticked.
     rows.push(`<div class="ov-selbar" id="manualSelectBar" hidden>
@@ -263,7 +263,7 @@ function _manualAddResult(r) {
     if (!r) return;
     const labelYear = r.year ? ` (${r.year})` : '';
     const sub = r.kind === 'show'
-        ? [r.child_count ? `${r.child_count} eps` : '', `${r.paths.length} folder(s)`].filter(Boolean).join(' · ')
+        ? [r.child_count ? `${r.child_count} episodes` : '', `${r.paths.length} ${r.paths.length === 1 ? 'folder' : 'folders'}`].filter(Boolean).join(' · ')
         : '';
     manualAddSelection({ kind: r.kind, label: `${r.title}${labelYear}`, sublabel: sub, paths: r.paths });
 }
@@ -297,7 +297,7 @@ async function manualRunSearch() {
         manualRenderSearchResults(data.results || []);
     } catch (e) {
         if (seq !== _manualSearchSeq) return;
-        if (box) box.innerHTML = `<div class="ov-r-state ov-r-error">${escapeHtml((e && e.message) || 'Search failed')}</div>`;
+        if (box) box.innerHTML = `<div class="ov-r-state ov-r-error">${escapeHtml('Couldn\'t search: ' + ((e && e.message) || 'no response'))}</div>`;
     }
 }
 
@@ -400,8 +400,9 @@ async function startManualJob() {
     const paths = _manualPaths();
     const kind = _manualJobKind();
     const spec = _MANUAL_KINDS[kind];
+    if (!spec) return;
     const errorText = document.getElementById('manualSubmissionError');
-    const invalid = _manualPathError(paths) || (!spec ? 'Choose a supported job type.' : '');
+    const invalid = _manualPathError(paths);
     if (invalid) {
         errorText.textContent = invalid;
         showToast('Check selection', invalid, 'warning');
@@ -421,7 +422,7 @@ async function startManualJob() {
         payload.force = document.getElementById('manualMarkersForce').checked;
     }
     const label = _manualSelections.length === 1 && !document.getElementById('manualFilePaths').value.trim()
-        ? _manualSelections[0].label : `${paths.length} path(s)`;
+        ? _manualSelections[0].label : `${paths.length} ${paths.length === 1 ? 'path' : 'paths'}`;
     _manualSubmitting = true;
     const startButton = document.getElementById('manualStartButton');
     startButton.innerHTML = '<span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>Starting…';
@@ -432,10 +433,10 @@ async function startManualJob() {
         hideModalSafely(modal, opening);
         loadJobs();
         loadJobStats();
-        showToast('Job Started', `${spec.label}: ${label}`, 'success');
+        showToast('Job started', `${spec.label}: ${label}`, 'success');
     } catch (error) {
-        if (openingSequence === _manualOpeningSequence) errorText.textContent = 'Failed to start job: ' + error.message;
-        showToast('Error', 'Failed to start manual job: ' + error.message, 'danger');
+        if (openingSequence === _manualOpeningSequence) errorText.textContent = 'Couldn\'t start job: ' + error.message;
+        else showFailure('start job', error);
     } finally {
         _manualSubmitting = false;
         startButton.innerHTML = '<i class="bi bi-play-fill me-1" aria-hidden="true"></i><span id="manualStartLabel"></span>';

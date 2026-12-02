@@ -15,7 +15,7 @@
 // settings/setup panels stay visually in sync. Falls back to escaped text
 // (e.g. "ARM", "UNKNOWN") when we don't ship an icon for the vendor.
 function _gpuPanelVendorMark(type) {
-    const fallback = `${escapeHtml(type || 'UNKNOWN')} &mdash; `;
+    const fallback = `${escapeHtml(type || 'UNKNOWN')} &middot; `;
     return window.MPGShared.gpuVendorLogo(type, 14) || fallback;
 }
 
@@ -57,9 +57,9 @@ function renderGpuConfigPanel(detectedGpus, savedConfig) {
                     <small class="text-muted mb-2">${_gpuPanelVendorMark(gpu.type)}${escapeHtml(gpu.device || 'N/A')}</small>
                     <div class="alert alert-danger mb-0 py-2 px-3" style="font-size: 0.85em;">
                         <i class="bi bi-exclamation-triangle-fill me-1"></i>
-                        <strong>${escapeHtml(gpu.error || 'Acceleration test failed')}</strong>
+                        <strong>${escapeHtml(gpu.error || 'This GPU failed its decode test.')}</strong>
                         ${errorHtml}
-                        <br><small class="text-muted">Fix the issue and click <strong>Re-scan GPUs</strong> below.</small>
+                        <br><small class="text-muted">Fix the issue, then click <strong>Rescan GPUs</strong> below.</small>
                     </div>
                 </div>
             </div>`;
@@ -110,7 +110,7 @@ function renderGpuConfigPanel(detectedGpus, savedConfig) {
                                value="${workers}" onchange="onGpuWorkersChange(this, '${deviceId}')">
                     </div>
                     <div class="col-md-4 gpu-settings-${deviceId}" ${enabled ? '' : 'style="opacity:0.5;pointer-events:none"'}>
-                        <label class="form-label form-label-sm mb-1" for="gpuFfmpegThreads_${deviceId}">FFmpeg Threads
+                        <label class="form-label form-label-sm mb-1" for="gpuFfmpegThreads_${deviceId}">FFmpeg threads
                             <button type="button" class="info-icon ms-1" tabindex="0"
                                     data-bs-toggle="tooltip" data-bs-placement="top"
                                     title="CPU cores FFmpeg may use per worker for decoding and filtering. Lower values leave more for other workers."><i class="bi bi-info-circle"></i></button>
@@ -118,7 +118,7 @@ function renderGpuConfigPanel(detectedGpus, savedConfig) {
                         <input type="number" id="gpuFfmpegThreads_${deviceId}" class="form-control form-control-sm gpu-ffmpeg-threads has-stepper"
                                data-device="${safeDevice}" min="0" max="32"
                                value="${ffmpegThreads}" onchange="markDirty()">
-                        <small class="text-muted">0 = use all CPU cores &middot; recommended: 2</small>
+                        <small class="text-muted">0 = no cap. Default 2.</small>
                     </div>
                 </div>
             </div>
@@ -127,7 +127,7 @@ function renderGpuConfigPanel(detectedGpus, savedConfig) {
     });
 
     if (typeof window._initBootstrapTooltips === 'function') window._initBootstrapTooltips(container);
-    // Apply −/+ stepper buttons to the per-GPU Workers + FFmpeg Threads
+    // Apply −/+ stepper buttons to the per-GPU Workers + FFmpeg threads
     // inputs. Safe no-op if the helper isn't loaded (older pages).
     window.MPGShared.attachSteppersTo(container);
 }
@@ -203,7 +203,7 @@ function renderGpuTuningPanel(detectedGpus, savedConfig) {
         const failed = gpu.status === 'failed';
         const decoding = failed ? '' : `<div class="vk-line"><span class="vk-ok" aria-hidden="true">✓</span> Video decoding (previews) <span class="vk-detail">${escapeHtml(gpu.acceleration || '')}</span></div>`;
         const vulkan = failed ? '' : window.MPGShared.vulkanLine(gpu.vulkan, { bundle: true });
-        const failure = failed ? `<div class="hint-line hint-bad"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><span><strong>${escapeHtml(gpu.error || 'Acceleration test failed')}</strong>${gpu.error_detail ? ' ' + escapeHtml(gpu.error_detail) : ''} Fix the issue and click Re-scan GPUs.</span></div>` : '';
+        const failure = failed ? `<div class="hint-line hint-bad"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i><span><strong>${escapeHtml(gpu.error || 'This GPU failed its decode test.')}</strong>${gpu.error_detail ? ' ' + escapeHtml(gpu.error_detail) : ''} Fix the issue, then click Rescan GPUs.</span></div>` : '';
         return `<div class="gpu-row${failed ? ' is-failed' : ''}">
             <span class="gpu-ico" aria-hidden="true"><i class="bi bi-gpu-card"></i></span>
             <div class="gpu-main"><strong class="gpu-name">${escapeHtml(gpu.name || 'GPU')}</strong><div class="gpu-id">${_gpuPanelVendorMark(gpu.type)}${escapeHtml(gpu.device || '')}</div>${decoding}${vulkan}${failure}</div>
@@ -211,7 +211,7 @@ function renderGpuTuningPanel(detectedGpus, savedConfig) {
             <input id="gpuTuning${index}" type="number" min="0" max="32" class="form-control gpu-tuning-threads has-stepper"
                 data-device="${escapeHtml(gpu.device)}" data-name="${escapeHtml(gpu.name)}" data-type="${escapeHtml(gpu.type)}" value="${config.ffmpeg_threads ?? 2}"></div></div>`;
     }).join('');
-    container.innerHTML = rows + `<div class="hint-line"><i class="bi bi-info-circle" aria-hidden="true"></i><span>CPU threads each GPU worker may use. 0 = no limit. Set worker counts in Worker groups.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About FFmpeg threads" data-explain-title="FFmpeg threads per worker" data-explain-html="The GPU decodes the video, but FFmpeg still uses some CPU threads for filtering and scaling. This caps how many CPU threads each GPU worker uses, so several workers don&#39;t fight over your cores. 0 means no cap: FFmpeg picks its own. Default 2. Raise it only if the GPU sits idle while CPU cores are free. This does not change how many workers run; that is set per group in Worker groups. CPU workers always use as many threads as FFmpeg chooses." aria-label="About FFmpeg threads"><i class="bi bi-info-circle"></i></button></span></div>`;
+    container.innerHTML = rows + `<div class="hint-line"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Caps CPU threads per GPU worker. 0 = no cap. Set worker counts in Worker groups.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About FFmpeg threads" data-explain-title="FFmpeg threads per worker" data-explain-html="Caps how many CPU threads each GPU worker uses, so several workers don&#39;t fight over your cores. The GPU decodes the video, but FFmpeg still uses CPU threads for filtering and scaling. 0 means no cap: FFmpeg picks its own. Default 2. Raise it only if the GPU sits idle while CPU cores are free. Worker counts are set per group in Worker groups. CPU workers use as many threads as FFmpeg chooses." aria-label="About FFmpeg threads"><i class="bi bi-info-circle"></i></button></span></div>`;
     window._initBootstrapTooltips?.(container);
     container.querySelectorAll('input').forEach(input => input.addEventListener('change', () => {
         if (typeof markDirty === 'function') markDirty();

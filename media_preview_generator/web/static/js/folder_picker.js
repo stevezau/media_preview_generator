@@ -243,7 +243,7 @@
             list.innerHTML = '';
             const pathInput = document.getElementById('folderPickerPathInput');
             if (pathInput) pathInput.value = path;
-            errEl.textContent = (e && e.message) || 'Failed to list folder';
+            errEl.textContent = (e && e.message) || "Couldn't open this folder.";
             errEl.classList.remove('d-none');
         }
     }

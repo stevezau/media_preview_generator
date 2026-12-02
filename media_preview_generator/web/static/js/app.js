@@ -92,8 +92,8 @@ function renderChapterNotice() {
     notice.classList.toggle('d-none', _chapterWarningCount <= 0);
     if (review) review.hidden = inView;
     text.textContent = inView
-        ? 'These jobs ended with chapter issues. Review the saved results before running them again.'
-        : `${_chapterWarningCount.toLocaleString()} ${_chapterWarningCount === 1 ? 'job ended' : 'jobs ended'} with chapter issues. Review the saved results before running those jobs again.`;
+        ? 'These jobs finished with chapter problems. Open a job to see which files.'
+        : `${_chapterWarningCount.toLocaleString()} ${_chapterWarningCount === 1 ? 'job finished' : 'jobs finished'} with chapter problems. Open one to see which files.`;
 }
 
 async function dismissChapterWarnings() {
@@ -101,7 +101,7 @@ async function dismissChapterWarnings() {
         await apiPost('/api/jobs/chapter-warnings/dismiss', {});
         await loadJobs({ force: true });
     } catch (error) {
-        showToast('Error', 'Failed to dismiss chapter warnings: ' + error.message, 'danger');
+        showFailure('dismiss the chapter warnings', error);
     }
 }
 
@@ -129,7 +129,7 @@ function updateJobFilterSummary() {
     const scope = document.getElementById('jobListScope');
     if (scope) {
         // A specific status is already named by its tab, so only the broad views and Chapter warnings add text.
-        scope.textContent = jobStatusFilter === 'active' ? 'Unfinished work'
+        scope.textContent = jobStatusFilter === 'active' ? 'Unfinished jobs'
             : !jobStatusFilter ? 'All jobs and history'
             : jobStatusFilter === 'chapter_warnings' ? 'Chapter warnings'
             : '';
@@ -322,7 +322,7 @@ function libraryTypeLabel(lib) {
     return _libraryTypeLabels[lib.display_type] || _libraryTypeLabels[lib.type] || lib.type;
 }
 
-async function copyToClipboard(text, successMessage = 'Copied to clipboard', errorMessage = 'Failed to copy to clipboard') {
+async function copyToClipboard(text, successMessage = 'Copied to clipboard', errorMessage = 'Select the text and copy it yourself.') {
     const stringValue = String(text ?? '');
 
     try {
@@ -390,7 +390,7 @@ async function copyToClipboard(text, successMessage = 'Copied to clipboard', err
     if (copied) {
         showToast('Copied', successMessage, 'success');
     } else {
-        showToast('Error', errorMessage, 'danger');
+        showFailure('copy', errorMessage);
     }
 
     return copied;
@@ -502,7 +502,7 @@ function connectSocket() {
         loadJobs();
         loadJobStats();
         if (!_isUserVisibleJob(job)) return;
-        showToast('Job Created', `Job ${job.id.substring(0, 8)} created`, 'info');
+        showToast('Job created', `Job ${job.id.substring(0, 8)} is pending.`, 'info');
     });
 
     socket.on('job_updated', function(job) {
@@ -539,8 +539,8 @@ function connectSocket() {
             showToast('Job completed with warnings', job.error, 'warning');
             showNotification('Job completed with warnings', job.error, 'warning');
         } else {
-            showToast('Job Completed', `Job ${job.id.substring(0, 8)} completed successfully`, 'success');
-            showNotification('Job Completed', `Processing finished for ${job.library_name || 'All Libraries'}`, 'success');
+            showToast('Job completed', `Job ${job.id.substring(0, 8)} finished.`, 'success');
+            showNotification('Job completed', `Finished ${job.library_name || 'all libraries'}.`, 'success');
         }
     });
 
@@ -550,8 +550,8 @@ function connectSocket() {
         loadWorkerStatuses();
         removeActiveJob(job.id);
         if (!_isUserVisibleJob(job)) return;
-        showToast('Job Failed', `Job ${job.id.substring(0, 8)} failed: ${job.error}`, 'danger');
-        showNotification('Job Failed', job.error || 'Unknown error', 'error');
+        showToast('Job failed', job.error || `Job ${job.id.substring(0, 8)} failed. Open the job logs for the reason.`, 'danger');
+        showNotification('Job failed', job.error || 'Open the job logs for the reason.', 'error');
     });
 
     socket.on('job_cancelled', function(job) {
@@ -560,7 +560,7 @@ function connectSocket() {
         loadWorkerStatuses();
         removeActiveJob(job.id);
         if (!_isUserVisibleJob(job)) return;
-        showToast('Job Cancelled', `Job ${job.id.substring(0, 8)} cancelled`, 'warning');
+        showToast('Job cancelled', `Job ${job.id.substring(0, 8)} cancelled`, 'warning');
     });
 
     socket.on('job_paused', function(data) {
@@ -597,7 +597,7 @@ function getCsrfToken() {
 
 // Extract a user-friendly error message from a non-OK fetch Response.
 // Prefers the backend's `{ error: "..." }` field when present, so callers
-// surface "Could not connect to Plex at ..." instead of "HTTP 502: BAD GATEWAY".
+// surface "Could not connect to Plex at ..." instead of a bare status line.
 async function _extractApiError(response) {
     const text = await response.text().catch(() => '');
     if (text) {
@@ -610,7 +610,7 @@ async function _extractApiError(response) {
             // Non-JSON body — fall through to the generic status line.
         }
     }
-    return `HTTP ${response.status}: ${response.statusText}`;
+    return `The app answered with an error (HTTP ${response.status}).`;
 }
 
 async function apiGet(url) {
@@ -673,7 +673,7 @@ async function refreshStatus() {
         console.error('Failed to refresh system status:', error);
         const statusEl = document.getElementById('systemStatus');
         if (statusEl && !error.message.includes('Authentication')) {
-            statusEl.innerHTML = '<div class="text-danger small"><i class="bi bi-exclamation-triangle me-2"></i>Failed to load status</div>';
+            statusEl.innerHTML = '<div class="text-danger small"><i class="bi bi-exclamation-triangle me-2"></i>Couldn\'t load system status. Retrying.</div>';
         }
     }
 
@@ -728,8 +728,8 @@ let librariesLoadError = null;
 // (label, badge-class) pair so the dashboard renders consistently.
 const _MEDIA_SERVER_STATUS_BADGES = {
     connected:     { label: 'Connected',     cls: 'bg-success' },
-    unreachable:   { label: "Can't reach",   cls: 'bg-warning text-dark' },
-    unauthorised:  { label: 'Auth failed',   cls: 'bg-warning text-dark' },
+    unreachable:   { label: 'Unreachable',   cls: 'bg-warning text-dark' },
+    unauthorised:  { label: 'Sign-in failed', cls: 'bg-warning text-dark' },
     misconfigured: { label: 'Misconfigured', cls: 'bg-danger' },
     disabled:      { label: 'Disabled',      cls: 'bg-secondary' },
 };
@@ -811,7 +811,7 @@ function updateSystemConnections(servers, failed = false) {
     if (!card || !summary) return;
     const connected = servers.filter(server => server.status === 'connected').length;
     const issue = failed || !servers.length || servers.some(server => !['connected', 'checking', 'connecting'].includes(server.status));
-    summary.textContent = failed ? 'Connection details need attention' : servers.length ?
+    summary.textContent = failed ? "Couldn't check the servers" : servers.length ?
         `${connected} of ${servers.length} connected` : 'No servers configured';
     if (issue && card.dataset.connectionIssue !== 'true') card.classList.remove('system-details-collapsed');
     card.dataset.connectionIssue = String(issue);
@@ -836,7 +836,7 @@ async function updateMediaServersStatus() {
         container.innerHTML =
             '<div class="text-danger small">' +
             '<i class="bi bi-exclamation-triangle me-2"></i>' +
-            'Failed to load media-server status' +
+            "Couldn't load server status." +
             '</div>';
         updateSystemConnections([], true);
         return;
@@ -850,7 +850,7 @@ async function updateMediaServersStatus() {
         container.innerHTML =
             '<div class="small text-muted">' +
             '<i class="bi bi-hdd-network me-2"></i>' +
-            'No media servers configured. ' +
+            'No servers added. ' +
             '<a href="/servers">Add one</a>.' +
             '</div>';
         return;
@@ -899,7 +899,7 @@ async function loadLibraries() {
         updateMediaServersStatus();
     } catch (error) {
         console.error('Failed to load libraries:', error);
-        librariesLoadError = error.message || 'Unknown error';
+        librariesLoadError = error.message || "The app didn't answer. Check the Logs page.";
         updateMediaServersStatus();
     }
 }
@@ -911,10 +911,10 @@ function _dedupeActivityCount(text, processed, total) {
     const shownProcessed = Number(processed) || 0;
     const shownTotal = Number(total) || 0;
     if (!text || shownTotal <= 0) return text;
-    const match = String(text).match(/^(.*?)[\s·—:–-]*(\d[\d,]*)\s*\/\s*(\d[\d,]*)(?:\s+completed)?\s*$/i);
+    const match = String(text).match(/^(.*?)[\s·—:–-]*(\d[\d,]*)\s*\/\s*(\d[\d,]*)(?:\s+completed)?\s*$/i); // prose-ok: matches backend text
     if (!match) return text;
     if (Number(match[2].replace(/,/g, '')) !== shownProcessed || Number(match[3].replace(/,/g, '')) !== shownTotal) return text;
-    return match[1].replace(/[\s…·.:—–-]+$/, '').trim();
+    return match[1].replace(/[\s…·.:—–-]+$/, '').trim(); // prose-ok: matches backend text
 }
 window._dedupeActivityCount = _dedupeActivityCount;
 
@@ -924,7 +924,7 @@ const _QUEUE_REASON_SHORT = [
     [/^waiting to start\b/i, 'Waiting to start'],
 ];
 function _queueReasonShort(text) {
-    const stripped = String(text || '').replace(/^\s*Queued\s*[—–-]\s*/i, '').trim();
+    const stripped = String(text || '').replace(/^\s*Queued\s*[—–-]\s*/i, '').trim(); // prose-ok: matches backend text
     const known = _QUEUE_REASON_SHORT.find(([pattern]) => pattern.test(stripped));
     return known ? known[1] : stripped;
 }
@@ -1008,7 +1008,7 @@ async function _loadJobsPage(request) {
             tbody.innerHTML = `
                 <tr>
                     <td colspan="8" class="text-center text-muted py-4">
-                        <i class="bi bi-exclamation-triangle me-2"></i>Could not load the job queue.
+                        <i class="bi bi-exclamation-triangle me-2"></i>Couldn't load the job queue. Try again.
                         <button type="button" class="btn btn-sm btn-outline-secondary ms-2" onclick="loadJobs({force: true})">Retry</button>
                     </td>
                 </tr>
@@ -1072,7 +1072,7 @@ function maybeAutoOpenScheduleEdit() {
             setTimeout(() => showEditScheduleModal(editId), 200);
         } else {
             console.warn('editSchedule=' + editId + ' not found in schedules list');
-            showToast('Not found', 'Schedule not found — it may have been deleted.', 'warning');
+            showToast('Schedule not found', 'That schedule no longer exists.', 'warning');
         }
 
         // Clean the query param from the URL so a refresh doesn't re-trigger.
@@ -1173,8 +1173,8 @@ async function loadPendingWebhooks() {
         const n = pending.length;
         chipText.textContent = n === 1 ? '1 webhook pending' : `${n} webhooks pending`;
         chip.title = n === 1
-            ? 'One webhook is waiting — click to jump to its row in the queue'
-            : `${n} webhooks waiting — click to jump to the next one in the queue`;
+            ? 'One webhook is pending. Click to jump to it.'
+            : `${n} webhooks are pending. Click to jump to the next one.`;
     } catch (error) {
         // Network blip: hide rather than show a stale count.
         if (quickPill) quickPill.hidden = true;
@@ -1216,10 +1216,10 @@ async function fireWebhookNow(jobId) {
     if (!jobId) return;
     try {
         await apiPost('/api/jobs/' + encodeURIComponent(jobId) + '/fire-webhook-now', {});
-        showToast('Webhook Fired', 'Skipped the initial wait — dispatching now.', 'success');
+        showToast('Started now', 'Skipped the wait. The job is starting.', 'success');
         await Promise.all([loadJobs({force: true}), loadPendingWebhooks()]);
     } catch (error) {
-        showToast('Error', 'Could not fire webhook: ' + (error && error.message || error), 'danger');
+        showFailure('start the job now', error);
     }
 }
 
@@ -1231,21 +1231,21 @@ async function retryNowFromRow(jobId) {
     if (!jobId) return;
     try {
         await apiPost('/api/jobs/' + encodeURIComponent(jobId) + '/retry-now', {});
-        showToast('Retry Fired', 'Skipped the backoff — attempting now.', 'success');
+        showToast('Retrying now', 'Skipped the wait before the next retry.', 'success');
         await loadJobs({force: true});
     } catch (error) {
-        showToast('Error', 'Could not fire retry: ' + (error && error.message || error), 'danger');
+        showFailure('retry the job now', error);
     }
 }
 
 // Pause lives in the Workers header because it controls workers. It is always offered, even with nothing queued,
 // so a pause can be set before work arrives (webhooks, schedules); Resume replaces it while paused.
 function renderGlobalPauseResume() {
-    const pauseTitle = 'Pause all processing, including current files. Worker-group reductions instead let current files finish.';
-    const resumeTitle = 'Clear the manual pause. Global pause schedules and job-specific pauses still apply.';
+    const pauseTitle = 'Pause all processing, including files being worked on. Reducing a worker group lets files in progress finish.';
+    const resumeTitle = 'Resume all processing. Pause schedules and job pauses still apply.';
     const pauseBtn = `<button type="button" class="btn dash-btn-sm" onclick="pauseProcessing()" title="${escapeHtml(pauseTitle)}" aria-label="Pause all processing, including current files">
         <i class="bi bi-pause-fill" aria-hidden="true"></i><span>Pause</span>
-    </button><button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="${escapeHtml(pauseTitle)}" aria-label="What Pause does"><i class="bi bi-info-circle" aria-hidden="true"></i></button>`;
+    </button>`;
     const resumeBtn = `<button type="button" class="btn dash-btn-sm dash-resume" onclick="resumeProcessing()" title="${escapeHtml(resumeTitle)}" aria-label="Resume all processing">
         <i class="bi bi-play-fill" aria-hidden="true"></i><span>Resume</span>
     </button>`;
@@ -1267,10 +1267,10 @@ async function pauseProcessing() {
         processingPaused = true;
         renderGlobalPauseResume();
         await loadJobs();
-        showToast('Processing Paused', 'Processing is paused, including current files.', 'warning');
+        showToast('Paused', 'Files in progress are paused too.', 'warning');
         if (window.WorkerGroups) window.WorkerGroups.load();
     } catch (error) {
-        showToast('Error', 'Failed to pause processing: ' + error.message, 'danger');
+        showFailure('pause processing', error);
     }
 }
 
@@ -1280,10 +1280,10 @@ async function resumeProcessing() {
         processingPaused = !!result.paused;
         renderGlobalPauseResume();
         await loadJobs();
-        showToast(processingPaused ? 'Manual Pause Cleared' : 'Processing Resumed', processingPaused ? 'The global pause schedule is still active. Work continues when it ends.' : 'Eligible jobs can continue; job-specific pauses still apply.', processingPaused ? 'warning' : 'success');
+        showToast('Resumed', processingPaused ? 'A pause schedule is still on. Work starts when it ends.' : 'Jobs paused on their own stay paused.', processingPaused ? 'warning' : 'success');
         if (window.WorkerGroups) window.WorkerGroups.load();
     } catch (error) {
-        showToast('Error', 'Failed to resume processing: ' + error.message, 'danger');
+        showFailure('resume processing', error);
     }
 }
 
@@ -1301,7 +1301,7 @@ function updateSystemStatus(status) {
     if (status.running_job) {
         html = '<span class="pill run"><span class="dot run live" aria-hidden="true"></span>Processing</span>';
     } else if (status.pending_jobs > 0) {
-        html = `<span class="pill"><span class="dot" aria-hidden="true"></span>${status.pending_jobs} job(s) pending</span>`;
+        html = `<span class="pill"><span class="dot" aria-hidden="true"></span>${status.pending_jobs} ${status.pending_jobs === 1 ? 'job' : 'jobs'} pending</span>`;
     } else {
         html = '<span class="pill"><span class="dot" aria-hidden="true"></span>Idle</span>';
     }
@@ -1326,7 +1326,7 @@ function copyVulkanDiagnosticBundle(btn) {
     }
     fetch('/api/system/vulkan/debug')
         .then(function (r) {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
+            if (!r.ok) throw new Error(`The app answered with an error (HTTP ${r.status}).`);
             return r.text();
         })
         .then(function (text) {
@@ -1350,7 +1350,7 @@ function copyVulkanDiagnosticBundle(btn) {
         })
         .catch(function (err) {
             console.error('copyVulkanDiagnosticBundle failed:', err);
-            restore('<i class="bi bi-x-circle me-1"></i>Copy failed — see console', 4000);
+            restore('<i class="bi bi-x-circle me-1"></i>Couldn\'t copy. Try again.', 4000);
         });
 }
 
@@ -1388,14 +1388,14 @@ function renderDashboardGpuConfig() {
     const gpuConfig = cachedGpuConfig || [];
 
     if (gpus.length === 0) {
-        container.innerHTML = '<span class="text-muted small">No GPUs detected</span>';
+        container.innerHTML = '<span class="text-muted small">No GPUs found. Previews will use the CPU.</span>';
         return;
     }
 
     const configByDevice = {};
     gpuConfig.forEach(c => { if (c.device) configByDevice[c.device] = c; });
 
-    let html = '<h6 class="mb-2"><i class="bi bi-gpu-card me-2"></i>GPU Workers</h6>';
+    let html = '<h6 class="mb-2"><i class="bi bi-gpu-card me-2"></i>GPU workers</h6>';
     for (const gpu of gpus) {
         const device = gpu.device || '';
         const saved = configByDevice[device] || {};
@@ -1517,15 +1517,15 @@ async function scaleGpuWorkers(device, direction) {
         await Promise.all([loadJobs(), loadWorkerStatuses(), refreshStatus()]);
 
         if (saveResult.warning) {
-            showToast('Warning', saveResult.warning, 'warning');
+            showToast('Saved with a warning', saveResult.warning, 'warning');
         } else {
-            showToast('Workers Updated', `GPU workers for ${device} set to ${newWorkers}`, 'success');
+            showToast('Workers updated', `${device} now has ${newWorkers} ${newWorkers === 1 ? 'worker' : 'workers'}.`, 'success');
         }
     } catch (error) {
         entry.workers = prevWorkers;
         entry.enabled = prevEnabled;
         renderDashboardGpuConfig();
-        showToast('Error', `Failed to update GPU workers: ${error.message}`, 'danger');
+        showFailure('update the GPU workers', error);
     }
 }
 
@@ -1625,7 +1625,7 @@ async function setJobPriority(jobId, priority) {
     } catch (err) {
         if (jobObj && oldPriority !== null) jobObj.priority = oldPriority;
         loadJobs();
-        showToast('Error', 'Failed to update priority', 'danger');
+        showFailure('change the priority', err);
     }
 }
 
@@ -1658,16 +1658,16 @@ function _serverBadge(item) {
         sportarr:    { cls: 'bg-info text-dark',    label: 'Sportarr' },
         tdarr:       { cls: 'bg-secondary',         label: 'Tdarr' },
         plex:        { cls: 'bg-warning text-dark', label: 'Plex Direct' },
-        emby:        { cls: 'bg-success',           label: 'Emby Webhook' },
-        jellyfin:    { cls: 'bg-info text-dark',    label: 'Jellyfin Webhook' },
-        custom:      { cls: 'bg-secondary',         label: 'Custom Webhook' },
+        emby:        { cls: 'bg-success',           label: 'Emby webhook' },
+        jellyfin:    { cls: 'bg-info text-dark',    label: 'Jellyfin webhook' },
+        custom:      { cls: 'bg-secondary',         label: 'Custom webhook' },
         scheduled:   { cls: 'bg-secondary',         label: 'Scheduled' },
         schedule:    { cls: 'bg-secondary',         label: 'Scheduled' },
-        recently_added: { cls: 'bg-secondary',      label: 'Recently Added' },
+        recently_added: { cls: 'bg-secondary',      label: 'Recently added' },
         scheduled_recently_added: { cls: 'bg-secondary', label: 'Scheduled scan' },
         theintrodb_recheck: { cls: 'bg-secondary',  label: 'TheIntroDB recheck' },
         version_rerun: { cls: 'bg-secondary',       label: 'App update' },
-        library_health: { cls: 'bg-secondary',      label: 'Library Health', title: 'Started by: Library Health check (built-in)' },
+        library_health: { cls: 'bg-secondary',      label: 'Library health', title: 'Started by the Library health check' },
     };
     if (src && triggerPalette[src]) {
         const t = triggerPalette[src];
@@ -1692,64 +1692,64 @@ function _serverBadge(item) {
 // always render the same label and color. Equivalences below.
 const STATUS_META = {
     // Success — file generated this run OR successfully published to a server.
-    generated:              { label: 'Generated',     cls: 'bg-success', tip: 'Preview was generated' },
-    published:              { label: 'Generated',     cls: 'bg-success', tip: 'Preview was published to this server' },
-    published_pending_chapters: { label: 'Chapters incomplete', cls: 'bg-warning text-dark', tip: 'Scrubber previews are ready. Chapter thumbnails are incomplete; open Files for each file’s status and reason.' },
-    published_chapters_failed: { label: 'Chapters failed', cls: 'bg-danger', tip: 'Scrubber previews are ready, but chapter thumbnails failed. Open Files for the reason.' },
+    generated:              { label: 'Generated',     cls: 'bg-success', tip: 'The preview was created.' },
+    published:              { label: 'Generated',     cls: 'bg-success', tip: 'The preview was created and sent to this server.' },
+    published_pending_chapters: { label: 'Chapters incomplete', cls: 'bg-warning text-dark', tip: 'Previews are ready. Some chapter thumbnails are missing. Open Files for the reason.' },
+    published_chapters_failed: { label: 'Chapters failed', cls: 'bg-danger', tip: 'Previews are ready. Chapter thumbnails failed. Open Files for the reason.' },
     // Tiles / sidecar are on disk, but the server hadn't indexed the file at publish
     // time so the per-item registration call (Jellyfin Media Preview Bridge plugin or
     // /Items/{id}/Refresh) was skipped. The retry queue picks this back up — once the
     // server indexes the file, the registration fires and the row promotes to "Generated".
-    published_pending_registration: { label: 'Generated (auto-retrying)', cls: 'bg-success', tip: 'Tiles are on disk; the server has not indexed the file yet so trickplay registration is pending. The row shows a "Retry N/M" chip while retries back off (1m → 2m → 5m with the default retry settings) until the server catches up or the retries run out; after that the next scheduled scan picks the file up.' },
+    published_pending_registration: { label: 'Generated (auto-retrying)', cls: 'bg-success', tip: 'Previews are saved, but the server hasn\'t scanned this file yet. The app retries on its own. If the retries run out, the next scheduled scan picks the file up.' },
 
     // Output already on disk; source unchanged — nothing to redo.
-    skipped_bif_exists:     { label: 'Already Existed', cls: 'bg-info text-dark', tip: 'Output already on disk and source unchanged' },
-    skipped_output_exists:  { label: 'Already Existed', cls: 'bg-info text-dark', tip: 'Output already on disk on this server and source unchanged' },
-    skipped:                { label: 'Already Existed', cls: 'bg-info text-dark', tip: 'Output already on disk' },
+    skipped_bif_exists:     { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there and the video hasn\'t changed.' },
+    skipped_output_exists:  { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there and the video hasn\'t changed.' },
+    skipped:                { label: 'Already existed', cls: 'bg-info text-dark', tip: 'The preview was already there and the video hasn\'t changed.' },
 
     // Media server knows the file exists but hasn't completed its analysis
     // pass yet (the bundle hash we need to write the BIF doesn't exist yet).
     // Retry queue will try again on slow backoff.
-    skipped_not_indexed:    { label: 'Not Scanned Yet', cls: 'bg-warning text-dark', tip: 'Media server hasn\'t finished scanning / analysing this file yet — will retry' },
-    not_indexed:            { label: 'Not Scanned Yet', cls: 'bg-warning text-dark', tip: 'Media server hasn\'t finished scanning / analysing this file yet — will retry' },
+    skipped_not_indexed:    { label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
+    not_indexed:            { label: 'Not scanned yet', cls: 'bg-warning text-dark', tip: 'The server hasn\'t scanned this file yet. The app will retry.' },
     // Media server doesn't know about this file at all (path isn't in any
     // of its libraries, OR it just hasn't been picked up by a scan yet).
     // We've nudged a scan and the retry queue will try again.
-    skipped_not_in_library: { label: 'Not In Library', cls: 'bg-warning text-dark', tip: 'This server doesn\'t know about this file — nudged a scan and will retry. If it never appears, the file is outside every library root configured on this server.' },
+    skipped_not_in_library: { label: 'Not in library', cls: 'bg-warning text-dark', tip: 'This server doesn\'t have this file yet. The app asked it to scan and will retry. If it never shows up, the file isn\'t in any of the server\'s libraries.' },
 
     // Hard failures.
-    failed:                 { label: 'Failed',        cls: 'bg-danger', tip: 'Processing failed' },
-    no_frames:              { label: 'No Frames',     cls: 'bg-danger', tip: 'FFmpeg produced no frames (file may be unreadable)' },
+    failed:                 { label: 'Failed',        cls: 'bg-danger', tip: 'This file couldn\'t be processed.' },
+    no_frames:              { label: 'No frames',     cls: 'bg-danger', tip: 'No frames could be read from this file. It may be damaged.' },
 
     // No server owns this file path.
-    no_media_parts:         { label: 'No Server Owner', cls: 'bg-light text-dark border', tip: 'No configured server claims this file path' },
-    no_owners:              { label: 'No Server Owner', cls: 'bg-light text-dark border', tip: 'No configured server claims this file path' },
+    no_media_parts:         { label: 'No server has it', cls: 'bg-light text-dark border', tip: 'None of your servers has a library that contains this path.' },
+    no_owners:              { label: 'No server has it', cls: 'bg-light text-dark border', tip: 'None of your servers has a library that contains this path.' },
 
     // Legacy / pipeline-specific outcomes.
-    skipped_file_not_found: { label: 'Not Found',     cls: 'bg-warning text-dark', tip: 'File not found on disk' },
-    skipped_source_gone:    { label: 'Gone from disk', cls: 'bg-secondary', tip: 'Confirmed deleted or replaced before this job reached it. Any replacement is processed by its own job.' },
-    skipped_excluded:       { label: 'Excluded',      cls: 'bg-secondary', tip: 'Path matched an exclusion rule' },
-    skipped_invalid_hash:   { label: 'Invalid Hash',  cls: 'bg-warning text-dark', tip: 'Could not compute the path hash' },
-    unresolved_plex:        { label: 'Not In Plex',   cls: 'bg-danger', tip: 'Could not find this item in Plex after lookup' },
+    skipped_file_not_found: { label: 'Not found',     cls: 'bg-warning text-dark', tip: 'The file isn\'t on disk.' },
+    skipped_source_gone:    { label: 'Gone from disk', cls: 'bg-secondary', tip: 'Deleted or replaced before this job reached it. Any replacement is processed by its own job.' },
+    skipped_excluded:       { label: 'Excluded',      cls: 'bg-secondary', tip: 'The path matches an exclude rule.' },
+    skipped_invalid_hash:   { label: 'Couldn\'t read file',  cls: 'bg-warning text-dark', tip: 'The app couldn\'t read this file to identify it.' },
+    unresolved_plex:        { label: 'Not found in Plex',   cls: 'bg-danger', tip: 'Plex doesn\'t list this file.' },
 
     // Intro & Credits — file outcomes (markers.outcomes.FileOutcome) and per-server row statuses (ServerStatus).
     // markers_up_to_date / _none / _skipped / _waiting are both, with one label each.
-    markers_published:      { label: 'Markers written', cls: 'bg-success', tip: 'The job changed what at least one server shows; the reason names any other marker that wasn\'t found' },
+    markers_published:      { label: 'Markers written', cls: 'bg-success', tip: 'At least one server now shows new markers. Open the file for markers that weren\'t found.' },
     markers_written:        { label: 'Markers written', cls: 'bg-success', tip: 'Markers were written to this server' },
     markers_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'The server already shows these markers' },
     markers_none:           { label: 'No markers found', cls: 'bg-secondary', tip: 'No source found an intro or credits for this file' },
     markers_no_owners:      { label: 'No server with Intro & Credits on', cls: 'bg-secondary', tip: 'No server with Intro & Credits turned on has this file' },
-    markers_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The server can\'t take markers right now (for example, a plugin is missing), or the file is a trailer or other extra' },
-    markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server hasn\'t added the file yet (the job tries it again later)' },
+    markers_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The server can\'t take markers now (for example a missing plugin), or the file is a trailer or extra.' },
+    markers_waiting:        { label: 'Waiting', cls: 'bg-info text-dark', tip: 'The server hasn\'t added the file yet. The job tries again later.' },
 
 
     // Plex loudness: file outcomes and per-server row statuses (loudness/job.py).
-    loudness_written:        { label: 'Loudness written', cls: 'bg-success', tip: 'Plex\'s loudness analysis was stored for at least one audio track, or its item marked analysed' },
+    loudness_written:        { label: 'Loudness written', cls: 'bg-success', tip: 'Loudness was saved to Plex.' },
     loudness_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'Plex already has loudness for every audio track, or the file has none' },
     loudness_no_owners:      { label: 'No server with Loudness on', cls: 'bg-secondary', tip: 'No Plex server with Loudness turned on has this file' },
     loudness_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
-    loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the source file was temporarily unavailable or changed. The job status shows whether another attempt is scheduled.' },
-    loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or other extra: extras aren\'t analysed for loudness' },
+    loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether it will try again.' },
+    loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for loudness.' },
 };
 
 const JOB_KIND_INTRO_CREDITS = 'intro_credits';
@@ -1761,7 +1761,7 @@ function _isUserVisibleJob(job) {
 }
 // Waiting rows whose server hasn't indexed the file yet (markers.outcomes.NOT_IN_LIBRARY); a "Retry: …" job follows.
 const MARKERS_NOT_IN_LIBRARY = 'not_in_library';
-const MARKERS_NOT_IN_LIBRARY_LABEL = 'Not in the server\'s library yet — will retry';
+const MARKERS_NOT_IN_LIBRARY_LABEL = 'Not in the server\'s library yet. Will retry';
 // Server messages that only repeat the pill or the file's reason (markers/pipeline.py); the Files panel lists the rest.
 // "Sources don't agree yet" is what rows recorded before 2026-09-24 said when nothing was written.
 const MARKERS_ROUTINE_MESSAGE = /^(Up to date|No markers found|Sources don't agree yet|\d+ marker\(s\))$/;
@@ -1864,7 +1864,7 @@ function _versionRerunInfoHtml(job) {
     const cfg = (job && job.config) || {};
     if (!_isMarkersJob(job) || cfg.source !== 'version_rerun') return '';
     const size = Number((cfg.version_rerun_counts || {}).batch_size) || 0;
-    const tip = 'After an update, files whose intro or credits were found by an older version are checked again, '
+    const tip = 'After an app update, files whose intro or credits came from an older version are checked again, '
         + (size > 0 ? `${size} at a time` : 'a batch at a time') + ', at low priority.';
     return `<button type="button" class="info-icon align-baseline job-rerun-info" tabindex="0" data-bs-toggle="tooltip" `
         + `data-bs-placement="top" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">`
@@ -1898,7 +1898,7 @@ function _markersFilesBody(job) {
             + `<button type="button" class="btn dash-btn-sm queue-files-all" onclick="openJobDetails('${escapeHtml(job.id)}', 'files', 'requested')">View all requested paths<i class="bi bi-arrow-right" aria-hidden="true"></i></button>`;
     }
     if (!cached || !cached.data) return '<div class="queue-state">Loading…</div>';
-    if (cached.data.error) return '<div class="queue-state is-error">Could not read files. Open logs and files below, or try again.</div>';
+    if (cached.data.error) return '<div class="queue-state is-error">Couldn\'t load the file list. Try again, or open the logs.</div>';
     return _markersFilesHtml(cached.data, job);
 }
 
@@ -2037,10 +2037,10 @@ const MARKER_SOURCE_NAMES = {
 };
 const MARKER_SOURCE_TYPE_LABELS = { intro: 'Intro', credits: 'Credits', recap: 'Recap', preview: 'Preview' };
 const MARKER_SOURCE_GROUPS_SHOWN = 5;
-const MARKER_SOURCES_TIP = 'How many files each source decided in this job.';
-const MARKER_SOURCES_DETAIL = '<p>A file counts once per marker type, under the sources its marker came from; a marker a '
-    + 'chapter set counts as chapters.</p><p>Markers already on your servers are named only when they were the second '
-    + 'opinion one source needed.</p><p>Markers that need review, and files that failed or weren\'t checked, aren\'t '
+const MARKER_SOURCES_TIP = 'Files each source decided in this job.';
+const MARKER_SOURCES_DETAIL = '<p>A file counts once per marker type, under the sources its marker came from. A marker '
+    + 'from a chapter set counts as chapters.</p><p>Markers already on your servers appear only when a source needed '
+    + 'them as a second opinion.</p><p>Markers that need review, and files that failed or weren\'t checked, aren\'t '
     + 'counted.</p>';
 
 function _markerSourceGroupLabel(group) {
@@ -2099,10 +2099,10 @@ function _renderSlowPathNote(job) {
     if (n <= 0) return '';
     const interval = escapeHtml(String(Number(progress.slow_path_interval) || ''));
     const lead = n === 1
-        ? '1 file needed a full decode, which is much slower: its built-in snapshot frames are'
-        : `${escapeHtml(n.toLocaleString())} files needed a full decode, which is much slower: their built-in snapshot frames are`;
+        ? '1 file was much slower to process: its built-in snapshot frames are'
+        : `${escapeHtml(n.toLocaleString())} files were much slower to process: their built-in snapshot frames are`;
     return `<div class="alert alert-info small mt-2 mb-0 slow-path-note" role="status">${lead} further apart than `
-        + `your ${interval}-second thumbnail interval. A longer interval (the default is 10 seconds) lets more files `
+        + `your ${interval}-second thumbnail interval. A longer thumbnail interval lets more files `
         + `take the fast path.</div>`;
 }
 
@@ -2156,17 +2156,17 @@ function _renderPublishersBlock(job, options) {
         } else if (fs) {
             // Per-server breakdown by frame provenance: each server shows what
             // it actually did — freshly Generated (extracted), Reused (frames
-            // cached from a sibling server, no second FFmpeg), or Already
+            // cached from another server, no second FFmpeg), or Already
             // Existed (output already on disk).
-            [['extracted', 'Generated', 'bg-success', 'FFmpeg ran fresh for this server'],
-             ['cache_hit', 'Reused', 'bg-info text-dark', 'Frames reused from another server — no second FFmpeg'],
-             ['output_existed', 'Already Existed', 'bg-secondary', 'Output was already on disk and unchanged']]
+            [['extracted', 'Generated', 'bg-success', 'Generated for this server.'],
+             ['cache_hit', 'Reused', 'bg-info text-dark', 'Reused from another server.'],
+             ['output_existed', 'Already existed', 'bg-secondary', 'The preview was already there and the video hasn\'t changed.']]
                 .forEach(function (s) {
                     if (fs[s[0]] > 0) badgeSpecs.push({
-                        label: hasChapters || legacyPreviewUpdates ? 'Scrubber ' + s[1].toLowerCase() : s[1],
+                        label: hasChapters || legacyPreviewUpdates ? 'Preview ' + s[1].toLowerCase() : s[1],
                         cls: s[2], count: fs[s[0]],
                         tip: (hasChapters || legacyPreviewUpdates) && s[0] === 'output_existed'
-                            ? 'Scrubber images were already on disk and reused.' : s[3]
+                            ? 'Previews already existed and were reused.' : s[3]
                     });
                 });
             // Plus attention-worthy statuses NOT captured by frame provenance
@@ -2186,20 +2186,20 @@ function _renderPublishersBlock(job, options) {
         if (legacyPreviewUpdates) {
             badgeSpecs.push({
                 label: 'Previews updated', cls: 'bg-success', count: legacyPreviewUpdates,
-                tip: 'This run completed publication for these files. Older results do not record which preview output changed.'
+                tip: 'These files were published. Older results don\'t say what changed.'
             });
         }
         if (hasChapters) {
-            // Scrubber provenance cannot say whether this run created chapter images or repaired their references.
+            // Preview counts cannot say whether this job created chapter thumbnails or repaired their references.
             [
-                ['updated', 'Chapters updated', 'bg-success', 'Chapter images were generated or their Plex references were repaired for these files.'],
-                ['already_existed', 'Chapters already existed', 'bg-secondary', 'Chapter images and their Plex references were already current for these files.'],
-                ['ready', 'Chapters ready', 'bg-success', 'Chapter images are ready; this older result does not record whether this run changed them.'],
-                ['none', 'No chapters', 'bg-secondary', 'These files have no chapters to generate images for.'],
-                ['skipped', 'Chapters skipped', 'bg-secondary', 'Chapter thumbnails are not supported for these files (for example a version split into several files, or Dolby Vision without an HDR base layer), or Plex shows another version\'s chapter thumbnails for the title. Open Files for the reason.'],
-                ['waiting', 'Chapters waiting for Plex', 'bg-warning text-dark', 'Plex has not indexed the source or analyzed its chapters yet. Open Files for the reason.'],
-                ['incomplete', 'Chapters incomplete', 'bg-warning text-dark', 'Older results do not distinguish waiting from failure. Open Files for each saved reason.'],
-                ['failed', 'Chapters failed', 'bg-danger', 'Chapter extraction or registration failed. Open Files for the reason.']
+                ['updated', 'Chapters updated', 'bg-success', 'Chapter thumbnails were created or fixed for these files.'],
+                ['already_existed', 'Chapters already existed', 'bg-secondary', 'Chapter thumbnails were already up to date for these files.'],
+                ['ready', 'Chapters ready', 'bg-success', 'Chapter thumbnails are ready. This older result doesn\'t say whether this job changed them.'],
+                ['none', 'No chapters', 'bg-secondary', 'These files have no chapters to make thumbnails for.'],
+                ['skipped', 'Chapters skipped', 'bg-secondary', 'Chapter thumbnails aren\'t supported for these files (for example a version split into several files, or Dolby Vision without an HDR base layer), or Plex shows another version\'s chapter thumbnails for the title. Open Files for the reason.'],
+                ['waiting', 'Chapters waiting for Plex', 'bg-warning text-dark', 'Plex hasn\'t indexed the source or analyzed its chapters yet. Open Files for the reason.'],
+                ['incomplete', 'Chapters incomplete', 'bg-warning text-dark', 'Older results don\'t say whether these are waiting or failed. Open Files for each reason.'],
+                ['failed', 'Chapters failed', 'bg-danger', 'Chapter thumbnails failed. Open Files for the reason.']
             ].forEach(function (s) {
                 if (Number.isInteger(chapters[s[0]]) && chapters[s[0]] > 0) {
                     badgeSpecs.push({label: s[1], cls: s[2], count: chapters[s[0]], tip: s[3],
@@ -2225,8 +2225,8 @@ function _renderPublishersBlock(job, options) {
     const cfg = (job && job.config) || {};
     const totalRuns = (cfg.retry_attempt || 0) + 1;
     const scope = cfg.is_retry_chain
-        ? `<p class="small text-muted mb-2">Counts include results recorded across all ${totalRuns} ${totalRuns === 1 ? 'run' : 'runs'} of this retry chain.</p>` : '';
-    const header = '<h3 class="job-detail-heading">Results recorded so far</h3>' + scope;
+        ? `<p class="small text-muted mb-2">Counts include all ${totalRuns} ${totalRuns === 1 ? 'attempt' : 'attempts'}.</p>` : '';
+    const header = '<h3 class="job-detail-heading">Results so far</h3>' + scope;
     const servers = lines ? `<div class="job-server-grid">${lines}</div>` : '';
     const issues = fileIssues
         ? `<section class="job-file-issues"><h4 class="job-detail-heading">File issues</h4><div class="job-result-list">${fileIssues}</div></section>` : '';
@@ -2272,8 +2272,8 @@ function _renderRetryChip(job) {
     // explain preview tiles, so its chip goes without them.
     if (_hasOwnRunner(job)) {
         const retryTip = job.kind === JOB_KIND_LOUDNESS
-            ? 'Automatically checks loudness again when Plex or the source file becomes available; no review is needed'
-            : 'Checks these files again: a server hadn\'t added them to its library yet';
+            ? 'Checks loudness again when Plex or the file is available.'
+            : 'Checks these files again. A server hadn\'t added them to its library yet.';
         return ' <span class="badge bg-warning text-dark ms-1 markers-chain-retry-chip" '
             + 'title="' + escapeHtml(retryTip) + '">'
             + '<i class="bi bi-arrow-clockwise me-1"></i>Retry ' + attempt + '/' + max + '</span>';
@@ -2284,14 +2284,14 @@ function _renderRetryChip(job) {
     // ``_shared_info_templates.html`` — Plex/Jellyfin variants picked
     // via ``_pickRetryInfoTpl`` above.
     return ' <span class="badge bg-warning text-dark ms-1 d-inline-flex align-items-center" '
-        + 'title="Auto-retrying — click ⓘ for details">'
+        + 'title="Retrying. Click the info icon for details.">'
         + '<i class="bi bi-arrow-clockwise me-1"></i>Retry ' + attempt + '/' + max
         + ' <button type="button" class="info-icon btn btn-link p-0 ms-1 align-baseline text-dark"'
         + ' data-bs-toggle="tooltip" data-bs-placement="top"'
         + ' data-explain-template="' + _pickRetryInfoTpl(job) + '"'
-        + ' data-explain-title="Why this file is auto-retrying"'
-        + ' title="Why this file is being tried again."'
-        + ' aria-label="About retry chain">'
+        + ' data-explain-title="Why this is retrying"'
+        + ' title="Why this is retrying"'
+        + ' aria-label="Why this is retrying">'
         + '<i class="bi bi-info-circle"></i></button>'
         + '</span>';
 }
@@ -2304,14 +2304,14 @@ function _renderMarkersRetryChip(job) {
     const attempt = job.config && Number(job.config.retry_attempt);
     if (!attempt || attempt < 1) return '';
     return ' <span class="badge bg-warning text-dark markers-retry-chip" '
-        + 'title="Checks these files again: a server hadn\'t added them to its library yet">'
+        + 'title="Checks these files again. A server hadn\'t added them to its library yet.">'
         + '<i class="bi bi-arrow-clockwise me-1"></i>Retry ' + attempt + '</span>';
 }
 
 function _markersPauseNote(state, job) {
-    if (state === 'own' && job?.config?.pause_reasons?.includes('schedule')) return 'Paused by its job schedule. The next scheduled start clears that hold; other pause settings still apply.';
-    if (state === 'own') return 'This job is paused. Resume clears its manual pause; other pause settings still apply.';
-    if (state === 'all') return 'Held by Pause all processing. It continues when processing resumes.';
+    if (state === 'own' && job?.config?.pause_reasons?.includes('schedule')) return 'Paused by its job schedule. The next scheduled start ends the pause. Other pauses still apply.';
+    if (state === 'own') return 'This job is paused. Resume it to continue. A pause schedule or Pause all can still hold it.';
+    if (state === 'all') return 'Held by Pause all. It continues when you resume.';
     return '';
 }
 
@@ -2422,9 +2422,9 @@ async function cancelSelectedJobs() {
         await loadJobs({ force: true });
         loadJobStats();
         const skipped = (result.skipped || []).length;
-        showToast('Jobs Cancelled', `Cancelled ${result.cancelled.length} ${result.cancelled.length === 1 ? 'job' : 'jobs'}${skipped ? `; ${skipped} could not be cancelled (already finished or removed)` : ''}`, skipped ? 'warning' : 'info');
+        showToast('Jobs cancelled', `Cancelled ${result.cancelled.length} ${result.cancelled.length === 1 ? 'job' : 'jobs'}${skipped ? `. ${skipped} couldn't be cancelled (already finished or removed).` : '.'}`, skipped ? 'warning' : 'info');
     } catch (error) {
-        showToast('Error', 'Failed to cancel jobs: ' + error.message, 'danger');
+        showFailure('cancel the jobs', error);
     }
 }
 
@@ -2440,9 +2440,9 @@ async function deleteSelectedFinishedJobs() {
         await loadJobs({ force: true });
         loadJobStats();
         const skipped = (result.skipped || []).length;
-        showToast('Jobs Deleted', `Deleted ${result.cleared} ${result.cleared === 1 ? 'job' : 'jobs'}${skipped ? `; ${skipped} could not be deleted (still running or retrying)` : ''}`, skipped ? 'warning' : 'info');
+        showToast('Jobs deleted', `Deleted ${result.cleared} ${result.cleared === 1 ? 'job' : 'jobs'}${skipped ? `. ${skipped} couldn't be deleted (still running or retrying).` : '.'}`, skipped ? 'warning' : 'info');
     } catch (error) {
-        showToast('Error', 'Failed to delete jobs: ' + error.message, 'danger');
+        showFailure('delete the jobs', error);
     }
 }
 
@@ -2487,7 +2487,7 @@ function updateJobQueue(force) {
                     <td colspan="8" class="queue-empty">
                         <i class="bi bi-inbox" aria-hidden="true"></i>
                         <div class="queue-empty-title">${jobFiltersActive() ? 'No jobs match these filters.' : 'Nothing queued'}</div>
-                        <div class="queue-empty-sub">${jobFiltersActive() ? 'Change a filter or use Clear filters to see other jobs.' : 'Start a job, or choose All jobs and history (the All tab) to review past work.'}</div>
+                        <div class="queue-empty-sub">${jobFiltersActive() ? 'Change a filter or use Clear filters to see other jobs.' : 'Start a job, or open the All tab to see past jobs.'}</div>
                         ${jobFiltersActive() ? '' : '<button type="button" class="btn btn-primary dash-btn-primary queue-empty-action" onclick="showNewJobModal()"><i class="bi bi-play-fill me-2" aria-hidden="true"></i>Start new job</button>'}
                     </td>
                 </tr>
@@ -2496,7 +2496,7 @@ function updateJobQueue(force) {
             tbody.innerHTML = `
                 <tr>
                     <td colspan="8" class="text-center text-muted py-4">
-                        No jobs on this page
+                        No jobs on this page. Go back a page.
                     </td>
                 </tr>
             `;
@@ -2568,14 +2568,14 @@ function updateJobQueue(force) {
             // map to different upstream actions, even though both feel
             // like "do it now" from the user's seat.
             const fireWebhookBtn = isWaitingWebhookRow
-                ? `<button class="ibtn warn" onclick="fireWebhookNow('${escapeHtml(job.id)}')" title="Skip the webhook wait — dispatch now" aria-label="Fire webhook now">
+                ? `<button class="ibtn warn" onclick="fireWebhookNow('${escapeHtml(job.id)}')" title="Skip the wait and start this job now" aria-label="Start now">
                     <i class="bi bi-lightning-fill"></i>
                 </button>`
                 : '';
             // Retry now drives retry chains (preview and Intro & Credits); a "Retry: …" Intro & Credits or loudness
             // job just waits out its delay.
             const retryNowBtn = isWaitingRetryRow && (!ownRunner || !!(job.config && job.config.is_retry_chain))
-                ? `<button class="ibtn warn" onclick="retryNowFromRow('${escapeHtml(job.id)}')" title="Skip the retry backoff — attempt now" aria-label="Retry now">
+                ? `<button class="ibtn warn" onclick="retryNowFromRow('${escapeHtml(job.id)}')" title="Skip the wait and retry now" aria-label="Retry now">
                     <i class="bi bi-arrow-clockwise"></i>
                 </button>`
                 : '';
@@ -2634,12 +2634,12 @@ function updateJobQueue(force) {
         let progressCell;
         if (isWaitingWebhookRow) {
             const remaining = Math.max(0, Math.ceil((new Date(webhookFireAt).getTime() - Date.now()) / 1000));
-            const label = remaining > 0 ? `Webhook firing in ${remaining}s` : 'Firing...';
+            const label = remaining > 0 ? `Starting in ${remaining} s` : 'Starting…';
             progressCell = `<span class="text-warning small" data-webhook-fire-at="${escapeHtml(webhookFireAt)}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isWaitingRetryRow) {
             const remaining = Math.max(0, Math.ceil((new Date(countdownTarget).getTime() - Date.now()) / 1000));
             const waitWord = _countdownWord(job, 'Retry starting');
-            const doneWord = _isWebhookStartWait(job) ? 'Queued' : 'Queued for retry';
+            const doneWord = _isWebhookStartWait(job) ? 'Pending' : 'Waiting to retry';
             const label = remaining > 0 ? `${waitWord} ${_formatCountdown(remaining)}` : doneWord;
             progressCell = `<span class="text-warning small" data-scheduled-at="${escapeHtml(countdownTarget)}" data-countdown-label="${escapeHtml(waitWord)}"><i class="bi bi-hourglass-split me-1"></i>${label}</span>`;
         } else if (isActiveRetryChain) {
@@ -2648,7 +2648,7 @@ function updateJobQueue(force) {
             const checked = total ? `<span class="queue-phase text-body-secondary" data-queue-checked>${processed.toLocaleString()} / ${total.toLocaleString()} checked</span>` : '';
             const chapterRetry = (job.publishers || []).some(publisher => Number(publisher.retryable_counts?.published_chapters_failed) > 0);
             const retryLabel = job.paused || markersPause ? 'Retry paused'
-                : job.status === 'running' ? 'Retry in progress' : 'Queued for retry';
+                : job.status === 'running' ? 'Retry in progress' : 'Waiting to retry';
             progressCell = `<span class="small text-warning">${retryLabel}${chapterRetry ? ' · Chapter thumbnails' : ''}</span>${checked}`;
         } else {
             // Bar colour per status comes from queue.css via [data-status]; a
@@ -2658,18 +2658,18 @@ function updateJobQueue(force) {
             const total = Number(job.progress.total_items) || 0;
             const hasProgress = total > 0 || Number(progress) > 0;
             progressCell = job.status === 'pending' && !processed && Number(progress) === 0
-                ? `<span class="small text-body-secondary">Queued${total ? ` · ${total.toLocaleString()} ${total === 1 ? 'item' : 'items'}` : ''}</span>`
+                ? `<span class="small text-body-secondary">Pending${total ? ` · ${total.toLocaleString()} ${total === 1 ? 'file' : 'files'}` : ''}</span>`
                 : hasProgress
                 ? `<div class="mini"><div class="progress queue-progress" data-status="${escapeHtml(job.status)}"${markersPause ? ' data-held="true"' : ''}><div class="progress-bar ${barClass}" role="progressbar" aria-label="Job progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${progress}" style="transform: scaleX(${Math.min(100, Math.max(0, Number(progress))) / 100})"></div></div><span class="mini-pct" data-queue-percent>${progress}%</span></div>
                     <div class="queue-items" data-queue-items>${processed.toLocaleString()} / ${total ? total.toLocaleString() : '?'}</div>`
-                : `<span class="small text-body-secondary">${job.status === 'pending' ? 'Queued' : job.status === 'running' ? 'Starting…' : 'No progress recorded'}</span>`;
+                : `<span class="small text-body-secondary">${job.status === 'pending' ? 'Pending' : job.status === 'running' ? 'Starting…' : 'No progress recorded'}</span>`;
 
         }
         const followsId = ownRunner && job.config && job.config.follows_job_id
             && jobs.some(function (j) { return String(j.id) === String(job.config.follows_job_id); })
             ? String(job.config.follows_job_id)
             : '';
-        const followTip = `Companion of job ${followsId.substring(0, 8)}`;
+        const followTip = `Follows job ${followsId.substring(0, 8)}`;
         const rowTitle = isMarkers ? _markersDisplayName(job.library_name) : job.kind === JOB_KIND_LOUDNESS
             ? (job.library_name || '').replace(/^((?:Retry|Verify): )?Plex loudness(?::| ·) (.+)$/, '$1$2') : (job.library_name || '');
         const nameHtml = (followsId
@@ -2683,7 +2683,7 @@ function updateJobQueue(force) {
             && ['Waiting for an available worker', 'Waiting for available worker'].includes(activityText);
         if (genericWait) {
             const total = Number(job.progress.total_items) || 0;
-            progressCell = `<span class="small text-body-secondary" tabindex="0" title="${escapeHtml(activityText)}">${total ? `${total.toLocaleString()} ${total === 1 ? 'item' : 'items'} · ` : ''}Awaiting worker</span>`;
+            progressCell = `<span class="small text-body-secondary" tabindex="0" title="${escapeHtml(activityText)}">${total ? `${total.toLocaleString()} ${total === 1 ? 'file' : 'files'} · ` : ''}Waiting for a worker</span>`;
         }
         const phaseText = _dedupeActivityCount(activityText, job.progress.processed_items, job.progress.total_items);
         const queuedLine = job.status === 'pending' && !Number(job.progress.processed_items) && !Number(progress);
@@ -2714,7 +2714,7 @@ function updateJobQueue(force) {
         const nextEligible = wait?.next_eligible ? `<p class="small mb-0">Next eligible: ${escapeHtml(formatDate(wait.next_eligible))}</p>` : '';
         const activity = currentItem || started || wait?.reason
             ? `<section class="job-current-activity"><h3 class="job-detail-heading">${['running', 'pending'].includes(job.status) ? 'Current activity' : 'Last activity'}</h3>${currentItem || wait?.reason ? `<p class="mb-1 queue-full-path">${escapeHtml(wait?.reason || currentItem)}</p>` : ''}${nextEligible}${started ? `<div class="small text-body-secondary">${started}</div>` : ''}${detailActions}</section>` : `<section class="job-current-activity">${detailActions}</section>`;
-        const error = job.error ? `<section class="job-detail-error"><h3 class="job-detail-heading text-danger-emphasis"><i class="bi bi-exclamation-triangle me-1"></i>Job error</h3><p class="mb-0 queue-full-path">${escapeHtml(job.error)}</p></section>` : '';
+        const error = job.error ? `<section class="job-detail-error"><h3 class="job-detail-heading text-danger-emphasis"><i class="bi bi-exclamation-triangle me-1"></i>Error</h3><p class="mb-0 queue-full-path">${escapeHtml(job.error)}</p></section>` : '';
         html += `<tr id="job-detail-${escapeHtml(job.id)}" class="${isFilesExpanded ? '' : 'd-none'} job-files-detail" aria-hidden="${isFilesExpanded ? 'false' : 'true'}">
             <td colspan="8" class="job-expanded-cell"><div class="job-expanded-content">
                 <div class="queue-detail-grid">
@@ -2854,7 +2854,7 @@ function updateActiveJobs(runningJobs, force) {
         container.innerHTML = `
             <div class="text-muted small d-flex align-items-center justify-content-center gap-2 py-1">
                 <i class="bi bi-inbox"></i>
-                <span>Idle &mdash; no jobs in flight.</span>
+                <span>No jobs running.</span>
             </div>
         `;
         _stopElapsedTimer();
@@ -2909,7 +2909,7 @@ function updateActiveJobs(runningJobs, force) {
                 : '';
             webhookFilesHtml = `
                 <div class="mt-1 small">
-                    <strong>Files:</strong> ${pathCount} file(s)
+                    <strong>Files:</strong> ${pathCount}
                     <button type="button" class="btn job-details-toggle" onclick="toggleActiveJobFiles('${jid}')"
                             aria-expanded="${isExpanded}" title="Show files"><span>Show files</span>
                         <i class="bi ${isExpanded ? 'bi-chevron-up' : 'bi-chevron-down'}"></i>
@@ -2951,8 +2951,8 @@ function updateActiveJobs(runningJobs, force) {
             const waitWord = _countdownWord(job, 'Next attempt');
             // A verify job isn't recovering from a failure: it checks replaced files again once servers had time to rescan.
             const waitNote = _isMarkersVerifyJob(job)
-                ? 'Servers often rescan a replaced file after its markers are sent.'
-                : 'Backing off after a failure — will try again automatically.';
+                ? 'Waiting before another check. Servers often rescan a file after markers are sent.'
+                : 'Waiting after a failure. The app retries on its own.';
             progressBlock = `
             <div class="progress retry-countdown-bar" style="height: 24px;"
                  data-retry-eta="${escapeHtml(retryEta)}" data-retry-wait-total="${totalSec}" data-countdown-label="${escapeHtml(waitWord)}">
@@ -2977,8 +2977,8 @@ function updateActiveJobs(runningJobs, force) {
                 </div>
             </div>
             <div class="d-flex justify-content-between mt-1 small text-muted">
-                <span id="activeJobItem-${jid}">${escapeHtml(job.progress.current_item) || 'Starting...'}</span>
-                <span id="activeJobItems-${jid}">Items: ${job.progress.processed_items || 0} / ${job.progress.total_items || '?'}</span>
+                <span id="activeJobItem-${jid}">${escapeHtml(job.progress.current_item) || 'Starting…'}</span>
+                <span id="activeJobItems-${jid}">${job.progress.processed_items || 0} of ${job.progress.total_items || '?'} files</span>
             </div>`;
         }
 
@@ -3090,7 +3090,7 @@ function renderWorkersOccupancy(workers) {
     const busy = workers.filter(w => w.status === 'processing');
     const paused = busy.filter(w => processingPaused || w.paused).length;
     if (count) {
-        count.textContent = total === 0 ? 'No worker slots' : `${busy.length} / ${total} busy${paused ? ` · ${paused} paused` : ''}`;
+        count.textContent = total === 0 ? 'No workers' : `${busy.length} / ${total} busy${paused ? ` · ${paused} paused` : ''}`;
     }
     if (meter) {
         meter.innerHTML = workers.map(w => {
@@ -3141,10 +3141,10 @@ function updateWorkerStatuses(workers, options = {}) {
         const now = !!w.fallback_active;
         if (now && !prev) {
             const title = w.fallback_title || w.current_title || 'this file';
-            const reason = w.fallback_reason || 'GPU processing failed';
+            const reason = w.fallback_reason || "The GPU couldn't process this file.";
             showToast(
                 'Switched to CPU',
-                `${w.worker_name} fell back to CPU for "${title}" — ${reason}`,
+                `${w.worker_name} switched to the CPU for "${title}": ${reason}`,
                 'warning'
             );
         }
@@ -3177,7 +3177,7 @@ function updateWorkerStatuses(workers, options = {}) {
                 <article class="card workers-panel-card wk" data-card data-status="idle">
                     <div class="card-body">
                         <div class="worker-card-heading wk-top"><span data-name-wrap class="kind"><span class="node-chip" data-node-chip hidden></span><i class="bi" data-icon aria-hidden="true"></i><strong data-name></strong></span><span class="worker-id wk-n" data-worker-id></span><span class="pill warn" data-status-badge hidden></span></div>
-                        <span class="pill warn d-none" data-fallback-badge><i class="bi bi-arrow-down-circle" aria-hidden="true"></i>CPU fallback</span>
+                        <span class="pill warn d-none" data-fallback-badge><i class="bi bi-arrow-down-circle" aria-hidden="true"></i>On CPU</span>
                         <div class="small text-warning d-none" data-fallback-note><i class="bi bi-exclamation-triangle me-1"></i><span data-fallback-reason></span></div>
                         <div class="wk-idle-note" data-idle-note>Waiting for work</div>
                         <div class="worker-current-job" data-current-job>
@@ -3331,7 +3331,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     // Fallback badge + note
     fallbackBadge.classList.toggle('d-none', !fallbackActive);
     if (fallbackActive) {
-        fallbackBadge.title = worker.fallback_reason || 'CPU fallback';
+        fallbackBadge.title = worker.fallback_reason || "The GPU couldn't process this file.";
     }
     const showFallbackNote = fallbackActive && !!worker.fallback_reason;
     fallbackNote.classList.toggle('d-none', !showFallbackNote);
@@ -3353,7 +3353,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     const nodeText = nodeCause ? nodeCause[0].toUpperCase() + nodeCause.slice(1) : `Node ${nodeStatus}`;
     // A job paused by hand still runs its current file (#452): only a frozen FFmpeg is "Paused".
     const finishing = isProcessing && (worker.retiring || worker.job_paused);
-    const workerStatus = nodeDown ? nodeText : paused ? (worker.retiring ? 'Paused · finishing after resume' : 'Paused') : finishing ? 'Finishing current file' : isProcessing ? 'Processing' : 'Idle';
+    const workerStatus = nodeDown ? nodeText : paused ? (worker.retiring ? 'Paused, then stops' : 'Paused') : finishing ? 'Finishing current file' : isProcessing ? 'Processing' : 'Idle';
     if (statusEl.textContent !== workerStatus) {
         statusEl.textContent = workerStatus;
     }
@@ -3423,10 +3423,10 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         chapterStage.textContent = `${stageLabel}${failures ? ` · ${failures} failed` : ''}`;
         percent.textContent = chapterDeterminate
             ? `Chapters ${chapterProcessed}/${chapterTotal} · ${progressPercent.toFixed(0)}%`
-            : (chapterProgress ? 'Chapter thumbnails' : 'Generating chapters');
+            : (chapterProgress ? 'Chapter thumbnails' : 'Generating chapter thumbnails');
         percent.title = chapterDeterminate
-            ? 'Chapter images checked or attempted; Plex registration follows.'
-            : 'Chapter thumbnail work is active; no chapter count is available yet.';
+            ? 'Chapter thumbnails done so far.'
+            : 'Working on chapter thumbnails.';
         percent.classList.remove('text-truncate', 'text-success', 'fw-semibold');
         percent.style.flex = '';
         percent.style.minWidth = '';
@@ -3517,9 +3517,7 @@ async function requestNotificationPermission() {
 function showNotification(title, body, type = 'info') {
     if (!notificationsEnabled) return;
 
-    const icon = type === 'success' ? '✅' : type === 'error' ? '❌' : type === 'warning' ? '⚠️' : 'ℹ️';
-
-    new Notification(`${icon} ${title}`, {
+    new Notification(title, {
         body: body,
         icon: '/static/images/icon.png',
         tag: 'plex-preview-generator'
@@ -3588,11 +3586,11 @@ function _renderJobLibraryList(libs, prefix = 'job') {
             listEl.innerHTML =
                 '<div class="text-warning small d-flex align-items-start gap-2">' +
                 '<i class="bi bi-exclamation-triangle-fill mt-1"></i>' +
-                '<span>Can\'t load libraries right now. ' +
+                '<span>Couldn\'t load libraries: ' + escapeHtml(librariesLoadError) + ' ' +
                 '<a href="/servers" class="text-decoration-none">Check the Servers page</a>.</span>' +
                 '</div>';
         } else {
-            listEl.innerHTML = '<div class="text-muted small">No libraries available for this selection.</div>';
+            listEl.innerHTML = '<div class="text-muted small">No libraries for this server. Add one on the Servers page.</div>';
         }
         return;
     }
@@ -3681,10 +3679,10 @@ function _updateJobScopeBadge(prefix = 'job') {
     const allCb = document.getElementById(`${prefix}LibraryAll`);
     if (allCb && allCb.checked) {
         show('all', 'bi-globe2', _jobKindIsPreviews(prefix)
-            ? 'Scanning every enabled library on all servers'
+            ? 'Previews for every enabled library on all servers'
             : _jobKindIsMarkers(prefix)
-                ? 'Checking every library with Intro &amp; Credits on'
-                : 'Checking every library with Loudness on');
+                ? 'Intro &amp; Credits for every library that has it on'
+                : 'Loudness for every library that has it on');
         return;
     }
 
@@ -3701,11 +3699,12 @@ function _updateJobScopeBadge(prefix = 'job') {
         serverNames.add(sid);
         singleServerName = cb.dataset.serverName || sid;
     }
-    const verb = _jobKindIsPreviews(prefix) ? 'Scanning' : 'Checking';
+    const what = _jobKindIsPreviews(prefix) ? 'Previews' : _jobKindIsMarkers(prefix) ? 'Intro &amp; Credits' : 'Loudness';
     if (serverNames.size === 1) {
-        show('one', 'bi-bullseye', `${verb} → <strong>${escapeHtml(singleServerName)}</strong> only`);
+        show('one', 'bi-bullseye', `${what} on <strong>${escapeHtml(singleServerName)}</strong> only`);
     } else if (serverNames.size > 1) {
-        show('many', 'bi-diagram-3', `${verb} → <strong>${serverNames.size} servers</strong> (cross-server fan-out)`);
+        const reuse = _jobKindIsPreviews(prefix) ? '. Frames are extracted once and reused across servers.' : '';
+        show('many', 'bi-diagram-3', `${what} on <strong>${serverNames.size} servers</strong>${reuse}`);
     } else {
         hide();
     }
@@ -3715,7 +3714,7 @@ function _updateJobScopeBadge(prefix = 'job') {
 // summary, the Regenerate warning and which priority carries the "default" tag.
 const _JOB_DIALOG_TYPES = {
     previews: { icon: 'bi-film', name: 'Previews', start: 'Start previews job', defaultPriority: '2' },
-    intro_credits: { icon: 'bi-skip-forward', name: 'Intro & Credits', start: 'Start intro & credits job', defaultPriority: '3' },
+    intro_credits: { icon: 'bi-skip-forward', name: 'Intro & Credits', start: 'Start Intro & Credits job', defaultPriority: '3' },
     loudness: { icon: 'bi-soundwave', name: 'Plex loudness', start: 'Start loudness job', defaultPriority: '3' },
 };
 const _JOB_PRIORITY_NAMES = { 1: 'High', 2: 'Normal', 3: 'Low' };
@@ -3767,7 +3766,7 @@ function _syncJobDialog(prefix = 'job') {
 
 // Nothing ticked: the toast stays (existing flows read it) and the same sentence appears under the list.
 function _jobLibrariesMissing(prefix = 'job') {
-    showToast('Error', 'Please select at least one library', 'warning');
+    showToast('Nothing selected', 'Pick at least one library.', 'warning');
     document.getElementById(`${prefix}LibrariesError`)?.removeAttribute('hidden');
     document.getElementById(`${prefix}LibraryList`)?.scrollIntoView({ block: 'nearest' });
 }
@@ -3900,12 +3899,12 @@ async function _submitNewJobs(jobs) {
             started += 1;
         } catch (error) {
             if (started) finish();
-            showToast('Error', `Failed to start ${job.name} job: ${error.message}`, 'danger');
+            showFailure(`start the ${job.name} job`, error);
             return;
         }
     }
     finish();
-    showToast('Job Started', jobs.length === 1 ? jobs[0].message : `${jobs.length} jobs have been started`, 'success');
+    showToast('Job started', jobs.length === 1 ? jobs[0].message : `Started ${jobs.length} jobs.`, 'success');
 }
 
 // Intro & Credits: libraries go as server + library pairs, because library ids repeat across servers (Plex numbers
@@ -3932,7 +3931,7 @@ function _buildMarkersJob() {
         library_name: `Intro & Credits: ${label}`,
     };
     if (Object.keys(scanFilters).length) payload.scan_filters = scanFilters;
-    return { url: '/api/markers/jobs', payload, message: 'Intro & Credits job has been started', name: 'Intro & Credits' };
+    return { url: '/api/markers/jobs', payload, message: 'Started the Intro & Credits job.', name: 'Intro & Credits' };
 }
 
 // Plex loudness: libraries go as server + library pairs like Intro & Credits; an empty list means every library with
@@ -3959,27 +3958,27 @@ function _buildLoudnessJob() {
     const sortBy = document.getElementById('jobSortBy')?.value;
     if (sortBy && sortBy !== 'default') payload.sort_by = sortBy;
     if (Object.keys(scanFilters).length) payload.scan_filters = scanFilters;
-    return { url: '/api/loudness/jobs', payload, message: 'Plex loudness job has been started', name: 'Plex loudness' };
+    return { url: '/api/loudness/jobs', payload, message: 'Started the loudness job.', name: 'Plex loudness' };
 }
 
 // The answer to a Check servers request (Re-run on a Check servers job): job_id is
 // null when Intro & Credits is off everywhere; only one Check servers job is queued or running at a time.
 function _showCheckServersAnswer(result) {
     if (!result || !result.job_id) {
-        showToast('Nothing to check', (result && result.reason) || 'Intro & Credits is off on every server', 'warning');
+        showToast('Nothing to check', (result && result.reason) || 'Intro & Credits is off on every server.', 'warning');
         return;
     }
     loadJobs();
     loadJobStats();
     if (result.paused) {
-        showToast('Already queued', 'A Check servers job is paused. Resume or cancel it on the dashboard.', 'warning');
+        showToast('Already pending', 'A Check servers job is paused. Resume or cancel it on the Dashboard.', 'warning');
         return;
     }
     if (result.already_queued) {
-        showToast('Already queued', 'A Check servers job is already queued', 'info');
+        showToast('Already pending', 'A Check servers job is already pending.', 'info');
         return;
     }
-    showToast('Job Started', 'Intro & Credits · Check servers has been queued', 'success');
+    showToast('Job started', 'Started the Check servers job.', 'success');
 }
 
 // Validates every ticked type first, then starts one job per type (previews, Intro & Credits, loudness).
@@ -4064,18 +4063,18 @@ function _buildPreviewsJob() {
         jobPayload.server_id = Array.from(selectedServerIds)[0];
     }
 
-    return { url: '/api/jobs', payload: jobPayload, message: 'Processing job has been started', name: 'previews' };
+    return { url: '/api/jobs', payload: jobPayload, message: 'Started the previews job.', name: 'previews' };
 }
 
 async function cancelJob(jobId) {
-    if (!await appConfirm('Cancel this job? Any in-flight FFmpeg work will be killed.', { title: 'Cancel job', confirmText: 'Cancel job', cancelText: 'Keep running' })) return;
+    if (!await appConfirm('Cancel this job? Files being processed stop now.', { title: 'Cancel job', confirmText: 'Cancel job', cancelText: 'Keep running' })) return;
 
     try {
         await apiPost(`/api/jobs/${jobId}/cancel`);
         loadJobs();
         loadJobStats();
     } catch (error) {
-        showToast('Error', 'Failed to cancel job: ' + error.message, 'danger');
+        showFailure('cancel the job', error);
     }
 }
 
@@ -4083,9 +4082,9 @@ async function pauseJob(jobId) {
     try {
         await apiPost(`/api/jobs/${jobId}/pause`);
         await loadJobs({ force: true });
-        showToast('Paused', 'Job pause requested. Other pause settings still apply.', 'warning');
+        showToast('Job paused', 'Resume it from the job row.', 'warning');
     } catch (error) {
-        showToast('Error', 'Failed to pause job: ' + error.message, 'danger');
+        showFailure('pause the job', error);
     }
 }
 
@@ -4094,26 +4093,26 @@ async function resumeJob(jobId) {
         const result = await apiPost(`/api/jobs/${jobId}/resume`);
         await loadJobs({ force: true });
         if (result && result.processing_paused === true) {
-            showToast('Manual Pause Cleared', 'Global processing remains paused. Its other pause settings still apply.', 'warning');
+            showToast('Job resumed', 'Pause all is still on. The job starts when you resume.', 'warning');
         } else if (result && result.paused) {
-            showToast('Manual Pause Cleared', 'This job is still paused by its schedule. It can continue at the next scheduled start.', 'warning');
+            showToast('Job resumed', 'Its job schedule still holds it. It continues at the next scheduled start.', 'warning');
         } else {
-            showToast('Resumed', 'Job resumed', 'success');
+            showToast('Job resumed', 'The job continues.', 'success');
         }
     } catch (error) {
-        showToast('Error', 'Failed to resume job: ' + error.message, 'danger');
+        showFailure('resume the job', error);
     }
 }
 
 async function deleteJob(jobId) {
-    if (!await appConfirm('Delete this job from the history? Logs and per-file results will also be removed.', { title: 'Delete job', confirmText: 'Delete' })) return;
+    if (!await appConfirm('Delete this job from the history? Its logs and results are removed too.', { title: 'Delete job', confirmText: 'Delete' })) return;
 
     try {
         await apiDelete(`/api/jobs/${jobId}`);
         loadJobs();
         loadJobStats();
     } catch (error) {
-        showToast('Error', 'Failed to delete job: ' + error.message, 'danger');
+        showFailure('delete the job', error);
     }
 }
 
@@ -4126,13 +4125,13 @@ async function reprocessJob(jobId) {
         }
         loadJobs();
         loadJobStats();
-        showToast('Reprocess Started', `Job ${job.id.substring(0, 8)} created`, 'success');
+        showToast('Job re-run started', `Job ${job.id.substring(0, 8)} is pending.`, 'success');
     } catch (error) {
         const msg = error.message || '';
         if (msg.includes('409') || msg.includes('running or pending')) {
-            showToast('Cannot reprocess', 'Job is still running or pending', 'warning');
+            showToast('Can\'t re-run yet', 'The job is still running or waiting.', 'warning');
         } else {
-            showToast('Error', 'Failed to reprocess job: ' + msg, 'danger');
+            showFailure('re-run the job', msg);
         }
     }
 }
@@ -4142,20 +4141,20 @@ async function clearJobsByStatus() {
     const statuses = Array.from(checkboxes).map(cb => cb.value);
 
     if (statuses.length === 0) {
-        showToast('Warning', 'Select at least one status to clear', 'warning');
+        showToast('Nothing selected', 'Pick at least one status.', 'warning');
         return;
     }
 
-    const labels = statuses.join(', ');
+    const labels = statuses.length > 1 ? `${statuses.slice(0, -1).join(', ')} and ${statuses[statuses.length - 1]}` : statuses[0];
     if (!await appConfirm(`Clear all ${labels} jobs from the history?`, { title: 'Clear jobs', confirmText: 'Clear' })) return;
 
     try {
         const result = await apiPost('/api/jobs/clear', { statuses });
         loadJobs();
         loadJobStats();
-        showToast('Jobs Cleared', `Cleared ${result.cleared} ${labels} jobs`, 'info');
+        showToast('Jobs cleared', `Cleared ${result.cleared} ${labels} jobs.`, 'info');
     } catch (error) {
-        showToast('Error', 'Failed to clear jobs: ' + error.message, 'danger');
+        showFailure('clear the jobs', error);
     }
 }
 
@@ -4176,7 +4175,7 @@ function _buildOutcomeTooltip(outcome) {
             lines.push(_statusMeta(keys[i]).label + ': ' + count.toLocaleString());
         }
     }
-    return lines.length > 0 ? lines.join('&#10;') : 'No items processed';
+    return lines.length > 0 ? lines.join('&#10;') : 'No files processed yet';
 }
 
 // ``asPill`` renders the queue's pill (icon + label, tone by status); other callers keep the dot + label.
@@ -4301,20 +4300,20 @@ function _updateElapsedTimers() {
             var word = el.getAttribute('data-countdown-label') || 'Retry starting';
             el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>' + escapeHtml(word) + ' ' + _formatCountdown(remaining);
         } else {
-            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Queued for retry';
+            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Waiting to retry';
         }
     });
     // Webhook debounce countdown — same shape as the retry countdown
-    // above, different label ("Webhook firing in N s") and a separate
+    // above, different label ("Starting in N s") and a separate
     // data attribute so the row knows which copy to show. Lives on the
     // same 1Hz tick interval so we don't multiply timers.
     document.querySelectorAll('[data-webhook-fire-at]').forEach(function (el) {
         var fireAt = new Date(el.getAttribute('data-webhook-fire-at')).getTime();
         var remaining = Math.max(0, Math.ceil((fireAt - Date.now()) / 1000));
         if (remaining > 0) {
-            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Webhook firing in ' + remaining + 's';
+            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Starting in ' + remaining + ' s';
         } else {
-            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Firing...';
+            el.innerHTML = '<i class="bi bi-hourglass-split me-1"></i>Starting…';
         }
     });
     // Active-jobs retry countdown bars (data-retry-eta on the .progress
@@ -4656,14 +4655,14 @@ async function refreshBackupsPanel() {
         const data = await apiGet('/api/settings/backups');
         const files = data.files || [];
         if (!files.length) {
-            panel.innerHTML = '<div class="text-muted small">No backup-tracked config files found.</div>';
+            panel.innerHTML = '<div class="text-muted small">No config files to back up yet.</div>';
             return;
         }
         // One row per managed file (a dropdown, not one row per snapshot), so frequent saves don't grow the panel.
         const blocks = files.map((f, idx) => {
             const liveAge = _formatBackupTime(f.live_mtime);
             const headerBadge = f.bak_newer
-                ? '<span class="badge backup-badge ms-2" title="Most recent backup is newer than the live file">backup is newer</span>'
+                ? '<span class="badge backup-badge ms-2" title="The newest backup is newer than the current file.">backup is newer</span>'
                 : (f.has_bak ? '' : '<span class="badge backup-badge ms-2">no backups yet</span>');
 
             const backups = f.backups || [];
@@ -4671,9 +4670,9 @@ async function refreshBackupsPanel() {
             const selectHtml = backups.length
                 ? `
                     <div class="backup-controls">
-                        <span class="backup-count">${backups.length} snapshot${backups.length === 1 ? '' : 's'}</span>
+                        <span class="backup-count">${backups.length} ${backups.length === 1 ? 'backup' : 'backups'}</span>
                         <select id="${selectId}" class="form-select form-select-sm"
-                                aria-label="Backup snapshot for ${escapeHtml(f.name)}">
+                                aria-label="Backup for ${escapeHtml(f.name)}">
                             ${backups.map((b) => {
                                 const unreadable = b.readable === false;
                                 const label = escapeHtml(_formatBackupLabel(b))
@@ -4689,13 +4688,13 @@ async function refreshBackupsPanel() {
                         </button>
                     </div>
                 `
-                : '<div class="backup-empty">No backups yet — they appear after the next save.</div>';
+                : '<div class="backup-empty">No backups yet. One is made the next time you save.</div>';
 
             return `
                 <div class="backup-row">
                     <div class="backup-file">
                         <code>${escapeHtml(f.name)}</code>${headerBadge}
-                        <div class="backup-live">Live saved: ${escapeHtml(liveAge)}</div>
+                        <div class="backup-live">Current file saved: ${escapeHtml(liveAge)}</div>
                     </div>
                     ${selectHtml}
                 </div>
@@ -4709,7 +4708,7 @@ async function refreshBackupsPanel() {
                 const select = document.getElementById(target.dataset.restoreSelect);
                 const backup = select ? select.value : '';
                 if (!file || !backup) return;
-                if (!await appConfirm(`Restore ${file} from ${backup}? The current contents will be saved as a fresh backup first, so you can undo this restore.`, { title: 'Restore backup', confirmText: 'Restore', variant: 'warning' })) return;
+                if (!await appConfirm(`Restore ${file} from ${backup}? The current contents are saved as a backup first, so you can undo this restore.`, { title: 'Restore backup', confirmText: 'Restore', variant: 'warning' })) return;
                 target.disabled = true;
                 const origHtml = target.innerHTML;
                 target.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Restoring…';
@@ -4718,18 +4717,18 @@ async function refreshBackupsPanel() {
                     if (result && result.warning) {
                         showToast('Backup restored', `${file} restored from ${backup}. ${result.warning}`, 'warning');
                     } else {
-                        showToast('Backup restored', `${file} restored from ${backup}. The server is already using it; reload the page to see the restored values.`, 'success');
+                        showToast('Backup restored', `${file} restored from ${backup}. The app is already using it. Reload this page to see the values.`, 'success');
                     }
                     refreshBackupsPanel();
                 } catch (e) {
-                    showToast('Restore failed', (e && e.message) || 'Unknown error', 'danger');
+                    showFailure('restore the backup', e);
                     target.disabled = false;
                     target.innerHTML = origHtml;
                 }
             });
         });
     } catch (e) {
-        panel.innerHTML = `<div class="text-warning small"><i class="bi bi-exclamation-triangle me-1"></i>Could not list backups: ${escapeHtml((e && e.message) || 'unknown error')}</div>`;
+        panel.innerHTML = `<div class="text-warning small"><i class="bi bi-exclamation-triangle me-1"></i>Couldn't list backups: ${escapeHtml((e && e.message) || "The app didn't answer. Check the Logs page.")}</div>`;
     }
 }
 
@@ -4761,9 +4760,9 @@ async function _initBackupRetentionControls() {
                 config_backup_keep: keep,
                 config_backup_max_age_days: age,
             });
-            showToast('Backups', 'Retention updated', 'success');
+            showToast('Saved', 'Backup settings saved.', 'success');
         } catch (e) {
-            showToast('Save failed', (e && e.message) || 'Unknown error', 'danger');
+            showFailure('save the backup settings', e);
         }
     };
     keepInput.addEventListener('change', persist);
@@ -4840,14 +4839,14 @@ async function checkConfigHealth() {
                 <i class="bi bi-exclamation-triangle-fill me-2 mt-1"></i>
                 <div class="small flex-grow-1">${escapeHtml(w.message || '')}</div>
                 <button type="button" class="btn-close ms-2" aria-label="Dismiss this advisory"
-                        title="Dismiss — don't show this again"
+                        title="Dismiss. This won't show again."
                         data-dismiss-config-warning="${kind}"></button>
             </div>`);
     });
     (data.media_mount_issues || []).forEach((m) => {
         const msg = m.issue === 'empty'
-            ? `Media mount "${m.path}" is mounted but EMPTY inside the container (stale bind-mount / unmounted share). Every preview job for files on this disk will fail as "missing on disk".`
-            : `Media mount "${m.path}" doesn't exist inside the container — check the volume mount and the path mapping under Settings → Media Servers.`;
+            ? `The folder ${m.path} is empty inside the container. The share may not be mounted. Previews for files on it will fail as "missing on disk".`
+            : `The folder ${m.path} doesn't exist inside the container. Check the volume mount and the path mapping on the Servers page.`;
         cards.push(`
             <div class="alert alert-warning d-flex align-items-start mb-2" role="alert">
                 <i class="bi bi-hdd-network me-2 mt-1"></i>
@@ -4901,7 +4900,7 @@ window.checkConfigHealth = checkConfigHealth;
  */
 const INFO_ICON_MORE_HINT = 'Click for more.';
 // Hand-written variants of the hint from before the helper owned it; stripped so it is never doubled.
-const INFO_ICON_HINT_SUFFIX_RE = /\s*(?:[—–-]\s*)?click for (?:more|details)\.?\s*$/i;
+const INFO_ICON_HINT_SUFFIX_RE = /\s*(?:[—–-]\s*)?click for (?:more|details)\.?\s*$/i; // prose-ok: matches backend text
 
 function _infoIconDetailHtml(el) {
     if (el._explanationHtml) return el._explanationHtml;

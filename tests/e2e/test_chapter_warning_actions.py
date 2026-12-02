@@ -72,7 +72,7 @@ def test_warning_notice_survives_unfinished_filter_and_review_clears_other_filte
     expect(page.locator("#job-row-active-loudness")).to_be_visible()
     expect(page.locator("#job-row-chapter-warning")).to_have_count(0)
     expect(page.locator("#chapterWarningsNotice")).to_be_visible()
-    expect(page.locator("#chapterWarningsText")).to_contain_text("1 job ended with chapter issues")
+    expect(page.locator("#chapterWarningsText")).to_contain_text("1 job finished with chapter problems")
     if width <= 900:
         page.locator("#queueFiltersToggle").click()
     page.locator("#jobKindFilter").select_option("loudness")
@@ -83,7 +83,7 @@ def test_warning_notice_survives_unfinished_filter_and_review_clears_other_filte
     expect(page.locator("#jobStatusFilter")).to_have_value("chapter_warnings")
     expect(page.locator("#chapterWarningsReview")).to_be_hidden()
     expect(page.locator("#chapterWarningsText")).to_have_text(
-        "These jobs ended with chapter issues. Review the saved results before running them again."
+        "These jobs finished with chapter problems. Open a job to see which files."
     )
     expect(page.locator("#jobKindFilter")).to_have_value("")
     expect(page.locator("#jobSearch")).to_have_value("")
@@ -128,14 +128,14 @@ def test_explicit_rerun_prevents_duplicate_posts_and_recovers_after_request_fail
     assert posts[0].request.post_data_json in (None, {})
     _fulfill_json(posts[0], {"error": "Temporary request failure"}, status=503)
     expect(button).to_be_enabled()
-    expect(page.locator(".toast").last).to_contain_text("Failed to reprocess job")
+    expect(page.locator(".toast").last).to_contain_text("Couldn't re-run the job")
     button.click()
     expect(button).to_be_disabled()
     _wait_for_posts(page, posts, 2)
     assert len(posts) == 2
     _fulfill_json(posts[1], {"id": "new-requested-run"})
     expect(button).to_be_enabled()
-    expect(page.locator(".toast").last).to_contain_text("Reprocess Started")
+    expect(page.locator(".toast").last).to_contain_text("Job re-run started")
 
 
 def test_empty_warning_count_hides_notice_without_hiding_active_work(warning_page):

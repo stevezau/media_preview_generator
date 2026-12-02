@@ -126,7 +126,7 @@ class TestSaving:
             save.click()
         panel = authed_page.locator("#inspAdjustPanel")
         expect(panel.locator(".insp-adjust-problem")).to_have_text(
-            "Couldn't save: The file changed on disk since this page read it"
+            "Couldn't save these times: The file changed on disk since this page read it"
         )
         expect(save).to_be_enabled()
         expect(save).to_have_text("Save and send to Plex and Jellyfin")
@@ -175,9 +175,7 @@ class TestSaving:
             authed_page.locator("#inspAdjustSave").click()
 
         expect(authed_page.locator("#inspAdjustPanel")).to_have_count(0)
-        expect(authed_page.locator("#inspLocked .insp-ev-found")).to_have_text(
-            "Intro 2:45 – 2:59 · Credits 24:59 → end"
-        )
+        expect(authed_page.locator("#inspLocked .insp-ev-found")).to_have_text("Intro 2:45-2:59 · Credits 24:59 → end")
         expect(authed_page.locator("#inspLocked .insp-ev-note")).to_have_text("Locked · later checks keep them")
         expect(authed_page.locator("#inspTiles [data-tile='found'] .insp-stat-sub")).to_have_text(
             "Set by you · later checks keep it"
@@ -199,14 +197,14 @@ class TestSaving:
             ),
             (
                 [fx.save_row("jf-1", "Jellyfin", "jellyfin", "waiting")],
-                "Your times are saved; Jellyfin gets them on the next job.",
+                "Your times are saved. Jellyfin gets them on the next job.",
             ),
             (
                 [
                     fx.save_row("jf-1", "Jellyfin", "jellyfin", "waiting"),
                     fx.save_row("emby-1", "Emby", "emby", "failed"),
                 ],
-                "Your times are saved; Jellyfin and Emby get them on the next job.",
+                "Your times are saved. Jellyfin and Emby get them on the next job.",
             ),
             (
                 [fx.save_row("plex-1", "Plex", "plex", replaced_own=["credits"])],
@@ -320,7 +318,7 @@ class TestAdjustEditing:
         field.press("Enter")
 
         expect(field).to_have_class(re.compile(r"\bis-invalid\b"))
-        expect(field).to_have_attribute("title", "That isn't a time. Try 1:23 or 0:14.")
+        expect(field).to_have_attribute("title", "Use m:ss, like 1:23.")
         expect(authed_page.locator("[data-adjust='intro'] .insp-adjust-range")).to_have_text("2:45 → 2:59")
         assert api.saves == []
 
@@ -395,8 +393,7 @@ class TestAdjustEditing:
         authed_page.locator("#inspAdjust").click()
 
         expect(authed_page.locator("[data-cant-adjust='intro']")).to_contain_text(
-            "No server with Intro & Credits on for this file shows intros, so there is nothing to send it to and it "
-            "can't be adjusted here."
+            "No server with Intro & Credits on for this file shows intros. Nothing to adjust."
         )
         expect(authed_page.locator("[data-cant-adjust='credits']")).to_contain_text("shows credits")
         expect(authed_page.locator("#inspAdjustPanel [data-adjust]")).to_have_count(0)
@@ -455,10 +452,8 @@ class TestBackToAutomatic:
         authed_page.locator("#inspUnlock").click()
         with authed_page.expect_response(_is_unlock):
             authed_page.locator("#inspUnlockConfirm").click()
-        expect(authed_page.locator("#toastTitle")).to_have_text("Back to automatic")
-        expect(authed_page.locator("#toastBody")).to_have_text(
-            "Couldn't do it: These times changed since the page read them"
-        )
+        expect(authed_page.locator("#toastTitle")).to_have_text("Couldn't go back to automatic")
+        expect(authed_page.locator("#toastBody")).to_have_text("These times changed since the page read them")
         expect(authed_page.locator("#inspLocked .insp-ev-note")).to_have_text("Locked · later checks keep them")
         # One DELETE: "Keep them locked" sent nothing.
         assert api.unlocks == [{"path": fx.EPISODE, "types": ["credits"]}]
@@ -488,8 +483,8 @@ class TestHeaderActions:
     @pytest.mark.parametrize(
         ("button", "key", "title", "error"),
         [
-            ("#inspRegenerate", "manual", "Regenerate preview", "The job queue is full"),
-            ("#inspRedetect", "redetect", "Intro & credits", "A job is already checking this file"),
+            ("#inspRegenerate", "manual", "Couldn't regenerate the preview", "The job queue is full"),
+            ("#inspRedetect", "redetect", "Couldn't check Intro & Credits", "A job is already checking this file"),
         ],
     )
     def test_a_refused_job_says_why_and_shows_no_banner(
@@ -503,7 +498,7 @@ class TestHeaderActions:
             authed_page.locator(button).click()
 
         expect(authed_page.locator("#toastTitle")).to_have_text(title)
-        expect(authed_page.locator("#toastBody")).to_have_text(f"Couldn't queue it: {error}")
+        expect(authed_page.locator("#toastBody")).to_have_text(error)
         expect(authed_page.locator("#inspJobBanner")).to_be_hidden()
         expect(authed_page.locator(button)).to_be_enabled()
         if key == "manual":
@@ -526,7 +521,7 @@ class TestHeaderActions:
         api.release_writes()
         expect(authed_page.locator("#inspRegenerate")).to_be_enabled()
         expect(authed_page.locator("#inspRedetect")).to_be_enabled()
-        expect(authed_page.locator("#inspJobBanner")).to_contain_text("Queued for this file")
+        expect(authed_page.locator("#inspJobBanner")).to_contain_text("Pending for this file")
 
     @pytest.mark.parametrize(("button", "key"), [("#inspRegenerate", "manual"), ("#inspRedetect", "redetect")])
     def test_a_late_queue_answer_puts_no_banner_on_the_next_file(
@@ -694,13 +689,13 @@ class TestReadFailures:
         fx.install(authed_page, _api_with(file, (502, {"error": "Plex timed out"})))
         _open(authed_page, app_url, fx.EPISODE)
         card = authed_page.locator("#inspItemError")
-        expect(card.locator(".insp-card-heading")).to_have_text("Intro & Credits couldn't be read for this file")
+        expect(card.locator(".insp-card-heading")).to_have_text("Couldn't read Intro & Credits for this file")
         expect(card.locator(".insp-item-error")).to_have_text("Plex timed out")
         expect(authed_page.locator("#inspTiles [data-tile='found'] .insp-stat-sub")).to_have_text("Plex timed out")
         expect(authed_page.locator("#inspStrip .insp-lane[data-lane='found']")).to_have_text(
             "Couldn't read Intro & Credits for this file"
         )
-        expect(authed_page.locator("#inspRedetect")).to_have_text("Check intro & credits now")
+        expect(authed_page.locator("#inspRedetect")).to_have_text("Check Intro & Credits now")
         expect(authed_page.locator("#inspAdjust")).to_have_count(0)
         expect(authed_page.locator("#inspLock")).to_have_count(0)
 
@@ -725,7 +720,7 @@ class TestReadFailures:
         authed_page.locator("#inspQuery").press("Enter")
         expect(authed_page.locator("#inspTitle")).to_have_text("Blood Legacy")
         found = authed_page.locator("#inspTiles [data-tile='found'] [data-type='intro']")
-        expect(found).to_have_text("Intro 2:45 – 2:59")
+        expect(found).to_have_text("Intro 2:45-2:59")
 
         with authed_page.expect_response(
             lambda r: "/api/inspector/file?" in r.url and parse_qs(urlparse(r.url).query).get("path") == [fx.FILM]
@@ -734,7 +729,7 @@ class TestReadFailures:
         authed_page.wait_for_timeout(300)
         expect(authed_page.locator("#inspTitle")).to_have_text("Blood Legacy")
         expect(authed_page.locator("#inspPath")).to_have_text(fx.EPISODE)
-        expect(found).to_have_text("Intro 2:45 – 2:59")
+        expect(found).to_have_text("Intro 2:45-2:59")
         assert parse_qs(urlparse(authed_page.url).query) == {"path": [fx.EPISODE]}
 
     def test_a_file_of_unknown_length_has_no_timeline_or_adjust(self, authed_page: Page, app_url: str) -> None:
@@ -745,7 +740,7 @@ class TestReadFailures:
         fx.install(authed_page, _api_with(file, item))
         _open(authed_page, app_url, fx.EPISODE)
         expect(authed_page.locator("#inspTimeline .insp-empty-strip")).to_have_text(
-            "This file's length isn't known yet, so there is no timeline. Checking its intro & credits reads it."
+            "This file's length isn't known yet, so there is no timeline. Checking Intro & Credits reads it."
         )
         expect(authed_page.locator("#inspRedetect")).to_be_visible()
         expect(authed_page.locator("#inspAdjust")).to_have_count(0)
@@ -759,7 +754,7 @@ def _plan_cells() -> list[tuple[str, str, str, str, str, str | None]]:
             "plex-1",
             "Plex",
             "plex",
-            "Intro & credits: the next job replaces what it shows",
+            "Intro & Credits: the next job replaces what it shows",
             "Plex shows other times; the next job replaces them.",
         ),
         (
@@ -767,26 +762,26 @@ def _plan_cells() -> list[tuple[str, str, str, str, str, str | None]]:
             "plex-1",
             "Plex",
             "plex",
-            "Intro & credits: the next job removes the ones this app sent",
+            "Intro & Credits: the next job removes the ones this app sent",
             "Plex loses the markers this app sent, on the next job.",
         ),
-        ("keeps_plex", "plex-1", "Plex", "plex", "Intro & credits: keeps Plex's own", "Plex keeps its own markers."),
-        ("keeps_emby", "emby-1", "Emby", "emby", "Intro & credits: keeps Emby's own", "Emby keeps its own markers."),
+        ("keeps_plex", "plex-1", "Plex", "plex", "Intro & Credits: keeps Plex's own", "Plex keeps its own markers."),
+        ("keeps_emby", "emby-1", "Emby", "emby", "Intro & Credits: keeps Emby's own", "Emby keeps its own markers."),
         (
             "not_enabled",
             "plex-1",
             "Plex",
             "plex",
-            "Intro & Credits is off here",
-            "Plex has Intro & Credits turned off.",
+            "Intro & Credits is off",
+            "Plex has Intro & Credits off.",
         ),
-        ("nothing_to_publish", "plex-1", "Plex", "plex", "Intro & credits: nothing to send yet", None),
+        ("nothing_to_publish", "plex-1", "Plex", "plex", "Intro & Credits: nothing to send yet", None),
         (
             "unknown",
             "plex-1",
             "Plex",
             "plex",
-            "Intro & credits: couldn't read what it shows",
+            "Couldn't read what this server shows",
             "Plex couldn't be read just now.",
         ),
     ]
@@ -915,7 +910,7 @@ class TestServersCard:
         )
 
         plex4k = authed_page.locator("#inspServers .insp-server[data-server-id='plex-2']")
-        expect(plex4k).to_contain_text("Intro & credits up to date · sent by this app")
+        expect(plex4k).to_contain_text("Intro & Credits up to date · sent by this app")
         # A written publish needs no message of its own.
         expect(plex4k).not_to_contain_text("Sent 2 markers")
         expect(plex4k).not_to_contain_text("All versions of this item")
@@ -958,15 +953,15 @@ class TestLanesAndNotChecked:
         expect(plex).to_have_class(re.compile(r"\bis-own\b"))
         # Jellyfin's intro was sent there by this app earlier: ours, tinted, not a server's own.
         jf = lanes.locator(".insp-lane[data-server-id='jf-1'] .insp-band")
-        expect(jf).to_have_text("Ours · Intro 1:00 – 1:30")
+        expect(jf).to_have_text("This app · Intro 1:00-1:30")
         expect(jf).to_have_class(re.compile(r"\bis-tint\b"))
         expect(authed_page.locator("#inspJumps button")).to_have_text(["Plex2:09:28"])
         expect(authed_page.locator("#inspServers .insp-server[data-server-id='jf-1'] .insp-server-shows")).to_have_text(
-            "Ours · intro 1:00 – 1:30"
+            "This app · intro 1:00-1:30"
         )
         expect(
             authed_page.locator("#inspServers .insp-server[data-server-id='plex-1'] .insp-server-shows")
-        ).to_have_text("Its own · credits 2:09:28 → end (made for an earlier file)")
+        ).to_have_text("Plex's own · credits 2:09:28 → end (made for an earlier file)")
 
     def test_the_decided_lane_says_nothing_yet_for_a_server_that_shows_none_of_the_decided_types(
         self, authed_page: Page, app_url: str
@@ -982,14 +977,14 @@ class TestLanesAndNotChecked:
         [
             (
                 [fx.server_row("plex-1", "Plex", "plex", keeps_server_markers=True, current=[])],
-                "No server shows intro or credits markers for this file yet. Checking the film decides ours.",
+                "No server shows intro or credits markers for this file yet. Checking the film decides this app's markers.",
             ),
             (
                 [
                     fx.server_row("plex-1", "Plex", "plex", current=[]),
                     fx.server_row("jf-1", "Jellyfin", "jellyfin", current=None, error="Couldn't reach Jellyfin"),
                 ],
-                "Checking the film decides ours.",
+                "Checking the film decides this app's markers.",
             ),
             (
                 [
@@ -1014,7 +1009,7 @@ class TestLanesAndNotChecked:
                     ),
                 ],
                 "Emby Den shows 1 intro marker of its own today and Emby Loft shows 1 intro marker of its own today, "
-                "drawn in grey on the timeline. Checking the film decides ours. With “Keep Emby's markers” on, Emby "
+                "drawn in grey on the timeline. Checking the film decides this app's markers. With “Keep Emby's markers” on, Emby "
                 "Den keeps its own either way.",
             ),
         ],
@@ -1049,7 +1044,7 @@ class TestEvidenceNotes:
         evidence = authed_page.locator("#inspEvidence")
         cells = [
             (
-                evidence.locator(".insp-ev[data-source='chapters']", has_text="Intro 2:50 – 3:04"),
+                evidence.locator(".insp-ev[data-source='chapters']", has_text="Intro 2:50-3:04"),
                 "Agrees with the season audio, so that answer is kept",
                 "bi-check-lg",
             ),
@@ -1224,7 +1219,7 @@ class TestPreviewOnly:
             "40 frames · every 2 s"
         )
         expect(authed_page.locator("#inspNow")).to_have_text("0:00")
-        expect(authed_page.locator("#inspFrameText")).to_have_text("preview frame 1 of 40 · one every 2 s")
+        expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 1 of 40 · one every 2 s")
         expect(authed_page.locator("#inspNowTag")).to_have_text("")
         # No rows, no chips: a bare preview file has nothing of Intro & Credits to show.
         expect(authed_page.locator("#inspStrip .insp-lane")).to_have_count(0)
@@ -1232,7 +1227,7 @@ class TestPreviewOnly:
         expect(authed_page.locator(".insp-actions")).to_have_count(0)
         authed_page.locator("#inspStrip .insp-tl-frame[data-index='3'] .insp-tl-img").click()
         expect(authed_page.locator("#inspBigTime")).to_have_text("0:06")
-        expect(authed_page.locator("#inspBigText")).to_have_text("preview frame 4 of 40")
+        expect(authed_page.locator("#inspBigText")).to_have_text("thumbnail 4 of 40")
         fx.screenshot(authed_page, "22-bif-only")
         assert api.item_requests == []
         assert api.file_requests == []
@@ -1254,7 +1249,7 @@ class TestTooltipsAndFrames:
         _open(authed_page, app_url, fx.EPISODE)
         actions = authed_page.locator(".insp-actions > span")
         expect(actions.locator("button:not(.info-icon)")).to_have_text(
-            ["Regenerate preview", "Re-detect intro & credits", "Lock", "Adjust"]
+            ["Regenerate preview", "Re-detect Intro & Credits", "Lock", "Adjust"]
         )
         labels = [actions.nth(i).locator(".info-icon").get_attribute("aria-label") or "" for i in range(4)]
         words = ("preview", "every source", "Keep these times", "one second at a time")
@@ -1262,7 +1257,7 @@ class TestTooltipsAndFrames:
             assert word in label
         toggles = authed_page.locator("span:has(> .insp-seg) > .info-icon")
         expect(toggles).to_have_count(1)
-        expect(toggles).to_have_attribute("aria-label", re.compile(r"^Intros usually sit at the same spot"))
+        expect(toggles).to_have_attribute("aria-label", re.compile(r"^Click an episode to open it"))
         expect(authed_page.locator("#inspTimeline .insp-tl-title .info-icon")).to_have_attribute(
             "aria-label", re.compile(r"Each row below shows what that server gives viewers\.$")
         )
@@ -1273,7 +1268,7 @@ class TestTooltipsAndFrames:
         authed_page.locator("#inspTimeline .insp-tl-title .info-icon").hover()
         tooltip = authed_page.locator(".tooltip")
         expect(tooltip).to_have_count(1)
-        expect(tooltip).to_contain_text("Every preview frame in order")
+        expect(tooltip).to_contain_text("Every thumbnail in the preview, in order")
         shown = tooltip.get_attribute("id")
         assert shown
         # A click that doesn't move the mouse re-renders the page; the tooltip open on it must go with it.
@@ -1349,8 +1344,8 @@ class TestSeasonExtras:
         publish = authed_page.locator("#inspPublishSeason")
         with authed_page.expect_response(lambda r: r.url.endswith("/api/markers/season/publish")):
             publish.click()
-        expect(authed_page.locator("#toastTitle")).to_have_text("Publish season")
-        expect(authed_page.locator("#toastBody")).to_have_text("Couldn't queue it: A season job is already queued")
+        expect(authed_page.locator("#toastTitle")).to_have_text("Couldn't publish the season")
+        expect(authed_page.locator("#toastBody")).to_have_text("A season job is already queued")
         expect(publish).to_have_text("Publish 9 to 2 servers")
         expect(publish).to_be_enabled()
         expect(authed_page.locator("#inspJobBanner")).to_be_hidden()

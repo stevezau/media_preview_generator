@@ -183,9 +183,11 @@ def test_invalid_inputs_and_gpu_capability_never_write(authed_page: Page, app_ur
     page.locator('[data-edit="cpu-night"]').click()
     page.locator('[data-member="m-cpu"] [data-count]').fill("0")
     page.locator("#workerGroupApply").click()
-    expect(page.locator("#workerGroupMessage")).to_have_text("CPU: enter 1–64 workers. Remove the device to use zero.")
+    expect(page.locator("#workerGroupMessage")).to_have_text(
+        "CPU: enter 1 to 64 workers. Remove the device to use zero."
+    )
     expect(page.locator("#workerGroupEditorError")).to_have_text(
-        "CPU: enter 1–64 workers. Remove the device to use zero."
+        "CPU: enter 1 to 64 workers. Remove the device to use zero."
     )
     page.locator('[data-member="m-cpu"] [data-count]').fill("2")
     page.locator("#wgEnd0").fill("23:00")
@@ -195,7 +197,7 @@ def test_invalid_inputs_and_gpu_capability_never_write(authed_page: Page, app_ur
     loudness = page.locator('[data-member="m-cpu"] [data-kind="loudness"]')
     expect(loudness).to_be_disabled()
     expect(loudness).to_have_attribute("aria-pressed", "false")
-    expect(page.locator('[data-member="m-cpu"]')).to_contain_text("Loudness removed — it runs on CPU only.")
+    expect(page.locator('[data-member="m-cpu"]')).to_contain_text("Loudness removed: it runs on CPU only.")
     page.locator("#workerGroupApply").click()
     expect(page.locator("#workerGroupMessage")).to_have_text("NVIDIA card: choose at least one job type.")
     assert not group_api["writes"]
@@ -358,7 +360,7 @@ def test_quiet_hours_has_one_editor_and_schedules_links_to_it(authed_page: Page,
 @pytest.mark.parametrize(
     ("state", "enabled", "expected"),
     [
-        ("active", True, "Mon 23:00–07:00 next day"),
+        ("active", True, "Mon 23:00 to 07:00 next day"),
         ("off_hours", True, "Outside hours"),
         ("draining", True, "Outside hours"),
         ("hardware_unavailable", True, "Hardware unavailable"),
@@ -377,7 +379,7 @@ def test_worker_wait_states_remain_distinct(
     authed_page.goto(app_url + "/")
     row = authed_page.locator('[data-group-id="cpu-night"]')
     # The group's hours ride in the clock icon's label; only exceptional states get words in the header.
-    expect(row.get_by_role("img", name="Mon 23:00–07:00 next day")).to_be_visible()
+    expect(row.get_by_role("img", name="Mon 23:00 to 07:00 next day")).to_be_visible()
     if state != "active":
         expect(row).to_contain_text(expected)
     if state in ("off_hours", "draining"):
@@ -451,7 +453,7 @@ def test_global_pause_and_removed_draining_group_remain_visible(
         {"id": "removed", "name": "Old audio", "resource": "cpu", "busy": 0, "finishing": 1}
     )
     authed_page.goto(app_url + "/")
-    expect(authed_page.locator("#workerGroupHold")).to_contain_text("manual pause and global pause schedule")
+    expect(authed_page.locator("#workerGroupHold")).to_contain_text("Pause all and the pause schedule")
     expect(authed_page.locator("#workerGroupHold")).to_contain_text(
         "Resume processing and wait for the pause schedule to end."
     )
@@ -678,10 +680,10 @@ def test_paused_idle_groups_show_one_hold_and_no_redundant_zero_activity(
     authed_page.goto(app_url + "/")
     expect(authed_page.locator("#workerGroupHold")).to_be_visible()
     expect(authed_page.locator("#workerGroupHold")).to_have_text(
-        "Processing paused: manual pause. Resume processing to use available groups."
+        "Processing paused: Pause all. Resume processing to use available groups."
     )
     expect(authed_page.locator("#workerGroupDashboard .worker-group-counts")).to_have_count(0)
-    expect(authed_page.locator("#workerGroupDashboard")).not_to_contain_text("Globally paused")
+    expect(authed_page.locator("#workerGroupDashboard")).not_to_contain_text("Paused by Pause all")
     gpu = authed_page.locator('[data-group-id="gpu-video"]')
     expect(gpu.locator("xpath=..").locator(".devname .nm")).to_have_text("NVIDIA card")
     expect(gpu.locator('[data-group-indicator="configured"]')).to_have_attribute(
@@ -886,7 +888,7 @@ def test_week_graph_has_one_lane_per_member_coloured_by_device(
     legend = authed_page.locator("#workerWeekLegend")
     expect(legend).to_contain_text("CPU")
     expect(legend).to_contain_text("NVIDIA card")
-    expect(legend).to_contain_text("Global pause")
+    expect(legend).to_contain_text("Pause schedule")
 
 
 def test_editor_at_390px_has_no_horizontal_scroll_and_44px_targets(

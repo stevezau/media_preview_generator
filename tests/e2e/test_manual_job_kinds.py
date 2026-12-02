@@ -403,7 +403,7 @@ def test_manifest_requested_paths_page_search_error_and_stale_response(creation_
     expect(rows.first.locator("code")).to_have_text(paths[-1])
     damaged[0] = True
     page.evaluate("refreshFileResults()")
-    expect(page.locator("#fileResultsBody")).to_contain_text("Could not load requested paths")
+    expect(page.locator("#fileResultsBody")).to_contain_text("Couldn't load requested paths")
     damaged[0] = False
     page.get_by_role("button", name="Try again", exact=True).click()
     expect(rows.first.locator("code")).to_have_text(paths[-1])

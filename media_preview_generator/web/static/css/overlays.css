@@ -141,7 +141,7 @@ html[data-bs-theme="light"] { --ov-panel: #fbfcfd; }
 .ov-searchbox .form-control { padding-left: 36px; padding-right: 112px; }
 .ov-searchbox .btn { position: absolute; right: 4px; top: 4px; height: 32px; display: inline-flex; align-items: center; }
 .ov-results { margin-top: 6px; max-height: 280px; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--panel-2); box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3); }
-.ov-gh { position: sticky; top: 0; z-index: 1; padding: 6px 12px; background: var(--inset); backdrop-filter: blur(6px); color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.ov-gh { position: sticky; top: 0; z-index: 1; padding: 6px 12px; background: var(--inset); color: var(--faint); font-size: 11px; font-weight: 600; }
 .ov-tip { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 .ov-tip i { color: var(--warn); }
 .ov-ri { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--line); }
@@ -324,7 +324,7 @@ body.modal-open .toast-container { top: 64px; bottom: auto !important; }
 
 /* ---- navbar menus ---- */
 .navbar .dropdown-menu { background: var(--panel-2); border: 1px solid var(--line-strong); border-radius: 12px; box-shadow: 0 16px 40px rgba(0, 0, 0, 0.4); padding: 6px; }
-.navbar .dropdown-header { padding: 8px 10px 4px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.navbar .dropdown-header { padding: 8px 10px 4px; color: var(--faint); font-size: 11px; font-weight: 600; }
 .navbar .dropdown-item { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 8px; color: var(--bs-body-color); white-space: normal; }
 .navbar .nav-hover-menu > .dropdown-menu { min-width: 300px; }
 .navbar #navSettingsMenu { min-width: 330px; }
@@ -356,7 +356,7 @@ body.modal-open .toast-container { top: 64px; bottom: auto !important; }
 .notification-bell-wrapper .ov-nt-perm:hover { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
 
 /* ---- phone menu (offcanvas): 48px rows, Logout and the version pinned to the foot ---- */
-.offcanvas-group-label { padding: 6px 10px 2px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; }
+.offcanvas-group-label { padding: 6px 10px 2px; color: var(--faint); font-size: 11px; font-weight: 600; }
 @media (min-width: 1200px) {
     .offcanvas-group-label, .offcanvas-version { display: none; }
 }

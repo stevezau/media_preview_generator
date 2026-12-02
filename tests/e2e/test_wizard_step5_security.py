@@ -69,7 +69,7 @@ class TestStep5TokenEnforcement:
         capture_setup_set_token(step5_page)
         step5_page.locator("#finishSetup").click()
         expect(step5_page.locator("#tokenError")).to_be_visible()
-        expect(step5_page.locator("#tokenError")).to_contain_text("Please set a new access token")
+        expect(step5_page.locator("#tokenError")).to_contain_text("Set a new access token")
 
     def test_too_short_shows_length_error(self, step5_page: Page) -> None:
         capture_setup_set_token(step5_page)
@@ -83,7 +83,7 @@ class TestStep5TokenEnforcement:
         step5_page.locator("#newToken").fill("validtoken1")
         step5_page.locator("#confirmToken").fill("validtoken2")
         step5_page.locator("#finishSetup").click()
-        expect(step5_page.locator("#tokenError")).to_contain_text("Tokens do not match")
+        expect(step5_page.locator("#tokenError")).to_contain_text("The tokens do not match")
 
     def test_same_as_current_server_rejection_surfaces(self, step5_page: Page) -> None:
         capture_setup_set_token(

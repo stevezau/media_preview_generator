@@ -284,7 +284,9 @@ class TestSettingsPolish:
         if enabled.is_checked():
             enabled.evaluate("el => { el.checked = false; el.dispatchEvent(new Event('change', { bubbles: true })); }")
         expect(settings_page.locator("#pauseWeekCard")).to_be_hidden()
-        expect(settings_page.locator("#quietHoursNextHint")).to_have_text("Applied when on.")
+        expect(settings_page.locator("#quietHoursNextHint")).to_have_text(
+            "Windows are saved but not applied while this is off."
+        )
 
     def test_pause_chart_shows_when_quiet_hours_are_on(self, settings_page: Page) -> None:
         enabled = settings_page.locator("#quietHoursEnabled")

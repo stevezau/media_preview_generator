@@ -562,7 +562,7 @@ class TestQueueRows:
         assert _row_ids(page) == [other["id"], preview["id"], follower["id"]]
         row = page.locator(f"#job-row-{follower['id']}")
         expect(row.locator(".job-follow-arrow")).to_be_visible()
-        assert _tooltip(row.locator(".job-follow-arrow")) == "Companion of job e64567e1"
+        assert _tooltip(row.locator(".job-follow-arrow")) == "Follows job e64567e1"
         expect(row).not_to_contain_text("follows")
         expect(row.locator(".job-kind-badge")).to_have_text("Intro & Credits")
         expect(page.locator(f"#job-row-{preview['id']} .job-kind-badge")).to_have_text("Previews")
@@ -798,8 +798,8 @@ class TestQueueRows:
         expect(row.locator('button[aria-label="Retry now"]')).to_have_count(1)
         expect(row.locator(".job-follows")).to_have_count(0)
         arrow = row.locator(".job-follow-arrow")
-        assert _tooltip(arrow) == "Companion of job e64567e1"
-        assert arrow.get_attribute("aria-label") == "Companion of job e64567e1"
+        assert _tooltip(arrow) == "Follows job e64567e1"
+        assert arrow.get_attribute("aria-label") == "Follows job e64567e1"
 
     def test_a_follow_up_whose_retries_ended_has_no_retry_chip(self, dashboard) -> None:
         preview = _preview_job()
@@ -1061,7 +1061,7 @@ class TestRowFilesAndLibraries:
         expect(arrow).to_be_visible(timeout=5000)
 
         arrow.hover()
-        expect(page.locator(".tooltip")).to_have_text("Companion of job e64567e1", timeout=3000)
+        expect(page.locator(".tooltip")).to_have_text("Follows job e64567e1", timeout=3000)
 
 
 # What markers/source_counts.py stores on a job: files per marker type and source group.
@@ -1283,11 +1283,11 @@ class TestFilesPanel:
         expect(rows).to_have_count(2)
         first, second = rows.nth(0), rows.nth(1)
         expect(first.locator("td").nth(1)).to_have_text("Waiting")
-        expect(first).to_contain_text("Home Plex: Not in the server's library yet — will retry")
+        expect(first).to_contain_text("Home Plex: Not in the server's library yet. Will retry")
         expect(first).to_contain_text("intro 0:11–0:37 (chapters)")
         plex_pill = first.locator("td").nth(2).locator(".badge", has_text="Home Plex")
         expect(plex_pill).to_contain_text("Waiting")
-        assert "Not in the server's library yet — will retry" in (plex_pill.get_attribute("title") or "")
+        assert "Not in the server's library yet. Will retry" in (plex_pill.get_attribute("title") or "")
         expect(first.locator("td").nth(2).locator(".badge", has_text="Home Jellyfin")).to_contain_text(
             "Markers written"
         )
@@ -1474,7 +1474,7 @@ class TestFilesPanel:
         expect(notes).to_have_count(len(cases))
         for index, (status, label, message, _publisher_status, _retryable) in enumerate(cases):
             note = notes.nth(index)
-            expect(note).to_contain_text(f"Home Plex: Scrubber: Ready; Chapters: {label}")
+            expect(note).to_contain_text(f"Home Plex: Previews: Ready; Chapter thumbnails: {label}")
             if message:
                 expect(note).to_contain_text(message)
             if status == "failed":
@@ -1539,7 +1539,7 @@ class TestFilesPanel:
         page.locator(f"#job-files-toggle-{preview['id']}").click()
         details = page.locator(f"#job-detail-{preview['id']}")
         for text in [
-            "Scrubber already existed × 2388",
+            "Preview already existed × 2388",
             "Chapters updated × 9",
             "Chapters already existed × 487",
             "No chapters × 1892",
@@ -1550,7 +1550,7 @@ class TestFilesPanel:
         )
         self._open_files(page, preview, [])
         modal = page.locator("#logsModal")
-        expect(modal).to_contain_text("Scrubber already existed × 2388")
+        expect(modal).to_contain_text("Preview already existed × 2388")
         expect(modal).to_contain_text("Chapters updated × 9")
         expect(modal).to_contain_text("Chapters already existed × 487")
         modal.locator(".modal-content").screenshot(
@@ -1594,7 +1594,7 @@ class TestFilesPanel:
         page.set_viewport_size(viewport)
         page.locator(f"#job-files-toggle-{preview['id']}").click()
         details = page.locator(f"#job-detail-{preview['id']}")
-        expect(details).to_contain_text("Scrubber already existed × 2388")
+        expect(details).to_contain_text("Preview already existed × 2388")
         expect(details).to_contain_text("Previews updated × 9")
         expect(details).not_to_contain_text("Chapters")
         expect(details.locator(".job-result-item", has_text="Previews updated")).to_have_attribute(
@@ -1603,7 +1603,7 @@ class TestFilesPanel:
         )
         self._open_files(page, preview, [])
         modal = page.locator("#logsModal")
-        expect(modal).to_contain_text("Scrubber already existed × 2388")
+        expect(modal).to_contain_text("Preview already existed × 2388")
         expect(modal).to_contain_text("Previews updated × 9")
         expect(modal).not_to_contain_text("Chapters")
         modal.locator(".modal-content").screenshot(
@@ -1619,8 +1619,8 @@ class TestFilesPanel:
         page = dashboard([preview])
         page.locator(f"#job-files-toggle-{preview['id']}").click()
         details = page.locator(f"#job-detail-{preview['id']}")
-        expect(details).to_contain_text("Scrubber generated × 2")
-        expect(details).to_contain_text("Scrubber already existed × 3")
+        expect(details).to_contain_text("Preview generated × 2")
+        expect(details).to_contain_text("Preview already existed × 3")
         expect(details).to_contain_text("Previews updated × 2")
         expect(details).not_to_contain_text("Chapters")
 

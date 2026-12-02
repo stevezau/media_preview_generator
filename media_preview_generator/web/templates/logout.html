@@ -11,7 +11,7 @@
             {% if signed_in_by_proxy %}
             <p class="text-muted small mb-4">Sign-in is handled by your proxy or VPN: sign out there to leave. This only clears this app's own session.</p>
             {% else %}
-            <p class="text-muted small mb-4">You'll need your token to sign in again.</p>
+            <p class="text-muted small mb-4">You'll need your access token to sign in again.</p>
             {% endif %}
             <form method="post" action="{{ url_for('main.logout') }}" class="d-flex gap-2">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

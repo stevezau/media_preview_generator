@@ -26,6 +26,11 @@
         return { ok: r.ok, status: r.status, data };
     }
 
+    // The reason a failed api() call gives, for showFailure(); empty when the app gave none.
+    function reasonOf(r) {
+        return (r.data && (r.data.error || r.data.message)) || '';
+    }
+
     // ---------- inline form-validation helpers --------------------------------
     // Centralised so popups never appear for form errors. Marking a field
     // invalid relies on Bootstrap's `.is-invalid` + adjacent
@@ -69,7 +74,7 @@
         list.innerHTML = '<div class="srv-state text-muted"><div class="spinner-border" role="status"></div></div>';
         const r = await api('GET', '/api/servers');
         if (!r.ok) {
-            list.innerHTML = `<div class="srv-state"><div class="alert alert-danger mb-0">Failed to load servers (${r.status ? 'HTTP ' + r.status : 'network error'}).</div></div>`;
+            list.innerHTML = `<div class="srv-state"><div class="alert alert-danger mb-0">Couldn't load servers: ${r.status ? 'HTTP ' + r.status : 'the app did not answer'}. Reload the page to try again.</div></div>`;
             return;
         }
         const servers = (r.data && r.data.servers) || [];
@@ -83,7 +88,7 @@
                         <strong>No servers yet</strong>
                         <span>Connect Plex, Emby or Jellyfin to start generating previews.</span>
                         <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addServerModal">
-                            <i class="bi bi-plus-lg me-1"></i>Add Server
+                            <i class="bi bi-plus-lg me-1"></i>Add server
                         </button>
                     </div>
                 </div>`;
@@ -118,7 +123,7 @@
                 const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/refresh-libraries`);
                 if (r.ok) loadServers();
                 else {
-                    showToast('Refresh failed', `${(r.data && r.data.error) || r.status}`, 'danger');
+                    showFailure('refresh libraries', reasonOf(r));
                     target.disabled = false;
                     target.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
                 }
@@ -156,7 +161,7 @@
                         card.classList.toggle('off', !enabled);
                         delete card.dataset.conn;
                     }
-                    showToast('Server updated', `${enabled ? 'Enabled' : 'Disabled'} successfully`, 'success');
+                    showToast(enabled ? 'Server enabled' : 'Server disabled', '', 'success');
                     // Re-probe connection status — disabled servers shouldn't
                     // probe (we'd hit a server the user just paused).
                     if (enabled) probeServerConnection(id);
@@ -166,7 +171,7 @@
                     }
                 } else {
                     target.checked = !enabled;  // revert on error
-                    showToast('Update failed', `${(r.data && r.data.error) || r.status}`, 'danger');
+                    showFailure('update the server', reasonOf(r));
                 }
             });
         });
@@ -215,7 +220,7 @@
             });
             return ok;
         } catch (e) {
-            updateServerStatusPill(serverId, { ok: false, message: String(e) });
+            updateServerStatusPill(serverId, { ok: false, message: 'Connection failed' });
             return false;
         }
     }
@@ -308,18 +313,18 @@
             }
             if (anyCritical) {
                 const tooltip = criticalCount > 0
-                    ? `${criticalCount} critical setup issue${criticalCount === 1 ? '' : 's'} — click to fix`
-                    : 'Critical setup issue — click to fix';
+                    ? `${criticalCount} setup issue${criticalCount === 1 ? '' : 's'} to fix. Click to fix.`
+                    : 'Setup issue to fix. Click to fix.';
                 updateServerReadinessGlyph(serverId, { state: 'critical', tooltip, count: criticalCount });
             } else if (anyRecommended) {
                 const tooltip = recommendedCount > 0
-                    ? `${recommendedCount} recommended improvement${recommendedCount === 1 ? '' : 's'} — click to review`
-                    : 'Recommended improvement available — click to review';
+                    ? `${recommendedCount} recommended improvement${recommendedCount === 1 ? '' : 's'}. Click to review.`
+                    : 'Recommended improvement available. Click to review.';
                 updateServerReadinessGlyph(serverId, { state: 'recommended', tooltip, count: recommendedCount });
             } else {
                 updateServerReadinessGlyph(serverId, {
                     state: 'ok',
-                    tooltip: 'Setup healthy — click for details',
+                    tooltip: 'Setup is healthy. Click for details.',
                     count: 0,
                 });
             }
@@ -354,7 +359,7 @@
             glyph.innerHTML = `<i class="bi bi-exclamation-triangle-fill"></i>${count > 0 ? `${count} must fix` : 'Must fix'}`;
         } else if (info.state === 'recommended') {
             glyph.className = 'server-readiness-glyph pill warn';
-            glyph.innerHTML = `<i class="bi bi-exclamation-circle-fill"></i>${count > 0 ? `${count} to fix` : 'To review'}`;
+            glyph.innerHTML = `<i class="bi bi-exclamation-circle-fill"></i>${count > 0 ? `${count} recommended` : 'Recommended'}`;
         } else {
             glyph.className = 'server-readiness-glyph d-none';
         }
@@ -384,7 +389,7 @@
                         <span class="srv-dot" id="${statusPillId}" role="img" aria-label="Checking connection" title="Checking connection"></span>
                         <h2 class="srv-name" title="${name}">${name}</h2>
                     </div>
-                    <div class="form-check form-switch mb-0" title="Quick enable/disable — when off, this server is ignored by all jobs and webhooks">
+                    <div class="form-check form-switch mb-0" title="When off, jobs and webhooks skip this server.">
                         <input class="form-check-input server-enabled-toggle" type="checkbox"
                                id="${enabledToggleId}" data-id="${id}"
                                ${server.enabled ? 'checked' : ''}>
@@ -503,7 +508,7 @@
                     <span class="srv-health-note" id="server-health-note-${id}"></span>
                 </div>
                 <div class="srv-r-acts">
-                    <div class="form-check form-switch mb-0" title="Quick enable/disable — when off, this server is ignored by all jobs and webhooks">
+                    <div class="form-check form-switch mb-0" title="When off, jobs and webhooks skip this server.">
                         <input class="form-check-input server-enabled-toggle" type="checkbox"
                                id="server-enabled-${id}" data-id="${id}"
                                ${server.enabled ? 'checked' : ''}>
@@ -585,13 +590,13 @@
 
     // Shared by the card's trash button and the Delete button in the Edit modal. Resolves true when deleted.
     async function deleteServerWithConfirm(id, name) {
-        if (!await appConfirm(`Delete media server "${name}"? Previews already published to this server stay on disk; this only removes the configuration entry.`, { title: 'Delete media server', confirmText: 'Delete' })) return false;
+        if (!await appConfirm(`Delete "${name}"? Previews already saved stay where they are. Only this app's connection to the server is removed.`, { title: 'Delete server', confirmText: 'Delete' })) return false;
         const r = await api('DELETE', `/api/servers/${encodeURIComponent(id)}`);
         if (r.ok) {
             if (document.getElementById('serverList')) loadServers();
             return true;
         }
-        showToast('Delete failed', `${(r.data && r.data.error) || r.status}`, 'danger');
+        showFailure('delete the server', reasonOf(r));
         return false;
     }
 
@@ -621,8 +626,8 @@
     const ADD_STEP_INDEX = { 'step-type': 0, 'step-connect': 1, 'step-result': 2 };
     const ADD_CONNECT_SUBTITLES = {
         plex: 'Sign in with Plex, or enter the URL and token',
-        emby: 'Enter the URL and a login or API key',
-        jellyfin: 'Enter the URL, then use Quick Connect, a login or an API key',
+        emby: 'Enter the URL and a username and password or API key',
+        jellyfin: 'Enter the URL, then use Quick Connect, a username and password or an API key',
     };
 
     function updateAddHeader(stepId, { failed = false } = {}) {
@@ -636,11 +641,11 @@
             : '<i class="bi bi-plus-lg"></i>';
         const vendorName = VENDOR_NAMES[vendor] || '';
         const title = document.getElementById('serverModalTitle');
-        if (title) title.textContent = vendorName ? `Add ${vendorName} server` : 'Add Server';
+        if (title) title.textContent = vendorName ? `Add ${vendorName} server` : 'Add server';
         const sub = document.getElementById('serverModalSubtitle');
         if (sub) {
             sub.textContent = index === 0
-                ? 'Choose which media server to connect'
+                ? 'Choose a server type'
                 : index === 1
                     ? (ADD_CONNECT_SUBTITLES[vendor] || '')
                     : (failed ? 'Fix the connection and try again' : 'Review the details, then save');
@@ -686,7 +691,7 @@
             showStep('step-type');
         }
         const titleEl = document.getElementById('serverModalTitle');
-        if (titleEl) titleEl.textContent = 'Add Server';
+        if (titleEl) titleEl.textContent = 'Add server';
         $('#serverUrl').value = '';
         $('#serverName').value = '';
         $('#authUsername').value = '';
@@ -860,11 +865,11 @@
         const btn = $('#plexOAuthStart');
         btn.disabled = true;
         const origLabel = btn.innerHTML;
-        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Waiting for plex.tv…';
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Waiting for Plex…';
 
         const auth = new PlexAuth({
             onSuccess: async (token) => {
-                btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Discovering servers…';
+                btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Looking for servers…';
                 wizard.plexToken = token;
                 const r = await fetch('/api/plex/servers', {
                     headers: { 'X-Plex-Token': token },
@@ -872,7 +877,7 @@
                 let data = null;
                 try { data = await r.json(); } catch (_) { /* */ }
                 if (!r.ok || !data || !data.servers) {
-                    showFormError('Could not list Plex servers from plex.tv. Try the manual token option below.');
+                    showFormError("Couldn't list your Plex servers. Paste a Plex token below instead.");
                     btn.disabled = false;
                     btn.innerHTML = origLabel;
                     return;
@@ -883,7 +888,7 @@
             },
             onError: (err) => {
                 console.error('Plex OAuth failed', err);
-                showFormError('Plex OAuth failed: ' + (err.message || err));
+                showFormError("Couldn't sign in with Plex: " + (err.message || err));
                 btn.disabled = false;
                 btn.innerHTML = origLabel;
             },
@@ -910,7 +915,7 @@
             }
         } catch (err) {
             console.error('Plex OAuth flow error', err);
-            showFormError('Plex OAuth flow error: ' + (err.message || err));
+            showFormError("Couldn't sign in with Plex: " + (err.message || err));
             btn.disabled = false;
             btn.innerHTML = origLabel;
         }
@@ -924,7 +929,7 @@
         const list = $('#plexDiscoveredServers');
         plexDiscoveredCache = servers || [];
         if (servers.length === 0) {
-            list.innerHTML = '<div class="text-muted small">No Plex servers found on your account.</div>';
+            list.innerHTML = '<div class="text-muted small">No Plex servers found on your account. Paste a Plex token below instead.</div>';
             $('#plexDiscoveredList').classList.remove('d-none');
             return;
         }
@@ -1028,12 +1033,12 @@
 
     async function startQuickConnect() {
         const url = $('#serverUrl').value.trim();
-        if (!url) { markFieldInvalid($('#serverUrl'), 'Enter the Jellyfin URL first.'); return; }
+        if (!url) { markFieldInvalid($('#serverUrl'), 'Enter the server URL first.'); return; }
         const card = $('#quickConnectCode');
         const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url });
         if (!r.ok || !r.data || !r.data.ok) {
             card.className = 'sm-status bad';
-            card.textContent = (r.data && r.data.message) || 'Quick Connect failed';
+            card.textContent = (r.data && r.data.message) || "Couldn't start Quick Connect.";
             return;
         }
         wizard.quickConnectSecret = r.data.secret;
@@ -1071,11 +1076,11 @@
                         wizard.userId = e.data.user_id;
                         renderQuickConnect(card, 'approved', {
                             code: r.data.code, url: qcUrl, target: 'add',
-                            who: e.data.server_name || 'Jellyfin user', after: 'Continue with Test connection.',
+                            who: e.data.server_name || 'Jellyfin user', after: 'Click Test connection.',
                         });
                     } else {
                         card.className = 'sm-status bad';
-                        card.textContent = (e.data && e.data.message) || 'Token exchange failed';
+                        card.textContent = (e.data && e.data.message) || "Couldn't finish Quick Connect.";
                     }
                 } else if (quickConnectExpired(p, startedAt)) {
                     clearInterval(wizard.quickConnectPoll);
@@ -1144,11 +1149,11 @@
 
     function connectResultSuccessHtml(payload, data) {
         const signIn = {
-            token: 'Plex sign-in (token stored)',
-            api_key: 'API key (stored)',
-            password: 'Login (access token stored)',
-            quick_connect: 'Quick Connect (access token stored)',
-        }[(payload.auth || {}).method] || 'Credentials stored';
+            token: 'Plex token',
+            api_key: 'API key',
+            password: 'Username and password',
+            quick_connect: 'Quick Connect',
+        }[(payload.auth || {}).method] || 'Credentials';
         const folder = (payload.output || {}).plex_config_folder;
         return `
             <div class="sm-res-banner ok" id="connectResultMsg"><i class="bi bi-check-circle-fill"></i>
@@ -1157,7 +1162,7 @@
             <dl class="sm-res-dl">
                 <dt>Display name</dt><dd>${escapeHtml(payload.name)}</dd>
                 <dt>Server URL</dt><dd><code>${escapeHtml(payload.url)}</code></dd>
-                <dt>Sign-in</dt><dd>${escapeHtml(signIn)}</dd>
+                <dt>Signed in with</dt><dd>${escapeHtml(signIn)}</dd>
                 ${folder ? `<dt>Config folder</dt><dd><code>${escapeHtml(folder)}</code></dd>` : ''}
             </dl>`;
     }
@@ -1166,14 +1171,16 @@
         const port = PORT_HINTS[payload.type] || '';
         return `
             <div class="sm-res-banner bad" id="connectResultMsg"><i class="bi bi-x-octagon-fill"></i>
-                <div class="sm-res-msg"><b>Could not connect</b><div class="sm-hint">${escapeHtml(message)}</div></div></div>
+                <div class="sm-res-msg"><b>Couldn't connect</b><div class="sm-hint">${escapeHtml(message)}</div></div></div>
             <div class="sm-card"><div class="sm-card-b sm-res-tips">
                 <b>Check these first</b>
-                <span class="sm-hint">Is the URL reachable from inside this container? <code>localhost</code> is the container itself.</span>
-                <span class="sm-hint">Is the port right (${escapeHtml(port)} by default)?</span>
-                <span class="sm-hint">Self-signed HTTPS? Turn off certificate verification after saving.</span>
+                <span class="sm-hint">Use a URL this container can reach. <code>localhost</code> means the container itself.</span>
+                <span class="sm-hint">The default port is ${escapeHtml(port)}.</span>
+                <span class="sm-hint">For a self-signed HTTPS certificate, turn off certificate verification after saving.</span>
             </div></div>`;
     }
+
+    const SIGN_IN_FAILED = "Couldn't sign in. Check the username and password, and that this container can reach the URL.";
 
     async function buildAuth() {
         if (wizard.type === 'plex') {
@@ -1203,8 +1210,7 @@
                 // container — e.g. user typed `http://localhost:8096` but
                 // Jellyfin is on a docker bridge). The backend message is
                 // usually specific enough; pass it through verbatim.
-                const msg = (r.data && r.data.message)
-                    || `Authentication failed (HTTP ${r.status}). Check the username, password, and that the URL is reachable from this container.`;
+                const msg = (r.data && r.data.message) || SIGN_IN_FAILED;
                 showFormError(msg);
                 return null;
             }
@@ -1216,7 +1222,7 @@
         }
         if (wizard.authMethod === 'quick_connect') {
             if (!wizard.accessToken) {
-                showFormError('Complete Quick Connect first — open Jellyfin and approve the code shown above.');
+                showFormError('Finish Quick Connect first: approve the code in Jellyfin.');
                 return null;
             }
             return {
@@ -1231,7 +1237,7 @@
     async function saveServer() {
         const payload = wizard._lastTestPayload;
         if (!payload) {
-            showToast('Run the connection test first', 'Use the Test connection button before saving.', 'warning');
+            showToast('Test the connection first', 'Click Test connection before saving.', 'warning');
             return;
         }
         // Modal only exists on /servers; /setup inlines the form.
@@ -1250,8 +1256,8 @@
                 loadServers();
             }
         } else {
-            const msg = (r.data && r.data.error) || `HTTP ${r.status}`;
-            showFormError(`Failed to save server: ${msg}`);
+            const msg = reasonOf(r) || `HTTP ${r.status}`;
+            showFormError(`Couldn't save the server: ${msg}`);
         }
     }
 
@@ -1292,7 +1298,7 @@
         const stepsEl = document.getElementById('editVendorWebhookSteps');
         const copyBtn = document.getElementById('editVendorWebhookCopyBtn');
 
-        if (headerEl) headerEl.textContent = (t === 'emby' ? 'Emby' : 'Jellyfin') + ' Webhook';
+        if (headerEl) headerEl.textContent = (t === 'emby' ? 'Emby' : 'Jellyfin') + ' webhook';
         if (urlInput) urlInput.value = 'Loading…';
         if (hintEl) hintEl.textContent = '';
         if (stepsEl) stepsEl.innerHTML = '';
@@ -1305,10 +1311,10 @@
             if (urlInput) urlInput.value = '';
             if (hintEl) {
                 hintEl.className = 'sm-warnline bad';
-                hintEl.textContent = 'Could not load webhook info: ' + (err && err.message || err);
+                hintEl.textContent = "Couldn't check the webhook: " + (err && err.message || err);
             }
             const statusText = document.getElementById('editVendorWebhookStatusText');
-            if (statusText) statusText.textContent = 'Could not check the webhook.';
+            if (statusText) statusText.textContent = "Couldn't check the webhook.";
             return;
         }
 
@@ -1322,7 +1328,7 @@
                     const fresh = await apiGet('/api/settings/' + t + '_webhook/info?server_id=' + encodeURIComponent(server.id));
                     _renderVendorWebhookStatus(t, fresh.contact);
                 } catch (err) {
-                    showToast('Error', 'Could not check the webhook: ' + (err && err.message || err), 'danger');
+                    showFailure('check the webhook', err);
                 } finally {
                     recheckBtn.disabled = false;
                 }
@@ -1375,15 +1381,15 @@
         const look = {
             bad: {
                 line: 'bad', icon: 'bi-x-octagon-fill', pill: 'pill bad', pillText: 'Rejected',
-                html: () => `<strong>Rejected ${formatRelativeTime(rejected.at)}:</strong> ${escapeHtml(rejected.detail)}.`,
+                html: () => `Rejected ${formatRelativeTime(rejected.at)}: ${escapeHtml(rejected.detail)}.`,
             },
             ok: {
                 line: 'ok', icon: 'bi-check-circle-fill', pill: 'pill ok', pillText: 'Working',
-                html: () => `<strong>Working.</strong> Last webhook ${formatRelativeTime(accepted.at)} (${escapeHtml(accepted.detail)}).`,
+                html: () => `Last webhook ${formatRelativeTime(accepted.at)} (${escapeHtml(accepted.detail)}).`,
             },
             '': {
-                line: 'neutral', icon: 'bi-hourglass-split', pill: 'pill', pillText: 'Not heard from yet',
-                html: () => 'No webhook from this server since the app started. ' + (vendor === 'emby'
+                line: 'neutral', icon: 'bi-hourglass-split', pill: 'pill', pillText: 'No webhook yet',
+                html: () => 'No webhook from this server since this app started. ' + (vendor === 'emby'
                     ? 'Press <strong>Test</strong> on the Emby webhook, then check again.'
                     : 'Add an item in Jellyfin, then check again.'),
             },
@@ -1501,12 +1507,12 @@
 
     async function _editReauthVerifyPassword(vendor) {
         const url = ($('#editServerUrl').value || '').trim();
-        if (!url) { showToast('URL required', 'Enter the server URL first.', 'warning'); return; }
+        if (!url) { showToast('Enter the server URL first', '', 'warning'); return; }
         const idPrefix = vendor === 'jellyfin' ? 'editReauthJf' : 'editReauthEmby';
         const u = (document.getElementById(idPrefix + 'Username') || {}).value.trim();
         const p = (document.getElementById(idPrefix + 'Password') || {}).value;
         const status = document.getElementById(idPrefix + 'PwStatus');
-        if (!u) { showToast('Username required', '', 'warning'); return; }
+        if (!u) { showToast('Enter the username first', '', 'warning'); return; }
         const endpoint = vendor === 'jellyfin'
             ? '/api/servers/auth/jellyfin/password'
             : '/api/servers/auth/emby/password';
@@ -1518,7 +1524,7 @@
         if (!r.ok || !r.data || !r.data.ok) {
             if (status) {
                 status.className = 'sm-status bad mt-2';
-                status.textContent = (r.data && r.data.message) || `Auth failed (HTTP ${r.status})`;
+                status.textContent = (r.data && r.data.message) || SIGN_IN_FAILED;
             }
             return;
         }
@@ -1531,18 +1537,18 @@
         setEditDirty(true);
         if (status) {
             status.className = 'sm-status ok mt-2';
-            status.innerHTML = '<i class="bi bi-check2-circle me-1"></i>Verified — click <strong>Save changes</strong> to apply.';
+            status.innerHTML = '<i class="bi bi-check2-circle me-1"></i>Verified. Click <strong>Save changes</strong> to use it.';
         }
     }
 
     async function _editReauthStartQuickConnect() {
         const url = ($('#editServerUrl').value || '').trim();
-        if (!url) { showToast('URL required', 'Enter the Jellyfin URL first.', 'warning'); return; }
+        if (!url) { showToast('Enter the server URL first', '', 'warning'); return; }
         const status = document.getElementById('editReauthJfQcStatus');
         const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url });
         if (!r.ok || !r.data || !r.data.ok) {
             status.className = 'sm-status bad';
-            status.textContent = (r.data && r.data.message) || 'Quick Connect failed';
+            status.textContent = (r.data && r.data.message) || "Couldn't start Quick Connect.";
             return;
         }
         _editReauthQcSecret = r.data.secret;
@@ -1575,11 +1581,11 @@
                         setEditDirty(true);
                         renderQuickConnect(status, 'approved', {
                             code: r.data.code, url: qcUrl, target: 'edit',
-                            who: e.data.server_name || 'Jellyfin user', after: 'Click Save changes to apply.',
+                            who: e.data.server_name || 'Jellyfin user', after: 'Click Save changes to use it.',
                         });
                     } else {
                         status.className = 'sm-status bad';
-                        status.textContent = (e.data && e.data.message) || 'Token exchange failed';
+                        status.textContent = (e.data && e.data.message) || "Couldn't finish Quick Connect.";
                     }
                 } else if (quickConnectExpired(p, startedAt)) {
                     clearInterval(_editReauthQcPoll);
@@ -1613,7 +1619,7 @@
             expired: '<span class="pill bad"><i class="bi bi-clock-history"></i> Code expired</span>',
         };
         const messages = {
-            waiting: `Opened ${link} in a new tab — log in if needed, then enter this code in your Jellyfin profile menu.`,
+            waiting: `${link} opened in a new tab. Sign in if needed, then enter this code in your Jellyfin profile menu.`,
             approved: `<i class="bi bi-check2-circle me-1"></i>Approved as ${escapeHtml(who || 'Jellyfin user')}. ${escapeHtml(after)}`,
             expired: 'The code timed out after 5 minutes. Get a new one.',
         };
@@ -1712,7 +1718,7 @@
         dot.title = rejected ? 'Last webhook was rejected'
             : registered ? 'Webhook registered'
                 : working ? 'Webhook working'
-                    : scanner ? 'Scanner active' : 'Nothing set up yet';
+                    : scanner ? 'Recently added scan active' : 'Nothing set up yet';
     }
 
     function renderEditCredentials(server) {
@@ -1720,12 +1726,12 @@
         const who = {
             token: 'Signed in with a Plex token',
             api_key: 'Using an API key',
-            password: 'Signed in with a login',
+            password: 'Signed in with a username and password',
             quick_connect: 'Signed in with Quick Connect',
-        }[method] || 'Credentials stored';
+        }[method] || 'Credentials saved';
         const hint = method === 'password' || method === 'quick_connect'
-            ? 'Access token stored; the password is never saved.'
-            : 'Stored; never shown in full.';
+            ? 'The password is never saved.'
+            : 'Never shown in full.';
         $('#editCredWho').textContent = who;
         $('#editCredHint').textContent = hint;
         setCredFormsOpen(false);
@@ -1738,7 +1744,7 @@
         if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
     }
 
-    // The URL is only checked here for a missing scheme; Test Connection does the real check.
+    // The URL is only checked here for a missing scheme; Test connection does the real check.
     function validateEditUrl() {
         const input = document.getElementById('editServerUrl');
         const msg = document.getElementById('editServerUrlMsg');
@@ -1787,7 +1793,7 @@
             api('GET', '/api/servers'),
         ]);
         if (!singleR.ok || !singleR.data) {
-            showToast('Failed to load server', `HTTP ${singleR.status}`, 'danger');
+            showFailure('load the server', reasonOf(singleR) || `HTTP ${singleR.status}`);
             return;
         }
         const server = singleR.data;
@@ -1838,14 +1844,12 @@
         if (featureNav) featureNav.classList.toggle('d-none', !isPlex);
         const previewOutput = $('#processingPreviewOutput');
         const previewDescriptions = {
-            plex: ['Plex config folder (set in Connection)', 'Plex BIF preview bundles are written to the Plex config folder in Connection.'],
-            emby: ['Beside each video (the media mount must be writable)', 'Emby BIF previews are written beside each video. The media mount must be writable.'],
-            jellyfin: ['Beside each video, or Jellyfin\'s config folder', 'Jellyfin trickplay tiles are written beside each video, or to the config folder selected in Connection. Setup Health checks the plugin and storage requirements.'],
+            plex: 'Plex config folder (set on the Connection tab)',
+            emby: 'Next to each video. The media mount must be writable.',
+            jellyfin: "Next to each video, or in Jellyfin's config folder (set on the Connection tab)",
         };
-        const previewText = previewDescriptions[(server.type || '').toLowerCase()]
-            || ['Follows this server’s configuration', 'Preview output follows this server’s configuration.'];
-        previewOutput.textContent = previewText[0];
-        previewOutput.title = previewText[1];
+        previewOutput.textContent = previewDescriptions[(server.type || '').toLowerCase()]
+            || 'As set for this server';
 
         // Jellyfin-only: "store trickplay off the media drive" toggle + the
         // config-folder field it reveals. Mirrors the Plex config-folder block.
@@ -1981,7 +1985,7 @@
     function renderEditLibraries(libraries) {
         const list = $('#editLibraryList');
         if (!libraries.length) {
-            list.innerHTML = '<tr><td colspan="4" class="text-muted">No cached libraries — click "Refresh libraries" on the server card to fetch them from the server.</td></tr>';
+            list.innerHTML = '<tr><td colspan="4" class="text-muted">No libraries yet. Click Refresh libraries on the server card.</td></tr>';
             updateEditBadges();
             return;
         }
@@ -2038,9 +2042,9 @@
             ? row.webhook_prefixes.join('; ')
             : (row.webhook_prefixes || '');
         tr.innerHTML = `
-            <td data-l="Path on Media Server">${cellLabel('Path on Media Server', 'The path your media server reports (what\'s stored in its database / shown in its admin UI).')}<input type="text" class="form-control form-control-sm pm-remote" value="${escapeHtml(remoteVal)}" placeholder="/data_16tb/movies"></td>
-            <td data-l="Local path on this app">
-                ${cellLabel('Local path on this app', 'The path the same file appears at INSIDE this app\'s container — i.e. the volume mount target.')}
+            <td data-l="Path on the server">${cellLabel('Path on the server', 'The path your server shows for the file.')}<input type="text" class="form-control form-control-sm pm-remote" value="${escapeHtml(remoteVal)}" placeholder="/data_16tb/movies"></td>
+            <td data-l="Path in this app">
+                ${cellLabel('Path in this app', "The path to the same file inside this app's container (your volume mount).")}
                 <div class="input-group input-group-sm has-validation sm-vf">
                     <input type="text" class="form-control form-control-sm pm-local" value="${escapeHtml(localVal)}" placeholder="/mnt/plex/movies">
                     <button type="button" class="btn btn-outline-secondary pm-browse" title="Browse folders" aria-label="Browse folders">
@@ -2050,7 +2054,7 @@
                     <div class="valid-feedback small">Path exists</div>
                 </div>
             </td>
-            <td data-l="Path on Apps (Sonarr, Radarr, Webhooks)">${cellLabel('Path on Apps (Sonarr, Radarr, Webhooks)', 'For Sonarr/Radarr/Tdarr webhooks that send a different path than your server reports.', { title: 'Webhook path mapping', template: 'infoWebhookPathTpl' })}<input type="text" class="form-control form-control-sm pm-webhook" value="${escapeHtml(webhookAliases)}" placeholder="/data" title="Optional. Webhook source prefix that resolves to this disk. Add another row for additional sources."></td>
+            <td data-l="Path on Apps (Sonarr, Radarr, Webhooks)">${cellLabel('Path on Apps (Sonarr, Radarr, Webhooks)', 'For Sonarr, Radarr or Tdarr webhooks that send a different path than your server reports.', { title: 'Webhook path mapping', template: 'infoWebhookPathTpl' })}<input type="text" class="form-control form-control-sm pm-webhook" value="${escapeHtml(webhookAliases)}" placeholder="/data" title="Optional. Webhook source prefix that resolves to this disk. Add another row for additional sources."></td>
             <td class="sm-cell-x"><button type="button" class="btn btn-sm btn-outline-danger pm-remove" aria-label="Remove mapping" title="Remove mapping"><i class="bi bi-x-lg"></i></button></td>
         `;
         tr.querySelector('.pm-remove').addEventListener('click', () => { tr.remove(); setEditDirty(true); updateEditBadges(); });
@@ -2125,7 +2129,7 @@
             } else if (!data.exists) {
                 input.classList.remove('is-valid');
                 input.classList.add('is-invalid');
-                if (feedback) feedback.textContent = 'Directory not found on this container';
+                if (feedback) feedback.textContent = 'Folder not found in this container';
             } else {
                 input.classList.remove('is-invalid');
                 input.classList.add('is-valid');
@@ -2174,13 +2178,13 @@
         tr.innerHTML = `
             <td data-l="Value"><input type="text" class="form-control form-control-sm ep-value" value="${escapeHtml(value)}" placeholder="/data/Trailers/"></td>
             <td data-l="Type">
-                ${cellLabel('Type', 'Path prefix skips everything under a folder; Regex matches the full file path.', { title: 'Exclude paths', template: 'infoExcludeTypeTpl' })}
+                ${cellLabel('Type', 'A path prefix skips everything under a folder. A regex matches the full file path.', { title: 'Exclude paths', template: 'infoExcludeTypeTpl' })}
                 <select class="form-select form-select-sm ep-type">
                     <option value="path" ${type === 'path' ? 'selected' : ''}>path (prefix)</option>
                     <option value="regex" ${type === 'regex' ? 'selected' : ''}>regex</option>
                 </select>
             </td>
-            <td class="sm-cell-x"><button type="button" class="btn btn-sm btn-outline-danger ep-remove" aria-label="Remove endpoint" title="Remove endpoint"><i class="bi bi-x-lg"></i></button></td>
+            <td class="sm-cell-x"><button type="button" class="btn btn-sm btn-outline-danger ep-remove" aria-label="Remove rule" title="Remove rule"><i class="bi bi-x-lg"></i></button></td>
         `;
         tr.querySelector('.ep-remove').addEventListener('click', () => { tr.remove(); setEditDirty(true); updateEditBadges(); });
         tbody.appendChild(tr);
@@ -2307,7 +2311,7 @@
             hideModalSafely(document.getElementById('editServerModal'), opening);
             loadServers();
         } else if (sameOpening) {
-            showEditResult('bad', `<i class="bi bi-x-circle-fill me-1"></i>${escapeHtml((r.data && r.data.error) || `Save failed (HTTP ${r.status})`)}`);
+            showEditResult('bad', `<i class="bi bi-x-circle-fill me-1"></i>${escapeHtml(`Couldn't save the server: ${reasonOf(r) || `HTTP ${r.status}`}`)}`);
         }
     }
 
@@ -2321,10 +2325,11 @@
         const { server, allServers } = _editState;
         const others = allServers.filter((s) => s.id !== server.id);
         if (!others.length) {
-            showToast('Nothing to copy', 'No other servers are configured.', 'info');
+            showToast('There are no other servers to copy to', '', 'info');
             return;
         }
         const value = valueProducer();
+        const fieldLabel = field === 'path_mappings' ? 'path mappings' : 'exclude rules';
         const okList = [];
         const failedList = [];
         const orig = btn.innerHTML;
@@ -2333,14 +2338,14 @@
         for (const other of others) {
             const r = await api('PUT', `/api/servers/${encodeURIComponent(other.id)}`, { [field]: value });
             if (r.ok) okList.push(other.name || other.id);
-            else failedList.push(`${other.name || other.id}: ${(r.data && r.data.error) || r.status}`);
+            else failedList.push(`${other.name || other.id}: ${reasonOf(r) || `HTTP ${r.status}`}`);
         }
         btn.disabled = false;
         btn.innerHTML = orig;
         if (failedList.length === 0) {
-            showEditResult('ok', `<i class="bi bi-check2-circle me-1"></i>Copied ${escapeHtml(field)} to ${okList.length} other server${okList.length === 1 ? '' : 's'}.`);
+            showEditResult('ok', `<i class="bi bi-check2-circle me-1"></i>Copied ${fieldLabel} to ${okList.length} other server${okList.length === 1 ? '' : 's'}.`);
         } else {
-            showEditResult('warn', `<i class="bi bi-exclamation-triangle me-1"></i>Copied to ${okList.length}/${others.length} server${others.length === 1 ? '' : 's'}; failures: ${failedList.map(escapeHtml).join('; ')}`);
+            showEditResult('warn', `<i class="bi bi-exclamation-triangle me-1"></i>Copied ${fieldLabel} to ${okList.length} of ${others.length} server${others.length === 1 ? '' : 's'}. Couldn't copy to: ${failedList.map(escapeHtml).join('; ')}`);
         }
     }
 
@@ -2359,7 +2364,7 @@
             const data = r.data || {};
             if (data.ok) {
                 result.className = 'sm-tres ok';
-                result.innerHTML = `<i class="bi bi-check-circle-fill"></i>Connected${data.version ? ` &mdash; ${escapeHtml(data.version)}` : ''}`;
+                result.innerHTML = `<i class="bi bi-check-circle-fill"></i>Connected${data.version ? ` (v${escapeHtml(data.version)})` : ''}`;
                 setEditStatusPill('ok', 'Connected');
             } else {
                 result.className = 'sm-tres warn';
@@ -2372,7 +2377,7 @@
             }
         } catch (e) {
             result.className = 'sm-tres bad';
-            result.textContent = String(e);
+            result.textContent = "Couldn't test the connection.";
         } finally {
             btn.disabled = false;
             btn.innerHTML = original;
@@ -2419,9 +2424,9 @@
         fixCtl.classList.add('d-none');
         if (fixResult) { fixResult.className = 'sm-hint'; fixResult.textContent = ''; }
         badge.className = 'pill';
-        badge.textContent = 'disabled';
+        badge.textContent = 'Disabled';
         setNavBadge('editHealthTabMarker', '');
-        body.innerHTML = '<div class="sm-hint"><i class="bi bi-pause-circle me-1"></i>This server is disabled — checks are paused. Re-enable it with the switch above to run readiness checks.</div>';
+        body.innerHTML = '<div class="sm-hint"><i class="bi bi-pause-circle me-1"></i>This server is off, so checks are paused. Turn it on with the switch above to run them.</div>';
         _readinessDataByServer.delete(serverId);
     }
 
@@ -2439,13 +2444,13 @@
         fixCtl.classList.add('d-none');
         if (fixResult) { fixResult.className = 'sm-hint'; fixResult.textContent = ''; }
         badge.className = 'pill';
-        badge.textContent = 'checking…';
+        badge.textContent = 'Checking…';
 
         const r = await api('GET', `/api/servers/${encodeURIComponent(serverId)}/previews-readiness`);
         if (!r.ok || !r.data) {
             badge.className = 'pill warn';
-            badge.textContent = 'unavailable';
-            body.innerHTML = '<div class="sm-hint">Could not reach the server. Check connection and try again.</div>';
+            badge.textContent = 'Unavailable';
+            body.innerHTML = "<div class=\"sm-hint\">Couldn't reach the server. Check the connection and try again.</div>";
             setNavBadge('editHealthTabMarker', '');
             _readinessDataByServer.delete(serverId);
             return;
@@ -2459,11 +2464,11 @@
     }
 
     // Badge derivation — 5 possible labels driven by the unified envelope:
-    //   red   "action needed"     — any critical section failing
-    //   amber "recommendations"   — non-critical issues only
-    //   green "ready (instant)"   — Jellyfin + plugin installed
-    //   green "ready (next scan)" — Jellyfin without plugin (Mode B is valid)
-    //   green "ready"             — everything ok, no previews plugin (Plex/Emby;
+    //   red   "Must fix"          — any critical section failing
+    //   amber "Recommended"       — non-critical issues only
+    //   green "Ready (instant)"   — Jellyfin + plugin installed
+    //   green "Ready (next scan)" — Jellyfin without plugin (Mode B is valid)
+    //   green "Ready"             — everything ok, no previews plugin (Plex/Emby;
     //                               an Emby markers plugin doesn't change this)
     //
     // Walks sections[] and rolls up severity. Drives the sub-label
@@ -2528,11 +2533,11 @@
         // `tier` is the stable string consumers key off (badge, tab marker, glyph) —
         // using it avoids substring-matching the Bootstrap class list, which
         // would break silently if someone ever added `bg-warning-subtle` etc.
-        if (anyCritical) return { tier: 'critical', cls: 'bad', text: 'action needed' };
-        if (anyRecommended) return { tier: 'recommended', cls: 'warn', text: 'recommendations' };
-        if (pluginInstalled === true) return { tier: 'ok', cls: 'ok', text: 'ready (instant)' };
-        if (pluginInstalled === false) return { tier: 'ok', cls: 'ok', text: 'ready (next scan)' };
-        return { tier: 'ok', cls: 'ok', text: 'ready' };
+        if (anyCritical) return { tier: 'critical', cls: 'bad', text: 'Must fix' };
+        if (anyRecommended) return { tier: 'recommended', cls: 'warn', text: 'Recommended' };
+        if (pluginInstalled === true) return { tier: 'ok', cls: 'ok', text: 'Ready (instant)' };
+        if (pluginInstalled === false) return { tier: 'ok', cls: 'ok', text: 'Ready (next scan)' };
+        return { tier: 'ok', cls: 'ok', text: 'Ready' };
     }
 
     // Renders the unified previews-readiness card. Walks data.sections[]
@@ -2572,7 +2577,7 @@
         else if (partition.recommended.length > 0) setNavBadge('editHealthTabMarker', String(partition.recommended.length), 'warn');
         else setNavBadge('editHealthTabMarker', '');
         const tabMarker = document.getElementById('editHealthTabMarker');
-        if (tabMarker) tabMarker.title = partition.mustFix.length ? 'Action needed' : partition.recommended.length ? 'Recommendations' : '';
+        if (tabMarker) tabMarker.title = partition.mustFix.length ? 'Must fix' : partition.recommended.length ? 'Recommended' : '';
 
         body.innerHTML = '';
         if (partition.mustFix.length > 0) {
@@ -2801,7 +2806,7 @@
         const sev = check.severity || 'info';
         const informational = sev === 'info' && check.informational === true;
         // ONE badge per row. When there's no action button the badge says where the user has to go instead
-        // ("Change in <vendor> UI"): this app can't act on that row at all, so calling it a "fix" would mislead.
+        // ("Change in <vendor>"): this app can't act on that row at all, so calling it a "fix" would mislead.
         const actionsObj = check.actions || {};
         const hasFixAction = !!(actionsObj.enable || actionsObj.disable);
         const vendorLabel = _vendorDisplayName(serverType);
@@ -2810,34 +2815,31 @@
         // the node's machine, 'app' in this app (the Nodes page or Edit → Connection). Reading this off the row id
         // would drift the moment a new node-fixed row shipped without updating this list.
         const manualBadgeText = check.fix_where === 'agent' ? 'Fix on the node'
-            : check.fix_where === 'app' ? 'Fix in this app' : `Change in ${vendorLabel} UI`;
+            : check.fix_where === 'app' ? 'Fix in this app' : `Change in ${vendorLabel}`;
         const manualBadgeTitle = check.fix_where === 'agent'
-            ? "This app can't toggle this for you — fix it on the machine running the Plex database node."
+            ? "This app can't change this. Fix it on the machine running the Plex database node."
             : check.fix_where === 'app'
-                ? 'Nothing is sent to the Plex database node until this is fixed here — follow the instructions below.'
-                : `This app can't toggle this for you — open ${vendorLabel}'s admin UI and follow the instructions below.`;
+                ? 'Nothing is sent to the Plex database node until this is fixed here. Follow the instructions below.'
+                : `This app can't change this. Open ${vendorLabel} and follow the instructions below.`;
         let tone = '';
         let tierBadge;
         if (informational) {
             tierBadge = '';
-        } else if (ok && sev === 'critical') {
-            tone = 'ok';
-            tierBadge = '<span class="badge bg-success-subtle text-success-emphasis border border-success-subtle" title="Required check — currently passing.">Required</span>';
         } else if (ok) {
             tone = 'ok';
-            tierBadge = '<span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle" title="Recommended optimisation — currently applied.">Recommended</span>';
+            tierBadge = '';
         } else if (sev === 'critical' && !hasFixAction) {
             tone = 'bad';
             tierBadge = `<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="${escapeHtml(manualBadgeTitle)}">${escapeHtml(manualBadgeText)}</span>`;
         } else if (sev === 'critical') {
             tone = 'bad';
-            tierBadge = '<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="Required for the server to work — apply the fix.">Required — fix to enable</span>';
+            tierBadge = '<span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle" title="Previews do not work until you apply the fix.">Must fix</span>';
         } else if (!hasFixAction) {
             tone = 'warn';
             tierBadge = `<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" title="${escapeHtml(manualBadgeTitle)}">${escapeHtml(manualBadgeText)}</span>`;
         } else {
             tone = 'warn';
-            tierBadge = '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" title="Recommended improvement — server still works without it.">Recommended</span>';
+            tierBadge = '<span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" title="The server works without this.">Recommended</span>';
         }
         row.className = `rd-row${tone ? ` ${tone}` : ''}`;
 
@@ -2935,8 +2937,8 @@
             const fixLabel = typeof check.fix_label === 'string' && check.fix_label ? check.fix_label : '';
             const btn = _makeActionButton('btn-warning', icon, escapeHtml(fixLabel || 'Apply recommended'), check, fixDir);
             btn.title = fixLabel
-                ? `${fixLabel} — ${check.label || check.id || 'this'}`
-                : `Apply the recommendation — set ${check.label || check.id || 'this'} to ${targetOn ? 'On' : 'Off'}`;
+                ? `${fixLabel}: ${check.label || check.id || 'this'}`
+                : `Set ${check.label || check.id || 'this'} to ${targetOn ? 'On' : 'Off'}`;
             btn.addEventListener('click', () => _runCheckAction(serverId, serverType, check, fixDir, btn));
             acts.appendChild(btn);
         }
@@ -2951,7 +2953,7 @@
                 check,
                 breakDir,
             );
-            btn.title = `Override the recommendation — set ${check.label || check.id || 'this'} to ${targetOn ? 'On' : 'Off'}`;
+            btn.title = `Set ${check.label || check.id || 'this'} to ${targetOn ? 'On' : 'Off'}`;
             btn.addEventListener('click', () => _runCheckAction(serverId, serverType, check, breakDir, btn));
             acts.appendChild(btn);
         }
@@ -2981,7 +2983,7 @@
                 undismissBtn.type = 'button';
                 undismissBtn.className = 'btn btn-sm rd-dismiss';
                 undismissBtn.innerHTML = '<i class="bi bi-arrow-counterclockwise"></i>Undismiss';
-                undismissBtn.title = `Restore this check to the Recommended bucket — ${check.label || check.id || 'this row'}.`;
+                undismissBtn.title = `Show this recommendation again: ${check.label || check.id || 'this row'}.`;
                 undismissBtn.addEventListener('click', () => _toggleCheckDismissal(serverId, serverType, check, false, undismissBtn));
                 acts.appendChild(undismissBtn);
             } else {
@@ -2989,7 +2991,7 @@
                 dismissBtn.type = 'button';
                 dismissBtn.className = 'btn btn-sm rd-dismiss';
                 dismissBtn.innerHTML = '<i class="bi bi-x-circle"></i>Dismiss';
-                dismissBtn.title = `Hide this recommendation — ${check.label || check.id || 'this row'} — from the Recommended bucket. Reversible from the All good section.`;
+                dismissBtn.title = `Hide this recommendation: ${check.label || check.id || 'this row'}. You can restore it under All good.`;
                 dismissBtn.addEventListener('click', () => _toggleCheckDismissal(serverId, serverType, check, true, dismissBtn));
                 acts.appendChild(dismissBtn);
             }
@@ -3016,14 +3018,14 @@
             const suffix = dismiss ? 'dismiss' : 'undismiss';
             const r = await api('POST', `/api/servers/${encoded}/previews-readiness/${suffix}`, { check_id: checkId });
             if (!r.ok) {
-                showToast('Dismiss failed', (r.data && r.data.error) || `HTTP ${r.status}`, 'danger');
+                showFailure(dismiss ? 'dismiss the recommendation' : 'restore the recommendation', reasonOf(r) || `HTTP ${r.status}`);
                 btn.disabled = false;
                 btn.innerHTML = original;
                 return;
             }
             await runReadinessProbe(serverId, serverType);
         } catch (e) {
-            showToast('Dismiss error', String(e), 'danger');
+            showFailure(dismiss ? 'dismiss the recommendation' : 'restore the recommendation', e);
             btn.disabled = false;
             btn.innerHTML = original;
         }
@@ -3107,7 +3109,7 @@
             try {
                 const response = await _dispatchCheckAction(serverId, action);
                 if (!response.ok) {
-                    showToast('Action failed', response.error || `HTTP ${response.status}`, 'danger');
+                    showFailure('apply the change', response.error || `HTTP ${response.status}`);
                     btn.disabled = false;
                     btn.innerHTML = original;
                     return;
@@ -3146,7 +3148,7 @@
                 }
                 showToast('Applied', successText, 'success');
             } catch (e) {
-                showToast('Action error', String(e), 'danger');
+                showFailure('apply the change', e);
                 btn.disabled = false;
                 btn.innerHTML = original;
             }
@@ -3286,7 +3288,7 @@
         const inputEl = document.getElementById('readinessConfirmInput');
         const submitBtn = document.getElementById('readinessConfirmSubmit');
 
-        if (titleEl) titleEl.textContent = 'Confirm action';
+        if (titleEl) titleEl.textContent = 'Confirm change';
         // ``confirm.body`` is server-built HTML (``<code>``, ``<strong>``, ``<br>``); the sanitizer keeps only that
         // formatting in case an interpolated name was not escaped server-side.
         if (bodyEl) bodyEl.innerHTML = sanitizeNotificationHtml(confirm.body || '');
@@ -3427,7 +3429,7 @@
         if (!hasRecommended) {
             if (isObjectRow) {
                 return `<div class="readiness-currently text-muted mt-1">`
-                    + `<span class="text-body-tertiary">Current state — open ⓘ for details</span></div>`;
+                    + `<span class="text-body-tertiary">Current state. Details in ⓘ.</span></div>`;
             }
             return `<div class="readiness-currently text-muted mt-1">`
                 + `Currently <code>${formatHealthValue(current)}</code></div>`;
@@ -3435,7 +3437,7 @@
         if (!hasCurrent) {
             if (isObjectRow) {
                 return `<div class="readiness-currently text-muted mt-1">`
-                    + `<span class="text-body-tertiary">Recommended state — open ⓘ for details</span></div>`;
+                    + `<span class="text-body-tertiary">Recommended state. Details in ⓘ.</span></div>`;
             }
             return `<div class="readiness-currently text-muted mt-1">`
                 + `Recommended <code>${formatHealthValue(recommended)}</code></div>`;
@@ -3446,7 +3448,7 @@
         if (matched) {
             if (isObjectRow) {
                 return `<div class="readiness-currently text-muted mt-1">`
-                    + `<i class="bi bi-check2 me-1"></i>Matches recommended — open ⓘ for details</div>`;
+                    + `<i class="bi bi-check2 me-1"></i>Matches recommended. Details in ⓘ.</div>`;
             }
             // Tautology guard: on a passing row where current and
             // recommended display IDENTICALLY as non-toggle values
@@ -3467,7 +3469,7 @@
             }
             return `<div class="readiness-currently text-muted mt-1">`
                 + `<i class="bi bi-check2 me-1"></i>Currently <code>${formatHealthValue(current)}</code> `
-                + `<span class="text-body-tertiary">— recommended <code>${formatHealthValue(recommended)}</code></span></div>`;
+                + `<span class="text-body-tertiary">(recommended <code>${formatHealthValue(recommended)}</code>)</span></div>`;
         }
 
         if (isObjectRow) {
@@ -3475,8 +3477,8 @@
             // scannable, and the rich explanation modal already carries
             // the field-by-field breakdown.
             return `<div class="readiness-currently text-muted mt-1">`
-                + `<span class="text-danger-emphasis">Doesn't match recommended</span> `
-                + `— open ⓘ for details</div>`;
+                + `<span class="text-danger-emphasis">Doesn't match recommended.</span> `
+                + `Details in ⓘ.</div>`;
         }
 
         return `<div class="readiness-values d-flex flex-wrap gap-2 mt-1">`
@@ -3589,7 +3591,7 @@
         if (!modalEl || !titleEl || !listEl || !applyBtn) return;
 
         titleEl.textContent = label;
-        introEl.textContent = `This will change ${plan.length} setting${plan.length === 1 ? '' : 's'} on the media server. Review the list and click Apply to proceed.`;
+        introEl.textContent = `This changes ${plan.length} setting${plan.length === 1 ? '' : 's'} on the server. Review them, then click Apply.`;
         listEl.innerHTML = '';
         for (const item of plan) {
             const li = document.createElement('li');
@@ -3637,7 +3639,7 @@
                     const res = await _dispatchCheckAction(serverId, item.fixAction);
                     outcomes.push({ item, ok: !!res.ok, error: res.error });
                 } catch (exc) {
-                    outcomes.push({ item, ok: false, error: String(exc) });
+                    outcomes.push({ item, ok: false, error: (exc && exc.message) || '' });
                 }
             }
             const okCount = outcomes.filter((o) => o.ok).length;
@@ -3652,7 +3654,7 @@
                     html += '<ul class="mb-0 ps-3">';
                     for (const o of outcomes) {
                         if (o.ok) continue;
-                        html += `<li>${escapeHtml(o.item.check.label || o.item.check.id || '')}: ${escapeHtml(o.error || 'failed')}</li>`;
+                        html += `<li>${escapeHtml(o.item.check.label || o.item.check.id || '')}: ${escapeHtml(o.error || 'no reason given')}</li>`;
                     }
                     html += '</ul>';
                 }
@@ -3685,7 +3687,7 @@
         try {
             const r = await api('POST', `/api/servers/${encodeURIComponent(id)}/refresh-libraries`);
             if (!r.ok) {
-                showToast('Refresh failed', `${(r.data && r.data.error) || r.status}`, 'danger');
+                showFailure('refresh libraries', reasonOf(r));
                 return;
             }
             // Re-fetch the server payload so the Libraries tab repaints with
@@ -3835,7 +3837,7 @@
             if (!data) return;
             const plan = _buildFixPlan(data.sections || [], 'all');
             if (!plan.length) return;
-            await _runFixPlanWithPreview(id, type, plan, 'Apply all recommended fixes');
+            await _runFixPlanWithPreview(id, type, plan, 'Apply all fixes');
         });
         const readinessFixCriticalBtn = document.getElementById('editReadinessFixCriticalBtn');
         if (readinessFixCriticalBtn) readinessFixCriticalBtn.addEventListener('click', async () => {
@@ -3846,7 +3848,7 @@
             if (!data) return;
             const plan = _buildFixPlan(data.sections || [], 'critical');
             if (!plan.length) return;
-            await _runFixPlanWithPreview(id, type, plan, 'Fix critical issues only');
+            await _runFixPlanWithPreview(id, type, plan, 'Fix must-fix items only');
         });
         const readinessRecheckBtn = document.getElementById('editReadinessRecheckBtn');
         if (readinessRecheckBtn) readinessRecheckBtn.addEventListener('click', () => {

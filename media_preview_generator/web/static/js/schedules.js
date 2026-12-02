@@ -161,9 +161,9 @@ async function runNextScheduleNow() {
     tile.disabled = true;
     try {
         await apiPost('/api/schedules/' + encodeURIComponent(id) + '/run');
-        showToast('Schedule started', 'The schedule was queued to run now.', 'success');
+        showToast('Schedule started', 'Its job will appear on the Dashboard.', 'success');
     } catch (error) {
-        showToast('Could not run schedule', error.message, 'danger');
+        showFailure('run the schedule', error);
     } finally {
         updateQuickRunTile();
     }
@@ -332,8 +332,8 @@ function _scheduleQuietHoursOverlap(schedule) {
         const dayLabel = (Array.isArray(w.days) && w.days.length && w.days.length < 7)
             ? ' on ' + w.days.map(d => d.charAt(0).toUpperCase() + d.slice(1)).join('/')
             : '';
-        return 'This schedule fires at ' + String(fire[0]).padStart(2, '0') + ':' + String(fire[1]).padStart(2, '0')
-            + ' which is inside a Quiet Hours window (' + w.start + '–' + w.end + dayLabel + ') — fires that hit it will be skipped.';
+        return 'This schedule starts at ' + String(fire[0]).padStart(2, '0') + ':' + String(fire[1]).padStart(2, '0')
+            + ', inside a pause schedule window (' + w.start + ' to ' + w.end + dayLabel + '). Jobs that start then are skipped.';
     }
     return '';
 }
@@ -362,13 +362,13 @@ function _renderScheduleLoadBanner() {
 
     const detail = window._schedulesLoadStatus || {};
     const titleByStatus = {
-        permission_denied: 'Could not read saved schedules — file permissions',
-        corrupt_json: 'Could not read saved schedules — file is corrupt',
-        load_failed: 'Could not read saved schedules',
-        no_backup: 'Could not load schedules and no backup is available',
+        permission_denied: "Couldn't read saved schedules: file permissions.",
+        corrupt_json: "Couldn't read saved schedules: the file is corrupt.",
+        load_failed: "Couldn't read saved schedules.",
+        no_backup: "Couldn't load schedules and no backup is available.",
     };
-    const title = titleByStatus[status] || 'Could not load schedules';
-    const hint = detail.recovery_hint || 'See container logs for details.';
+    const title = titleByStatus[status] || "Couldn't load schedules.";
+    const hint = detail.recovery_hint || 'Check the Logs page for details.';
     const hasBackup = !!detail.backup_path;
 
     const recoveryButton = hasBackup
@@ -402,7 +402,7 @@ function _renderScheduleLoadBanner() {
 // Trigger backend restore from the newest schedules.json[.<stamp>].bak file.
 // Used by the recovery banner above. On success, refreshes the list.
 async function recoverSchedulesFromBackup() {
-    if (!confirm('Restore schedules from the newest backup file? Existing schedules.json will be overwritten with the backup contents.')) {
+    if (!confirm('Replace your schedules with the newest backup?')) {
         return;
     }
     let result;
@@ -410,23 +410,21 @@ async function recoverSchedulesFromBackup() {
         result = await apiPost('/api/schedules/recover_from_backup', {});
     } catch (err) {
         // apiPost throws on non-2xx; surface the body on the toast if available.
-        const msg = (err && err.body && err.body.error) || err.message || 'Recovery request failed';
-        showToast('Recovery failed', msg, 'danger');
+        showFailure('restore schedules', (err && err.body && err.body.error) || err);
         return;
     }
     if (result && result.status === 'ok') {
         const count = result.restored_count || 0;
-        showToast('Schedules restored', `Restored ${count} schedule(s) from ${result.backup_path}.`, 'success');
+        showToast('Schedules restored', `Restored ${count} ${count === 1 ? 'schedule' : 'schedules'} from ${result.backup_path}.`, 'success');
         if (result.chown && result.chown.ok === false) {
             // Restore wrote successfully but chown failed (typical in
             // unprivileged containers). Surface the hint so the user knows
             // to fix ownership on the host before the next restart.
-            showToast('Heads up', result.chown.hint || 'Could not chown the restored file.', 'warning');
+            showToast('Schedules restored', result.chown.hint || "Couldn't set the file's owner.", 'warning');
         }
         await loadSchedules();
     } else {
-        const msg = (result && (result.error || result.recovery_hint)) || 'Recovery failed for an unknown reason.';
-        showToast('Recovery failed', msg, 'danger');
+        showFailure('restore schedules', result && (result.error || result.recovery_hint));
     }
 }
 window.recoverSchedulesFromBackup = recoverSchedulesFromBackup;
@@ -688,19 +686,19 @@ function _refreshQuietHoursBadge() {
         badge.textContent = 'off';
         badge.className = 'badge bg-secondary';
         badge.title = qh.enabled
-            ? 'Quiet hours are enabled but no windows are configured'
-            : 'Quiet hours are disabled';
+            ? 'The pause schedule is on but has no windows'
+            : 'The pause schedule is off';
         return;
     }
     const pausedNow = !!qh.currently_in_quiet_window;
     if (pausedNow) {
         badge.textContent = 'paused now';
         badge.className = 'badge bg-warning text-dark';
-        badge.title = 'A quiet-hours window is currently active — processing paused';
+        badge.title = 'Processing is paused by the pause schedule';
     } else {
         badge.textContent = 'on (' + windows.length + ' window' + (windows.length === 1 ? '' : 's') + ')';
         badge.className = 'badge bg-info text-dark';
-        badge.title = 'Quiet hours scheduled — currently outside every paused window';
+        badge.title = 'The pause schedule is on and outside every window now';
     }
 }
 window._refreshQuietHoursBadge = _refreshQuietHoursBadge;
@@ -712,25 +710,25 @@ async function saveQuietHours() {
         const w = windows[i];
         if (!_parseHHMM(w.start) || !_parseHHMM(w.end)) {
             if (typeof showToast === 'function') {
-                showToast('Invalid time', 'Window #' + (i + 1) + ' has an invalid time. Use HH:MM (00:00–23:59).', 'danger');
+                showToast('Invalid time', 'Window #' + (i + 1) + ' has an invalid time. Use HH:MM, from 00:00 to 23:59.', 'danger');
             }
             return;
         }
         if (enabled && w.start === w.end) {
             if (typeof showToast === 'function') {
-                showToast('Quiet hours', 'Window #' + (i + 1) + ': Pause and Resume can\'t be the same time.', 'warning');
+                showToast('Pause schedule', 'Window #' + (i + 1) + ": Pause and Resume can't be the same time.", 'warning');
             }
             return;
         }
         if (enabled && w.days.length === 0) {
             if (typeof showToast === 'function') {
-                showToast('Quiet hours', 'Window #' + (i + 1) + ': pick at least one day of the week.', 'warning');
+                showToast('Pause schedule', 'Window #' + (i + 1) + ': pick at least one day of the week.', 'warning');
             }
             return;
         }
     }
     if (enabled && windows.length === 0) {
-        if (typeof showToast === 'function') showToast('Quiet hours', 'Add at least one window or disable quiet hours.', 'warning');
+        if (typeof showToast === 'function') showToast('Pause schedule', 'Add at least one window or turn the pause schedule off.', 'warning');
         return;
     }
     const btn = document.getElementById('quietHoursSaveBtn');
@@ -741,9 +739,9 @@ async function saveQuietHours() {
     try {
         await apiPost('/api/quiet-hours', { enabled, windows });
         await loadQuietHours();
-        if (typeof showToast === 'function') showToast('Quiet hours', 'Saved', 'success');
+        if (typeof showToast === 'function') showToast('Pause schedule', 'Saved', 'success');
     } catch (e) {
-        if (typeof showToast === 'function') showToast('Save failed', (e && e.message) || 'Unknown error', 'danger');
+        if (typeof showToast === 'function') showFailure('save the pause schedule', e);
     } finally {
         if (btn) {
             btn.disabled = false;
@@ -869,9 +867,9 @@ async function runBuiltinJob(jobId) {
         await apiPost(`/api/schedules/builtin/${encodeURIComponent(jobId)}/run`);
         loadJobs();
         loadJobStats();
-        showToast('Job Triggered', `${name} has been started`, 'success');
+        showToast('Job started', name, 'success');
     } catch (error) {
-        showToast('Error', `Failed to run ${name}: ` + error.message, 'danger');
+        showFailure(`run ${name}`, error);
     }
 }
 
@@ -886,14 +884,14 @@ async function toggleBuiltinJob(jobId, enabled) {
     const name = job ? job.name : 'Built-in job';
     try {
         await _saveBuiltinChanges(jobId, { enabled: enabled });
-        showToast('Built-in Job Updated', `${name} ${enabled ? 'enabled' : 'disabled'}`, 'success');
+        showToast('Job saved', `${name} ${enabled ? 'enabled' : 'disabled'}`, 'success');
     } catch (error) {
-        showToast('Error', 'Failed to update built-in job: ' + error.message, 'danger');
+        showFailure('update the built-in job', error);
     }
 }
 
 const _BUILTIN_OFF_HINTS = {
-    library_health: 'Off: Library Health shows the counts from its last run until you press Check now.',
+    library_health: 'Off: counts stay from the last run until you press Check now.',
     check_servers: 'Off: markers a server drops stay missing until you run Check servers yourself.',
 };
 
@@ -946,7 +944,7 @@ async function saveBuiltinJob() {
     try {
         await _saveBuiltinChanges(jobId, changes);
         bootstrap.Modal.getOrCreateInstance(document.getElementById('builtinJobModal')).hide();
-        showToast('Built-in Job Updated', 'Built-in job saved', 'success');
+        showToast('Job saved', 'Built-in job saved', 'success');
     } catch (error) {
         errorBox.querySelector('span').textContent = error.message;
         errorBox.hidden = false;

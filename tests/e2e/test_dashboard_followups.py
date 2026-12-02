@@ -264,7 +264,7 @@ class TestQueuedProgressText:
         expect(line).to_have_attribute("title", message)
         expect(line).to_have_attribute("aria-label", message)
         if not short.startswith("Queued"):
-            expect(cell).not_to_contain_text("Queued")
+            expect(cell).not_to_contain_text("Pending")
         style = line.evaluate(
             "e => { const s = getComputedStyle(e); return [s.whiteSpace, s.textOverflow, s.overflow]; }"
         )
@@ -279,7 +279,7 @@ class TestQueuedProgressText:
     def test_plain_queued_label_stays_when_no_reason_exists(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, "")
         cell = authed_page.locator(".job-row .queue-progress-cell")
-        expect(cell).to_contain_text("Queued")
+        expect(cell).to_contain_text("Pending")
         expect(cell.locator(".queue-phase-line")).to_have_count(0)
 
     def test_resource_wait_reason_takes_priority_over_current_item(self, authed_page: Page, app_url: str) -> None:

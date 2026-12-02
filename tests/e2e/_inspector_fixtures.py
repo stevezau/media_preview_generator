@@ -414,7 +414,7 @@ def checked_film() -> tuple[dict, dict]:
 
 
 def mixed_film() -> tuple[dict, dict]:
-    """Board 5 with the servers mixed: Jellyfin couldn't be read, and Emby gets ours on the next job."""
+    """Board 5 with the servers mixed: Jellyfin couldn't be read, and Emby gets this app's markers on the next job."""
     file, item = checked_film()
     item["servers"][1].update(
         current=None,
@@ -825,7 +825,7 @@ def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
             if isinstance(item, tuple):
                 _fulfill_json(route, item[1], status=item[0])
             elif item is None:
-                _fulfill_json(route, {"error": "Path is not a file inside any server library"}, status=400)
+                _fulfill_json(route, {"error": "That path isn't a file in any server library."}, status=400)
             else:
                 _fulfill_json(route, item)
         elif p == "/api/markers/item/markers" and method == "POST":

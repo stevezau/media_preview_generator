@@ -234,7 +234,7 @@ class TestIntroCreditsSettings:
         expect(note).to_have_text("Matches a season's shared theme · CPU")
         assert _is_one_line(note)
         assert _template_text(authed_page, "infoSeasonAudioTpl") == (
-            "Finds intros by matching the season's episodes, even for shows no database has · CPU, about 2 s per episode"
+            "Finds intros by matching the theme tune across a season's episodes, even for shows no database has. Uses the CPU."
         )
         expect(row.locator(".info-icon")).to_have_attribute("data-explain-template", "infoSeasonAudioTpl")
 
@@ -258,8 +258,7 @@ class TestIntroCreditsSettings:
         assert _is_one_line(note)
         # The cost detail moved behind the info icon's dialog, not away.
         assert _template_text(authed_page, "infoCreditTextTpl") == (
-            "Reads the end of the file · GPU when that's faster, otherwise CPU · about 10–30 s per file; 4K without "
-            "a GPU up to about 2 min"
+            "Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU."
         )
         expect(row.locator(".info-icon")).to_have_attribute("data-explain-template", "infoCreditTextTpl")
         tooltip = row.locator(".info-icon").evaluate(
@@ -404,7 +403,7 @@ class TestIntroCreditsSettings:
         self, authed_page: Page, app_url: str
     ) -> None:
         _open_settings(authed_page, app_url, _default_markers())
-        expect(authed_page.locator("#markersSourcesLabel")).to_have_text("Where we check")
+        expect(authed_page.locator("#markersSourcesLabel")).to_have_text("Where to check")
         expect(authed_page.locator("#section-markers")).not_to_contain_text("Where evidence comes from")
         tips = authed_page.locator("#markersSourceList .markers-source").evaluate_all(
             """rows => Object.fromEntries(rows.map((row) => {
@@ -503,7 +502,7 @@ class TestIntroCreditsSettings:
         }
         not_in_the_table = {
             Source.USER: "a marker you locked isn't detection evidence; a lock always wins",
-            Source.SEASON_AUDIO_PREVIOUS: "last season's audio is a hint, not a source in Where we check; never alone",
+            Source.SEASON_AUDIO_PREVIOUS: "last season's audio is a hint, not a source in Where to check; never alone",
         }
         assert set(Source) == set().union(*rows.values()) | not_in_the_table.keys()
         # The types a source can answer at all, where that's fewer than every type (spec §5.4: credit text).
@@ -592,9 +591,7 @@ class TestIntroCreditsSettings:
         toggle = authed_page.locator("#markersAdvancedToggle")
         expect(toggle).to_have_text("Advanced")
         expect(authed_page.get_by_role("heading", name="Advanced", level=3, exact=True)).to_be_visible()
-        expect(authed_page.locator(".markers-advanced > p")).to_have_text(
-            "Only change this if you know what you're doing."
-        )
+        expect(authed_page.locator(".markers-advanced > p")).to_have_text("A window that is too short misses credits.")
         expect(toggle).to_have_attribute("aria-expanded", "false")
         expect(authed_page.locator("#markersAdvanced")).not_to_be_visible()
         expect(authed_page.locator("#markersCreditsWindowTv")).not_to_be_visible()
@@ -759,7 +756,7 @@ class TestIntroCreditsSettings:
             },
         )
         expect(authed_page.locator("#markersTheIntroDbUsage")).to_have_text(
-            "Daily limit reached — lookups resume at 00:00 UTC", timeout=5000
+            "Daily limit reached. Lookups resume at 00:00 UTC", timeout=5000
         )
 
     def test_keyboard_move_down_with_enter(self, authed_page: Page, app_url: str) -> None:

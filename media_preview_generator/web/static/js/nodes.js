@@ -10,7 +10,7 @@
     const CHECK_POLL_MS = 1000;
     const CHECK_WAIT_MS = 60000;
     const LOG_LINES = 200;
-    const DOCS_URL = 'https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#remote-nodes';
+    const DOCS_URL = 'https://mediapreviewgenerator.dev/remote-nodes/';
     const ROLE_WORKER = 'worker';
     const ROLE_PLEX_DB = 'plex_db';
 
@@ -271,7 +271,7 @@
         const used = usedByParts(app.used_by);
         const busy = busyText(app.busy);
         const version = page.appVersion ? `v${page.appVersion}` : '';
-        const mainTip = "The machine running this app: it keeps the queue and settings, and runs its own workers. It can't be edited or removed here.";
+        const mainTip = "The machine running this app. It keeps the queue and settings and runs its own workers. It can't be edited or removed here.";
         return `
             <article class="nd-row nd-this-app" data-state="running" data-tone="ok">
                 <div class="nd-ico" aria-hidden="true"><i class="bi bi-house-door"></i></div>
@@ -304,7 +304,7 @@
             <div class="nd-empty">
                 <span class="nd-ico" aria-hidden="true"><i class="bi bi-pc-display-horizontal"></i></span>
                 <strong>No nodes yet</strong>
-                <p>A node is another machine running this app in node mode. It can lend its GPU or CPU to your workers, or open Plex's database on the machine where Plex runs, Windows included.</p>
+                <p>A node is another machine running this app in node mode. It can lend its GPU or CPU to your workers, or open Plex's database on the machine where Plex runs.</p>
                 <a href="${DOCS_URL}" target="_blank" rel="noopener">How to run a node <i class="bi bi-box-arrow-up-right"></i></a>
                 <button type="button" class="btn btn-primary nd-add"><i class="bi bi-plus-lg me-1"></i>Add node</button>
             </div>`;
@@ -464,9 +464,9 @@
     function noLibrariesHtml(setup) {
         const servers = setup && Number(setup.servers);
         if (servers) {
-            return `Your media servers have no libraries loaded yet. <a href="/servers">Refresh libraries on Media Servers</a> first.`;
+            return `No server has libraries loaded yet. <a href="/servers">Refresh libraries on Servers</a> first.`;
         }
-        return 'No media server yet. <a href="/servers">Add a media server</a> first.';
+        return 'No server yet. <a href="/servers">Add a server</a> first.';
     }
 
     function createMappingEditor(root, { getNodeId, onChange, onTested }) {
@@ -485,7 +485,6 @@
                 <div><button type="button" class="btn btn-sm btn-outline-secondary nd-add-row"><i class="bi bi-plus-lg me-1"></i>Add row</button></div>
                 <div class="sm-warnline bad d-none nd-map-error" role="alert"></div>
                 <div class="nd-map-results" aria-live="polite"></div>
-                <div class="sm-hint">Test access takes 3 real files from each library and checks the node sees each one with the same size and modified time.</div>
             </div>`;
         const rows = $('.nd-map-rows', root);
         const results = $('.nd-map-results', root);
@@ -645,7 +644,7 @@
             const items = Array.from(byLibrary, ([name, error]) => `<li><b>${esc(name)}</b> <span class="nd-faint">${esc(error)}</span></li>`).join('');
             return `<details class="nd-note nd-skipped"><summary><i class="bi bi-info-circle" aria-hidden="true"></i>`
                 + `${count} ${count === 1 ? 'library' : 'libraries'} skipped: this app can't open ${count === 1 ? 'it' : 'them'}.</summary>`
-                + `<ul>${items}</ul><a href="/servers">Fix on Media Servers</a></details>`;
+                + `<ul>${items}</ul><a href="/servers">Fix on Servers</a></details>`;
         }
 
         function unmappedNote(unmapped) {
@@ -762,6 +761,8 @@
     // finished: step 2 was saved with Finish; closing it any other way still keeps its rows.
     const add = { probe: null, node: null, editor: null, finished: false };
 
+    const CONNECT_FAILED = "Couldn't connect to the node.";
+
     function probeErrorText(error) {
         const kind = (error && error.kind) || '';
         switch (kind) {
@@ -769,7 +770,7 @@
                 return "Key refused. Copy the key again from the node's log (Docker) or node.json (Windows), or use the NODE_KEY (or AGENT_TOKEN) you set.";
             case 'unreachable':
                 // What to check, worded by the app by why nothing answered: the node's card says the same.
-                return error.advice || error.message || "Couldn't connect to the node.";
+                return error.advice || error.message || CONNECT_FAILED;
             case 'protocol':
                 // A node on another protocol says which version it runs; anything else isn't a node of this app.
                 if (error.node_version) return error.message;
@@ -789,7 +790,7 @@
             case 'request':
                 return "The node didn't accept the request. Update the node and this app to the same version.";
             default:
-                return (error && error.message) || "Couldn't connect to the node.";
+                return (error && error.message) || CONNECT_FAILED;
         }
     }
 
@@ -1270,7 +1271,7 @@
         }
         if (!r.ok) {
             result.className = 'sm-tres bad';
-            result.textContent = errorText(r, "Couldn't rescan");
+            result.textContent = errorText(r, "Couldn't rescan the GPUs");
             // A poll during the rescan may have found the node gone: its button goes off again.
             refreshOpenNode();
             return;
@@ -1302,7 +1303,7 @@
         }
         if (!r.ok) {
             result.className = 'sm-tres bad';
-            result.textContent = errorText(r, "Couldn't save");
+            result.textContent = errorText(r, "Couldn't save the mappings");
             return;
         }
         detail.editTag = r.data.edit_tag;
@@ -1369,7 +1370,7 @@
         }
         if (!r.ok) {
             result.className = 'sm-tres bad';
-            result.textContent = errorText(r, "Couldn't save");
+            result.textContent = errorText(r, "Couldn't save the settings");
             return;
         }
         detail.editTag = r.data.edit_tag;
@@ -1383,6 +1384,10 @@
         result.textContent = unanswered ? `Saved. ${unanswered}` : 'Saved';
     }
 
+    function inUseText(parts) {
+        return `Still in use by ${parts.join(', ')}. Take it out of those first.`;
+    }
+
     async function removeNode() {
         const node = openNodeObj();
         if (!node) return;
@@ -1391,12 +1396,12 @@
         // A node still in use can't be removed: say by what before asking, not after.
         const inUse = usedByParts(node.used_by);
         if (inUse.length) {
-            out.textContent = `Still in use by ${inUse.join(', ')}. Take it out of those first.`;
+            out.textContent = inUseText(inUse);
             out.classList.remove('d-none');
             return;
         }
         const ok = await window.appConfirm(
-            `Remove node "${node.name || node.id}"? The node keeps running; this app stops using it.`,
+            `Remove node "${node.name || node.id}"? The node keeps running. This app stops using it.`,
             { title: 'Remove node', confirmText: 'Remove' },
         );
         if (!ok) return;
@@ -1407,9 +1412,7 @@
         }
         if (r.status === 409) {
             const parts = usedByParts(r.data && r.data.used_by);
-            out.textContent = parts.length
-                ? `Still in use by ${parts.join(', ')}. Take it out of those first.`
-                : errorText(r, 'Still in use');
+            out.textContent = parts.length ? inUseText(parts) : errorText(r, 'Still in use');
             out.classList.remove('d-none');
             return;
         }

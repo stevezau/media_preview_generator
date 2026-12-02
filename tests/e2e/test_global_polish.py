@@ -149,8 +149,8 @@ class TestPageGutter:
             "/servers": ".servers-page h1",
             "/automation": ".automation-sidebar, .automation-mobile-nav",
             "/settings": ".settings-page .page-title",
-            "/logs": ".log-crumb",
-            "/webhook-activity": ".wh-crumb",
+            "/logs": ".log-heading .page-title",
+            "/webhook-activity": ".wh-page .page-title",
             "/inspector": ".insp-crumb",
         }
         lefts: dict[str, float] = {}

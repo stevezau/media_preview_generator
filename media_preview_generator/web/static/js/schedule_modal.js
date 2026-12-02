@@ -46,14 +46,14 @@ function _updateScheduleSummary() {
     if (type === 'specific-time') {
         const time = document.getElementById('scheduleTime').value;
         const days = Array.from(document.querySelectorAll('.schedule-day:checked')).map(cb => parseInt(cb.value, 10));
-        text = time && days.length ? `${_scheduleDaysLabel(days)} at ${time}, container time` : '';
+        text = time && days.length ? `${_scheduleDaysLabel(days)} at ${time}, app time` : '';
     } else if (type === 'interval') {
         const amount = parseInt(document.getElementById('scheduleIntervalValue').value, 10);
         const unit = document.getElementById('scheduleIntervalUnit').value;
         text = amount >= 1 ? `Every ${amount === 1 ? unit.replace(/s$/, '') : `${amount} ${unit}`}` : '';
     } else {
         const cron = document.getElementById('scheduleCronInput').value.trim();
-        text = cron ? `Cron ${cron}, container time` : '';
+        text = cron ? `Cron ${cron}, app time` : '';
     }
     box.hidden = !text;
     const label = box.querySelector('span');
@@ -108,11 +108,11 @@ function refreshScheduleFilesUi() {
     if (!recentlyAdded) {
         hint.textContent = 'Checks every file in the chosen libraries. Files already done are skipped. The filters below apply to every ticked job.';
     } else if (!previews) {
-        hint.textContent = 'Finds what each server added in the look-back window and runs the ticked jobs on just those files. No previews are made.';
+        hint.textContent = 'Checks what each server added within the look back time and runs the ticked jobs on just those files. No previews are made.';
     } else if (kinds.length > 1) {
-        hint.textContent = 'Finds what each server added in the look-back window, makes previews for it, then runs the other ticked jobs on the same files.';
+        hint.textContent = 'Checks what each server added within the look back time, makes previews for it, then runs the other ticked jobs on the same files.';
     } else {
-        hint.textContent = 'Finds what each server added in the look-back window and makes previews for it.';
+        hint.textContent = 'Checks what each server added within the look back time and makes previews for it.';
     }
 }
 
@@ -158,8 +158,8 @@ async function _loadScheduleLibraries() {
         _renderJobLibraryList(libraries, 'schedule');
     } catch (e) {
         console.warn('Failed to load libraries for the schedule dialog:', e);
-        if (listEl) listEl.innerHTML = '<div class="text-warning small">Could not load libraries.</div>';
-        showToast('Schedules', 'Could not load libraries', 'warning');
+        if (listEl) listEl.innerHTML = "<div class=\"text-warning small\">Couldn't load libraries.</div>";
+        showFailure('load libraries', e);
     } finally {
         MediaScanFilters.setLoading('schedule', false);
     }
@@ -226,11 +226,11 @@ function _resetScheduleForm() {
 
 function showNewScheduleModal() {
     _resetScheduleForm();
-    document.getElementById('scheduleModalTitle').textContent = 'Add Schedule';
+    document.getElementById('scheduleModalTitle').textContent = 'Add schedule';
     const addIcon = document.getElementById('scheduleModalIcon');
     if (addIcon) addIcon.className = 'bi bi-calendar-plus';
     document.getElementById('scheduleSubmitBtn').innerHTML =
-        '<i class="bi bi-check me-1"></i>Create Schedule';
+        '<i class="bi bi-check me-1"></i>Create schedule';
 
     _loadScheduleLibraries();
     const modal = new bootstrap.Modal(document.getElementById('newScheduleModal'));
@@ -240,7 +240,7 @@ function showNewScheduleModal() {
 function showEditScheduleModal(scheduleId) {
     const schedule = schedules.find(s => s.id === scheduleId);
     if (!schedule) {
-        showToast('Error', 'Schedule not found', 'danger');
+        showFailure('open the schedule', 'Schedule not found');
         return;
     }
 
@@ -355,11 +355,11 @@ function showEditScheduleModal(scheduleId) {
     }
     onScheduleTypeChange();
 
-    document.getElementById('scheduleModalTitle').textContent = 'Edit Schedule';
+    document.getElementById('scheduleModalTitle').textContent = 'Edit schedule';
     const editIcon = document.getElementById('scheduleModalIcon');
     if (editIcon) editIcon.className = 'bi bi-pencil';
     document.getElementById('scheduleSubmitBtn').innerHTML =
-        '<i class="bi bi-check me-1"></i>Save Changes';
+        '<i class="bi bi-check me-1"></i>Save changes';
 
     const modal = new bootstrap.Modal(document.getElementById('newScheduleModal'));
     modal.show();
@@ -372,7 +372,6 @@ async function saveSchedule() {
     _clearScheduleFieldErrors();
     if (!name) {
         _setScheduleFieldError('scheduleNameError', 'Name is required.');
-        showToast('Error', 'Name is required', 'danger');
         return;
     }
 
@@ -382,7 +381,6 @@ async function saveSchedule() {
     const ticked = allLibsCb && !allLibsCb.checked ? _libraryCheckboxes('schedule', true) : [];
     if (allLibsCb && !allLibsCb.checked && ticked.length === 0) {
         _setScheduleFieldError('scheduleLibrariesError', 'Select at least one library or check All Libraries.');
-        showToast('Error', 'Select at least one library or check "All Libraries"', 'warning');
         return;
     }
     const selectedLibraryIds = ticked.map(cb => cb.value);
@@ -445,13 +443,11 @@ async function saveSchedule() {
         const timeValue = document.getElementById('scheduleTime').value;
         if (!timeValue) {
             _setScheduleFieldError('scheduleTimeError', 'Time is required.');
-            showToast('Error', 'Time is required', 'danger');
             return;
         }
         const selectedDays = Array.from(document.querySelectorAll('.schedule-day:checked')).map(cb => cb.value);
         if (selectedDays.length === 0) {
             _setScheduleFieldError('scheduleDaysError', 'Select at least one day.');
-            showToast('Error', 'Select at least one day', 'danger');
             return;
         }
         const [hours, minutes] = timeValue.split(':');
@@ -462,7 +458,6 @@ async function saveSchedule() {
         const intervalValue = parseInt(document.getElementById('scheduleIntervalValue').value, 10);
         if (!intervalValue || intervalValue < 1) {
             _setScheduleFieldError('scheduleIntervalError', 'Interval must be at least 1.');
-            showToast('Error', 'Interval must be at least 1', 'danger');
             return;
         }
         const unit = document.getElementById('scheduleIntervalUnit').value;
@@ -471,13 +466,11 @@ async function saveSchedule() {
         const cronInput = document.getElementById('scheduleCronInput').value.trim();
         if (!cronInput) {
             _setScheduleFieldError('scheduleCronError', 'Cron expression is required.');
-            showToast('Error', 'Cron expression is required', 'danger');
             return;
         }
         const parts = cronInput.split(/\s+/);
         if (parts.length !== 5) {
-            _setScheduleFieldError('scheduleCronError', 'Cron expression must have 5 fields.');
-            showToast('Error', 'Cron expression must have 5 fields (minute hour day-of-month month day-of-week)', 'danger');
+            _setScheduleFieldError('scheduleCronError', 'Cron expression must have 5 fields: minute, hour, day of month, month, day of week.');
             return;
         }
         payload.cron_expression = cronInput;
@@ -494,7 +487,7 @@ async function saveSchedule() {
             trigger_value: payload.cron_expression || String(payload.interval_minutes || ''),
         };
         const overlap = window._scheduleQuietHoursOverlap(synthetic);
-        if (overlap && !await window.appConfirm(overlap + '\n\nSave anyway?', { title: 'Schedule overlaps quiet hours', confirmText: 'Save anyway', variant: 'warning' })) {
+        if (overlap && !await window.appConfirm(overlap + ' Save anyway?', { title: 'Schedule overlaps the pause schedule', confirmText: 'Save anyway', variant: 'warning' })) {
             return;
         }
     }
@@ -502,17 +495,16 @@ async function saveSchedule() {
     try {
         if (editId) {
             await apiPut(`/api/schedules/${editId}`, payload);
-            showToast('Schedule Updated', `Schedule "${name}" updated successfully`, 'success');
+            showToast('Schedule updated', name, 'success');
         } else {
             await apiPost('/api/schedules', payload);
-            showToast('Schedule Created', `Schedule "${name}" created successfully`, 'success');
+            showToast('Schedule created', name, 'success');
         }
 
         hideModalSafely(document.getElementById('newScheduleModal'), opening);
         loadSchedules();
     } catch (error) {
-        const action = editId ? 'update' : 'create';
-        showToast('Error', `Failed to ${action} schedule: ` + error.message, 'danger');
+        showFailure(editId ? 'update the schedule' : 'create the schedule', error);
     }
 }
 
@@ -521,7 +513,7 @@ async function toggleSchedule(scheduleId, enabled) {
         await apiPut(`/api/schedules/${scheduleId}`, { enabled: enabled });
         loadSchedules();
     } catch (error) {
-        showToast('Error', 'Failed to update schedule: ' + error.message, 'danger');
+        showFailure('update the schedule', error);
     }
 }
 
@@ -530,20 +522,20 @@ async function runScheduleNow(scheduleId) {
         await apiPost(`/api/schedules/${scheduleId}/run`);
         loadJobs();
         loadJobStats();
-        showToast('Schedule Triggered', 'Schedule has been triggered', 'success');
+        showToast('Schedule started', 'Its job will appear on the Dashboard.', 'success');
     } catch (error) {
-        showToast('Error', 'Failed to run schedule: ' + error.message, 'danger');
+        showFailure('run the schedule', error);
     }
 }
 
 async function deleteSchedule(scheduleId) {
-    if (!await window.appConfirm('Delete this schedule? Future runs will stop firing.', { title: 'Delete schedule', confirmText: 'Delete' })) return;
+    if (!await window.appConfirm('Delete this schedule?', { title: 'Delete schedule', confirmText: 'Delete' })) return;
 
     try {
         await apiDelete(`/api/schedules/${scheduleId}`);
         loadSchedules();
-        showToast('Schedule Deleted', 'Schedule has been deleted', 'info');
+        showToast('Schedule deleted', 'It will no longer run.', 'info');
     } catch (error) {
-        showToast('Error', 'Failed to delete schedule: ' + error.message, 'danger');
+        showFailure('delete the schedule', error);
     }
 }

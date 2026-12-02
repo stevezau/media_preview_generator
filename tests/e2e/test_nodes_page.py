@@ -505,9 +505,7 @@ class TestNodeList:
     ) -> None:
         _open_nodes(authed_page, app_url, _four_nodes()[:count])
         guide = authed_page.locator(".page-header").get_by_role("link", name="Nodes guide")
-        expect(guide).to_have_attribute(
-            "href", "https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#remote-nodes"
-        )
+        expect(guide).to_have_attribute("href", "https://mediapreviewgenerator.dev/remote-nodes/")
         expect(guide).to_have_attribute("target", "_blank")
 
     def test_empty_list_explains_nodes_and_links_the_docs(self, authed_page: Page, app_url: str) -> None:
@@ -515,9 +513,7 @@ class TestNodeList:
         empty = authed_page.locator(".nd-empty")
         expect(empty).to_contain_text("No nodes yet")
         expect(empty).to_contain_text("lend its GPU or CPU")
-        expect(empty.locator("a")).to_have_attribute(
-            "href", "https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#remote-nodes"
-        )
+        expect(empty.locator("a")).to_have_attribute("href", "https://mediapreviewgenerator.dev/remote-nodes/")
         # Nothing to check yet: the button is hidden, not greyed out.
         expect(authed_page.locator("#nodesCheckNow")).to_be_hidden()
         watch_modal_shown(authed_page, "addNodeModal")

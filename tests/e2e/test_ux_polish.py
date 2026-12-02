@@ -89,7 +89,7 @@ def test_settings_extra_guidance_can_be_opened_and_closed_with_keyboard(settings
     info.focus()
     settings_page.keyboard.press("Enter")
     expect_modal_shown(settings_page, "globalInfoModal")
-    expect(settings_page.locator("#globalInfoBody")).to_contain_text("Use Reprocess to run a failed job again")
+    expect(settings_page.locator("#globalInfoBody")).to_contain_text("Use Re-run job to run a failed job again")
     settings_page.keyboard.press("Escape")
     expect(modal).to_be_hidden()
 
@@ -173,7 +173,9 @@ def test_mobile_inspector_jumps_only_offer_sections_present_in_the_file(authed_p
 def test_mobile_help_opens_documentation_in_a_separate_tab(authed_page: Page, app_url: str) -> None:
     page = authed_page
     page.set_viewport_size(PHONE)
-    page.context.route("https://github.com/**", lambda route: route.fulfill(body="Documentation fixture"))
+    page.context.route(
+        "https://mediapreviewgenerator.dev/**", lambda route: route.fulfill(body="Documentation fixture")
+    )
     page.goto(f"{app_url}/settings")
     page.locator(".navbar-toggler").click()
     expect(page.locator("#helpMenuBtn")).to_be_visible()

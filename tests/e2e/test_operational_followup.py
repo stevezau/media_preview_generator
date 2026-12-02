@@ -150,9 +150,9 @@ def _activity(page):
 def test_activity_filters_compose_and_distinguish_empty_errors(authed_page, app_url, complete_setup):
     _activity(authed_page)
     authed_page.goto(app_url + "/webhook-activity")
-    expect(authed_page.locator("#historyFilterCount")).to_have_text("2 of 2 received events")
+    expect(authed_page.locator("#historyFilterCount")).to_have_text("2 of 2 webhooks")
     authed_page.locator("#historySearch").fill("episode.mkv")
-    expect(authed_page.locator("#historyFilterCount")).to_have_text("1 of 2 received events")
+    expect(authed_page.locator("#historyFilterCount")).to_have_text("1 of 2 webhooks")
     authed_page.locator('#historyOutcomeTabs [data-value="error"]').click()
     expect(authed_page.locator("#historyNoMatches")).to_be_visible()
     expect(authed_page.locator("#historyEmpty")).to_be_hidden()
@@ -226,7 +226,7 @@ def test_logs_raw_structured_group_filter_and_download_keep_facts(authed_page, a
 def test_logs_history_failure_is_not_empty_state(authed_page, app_url, complete_setup):
     authed_page.route("**/api/logs/history**", lambda route: _fulfill_json(route, {"error": "offline"}, status=503))
     authed_page.goto(app_url + "/logs")
-    expect(authed_page.locator("#logFeedback")).to_contain_text("could not be loaded")
+    expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load log history")
     expect(authed_page.locator("#logContainer")).not_to_contain_text("No log history")
 
 
@@ -249,9 +249,9 @@ def test_older_logs_failure_remains_visible_after_filtering(authed_page, app_url
     authed_page.route("**/api/logs/history**", history)
     authed_page.goto(app_url + "/logs")
     authed_page.locator("#loadOlderBtn").click()
-    expect(authed_page.locator("#logFeedback")).to_contain_text("Older messages could not be loaded")
+    expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load older messages")
     authed_page.locator("#logSearch").fill("Existing")
-    expect(authed_page.locator("#logFeedback")).to_contain_text("Older messages could not be loaded")
+    expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load older messages")
     expect(authed_page.locator("#loadOlderBtn")).to_be_enabled()
 
 
@@ -288,7 +288,7 @@ def test_failed_emby_paths_do_not_disable_new_plex_paths(wizard_page, app_url_wi
     saved_settings = capture_settings_save(wizard_page)
     mock_plex_libraries(wizard_page)
     wizard_page.goto(app_url_wizard + "/setup")
-    expect(wizard_page.locator("#setupResumeNotice")).to_contain_text("Could not load this server")
+    expect(wizard_page.locator("#setupResumeNotice")).to_contain_text("Couldn't load this server")
     expect(wizard_page.locator("#step3Next")).to_be_disabled()
     wizard_page.locator("#step3Back").click()
     wizard_page.locator('.wizard-vendor-btn[data-vendor="plex"]').click()

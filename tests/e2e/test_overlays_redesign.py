@@ -133,7 +133,7 @@ class TestStartNewJob:
         _open_start(page)
         page.locator("#jobLibraryAll").uncheck()
         page.locator("#jobStartButton").click()
-        expect(page.locator("#toastBody")).to_have_text("Please select at least one library")
+        expect(page.locator("#toastBody")).to_have_text("Pick at least one library.")
         expect(page.locator("#jobLibrariesError")).to_be_visible()
         assert writes == []
 
@@ -288,7 +288,7 @@ class TestManualTrigger:
         page.get_by_role("button", name="Process a file or folder", exact=True).click()
         page.locator("#manualAdvanced summary").click()
         page.locator("#manualFilePaths").fill("relative/path")
-        expect(page.locator("#manualPathValidation")).to_contain_text("Use absolute container paths")
+        expect(page.locator("#manualPathValidation")).to_contain_text("Paths must start with /")
         expect(page.locator("#manualStartButton")).to_be_disabled()
         assert writes == []
 
@@ -405,11 +405,11 @@ class TestSchedule:
         page.goto(f"{app_url}/automation#section-schedules-list")
         page.wait_for_function("schedules.some(s => s.id === 'sched-1') && libraries.length === 3")
         page.evaluate("showEditScheduleModal('sched-1')")
-        expect(page.locator("#scheduleModalTitle")).to_have_text("Edit Schedule")
+        expect(page.locator("#scheduleModalTitle")).to_have_text("Edit schedule")
         expect(page.locator("#scheduleName")).to_have_value("Weekend")
         expect(page.locator("#scheduleTypeInterval")).to_be_checked()
         expect(_segment(page, "schedulePriority", "Low")).to_have_attribute("aria-checked", "true")
-        expect(page.locator("#scheduleSubmitBtn")).to_contain_text("Save Changes")
+        expect(page.locator("#scheduleSubmitBtn")).to_contain_text("Save changes")
         page.locator("#scheduleIntervalValue").fill("4")
         page.locator("#scheduleSubmitBtn").click()
         body = [w for w in writes if w["url"] == "schedules/sched-1"][0]["body"]
@@ -540,7 +540,7 @@ class TestNavbarMenus:
         expect(page.locator("#navSettingsMenu .dropdown-header")).to_have_text(["Processing", "System"])
         page.locator("#navToolsDropdown").hover()
         expect(page.locator("#navToolsMenu .dropdown-item b")).to_have_text(
-            ["Inspector", "Library health", "Logs", "Webhook Activity", "Run setup again"]
+            ["Inspector", "Library health", "Logs", "Webhook activity", "Run setup again"]
         )
         expect(page.locator('#navToolsMenu a[href="/setup?rerun=1"]')).to_be_visible()
 

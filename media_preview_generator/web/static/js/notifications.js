@@ -21,7 +21,7 @@ function loadNotifications() {
 
     fetch('/api/system/notifications')
         .then(function (r) {
-            if (!r.ok) throw new Error('HTTP ' + r.status);
+            if (!r.ok) throw new Error('The app answered with an error (HTTP ' + r.status + ').');
             // Before setup is finished the API answers with the setup page (a redirect to HTML): nothing to show.
             var type = r.headers.get('content-type') || '';
             if (r.redirected || type.indexOf('application/json') === -1) return null;
@@ -138,7 +138,7 @@ function renderNotifications(notifications) {
             dismiss.type = 'button';
             dismiss.className = 'btn btn-sm btn-outline-secondary ov-nt-dismiss';
             dismiss.textContent = 'Dismiss';
-            dismiss.title = 'Hide until next restart';
+            dismiss.title = 'Hide until this app restarts';
             dismiss.onclick = function () { dismissNotificationSession(notif.id); };
             actions.appendChild(dismiss);
 
@@ -179,17 +179,17 @@ function dismissNotificationSession(notificationId) {
         .then(function (r) { return r.json(); })
         .then(function (data) {
             if (!data || !data.ok) {
-                throw new Error((data && data.error) || 'Unknown error');
+                throw new Error((data && data.error) || '');
             }
             if (typeof showToast === 'function') {
-                showToast('Dismissed', 'Notification hidden for this session', 'info');
+                showToast('Dismissed', 'Hidden until this app restarts.', 'info');
             }
             loadNotifications();
         })
         .catch(function (err) {
             console.error('dismissNotificationSession failed:', err);
             if (typeof showToast === 'function') {
-                showToast('Error', 'Could not dismiss notification', 'danger');
+                showFailure('dismiss the notification', err);
             }
         });
 }
@@ -202,17 +202,17 @@ function dismissNotificationPermanent(notificationId) {
         .then(function (data) {
             if (data && data.ok) {
                 if (typeof showToast === 'function') {
-                    showToast('Dismissed permanently', 'This notification will not appear again', 'info');
+                    showToast('Dismissed permanently', '', 'info');
                 }
                 loadNotifications();
             } else {
-                throw new Error((data && data.error) || 'Unknown error');
+                throw new Error((data && data.error) || '');
             }
         })
         .catch(function (err) {
             console.error('dismissNotificationPermanent failed:', err);
             if (typeof showToast === 'function') {
-                showToast('Error', 'Could not permanently dismiss notification', 'danger');
+                showFailure('dismiss the notification', err);
             }
         });
 }
@@ -223,7 +223,7 @@ function resetDismissedNotifications() {
         .then(function (data) {
             if (data && data.ok) {
                 if (typeof showToast === 'function') {
-                    showToast('Reset', 'Dismissed notifications cleared', 'info');
+                    showToast('Notifications reset', '', 'info');
                 }
                 loadNotifications();
             }

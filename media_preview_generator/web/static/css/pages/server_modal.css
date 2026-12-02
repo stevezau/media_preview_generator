@@ -33,7 +33,7 @@
 .sm-logo-lg img { width: 26px; height: 26px; }
 
 .sm-sec { display: grid; gap: 14px; min-width: 0; }
-.sm-sec-h { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+.sm-sec-h { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; color: var(--faint); }
 .sm-sec-h::after { content: ""; flex: 1; height: 1px; background: var(--line); }
 .sm-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
 .sm-fld { display: grid; gap: 6px; align-content: start; min-width: 0; }

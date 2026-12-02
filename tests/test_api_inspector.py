@@ -355,7 +355,7 @@ def test_show_with_no_folder_inside_a_library_is_400(authed_client, servers, med
     resp = authed_client.post("/api/inspector/show", json={"paths": [path]})
 
     assert resp.status_code == 400
-    assert resp.get_json() == {"error": "None of these is a folder inside a server library"}
+    assert resp.get_json() == {"error": "None of those folders are in a server library."}
 
 
 def test_show_bad_body_is_400(authed_client, servers):

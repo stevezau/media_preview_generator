@@ -166,7 +166,7 @@
     }
 
     const AGENT_BADGES = {
-        connected: ['ok', '✓ Connected'],
+        connected: ['ok', 'Connected'],
         unreachable: ['bad', "Can't reach it"],
         rejected: ['bad', 'Key refused'],
         incompatible: ['warn', 'Update needed'],
@@ -185,25 +185,25 @@
                 ? kvRow(
                     'How markers get here',
                     `Written into this Plex server's database, through the Plex database node`
-                        + infoIcon('The Plex database node does the database write on the Plex machine. This app never touches the file itself.'),
+                        + infoIcon('The Plex database node writes to the database on the Plex machine.'),
                 )
                 : kvRow(
                     'How markers get here',
-                    `Written into this Plex server's database${infoIcon('Plex has no API or plugins for this. Only on the same machine as Plex.')}`,
+                    `Written into this Plex server's database${infoIcon('Plex has no plugin API for markers. This app must run on the same machine as Plex.')}`,
                 ),
         ];
-        if (details.plex_pass === true) rows.push(kvRow('Plex Pass', badge('ok', '✓ Active')));
-        if (details.plex_pass === false) rows.push(kvRow('Plex Pass', badge('bad', '✕ Not active')));
+        if (details.plex_pass === true) rows.push(kvRow('Plex Pass', badge('ok', 'Active')));
+        if (details.plex_pass === false) rows.push(kvRow('Plex Pass', badge('bad', 'Not active')));
         if (details.db_path) {
             const disk = plexDbOnNetworkShare(capability)
-                ? badge('bad', `✕ network share${details.fs_type ? ` (${details.fs_type})` : ''}`)
-                : badge('ok', '✓ local disk');
+                ? badge('bad', `network share${details.fs_type ? ` (${details.fs_type})` : ''}`)
+                : badge('ok', 'local disk');
             const whereTip = agent
                 ? 'The folder of Plex\'s library database, as the Plex database node on the Plex machine sees it.'
                 : 'The folder of Plex\'s library database, as this app sees it.';
             const whereDetail = agent
-                ? '<p>Markers are written straight into this database, so it has to be on a local disk of that machine.</p>'
-                : '<p>Markers are written straight into this database, so it has to be on a local disk of the machine Plex runs on: a database on a network share can\'t be written safely.</p>';
+                ? '<p>Markers are written into this database, so it has to be on a local disk of that machine.</p>'
+                : "<p>Markers are written into this database, so it has to be on a local disk of the machine Plex runs on. A network share can't be written safely.</p>";
             rows.push(kvRow(
                 agent ? 'Database location (on the Plex machine)' : 'Database location',
                 `<span class="font-monospace text-break me-1">${escapeHtml(dirname(details.db_path))}</span>${disk}${infoIcon(whereTip, whereDetail)}`,
@@ -213,12 +213,12 @@
         const detectionTip = infoIcon(
             'Whether Plex finds intros and credits itself.',
             '<p>The setting is in Plex settings → Library → <em>Generate intro / credits video markers</em>.</p>'
-                + '<p>When on, Plex can analyse a file again and replace our markers; "When Plex has its own markers" below '
+                + '<p>When on, Plex can analyze a file again and replace this app\'s markers. "When Plex has its own markers" below '
                 + 'decides what happens then.</p>',
         );
         if (detectionOn === true) {
             const keepsPlex = ((status.settings || {}).plex || {}).on_plex_redetect === 'keep_plex';
-            const outcome = keepsPlex ? "it can replace ours; Plex's are kept" : 'it can replace ours; we put them back';
+            const outcome = keepsPlex ? "it can replace this app's markers; Plex's are kept" : "it can replace this app's markers, which are then written again";
             rows.push(kvRow(
                 "Plex's own detection",
                 `${badge('warn', 'On', 'markers-detection')} <span class="text-muted">${escapeHtml(outcome)}</span>${detectionTip}`,
@@ -242,8 +242,8 @@
     // the installed version and nothing it would have to invent.
     function outdatedPluginRow(details) {
         const installed = details.plugin_version ? `installed ${details.plugin_version}` : 'installed version unknown';
-        return kvRow('Plugin', `${badge('warn', 'Update needed')} <span class="text-muted markers-plugin-installed">— ${escapeHtml(installed)}</span>`
-            + infoIcon('This version of the plugin can\'t take intro and credits markers. Update installs the newest version.')
+        return kvRow('Plugin', `${badge('warn', 'Update needed')} <span class="text-muted markers-plugin-installed">(${escapeHtml(installed)})</span>`
+            + infoIcon("This version of the plugin can't take intro and credits markers. Update installs the newest version.")
             + installButton('Update'));
     }
 
@@ -253,7 +253,7 @@
         const rows = [kvRow('How markers get here', 'Media Preview Bridge plugin')];
         const pluginStates = ['ready', 'plugin_outdated', 'needs_plugin'];
         if (capability.state === 'ready') {
-            rows.push(kvRow('Plugin', badge('ok', details.plugin_version ? `${details.plugin_version} ✓` : 'Installed ✓')));
+            rows.push(kvRow('Plugin', badge('ok', details.plugin_version ? String(details.plugin_version) : 'Installed')));
         } else if (capability.state === 'plugin_outdated') {
             rows.push(outdatedPluginRow(details));
         } else if (capability.state === 'needs_plugin') {
@@ -269,7 +269,7 @@
         const rows = [kvRow('How markers get here', 'Media Preview Bridge for Emby plugin')];
         const pluginStates = ['ready', 'plugin_outdated', 'needs_plugin'];
         if (capability.state === 'ready') {
-            rows.push(kvRow('Plugin', badge('ok', details.plugin_version ? `${details.plugin_version} ✓` : 'Installed ✓')));
+            rows.push(kvRow('Plugin', badge('ok', details.plugin_version ? String(details.plugin_version) : 'Installed')));
         } else if (capability.state === 'plugin_outdated') {
             rows.push(outdatedPluginRow(details));
         } else if (capability.state === 'needs_plugin') {
@@ -333,7 +333,7 @@
         const [tone, text] = AGENT_BADGES[agent.state] || AGENT_BADGES.unreachable;
         const version = agent.version ? ` · v${escapeHtml(agent.version)}` : '';
         const note = agent.state === 'unreachable'
-            ? `<div class="text-muted mt-1">Markers wait here until ${name} answers again. Nothing is lost.</div>`
+            ? `<div class="text-muted mt-1">Markers wait here until ${name} answers again.</div>`
             : '';
         line.innerHTML = `${badge(tone, text)} <span class="font-monospace text-break">${name}${version}</span>${check}${note}`;
     }
@@ -362,7 +362,7 @@
             // reports the Plex database role, or it was removed.
             const known = (tab.allNodes || []).find((n) => String(n.id) === stored);
             const label = known ? (known.name || stored)
-                : (tab.plexDbNodes === null ? stored : `${stored} (not on the Nodes page any more)`);
+                : (tab.plexDbNodes === null ? stored : `${stored} (not on the Nodes page)`);
             html += dbOption(stored, dbNodeOptionText(label, known));
         }
         select.innerHTML = html;
@@ -464,7 +464,7 @@
             button.textContent = label;
             if (result) {
                 result.className = 'small ms-2 text-danger';
-                const primary = (data && (data.error || data.message)) || `Install failed (HTTP ${httpStatus || '?'})`;
+                const primary = (data && (data.error || data.message)) || `Couldn't install the plugin${httpStatus ? ` (HTTP ${httpStatus})` : ''}.`;
                 if (data && data.manual) {
                     // Catalog doesn't list the plugin: point at the same manual-install guide the "Not installed"
                     // row links to.
@@ -479,7 +479,7 @@
         if (result) {
             const restarting = RESTARTING[vendorOf(server)] || 'The server';
             result.className = 'small ms-2 text-muted';
-            result.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${escapeHtml(restarting)} is restarting — checking again in 20 s…`;
+            result.innerHTML = `<span class="spinner-border spinner-border-sm me-1"></span>${escapeHtml(restarting)} is restarting. Checking again in 20 s…`;
         }
         setTimeout(() => {
             if (seq === tab.loadSeq && tab.server) fetchStatus(tab.server);
@@ -630,11 +630,11 @@
         const capability = (tab.status && tab.status.capability) || {};
         if (!(capability.details || {}).db_path) return '';
         return plexDbOnNetworkShare(capability)
-            ? 'Checked: network share ✕ — writes will stay off'
-            : 'Checked: local disk ✓';
+            ? 'Checked: network share. Marker writes stay off.'
+            : 'Checked: local disk';
     }
 
-    const CONFIRM_SAME_MACHINE_TEXT = 'The app must run on the same machine as Plex.';
+    const CONFIRM_SAME_MACHINE_TEXT = 'This app must run on the same machine as Plex.';
     const CONFIRM_AGENT_TEXT = 'The Plex database node writes the markers on the Plex machine, so this app can run anywhere.';
 
     // The dialog is only ever opened while its own server's Edit form is on screen (both callers pass tab.server),

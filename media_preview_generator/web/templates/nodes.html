@@ -21,14 +21,14 @@
             <h1 class="page-title"><i class="bi bi-pc-display-horizontal me-2"></i>Nodes</h1>
             <p class="page-subtitle mb-0">Other machines that lend this app their GPU or CPU, or open Plex's database where Plex runs.
                 <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom"
-                        title="This app still decides everything and does every write. A node only runs the heavy step it is handed."
+                        title="A node is another machine that runs one heavy step for this app. This app makes every decision and every write."
                         data-explain-title="What a node does" data-explain-template="infoNodesWhatTpl" aria-label="About nodes"><i class="bi bi-info-circle"></i></button>
-                <a class="ms-1 text-nowrap" id="nodesGuide" href="https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#remote-nodes"
+                <a class="ms-1 text-nowrap" id="nodesGuide" href="https://mediapreviewgenerator.dev/remote-nodes/"
                    target="_blank" rel="noopener noreferrer">Nodes guide <i class="bi bi-box-arrow-up-right" aria-label="Opens in a new tab"></i></a>
             </p>
         </div>
         <div class="page-actions">
-            <button type="button" class="btn btn-outline-secondary d-none" id="nodesCheckNow" disabled data-bs-toggle="tooltip" data-bs-placement="bottom" title="Asks every node how it is now. Nodes are checked every 30 seconds on their own; one that stopped answering, less often, but every 15 seconds while a job waits for it.">
+            <button type="button" class="btn btn-outline-secondary d-none" id="nodesCheckNow" disabled data-bs-toggle="tooltip" data-bs-placement="bottom" title="Checks every node now. Nodes are also checked every 30 seconds.">
                 <i class="bi bi-arrow-repeat me-1"></i>Check now
             </button>
             <button type="button" class="btn btn-primary" id="nodesAddBtn">
@@ -48,7 +48,7 @@
 </div>
 </div>
 
-<!-- Add node: step 1 connects and shows what the node found (nothing is saved until "Next"); step 2, for a node with
+<!-- Add node: step 1 connects and shows what the node found (nothing is saved until Next); step 2, for a node with
      the worker role, sets where the node sees each library and tests it. -->
 <div class="modal fade sm-modal nd-modal" id="addNodeModal" tabindex="-1" aria-hidden="true" aria-labelledby="addNodeTitle">
     <div class="modal-dialog modal-lg modal-dialog-centered modal-dialog-scrollable">
@@ -66,7 +66,7 @@
                     <div class="nd-row3">
                         <div class="sm-fld">
                             <label class="sm-lab" for="addNodeName">Name
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What this app calls the node. Pick anything; left empty, the node's own name is used."><i class="bi bi-info-circle"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The name this app shows for the node. Left empty, the node's own name is used."><i class="bi bi-info-circle"></i></button>
                             </label>
                             <input type="text" class="form-control" id="addNodeName" autocomplete="off" placeholder="gaming-pc">
                         </div>
@@ -78,12 +78,12 @@
                         </div>
                         <div class="sm-fld">
                             <label class="sm-lab" for="addNodeKey">Key
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="In the node's log on first start (Docker), printed by install.ps1 and kept in node.json (Windows), or the NODE_KEY you set."><i class="bi bi-info-circle"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The NODE_KEY you set, or the key the node prints on first start."><i class="bi bi-info-circle"></i></button>
                             </label>
                             <input type="password" class="form-control" id="addNodeKey" autocomplete="new-password">
                         </div>
                     </div>
-                    <div class="sm-hint">The key is printed in the node's log on first start, or by the installer on Windows (it is also in node.json). It is never written to this app's logs.</div>
+                    <div class="sm-hint">The node prints its key in its log on first start. On Windows the installer prints it and node.json holds it. This app does not write the key to its logs.</div>
                     <div class="sm-warnline bad d-none" id="addNodeError" role="alert"></div>
                     <div class="sm-card d-none" id="addNodeProbe" role="status"></div>
                 </section>
@@ -154,7 +154,7 @@
                         <div id="nodeOverview"></div>
                         <section class="sm-sec d-none" id="nodeGpuSection">
                             <div class="sm-sec-h">GPUs
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What the node found on its own machine. It checks again every 5 minutes and after a GPU error."><i class="bi bi-info-circle"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The GPUs the node found on its machine. It checks again every 5 minutes and after a GPU error."><i class="bi bi-info-circle"></i></button>
                             </div>
                             <div id="nodeGpuList" class="nd-gpus"></div>
                             <div class="sm-testrow">
@@ -188,7 +188,7 @@
                     <div class="tab-pane fade" id="node-tab-log">
                         <div class="nd-health-head">
                             <h3 class="sm-hsum-title">Node log
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The node's own last 200 log lines. Lines from a running file also appear in that job's log here."><i class="bi bi-info-circle"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The node's last 200 log lines. Lines from a file it is working on also appear in that job's log."><i class="bi bi-info-circle"></i></button>
                             </h3>
                             <button type="button" class="btn btn-sm btn-outline-secondary ms-auto" id="nodeLogRefresh">
                                 <i class="bi bi-arrow-clockwise me-1"></i>Refresh
@@ -203,7 +203,7 @@
                             <div class="sm-row2">
                                 <div class="sm-fld">
                                     <label class="sm-lab" for="nodeSetName">Name
-                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What this app calls the node in lists, workers and job logs."><i class="bi bi-info-circle"></i></button>
+                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Shown in lists, workers and job logs."><i class="bi bi-info-circle"></i></button>
                                     </label>
                                     <input type="text" class="form-control" id="nodeSetName" autocomplete="off">
                                 </div>
@@ -223,7 +223,7 @@
                                 </div>
                                 <div class="sm-fld">
                                     <span class="sm-lab">Enabled
-                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Off = no work goes to this node and it isn't checked. Its settings stay."><i class="bi bi-info-circle"></i></button>
+                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="When off, no work goes to this node and it is not checked."><i class="bi bi-info-circle"></i></button>
                                     </span>
                                     <div class="form-check form-switch mb-0">
                                         <input type="checkbox" role="switch" class="form-check-input" id="nodeSetEnabled">
@@ -239,7 +239,7 @@
                         <section class="sm-sec">
                             <div class="sm-sec-h">Remove</div>
                             <div class="sm-dz">
-                                <div class="sm-dz-text"><b>Remove this node</b><span class="sm-hint">The node itself keeps running; this app stops using it.</span></div>
+                                <div class="sm-dz-text"><b>Remove this node</b><span class="sm-hint">The node keeps running. This app stops using it.</span></div>
                                 <button type="button" class="btn btn-sm btn-outline-danger" id="nodeRemove"><i class="bi bi-trash me-1"></i>Remove</button>
                             </div>
                             <div class="sm-warnline bad d-none" id="nodeRemoveResult" role="alert"></div>
@@ -260,13 +260,13 @@
 </div>
 
 <template id="infoNodesWhatTpl">
-    <p>A <strong>worker</strong> node lends its GPU or CPU: this app hands it one heavy step of a file (frames, loudness, intro or credits detection) and gets the result back. It never gets a server token or writes anything outside its own temp folder.</p>
-    <p>A <strong>Plex database</strong> node runs where Plex runs (also on Windows) and opens Plex's database for Intro &amp; Credits, chapter thumbnails, loudness and Library Health counts. It replaces the separate Plex helper.</p>
-    <p>One machine can do both.</p>
+    <p>A <strong>worker node</strong> lends its GPU or CPU: this app hands it one heavy step of a file (frames, loudness, or Intro &amp; Credits detection) and gets the result back. It gets no server token and writes nothing outside its own temp folder.</p>
+    <p>A <strong>Plex database node</strong> runs where Plex runs (also on Windows) and opens Plex's database for Intro &amp; Credits, chapter thumbnails, loudness and Library Health counts.</p>
+    <p>One machine can be both.</p>
 </template>
 <template id="infoNodeTestAccessTpl">
     <p>Test access takes 3 real files from each library and asks the node whether it sees each one at the mapped path with the same size and modified time.</p>
-    <p>A mapping that's wrong is found here, with the exact path tried, instead of showing up later as a failed file.</p>
+    <p>A wrong mapping shows up here with the exact path tried, not later as a failed file.</p>
 </template>
 
 <script src="{{ url_for('static', filename='js/nodes.js') }}"></script>
