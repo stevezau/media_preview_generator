@@ -300,6 +300,32 @@ def test_unavailable_or_mismatched_api_analysis_is_retryable(served, change):
     with pytest.raises(PublishError) as caught:
         db.verify_streams([expected])
     assert caught.value.state is Capability.UNREACHABLE
+    assert str(caught.value).startswith("Couldn't confirm the loudness in Plex: Plex ")
+    assert "audio track 1" in str(caught.value) and str(caught.value).endswith("checked again on the next job.")
+
+
+def test_readback_names_a_plex_that_did_not_answer(served):
+    db, server, expected, _, _ = served
+    server._connect.return_value.query.side_effect = lambda path: (_ for _ in ()).throw(ConnectionError("down"))
+    db._identity_proven_at = time.monotonic()
+    with pytest.raises(PublishError) as caught:
+        db.verify_streams([expected])
+    assert caught.value.state is Capability.UNREACHABLE
+    assert "Plex didn't answer (ConnectionError)" in str(caught.value)
+
+
+@pytest.mark.parametrize("flag", ["0", "1"])
+def test_readback_accepts_either_normalization_flag_on_a_silent_track(served, flag):
+    """Plex 1.43.6 serves canNormalizeLoudness="0" for a track whose loudness is -inf: it can't level silence."""
+    from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+
+    db, _, expected, _, audio = served
+    fields = decode_extra_data(expected.extra_data)[0]
+    for key, value in (("loudness", "-inf"), ("peak", "-inf"), ("gainOffset", "inf")):
+        audio.set(key, value)
+        fields[f"ln:{key}"] = value
+    audio.set("canNormalizeLoudness", flag)
+    db.verify_streams([expected._replace(extra_data=encode_extra_data(fields))])
 
 
 def test_readback_requires_measurements_and_stream_to_be_present(served):

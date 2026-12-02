@@ -134,6 +134,8 @@ def test_exact_version_and_each_audio_stream(authed_client, film, native):
         ({"canNormalizeLoudness": "0"}, "partial"),
         ({"canNormalizeLoudness": "weird"}, "partial"),
         ({"loudness": "-inf", "peak": "-inf", "gainOffset": "inf"}, "available"),
+        ({"loudness": "-inf", "peak": "-inf", "gainOffset": "inf", "canNormalizeLoudness": "0"}, "available"),
+        ({"loudness": "-inf", "peak": "-inf", "gainOffset": "inf", "canNormalizeLoudness": "weird"}, "partial"),
     ],
 )
 def test_native_values_states_and_json_safety(authed_client, film, native, change, state):
@@ -145,7 +147,7 @@ def test_native_values_states_and_json_safety(authed_client, film, native, chang
         assert stream["true_peak_dbtp"] is None
     if change.get("loudness") == "Infinity":
         assert stream["integrated_lufs"] is None
-    if change.get("loudness") == "-inf":
+    if change.get("loudness") == "-inf" and state == "available":
         assert (stream["integrated_lufs"], stream["true_peak_dbtp"], stream["gain_offset_db"]) == (
             "-inf",
             "-inf",
