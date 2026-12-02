@@ -58,16 +58,15 @@ Media Preview Generator makes Plex, Emby and Jellyfin preview thumbnails on your
 ## How it works
 
 1. **A new file arrives.** Sonarr, Radarr, Tdarr or the media server itself sends a webhook when a file lands, to the URL the Automation page gives it. Scheduled scans and a hand-picked list work too.
-2. **It finds every server with that file.** The path Sonarr reports is mapped to the path the container sees. Then every Plex, Emby and Jellyfin library that holds the file is found.
-3. **One decode per file.** FFmpeg decodes the video on the GPU and tone-maps HDR. The GPU can be in another machine. If one GPU can't decode a file, your other GPUs try it, then the CPU.
-4. **Each server gets its own format.** A BIF in the Plex config folder, a BIF next to the video for Emby, trickplay tiles for Jellyfin. Then each server is told to pick them up.
-5. **It waits for slow servers.** A server that hasn't indexed the new file yet is tried again after 1, 2, 5, 15 and 60 minutes by default. Files whose previews are current are skipped next time.
+2. **Your GPU makes the previews.** FFmpeg reads the file once on the GPU and tone-maps HDR, however many servers hold it. If one GPU can't decode a file, your other GPUs try it, then the CPU. The GPU can be in another machine.
+3. **Each server gets its previews.** The app finds each Plex, Emby and Jellyfin library that holds the file, writes that server's own format and tells the server to pick it up.
+4. **It waits for slow servers.** A server that hasn't indexed the new file yet is tried again after 1, 2, 5, 15 and 60 minutes by default. Files whose previews are current are skipped next time.
 
 ## Features
 
 - **GPU first, CPU when needed.** NVIDIA, Intel and AMD on Linux; NVIDIA on Windows through WSL2. GPUs in other machines join as worker nodes. A file one GPU can't decode goes to your other GPUs first, then the CPU.
 - **Starts per file.** Sonarr, Radarr, Sportarr, Tdarr, FileFlows, Plex, Emby and Jellyfin webhooks, or any JSON with a path. A new episode gets its previews without waiting for a nightly task.
-- **One decode, every server.** With Plex and Jellyfin on the same library, each file is read once and both servers get their own output.
+- **Plex chapter thumbnails and loudness.** Chapter thumbnails fill Plex's chapter menu. Loudness analysis measures each file's audio so Plex can even out volume. Both need Plex 1.43.4 to 1.43.6 and are off until you turn them on.
 - **Skips what's already done.** Previews already made are skipped. Plex previews are found again after a remount or a move. A file that was replaced, such as a quality upgrade from Radarr, is redone.
 - **Says why previews don't show.** Setup Health checks each server's settings, explains the ones that stop previews appearing, and offers to fix them one library at a time.
 - **Skip Intro and Skip Credits.** Finds intros and end credits from the file's chapters, online skip databases, the season's theme song or the credit roll itself, then sends the markers to every server. When it isn't sure, it sends nothing.
