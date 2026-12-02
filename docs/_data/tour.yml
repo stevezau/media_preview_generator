@@ -10,7 +10,7 @@
   alt: "The Automation page's *arr apps card with Sonarr, Radarr and Sportarr tabs, a Publish to which server? choice and the Sonarr webhook URL"
   path: /automation
   width: 1070
-  height: 600
+  height: 578
 - title: It finds every server with that file
   body: >-
     The path Sonarr reports is mapped to the path the container sees. Then every Plex, Emby and

@@ -3042,7 +3042,7 @@ class TestGetVulkanInfoAPI:
         assert "Intel UHD Graphics 770" in warning
         assert "Your GPUs:" in warning
         assert "Docker Compose:" in warning
-        assert "two paths are independent" in warning
+        assert "Your NVIDIA card keeps handling video decoding either way" in warning
         # Case B must not imply the NVIDIA-only workaround list.
         assert "Pure NVIDIA hosts" not in warning
 
