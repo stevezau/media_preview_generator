@@ -265,46 +265,6 @@
     }
   }
 
-  /* ------------------------------------------------------------ count-up */
-
-  /* The real number is the text already in the HTML; this only replays it from
-     zero the first time the strip is scrolled into view, and puts the original
-     string back at the end so nothing depends on the arithmetic coming out
-     right. Nothing is blanked before the first frame runs, either: a tab that is
-     backgrounded mid-animation stops getting frames, and a strip of zeroes is a
-     worse answer than no animation. */
-  var counters = document.querySelectorAll("[data-countup]");
-  if (counters.length && !reduceMotion && "IntersectionObserver" in window) {
-    var countUp = function (el) {
-      var final = el.textContent;
-      var target = parseInt(final, 10);
-      if (!(target > 0)) return; /* nothing to count towards */
-      var started = null;
-      var tick = function (now) {
-        if (started === null) started = now;
-        var t = Math.min(1, (now - started) / 900);
-        var eased = 1 - Math.pow(1 - t, 3);
-        el.textContent = t < 1 ? String(Math.round(target * eased)) : final;
-        if (t < 1) window.requestAnimationFrame(tick);
-      };
-      window.requestAnimationFrame(tick);
-    };
-
-    var countObserver = new IntersectionObserver(
-      function (entries, obs) {
-        entries.forEach(function (entry) {
-          if (!entry.isIntersecting) return;
-          obs.unobserve(entry.target);
-          countUp(entry.target);
-        });
-      },
-      { threshold: 0.6 },
-    );
-    counters.forEach(function (el) {
-      countObserver.observe(el);
-    });
-  }
-
   /* The Getting Started chooser narrows the reader's route through the complete guide. It links
      to existing sections and never attempts to synthesize a container command. */
   var setupHost = document.getElementById("setup-host");

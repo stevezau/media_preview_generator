@@ -3,12 +3,11 @@
 # group of three would break grid--trio's even-rows layout (see main.css's .grid--trio comment).
 - name: Plex
   note: >-
-    Needs Plex Pass on the server, and for viewers (or their Plex Home); the app runs on the Plex
-    machine, or next to it through a Plex database node (also for Plex on Windows).
+    Plex Pass on the server and for viewers. The app runs on the Plex machine, or uses a Plex
+    database node.
 - name: Jellyfin
   note: >-
-    Jellyfin 10.11 or 12.0 with the Media Preview Bridge plugin (the one trickplay uses).
+    Jellyfin 10.11 or 12.0 with the Media Preview Bridge plugin.
 - name: Emby
   note: >-
-    Emby 4.9 or 4.10 with the Media Preview Bridge for Emby plugin; Skip Intro needs Emby
-    Premiere, Skip Credits doesn't.
+    Emby 4.9 or 4.10 with the Media Preview Bridge for Emby plugin. Skip Intro needs Emby Premiere.

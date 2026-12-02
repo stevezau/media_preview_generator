@@ -1711,7 +1711,7 @@ class TestTheGuide:
         assert [label for label in labels if f"**{label}**" not in section] == []
 
     @pytest.mark.parametrize(
-        "page", ["multi-server.md", "faq.md", "jellyfin-trickplay-gpu.md", "plex-preview-thumbnails-slow.md"]
+        "page", ["multi-server.md", "faq.md", "jellyfin-trickplay-gpu.md", "plex-preview-thumbnails-gpu.md"]
     )
     def test_every_page_offering_another_machine_links_remote_nodes(self, page):
         assert "(remote-nodes.md)" in (self.DOCS / page).read_text(encoding="utf-8")

@@ -4,7 +4,7 @@
 # is tested. Tdarr and FileFlows post {"file_path": ...} to /api/webhooks/custom, so they aren't named.
 - value: "1"
   label: decode per file
-  note: Several servers hold the same file? It is read once, and each server gets its own format.
+  note: A file held by several servers is read once. Each server gets its own format.
   source: fact
 - value: "3"
   label: media servers
