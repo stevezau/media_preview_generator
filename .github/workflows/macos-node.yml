@@ -232,7 +232,7 @@ jobs:
           cp tests/fixtures/media/black_120s.mkv "$RUNNER_TEMP/tv/Proof Show/Season 01/Proof Show - S01E01.mkv"
           python nodes/standalone/real_plex_proof.py --node "http://127.0.0.1:$PORT" --media-dir "$RUNNER_TEMP/tv" \
             --plex-sqlite "$PLEX_SQLITE" --plex-db "$data/$DB_RELATIVE" --plex-token-file "$data/.LocalAdminToken"
-      - name: Plex's data moved to another disk (LocalAppDataPath), the node following it
+      - name: Plex's data moved to another disk behind a symlink, the node following it
         run: |
           set -euo pipefail
           # shellcheck source=/dev/null
@@ -240,10 +240,14 @@ jobs:
           stop_plex
           hdiutil create -size 300m -fs APFS -volname PlexData "$RUNNER_TEMP/plexdata.dmg" >/dev/null
           hdiutil attach "$RUNNER_TEMP/plexdata.dmg" >/dev/null
-          defaults write com.plexapp.plexmediaserver LocalAppDataPath /Volumes/PlexData
-          killall cfprefsd 2>/dev/null || true
-          data="/Volumes/PlexData/Plex Media Server"
+          # Plex for macOS has no setting for its data folder: a moved one is a symlink from the default place.
+          # A fresh folder there, so the proof makes its library again.
+          data="$HOME/Library/Application Support/Plex Media Server"
+          rm -rf "$data"
+          mkdir "/Volumes/PlexData/Plex Media Server"
+          ln -s "/Volumes/PlexData/Plex Media Server" "$data"
           first_start "$data"
+          [[ -f "/Volumes/PlexData/Plex Media Server/$DB_RELATIVE" ]] || { echo "::error::Plex didn't follow the symlink"; exit 1; }
           "$NODE_PACKAGE/install.sh" --port "$PORT"
           mkdir -p "/Volumes/PlexData/tv/Proof Show/Season 01"
           cp tests/fixtures/media/black_120s.mkv "/Volumes/PlexData/tv/Proof Show/Season 01/Proof Show - S01E01.mkv"

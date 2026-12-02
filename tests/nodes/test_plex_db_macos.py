@@ -174,9 +174,17 @@ class TestPlexsPreferences:
             home / "Library" / "Application Support" / "Plex Media Server"
         )
 
-    def test_a_moved_data_folder_is_followed(self, home, tmp_path):
-        _write_prefs(home, {"LocalAppDataPath": str(tmp_path / "Volumes" / "Data")})
-        assert macplatform.default_plex_config_dir() == str(tmp_path / "Volumes" / "Data" / "Plex Media Server")
+    def test_a_data_folder_moved_behind_a_symlink_is_this_plex(self, home, tmp_path):
+        # Plex for macOS has no setting for another folder: a moved one is a symlink from the default place.
+        _write_prefs(home, {"ProcessedMachineIdentifier": MACHINE, "LocalAppDataPath": str(tmp_path / "ignored")})
+        moved = tmp_path / "Volumes" / "Data" / "Plex Media Server"
+        moved.mkdir(parents=True)
+        os.rmdir(macplatform.default_plex_config_dir())
+        os.symlink(moved, macplatform.default_plex_config_dir())
+        assert macplatform.default_plex_config_dir() == str(
+            home / "Library" / "Application Support" / "Plex Media Server"
+        )
+        assert macplatform.plex_machine_identifier(str(moved)) == MACHINE
 
     @pytest.mark.parametrize("fmt", [plistlib.FMT_BINARY, plistlib.FMT_XML])
     def test_the_machine_identifier_comes_from_the_plist(self, home, fmt):

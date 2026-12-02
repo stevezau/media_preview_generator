@@ -14,8 +14,6 @@ import os
 import plistlib
 
 PLEX_PREFS_DOMAIN = "com.plexapp.plexmediaserver"
-# Plex's hidden setting for a data folder moved off the default place: the folder "Plex Media Server" is made in.
-PLEX_DATA_PATH_KEY = "LocalAppDataPath"
 PLEX_MACHINE_ID_KEY = "ProcessedMachineIdentifier"
 
 
@@ -38,12 +36,11 @@ def _plex_pref(name: str) -> str | None:
 def default_plex_config_dir() -> str:
     """The "Plex Media Server" folder of the Plex that runs as this user.
 
-    ``~/Library/Application Support/Plex Media Server``, or the folder Plex's ``LocalAppDataPath`` preference names
-    when the user moved it there.
+    Always ``~/Library/Application Support/Plex Media Server``: Plex for macOS has no setting for another folder
+    (``LocalAppDataPath`` is Windows-only; macos-node.yml saw Plex ignore it). A folder moved to another disk is a
+    symlink left in this place, which every check here follows.
     """
-    moved = os.path.expanduser(_plex_pref(PLEX_DATA_PATH_KEY) or "")
-    base = moved or os.path.join(os.path.expanduser("~"), "Library", "Application Support")
-    return os.path.join(base, "Plex Media Server")
+    return os.path.join(os.path.expanduser("~"), "Library", "Application Support", "Plex Media Server")
 
 
 def plex_machine_identifier(plex_config_dir: str) -> str:

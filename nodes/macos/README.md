@@ -57,9 +57,9 @@ Add these to the install command.
 | `--port 9500` | Listens on another port. |
 | `--plex-config-dir "/Volumes/Data/Plex Media Server"` | Names Plex's config folder. |
 
-`--plex-config-dir`: you rarely need it. The node finds the folder from Plex's own preferences. Plex keeps its server id
-in those preferences, so for any other folder the node can't tell which Plex it belongs to and refuses loudness and
-chapter thumbnails.
+`--plex-config-dir`: you rarely need it. Plex for macOS always uses `~/Library/Application Support/Plex Media Server`,
+and the node does too. If you moved Plex's data to another disk with a symlink from that place, the node follows the
+symlink. For any other folder the node can't tell which Plex it belongs to and refuses loudness and chapter thumbnails.
 
 The node keeps its id, key, log and loudness undo record in
 `~/Library/Application Support/MediaPreviewGenerator/node` (`node.json`, `logs/node.log`, `loudness-writes.jsonl`). To
