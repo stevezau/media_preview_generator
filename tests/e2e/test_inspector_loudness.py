@@ -88,7 +88,7 @@ class TestLoudness:
     @pytest.mark.parametrize(
         ("state", "label", "note"),
         [
-            ("not_analysed", "Not analysed", "Plex has not reported loudness measurements."),
+            ("not_analysed", "Not analyzed", "Plex has not reported loudness measurements."),
             ("partial", "Partial measurements", "Plex reported only part of the measurement."),
             ("unavailable", "Couldn’t read loudness", "Could not read this file from Plex."),
             ("unsupported", "Unsupported", "Loudness is only supported on Plex."),

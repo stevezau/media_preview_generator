@@ -221,7 +221,7 @@ def is_path_excluded(
             except re.error:
                 logger.warning(
                     "Skipping an invalid exclude-paths regex: {!r}. The other exclude rules are still active. "
-                    "Open Settings → Exclude paths and either fix or delete this rule "
+                    "Open the Exclude paths tab of Edit server and either fix or delete this rule "
                     "(test regex syntax at regex101.com if unsure).",
                     value[:50],
                 )

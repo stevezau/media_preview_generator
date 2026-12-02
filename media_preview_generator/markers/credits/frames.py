@@ -571,13 +571,13 @@ def _gpu_misdecoded(command: list[str], stderr_file: BinaryIO, luma: bytes, chro
         listing = os.pread(stderr_file.fileno(), _STDERR_PEEK_BYTES, 0).decode("utf-8", "replace")
         found = _VIDEO_STREAM_RE.search(listing)
         if found is not None and found.group(1) == "h264" and _input_is_greyscale_h264(command):
-            return "the GPU decodes greyscale H.264 into the wrong colours"
+            return "the GPU decodes grayscale H.264 into the wrong colors"
     lost = _LOST_COLOUR_CHROMA_MAX
     if (
         int(np.max(np.frombuffer(chroma, dtype=np.uint8))) <= lost
         and int(np.max(np.frombuffer(luma, dtype=np.uint8))) <= lost
     ):
-        return "the GPU decoded this file's video without its colours"
+        return "the GPU decoded this file's video without its colors"
     return None
 
 

@@ -113,7 +113,7 @@ class TestRunProcessingRefusesMalformedWebhook:
         # silently-failing webhook job in the UI with no explanation.
         logged = " ".join(r.msg for r in loguru_caplog.records)
         assert "Refusing to run job as full library scan" in logged, logged
-        assert "webhook source" in logged, logged
+        assert "came from a webhook" in logged, logged
         # Pin that the SUT actually interpolates the source it received,
         # not a hard-coded literal or None. Without this, a refactor that
         # drops the ``getattr(config, "webhook_source", ...)`` call would

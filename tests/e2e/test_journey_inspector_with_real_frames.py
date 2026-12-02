@@ -168,7 +168,7 @@ class TestInspectorWithRealFrames:
 
         tiles = page.locator("#inspStrip .insp-tl-frame")
         expect(tiles).to_have_count(5, timeout=5000)
-        expect(page.locator("#inspFrameText")).to_have_text("preview frame 1 of 5 · one every 1 s")
+        expect(page.locator("#inspFrameText")).to_have_text("thumbnail 1 of 5 · one every 1 s")
         first = tiles.nth(0).locator("img")
         expect(first).to_have_attribute("src", re.compile(r"/api/bif/frame\?path=.*&index=0$"), timeout=3000)
 

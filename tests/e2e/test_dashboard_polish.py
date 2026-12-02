@@ -166,7 +166,7 @@ def test_worker_identity_and_open_file_survive_progress_and_status_updates(
     expect(preview.locator("[data-eta]")).to_have_text("3m 10s")
     workers[0].update(paused=True, retiring=True)
     page.evaluate("workers => updateWorkerStatuses(workers)", workers)
-    expect(preview.get_by_text("Paused · finishing after resume", exact=True)).to_be_visible()
+    expect(preview.get_by_text("Paused, then stops", exact=True)).to_be_visible()
     name_box = preview.locator("[data-name]").bounding_box()
     status_box = preview.locator("[data-status-badge]").bounding_box()
     assert name_box and status_box and status_box["y"] >= name_box["y"] + name_box["height"]

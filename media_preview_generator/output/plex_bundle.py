@@ -107,11 +107,10 @@ class PlexBundleAdapter(OutputAdapter):
             indexes_dir.mkdir(parents=True, exist_ok=True)
         except PermissionError as exc:
             logger.error(
-                "Cannot create Plex bundle folder at {}: permission denied. "
-                "Plex previews live under your Plex config folder — make sure that folder is "
-                "mounted read-write (not :ro in Docker), the path in Settings → Media Servers "
-                "matches your actual mount, and the user running this tool can write to it. "
-                "Original error: {}",
+                "Can't create {}: permission denied. Mount the Plex config folder read-write "
+                "(not :ro in Docker), check the path on the server's Connection tab, and check "
+                "that PUID and PGID can write to it. "
+                "Error: {}",
                 indexes_dir,
                 exc,
             )

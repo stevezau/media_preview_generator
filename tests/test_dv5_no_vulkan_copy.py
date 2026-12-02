@@ -31,7 +31,9 @@ def _assert_describes_wrong_colours(text: str) -> None:
     lowered = text.lower()
     assert not DIM.search(text), f"still says the thumbnails come out dim: {text!r}"
     assert "green overlay" not in lowered, f"still describes a green overlay: {text!r}"
-    assert "wrong colours" in lowered or "green and purple" in lowered, f"doesn't say the colours are wrong: {text!r}"
+    assert "wrong colours" in lowered or "wrong colors" in lowered or "green and purple" in lowered, (
+        f"doesn't say the colours are wrong: {text!r}"
+    )
 
 
 def _capture_logs(level: str = "DEBUG") -> tuple[list[str], int]:
@@ -119,7 +121,7 @@ class TestTheFixNamesOnlyTheGpusTheContainerHas:
         assert "/dev/dri" not in hit and "NVIDIA" not in hit, hit
         assert "  " not in hit, hit
         if device is not None:
-            assert "GPU device tuning in the dashboard says why each GPU can't use Vulkan" in hit, hit
+            assert "GPU device tuning says why each GPU can't use Vulkan" in hit, hit
 
 
 @pytest.mark.usefixtures("no_gpu_in_the_container")
@@ -375,7 +377,7 @@ class TestDashboardWarning:
 
         body = _nvidia_body_html("nvidia_icd_missing", _diag(icd_path=None, driver_version=driver_version), "RTX")
 
-        assert ("Most likely cause:</strong> a known regression" in body) is blames_regression, body
+        assert ("Most likely cause: a known regression" in body) is blames_regression, body
         assert ("upgrade your host NVIDIA driver" in body) is blames_regression, body
         assert "nvidia-container-toolkit#1559" in body, body
         if driver_version:

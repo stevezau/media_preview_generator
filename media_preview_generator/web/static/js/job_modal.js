@@ -134,7 +134,7 @@ function _renderModalHeader(job) {
     const dialog = document.getElementById('logsModal');
     if (dialog) dialog.dataset.kind = job && ['intro_credits', 'loudness'].includes(job.kind) ? job.kind : 'previews';
     if (!job) {
-        headerEl.innerHTML = '<h5 class="modal-title mb-0">Job Details</h5>';
+        headerEl.innerHTML = '<h5 class="modal-title mb-0">Job details</h5>';
         return;
     }
     const cfg = job.config || {};
@@ -174,9 +174,8 @@ function _renderModalHeader(job) {
         const rmax = cfg.retry_max_attempts || 5;
         const totalRuns = ra + 1;
         let runsLabel = ra
-            ? totalRuns + ' run' + (totalRuns === 1 ? '' : 's')
-                + ' · 1 original + ' + ra + ' retr' + (ra === 1 ? 'y' : 'ies')
-            : '1 run · original only';
+            ? totalRuns + ' attempts · 1 original + ' + ra + ' retr' + (ra === 1 ? 'y' : 'ies')
+            : '1 attempt · original only';
         if (_chainRetryIsWaiting(job, cfg)) runsLabel += ' · retry ' + (cfg.retry_attempt || 0) + ' scheduled';
         chips.push('<span class="ov-tag">'
             + '<i class="bi bi-arrow-clockwise" aria-hidden="true"></i>' + escapeHtml(runsLabel)
@@ -264,7 +263,7 @@ function _renderModalContext(job) {
     const add = (label, value) => rows.push('<div><dt>' + label + '</dt><dd>' + escapeHtml(String(value)) + '</dd></div>');
     const processed = Number(progress.processed_items) || 0;
     const total = Number(progress.total_items) || 0;
-    const filesText = total ? processed.toLocaleString() + ' of ' + total.toLocaleString() + ' processed' : processed.toLocaleString() + ' processed · total not reported';
+    const filesText = total ? processed.toLocaleString() + ' of ' + total.toLocaleString() + ' processed' : processed.toLocaleString() + ' processed · total unknown';
     add('Files', filesText + _filesBreakdownSuffix(job));
     add('Priority', ({1: 'High', 2: 'Normal', 3: 'Low'})[job.priority] || 'Not recorded');
     const requested = cfg.webhook_paths || cfg.file_paths;
@@ -401,8 +400,7 @@ async function onOperatorRetryNow() {
         _updateOperatorActions(refreshed);
     } catch (err) {
         console.error('retry-now failed:', err);
-        const msg = (err && err.message) ? err.message : 'Retry-now request failed';
-        showToast('Error', msg, 'danger');
+        showFailure('retry now', err);
     } finally {
         if (btn) { btn.disabled = false; btn.classList.remove('disabled'); }
     }
@@ -424,8 +422,8 @@ async function onOperatorRetryNow() {
 
 async function onOperatorCancelChain() {
     if (!_logsModalJobId) return;
-    if (!await appConfirm('Cancel this retry chain? Any pending back-off timer will be dropped and in-flight attempts will receive a cancellation signal.',
-        { title: 'Cancel retry chain', confirmText: 'Cancel chain', cancelText: 'Keep running' })) {
+    if (!await appConfirm('Stop retrying this file? Any attempt running now is cancelled.',
+        { title: 'Stop retrying', confirmText: 'Stop retrying', cancelText: 'Keep going' })) {
         return;
     }
     const btn = document.getElementById('opActionCancelChain');
@@ -440,7 +438,7 @@ async function onOperatorCancelChain() {
         _updateOperatorActions(refreshed);
     } catch (err) {
         console.error('cancel-chain failed:', err);
-        showToast('Error', (err && err.message) ? err.message : 'Cancel request failed', 'danger');
+        showFailure('stop retrying', err);
     } finally {
         if (btn) { btn.disabled = false; btn.classList.remove('disabled'); }
     }
@@ -521,7 +519,7 @@ async function showLogsModal(jobId) {
         try {
             targetJob = await apiGet('/api/jobs/' + encodeURIComponent(targetId));
         } catch (error) {
-            if (opening === _modalOpenSequence) showToast('Job unavailable', error.message || 'Could not load this job. Try again.', 'danger');
+            if (opening === _modalOpenSequence) showFailure('load this job', error);
             return;
         }
         if (opening !== _modalOpenSequence) return;
@@ -778,7 +776,7 @@ async function refreshLogs() {
             logsContent.innerHTML = [
                 '<div class="alert alert-info mb-0" role="alert">',
                 '<i class="bi bi-info-circle me-2"></i>',
-                'Log file was cleared due to log retention policy.',
+                'Logs for this job were removed by log retention.',
                 '</div>'
             ].join('');
             if (lineCountEl) lineCountEl.textContent = '';
@@ -790,7 +788,7 @@ async function refreshLogs() {
             _rawLogs = [];
             _logsLoadedOffset = 0;
             _logsKnownCount = 0;
-            logsContent.innerHTML = '<span class="text-muted">No logs available yet...</span>';
+            logsContent.innerHTML = '<span class="text-muted">This job has not logged anything yet.</span>';
             if (lineCountEl) lineCountEl.textContent = '';
             _updateEarlierLogsButton();
             return;
@@ -823,7 +821,7 @@ async function refreshLogs() {
     } catch (error) {
         console.error('Failed to load logs:', error);
         if (_logsTargetId() === targetId && _rawLogs.length === 0) {
-            document.getElementById('logsContent').innerHTML = '<span class="text-danger">Could not load logs.</span>';
+            document.getElementById('logsContent').innerHTML = '<span class="text-danger">Couldn\'t load logs. Use Refresh to try again.</span>';
         }
     }
 }
@@ -1104,13 +1102,13 @@ function _renderAttemptOption(a, max) {
     if (a.is_originating && !a.id) {
         // Sentinel — disabled pill, no value, can't be selected.
         return '<button type="button" class="btn btn-sm btn-outline-secondary disabled" disabled'
-            + ' title="Run 1 (original dispatch) is no longer available — likely cleaned by retention policy">'
-            + '<i class="bi bi-slash-circle me-1"></i>Run 1 (deleted)</button>';
+            + ' title="Attempt 1 was removed by log retention.">'
+            + '<i class="bi bi-slash-circle me-1"></i>Attempt 1 (deleted)</button>';
     }
     if (a.placeholder) {
         return '<button type="button" class="btn btn-sm btn-outline-secondary disabled" disabled'
             + ' title="Cleared from history">'
-            + '<i class="bi bi-slash-circle me-1"></i>Run ' + runOrdinal + ' (deleted)</button>';
+            + '<i class="bi bi-slash-circle me-1"></i>Attempt ' + runOrdinal + ' (deleted)</button>';
     }
     const pendingChips = _renderPendingServerChips(a.pending_servers);
     const pendingTip = _pendingServerTooltipSuffix(a.pending_servers);
@@ -1118,14 +1116,14 @@ function _renderAttemptOption(a, max) {
     let tooltip;
     if (a.is_originating) {
         label = '<i class="bi bi-play-fill me-1"></i>1';
-        tooltip = 'Run 1 (original dispatch) · ' + a.status + durSuffix + pendingTip;
+        tooltip = 'Attempt 1 (original) · ' + a.status + durSuffix + pendingTip;
     } else {
         // ``bi-arrow-clockwise`` glyph tells the operator this is a retry
         // firing, not the original. The ordinal is the run number
         // (1-based across the chain), so a retry pill rendered as
         // ``↻ 2`` reads as "run 2, which is retry #1".
         label = '<i class="bi bi-arrow-clockwise me-1"></i>' + runOrdinal;
-        tooltip = 'Run ' + runOrdinal + ' of ' + maxRuns
+        tooltip = 'Attempt ' + runOrdinal + ' of ' + maxRuns
             + ' (retry #' + a.retry_attempt + ') · ' + a.status + durSuffix + pendingTip;
     }
     return '<button type="button" class="btn btn-sm ' + clsBase + ' attempts-pill"'
@@ -1193,9 +1191,9 @@ function _renderChainStateChip(chainId) {
     const isLoudness = job.kind === 'loudness';
     const _infoIcon = isLoudness ? '' : ' <button type="button" class="info-icon btn btn-link p-0 ms-1 align-baseline"'
         + ' data-explain-template="' + _tplId + '"'
-        + ' data-explain-title="Why this file is auto-retrying"'
-        + ' title="Why this file is being tried again."'
-        + ' aria-label="About retry chain"'
+        + ' data-explain-title="Why this file is retrying"'
+        + ' title="Why this file is being retried."'
+        + ' aria-label="About retries"'
         + ' style="color: inherit;">'
         + '<i class="bi bi-info-circle"></i></button>';
     if (status === 'completed') {
@@ -1203,10 +1201,10 @@ function _renderChainStateChip(chainId) {
         chip.classList.add(hasWarning ? 'bg-warning' : 'bg-success');
         if (hasWarning) chip.classList.add('text-dark');
         _setChainChipHtml(chip, '<i class="bi bi-check2-circle me-1"></i>'
-            + (hasWarning ? 'Completed with warnings' : 'Chain completed') + _infoIcon);
+            + (hasWarning ? 'Completed with warnings' : 'Completed') + _infoIcon);
     } else if (status === 'failed') {
         chip.classList.add('bg-danger');
-        _setChainChipHtml(chip, '<i class="bi bi-exclamation-circle me-1"></i>Chain failed' + _infoIcon);
+        _setChainChipHtml(chip, '<i class="bi bi-exclamation-circle me-1"></i>Failed' + _infoIcon);
     } else if (status === 'cancelled') {
         chip.classList.add('bg-secondary');
         _setChainChipHtml(chip, '<i class="bi bi-slash-circle me-1"></i>Cancelled' + _infoIcon);
@@ -1293,7 +1291,7 @@ async function _loadAttemptsDropdown(chainId) {
         const data = await apiGet('/api/jobs/' + encodeURIComponent(chainId) + '/attempts');
         const attempts = data.attempts || [];
         if (attempts.length === 0) {
-            wrap.innerHTML = '<small class="text-muted">No attempts yet — showing chain status</small>';
+            wrap.innerHTML = '<small class="text-muted">No attempts yet.</small>';
             _logsModalAttemptId = null;
             _renderChainStateChip(chainId);
             refreshLogs();
@@ -1335,7 +1333,7 @@ async function _loadAttemptsDropdown(chainId) {
         refreshLogs();
     } catch (error) {
         console.error('Failed to load attempts:', error);
-        wrap.innerHTML = '<small class="text-danger">Could not load attempts — see console.</small>';
+        wrap.innerHTML = '<small class="text-danger">Couldn\'t load attempts. Reload the page to try again.</small>';
         const chip = document.getElementById('attemptsHint');
         if (chip) { chip.className = 'badge attempts-state-chip d-none'; chip.textContent = ''; }
         _logsModalAttemptId = null;
@@ -1444,16 +1442,16 @@ function _renderRetryReasonSubtitle(attempts) {
         phrases.push(namesText + " hadn't made chapter thumbnails yet");
     }
     if (unresolvedAttempts > 0) {
-        phrases.push("path(s) couldn't be resolved by any server");
+        phrases.push("some paths couldn't be matched to any server");
     }
     if (staleAttempts > 0) {
-        phrases.push("file(s) were missing on disk");
+        phrases.push("some files were missing on disk");
     }
     if (nodeFailedAttempts > 0) {
-        phrases.push("a node couldn't run file(s)");
+        phrases.push("a node couldn't run some files");
     }
     if (failedAttempts > 0) {
-        phrases.push("file(s) failed");
+        phrases.push("some files failed");
     }
 
     if (phrases.length === 0) return hide();
@@ -1609,16 +1607,16 @@ function clearLogSearch() {
 async function copyLogs() {
     const text = _rawLogs.length > 0 ? _rawLogs.join('\n') : '';
     if (!text.trim()) {
-        showToast('Warning', 'No logs to copy', 'warning');
+        showToast('Nothing to copy', 'This job has no logs yet.', 'warning');
         return;
     }
-    await copyToClipboard(text, 'Logs copied to clipboard', 'Failed to copy logs');
+    await copyToClipboard(text, 'Logs copied to clipboard');
 }
 
 async function downloadLogs() {
     const targetId = _logsTargetId();
     if (!targetId) {
-        showToast('Warning', 'No logs to download', 'warning');
+        showToast('Nothing to download', 'This job has no logs yet.', 'warning');
         return;
     }
 
@@ -1626,7 +1624,7 @@ async function downloadLogs() {
         const data = await apiGet(`/api/jobs/${targetId}/logs`);
         const allLines = data.logs || [];
         if (allLines.length === 0) {
-            showToast('Warning', 'No logs to download', 'warning');
+            showToast('Nothing to download', 'This job has no logs yet.', 'warning');
             return;
         }
         const text = allLines.join('\n');
@@ -1641,7 +1639,7 @@ async function downloadLogs() {
         URL.revokeObjectURL(url);
     } catch (error) {
         console.error('Failed to download logs:', error);
-        showToast('Error', 'Failed to download logs', 'danger');
+        showFailure('download logs', error);
     }
 }
 
@@ -1765,7 +1763,7 @@ function _configureFileView() {
         if (index === 0) { cell.textContent = requested ? 'Requested path' : 'File'; cell.colSpan = requested ? 5 : 1; }
     });
     const search = document.getElementById('fileResultsSearch');
-    search.placeholder = requested ? 'Search requested paths...' : 'Search files...';
+    search.placeholder = requested ? 'Search requested paths' : 'Search files';
     search.setAttribute('aria-label', requested ? 'Search requested paths' : 'Search files');
 }
 
@@ -1799,7 +1797,7 @@ function _renderRequestedPaths(data) {
             + escapeHtml(path) + '</code></details></td></tr>';
     }).join('') : '<tr><td colspan="5" class="text-body-secondary text-center">No matching requested paths</td></tr>';
     document.getElementById('fileResultsCount').textContent = page.length
-        ? 'Showing ' + (offset + 1).toLocaleString() + '–' + (offset + page.length).toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString() + ' requested paths'
+        ? 'Showing ' + (offset + 1).toLocaleString() + ' to ' + (offset + page.length).toLocaleString() + ' of ' + _fileFilteredCount.toLocaleString() + ' requested paths'
         : '0 of ' + _fileTotal.toLocaleString() + ' requested paths match';
     renderFilePagination();
 }
@@ -1883,7 +1881,7 @@ async function refreshFileResults() {
         document.getElementById('fileResultsCount').textContent = '';
         document.getElementById('filePaginationFooter').classList.add('d-none');
         document.getElementById('fileResultsBody').innerHTML =
-            '<tr><td colspan="5" class="text-body-secondary text-center">Could not load ' + (requested ? 'requested paths' : 'file results') + '. '
+            '<tr><td colspan="5" class="text-body-secondary text-center">Couldn\'t load ' + (requested ? 'requested paths' : 'file results') + '. '
             + '<button type="button" class="btn btn-sm btn-outline-secondary" onclick="refreshFileResults()">Try again</button></td></tr>';
     }
 }
@@ -1902,9 +1900,9 @@ function renderFileResultsTable(files) {
 
     var start = (_filePage - 1) * _filePerPage + 1;
     var end = start + files.length - 1;
-    var label = 'Showing ' + start + '\u2013' + end + ' of ' + _fileFilteredCount.toLocaleString();
+    var label = 'Showing ' + start + ' to ' + end + ' of ' + _fileFilteredCount.toLocaleString();
     if (_fileFilteredCount !== _fileTotal) label += ' (' + _fileTotal.toLocaleString() + ' in list)';
-    if (_fileListTruncated) label += ' \u2014 ' + _fileProcessedTotal.toLocaleString() + ' items processed';
+    if (_fileListTruncated) label += ' (' + _fileProcessedTotal.toLocaleString() + ' items processed)';
     countEl.textContent = label;
 
     // Intro & Credits pills name each server's status: several servers can end differently for one file.
@@ -1979,11 +1977,11 @@ function _renderFileServerNotes(servers, showMessages) {
                 chapterText += ' (' + Math.max(0, Math.floor(chapter.completed))
                     + '/' + Math.floor(chapter.total) + ')';
             }
-            var artifactText = (s.name || 'Server') + ': Scrubber: '
+            var artifactText = (s.name || 'Server') + ': Previews: '
                 + (bifReady ? 'Ready' : (_fileOutcomeMeta(bifStatus).label || 'Incomplete'))
-                + '; Chapters: ' + chapterText;
+                + '; Chapter thumbnails: ' + chapterText;
             if (chapter.message && chapter.status !== 'ready' && chapter.status !== 'none') {
-                artifactText += ' — ' + chapter.message;
+                artifactText += ': ' + chapter.message;
             }
             var artifactCls = chapter.status === 'failed' ? 'text-danger-emphasis'
                 : (chapter.status === 'pending' || chapter.status === 'waiting') ? 'text-warning-emphasis' : 'text-muted';
@@ -2059,7 +2057,7 @@ function _renderFileServerPills(servers, showStatus) {
             ? MARKERS_NOT_IN_LIBRARY_LABEL
             : chapterTip || (showStatus && s.message && !MARKERS_ROUTINE_MESSAGE.test(s.message) && s.message)
                 || meta.label || status || '';
-        var title = tip ? (escapeHtml(label) + ' \u2014 ' + escapeHtml(tip)) : escapeHtml(label);
+        var title = tip ? (escapeHtml(label) + ': ' + escapeHtml(tip)) : escapeHtml(label);
         html += '<span class="badge me-1 ' + cls + '"' + dim + ' title="' + title + '">'
             + escapeHtml(label) + (showStatus && status ? ' \u00b7 ' + escapeHtml(meta.label) : '') + '</span>';
     }
@@ -2082,11 +2080,11 @@ function renderFilePagination() {
 
     var start = (_filePage - 1) * _filePerPage + 1;
     var end = Math.min(_filePage * _filePerPage, _fileFilteredCount);
-    var base = _fileFilteredCount ? 'Showing ' + start + '\u2013' + end + ' of ' + _fileFilteredCount.toLocaleString() : '0 matches';
+    var base = _fileFilteredCount ? 'Showing ' + start + ' to ' + end + ' of ' + _fileFilteredCount.toLocaleString() : '0 matches';
     if (_fileView === 'requested') base += ' requested paths';
     if (_fileListTruncated) {
         base += ' files in list (' + _fileProcessedTotal.toLocaleString()
-             +  ' items processed \u2014 list truncated for performance)';
+             +  ' items processed, list truncated)';
     }
     info.textContent = base;
 

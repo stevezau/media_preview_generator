@@ -7,7 +7,7 @@
     <select id="settingsMobileSection" class="form-select" aria-label="Settings section">
         <option value="{{ base }}section-workers">Workers</option>
         <option value="{{ url_for('main.nodes_page') }}"{% if here == 'nodes' %} selected{% endif %}>Nodes</option>
-        <option value="{{ base }}section-worker-quiet-hours">Global pause schedule</option>
+        <option value="{{ base }}section-worker-quiet-hours">Pause schedule</option>
         <option value="{{ base }}section-processing">Processing options</option>
         <option value="{{ base }}section-markers">Intro &amp; Credits</option>
         <option value="{{ base }}section-logging">Logging</option>

@@ -359,7 +359,7 @@ def _run_command(
             preexec_fn=preexec,
         )
     except OSError as exc:
-        raise LoudnessError(f"Could not start ffmpeg analysing {name}: {exc.strerror or type(exc).__name__}") from exc
+        raise LoudnessError(f"Could not start ffmpeg analyzing {name}: {exc.strerror or type(exc).__name__}") from exc
     stderr_chunks: list[bytes] = []
     readers = [
         threading.Thread(target=read_progress, args=(proc.stdout, on_progress), daemon=True, name="loudness-progress"),
@@ -382,7 +382,7 @@ def _run_command(
                     raise LoudnessTimeout(f"Loudness analysis of {name} timed out after {timeout_s:.0f} s") from None
     except BaseException:
         proc.kill()
-        what = f"ffmpeg analysing loudness of {name}"
+        what = f"ffmpeg analyzing loudness of {name}"
         if _join_readers(readers):
             kill_and_collect(proc, what=what, reaper_name=REAPER, wait_s=KILL_WAIT_S)
         else:
@@ -404,7 +404,7 @@ def _run_command(
         )
 
         error = _extract_ffmpeg_error_summary(text.splitlines()) or text.strip()[-200:]
-        message = f"ffmpeg exited {proc.returncode} analysing {name} {description}: {error}"
+        message = f"ffmpeg exited {proc.returncode} analyzing {name} {description}: {error}"
         if any(hint in text for hint in _NO_DECODER_HINTS):
             raise LoudnessNoDecoder(message)
         if _FORMAT_CHANGED_HINT in text:

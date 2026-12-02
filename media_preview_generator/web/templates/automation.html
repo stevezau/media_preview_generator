@@ -22,7 +22,7 @@
                     <a class="nav-link" href="#section-webhooks-sonarr-radarr"><i class="bi bi-download me-2"></i>*arr apps</a>
                     <a class="nav-link" href="#section-webhooks-custom"><i class="bi bi-plug me-2"></i>Custom (Tdarr / scripts)</a>
                     <a class="nav-link" href="#section-webhooks-settings"><i class="bi bi-sliders me-2"></i>Settings</a>
-                    <a class="nav-link" href="#section-webhooks-activity"><i class="bi bi-clock-history me-2"></i>Webhook Activity</a>
+                    <a class="nav-link" href="#section-webhooks-activity"><i class="bi bi-clock-history me-2"></i>Webhook activity</a>
                 </div>
 
                 <!-- Schedules group -->
@@ -32,8 +32,8 @@
                 </button>
                 <div id="sidebar-schedules-links" class="d-none">
                     <a class="nav-link" href="#section-schedules-overview"><i class="bi bi-info-circle me-2"></i>Overview</a>
-                    <a class="nav-link" href="/settings#section-worker-quiet-hours"><i class="bi bi-moon-stars me-2"></i>Global pause schedule</a>
-                    <a class="nav-link" href="#section-schedules-list"><i class="bi bi-calendar-event me-2"></i>All Schedules</a>
+                    <a class="nav-link" href="/settings#section-worker-quiet-hours"><i class="bi bi-moon-stars me-2"></i>Pause schedule</a>
+                    <a class="nav-link" href="#section-schedules-list"><i class="bi bi-calendar-event me-2"></i>All schedules</a>
                 </div>
             </div>
         </nav>
@@ -44,7 +44,7 @@
         <nav id="automationMobileNav" class="automation-mobile-nav" aria-label="Automation sections">
             <button type="button" data-automation-mobile-target="triggers" aria-current="page">Triggers</button>
             <button type="button" data-automation-mobile-target="schedules">Schedules</button>
-            <button type="button" data-automation-mobile-target="quiet-hours">Global pause</button>
+            <button type="button" data-automation-mobile-target="quiet-hours">Pause schedule</button>
         </nav>
         <div id="automationMobileFeedback" class="automation-mobile-feedback form-text" aria-live="polite">Showing Triggers</div>
         <header class="page-header">
@@ -53,7 +53,7 @@
                     <i class="bi bi-broadcast me-2" id="automationHeadingIcon"></i>
                     <span id="automationHeadingText">Triggers</span>
                 </h1>
-                <p class="page-subtitle mb-0" id="automationSubtitle">Instant updates when new media appears.</p>
+                <p class="page-subtitle mb-0" id="automationSubtitle">Start a job as soon as new media appears.</p>
             </div>
             <div class="page-actions">
                 <span class="pill ok header-pill" id="automationWebhookPill"><i class="bi bi-check-circle-fill"></i> Webhooks on</span>
@@ -92,11 +92,11 @@
         if (which === 'schedules') {
             icon.className = 'bi bi-calendar-event me-2';
             text.textContent = 'Schedules';
-            if (subtitle) subtitle.textContent = 'Schedule job starts and optional stops. Configure worker availability in Settings.';
+            if (subtitle) subtitle.textContent = 'Start jobs on a schedule, with an optional stop time. Set when workers are available in Settings.';
         } else {
             icon.className = 'bi bi-broadcast me-2';
             text.textContent = 'Triggers';
-            if (subtitle) subtitle.textContent = 'Instant updates when new media appears.';
+            if (subtitle) subtitle.textContent = 'Start a job as soon as new media appears.';
         }
     }
 

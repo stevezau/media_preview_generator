@@ -512,7 +512,7 @@ class MediaServer(ABC):
                 try:
                     if os.path.exists(old):
                         logger.debug(
-                            "Deleted-path nudge: skipping {!r} — still exists on disk.",
+                            "Deleted-path nudge: skipping {!r}: still exists on disk.",
                             old,
                         )
                         continue

@@ -822,7 +822,7 @@ NO_NODE_REFUSAL = NodeRefusal(
 # Waits: the job's next run opens the database through the server's new choice.
 REPOINTED_REFUSAL = NodeRefusal(
     "This server's Plex database node was changed in Edit → Connection after this job started, so this job sends "
-    "nothing more through the old one. The next run uses the new choice.",
+    "nothing more through the old one. The next job uses the new choice.",
     Capability.AGENT_UNAVAILABLE,
     AGENT_UNREACHABLE,
     waits=True,

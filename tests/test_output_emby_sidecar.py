@@ -290,7 +290,7 @@ class TestPublishWriteDenied:
         exc, messages = self._publish_with_open_error(tmp_path, monkeypatch, errno.EACCES)
 
         assert exc.errno == errno.EACCES
-        hint = next((m for m in messages if "Emby preview file" in m), None)
+        hint = next((m for m in messages if "Emby preview next to the video" in m), None)
         assert hint is not None, f"no Emby permission hint logged: {messages}"
         assert "permission denied" in hint
         assert "read-write" in hint
@@ -323,7 +323,7 @@ class TestPublishWriteDenied:
         finally:
             logger.remove(sink_id)
 
-        assert not [m for m in messages if "Emby preview file" in m], messages
+        assert not [m for m in messages if "Emby preview next to the video" in m], messages
 
 
 def _temp_name(sidecar: Path) -> str:

@@ -165,5 +165,5 @@ def test_default_empty_queue_explains_how_to_find_finished_jobs(queue_view) -> N
     page, app_url, _ = queue_view
     page.route("**/api/jobs?**", lambda route: _fulfill_json(route, {"jobs": [], "total": 0, "page": 1, "pages": 1}))
     page.goto(f"{app_url}/")
-    expect(page.locator("#jobQueue")).to_contain_text("Nothing queued")
-    expect(page.locator("#jobQueue")).to_contain_text("All jobs and history")
+    expect(page.locator("#jobQueue")).to_contain_text("Nothing pending")
+    expect(page.locator("#jobQueue")).to_contain_text("open the All tab to see past jobs")

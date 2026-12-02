@@ -212,7 +212,7 @@ class TestSignOutPage:
         with client.session_transaction() as sess:
             sess["authenticated"] = True
         text = client.get("/logout").get_data(as_text=True)
-        assert "You'll need your token" in text
+        assert "You'll need your access token" in text
 
 
 NAMESPACES = pytest.mark.parametrize("namespace", ["/jobs", "/logs"])

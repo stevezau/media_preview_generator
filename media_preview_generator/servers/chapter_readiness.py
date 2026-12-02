@@ -36,7 +36,7 @@ def chapter_readiness_section(
     except Exception as exc:
         logger.debug("Chapter readiness probe failed for {} ({})", server.id, type(exc).__name__)
         ready = False
-        reason = "Could not check chapter registration. Check the Plex connection and try Setup Health again."
+        reason = "Couldn't check chapter thumbnails. Check the Plex connection, then check Setup Health again."
 
     registration: dict[str, Any] = {
         "id": "chapter_registration",
@@ -44,10 +44,10 @@ def chapter_readiness_section(
         "docs_anchor": "chapter-thumbnails",
         "tooltip": "Checks the local Plex database or the chosen Plex database node without changing it.",
         "explanation": (
-            "<p>This app writes chapter JPEGs and updates the image references on Plex's existing chapters. "
-            "It does not create chapters or change their timing.</p>"
-            "<p>The database must be local to the writer and belong to this Plex server. "
-            "When Plex runs on another machine, choose a Plex database node beside it. "
+            "<p>This app adds chapter thumbnails to the chapters Plex already has. It doesn't create chapters "
+            "or change their timing.</p>"
+            "<p>The Plex database must be on the same machine as the app that writes to it and belong to this "
+            "Plex server. When Plex runs on another machine, choose a Plex database node beside it. "
             "Intro &amp; Credits can stay off.</p>"
         ),
         "ok": ready,
@@ -69,7 +69,7 @@ def chapter_readiness_section(
     known = isinstance(mode, str) and mode in NATIVE_MODES
     native_off = known and mode == "never"
     if not known:
-        label = "Could not check Plex's chapter setting"
+        label = "Couldn't check Plex's chapter setting"
         native_reason = "Check Plex Settings → Library → Generate chapter thumbnails."
     elif native_off:
         label = "Plex's own chapter generation is off"
@@ -87,14 +87,13 @@ def chapter_readiness_section(
         "docs_anchor": "chapter-thumbnails",
         "tooltip": "Plex's server-wide Generate chapter thumbnails setting.",
         "explanation": (
-            "<p>This is separate from Plex's video preview thumbnail setting. Both scheduled modes "
-            "let Plex generate chapter images itself. Never disables that automatic work; "
-            "it does not switch off this app's chapter generation.</p>"
-            "<p>This check does not change Plex settings. A change in Plex affects all its libraries.</p>"
+            "<p>Plex's Generate chapter thumbnails setting lets Plex make chapter images itself. Set it to "
+            "Never so Plex doesn't repeat this app's work. It doesn't affect this app's chapter thumbnails.</p>"
+            "<p>This check changes nothing in Plex. A change you make in Plex applies to all its libraries.</p>"
         ),
         "ok": native_off,
         "severity": "recommended",
-        "current": NATIVE_MODES[cast(str, mode)] if known else "Unable to verify",
+        "current": NATIVE_MODES[cast(str, mode)] if known else "Couldn't check",
         "recommended": "Never",
         "reason": native_reason,
         "actions": {},

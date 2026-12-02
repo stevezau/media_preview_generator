@@ -57,7 +57,7 @@ class TestSaveRefusals:
     def test_a_path_outside_every_server_library_is_refused(self, client, servers, tmp_path):
         resp = _save(client, str(tmp_path / "outside.mkv"), [{"type": "intro", "start_ms": 0, "end_ms": 5_000}])
         assert resp.status_code == 400
-        assert resp.get_json()["error"] == "Path is not a file inside any server library"
+        assert resp.get_json()["error"] == "That path isn't a file in any server library."
 
     def test_an_unknown_server_id_is_a_404(self, client, servers):
         resp = client.post(

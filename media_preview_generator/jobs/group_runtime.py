@@ -126,7 +126,7 @@ def admission_capacity(kind: str) -> int | None:
 def mark_admission_wait(manager, job_id: str, kind: str) -> None:
     """Explain worker-capacity admission separately from the start-up slot limit."""
     label = {"loudness": "loudness", "intro_credits": "Intro & Credits", "previews": "preview"}.get(kind, kind)
-    message = f"Queued — waiting for {label} worker capacity"
+    message = f"Queued: waiting for {label} worker capacity"
     manager.update_progress(job_id, current_item=message)
     manager.note_slot_wait(job_id)
     job = manager.get_job(job_id)
@@ -224,16 +224,16 @@ def capacity_wait_message(capacity: dict) -> str:
     """Explain resource waiting separately from the start-up gate."""
     reason = capacity.get("reason")
     if reason == "hardware":
-        return "Waiting for configured hardware — check the worker group's device"
+        return "Waiting for configured hardware: check the worker group's device"
     if reason == "node_unavailable":
         detail = capacity.get("detail")
-        return f"Waiting for a node — {detail}" if detail else "Waiting for a node to come back"
+        return f"Waiting for a node: {detail}" if detail else "Waiting for a node to come back"
     if reason == "off_hours":
         opening = capacity.get("next_opening")
         if not opening:
             return "Waiting for worker availability"
         return f"Waiting for worker availability until {_opening_text(opening)}"
-    return "Waiting for worker configuration — add or enable a compatible worker group"
+    return "Waiting for worker configuration: add or enable a compatible worker group"
 
 
 def wait_for_capacity(manager, job_id: str, kind: str, cancel_check, pause_check=None) -> bool:

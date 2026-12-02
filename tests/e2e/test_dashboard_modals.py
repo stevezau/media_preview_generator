@@ -572,7 +572,7 @@ class TestJobModalSlowPathNote:
 
     _TAIL = (
         "further apart than your 6-second thumbnail interval. "
-        "A longer interval (the default is 10 seconds) lets more files take the fast path."
+        "A longer thumbnail interval lets more files take the fast path."
     )
 
     def _open(self, page: Page, progress: dict) -> None:
@@ -591,13 +591,13 @@ class TestJobModalSlowPathNote:
         self._open(dashboard_page, {"slow_path_files": 3, "slow_path_interval": 6})
         note = dashboard_page.locator("#jobSlowPathNote .alert-info")
         expect(note).to_have_text(
-            "3 files needed a full decode, which is much slower: their built-in snapshot frames are " + self._TAIL
+            "3 files were much slower to process: their built-in snapshot frames are " + self._TAIL
         )
 
     def test_single_file_uses_the_singular_wording(self, dashboard_page: Page) -> None:
         self._open(dashboard_page, {"slow_path_files": 1, "slow_path_interval": 6})
         expect(dashboard_page.locator("#jobSlowPathNote .alert-info")).to_have_text(
-            "1 file needed a full decode, which is much slower: its built-in snapshot frames are " + self._TAIL
+            "1 file was much slower to process: its built-in snapshot frames are " + self._TAIL
         )
 
     @pytest.mark.parametrize("progress", [{}, {"slow_path_files": 0, "slow_path_interval": 6}])

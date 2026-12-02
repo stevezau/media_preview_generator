@@ -49,7 +49,7 @@ def load_auth_config() -> dict:
         except (OSError, json.JSONDecodeError) as e:
             logger.warning(
                 "Could not read the saved authentication config at {} ({}: {}). "
-                "A new auth token will be generated on first use — your previous token (and anything that "
+                "A new auth token will be generated on first use: your previous token (and anything that "
                 "still has it stored, like Plex/Sonarr/Radarr webhook configs) will stop working until "
                 "you re-paste the new one. Set WEB_AUTH_TOKEN as an env var to make the token fixed.",
                 AUTH_FILE,
@@ -69,7 +69,7 @@ def save_auth_config(config: dict) -> None:
     except OSError as e:
         logger.error(
             "Could not save the authentication config to {} ({}: {}). "
-            "Token changes will not survive a restart — check the config directory is writable "
+            "Token changes will not survive a restart: check the config directory is writable "
             "(Docker: confirm volume mount permissions and PUID/PGID). "
             "The web UI will keep working with the current in-memory token until then.",
             AUTH_FILE,
@@ -145,7 +145,7 @@ def regenerate_token() -> str:
     env_token = _env_token()
     if env_token:
         logger.warning(
-            "Token regeneration was requested but ignored — the token is being set by the "
+            "Token regeneration was requested but ignored: the token is being set by the "
             "WEB_AUTH_TOKEN environment variable, which always wins. "
             "To regenerate, unset WEB_AUTH_TOKEN (remove it from your docker-compose / docker run "
             "command) and restart the container, then try again."
@@ -439,7 +439,7 @@ def log_token_on_startup() -> None:
     """
     if is_auth_external():
         logger.warning("=" * 60)
-        logger.warning("AUTH_METHOD=external — built-in authentication DISABLED")
+        logger.warning("AUTH_METHOD=external: built-in authentication DISABLED")
         logger.warning("Ensure a reverse proxy, VPN, or other external")
         logger.warning("mechanism is protecting access to this application.")
         logger.warning("=" * 60)
@@ -447,7 +447,7 @@ def log_token_on_startup() -> None:
 
     if get_auth_method() == AUTH_METHOD_PROXY:
         logger.info("=" * 60)
-        logger.info("AUTH_METHOD=proxy — your reverse proxy signs users in")
+        logger.info("AUTH_METHOD=proxy: your reverse proxy signs users in")
         logger.info(
             "A request is signed in when it carries the {} header with AUTH_PROXY_SECRET and a {} header.",
             _proxy_header_name("AUTH_PROXY_SECRET_HEADER", DEFAULT_PROXY_SECRET_HEADER),
@@ -466,7 +466,7 @@ def log_token_on_startup() -> None:
         saved = _saved_token()
         if saved and saved != token:
             logger.warning(
-                "A different token is also saved in {} — it is being IGNORED while "
+                "A different token is also saved in {}: it is being IGNORED while "
                 "WEB_AUTH_TOKEN is set. Unset WEB_AUTH_TOKEN to use the saved token instead.",
                 AUTH_FILE,
             )

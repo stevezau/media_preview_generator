@@ -31,7 +31,7 @@ class PlexAuth {
 
         if (!response.ok) {
             const error = await response.json();
-            throw new Error(error.error || 'Failed to create PIN');
+            throw new Error(error.error || "Couldn't start Plex sign-in. Check that this app can reach plex.tv.");
         }
 
         return response.json();
@@ -47,7 +47,7 @@ class PlexAuth {
 
         if (!response.ok) {
             const error = await response.json();
-            throw new Error(error.error || 'Failed to check PIN');
+            throw new Error(error.error || "Couldn't check Plex sign-in. Try again.");
         }
 
         return response.json();
@@ -87,14 +87,14 @@ class PlexAuth {
                 // Check if timeout exceeded
                 if (Date.now() - startTime > this.pollTimeout) {
                     this.cleanup();
-                    reject(new Error('Authentication timed out'));
+                    reject(new Error('Plex sign-in timed out. Start again.'));
                     return;
                 }
 
                 // Check if popup was closed
                 if (this.popup && this.popup.closed) {
                     this.cleanup();
-                    reject(new Error('Authentication cancelled'));
+                    reject(new Error('Plex sign-in cancelled'));
                     return;
                 }
 
@@ -164,7 +164,7 @@ class PlexAuth {
         } catch (error) {
             console.error('Plex auth error:', error);
 
-            if (error.message === 'Authentication cancelled') {
+            if (error.message === 'Plex sign-in cancelled') {
                 this.onCancel();
             } else {
                 this.onError(error);
@@ -198,7 +198,7 @@ class PlexServerManager {
 
         if (!response.ok) {
             const error = await response.json();
-            throw new Error(error.error || 'Failed to get servers');
+            throw new Error(error.error || "Couldn't list your Plex servers. Try again.");
         }
 
         const data = await response.json();
@@ -220,7 +220,7 @@ class PlexServerManager {
         });
 
         if (!response.ok) {
-            let detail = `HTTP ${response.status}`;
+            let detail = `This app answered with an error (HTTP ${response.status}).`;
             try {
                 const body = await response.json();
                 if (body.error) detail = body.error;
@@ -269,7 +269,7 @@ class SettingsManager {
 
         if (!response.ok) {
             const error = await response.json();
-            throw new Error(error.error || 'Failed to get settings');
+            throw new Error(error.error || "Couldn't load the settings. Try again.");
         }
 
         return response.json();
@@ -292,7 +292,7 @@ class SettingsManager {
 
         if (!response.ok) {
             const error = await response.json();
-            throw new Error(error.error || 'Failed to save settings');
+            throw new Error(error.error || "Couldn't save the settings. Try again.");
         }
 
         return response.json();
@@ -323,7 +323,7 @@ class SetupManager {
 
         if (!response.ok) {
             const error = await response.json();
-            throw new Error(error.error || 'Failed to get setup state');
+            throw new Error(error.error || "Couldn't load your setup progress. Try again.");
         }
 
         return response.json();
@@ -347,7 +347,7 @@ class SetupManager {
 
         if (!response.ok) {
             const error = await response.json();
-            throw new Error(error.error || 'Failed to save setup state');
+            throw new Error(error.error || "Couldn't save your setup progress. Try again.");
         }
 
         return response.json();
@@ -368,7 +368,7 @@ class SetupManager {
 
         if (!response.ok) {
             const error = await response.json();
-            throw new Error(error.error || 'Failed to complete setup');
+            throw new Error(error.error || "Couldn't finish setup. Try again.");
         }
 
         return response.json();

@@ -124,7 +124,7 @@ def test_expanded_results_keep_counts_issues_and_current_activity(
     expect(button).to_have_attribute("aria-expanded", "true")
     details = page.locator(f"#job-detail-{job['id']}")
     for text in [
-        "Results recorded so far",
+        "Results so far",
         "Current activity",
         "Home Plex",
         "Home Jellyfin",

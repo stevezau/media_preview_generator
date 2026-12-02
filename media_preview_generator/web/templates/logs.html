@@ -10,9 +10,8 @@
 <div class="log-page">
     <header class="page-header log-heading">
         <div>
-            <div class="log-crumb">Tools › Logs</div>
             <h1 class="page-title">Logs</h1>
-            <p class="page-subtitle mb-0">Live app messages. Filter by level, source or text.</p>
+            <p class="page-subtitle mb-0">Live messages from this app. Filter by level, source or text.</p>
         </div>
         <div class="page-actions">
             <button type="button" class="log-ibtn danger" id="logClearBtn" aria-label="Clear log buffer" title="Clear log buffer"><i class="bi bi-trash"></i></button>
@@ -30,7 +29,7 @@
 
         <div class="log-search">
             <i class="bi bi-search log-search-icon" aria-hidden="true"></i>
-            <input type="text" id="logSearch" placeholder="Filter logs..." aria-label="Search log messages" autocomplete="off">
+            <input type="text" id="logSearch" placeholder="Filter logs" aria-label="Search log messages" autocomplete="off">
             <span class="log-search-inline">
                 <button type="button" id="logSearchRegex" title="Toggle regex mode" aria-label="Toggle regex mode">.*</button>
                 <button type="button" id="logSearchClear" title="Clear search" aria-label="Clear search"><i class="bi bi-x-lg"></i></button>
@@ -50,9 +49,9 @@
             </div>
         </div>
 
-        <!-- Right-side status group: server-side level, visible-line count and one live/connection pill. -->
+        <!-- Right-side status group: app log level, visible-line count and one live/connection pill. -->
         <div class="log-status">
-            <span id="serverLevelBadge" class="log-pill" title="Server log level (change in Settings)">…</span>
+            <span id="serverLevelBadge" class="log-pill" title="App log level (change in Settings)">…</span>
             <span id="logCount" class="log-count">0 lines</span>
             <span class="log-pill warn" id="logConnPill">
                 <span id="liveIndicator">Connecting</span>
@@ -69,11 +68,11 @@
     <div class="log-scroll-wrap">
         <div id="logContainer" tabindex="0" aria-label="Log output">
             <button id="loadOlderBtn" type="button" class="log-fbtn">
-                <i class="bi bi-clock-history"></i>Load older...
+                <i class="bi bi-clock-history"></i>Load older
             </button>
             <div id="logPlaceholder" class="log-state">
                 <span class="log-tile"><i class="bi bi-terminal"></i></span>
-                <b>Loading log history...</b>
+                <b>Loading log history</b>
             </div>
             <div id="logNoMatch" class="log-state" hidden>
                 <span class="log-tile"><i class="bi bi-funnel"></i></span>
@@ -84,7 +83,7 @@
         </div>
 
         <button type="button" id="followPill" class="log-follow">
-            <i class="bi bi-arrow-down-short"></i> New logs — click to follow
+            <i class="bi bi-arrow-down-short"></i> New logs. Click to follow.
         </button>
 
         <div class="log-nav-btns">
@@ -197,12 +196,12 @@
 
     function applyServerLevel(level) {
         serverLevel = level;
-        serverLevelBadge.innerHTML = '<i class="bi bi-sliders"></i>Server: ' + escapeHtml(level);
+        serverLevelBadge.innerHTML = '<i class="bi bi-sliders"></i>App log level: ' + escapeHtml(level);
         const minRank = LEVEL_RANK[level] ?? 0;
         document.querySelectorAll('.log-level-btn').forEach(btn => {
             const rank = LEVEL_RANK[btn.dataset.level] ?? 0;
             btn.disabled = rank < minRank;
-            if (rank < minRank) btn.title = 'Not available — server log level is currently set to ' + level + '. Lower the log level in Settings to see this.';
+            if (rank < minRank) btn.title = 'Not available. The app log level is set to ' + level + '. Lower it in Settings to see these lines.';
             else btn.title = '';
         });
     }
@@ -287,7 +286,7 @@
     function showFollowPill() {
         followPill.style.display = 'inline-flex';
         followPill.innerHTML = '<i class="bi bi-arrow-down-short"></i> ' +
-            (newWhileAway > 0 ? newWhileAway + ' new — click to follow' : 'Click to follow');
+            (newWhileAway > 0 ? newWhileAway + ' new. Click to follow.' : 'Click to follow');
     }
 
     container.addEventListener('scroll', () => {
@@ -351,7 +350,7 @@
         const data = await loadHistory();
         if (placeholder) placeholder.remove();
         if (data.error) {
-            historyError = 'Log history could not be loaded. Retry, or choose a level again; live messages will reconnect automatically.';
+            historyError = 'Couldn\'t load log history. Retry or choose a level again. Live messages reconnect automatically.';
             historyRetry = async () => { clearLogContent(); following = true; await loadInitialHistory(); };
             showFeedback(historyError);
             return;
@@ -386,7 +385,7 @@
 
         const scrollBefore = container.scrollHeight;
         const data = await loadHistory(oldestTs);
-        historyError = data.error ? 'Older messages could not be loaded. Try Load older again.' : '';
+        historyError = data.error ? 'Couldn\'t load older messages. Try Load older again.' : '';
         historyRetry = () => loadOlderBtn.click();
 
         if (data.lines.length > 0) {
@@ -406,7 +405,7 @@
 
         loadOlderBtn.style.display = hasMore ? 'block' : 'none';
         loadOlderBtn.disabled = false;
-        loadOlderBtn.innerHTML = '<i class="bi bi-clock-history"></i>Load older...';
+        loadOlderBtn.innerHTML = '<i class="bi bi-clock-history"></i>Load older';
         loadingOlder = false;
         regroupLogs();
         applySearch();
@@ -495,7 +494,7 @@
         const q = searchInput.value;
         if (regexMode && q) {
             try { new RegExp(q, 'i'); }
-            catch { showFeedback('This regular expression is invalid. Correct it or turn off regex mode.'); return; }
+            catch { showFeedback('That regular expression is invalid. Fix it or turn off regex mode.'); return; }
         }
         let visible = 0;
         for (const line of container.querySelectorAll('.log-line')) {
@@ -574,7 +573,7 @@
     });
     function markCopied() {
         copyBtn.innerHTML = '<i class="bi bi-check2"></i>';
-        copyBtn.title = 'Copied!';
+        copyBtn.title = 'Copied';
         setTimeout(() => {
             copyBtn.innerHTML = '<i class="bi bi-clipboard"></i>';
             copyBtn.title = 'Copy visible logs to clipboard';

@@ -192,10 +192,10 @@ def job_names(jobs: list[PlexJob]) -> str:
 
 
 def window_text(settings: PlexJobSettings) -> str:
-    """Plex's maintenance window as ``2:00–5:00``; ``unknown hours`` when Plex didn't say."""
+    """Plex's maintenance window as ``2:00 to 5:00``; ``unknown hours`` when Plex didn't say."""
     if settings.window_start is None or settings.window_end is None:
         return "unknown hours"
-    return f"{settings.window_start}:00–{settings.window_end}:00"
+    return f"{settings.window_start}:00 to {settings.window_end}:00"
 
 
 def readiness_check(

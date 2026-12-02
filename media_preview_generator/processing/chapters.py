@@ -183,7 +183,7 @@ def _failure(exc: Exception, completed: int = 0, total: int = 0) -> ChapterOutco
         retryable = False
     message = str(exc)
     if isinstance(exc, PermissionError):
-        message = f"Cannot write or read chapter files: {exc}. Check the app user's access to the source and Plex Media folder."
+        message = f"Cannot write or read chapter files: {exc}. Check the app user's access to the source and the Plex config folder."
     return ChapterOutcome("waiting" if waiting else "failed", completed, total, redact_secrets(message), retryable)
 
 
@@ -603,7 +603,7 @@ def extract_chapter_frame(
     dv = is_dv_no_backward_compat(track.hdr_format, transfer)
     if dv:
         raise UnsupportedChapterFormatError(
-            "Chapter thumbnails do not yet support Dolby Vision without an HDR10/HLG base layer; scrubber previews are preserved."
+            "Chapter thumbnails do not yet support Dolby Vision without an HDR10/HLG base layer; previews are preserved."
         )
     hdr = is_hdr_transfer(transfer) or (track.hdr_format not in (None, "None", "") and not dv)
     local_config = copy.copy(config)
@@ -779,7 +779,7 @@ def publish_chapters(
         seek_failure: SeekFailure | None = None
         if index_defect:
             seek_failure = ChapterSourceCorruptionError(
-                f"{index_defect}; no source-verified scrubber frame is available for recovery. "
+                f"{index_defect}; no source-verified preview frame is available for recovery. "
                 "Automatic retries stopped for this source; replace or repair the media and retry."
             )
         elif any(entry.get("recovery") for entry in images.values()):
@@ -792,7 +792,7 @@ def publish_chapters(
             else:
                 failure_type = ChapterExtractionStalledError
             seek_failure = failure_type(
-                "Earlier chapter seeking failed on this source; no source-verified scrubber frame is available"
+                "Earlier chapter seeking failed on this source; no source-verified preview frame is available"
             )
         for chapter in plan.target.chapters:
             if cancel_check and cancel_check():
@@ -912,7 +912,7 @@ def publish_chapters(
         past_end = total - len(real_images)
         message = "Chapter thumbnails ready"
         if recovered:
-            message += f"; {recovered} recovered from lower-resolution scrubber previews"
+            message += f"; {recovered} recovered from lower-resolution previews"
         if past_end:
             message += (
                 f"; {past_end} chapter starts after the video ends and has no thumbnail"

@@ -78,7 +78,7 @@ def _parse(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--config-dir", default=os.environ.get("NODE_CONFIG_DIR") or node_config_dir(), help="the node's own folder"
     )
-    parser.add_argument("--plex-config-dir", default=os.environ.get("PLEX_CONFIG_DIR"), help="Plex's data folder")
+    parser.add_argument("--plex-config-dir", default=os.environ.get("PLEX_CONFIG_DIR"), help="Plex's config folder")
     parser.add_argument("--self-test", action="store_true", help="check the build has what the role needs, then exit")
     parser.add_argument(
         "--undo-loudness",
@@ -201,7 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     if not os.path.isdir(plex_dir):
         logger.warning(
-            "Plex's folder {} doesn't exist (yet); the node answers, but can't open Plex's database", plex_dir
+            "Plex's config folder {} doesn't exist. The node answers but can't open Plex's database. Pass --plex-config-dir with the right folder.",
+            plex_dir,
         )
 
     try:
@@ -214,7 +215,11 @@ def main(argv: list[str] | None = None) -> int:
         server.run()
     except OSError as exc:
         # Most often a second copy (the Run entry and a manual start): the port is already taken.
-        logger.error("Couldn't listen on {}: {}", _host_port(args.host, args.port), exc)
+        logger.error(
+            "Couldn't listen on {}: {}. Another copy of the node may already be running.",
+            _host_port(args.host, args.port),
+            exc,
+        )
         return 1
     except SystemExit as exc:
         logger.error("The node refused to start: {}", exc)

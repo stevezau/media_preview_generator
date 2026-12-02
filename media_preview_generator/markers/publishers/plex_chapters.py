@@ -333,7 +333,7 @@ class LocalChapters:
         media = self.folder / "Media"
         if media.is_symlink() and not media.is_dir():
             raise ChapterError(
-                "Plex's Media link target is missing or inaccessible. Mount its target on the chapter writer.",
+                "Plex's Media link target is missing or inaccessible. Mount its target on the machine that writes chapters (the Plex database node).",
                 state=Capability.MISCONFIGURED,
             )
         return media.resolve()

@@ -76,7 +76,7 @@ class TestCheckedFilm:
         expect(authed_page.locator("#inspTitle")).to_have_text("The Matrix")
         expect(authed_page.locator("#inspTitleSub")).to_have_text("1999")
         expect(authed_page.locator("#inspChips .insp-chip")).to_have_text(["Film", "2:16:18", "2160p Dolby Vision"])
-        expect(_tile(authed_page, "servers").locator(".insp-stat-title")).to_have_text("2 of 3 show ours")
+        expect(_tile(authed_page, "servers").locator(".insp-stat-title")).to_have_text("2 of 3 show this app's markers")
         expect(_tile(authed_page, "servers").locator(".insp-stat-sub")).to_have_text(
             "Plex keeps its own markers. Jellyfin and Emby have it."
         )
@@ -87,9 +87,9 @@ class TestCheckedFilm:
         expect(_tile(authed_page, "checked").locator(".insp-stat-sub")).to_have_text("No intro · credits found")
 
         timeline = authed_page.locator("#inspTimeline")
-        expect(timeline.locator(".insp-tl-range")).to_have_text("0:00 – 2:16:18")
+        expect(timeline.locator(".insp-tl-range")).to_have_text("0:00-2:16:18")
         expect(timeline.locator(".insp-tl-title .info-icon")).to_have_attribute(
-            "aria-label", re.compile(r"^Every preview frame in order, one every 2 s\.")
+            "aria-label", re.compile(r"^Every thumbnail in the preview, in order, one every 2 s\.")
         )
         # How to move around the strip is the ⓘ's detail, so the hover says "Click for more.".
         expect(timeline.locator(".insp-tl-title .info-icon")).to_have_class(re.compile(r"\binfo-icon-more\b"))
@@ -98,28 +98,28 @@ class TestCheckedFilm:
         )
         expect(authed_page.locator("#inspJumps button", has_text="No intro")).to_be_disabled()
         expect(authed_page.locator(".insp-lane-names .insp-lane-name")).to_have_text(
-            ["We found", "Plex", "Jellyfin", "Emby"]
+            ["Found by this app", "Plex", "Jellyfin", "Emby"]
         )
-        # "We found" needs no word of whose it is; each server's band says whose marker it shows.
+        # "Found by this app" needs no word of whose it is; each server's band says whose marker it shows.
         found = _lane(authed_page, "found").locator(".insp-band")
         expect(found).to_have_text(["Credits 2:09:25 → end"])
         expect(found).to_have_class(re.compile(r"\bis-ours\b"))
-        assert found.get_attribute("aria-label") == "We found: Credits 2:09:25 → end"
+        assert found.get_attribute("aria-label") == "Found by this app: Credits 2:09:25 → end"
         plex = _lane(authed_page, "plex-1").locator(".insp-band")
-        expect(plex).to_have_text(["Plex's own · Credits 2:08:00 – 2:08:30", "Plex's own · Credits 2:09:28 → end"])
+        expect(plex).to_have_text(["Plex's own · Credits 2:08:00-2:08:30", "Plex's own · Credits 2:09:28 → end"])
         expect(plex.first).to_have_class(re.compile(r"\bis-own\b"))
-        assert plex.first.get_attribute("aria-label") == "Plex's own · Credits 2:08:00 – 2:08:30"
-        assert plex.first.get_attribute("title") == "Plex's own · Credits 2:08:00 – 2:08:30"
+        assert plex.first.get_attribute("aria-label") == "Plex's own · Credits 2:08:00-2:08:30"
+        assert plex.first.get_attribute("title") == "Plex's own · Credits 2:08:00-2:08:30"
         jellyfin = _lane(authed_page, "jf-1").locator(".insp-band")
-        expect(jellyfin).to_have_text(["Ours · Credits 2:09:25 → end"])
+        expect(jellyfin).to_have_text(["This app · Credits 2:09:25 → end"])
         expect(jellyfin).to_have_class(re.compile(r"\bis-tint\b"))
-        assert jellyfin.get_attribute("aria-label") == "Jellyfin: Ours · Credits 2:09:25 → end"
-        assert jellyfin.get_attribute("title") == "Jellyfin: Ours · Credits 2:09:25 → end"
+        assert jellyfin.get_attribute("aria-label") == "Jellyfin: This app · Credits 2:09:25 → end"
+        assert jellyfin.get_attribute("title") == "Jellyfin: This app · Credits 2:09:25 → end"
         # The legend stays.
-        expect(authed_page.locator("#inspTimeline .insp-legend-item")).to_have_text(["ours", "a server's own"])
+        expect(authed_page.locator("#inspTimeline .insp-legend-item")).to_have_text(["this app", "a server's own"])
         # Opened on our credits: the strip's centre is the credits' start, with its flag and Plex's beside it.
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:26")
-        expect(authed_page.locator("#inspFrameText")).to_have_text("preview frame 3,884 of 4,089 · one every 2 s")
+        expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 3,884 of 4,089 · one every 2 s")
         expect(authed_page.locator("#inspNowTag")).to_have_text("Credits · Plex starts at 2:09:28")
         flags = authed_page.locator("#inspStrip .insp-edge-flag:visible")
         expect(flags).to_have_text(
@@ -265,12 +265,12 @@ class TestCheckedFilm:
         icon = authed_page.locator("#inspTimeline .insp-tl-title .info-icon")
         expect(icon).to_have_attribute(
             "aria-label",
-            "Every preview frame in order, one every 2 s. Each row below shows what that server gives viewers.",
+            "Every thumbnail in the preview, in order, one every 2 s. Each row below shows what that server gives viewers.",
         )
         # How to move around the strip is the ⓘ's detail (the app-wide ⓘ rule keeps the hover to what it is).
         icon.click()
         expect(authed_page.locator("#globalInfoBody")).to_have_text(
-            "Scroll or drag the strip, or click or drag along the bar above it to jump. Click a frame to see it large.",
+            "Drag the bar or the strip to jump. Click a thumbnail to enlarge it.",
             timeout=5000,
         )
 
@@ -311,7 +311,7 @@ class TestCheckedFilm:
         dialog = authed_page.locator("#inspFrameDialog")
         expect(dialog).to_be_visible()
         expect(authed_page.locator("#inspBigTime")).to_have_text("2:09:26")
-        expect(authed_page.locator("#inspBigText")).to_have_text("preview frame 3,884 of 4,089")
+        expect(authed_page.locator("#inspBigText")).to_have_text("thumbnail 3,884 of 4,089")
         expect(authed_page.locator("#inspBigTag")).to_have_text("Credits · Plex starts at 2:09:28")
         expect(authed_page.locator("#inspBigImg")).to_have_attribute("src", re.compile(r"&index=3883$"))
         authed_page.wait_for_function(
@@ -343,7 +343,7 @@ class TestCheckedFilm:
         authed_page.get_by_role("button", name="Forward 10 frames").click()
         expect(authed_page.locator("#inspNow")).to_have_text("2:16:16")
         authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img").click()
-        expect(authed_page.locator("#inspBigText")).to_have_text("preview frame 4,089 of 4,089")
+        expect(authed_page.locator("#inspBigText")).to_have_text("thumbnail 4,089 of 4,089")
         expect(authed_page.locator("#inspBigNext")).to_be_disabled()
         expect(authed_page.locator("#inspBigPrev")).to_be_enabled()
 
@@ -353,7 +353,7 @@ class TestLongFilm:
     def test_a_three_hour_film_keeps_only_the_frames_near_the_view(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page, _api_with(fx.long_film()))
         _open(authed_page, app_url, fx.LONG_FILM)
-        expect(authed_page.locator("#inspFrameText")).to_have_text("preview frame 5,251 of 5,400 · one every 2 s")
+        expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 5,251 of 5,400 · one every 2 s")
         tiles = authed_page.locator("#inspStrip .insp-tl-frame")
         expect(tiles.first).to_be_visible()
         assert tiles.count() <= 40
@@ -382,7 +382,7 @@ class TestNotChecked:
         api = fx.install(authed_page)
         _open(authed_page, app_url, fx.FILM)
 
-        expect(authed_page.locator("#inspRedetect")).to_have_text("Check intro & credits now")
+        expect(authed_page.locator("#inspRedetect")).to_have_text("Check Intro & Credits now")
         expect(authed_page.locator("#inspAdjust")).to_have_count(0)
         expect(_tile(authed_page, "servers").locator(".insp-stat-title")).to_have_text("Plex's own only")
         expect(_tile(authed_page, "found").locator(".insp-stat-title")).to_have_text("Not checked yet")
@@ -393,24 +393,24 @@ class TestNotChecked:
         expect(_lane(authed_page, "found")).to_have_text("Not checked yet")
         expect(_lane(authed_page, "found").locator(".insp-band")).to_have_count(0)
         expect(_lane(authed_page, "plex-1").locator(".insp-band")).to_have_text(
-            ["Plex's own · Credits 2:08:00 – 2:08:30", "Plex's own · Credits 2:09:28 → end"]
+            ["Plex's own · Credits 2:08:00-2:08:30", "Plex's own · Credits 2:09:28 → end"]
         )
         # Nothing of ours to jump to, and no "No intro" before anything was checked.
         expect(authed_page.locator("#inspJumps button")).to_have_text(["Plex2:08:00", "Plex2:09:28"])
         expect(authed_page.locator("#inspNow")).to_have_text("2:08:00")
         expect(authed_page.locator("#inspNowTag")).to_have_text("Plex's own credits here")
         card = authed_page.locator("#inspNotChecked")
-        expect(card.locator(".insp-card-heading")).to_have_text("Not checked by Intro & Credits yet")
+        expect(card.locator(".insp-card-heading")).to_have_text("Not checked yet")
         expect(card.locator(".insp-notchecked-text")).to_have_text(
             "Plex shows 2 credits markers of its own today, drawn in grey on the timeline. Checking the film decides "
-            "ours. With “Keep Plex's markers” on, Plex keeps its own either way."
+            "this app's markers. With “Keep Plex's markers” on, Plex keeps its own either way."
         )
         expect(authed_page.locator("#inspEvidence")).to_have_count(0)
         expect(authed_page.locator("#inspServersPill")).to_have_text("Not checked yet")
         fx.screenshot(authed_page, "05-not-checked")
 
         with authed_page.expect_response(lambda r: r.url.endswith("/api/markers/item/redetect")):
-            card.get_by_role("button", name="Check intro & credits now").click()
+            card.get_by_role("button", name="Check Intro & Credits now").click()
         assert api.redetects == [{"path": fx.FILM}]
 
 
@@ -426,7 +426,7 @@ class TestPreviewGaps:
 
         expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("No preview yet")
         expect(_tile(authed_page, "preview").locator(".insp-stat-sub")).to_have_text("Regenerate preview to make one")
-        expect(authed_page.locator("#inspFrameText")).to_have_text("no preview frame here")
+        expect(authed_page.locator("#inspFrameText")).to_have_text("no thumbnail here")
         tiles = authed_page.locator("#inspStrip .insp-tl-frame")
         expect(tiles.first.locator(".insp-tl-none")).to_have_text("No preview")
         expect(authed_page.locator("#inspStrip .insp-tl-img")).to_have_count(0)
@@ -456,7 +456,7 @@ class TestPreviewGaps:
         assert bar
         authed_page.mouse.click(bar["x"] + bar["width"] * 0.99, bar["y"] + 10)
         expect(authed_page.locator("#inspNow")).to_have_text(re.compile(r"^2:1[45]:"))
-        expect(authed_page.locator("#inspFrameText")).to_have_text("no preview frame here")
+        expect(authed_page.locator("#inspFrameText")).to_have_text("no thumbnail here")
         expect(authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-none")).to_have_text("No preview")
         fx.screenshot(authed_page, "14-partial-preview")
 
@@ -474,7 +474,7 @@ class TestServersMixed:
             "Plex keeps its own markers. Jellyfin couldn't be read just now. Emby gets it on the next job."
         )
         expect(authed_page.locator("#inspServersPill")).to_have_text("2 need attention")
-        expect(_lane(authed_page, "jf-1")).to_have_text("Couldn't read what it shows now")
+        expect(_lane(authed_page, "jf-1")).to_have_text("Couldn't read what this server shows")
         expect(_lane(authed_page, "emby-1")).to_have_text("Nothing yet · the next job adds credits 2:09:25 → end")
         expect(authed_page.locator(".insp-lane-name[data-lane='jf-1'] .insp-dot")).to_have_class(
             re.compile(r"\bis-bad\b")
@@ -483,7 +483,7 @@ class TestServersMixed:
             re.compile(r"\bis-wait\b")
         )
         jf = authed_page.locator("#inspServers .insp-server[data-server-id='jf-1']")
-        expect(jf.locator(".insp-server-shows")).to_have_text("Couldn't read what it shows now")
+        expect(jf.locator(".insp-server-shows")).to_have_text("Couldn't read what this server shows")
         expect(jf).to_contain_text("Couldn't read this server's Intro & Credits state (ConnectionError)")
         emby = authed_page.locator("#inspServers .insp-server[data-server-id='emby-1']")
         expect(emby.locator(".insp-server-shows")).to_have_text("Nothing yet · the next job adds credits 2:09:25 → end")
@@ -560,11 +560,11 @@ class TestEpisodeTimeline:
         expect(authed_page.locator("#inspNowTag")).to_have_text("Intro")
         expect(authed_page.locator("#inspJumps button")).to_have_text(["Intro2:45", "Credits24:59"])
         expect(_lane(authed_page, "found").locator(".insp-band")).to_have_text(
-            ["Intro 2:45 – 2:59", "Credits 24:59 → end"]
+            ["Intro 2:45-2:59", "Credits 24:59 → end"]
         )
         expect(_lane(authed_page, "found").locator(".insp-band").first).to_have_class(re.compile(r"\bis-intro\b"))
         expect(_lane(authed_page, "jf-1")).to_have_text(
-            "Nothing yet · the next job adds intro 2:45 – 2:59 and credits 24:59 → end"
+            "Nothing yet · the next job adds intro 2:45-2:59 and credits 24:59 → end"
         )
         authed_page.locator("#inspJumps button", has_text="Credits24:59").click()
         expect(authed_page.locator("#inspNow")).to_have_text("25:00")
@@ -606,17 +606,17 @@ class TestLengthUnknown:
         )
         expect(timeline.locator(".insp-tl-range")).to_have_text("818 frames")
         expect(timeline.locator(".insp-tl-title .info-icon")).to_have_attribute(
-            "aria-label", re.compile(r"^Every preview frame in order, by number\.")
+            "aria-label", re.compile(r"^Every thumbnail in the preview, in order, by number\.")
         )
         expect(authed_page.locator("#inspNow")).to_have_text("Frame 1")
         expect(authed_page.locator("#inspOvNow")).to_have_text("Frame 1")
-        expect(authed_page.locator("#inspFrameText")).to_have_text("preview frame 1 of 818")
+        expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 1 of 818")
         expect(authed_page.locator("#inspNowTag")).to_have_text("")
         times = authed_page.locator("#inspStrip .insp-tl-frame .insp-tl-time")
         expect(times.nth(0)).to_have_text("Frame 1")
         expect(times.nth(1)).to_have_text("Frame 2")
         first = authed_page.locator("#inspStrip .insp-tl-frame[data-index='0']")
-        expect(first.get_by_role("button", name="See frame 1 large")).to_be_visible()
+        expect(first.get_by_role("button", name="Enlarge thumbnail 1")).to_be_visible()
         expect(first.locator("img")).to_have_attribute("src", re.compile(r"^/api/bif/trickplay/frame\?.*&index=0&"))
         # No times, so nothing that needs one: no rows, edge lines, jump chips or time axis, and no Adjust.
         expect(authed_page.locator("#inspStrip .insp-lane")).to_have_count(0)
@@ -627,20 +627,20 @@ class TestLengthUnknown:
         expect(authed_page.locator("#inspAdjust")).to_have_count(0)
         expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("818 frames")
         expect(authed_page.locator("#inspNotChecked .insp-notchecked-text")).to_have_text(
-            "Plex shows 2 credits markers of its own today. Checking the film decides ours. With “Keep Plex's "
+            "Plex shows 2 credits markers of its own today. Checking the film decides this app's markers. With “Keep Plex's "
             "markers” on, Plex keeps its own either way."
         )
 
         authed_page.get_by_role("button", name="Forward 10 frames").click()
         expect(authed_page.locator("#inspNow")).to_have_text("Frame 11")
-        expect(authed_page.locator("#inspFrameText")).to_have_text("preview frame 11 of 818")
+        expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 11 of 818")
         fx.screenshot(authed_page, "23-length-unknown")
 
         authed_page.locator("#inspStrip .insp-tl-frame.is-now .insp-tl-img").click()
         dialog = authed_page.locator("#inspFrameDialog")
         expect(dialog).to_be_visible()
         expect(authed_page.locator("#inspBigTime")).to_have_text("Frame 11")
-        expect(authed_page.locator("#inspBigText")).to_have_text("preview frame 11 of 818")
+        expect(authed_page.locator("#inspBigText")).to_have_text("thumbnail 11 of 818")
         expect(authed_page.locator("#inspBigTag")).to_have_text("")
         expect(authed_page.locator("#inspBigImg")).to_have_attribute("src", re.compile(r"&index=10&"))
         authed_page.keyboard.press("ArrowRight")

@@ -287,7 +287,7 @@ def worker_group_payload(settings=None) -> dict:
                 {
                     "code": "no_eligible_workers",
                     "job_type": kind,
-                    "message": f"{labels[kind]} has no compatible worker hours outside global quiet hours. Add or enable a group and check its hours.",
+                    "message": f"{labels[kind]} has no compatible worker hours outside the Pause schedule. Add or enable a group and check its hours.",
                 }
             )
     gpu_peak, cpu_peak = configured_group_totals(groups)
@@ -427,7 +427,9 @@ def _scale_saved_member(group_id: str, member_id: str, delta: int) -> None:
         count = member["count"] + delta
         limit = MAX_CPU_WORKERS if member["resource"] == "cpu" else MAX_GPU_WORKERS
         if not 1 <= count <= limit:
-            raise ScaleRefused(f"A device needs 1\u2013{limit} workers. Remove it in Settings to use zero.", 400)
+            raise ScaleRefused(
+                f"A device needs 1 to {limit} workers. To use zero, remove it in Settings, Workers.", 400
+            )
         member["count"] = count
         settings.update_worker_groups(groups)
 

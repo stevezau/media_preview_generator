@@ -38,7 +38,7 @@
         </div>
         {% include '_worker_quiet_hours.html' %}
 
-        <!-- Processing Options -->
+        <!-- Processing options -->
         <div class="card section-card" id="section-processing">
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-speedometer2 sec-ico" aria-hidden="true"></i>
@@ -53,9 +53,9 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="incomingJobPriority" class="sr-title">Incoming job priority
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Priority for jobs started when new media lands: webhooks and Recently Added sweeps." data-explain-title="Incoming job priority" data-explain-template="infoIncomingPriorityTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Priority for jobs started when new media lands: webhooks and Recently added scans." data-explain-title="Incoming job priority" data-explain-template="infoIncomingPriorityTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">Webhook and Recently Added jobs. Leave on High so new imports jump the queue.</div>
+                        <div class="sr-hint">Webhook and Recently added jobs. High puts new imports first.</div>
                     </div>
                     <div class="sr-control">
                         <select class="form-select" id="incomingJobPriority">
@@ -68,10 +68,10 @@
 
                 <div class="setting-row">
                     <div class="sr-label">
-                        <label for="loudnessNiceLevel" class="sr-title">Loudness analysis nice level
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How much CPU loudness analysis gives way to previews and Intro &amp; Credits detection when the CPU is busy." data-explain-title="Loudness analysis nice level" data-explain-template="infoLoudnessNiceTpl"><i class="bi bi-info-circle"></i></button>
+                        <label for="loudnessNiceLevel" class="sr-title">Loudness analysis priority
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How much CPU loudness analysis gives way to previews and Intro &amp; Credits detection when the CPU is busy." data-explain-title="Loudness analysis priority" data-explain-template="infoLoudnessNiceTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">0–19. Higher lets previews and Intro &amp; Credits go first when the CPU is busy. Default 10.</div>
+                        <div class="sr-hint">0 to 19. Higher lets previews and Intro &amp; Credits go first when the CPU is busy. Default 10.</div>
                     </div>
                     <div class="sr-control">
                         <input type="number" class="form-control has-stepper" id="loudnessNiceLevel" min="0" max="19" step="1" value="10">
@@ -87,7 +87,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="webhookRetryCount" class="sr-title">Retry count
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How many times to retry if the media server hasn't indexed the file yet, or if a per-file failure is recoverable. 0 = no retries."><i class="bi bi-info-circle"></i></button>
+
                         </label>
                         <div class="sr-hint">Attempts before a job is marked failed. 0 disables retries.</div>
                     </div>
@@ -99,7 +99,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="webhookRetryDelay" class="sr-title">Initial retry delay
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Sets the pace of the retry schedule rather than one fixed wait." data-explain-title="Initial retry delay" data-explain-template="infoRetryDelayTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Scales the whole retry schedule." data-explain-title="Initial retry delay" data-explain-template="infoRetryDelayTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                         <div class="sr-hint">At 30 s, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h.</div>
                     </div>
@@ -114,7 +114,7 @@
                 <h3 class="settings-subheading"><i class="bi bi-bootstrap-reboot" aria-hidden="true"></i>Restart recovery
                     <button type="button" class="info-icon ms-1" tabindex="0"
                             data-bs-toggle="tooltip" data-bs-placement="top"
-                            title="What happens to in-flight jobs when the container restarts. Affects every job type, not just webhooks."><i class="bi bi-info-circle"></i></button>
+                            title="What happens to interrupted jobs when the app restarts."><i class="bi bi-info-circle"></i></button>
                 </h3>
 
                 <div class="setting-row">
@@ -122,7 +122,7 @@
                         <label for="autoRequeueOnRestart" class="sr-title">Auto-requeue interrupted jobs
                             <button type="button" class="info-icon info-icon-more ms-1" tabindex="0"
                                     data-bs-toggle="tooltip" data-bs-placement="top"
-                                    title="What happens to running and waiting jobs when the server restarts."
+                                    title="What happens to running and Pending jobs when the app restarts."
                                     data-explain-title="Auto-requeue interrupted jobs"
                                     data-explain-template="infoAutoRequeueTpl"
                                     aria-label="Explain auto-requeue interrupted jobs"><i class="bi bi-info-circle"></i></button>
@@ -139,7 +139,7 @@
                 <div class="setting-row" id="requeueMaxAgeGroup">
                     <div class="sr-label">
                         <label for="requeueMaxAge" class="sr-title">Max requeue age</label>
-                        <div class="sr-hint">Older interrupted jobs are not re-queued (5 minutes – 24 hours).</div>
+                        <div class="sr-hint">Older interrupted jobs are not re-queued (5 minutes to 24 hours).</div>
                     </div>
                     <div class="sr-control">
                         <div class="range-ctl">
@@ -152,14 +152,14 @@
                 <!-- GPU device tuning -->
                 <h3 class="settings-subheading" id="gpu-configuration"><i class="bi bi-gpu-card" aria-hidden="true"></i>GPU device tuning
                     <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Per-GPU FFmpeg tuning. Worker counts live in Worker groups."><i class="bi bi-info-circle"></i></button>
-                    <button type="button" class="btn btn-sm btn-icon ms-auto" id="gpuRescanBtn" onclick="rescanGPUs()" aria-label="Re-scan GPUs" title="Re-scan GPUs"><i class="bi bi-arrow-clockwise"></i></button>
+                    <button type="button" class="btn btn-sm btn-icon ms-auto" id="gpuRescanBtn" onclick="rescanGPUs()" aria-label="Rescan GPUs" title="Rescan GPUs"><i class="bi bi-arrow-clockwise"></i></button>
                 </h3>
                 <div id="gpuConfigContainer">
                     <div class="hint-line" id="gpuDetecting">
                         <div class="spinner-border spinner-border-sm" role="status">
-                            <span class="visually-hidden">Loading...</span>
+                            <span class="visually-hidden">Loading…</span>
                         </div>
-                        Detecting GPUs...
+                        Detecting GPUs…
                     </div>
                     <div id="gpuConfigList"></div>
                 </div>
@@ -169,7 +169,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="scanWorkers" class="sr-title">Files checked at once
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How many files a full scan checks at once for an existing preview. 0 = Auto." data-explain-title="Files checked at once" data-explain-template="infoScanWorkersTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How many files a job checks at once for an existing preview. 0 = Auto." data-explain-title="Files checked at once" data-explain-template="infoScanWorkersTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                         <div class="sr-hint"><strong>0 = Auto</strong> (recommended).<span id="scanWorkersAutoHint" class="faint-note"></span></div>
                     </div>
@@ -187,9 +187,9 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="thumbnailInterval" class="sr-title">Thumbnail interval
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Seconds between thumbnails. Lower gives finer scrubbing in your player." data-explain-title="Thumbnail interval" data-explain-template="infoThumbnailIntervalTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Lower gives finer scrubbing in your player." data-explain-title="Thumbnail interval" data-explain-template="infoThumbnailIntervalTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">Seconds between preview frames.</div>
+                        <div class="sr-hint">Seconds between thumbnails.</div>
                     </div>
                     <div class="sr-control">
                         <div class="input-group">
@@ -204,23 +204,12 @@
                         <div class="d-flex">
                             <i class="bi bi-info-circle-fill me-2 mt-1"></i>
                             <div>
-                                <strong>Heads up: at <span id="thumbnailIntervalNoticeValue">10</span> seconds, some files may take longer to process.</strong>
+                                <strong>At <span id="thumbnailIntervalNoticeValue">10</span> seconds, some files may take longer to process.</strong>
                                 <p class="mb-1 mt-1">
-                                    Videos already contain "snapshot" frames — complete pictures stored at intervals.
-                                    When those snapshots are <strong>closer together than your interval</strong>, we
-                                    just reuse them — fast. When they're <strong>spaced further apart than your
-                                    interval</strong>, we fully decode the video to generate a unique frame for each
-                                    slot — correct, but slower for that file.
-                                </p>
-                                <p class="mb-1">
-                                    We check every file automatically and pick the right path. The slower path
-                                    mainly hits <strong>streaming downloads</strong> (web releases), which often
-                                    have 4–9 second gaps between snapshots. <strong>TV episodes and Blu-ray rips</strong>
-                                    usually have snapshots every 1–2 seconds and stay fast at any interval.
+                                    Videos store complete pictures, called snapshots, at intervals. If a file's snapshots are closer together than your interval, this app reuses them, which is fast. If they are further apart, it decodes the whole video to make a thumbnail for each slot, which is slower for that file. This app picks the right way for each file.
                                 </p>
                                 <p class="mb-0">
-                                    Shorter intervals give finer scrubbing in your player — the tradeoff is
-                                    that some files take longer to process. Both choices are fine.
+                                    Streaming rips often have snapshots 4 to 9 seconds apart, so they are the files that slow down. TV episodes and Blu-ray rips usually have them every 1 to 2 seconds and stay fast at any interval.
                                 </p>
                             </div>
                         </div>
@@ -231,9 +220,8 @@
                     <div class="sr-label">
                         <label for="thumbnailQuality" class="sr-title">Thumbnail quality
                             <small class="fw-normal">(lower = sharper)</small>
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="JPEG quality of each thumbnail — lower is better: 2 is sharpest, 10 is smallest. Default 4." data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="JPEG quality of each thumbnail. Lower is sharper: 2 is sharpest, 10 is smallest. Default 4." data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
-                        <div class="sr-hint">Sharper thumbnails make bigger files.</div>
                     </div>
                     <div class="sr-control">
                         <div class="range-ctl">
@@ -263,107 +251,52 @@
                     </div>
                     <div class="sr-control">
                         <select class="form-select" id="tonemapAlgorithm">
-                            <option value="hable">Hable (default) &mdash; balanced, slightly darker</option>
-                            <option value="reinhard">Reinhard &mdash; brightest, closest to SDR</option>
-                            <option value="mobius">Mobius &mdash; natural colors, good brightness</option>
-                            <option value="clip">Clip &mdash; accurate colors, clips highlights</option>
-                            <option value="gamma">Gamma &mdash; very bright, less contrast</option>
-                            <option value="linear">Linear &mdash; simple stretch, can look flat</option>
+                            <option value="hable">Hable (default): balanced, slightly darker</option>
+                            <option value="reinhard">Reinhard: brightest, closest to SDR</option>
+                            <option value="mobius">Mobius: natural colours, good brightness</option>
+                            <option value="clip">Clip: accurate colours, clips highlights</option>
+                            <option value="gamma">Gamma: very bright, less contrast</option>
+                            <option value="linear">Linear: simple stretch, can look flat</option>
                         </select>
                     </div>
                 </div>
 
                 <template id="tonemapHelpTpl">
-                    <p><strong>What is tone mapping?</strong></p>
-                    <p>HDR (High Dynamic Range) videos carry a wider range of brightness
-                    than a standard display can show. Tone mapping converts those
-                    brightness levels so thumbnails look correct on any screen. This
-                    setting only affects HDR content (HDR10, HLG, Dolby Vision).</p>
-                    <p><strong>Which should I pick?</strong></p>
-                    <ul>
-                        <li><strong>Hable</strong> &mdash; The Plex default. Filmic,
-                            cinematic look that preserves detail in both shadows and
-                            highlights. Can look slightly darker than the original.</li>
-                        <li><strong>Reinhard</strong> &mdash; Produces the brightest
-                            thumbnails, closest to how standard (non-HDR) content looks.
-                            Try this first if your thumbnails look too dark.</li>
-                        <li><strong>Mobius</strong> &mdash; A good middle ground: keeps
-                            colors natural and accurate with good brightness. Slightly
-                            less bright than Reinhard.</li>
-                        <li><strong>Clip</strong> &mdash; Keeps colours perfectly
-                            accurate for normal brightness, but cuts off very bright
-                            highlights sharply.</li>
-                        <li><strong>Gamma</strong> &mdash; Makes everything noticeably
-                            brighter, but can wash out colours and reduce contrast.</li>
-                        <li><strong>Linear</strong> &mdash; A simple brightness stretch.
-                            Can look flat or washed out on some content.</li>
-                    </ul>
+                    <p>HDR videos carry a wider range of brightness than a standard display can show. Tone mapping converts it so thumbnails look right on any screen. This setting only affects HDR content (HDR10, HLG, Dolby Vision).</p>
+                    <p>Hable is the Plex default. If thumbnails look too dark, try Reinhard. The list shows how each option looks.</p>
                 </template>
 
-                <!-- Smart caching across servers: per-knob detail lives in the ⓘ tooltips. -->
-                <h3 class="settings-subheading"><i class="bi bi-hdd-stack" aria-hidden="true"></i>Smart caching across servers
+                <!-- Frame cache across servers: per-knob detail lives in the ⓘ tooltips. -->
+                <h3 class="settings-subheading"><i class="bi bi-hdd-stack" aria-hidden="true"></i>Frame cache across servers
                     <button type="button" class="info-icon info-icon-more ms-1" tabindex="0"
                             data-bs-toggle="tooltip" data-bs-placement="top"
-                            title="How cache reuse works across servers."
-                            data-explain-title="Smart caching across servers"
+                            title="How the frame cache works across servers."
+                            data-explain-title="Frame cache across servers"
                             data-explain-template="infoSmartCachingTpl"
-                            aria-label="Explain smart caching">
+                            aria-label="Explain the frame cache">
                         <i class="bi bi-info-circle"></i>
                     </button>
                 </h3>
 
                 <template id="infoSmartCachingTpl">
-                    <p><strong>What it does:</strong> when this app extracts video
-                    frames for a file, it can cache the result. If another of your
-                    media servers later sends a webhook for <em>the same file on
-                    disk</em> (identified by inode + file size, not path), the
-                    cache is reused instead of running FFmpeg from scratch.</p>
+                    <p>When this app extracts frames from a file, it caches them. If another server sends a webhook for the same file, this app reuses the cached frames instead of running FFmpeg again. This matters when Plex, Jellyfin and Emby all see the same media.</p>
 
-                    <p><strong>When it matters:</strong> multi-server setups where
-                    the same media is visible to Plex AND Jellyfin AND Emby. Each
-                    server fires its own webhook when the library scan picks up
-                    the new file; without caching, you'd run FFmpeg 3× for the
-                    same file. With caching, FFmpeg runs once and the other two
-                    reuse the frames — typically a 10–30× speedup on GPU and
-                    ~100× on CPU-only setups.</p>
+                    <p>The same file is recognised by its file ID (inode) and size, not its path, so bind mounts and hard links match. Network mounts may not match, because file IDs vary by filesystem. Then each server processes the file again.</p>
 
-                    <p><strong>How "same file" is detected:</strong> the cache key
-                    is the file's inode + size (not its path), so differently-
-                    mounted views of the same underlying file all share a cache
-                    entry. Bind mounts, bind-propagated volumes, hard links —
-                    all match. Network mounts may not (inode stability varies
-                    by filesystem); in that case each server re-processes even
-                    with caching enabled, so the feature is a no-op rather than
-                    a correctness risk.</p>
-
-                    <p><strong>The three tunables:</strong></p>
                     <ul>
-                        <li><strong>Enabled</strong> — master switch. Off: every
-                            webhook runs FFmpeg fresh (simple but slow on
-                            multi-server installs).</li>
-                        <li><strong>TTL</strong> — how long cache entries stay
-                            valid. Longer = more cache hits (especially for
-                            bursty webhooks). Shorter = entries age out faster.
-                            The right value depends on how close in time your
-                            servers fire their webhooks — default 1 hour covers
-                            the common case.</li>
-                        <li><strong>Disk cap</strong> — maximum size on disk.
-                            When full, oldest entries are deleted first to make
-                            room. 2 GB handles ~50–200 movies' frame caches.</li>
+                        <li><strong>Cache window</strong>: how long cached frames stay valid. Default 1 hour.</li>
+                        <li><strong>Max cache size</strong>: when full, the oldest frames are deleted first. Default 2 GB.</li>
                     </ul>
 
-                    <p><strong>Cache invalidation:</strong> entries auto-expire
-                    at TTL. Manual purge isn't needed — if a file is re-encoded
-                    (different inode on Linux filesystems), the cache miss is
-                    transparent and FFmpeg runs fresh.</p>
+                    <p>With the frame cache off, every webhook runs FFmpeg again. A re-encoded file is a new file, so it is processed normally.</p>
                 </template>
                 <div class="hint-line d-none" id="frameReuseMultiServerHint">
                     <i class="bi bi-info-circle" aria-hidden="true"></i>
-                    <span>You have <span id="frameReuseServerCount"></span> servers configured — frames extracted once are reused for the others.</span>
+                    <span>You have <span id="frameReuseServerCount"></span> servers. Frames extracted once are reused for the others.</span>
                 </div>
                 <div class="setting-row">
                     <div class="sr-label">
-                        <label for="frameReuseEnabled" class="sr-title">Enable smart caching
+                        <label for="frameReuseEnabled" class="sr-title">Enable frame cache
                             <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="On: another server's webhook for the same file reuses the result within the cache window. Off: every webhook runs FFmpeg."><i class="bi bi-info-circle"></i></button>
                         </label>
                         <div class="sr-hint">Decode once, publish to every server.</div>
@@ -377,7 +310,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="frameReuseTtlMinutes" class="sr-title">Cache window
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How long results stay cached before being deleted. Longer = more reuse but more disk; shorter = saves disk but more re-processing."><i class="bi bi-info-circle"></i></button>
+
                         </label>
                         <div class="sr-hint">Minutes before cached results are removed. Default 60.</div>
                     </div>
@@ -392,7 +325,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="frameReuseMaxDiskMb" class="sr-title">Max cache size
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Maximum disk space the cache can use. When full, the oldest cached results are deleted to make room."><i class="bi bi-info-circle"></i></button>
+
                         </label>
                         <div class="sr-hint">Oldest results go first when full. Default 2048 MB (2 GB).</div>
                     </div>
@@ -454,8 +387,8 @@
                 </div>
 
                 <div class="settings-subheading-row">
-                    <h3 class="settings-subheading"><span id="markersSourcesLabel">Where we check</span><button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The places we look for intro and credits times, in the order they&#39;re asked."><i class="bi bi-info-circle"></i></button></h3>
-                    <span class="sr-hint">drag to reorder</span>
+                    <h3 class="settings-subheading"><span id="markersSourcesLabel">Where to check</span><button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Where this app looks for intro and credits times, in this order."><i class="bi bi-info-circle"></i></button></h3>
+                    <span class="sr-hint">Drag to reorder</span>
                 </div>
                 <!-- Order is the order sources are checked and which one's times win. Reordered by the grip
                      (drag) or the ▲/▼ buttons (keyboard and touch). -->
@@ -549,7 +482,7 @@
                             <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1 markers-source-unavailable" hidden>Not available</span>
                             <div class="markers-source-note">Matches a season's shared theme · CPU</div>
 <template id="infoSeasonAudioTpl">
-    <p>Finds intros by matching the season's episodes, even for shows no database has · CPU, about 2 s per episode</p>
+    <p>Finds intros by matching the theme tune across a season's episodes, even for shows no database has. Uses the CPU.</p>
 </template>
                             <div class="small text-warning-emphasis markers-source-reason" hidden></div>
                         </div>
@@ -572,7 +505,7 @@
                             <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle ms-1 markers-source-unavailable" hidden>Not available</span>
                             <div class="markers-source-note">Reads the end of the file · GPU or CPU</div>
 <template id="infoCreditTextTpl">
-    <p>Reads the end of the file · GPU when that's faster, otherwise CPU · about 10–30 s per file; 4K without a GPU up to about 2 min</p>
+    <p>Uses the GPU when that is faster, otherwise the CPU. Slower on 4K without a GPU.</p>
 </template>
                             <div class="small text-warning-emphasis markers-source-reason" hidden></div>
                         </div>
@@ -615,15 +548,11 @@
                         <i class="bi bi-chevron-down chev" aria-hidden="true"></i>
                     </summary>
                     <div class="fold-body">
-                        <p class="sr-hint mb-2">Every file goes through the same four steps. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Each marker type (intro, credits) is decided on its own." data-explain-title="Marker detection steps" data-explain-template="infoMarkersStepsTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoMarkersStepsTpl">
-    <p>Every file goes through the same four steps. Each marker type (intro, credits) is decided on its own, so one can be sent when the other isn&#39;t found.</p>
-</template>
-</p>
+                        <p class="sr-hint mb-2">Every file goes through the same four steps, once for intros and once for credits. One type can be sent when the other is not found.</p>
                         <ol class="markers-steps list-unstyled mb-2">
                             <li class="markers-step">
                                 <span class="markers-step-num" aria-hidden="true">1</span><div class="markers-step-title">Ask the sources, in your order</div>
-                                <div class="markers-step-text">The list under <strong>Where we check</strong>. Once a type is settled by anything other than chapters alone or season audio alone, the rest are skipped as “not needed”. Your servers&#39; own markers are always read.</div>
+                                <div class="markers-step-text">The list under <strong>Where to check</strong>. Once a type has an answer from anything other than chapters alone or season audio alone, the remaining sources are skipped. Your servers&#39; own markers are always read.</div>
                             </li>
                             <li class="markers-step">
                                 <span class="markers-step-num" aria-hidden="true">2</span><div class="markers-step-title">Check who agrees</div>
@@ -658,17 +587,12 @@
                             <tr><td>Your servers&#39; markers</td><td class="text-end"><span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Needs a second source</span></td></tr>
                         </tbody>
                     </table>
-                    <p class="small text-muted">IntroDB and TheIntroDB count as one source. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How plugin-imported copies are counted." data-explain-title="Source counting" data-explain-template="infoMarkersSourcesTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoMarkersSourcesTpl">
-    <p>IntroDB and TheIntroDB count as one source. A plugin&#39;s imported copy of IntroDB or SkipDB counts as that database, not as a second opinion.</p>
-</template>
-</p>
+                    <p class="small text-muted">A plugin&#39;s imported copy of IntroDB or SkipDB counts as that database, not as a second opinion.</p>
 
                     <h3 class="settings-subheading mt-4">The two outcomes</h3>
                     <dl class="markers-outcomes">
                         <dt><i class="bi bi-circle-fill text-success me-2" aria-hidden="true"></i>Decided and sent</dt>
-                        <dd>A chapter nobody contradicts · two independent sources agree · one file-reading source
-                            answers.</dd>
+                        <dd>A chapter nobody contradicts, two independent sources that agree, or one source that reads the file.</dd>
                         <dt><i class="bi bi-circle-fill text-secondary me-2" aria-hidden="true"></i>Nothing found</dt>
                         <dd>No source answered, the answers didn&#39;t clear that bar, or every answer failed the sanity
                             checks: an intro starting after 35% of the file or running to its end, credits before the
@@ -678,13 +602,13 @@
 
                     <h3 class="settings-subheading mt-4">Rules that surprise people</h3>
                     <ul class="mb-0 markers-surprises">
-                        <li><strong>Credit text moves a “Credits” chapter</strong> to the first credit card, unless another source agrees with the chapter.</li>
-                        <li><strong>Credits with no end run to the end of the file.</strong> Online credits that overshoot the end by up to 5&nbsp;s are cut there.</li>
-                        <li><strong>Season audio plus one more source</strong> overrides an intro chapter they both end inside.</li>
-                        <li><strong>A server&#39;s own marker can only move credits later,</strong> never lengthen them.</li>
-                        <li><strong>Your locks and adjustments always win,</strong> even over a type that&#39;s turned off or “Keep Plex&#39;s”.</li>
-                        <li><strong>A replaced file of the same length keeps the old marker</strong> only when nothing answers for that type, and not when a newer check read the new file and found nothing.</li>
-                        <li><strong>After an app update,</strong> files decided by an older version are checked again, 100 at a time, at low priority. A sent marker stays while one of its sources still agrees.</li>
+                        <li>Credit text moves a “Credits” chapter to the first credit card, unless another source agrees with the chapter.</li>
+                        <li>Credits with no end run to the end of the file. Online credits that overshoot the end by up to 5&nbsp;s are cut there.</li>
+                        <li>Season audio plus one more source overrides an intro chapter they both end inside.</li>
+                        <li>A server&#39;s own marker can only move credits later, never lengthen them.</li>
+                        <li>Your locks and adjustments always win, even over a type that&#39;s turned off or “Keep Plex&#39;s”.</li>
+                        <li>A replaced file of the same length keeps the old marker only when nothing answers for that type, and not when a newer check read the new file and found nothing.</li>
+                        <li>After an app update, files are checked again at low priority. A marker already sent stays while one of its sources still agrees.</li>
                     </ul>
                 </template>
 
@@ -706,23 +630,21 @@
                         <small class="fold-count">· 2 options</small>
                         <i class="bi bi-chevron-down chev collapse-chevron" aria-hidden="true"></i>
                     </div>
-                    <p class="sr-hint">Only change this if you know what you&#39;re doing.</p>
+                    <p class="sr-hint">A window that is too short misses credits.</p>
                     <div class="collapse" id="markersAdvanced">
                         <div class="pt-2">
                             <h3 class="settings-subheading">Where to look for credits
-                                <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Automatic starts with the last 7½ minutes of an episode and 15 of a film, and reads back 2 minutes at a time while the credits are already rolling at that window&#39;s start."><i class="bi bi-info-circle"></i></button>
+                                <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Automatic checks the last 7½ minutes of an episode and the last 15 of a film. If credits already roll at the start of that window, it reads back 2 minutes at a time."><i class="bi bi-info-circle"></i></button>
                             </h3>
                             <div class="setting-row">
                                 <div class="sr-label">
                                     <label for="markersCreditsWindowTv" class="sr-title">TV episodes</label>
-                                    <div class="sr-hint">Where in an episode to look for credits.</div>
                                 </div>
                                 <div class="sr-control"><select class="form-select" id="markersCreditsWindowTv"><option value="" selected>Automatic (last 7½ min)</option><option value="300">5 min</option><option value="600">10 min</option><option value="900">15 min</option><option value="1200">20 min</option><option value="1800">30 min</option></select></div>
                             </div>
                             <div class="setting-row">
                                 <div class="sr-label">
                                     <label for="markersCreditsWindowMovie" class="sr-title">Movies</label>
-                                    <div class="sr-hint">Where in a movie to look for credits.</div>
                                 </div>
                                 <div class="sr-control"><select class="form-select" id="markersCreditsWindowMovie"><option value="" selected>Automatic (last 15 min)</option><option value="300">5 min</option><option value="600">10 min</option><option value="900">15 min</option><option value="1200">20 min</option><option value="1800">30 min</option></select></div>
                             </div>
@@ -742,7 +664,7 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="logLevel" class="sr-title">Log level
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How chatty the logs are: DEBUG = everything, INFO = normal, WARNING/ERROR = only problems."><i class="bi bi-info-circle"></i></button>
+
                         </label>
                         <div class="sr-hint">INFO for daily use; DEBUG for bug reports.</div>
                     </div>
@@ -755,7 +677,7 @@
                             <option value="CRITICAL">CRITICAL</option>
                         </select>
                         <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" onclick="applyLogLevel()">
-                            <i class="bi bi-arrow-repeat me-1"></i>Apply Log Level Now
+                            <i class="bi bi-arrow-repeat me-1"></i>Apply now
                         </button>
                     </div>
                 </div>
@@ -766,9 +688,9 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="logRotationSize" class="sr-title">Rotation size
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Maximum size the active log file can reach before it gets compressed and a new one starts. Smaller values mean more frequent rotation."><i class="bi bi-info-circle"></i></button>
+
                         </label>
-                        <div class="sr-hint">New file when <code>/config/logs/app.log</code> reaches this size.</div>
+                        <div class="sr-hint">The log file is compressed and a new one starts at this size (<code>/config/logs/app.log</code>).</div>
                     </div>
                     <div class="sr-control">
                         <div class="input-group">
@@ -780,9 +702,9 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="logRetentionCount" class="sr-title">Retention
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How many rotated log files to keep on disk. Older ones beyond this count are deleted automatically."><i class="bi bi-info-circle"></i></button>
+
                         </label>
-                        <div class="sr-hint">Rotated files kept. The <a href="/logs">Logs</a> page reads them.</div>
+                        <div class="sr-hint">Rotated files to keep. Older ones are deleted. The <a href="/logs">Logs</a> page reads them.</div>
                     </div>
                     <div class="sr-control">
                         <div class="input-group">
@@ -796,9 +718,9 @@
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="jobHistoryDays" class="sr-title">Keep history for
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Finished jobs older than this are deleted, along with their log files."><i class="bi bi-info-circle"></i></button>
+
                         </label>
-                        <div class="sr-hint">Per-job logs in <code>/config/logs/jobs/</code> are deleted after this.</div>
+                        <div class="sr-hint">Finished jobs and their logs in <code>/config/logs/jobs/</code> are deleted after this.</div>
                     </div>
                     <div class="sr-control">
                         <div class="input-group">
@@ -814,14 +736,14 @@
         <div class="card section-card" id="section-auth">
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-key sec-ico" aria-hidden="true"></i>
-                <div class="sec-title"><span class="sec-name">Authentication</span><span class="sec-desc">The token that signs browsers in and secures this web interface.</span></div>
+                <div class="sec-title"><span class="sec-name">Authentication</span><span class="sec-desc">The access token that signs browsers in to this app.</span></div>
             </div>
             <div class="card-body">
                 <h3 class="settings-subheading"><i class="bi bi-pencil-square" aria-hidden="true"></i>Set a custom token</h3>
                 <div class="setting-row">
                     <div class="sr-label">
                         <label class="sr-title" for="customAuthToken">New token</label>
-                        <div class="sr-hint">Your own passphrase instead of the random one. At least 8 characters.</div>
+                        <div class="sr-hint">Your own token instead of the random one. At least 8 characters.</div>
                     </div>
                     <div class="sr-control">
                         <div class="secret-field">
@@ -847,15 +769,11 @@
                 </div>
 
                 <div class="danger-zone" id="tokenDanger">
-                    <div class="dz-head"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>Sign-in token</div>
+                    <div class="dz-head"><i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>Access token</div>
                     <div class="dz-body">
                         <div class="dz-warn"><i class="bi bi-exclamation-octagon" aria-hidden="true"></i>
                             <div><strong>Changing the token signs out every browser.</strong>
-                                <div class="sr-hint">Scripts and webhooks using the old token stop working until updated. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="When to regenerate the token." data-explain-title="Regenerate token" data-explain-template="infoRegenerateTokenTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoRegenerateTokenTpl">
-    <p>Scripts and webhooks using the old token stop working until updated. Use this when you suspect the token has leaked.</p>
-</template>
-</div></div>
+                                <div class="sr-hint">Scripts and webhooks using the old token stop working until updated. Regenerate if it may have leaked.</div></div>
                         </div>
                         <div class="form-actions form-actions-start">
                             <button type="button" class="btn btn-outline-danger" onclick="regenerateToken()">
@@ -869,7 +787,7 @@
                            "log me out" button is clicked. #}
                         <div id="newTokenPanel" class="token-panel d-none" role="alert">
                             <div class="token-panel-title"><i class="bi bi-check-circle-fill" aria-hidden="true"></i>New token generated</div>
-                            <div class="sr-hint">Copy this token now — it&rsquo;s the only time it&rsquo;s shown.</div>
+                            <div class="sr-hint">Copy this token now. It is shown only once.</div>
                             <div class="token-panel-row">
                                 <input type="text" id="newTokenValue" class="form-control font-monospace" readonly aria-label="New token">
                                 <button type="button" class="btn btn-primary" id="newTokenCopyBtn">
@@ -877,7 +795,7 @@
                                 </button>
                             </div>
                             <button type="button" class="btn btn-sm btn-outline-danger" id="newTokenLogoutBtn">
-                                <i class="bi bi-box-arrow-right me-1"></i>I&rsquo;ve copied it &mdash; log me out
+                                <i class="bi bi-box-arrow-right me-1"></i>I&rsquo;ve copied it, sign me out
                             </button>
                         </div>
                     </div>
@@ -890,7 +808,7 @@
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-clock-history sec-ico" aria-hidden="true"></i>
                 <div class="sec-title"><span class="sec-name">Backups</span><span class="sec-desc">Every save leaves a timestamped copy of your config files.
-                    <button type="button" class="info-icon info-icon-more" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Each save to a config file leaves a timestamped .bak next to it; the newest ones are kept." data-explain-title="Backups" data-explain-template="infoBackupsTpl" aria-label="Explain backups"><i class="bi bi-info-circle"></i></button></span></div>
+                    <button type="button" class="info-icon info-icon-more" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About backups" data-explain-title="Backups" data-explain-template="infoBackupsTpl" aria-label="Explain backups"><i class="bi bi-info-circle"></i></button></span></div>
                 <button type="button" class="btn btn-sm btn-icon ms-auto" id="refreshBackupsBtn" aria-label="Refresh backups" title="Refresh"><i class="bi bi-arrow-clockwise"></i></button>
             </div>
             <div class="card-body">
@@ -913,8 +831,8 @@
                     <div class="fold-body">
                         <div class="setting-row">
                             <div class="sr-label">
-                                <label for="configBackupKeep" class="sr-title">Keep last N backups per file</label>
-                                <div class="sr-hint">1–100. Older snapshots are pruned on every save.</div>
+                                <label for="configBackupKeep" class="sr-title">Backups to keep per file</label>
+                                <div class="sr-hint">1 to 100. Older backups are deleted on every save.</div>
                             </div>
                             <div class="sr-control">
                                 <input type="number" class="form-control has-stepper" id="configBackupKeep"
@@ -924,9 +842,8 @@
                         <div class="setting-row">
                             <div class="sr-label">
                                 <label for="configBackupMaxAgeDays" class="sr-title">Drop backups older than
-                                    <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="0 disables age-based pruning. Whichever rule (count or age) cuts more wins."><i class="bi bi-info-circle"></i></button>
                                 </label>
-                                <div class="sr-hint">0 turns age pruning off.</div>
+                                <div class="sr-hint">0 turns age pruning off. Whichever rule removes more wins.</div>
                             </div>
                             <div class="sr-control">
                                 <div class="input-group">
@@ -945,7 +862,7 @@
         <div class="card section-card" id="section-about">
             <div role="heading" aria-level="2" class="card-header">
                 <i class="bi bi-info-circle sec-ico" aria-hidden="true"></i>
-                <div class="sec-title"><span class="sec-name">About</span><span class="sec-desc">Video preview thumbnails for your media servers, with GPU acceleration.</span></div>
+                <div class="sec-title"><span class="sec-name">About</span><span class="sec-desc">Previews, Intro &amp; Credits, loudness analysis and chapter thumbnails for your servers.</span></div>
             </div>
             <div class="card-body">
                 <div class="version-row">
@@ -976,53 +893,50 @@
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
 <template id="infoIncomingPriorityTpl">
-    <p>Priority given to jobs this app creates for itself when new media lands — webhook deliveries (Sonarr/Radarr/Plex/Emby/Jellyfin) and Recently Added sweeps.</p>
-    <p>High lets a new episode jump ahead of a running full-library regeneration, both in the queue and file-by-file. Schedules with their own priority set keep it.</p>
-    <p>Applies to webhook-triggered jobs and Recently Added sweeps. Manual and scheduled full scans
-        stay at whatever priority you give them, so leaving this on <strong>High</strong> is what makes
-        new imports overtake a long regeneration run.</p>
+    <p>Priority for jobs this app starts when new media lands: webhooks (Sonarr, Radarr, Plex, Emby, Jellyfin) and Recently added scans.</p>
+    <p>High lets a new episode go ahead of a running full-library job, both in the queue and file by file. Schedules with their own priority keep it.</p>
+    <p>Manual jobs and scheduled full-library jobs keep the priority you give them, so <strong>High</strong> is what lets new imports overtake a long job.</p>
 </template>
 <template id="infoLoudnessNiceTpl">
-    <p>Loudness analysis decodes every audio track of a file, which keeps a CPU core busy for minutes. This sets how readily it gives up the CPU when previews or Intro &amp; Credits detection need it. It's Linux's "nice" value.</p>
+    <p>Loudness analysis decodes every audio track of a file, which keeps a CPU core busy for minutes. This sets how readily it gives up the CPU when previews or Intro &amp; Credits detection need it.</p>
     <p>Loudness's share when it and one preview compete for the same busy core:</p>
     <ul>
-        <li><strong>0</strong> — even split, same priority as previews.</li>
-        <li><strong>5</strong> — about 25%.</li>
-        <li><strong>10</strong> (default) — about 10%.</li>
-        <li><strong>19</strong> — about 1%; it mostly runs on CPU time nothing else wants.</li>
+        <li><strong>0</strong>: even split, same priority as previews.</li>
+        <li><strong>5</strong>: about 25%.</li>
+        <li><strong>10</strong> (default): about 10%.</li>
+        <li><strong>19</strong>: about 1%. It mostly runs on CPU time nothing else wants.</li>
     </ul>
     <p>It only matters when the CPU is fully busy. On an idle CPU, loudness runs at full speed at any level. It doesn't change how many loudness jobs run at once (that's your worker groups) or how fast files are read from disk.</p>
-    <p>Applies to remote worker nodes too, from the next file analysed.</p>
+    <p>Applies to worker nodes too, from the next file analysed.</p>
 </template>
 <template id="infoRetryPolicyTpl">
-    <p>Global retry defaults for every job — webhook, scheduled, manual, recently-added.</p>
-    <p>A file that can't be found on the media server (still indexing, transient API error) is retried this many times with this delay before being marked failed.</p>
+    <p>Retry defaults for every job.</p>
+    <p>A file the server can't find (still indexing, or a temporary API error) is retried this many times, with this delay, before the job is marked failed.</p>
 </template>
 <template id="infoRetryDelayTpl">
     <p>Every wait is multiplied by this value ÷ 30. Values under 15 s act as 15 s.</p>
-    <p>At 30 s, retries wait 1 min, 2 min, 5 min, 15 min, then 1 h. 60 s doubles every wait. Retries after the fifth wait 1 h each (at 30 s).</p>
+    <p>60 s doubles every wait. Retries after the fifth wait 1 h each (at 30 s).</p>
 </template>
 <template id="infoAutoRequeueTpl">
-    <p>When the server restarts, automatically re-queue any jobs that were running or waiting.
-        The age limit applies to unpaused interrupted work. Jobs held by a global or per-job pause
-        keep their place regardless of age and wait for their holds to clear. With this off,
-        interrupted runs are marked failed; saved worker-capacity waits still survive.
-        Use Reprocess to run a failed job again.</p>
-    <p>Max requeue age is how old the last activity of unpaused interrupted work can be (5 minutes – 24 hours). Paused jobs are exempt.</p>
+    <p>When the app restarts, interrupted jobs that were running or Pending start again.
+        The age limit applies to unpaused interrupted work. Jobs held by Pause all or a per-job pause
+        keep their place regardless of age and wait for the hold to clear. With this off,
+        interrupted jobs are marked failed; saved waits for worker capacity still survive.
+        Use Re-run job to run a failed job again.</p>
+    <p>Max requeue age is how old the last activity of unpaused interrupted work can be (5 minutes to 24 hours). Paused jobs are exempt.</p>
 </template>
 <template id="infoScanWorkersTpl">
-    <p>During a full library scan, how many files are checked in parallel for an existing preview.</p>
-    <p>Checking is light disk work and does <strong>not</strong> add FFmpeg/GPU load — only the GPU and CPU worker counts control how many previews generate at once.</p>
-    <p>Higher values speed up the "skip already-done files" sweep on large libraries; lower it if a single spinning HDD struggles.</p>
-    <p>0 = Auto, which uses at least 32 checks; worker groups determine processing capacity.</p>
+    <p>During a job, how many files are checked in parallel for an existing preview.</p>
+    <p>Checking is light disk work and adds no FFmpeg or GPU load. Only the worker counts control how many previews generate at once.</p>
+    <p>Higher values speed up skipping already-done files on large libraries. Lower it if a single spinning HDD struggles.</p>
+    <p>0 = Auto, which uses at least 32 checks. Worker groups determine processing capacity.</p>
 </template>
 <template id="infoThumbnailIntervalTpl">
-    <p>Videos already contain 'snapshot' frames stored at intervals. When those are closer together than your interval, we reuse them (fast).</p>
-    <p>When they're further apart, we fully decode the video to produce unique thumbnails (correct, but slower for that file). We check each file automatically and pick the right path.</p>
+    <p>Lower values give finer scrubbing in your player. Below 10 seconds, a note under the setting explains why some files take longer.</p>
 </template>
 <template id="infoBackupsTpl">
-    <p>Each save to a config file (settings, schedules, webhook history) leaves a timestamped <code>.bak</code> next to it; the newest ones are kept. If the live file ever gets clobbered — bad release, edit-by-mistake, truncation by an old container — you can restore from a backup here.</p>
-    <p>Job history lives in <code>jobs.db</code> (SQLite) and isn't backed up via this mechanism; rolling that back is a container-revert plus optional volume-snapshot restore.</p>
+    <p>Each save to a config file (settings, schedules, webhook history) leaves a timestamped <code>.bak</code> next to it, and the newest ones are kept. If the live file is damaged, restore a backup here.</p>
+    <p>Job history is not backed up here. To roll it back, restore the whole container and its volumes.</p>
 </template>
 {% endblock %}
 
@@ -1153,10 +1067,10 @@ function _formatMinutesShort(mins) {
 
 const tonemapDescriptions = {
     hable: 'Preserves dark and bright details with a filmic look. Good all-round choice.',
-    reinhard: 'Produces the brightest thumbnails, closest to how SDR content looks. Great if your HDR thumbnails look too dark.',
-    mobius: 'Keeps colors accurate and natural while still being brighter than Hable. A good middle ground.',
-    clip: 'Keeps colors perfectly accurate for normal brightness, but very bright highlights get cut off.',
-    gamma: 'Makes everything noticeably brighter, but can wash out colors and reduce contrast.',
+    reinhard: 'Produces the brightest thumbnails, closest to how SDR content looks. Try it if your HDR thumbnails look too dark.',
+    mobius: 'Keeps colours accurate and natural while still being brighter than Hable. A good middle ground.',
+    clip: 'Keeps colours accurate for normal brightness, but very bright highlights get cut off.',
+    gamma: 'Makes everything noticeably brighter, but can wash out colours and reduce contrast.',
     linear: 'Simple brightness stretch. Can look flat or washed out on some content.',
 };
 
@@ -1249,7 +1163,7 @@ async function loadSettings() {
         }
     } catch (error) {
         console.error('Failed to load settings:', error);
-        showToast('Error', 'Failed to load settings', 'danger');
+        showFailure('load settings', error);
     }
 }
 
@@ -1422,7 +1336,7 @@ function _wireMarkersSettings() {
 function _formatSourceUsageLine(usage, sourceName) {
     if (!usage) return '—';
     if (usage.low_priority_exhausted) {
-        return `Daily limit reached — lookups resume at ${usage.resets_at}`;
+        return `Daily limit reached. Lookups resume at ${usage.resets_at}`;
     }
     const used = usage.used;
     return Number.isFinite(used) ? `${used} of today's lookups used · limit set by ${sourceName}` : '—';
@@ -1483,7 +1397,7 @@ async function renderGpuFromFetch(gpuPromise) {
         document.getElementById('gpuDetecting').classList.add('d-none');
         document.getElementById('gpuConfigList').innerHTML =
             '<div class="hint-line hint-bad"><i class="bi bi-x-circle" aria-hidden="true"></i>' +
-            '<span>Failed to detect GPUs.</span></div>';
+            "<span>Couldn't detect GPUs. Check the Logs page, then use Rescan GPUs.</span></div>";
     }
 }
 
@@ -1516,7 +1430,7 @@ async function rescanGPUs() {
             showToast('GPU Scan', 'No GPUs detected', 'warning');
         }
     } catch (error) {
-        showToast('GPU Scan', 'Scan failed: ' + error.message, 'danger');
+        showFailure('rescan GPUs', error);
     }
     btn.disabled = false;
     btn.innerHTML = '<i class="bi bi-arrow-clockwise"></i>';
@@ -1555,7 +1469,7 @@ async function loadVersionInfo() {
             setPill('Up to date', 'ok');
         }
     } catch (error) {
-        document.getElementById('currentVersion').textContent = 'error';
+        document.getElementById('currentVersion').textContent = 'unavailable';
         document.getElementById('latestVersion').innerHTML =
             '<span class="text-muted">unavailable</span>';
     }
@@ -1602,7 +1516,7 @@ async function saveAllSettings() {
 }
 
 async function regenerateToken() {
-    if (!await window.appConfirm('Regenerate the API token? Every open session (including this one) will be logged out.', { title: 'Regenerate token', confirmText: 'Regenerate' })) {
+    if (!await window.appConfirm('Regenerate the access token? Every open session (including this one) will be signed out.', { title: 'Regenerate token', confirmText: 'Regenerate' })) {
         return;
     }
 
@@ -1621,7 +1535,7 @@ async function regenerateToken() {
             document.getElementById('newTokenCopyBtn').onclick = async () => {
                 try {
                     await navigator.clipboard.writeText(data.token);
-                    showToast('Copied', 'New token copied to clipboard.', 'success');
+                    showToast('Copied', 'New access token copied to clipboard.', 'success');
                 } catch (_) {
                     document.getElementById('newTokenValue').select();
                 }
@@ -1630,10 +1544,10 @@ async function regenerateToken() {
                 window.location.href = '/login';
             };
         } else {
-            showToast('Failed to regenerate token', data.error || 'Unknown error', 'danger');
+            showFailure('regenerate the token', data.error);
         }
     } catch (error) {
-        showToast('Failed to regenerate token', 'Network error', 'danger');
+        showFailure('regenerate the token', error);
     }
 }
 
@@ -1650,20 +1564,20 @@ async function setCustomToken() {
 
     if (!tok) {
         result.classList.add('text-danger');
-        result.textContent = 'Enter a token first.';
+        result.textContent = 'Enter an access token first.';
         return;
     }
     if (tok.length < 8) {
         result.classList.add('text-danger');
-        result.textContent = 'Token must be at least 8 characters.';
+        result.textContent = 'The access token must be at least 8 characters.';
         return;
     }
     if (tok !== conf) {
         result.classList.add('text-danger');
-        result.textContent = 'Tokens do not match.';
+        result.textContent = 'The two access tokens do not match.';
         return;
     }
-    if (!await window.appConfirm('Set the new token? Every open session (including this one) will be logged out.', { title: 'Set new token', confirmText: 'Set token' })) {
+    if (!await window.appConfirm('Set the new access token? Every open session (including this one) will be signed out.', { title: 'Set access token', confirmText: 'Set token' })) {
         return;
     }
     try {
@@ -1682,11 +1596,11 @@ async function setCustomToken() {
             window.location.href = '/login';
         } else {
             result.classList.add('text-danger');
-            result.textContent = data.error || 'Failed to set token.';
+            result.textContent = data.error || "Couldn't set the token.";
         }
     } catch (error) {
         result.classList.add('text-danger');
-        result.textContent = 'Network error: ' + (error && error.message ? error.message : 'unknown');
+        result.textContent = "Couldn't set the token: " + (error && error.message ? error.message : 'the app did not answer.');
     }
 }
 
@@ -1702,10 +1616,10 @@ async function applyLogLevel() {
         if (data.success) {
             showToast('Log level updated', `Log level set to ${data.log_level}`, 'success');
         } else {
-            showToast('Error', 'Failed to update log level: ' + (data.error || 'Unknown error'), 'danger');
+            showFailure('update the log level', data.error);
         }
     } catch (error) {
-        showToast('Error', 'Failed to update log level: ' + error.message, 'danger');
+        showFailure('update the log level', error);
     }
 }
 

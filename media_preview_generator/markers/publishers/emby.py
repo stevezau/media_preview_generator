@@ -447,7 +447,7 @@ class EmbyMarkerPublisher(MarkerPublisher):
         if newly_kept:
             # The file's "Sent to" job log line says so.
             logger.debug(
-                "Emby {}: item {} shows Emby's own {} instead of ours; keeping them (Keep Emby's)",
+                "Emby {}: item {} shows Emby's own {} instead of this app's; keeping them (Keep Emby's)",
                 self._config.name,
                 item_id,
                 " and ".join(t.value for t in MarkerType if t in newly_kept),
@@ -522,7 +522,7 @@ class EmbyMarkerPublisher(MarkerPublisher):
         if answer.get("Stale"):
             self._remove_unconfirmed(item_id)
             raise PublishError(
-                "Emby sees a different file size for this item than the analysed file; markers not shown"
+                "Emby sees a different file size for this item than the analyzed file; markers not shown"
             )
         return answer
 

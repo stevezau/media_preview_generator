@@ -1474,7 +1474,7 @@ def test_plex_markers_we_have_no_record_of_follow_on_plex_redetect(
     }
     rec = _known_file(store, decisions)
     if recorded is not None:
-        _published(store, rec, "plex", "rk-1", recorded)  # no basis: the file publishes again on its next run
+        _published(store, rec, "plex", "rk-1", recorded)  # no basis: the file publishes again on its next job
     registry = _registry(server_config("plex", ServerType.PLEX, markers=_plex_markers(enabled=True, redetect=redetect)))
     registry.get("plex").resolve_remote_path_to_item_id.return_value = "rk-1"
     registry.get("plex").get_markers.return_value = _plex_rows(*shown, final_credits=False)

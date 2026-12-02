@@ -94,8 +94,8 @@ def _not_found_message(not_found: int, total: int, *, nothing_succeeded: bool, r
     if not nothing_succeeded:
         return f"{not_found:,} file(s) weren't found on disk"
     if retry_scheduled:
-        return f"{not_found} of {total} items had stale Plex paths — Plex rescan triggered, retry scheduled"
-    return f"{not_found} of {total} items skipped (file not found locally) — check path mapping configuration"
+        return f"{not_found} of {total} items had stale Plex paths: Plex rescan triggered, retry scheduled"
+    return f"{not_found} of {total} items skipped (file not found locally): check path mapping configuration"
 
 
 def _node_failure_clauses(node_failed: dict[str, str]) -> list[str]:
@@ -184,7 +184,7 @@ def _chapter_completion_warning(
         parts.append("additional chapter thumbnails remain incomplete; run the library again after resolving the cause")
     if not parts:
         return None
-    return "Scrubber previews ready; " + "; ".join(parts) + ". See the Files panel for details."
+    return "Previews ready; " + "; ".join(parts) + ". See the Files panel for details."
 
 
 _FILE_COUNT_NAME = re.compile(r"\d+ files?$")
@@ -364,7 +364,7 @@ def _not_indexed_message(count: int, *, is_retry: bool, retry_attempt: int, effe
         return _gave_up_text(count, retry_attempt)
     if effective_max <= 0:
         return (
-            f"{count} file(s) weren't indexed by the media server yet, and retries are off (Settings → Retry policy). "
+            f"{count} file(s) weren't indexed by the media server yet, and retries are off (Settings → Processing options → Retry policy). "
             "The next scheduled scan will pick them up."
         )
     return (
@@ -661,7 +661,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 _inflight_jobs.add(job_id)
     if duplicate or terminal:
         if duplicate:
-            logger.info("Skipping duplicate _start_job_async for {} — already in flight", job_id)
+            logger.info("Skipping duplicate _start_job_async for {}: already in flight", job_id)
         return
 
     from ...jobs.admission import claim_admission, finish_admission
@@ -724,7 +724,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         updates["path_count"] = len(wp)
                 # Only these keys: a read-then-replace could put back a key another thread changed meanwhile.
                 job_manager.merge_job_config(job_id, updates)
-                logger.info("Job {} not started — global processing paused; job remains pending", job_id)
+                logger.info("Job {} not started: global processing paused; job remains pending", job_id)
                 return
 
             def job_thread_filter(record: dict) -> bool:
@@ -787,7 +787,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     percent=0,
                     processed_items=0,
                     total_items=0,
-                    current_item="Starting — loading configuration...",
+                    current_item="Starting: loading configuration...",
                 )
 
             try:
@@ -1048,7 +1048,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 _server_label = _format_retry_wait_server_label(_parent_job, run_job_config)
                 if _parent_job is not None and _server_label == "the media server":
                     logger.debug(
-                        "retry-wait label fell through to generic — parent {} publishers had no pending counts",
+                        "retry-wait label fell through to generic: parent {} publishers had no pending counts",
                         _parent_job_id,
                     )
                 job_manager.add_log(
@@ -1077,7 +1077,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     if _is_force_fire_now_set(job_manager, job_id):
                         job_manager.add_log(
                             job_id,
-                            "INFO - Retry backoff skipped — operator forced fire-now",
+                            "INFO - Retry started now, as you asked",
                         )
                         break
                     if get_settings_manager().processing_paused:
@@ -1238,7 +1238,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                 exc,
                             )
                     job_manager.add_log(job_id, "INFO - Job started")
-                    # Clear the "Queued —" message the moment we enter
+                    # Clear the "Queued:" message the moment we enter
                     # so the UI shows the regular startup progress as
                     # soon as the slot is acquired.
                     if not parked_reference:
@@ -1247,7 +1247,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             percent=0,
                             processed_items=0,
                             total_items=0,
-                            current_item="Starting — loading configuration...",
+                            current_item="Starting: loading configuration...",
                         )
                     clear_failures()
 
@@ -1376,14 +1376,13 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     if result is None:
                         job_manager.add_log(
                             job_id,
-                            "ERROR - Job aborted before any items were processed (connection/interrupt). "
-                            "See the application log for the specific cause.",
+                            "ERROR - The job stopped before it processed any file. Check the app log for the cause.",
                         )
                         job_manager.complete_job(
                             job_id,
                             error=(
-                                "Job aborted before any items were processed — most commonly because Plex "
-                                "could not be reached. Check the app log for the specific cause and re-run."
+                                "The job stopped before it processed any file. Plex may not be reachable. "
+                                "Check the app log for the cause, then run the job again."
                             ),
                         )
                         return
@@ -1425,7 +1424,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # server. Per-server outcome counters in ``outcome``
                     # carry the precise breakdown \u2014 this row is the
                     # job-level summary line.
-                    generic_detail = "file may not be scanned yet, or path mappings in Settings may need adjusting"
+                    generic_detail = "file may not be scanned yet, or the server's path mappings (Edit server, Path mappings tab) may need adjusting"
                     # Legacy fallback: when ``path_hint_map`` isn't
                     # populated (older payloads, single-path callers
                     # that didn't bother building a map), fall back to
@@ -1453,7 +1452,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             _unresolved_target,
                             upath,
                             unresolved_outcome,
-                            f"{unresolved_label} \u2014 {per_path_detail}",
+                            f"{unresolved_label}: {per_path_detail}",
                             uncapped=_is_retry_row,
                         )
                     is_retry = job_config.get("is_retry", False)
@@ -2153,7 +2152,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     except Exception as cleanup_error:
                         logger.warning(
                             "Could not clean up the working temp folder at {} ({}). "
-                            "Leftover scratch files won't affect future jobs but will use disk space — "
+                            "Leftover scratch files won't affect future jobs but will use disk space: "
                             "you can safely delete this folder manually if it grows too large.",
                             config.working_tmp_folder,
                             cleanup_error,
@@ -2166,7 +2165,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
         except Exception as e:
             logger.exception(
                 "Job {} failed with an unexpected error. "
-                "The job is marked failed in the Jobs page; you can re-run it from there once the cause "
+                "The job is marked failed on the Dashboard; you can re-run it from there once the cause "
                 "is fixed. The full traceback is included above; if the cause isn't obvious, please open "
                 "a GitHub issue with these lines.",
                 job_id,

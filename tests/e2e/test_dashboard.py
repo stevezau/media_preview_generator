@@ -45,10 +45,10 @@ class TestDashboardEmptyState:
         # The empty-state banner is gated by the dashboard JS that calls
         # /api/system/media-servers. With our mocked empty list it should
         # render.
-        expect(dashboard_page.locator("text=No media servers configured yet")).to_be_visible(timeout=3000)
+        expect(dashboard_page.locator("text=No servers yet")).to_be_visible(timeout=3000)
 
     def test_empty_state_cta_links_to_servers(self, dashboard_page: Page) -> None:
-        cta = dashboard_page.locator('a[href="/servers"]:has-text("Add a media server")')
+        cta = dashboard_page.locator('a[href="/servers"]:has-text("Add server")')
         expect(cta).to_be_visible()
 
 

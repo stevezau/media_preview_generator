@@ -4071,7 +4071,7 @@ class TestReadBackVerify:
                 set(),
                 True,
                 ServerStatus.WRITTEN,
-                "Cleared our markers from this server; keeping Plex's credits",
+                "Cleared this app's markers from this server; keeping Plex's credits",
             ),
             ({T.INTRO, T.CREDITS}, set(), False, ServerStatus.UP_TO_DATE, "Keeping Plex's intro and credits"),
             (
@@ -4079,7 +4079,7 @@ class TestReadBackVerify:
                 set(),
                 True,
                 ServerStatus.WRITTEN,
-                "Cleared our markers from this server; keeping Plex's intro and credits",
+                "Cleared this app's markers from this server; keeping Plex's intro and credits",
             ),
             (set(), {T.INTRO, T.CREDITS}, True, ServerStatus.WRITTEN, "2 marker(s)"),
         ],
@@ -4192,7 +4192,7 @@ class TestReadBackVerify:
         _run(_ctx(store, reg), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         off = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"intro": False, "credits": False}}
         cleared, _ = _run(_ctx(store, reg, settings_raw=off), media, {"plex-1": plex})
-        assert cleared.publisher_rows[0]["message"] == "Cleared our markers from this server"
+        assert cleared.publisher_rows[0]["message"] == "Cleared this app's markers from this server"
         again, _ = _run(_ctx(store, reg, settings_raw=off), media, {"plex-1": plex})
         assert again.publisher_rows[0]["status"] == ServerStatus.UP_TO_DATE.value
         plex.shows.assert_not_called()  # the item record holds nothing of ours to look for
@@ -6087,8 +6087,8 @@ class TestHandlersAndContext:
         ("state", "found", "warning"),
         [
             (ChromaprintState.AVAILABLE, "/usr/lib/jellyfin-ffmpeg/ffmpeg", None),
-            (ChromaprintState.ABSENT, None, "no ffmpeg with chromaprint was found"),
-            (ChromaprintState.UNKNOWN, None, "ffmpeg didn't answer the check for chromaprint"),
+            (ChromaprintState.ABSENT, None, "this FFmpeg has no chromaprint support"),
+            (ChromaprintState.UNKNOWN, None, "FFmpeg didn't answer the chromaprint check"),
         ],
         ids=["available", "absent", "unknown"],
     )
@@ -6109,7 +6109,7 @@ class TestHandlersAndContext:
         assert all(call.args == ("/usr/local/bin/ffmpeg",) for call in looked_up.call_args_list)
         assert ctx.chromaprint is state
         assert [s.source for s in ctx.local_detectors] == ([Source.SEASON_AUDIO] if found else [])
-        messages = {"no ffmpeg with chromaprint was found", "ffmpeg didn't answer the check for chromaprint"}
+        messages = {"this FFmpeg has no chromaprint support", "FFmpeg didn't answer the chromaprint check"}
         assert {m for m in messages if m in loguru_caplog.text} == ({warning} if warning else set())
 
     def test_decision_order_ranks_each_rider_right_after_its_switch(self):

@@ -244,7 +244,7 @@ class TestMisconfigurationDetection:
         assert fired is True
         mock_logger.warning.assert_called_once()
         args, _ = mock_logger.warning.call_args
-        assert "no previews were generated this run" in args[0]
+        assert "no previews were made" in args[0]
         # The count is interpolated as a positional arg by loguru (template uses {}).
         assert args[1] == 100
 

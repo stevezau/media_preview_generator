@@ -408,21 +408,17 @@ a:focus-visible {
  * Brand accent strip — single 2px line under the nav using the brand
  * gradient. Anchors the top of the page and gives every screen an
  * unmistakable Plex-orange edge that the eye picks up immediately.
- * Plus frosted-glass effect on the navbar background — a modern dark
- * theme staple that reads as polish without being flashy.
  * ────────────────────────────────────────────────────────────────────── */
 /* No `position` here: Bootstrap's .sticky-top already makes the nav positioned (sticky), which anchors the
  * ::after strip. Setting `relative` outranks .sticky-top and the navbar scrolls away with the page. */
 nav.navbar.sticky-top {
     border-bottom: 1px solid var(--surface-border) !important;
-    backdrop-filter: saturate(180%) blur(14px);
-    -webkit-backdrop-filter: saturate(180%) blur(14px);
 }
 html[data-bs-theme="dark"] nav.navbar.sticky-top {
-    background-color: rgba(15, 15, 26, 0.78) !important;
+    background-color: rgb(15, 15, 26) !important;
 }
 html[data-bs-theme="light"] nav.navbar.sticky-top {
-    background-color: rgba(244, 246, 248, 0.86);
+    background-color: rgb(244, 246, 248);
 }
 nav.navbar.sticky-top::after {
     content: "";
@@ -1500,7 +1496,7 @@ html[data-bs-theme="light"] .log-level-error { color: #b02a37; }
 html[data-bs-theme="light"] .log-level-critical { color: #b02a37; }
 .log-highlight { background-color: rgba(229, 160, 13, 0.3); border-radius: 2px; }
 .log-line-hidden { display: none; }
-.log-nav-btn { padding: 0.15rem 0.35rem; line-height: 1; font-size: 0.8rem; backdrop-filter: blur(4px); }
+.log-nav-btn { padding: 0.15rem 0.35rem; line-height: 1; font-size: 0.8rem; }
 .log-nav-btn:hover { opacity: 1 !important; }
 
 /* ──────────────────────────────────────────────────────────────────────

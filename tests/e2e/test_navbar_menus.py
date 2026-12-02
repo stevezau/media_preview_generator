@@ -30,7 +30,7 @@ MENUS = {
         "page": "/automation",
         "items": [
             ("Triggers", "section-webhooks-overview", "Triggers: webhooks that start jobs as new media arrives"),
-            ("Schedules", "section-schedules-list", "Schedules: recurring library scans"),
+            ("Schedules", "section-schedules-list", "Schedules: recurring jobs"),
         ],
     },
     "settings": {
@@ -42,18 +42,18 @@ MENUS = {
             # Not a section: the Nodes page sits in this list under Workers (its "anchor" is its address).
             ("Nodes", "/nodes", "Nodes: other machines that lend this app their GPU, CPU or Plex database"),
             (
-                "Global pause schedule",
+                "Pause schedule",
                 "section-worker-quiet-hours",
-                "Global pause schedule: times when all processing pauses",
+                "Pause schedule: times when all processing pauses",
             ),
             (
-                "Processing Options",
+                "Processing options",
                 "section-processing",
-                "Processing Options: job limits, device tuning and thumbnails",
+                "Processing options: job limits, device tuning and thumbnails",
             ),
-            ("Intro & Credits", "section-markers", "Intro & Credits: skip-intro and credits markers"),
+            ("Intro & Credits", "section-markers", "Intro & Credits: intro and credits markers"),
             ("Logging", "section-logging", "Logging: log level, log files and job history"),
-            ("Authentication", "section-auth", "Authentication: the token that signs in to this web app"),
+            ("Authentication", "section-auth", "Authentication: the access token that signs in to this app"),
             ("Backups", "section-backups", "Backups: earlier copies of the config files"),
             ("About", "section-about", "About: version and project links"),
         ],
@@ -73,9 +73,9 @@ TOOLS = {
     "page": "/inspector",
     "items": [
         ("Inspector", "/inspector", None),
-        ("Library health", "/library-health", None),
+        ("Library Health", "/library-health", None),
         ("Logs", "/logs", None),
-        ("Webhook Activity", "/webhook-activity", None),
+        ("Webhook activity", "/webhook-activity", None),
         ("Run setup again", "/setup?rerun=1", None),
     ],
 }
@@ -545,7 +545,7 @@ class TestPhoneMenu:
         "name,text,anchor",
         [
             ("settings", "Authentication", "section-auth"),
-            ("settings", "Global pause schedule", "section-worker-quiet-hours"),
+            ("settings", "Pause schedule", "section-worker-quiet-hours"),
         ],
         ids=["settings", "automation"],
     )

@@ -124,7 +124,7 @@ def test_without_previews_the_scan_only_lists_and_queues_its_follow_ups(scan):
     scan.dispatch.assert_not_called()
     assert all(count == 0 for count in counts.values())
     assert [m.strip() for m in messages if "previews are off" in m] == [
-        "Recently-added scan found 2 new file(s); previews are off, so it only queued Intro & Credits (2), Plex loudness (1)."
+        "Recently added scan found 2 new file(s); previews are off, so it only added Intro & Credits (2), Plex loudness (1)."
     ]
 
 
@@ -146,7 +146,7 @@ def test_the_list_only_log_names_only_what_was_actually_queued(scan, intro_ids, 
         orchestrator.logger.remove(sink)
 
     assert [m.strip() for m in messages if "previews are off" in m] == [
-        f"Recently-added scan found 2 new file(s); previews are off, so it only queued {said}."
+        f"Recently added scan found 2 new file(s); previews are off, so it only added {said}."
     ]
 
 

@@ -2678,7 +2678,7 @@ class TestLockTimeouts:
                 _write_one(pub, [INTRO])
             assert ei.value.state is Capability.UNREACHABLE
             # The task holding the lock isn't waiting for Plex: it is ours that is still busy.
-            assert str(ei.value) == "Another task is still using this Plex database; trying again on the next run"
+            assert str(ei.value) == "Another task is still using this Plex database; trying again on the next job"
             assert time.monotonic() - start < 0.5 + 1.0
             start = time.monotonic()
             assert pub.capability().state is Capability.UNREACHABLE
@@ -2824,7 +2824,7 @@ class TestLockTimeouts:
         for result in results.values():
             assert isinstance(result, DatabaseBusyError) and result.state is Capability.UNREACHABLE, results
             assert str(result).startswith("Plex's database was busy (held by another program) for "), results
-            assert str(result).endswith(" s; trying again on the next run")
+            assert str(result).endswith(" s; trying again on the next job")
         assert _rows(db, "SELECT COUNT(*) FROM taggings")[0][0] == 0
 
     def test_a_busy_stretch_is_counted_from_its_start_across_writes(self, tmp_path, monkeypatch):
@@ -2845,8 +2845,8 @@ class TestLockTimeouts:
         finally:
             locker.execute("ROLLBACK")
         assert messages == [
-            "Plex's database was busy (held by another program) for 1 s; trying again on the next run",
-            "Plex's database was busy (held by another program) for 2 s; trying again on the next run",
+            "Plex's database was busy (held by another program) for 1 s; trying again on the next job",
+            "Plex's database was busy (held by another program) for 2 s; trying again on the next job",
         ]
         _write_one(pub, [INTRO])  # Plex let go: the stretch is over
         locker.execute("BEGIN IMMEDIATE")

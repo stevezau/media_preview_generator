@@ -330,7 +330,7 @@ class TestWorkerCardPhaseRendering:
         )
 
         assert result["title"] == "Switched to CPU"
-        assert result["body"] == f'GPU Worker 1 (Quadro P5000) fell back to CPU for "AV1 Clip 3 (2019)" — {reason}'
+        assert result["body"] == f'GPU Worker 1 (Quadro P5000) switched to the CPU for "AV1 Clip 3 (2019)": {reason}'
 
 
 @pytest.mark.e2e

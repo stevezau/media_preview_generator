@@ -175,9 +175,9 @@ class HealthRunner:
             try:
                 body()
             except CheckCancelled:
-                logger.info("Library health run cancelled")
+                logger.info("Library Health run cancelled")
             except Exception as exc:
-                logger.exception("Library health run failed")
+                logger.exception("Library Health run failed")
                 with self._lock:
                     self._last_error = f"{type(exc).__name__}: {exc}"
             finally:
@@ -258,7 +258,7 @@ class HealthRunner:
             return
         if len(files) > CATCH_UP_MAX_FILES:
             logger.info(
-                "Library health: not catching up {} on {}: {} files is a backfill, not stragglers",
+                "Library Health: not catching up {} on {}: {} files is a backfill, not stragglers",
                 library.name,
                 cfg.name,
                 len(files),
@@ -326,7 +326,7 @@ class HealthRunner:
         except CheckCancelled:
             raise
         except Exception as exc:
-            logger.exception("Library health check failed for {}", cfg.name)
+            logger.exception("Library Health check failed for {}", cfg.name)
             self._remember_failure(cfg, str(exc) or type(exc).__name__)
 
     def _forget_failure(self, cfg: ServerConfig) -> None:
@@ -458,7 +458,7 @@ def _settings_registry() -> ServerRegistry | None:
         raw_servers = list(get_settings_manager().get("media_servers") or [])
         return ServerRegistry.from_settings(raw_servers)
     except Exception as exc:
-        logger.warning("Library health could not build the media-server registry ({}: {})", type(exc).__name__, exc)
+        logger.warning("Library Health could not build the media-server registry ({}: {})", type(exc).__name__, exc)
         return None
 
 

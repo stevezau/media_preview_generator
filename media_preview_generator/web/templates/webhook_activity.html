@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Webhook Activity - Media Preview Generator{% endblock %}
+{% block title %}Webhook activity - Media Preview Generator{% endblock %}
 
 {% block head %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/pages/webhook_activity.css') }}">
@@ -10,10 +10,9 @@
 <div class="wh-page">
     <header class="page-header">
         <div>
-            <div class="wh-crumb">Tools › Webhook Activity</div>
-            <h1 class="page-title">Webhook Activity</h1>
+            <h1 class="page-title">Webhook activity</h1>
             <p class="page-subtitle mb-0">
-                Inbound webhook events. Set sources in
+                Webhooks this app has received. Set up sources in
                 <a href="{{ url_for('main.automation_page') }}#section-webhooks-overview">Automation → Triggers</a>.
             </p>
         </div>
@@ -42,25 +41,25 @@
             <span class="wh-count" id="historyFilterCount" role="status"></span>
             <select id="historySource" hidden aria-label="Source"><option value="">All sources</option></select>
             <select id="historyStatus" hidden aria-label="Outcome"><option value="">All outcomes</option></select>
-            <select id="historyServer" hidden aria-label="Server"><option value="">All destinations</option></select>
+            <select id="historyServer" hidden aria-label="Server"><option value="">All servers</option></select>
         </form>
         <div id="historyError" class="wh-state d-none" role="alert">
             <span class="wh-tile bad"><i class="bi bi-exclamation-triangle"></i></span>
-            <b>Could not load webhook activity</b>
+            <b>Couldn't load webhook activity</b>
             <p>Check the connection and try again.</p>
             <button type="button" class="btn btn-sm wh-btn" onclick="loadHistory()"><i class="bi bi-arrow-repeat me-1"></i>Retry</button>
         </div>
         <div id="historyNoMatches" class="wh-state d-none" role="status">
             <span class="wh-tile"><i class="bi bi-funnel"></i></span>
-            <b>No events match these filters</b>
-            <p>Change a filter or reset them to see received events.</p>
-            <button type="button" class="btn btn-sm wh-btn" onclick="document.getElementById('historyFilters').reset()">Show all events</button>
+            <b>No webhooks match these filters</b>
+            <p>Change a filter or reset them to see received webhooks.</p>
+            <button type="button" class="btn btn-sm wh-btn" onclick="document.getElementById('historyFilters').reset()">Show all webhooks</button>
         </div>
         <div id="historyLoading" class="wh-skel" role="status" aria-label="Loading webhook activity"><i></i><i></i><i></i><i></i><i></i></div>
         <div id="historyEmpty" class="wh-state d-none">
             <span class="wh-tile"><i class="bi bi-webhook"></i></span>
-            <b>No webhook events received yet</b>
-            <p>Set up a trigger source under Automation → Triggers to start receiving events.</p>
+            <b>No webhooks received yet</b>
+            <p>Set up a source under Automation → Triggers to start receiving webhooks.</p>
             <a class="btn btn-sm wh-btn" href="{{ url_for('main.automation_page') }}#section-webhooks-overview">Open Automation → Triggers <i class="bi bi-arrow-right ms-1"></i></a>
         </div>
         <div class="table-responsive">
@@ -136,7 +135,7 @@ function historyServerKey(evt) {
 function populateHistoryFilters() {
     [['historySource', evt => evt.source, evt => evt.source],
      ['historyStatus', evt => evt.status, evt => evt.status.replaceAll('_', ' ')],
-     ['historyServer', historyServerKey, evt => evt.server_name || evt.server_type || (historyServerKey(evt) === '__unknown' ? 'Unattributed older events' : 'All owning servers')]
+     ['historyServer', historyServerKey, evt => evt.server_name || evt.server_type || (historyServerKey(evt) === '__unknown' ? 'Server not recorded' : 'All servers')]
     ].forEach(([id, key, label]) => {
         const select = document.getElementById(id);
         const value = select.value;
@@ -150,7 +149,7 @@ function populateHistoryFilters() {
 
 const HISTORY_STATUS_LABELS = {
     triggered: 'Triggered',
-    queued: 'Queued',
+    queued: 'Pending',
     deduped: 'Duplicate',
     ignored: 'Ignored',
     ignored_no_path: 'No file path',
@@ -242,7 +241,7 @@ function renderHistoryPage() {
     loading.classList.add('d-none');
     filteredHistoryEvents = filterHistoryEvents();
     renderHistoryFilterControls();
-    document.getElementById('historyFilterCount').textContent = `${filteredHistoryEvents.length} of ${allHistoryEvents.length} received events`;
+    document.getElementById('historyFilterCount').textContent = `${filteredHistoryEvents.length} of ${allHistoryEvents.length} webhooks`;
     document.getElementById('historyNoMatches').classList.toggle('d-none', !allHistoryEvents.length || !!filteredHistoryEvents.length);
 
     if (allHistoryEvents.length === 0) {
@@ -303,7 +302,7 @@ function renderHistoryPage() {
             serverCell = label.toLowerCase() === String(sourceBadgeLabel).toLowerCase() ? '' : '<span class="pill">' + escapeHtml(label) + '</span>';
         } else if (evt.timestamp && new Date(evt.timestamp).getTime() < HISTORY_SERVER_FIELD_SINCE) {
             // Entries from before per-server attribution existed: em-dash rather than the misleading "All".
-            serverCell = '<span class="wh-faint" title="This webhook fired before the per-server attribution column was added in this version. Future events will show the destination server.">—</span>';
+            serverCell = '<span class="wh-faint" title="Older webhook: the server was not recorded.">—</span>';
         } else {
             // Fan-out webhook (no ?server_id=): "All" is the default, so the cell stays empty.
             serverCell = '';
@@ -357,7 +356,7 @@ function renderHistoryPagination() {
     const totalPages = Math.max(1, Math.ceil(total / historyPerPage));
     const start = (historyPage - 1) * historyPerPage + 1;
     const end = Math.min(historyPage * historyPerPage, total);
-    info.textContent = 'Showing ' + start + '–' + end + ' of ' + total;
+    info.textContent = 'Showing ' + start + ' to ' + end + ' of ' + total;
 
     var html = '';
     html += '<li class="page-item ' + (historyPage <= 1 ? 'disabled' : '') + '">' +
@@ -428,7 +427,7 @@ async function clearHistory() {
         await apiDelete('/api/webhooks/history');
         loadHistory();
     } catch (e) {
-        showToast('Error', 'Failed to clear history: ' + e.message, 'danger');
+        showFailure('clear webhook activity', e);
     }
 }
 

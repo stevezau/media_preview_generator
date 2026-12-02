@@ -125,8 +125,8 @@ def _load_history_from_disk() -> None:
             logger.debug("Loaded {} webhook history entries from {}", len(_webhook_history), path)
     except Exception as exc:
         logger.warning(
-            "Could not load saved webhook history from {} ({}: {}). "
-            "Starting with an empty history — past webhook activity won't show up on the Webhooks page, "
+            "Couldn't load the saved webhook history from {} ({}: {}). "
+            "Starting with an empty history: past webhook activity won't show up on the Webhook activity page, "
             "but new webhooks will still be received and recorded normally.",
             path,
             type(exc).__name__,
@@ -221,8 +221,8 @@ def _authenticate_webhook(f):
         logger.warning(
             "Webhook from {} rejected: token did not match (URL={}, supplied via {}). "
             "Other webhooks with the correct secret are still being accepted. "
-            "Check the webhook secret under Automation → Triggers → Settings matches what your sender is sending; "
-            "regenerate the secret on this page if you need to rotate it.",
+            "Make sure the webhook secret your sender uses matches the one under Automation → Triggers → Settings. "
+            "To rotate it, regenerate it there and update the sender.",
             request.remote_addr,
             request.path,
             candidates[0][0],
@@ -374,9 +374,9 @@ def _resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, 
         # is the usual culprit). Surface it so the operator can debug
         # instead of silently treating the webhook as unpinned.
         logger.warning(
-            "Webhook server lookup: id={!r} not found in media_servers — webhook will be treated as "
-            "unpinned (publishes to every owning server). Verify the server is still configured "
-            "or use /api/webhooks/server/<id> to override.",
+            "Webhook server lookup: server {!r} is not configured, so this webhook goes to every server "
+            "that owns the file. Check the server still exists on the Servers page, "
+            "or use /api/webhooks/server/<id> to pick one.",
             server_id,
         )
         return None, None, None
@@ -566,8 +566,8 @@ def create_vendor_webhook_job(
         age_sec = _check_and_record_dedup(safe_source, server_id, canonical_path)
     if age_sec is not None:
         logger.info(
-            "Webhook from {}: dropping duplicate dispatch for '{}' (last seen {}s ago — Plex commonly "
-            "repeats library.new after metadata refresh; the original Job is the authoritative one).",
+            "Webhook from {}: dropping duplicate dispatch for '{}' (last seen {}s ago: Plex commonly "
+            "repeats library.new after a metadata refresh; the first webhook already created the job).",
             safe_source,
             os.path.basename(canonical_path),
             age_sec,
@@ -598,7 +598,7 @@ def create_vendor_webhook_job(
             queued = _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay, hints)
             if not queued:
                 logger.info(
-                    "Webhook from {}: '{}' ignored — {}",
+                    "Webhook from {}: '{}' ignored: {}",
                     safe_source,
                     library_display,
                     _why_no_job(canonical_path, previews_pin),
@@ -676,7 +676,7 @@ def create_vendor_webhook_job(
         server_type=b_stype,
     )
     logger.info(
-        "Webhook from {}: created job {} for '{}'{} — processing in {}s",
+        "Webhook from {}: created job {} for '{}'{}: processing in {}s",
         safe_source,
         job.id[:8],
         basename,
@@ -1052,7 +1052,12 @@ def ensure_pending_webhook(job_id: str) -> bool:
         batch = _pending_batches.get(key)
         if batch is not None:
             if batch["job_id"] != job_id:
-                logger.warning("Cannot restore webhook job {}: batch {} belongs to {}", job_id, key, batch["job_id"])
+                logger.warning(
+                    "Couldn't restore webhook job {}: its webhook group {} belongs to job {}",
+                    job_id,
+                    key,
+                    batch["job_id"],
+                )
             return True
         try:
             deadline = datetime.fromisoformat(job.config["webhook_fire_at"])
@@ -1062,7 +1067,9 @@ def ensure_pending_webhook(job_id: str) -> bool:
             opened_at = float(job.config.get("webhook_batch_opened_at", fire_at))
             max_wait = float(job.config.get("webhook_batch_max_wait", _WEBHOOK_BATCH_MAX_WAIT_SECONDS))
         except (KeyError, TypeError, ValueError):
-            manager.complete_job(job_id, error="Stored webhook processing deadline is invalid; reprocess this job.")
+            manager.complete_job(
+                job_id, error="Couldn't restore this webhook job: its saved start time is invalid. Reprocess the job."
+            )
             return True
         batch = {
             "mode": mode,
@@ -1106,7 +1113,7 @@ def _schedule_webhook_job(
     normalized_input_path = str(file_path or "").strip()
     if not normalized_input_path:
         logger.warning(
-            "Webhook from {}: ignored {!r} — the payload didn't carry a file path. "
+            "Webhook from {}: ignored {!r}: the payload didn't carry a file path. "
             "Other webhooks from this source are still being processed. "
             "If this keeps happening, check the sending tool's webhook template includes the file path "
             "(Radarr: 'movieFile.path' or 'movie.folderPath'+'movieFile.relativePath'; "
@@ -1135,7 +1142,7 @@ def _schedule_webhook_job(
             return False
         if _queue_webhook_jobs(safe_source, normalized_path, b_sid, delay):
             return True
-        logger.info("Webhook from {}: '{}' ignored — {}", safe_source, safe_title, _why_no_job(normalized_path, b_sid))
+        logger.info("Webhook from {}: '{}' ignored: {}", safe_source, safe_title, _why_no_job(normalized_path, b_sid))
         _add_history_entry(safe_source, "Download", safe_title, "ignored")
         return False
 
@@ -1230,7 +1237,7 @@ def _schedule_webhook_job(
                     )
                     job_manager.add_log(
                         job.id,
-                        f"INFO - Webhook accepted from {source}: {safe_title} — processing in ~{delay}s",
+                        f"INFO - Webhook accepted from {source}: {safe_title}: processing in ~{delay}s",
                     )
                     batch = {
                         "source": source,
@@ -1299,14 +1306,14 @@ def _schedule_webhook_job(
                         )
                     job_manager.add_log(
                         batch["job_id"],
-                        f"INFO - Webhook merged into batch: {safe_title} (batch now has {path_count} path(s))",
+                        f"INFO - Webhook added to this job: {safe_title} (the job now has {path_count} file(s))",
                     )
                     if wait_s < delay:
                         job_manager.add_log(
                             batch["job_id"],
-                            f"INFO - Batch runs in {round(wait_s)}s: a batch waits at most "
+                            f"INFO - Job starts in {round(wait_s)}s: it waits at most "
                             f"{round(max_wait / 60)} minutes from its first webhook; "
-                            "webhooks after that start a new batch",
+                            "later webhooks start a new job",
                         )
 
                 batch["fire_at"] = fire_at_ts
@@ -1335,7 +1342,7 @@ def _schedule_webhook_job(
     _queue_webhook_jobs(safe_source, normalized_path, b_sid, round(wait_s))
 
     logger.info(
-        "Webhook: {} imported '{}' — scheduling job with {} path(s) in {}s",
+        "Webhook: {} imported '{}': scheduling job with {} path(s) in {}s",
         safe_source,
         safe_title,
         path_count,
@@ -1376,7 +1383,7 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str) -> No
             if not matches:
                 job_manager.add_log(
                     job_id,
-                    f"INFO - Early scan-nudge: no configured server owns {path!r} (skipping head-start)",
+                    f"INFO - Early library refresh: no configured server owns {path!r}, skipped",
                 )
                 return
             for match in matches:
@@ -1387,12 +1394,12 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str) -> No
                     server.trigger_refresh(item_id=None, remote_path=canonical_path)
                     job_manager.add_log(
                         job_id,
-                        f"INFO - Early scan-nudge sent to {server.name} for {canonical_path}",
+                        f"INFO - Early library refresh sent to {server.name} for {canonical_path}",
                     )
                 except Exception as exc:
                     job_manager.add_log(
                         job_id,
-                        f"WARNING - Early scan-nudge on {server.name} failed for {canonical_path}: {exc}",
+                        f"WARNING - Early library refresh on {server.name} failed for {canonical_path}: {exc}",
                     )
                     logger.debug(
                         "Early scan-nudge failed on {} for {}: {}",
@@ -1403,7 +1410,7 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str) -> No
         except Exception as exc:
             logger.debug("Early-scan kickoff aborted for job {}: {}", job_id, exc)
             try:
-                job_manager.add_log(job_id, f"WARNING - Early scan-nudge: aborted with error: {exc}")
+                job_manager.add_log(job_id, f"WARNING - Early library refresh stopped by an error: {exc}")
             except Exception:
                 pass
 
@@ -1465,10 +1472,10 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
         webhook_paths = sorted(path for path in batch.get("file_paths", set()) if isinstance(path, str) and path)
         if not webhook_paths:
             logger.warning(
-                "Webhook from {}: debounced batch had no valid file paths after de-duplication, "
+                "Webhook from {}: the webhooks waiting for this job had no valid file paths after removing duplicates, "
                 "so no job was created. Other webhooks are still being processed. "
-                "If you expected files here, the sender most likely posted blank or duplicate paths — "
-                "check the recent webhook history on the Webhooks page for the raw payloads.",
+                "If you expected files here, the sender most likely posted blank or duplicate paths: "
+                "check the recent webhook history on the Webhook activity page for the raw payloads.",
                 source,
             )
             _add_history_entry(source, "Download", "", "ignored_no_paths")
@@ -1564,7 +1571,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
         title_label = batch_titles[0] if batch_titles else source
         logger.exception(
             "Webhook from {}: could not start the processing job for {!r} due to an unexpected error. "
-            "Other webhooks are still being accepted, but this batch is lost. "
+            "Other webhooks are still being accepted, but these files won't be processed. "
             "See the traceback below for the underlying cause; if it repeats, please open a GitHub issue "
             "with the recent log lines.",
             source,
@@ -1595,7 +1602,7 @@ def _ignore_no_path_response(source: str, label: str, title: str, data: dict):
 
 def _not_queued_response(title: str):
     """Answer a webhook that queued nothing: a recent duplicate, or no job to make (history says which, the log why)."""
-    message = f"Nothing queued for '{title}': already queued recently, or no job to make — see the webhook history"
+    message = f"No job created for '{title}': a recent webhook already started one, or no feature is on for its library. See the webhook history."
     return jsonify({"success": True, "message": message}), 200
 
 
@@ -1619,7 +1626,7 @@ def radarr_webhook():
     data = request.get_json(force=True, silent=True)
     if not data or not isinstance(data, dict):
         logger.warning(
-            "Webhook from {}: Radarr request ignored — the body wasn't valid JSON "
+            "Webhook from {}: Radarr request ignored: the body wasn't valid JSON "
             "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
             "Make sure Radarr is configured to send JSON (Settings → Connect → your webhook → "
             "Method = POST). If you've added a custom proxy, check it isn't transforming the body.",
@@ -1663,7 +1670,7 @@ def radarr_webhook():
     _add_history_entry("radarr", "Download", movie_title, "queued")
 
     return (
-        jsonify({"success": True, "message": f"Processing queued for '{movie_title}'"}),
+        jsonify({"success": True, "message": f"Job created for '{movie_title}'"}),
         202,
     )
 
@@ -1681,7 +1688,7 @@ def _handle_sonarr_compatible_webhook(source: str):
     data = request.get_json(force=True, silent=True)
     if not data or not isinstance(data, dict):
         logger.warning(
-            "Webhook from {}: {} request ignored — the body wasn't valid JSON "
+            "Webhook from {}: {} request ignored: the body wasn't valid JSON "
             "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
             "Check the {} Connect webhook is configured for POST with JSON body; if you've added a "
             "proxy in front, confirm it isn't transforming the body.",
@@ -1743,7 +1750,7 @@ def _handle_sonarr_compatible_webhook(source: str):
     _add_history_entry(source, "Download", display_title, "queued")
 
     return (
-        jsonify({"success": True, "message": f"Processing queued for '{display_title}'"}),
+        jsonify({"success": True, "message": f"Job created for '{display_title}'"}),
         202,
     )
 
@@ -1780,18 +1787,18 @@ def _handle_sonarr_import_complete(
     queued = [path for path in fresh if _schedule_webhook_job(source, display_title, path, early_scan=False, **kwargs)]
     if not queued:
         logger.debug(
-            "Webhook from {}: import-complete event for {!r} ignored — its {} file(s) were already queued by their "
+            "Webhook from {}: import-complete event for {!r} ignored: its {} file(s) were already queued by their "
             "own import events",
             source,
             display_title,
             len(paths),
         )
-        return jsonify({"success": True, "message": f"'{display_title}': every file was already queued"}), 200
+        return jsonify({"success": True, "message": f"'{display_title}': every file already has a job"}), 200
 
     _nudge_once_per_folder(queued, source, server_id)
     _add_history_entry(source, "Download", display_title, "queued")
     return (
-        jsonify({"success": True, "message": f"Processing queued for '{display_title}' ({len(queued)} file(s))"}),
+        jsonify({"success": True, "message": f"Job created for '{display_title}' ({len(queued)} file(s))"}),
         202,
     )
 
@@ -1894,8 +1901,8 @@ def _resolve_plex_paths_from_rating_key(
         config = load_config(log_validation_errors=False)
     except Exception as exc:
         logger.warning(
-            "Plex webhook lookup: could not load the app's saved settings ({}: {}). "
-            "The incoming Plex webhook for this item is being ignored — open the Settings page and "
+            "Plex webhook lookup: could not load this app's saved settings ({}: {}). "
+            "The incoming Plex webhook for this item is being ignored: open the Settings page and "
             "confirm it saves cleanly, then try again.",
             type(exc).__name__,
             exc,
@@ -1940,8 +1947,8 @@ def _resolve_plex_paths_from_rating_key(
     except Exception as exc:
         logger.warning(
             "Plex webhook lookup: Plex returned an error when asked for item ratingKey={} ({}: {}). "
-            "This webhook is being skipped — Plex itself is reachable, but doesn't recognise that "
-            "ratingKey. The item may still be analysing; another library.new event should fire when "
+            "This webhook is being skipped: Plex itself is reachable, but doesn't recognise that "
+            "ratingKey. The item may still be analyzing; another library.new event should fire when "
             "Plex finishes. If it doesn't, trigger 'Refresh Metadata' on the item.",
             rating_key,
             type(exc).__name__,
@@ -1998,7 +2005,7 @@ def _walk_to_leaf_items(item) -> list:
     except Exception as exc:
         logger.warning(
             "Plex webhook: could not enumerate child items for {!r} (type={}, ratingKey={}): {}. "
-            "Falling back to the parent item — file paths may be missing.",
+            "Falling back to the parent item: file paths may be missing.",
             getattr(item, "title", "?"),
             item_type or "?",
             getattr(item, "ratingKey", "?"),
@@ -2097,7 +2104,7 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
             return pin_id
         logger.warning(
             "Plex webhook routing: ``?server_id={!r}`` doesn't match any enabled Plex server "
-            "(it may be disabled, a different vendor, or a typo). Falling back to payload-uuid "
+            "(it may be disabled, a different server type, or a typo). Falling back to payload-uuid "
             "matching. Check the URL registered with this Plex on the Servers page.",
             pin_id,
         )
@@ -2124,8 +2131,8 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
     if len(matches) > 1:
         logger.warning(
             "Plex webhook routing: two or more configured Plex servers share the same "
-            "machineIdentifier ({!r}, {} matches). Can't tell which one this webhook came from — "
-            "falling back to the default Plex view. Fix by re-installing one server so it has a "
+            "machineIdentifier ({!r}, {} matches). Can't tell which one this webhook came from: "
+            "falling back to the default Plex server. Fix by re-installing one server so it has a "
             "fresh identity, or pin the URL with ``?server_id=<id>``.",
             payload_uuid,
             len(matches),
@@ -2209,7 +2216,7 @@ def plex_webhook():
     data, parse_error = _extract_plex_payload(request)
     if data is None:
         logger.warning(
-            "Webhook from {}: Plex request ignored — {} (Content-Type={}). "
+            "Webhook from {}: Plex request ignored: {} (Content-Type={}). "
             "Other Plex webhooks are still being accepted. "
             "Plex normally sends multipart/form-data with a 'payload' field; if you're seeing this "
             "repeatedly, re-register it from Servers → your Plex server → Webhook & Scanner → Register with Plex.",
@@ -2246,7 +2253,7 @@ def plex_webhook():
         raw_title = str(metadata.get("title", "")).strip() or "Plex item"
         fallback_display = _format_plex_title_from_metadata(metadata) or raw_title
         logger.warning(
-            "Plex 'library.new' webhook for {!r} arrived without a ratingKey — we can't look the item up. "
+            "Plex 'library.new' webhook for {!r} arrived without a ratingKey: we can't look the item up. "
             "Plex usually includes this; if you see this often the webhook source may be a third-party tool "
             "sending a stripped-down payload. Payload structure for diagnosis: {}",
             fallback_display,
@@ -2265,7 +2272,7 @@ def plex_webhook():
         logger.warning(
             "Plex 'library.new' webhook for {!r} (ratingKey={}) had no file paths attached and we "
             "couldn't recover any from a Plex API lookup either. The item won't be processed. "
-            "This usually means Plex hasn't finished analyzing the file yet — it should fire again "
+            "This usually means Plex hasn't finished analyzing the file yet: it should fire again "
             "when analysis completes. If it doesn't, trigger a 'Refresh Metadata' on that item in Plex.",
             display_title,
             rating_key,
@@ -2306,7 +2313,7 @@ def plex_webhook():
 
     _add_history_entry("plex", "library.new", display_title, "queued")
     return (
-        jsonify({"success": True, "message": f"Processing queued for '{display_title}'"}),
+        jsonify({"success": True, "message": f"Job created for '{display_title}'"}),
         202,
     )
 
@@ -2328,7 +2335,7 @@ def custom_webhook():
     data = request.get_json(force=True, silent=True)
     if not data or not isinstance(data, dict):
         logger.warning(
-            "Webhook from {}: Custom request ignored — the body wasn't valid JSON "
+            "Webhook from {}: Custom request ignored: the body wasn't valid JSON "
             "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
             "Custom webhooks need a JSON body with at least 'file_path' (string) or 'file_paths' "
             "(array of strings). Confirm Content-Type: application/json on the sender's side.",
@@ -2383,7 +2390,7 @@ def custom_webhook():
         jsonify(
             {
                 "success": True,
-                "message": f"Processing queued for {len(queued)} {noun}",
+                "message": f"Job created for {len(queued)} {noun}",
             }
         ),
         202,
@@ -2475,7 +2482,9 @@ def _fire_pending_batch_now(debounce_key: str, job_id: str | None = None) -> boo
             JobStatus.RUNNING,
         )
         if fired:
-            logger.info("Webhook batch {!r}: user requested fire-now; dispatching immediately.", debounce_key)
+            logger.info(
+                "Webhooks waiting under {!r}: job {} started now on request.", debounce_key, batch.get("job_id")
+            )
         _execute_webhook_job(debounce_key)
         return fired
 
@@ -2511,5 +2520,5 @@ def fire_pending_webhook_now(debounce_key: str):
     on the next dashboard tick.
     """
     if not _fire_pending_batch_now(debounce_key):
-        return jsonify({"error": "no pending batch with that key"}), 404
+        return jsonify({"error": "no pending webhook job with that key"}), 404
     return jsonify({"success": True, "fired": debounce_key}), 202

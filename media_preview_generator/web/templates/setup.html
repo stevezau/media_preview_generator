@@ -21,8 +21,8 @@
         </button>
         <form method="post" action="{{ url_for('main.logout') }}" class="m-0">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button type="submit" class="btn btn-outline-secondary btn-sm" id="setupLogoutBtn" aria-label="Log out">
-                <i class="bi bi-box-arrow-right me-1"></i><span class="d-none d-sm-inline">Logout</span>
+            <button type="submit" class="btn btn-outline-secondary btn-sm" id="setupLogoutBtn" aria-label="Sign out">
+                <i class="bi bi-box-arrow-right me-1"></i><span class="d-none d-sm-inline">Sign out</span>
             </button>
         </form>
     </span>
@@ -67,22 +67,22 @@
     <div class="setup-step active" data-step="1">
         <div class="card setup-card">
             <div class="card-body">
-                <h2 class="setup-step-title">Choose your media server</h2>
-                <p class="setup-lead">Pick your first server. You can add more from the Servers page later.</p>
+                <h2 class="setup-step-title">Server type</h2>
+                <p class="setup-lead">Pick your first server. More can be added on the Servers page.</p>
 
                 <!-- Vendor picker (visible by default) -->
                 <div id="vendorPicker" class="setup-vendors">
                     <button type="button" class="wizard-vendor-btn" data-vendor="plex">
                         <span class="vendor-logo"><img src="{{ url_for('static', filename='images/vendors/plex.svg') }}" width="24" height="24" alt=""></span>
-                        <span class="vendor-text"><b>Plex</b><small>auto-discovery via plex.tv</small></span>
+                        <span class="vendor-text"><b>Plex</b><small>Sign in with Plex</small></span>
                     </button>
                     <button type="button" class="wizard-vendor-btn" data-vendor="emby">
                         <span class="vendor-logo"><img src="{{ url_for('static', filename='images/vendors/emby.svg') }}" width="24" height="24" alt=""></span>
-                        <span class="vendor-text"><b>Emby</b><small>URL + API key or password</small></span>
+                        <span class="vendor-text"><b>Emby</b><small>URL and API key or password</small></span>
                     </button>
                     <button type="button" class="wizard-vendor-btn" data-vendor="jellyfin">
                         <span class="vendor-logo"><img src="{{ url_for('static', filename='images/vendors/jellyfin.svg') }}" width="24" height="24" alt=""></span>
-                        <span class="vendor-text"><b>Jellyfin</b><small>Quick Connect or URL+key</small></span>
+                        <span class="vendor-text"><b>Jellyfin</b><small>Quick Connect, or URL and API key</small></span>
                     </button>
                 </div>
 
@@ -97,7 +97,7 @@
 
                     <div id="authStatus" class="auth-status d-none">
                         <i class="bi bi-check-circle-fill text-success me-2"></i>
-                        <span>Signed in successfully!</span>
+                        <span>Signed in.</span>
                     </div>
 
                     <div id="authError" class="alert alert-danger mt-3 d-none"></div>
@@ -109,24 +109,19 @@
                             <i class="bi bi-sliders me-1"></i>Can&rsquo;t reach <code>plex.tv</code>? Enter server details manually
                         </summary>
                         <p class="text-muted small mt-2 mb-3">
-                            Use this if your network blocks <code>plex.tv</code>. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Or paste a URL and token directly; libraries appear on the next step." data-explain-title="Enter a URL and token" data-explain-template="infoSetupManualPlexTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoSetupManualPlexTpl">
-    <p>Use this if your network blocks <code>plex.tv</code>, or if you&rsquo;d rather paste a URL and token directly. You&rsquo;ll still see your libraries on the next step.</p>
-</template>
-
+                            Use this if your network blocks <code>plex.tv</code>, or to paste a URL and token directly. Your libraries appear on the next step.
                         </p>
                         <div class="mb-2">
-                            <label for="manualPlexUrl" class="form-label small mb-1">Plex Server URL</label>
+                            <label for="manualPlexUrl" class="form-label small mb-1">Plex server URL</label>
                             <input type="text" class="form-control form-control-sm" id="manualPlexUrl"
                                    placeholder="http://192.168.1.100:32400">
                         </div>
                         <div class="mb-2">
-                            <label for="manualPlexToken" class="form-label small mb-1">Plex Token</label>
+                            <label for="manualPlexToken" class="form-label small mb-1">Plex token</label>
                             <input type="password" class="form-control form-control-sm" id="manualPlexToken"
                                    placeholder="X-Plex-Token value">
                             <div class="form-text">
-                                Find it in your Plex web app URL after loading any item
-                                (see <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank" rel="noopener">this Plex support article</a>).
+                                Open any item in the Plex web app and copy <code>X-Plex-Token</code> from the page URL. See the <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank" rel="noopener">Plex support article</a>.
                             </div>
                         </div>
                         <div class="form-check mb-3">
@@ -136,7 +131,7 @@
                             </label>
                         </div>
                         <button type="button" class="btn btn-outline-secondary btn-sm" id="manualPlexTestBtn">
-                            <i class="bi bi-plug me-1"></i>Verify connection
+                            <i class="bi bi-plug me-1"></i>Test connection
                         </button>
                         <div id="manualPlexResult" class="small mt-2"></div>
                     </details>
@@ -161,7 +156,7 @@
             </div>
             <div class="setup-card-footer">
                 <button type="button" class="btn btn-outline-secondary btn-sm" id="skipSetupBtn"
-                        title="Mark setup complete and add servers later from the Servers page">
+                        title="Finish setup and add a server later on the Servers page">
                     <i class="bi bi-skip-forward me-1"></i>Skip for now
                 </button>
                 <button type="button" class="btn btn-primary d-none" id="step1Next" disabled>
@@ -175,7 +170,7 @@
     <div class="setup-step" data-step="2">
         <div class="card setup-card">
             <div class="card-body">
-                <h2 class="setup-step-title">Connect your server</h2>
+                <h2 class="setup-step-title">Connect</h2>
                 <p class="setup-lead">Pick the server to use, then choose which libraries to process.</p>
 
                 <fieldset class="setup-group">
@@ -183,13 +178,13 @@
 
                     <div id="serverLoading" class="text-center py-3">
                         <div class="spinner-border text-primary" role="status">
-                            <span class="visually-hidden">Loading...</span>
+                            <span class="visually-hidden">Loading…</span>
                         </div>
-                        <p class="text-muted mt-2">Discovering servers...</p>
+                        <p class="text-muted mt-2">Finding your servers…</p>
                     </div>
 
                     <select class="form-select d-none" id="serverSelect" aria-label="Plex server">
-                        <option value="">Select a server...</option>
+                        <option value="">Select a server…</option>
                     </select>
 
                     <div id="serverUrlOverride" class="mt-3 d-none">
@@ -202,10 +197,7 @@
                             </button>
                         </div>
                         <div class="form-text">
-                            Auto-detected from Plex. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Override it if the URL isn't reachable from this host." data-explain-title="Plex URL" data-explain-template="infoSetupPlexUrlTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoSetupPlexUrlTpl">
-    <p>Auto-detected from Plex. Override if the URL isn't reachable from this host (e.g. inside Docker use the container network IP or <code>host.docker.internal</code>).</p>
-</template>
+                            Detected from Plex. Change it if this app can't reach that URL (inside Docker, try the host's LAN IP or <code>host.docker.internal</code>).
 
                         </div>
                         <div class="form-check mt-2">
@@ -219,15 +211,12 @@
                 </fieldset>
 
                 <fieldset class="setup-group" id="librariesCard" style="display: none;">
-                    <legend>Libraries to monitor
-                        <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
-                                title="Which libraries this app may touch on this server, for every kind of job." data-explain-title="Libraries to monitor" data-explain-template="infoSetupLibrariesTpl"><i class="bi bi-info-circle"></i></button>
-                    </legend>
-                    <p class="setup-helper">Tick the libraries this app should monitor on this server. Tick none to monitor all.</p>
+                    <legend>Libraries to monitor</legend>
+                    <p class="setup-helper">Jobs of every kind only touch the libraries you tick. Tick none to monitor all of them. To run one job on other libraries, use Start new job on the Dashboard.</p>
 
                     <div id="libraryLoading" class="text-center py-3 d-none">
                         <div class="spinner-border text-primary" role="status">
-                            <span class="visually-hidden">Loading...</span>
+                            <span class="visually-hidden">Loading…</span>
                         </div>
                     </div>
 
@@ -254,11 +243,11 @@
     <div class="setup-step" data-step="3">
         <div class="card setup-card">
             <div class="card-body">
-                <h2 class="setup-step-title">Where are your files?</h2>
+                <h2 class="setup-step-title">Paths</h2>
                 <p class="setup-lead">Check that this app can see your media, and where previews are written.</p>
 
                 <fieldset class="setup-group" id="step3PlexConfigSection">
-                    <legend>Plex data</legend>
+                    <legend>Plex config folder</legend>
                     {# id is wizardPlexConfigFolder (not plexConfigFolder) to avoid
                        colliding with the same-named input inside the included
                        _server_connection_form partial — that one is hidden in
@@ -266,12 +255,7 @@
                        getElementById('plexConfigFolder') would return the wrong
                        element and the validator would silently no-op. #}
                     <label for="wizardPlexConfigFolder" class="form-label">
-                        Plex Media Server data folder
-                        <button type="button" class="info-icon ms-1" tabindex="0"
-                                data-bs-toggle="tooltip"
-                                title="Path inside this container to Plex&#39;s data folder (where previews are written)">
-                            <i class="bi bi-info-circle"></i>
-                        </button>
+                        Plex config folder
                     </label>
                     <div class="input-group">
                         <input type="text" class="form-control" id="wizardPlexConfigFolder"
@@ -282,25 +266,12 @@
                         <div class="invalid-feedback small"></div>
                         <div class="valid-feedback small">Looks like a valid Plex config folder</div>
                     </div>
-                    <div class="form-text">Enter the path <strong>inside this container</strong>. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Example using a /plex mount." data-explain-title="Plex config folder path" data-explain-template="infoSetupPlexPathTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoSetupPlexPathTpl">
-    <p>Enter the path <strong>inside this container</strong>. On your server Plex might use <code>/config/plex/Library/Application Support/Plex Media Server</code>—but if you mounted that folder as <code>/plex</code> in this container, then enter <code>/plex</code> here.</p>
-</template>
-</div>
-                    <div class="form-text mt-1">
-                        <i class="bi bi-info-circle text-muted me-1"></i>
-                        Already past Setup? Change this any time on
-                        <a href="{{ url_for('main.servers_page') }}">Servers</a> &rarr; your Plex card &rarr; <strong>Edit</strong> &rarr; <strong>Connection</strong>.
-                    </div>
+                    <div class="form-text">Enter the path <strong>inside this container</strong>, where previews are written. If Plex's config folder is mounted as <code>/plex</code> here, enter <code>/plex</code>. This is the folder that contains <code>Media</code>, for example <code>/config/plex/Library/Application Support/Plex Media Server</code> inside the Plex container. You can change it later under Servers, your Plex server, Edit, Connection.</div>
                 </fieldset>
 
                 <section class="setup-path-preview" aria-labelledby="setupPathPreviewHeading">
                     <h3 class="setup-legend" id="setupPathPreviewHeading">Check a real file</h3>
-                    <p class="setup-helper">Paste a media file path reported by your server or webhook. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What this check does and does not do." data-explain-title="Check a file path" data-explain-template="infoSetupSamplePathTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoSetupSamplePathTpl">
-    <p>Paste a media file path reported by your server or webhook. This uses your path mappings (Advanced), including unsaved edits, and checks whether this container can read that file. It does not generate previews or confirm library ownership.</p>
-</template>
-</p>
+                    <p class="setup-helper">Paste a media file path from your server or a webhook. This app applies your path mappings (Advanced), including unsaved edits, and checks that it can read the file.</p>
                     <label class="form-label small" for="setupSamplePath">File path on the server or webhook</label>
                     <div class="input-group">
                         <input class="form-control" id="setupSamplePath" type="text" placeholder="/media/movies/Example.mkv" autocomplete="off" maxlength="4096">
@@ -318,12 +289,10 @@
                     </summary>
                     <div class="setup-advanced-body">
                 <fieldset class="setup-group">
-                <legend>Media path mapping (optional)
-                    <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Only needed when your media server and this app see the same files at different paths; otherwise leave it empty."><i class="bi bi-info-circle"></i></button>
-                </legend>
+                <legend>Path mappings (optional)</legend>
                 <div class="setup-note" role="note">
                     Only needed if your media server and this app see the same files at different paths.
-                    <strong>Example:</strong> the server sees <code>/data</code>, this app sees <code>/mnt/data</code> → one row: <code>/data</code> → <code>/mnt/data</code>. The third column is for when Sonarr/Radarr/Tdarr webhooks send your media at a different path than the server reports — enter that app's path there.
+                    <strong>Example:</strong> the server sees <code>/data</code> and this app sees <code>/mnt/data</code>. Add one row: <code>/data</code> to <code>/mnt/data</code>. Use the third column when Sonarr, Radarr or Tdarr webhooks send a different path than the server reports.
                 </div>
 
                 <div id="setupPathMappingsContainer">
@@ -336,15 +305,15 @@
                         <thead>
                             <tr>
                                 <th class="small fw-normal">Path on the server
-                                    <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path your media server (Plex / Emby / Jellyfin) shows in its admin UI or database for the file."><i class="bi bi-info-circle"></i></button>
+                                    <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path your server shows for the file."><i class="bi bi-info-circle"></i></button>
                                 </th>
                                 <th class="small fw-normal">Path in this app
-                                    <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path the same file appears at INSIDE this app's container — the volume mount target."><i class="bi bi-info-circle"></i></button>
+                                    <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path of the same file inside this app's container (the volume mount target)."><i class="bi bi-info-circle"></i></button>
                                 </th>
                                 <th class="small fw-normal text-muted">Path on Apps (Sonarr, Radarr, Webhooks)
                                     <button type="button" class="info-icon info-icon-more ms-1" tabindex="0"
                                             data-bs-toggle="tooltip" data-bs-placement="top"
-                                            title="For Sonarr/Radarr/Tdarr webhooks that send a different path than your server reports."
+                                            title="For webhooks that send a different path than your server reports."
                                             data-explain-title="Webhook path mapping"
                                             data-explain-template="infoWebhookPathTpl"
                                             aria-label="Explain webhook path mapping">
@@ -363,15 +332,12 @@
                 </fieldset>
 
                 <fieldset class="setup-group">
-                    <legend>Exclude paths (optional)
-                        <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Folders or patterns to skip when generating previews. Useful for trailer folders, sample videos, etc."><i class="bi bi-info-circle"></i></button>
-                    </legend>
+                    <legend>Exclude paths (optional)</legend>
                     <p class="setup-helper">
-                        Folders or patterns to skip. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Path prefix versus Regex, with examples." data-explain-title="Exclude paths" data-explain-template="infoSetupExcludeTpl"><i class="bi bi-info-circle"></i></button>
+                        Folders or files to skip, such as <code>/Trailers</code> or sample files. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Path prefix or Regex, with examples." data-explain-title="Exclude paths" data-explain-template="infoSetupExcludeTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoSetupExcludeTpl">
-    <p>Folders or patterns to skip — useful for things like <code>/Trailers</code> or sample files. Pick <strong>Path prefix</strong> (matches anything under that folder) or <strong>Regex</strong> (advanced pattern matching).</p>
+    <p>Pick <strong>Path prefix</strong> to skip everything under a folder, or <strong>Regex</strong> to match the full file path with a pattern.</p>
 </template>
-
                     </p>
                     <div id="setupExcludePathsContainer">
                         <table class="table table-sm align-middle mb-2" id="setupExcludePathsTable">
@@ -379,7 +345,7 @@
                                 <tr>
                                     <th class="small fw-normal">Path or pattern</th>
                                     <th class="small fw-normal" style="width: 160px;">Match type
-                                        <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Path prefix skips everything under a folder; Regex matches the full file path." data-explain-title="Exclude paths" data-explain-template="infoExcludeTypeTpl"><i class="bi bi-info-circle"></i></button>
+                                        <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Path prefix or Regex" data-explain-title="Exclude paths" data-explain-template="infoExcludeTypeTpl"><i class="bi bi-info-circle"></i></button>
                                     </th>
                                     <th style="width: 38px;"></th>
                                 </tr>
@@ -406,32 +372,27 @@
         </div>
     </div>
 
-    <!-- Step 4: Processing Options -->
+    <!-- Step 4: Options -->
     <div class="setup-step" data-step="4">
         <div class="card setup-card">
             <div class="card-body">
-                <h2 class="setup-step-title">Processing options</h2>
-                <p class="setup-lead">Sensible defaults are already filled in.</p>
+                <h2 class="setup-step-title">Options</h2>
 
                 <fieldset class="setup-group">
                 <legend>GPU device tuning</legend>
-                <p class="setup-helper">GPU workers use both GPU and CPU. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How HDR and Dolby Vision change CPU use." data-explain-title="GPU workers" data-explain-template="infoSetupGpuTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoSetupGpuTpl">
-    <p>GPU workers use both GPU and CPU. For standard content, the GPU does most of the work. For HDR and Dolby Vision content, CPU usage will be higher due to additional tone mapping processing.</p>
-</template>
-</p>
+                <p class="setup-helper">GPU workers use both the GPU and the CPU. HDR and Dolby Vision files use more CPU for tone mapping.</p>
                 <div id="gpuConfigContainer">
                     <div class="text-muted mb-3" id="gpuDetecting">
                         <div class="spinner-border spinner-border-sm me-2" role="status">
-                            <span class="visually-hidden">Loading...</span>
+                            <span class="visually-hidden">Loading…</span>
                         </div>
-                        Detecting GPUs...
+                        Detecting GPUs…
                     </div>
                     <div id="gpuConfigList"></div>
                 </div>
                 <button type="button" class="btn btn-outline-secondary btn-sm mt-2"
                         id="gpuRescanBtn">
-                    <i class="bi bi-arrow-clockwise me-1"></i>Re-scan GPUs
+                    <i class="bi bi-arrow-clockwise me-1"></i>Rescan GPUs
                 </button>
                 </fieldset>
 
@@ -442,8 +403,8 @@
                 <div class="row">
                     <div class="col-md-6 mb-3">
                         <label for="thumbnailInterval" class="form-label">
-                            Thumbnail Interval
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Seconds between thumbnails in the preview strip. Default 2 s suits most setups." data-explain-title="Thumbnail interval" data-explain-template="infoSetupThumbnailIntervalTpl"><i class="bi bi-info-circle"></i></button>
+                            Thumbnail interval
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Seconds between thumbnails in the preview." data-explain-title="Thumbnail interval" data-explain-template="infoSetupThumbnailIntervalTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                         <div class="input-group">
                             <input type="number" class="form-control has-stepper" id="thumbnailInterval"
@@ -453,8 +414,8 @@
                     </div>
                     <div class="col-md-6 mb-3">
                         <label for="thumbnailQuality" class="form-label">
-                            Thumbnail Quality
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="JPEG quality of each thumbnail — lower is better: 2 is sharpest, 10 is smallest. Default 4." data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
+                            Thumbnail quality
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="JPEG quality of each thumbnail. Lower is sharper: 2 is sharpest, 10 is smallest. Default 4." data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                         <input type="range" class="form-range" id="thumbnailQuality"
                                value="4" min="1" max="10">
@@ -480,44 +441,36 @@
     <div class="setup-step" data-step="5">
         <div class="card setup-card">
             <div class="card-body">
-                <h2 class="setup-step-title">Set your access token</h2>
+                <h2 class="setup-step-title">Security</h2>
 
                 <p class="setup-lead">
-                    The access token is what you'll type to log in to this web UI.
-                </p>
-                <p class="setup-helper">
-                    Pick a new token below; it must differ from the one in use. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="You can change it later in Settings." data-explain-title="New token" data-explain-template="infoSetupTokenTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoSetupTokenTpl">
-    <p>Pick a new one below — it has to be different from the auto-generated token you're using right now. You can change it again later from <strong>Settings &rarr; Web Authentication</strong>.</p>
-</template>
-
+                    Your access token signs in to this app. Pick a new one that differs from the generated token you used to sign in.
                 </p>
 
                 <!-- Environment variable notice -->
                 <div id="tokenEnvNotice" class="alert alert-info d-none">
                     <i class="bi bi-info-circle me-2"></i>
-                    <strong>Token is controlled by environment variable.</strong>
-                    <br>The <code>WEB_AUTH_TOKEN</code> environment variable is set, so the token cannot be changed here.
+                    <strong>The access token is set by an environment variable.</strong>
+                    <br><code>WEB_AUTH_TOKEN</code> is set, so you can't change the token here.
                 </div>
 
                 <fieldset class="setup-group" id="customTokenSection">
                     <legend>Access token</legend>
                     <div class="mb-3">
-                        <label for="newToken" class="form-label">New token</label>
+                        <label for="newToken" class="form-label">New access token</label>
                         <input type="password" class="form-control" id="newToken"
                                placeholder="At least 8 characters" minlength="8" autocomplete="new-password" required>
-                        <div class="form-text">Minimum 8 characters.</div>
                     </div>
 
                     <div class="mb-3">
-                        <label for="confirmToken" class="form-label">Confirm token</label>
+                        <label for="confirmToken" class="form-label">Confirm access token</label>
                         <input type="password" class="form-control" id="confirmToken"
                                placeholder="Type the same token again" autocomplete="new-password" required>
                     </div>
 
                     <div id="tokenError" class="alert alert-danger d-none"></div>
                     <div id="tokenSuccess" class="alert alert-success d-none">
-                        <i class="bi bi-check-circle me-2"></i>Token updated successfully!
+                        <i class="bi bi-check-circle me-2"></i>Access token updated.
                     </div>
                 </fieldset>
             </div>
@@ -526,7 +479,7 @@
                     <i class="bi bi-arrow-left me-1"></i> Back
                 </button>
                 <button type="button" class="btn btn-primary" id="finishSetup">
-                    <i class="bi bi-check-lg me-1"></i> Complete Setup
+                    <i class="bi bi-check-lg me-1"></i> Finish setup
                 </button>
             </div>
         </div>
@@ -535,13 +488,9 @@
 
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
-<template id="infoSetupLibrariesTpl">
-    <p>Server-level scope — which libraries this app is allowed to touch on this server. Filters apply to every job type (webhook, scheduled, manual).</p>
-    <p>For a one-off run against a different subset, use the New Job button on the Dashboard.</p>
-</template>
 <template id="infoSetupThumbnailIntervalTpl">
-    <p>Smaller = smoother scrubbing in your player, but bigger BIF files and longer to generate.</p>
-    <p>Raise it to 5–10 s if you don't need fine scrubbing and want faster jobs.</p>
+    <p>A smaller interval gives smoother scrubbing, bigger previews and longer jobs.</p>
+    <p>If you don't need fine scrubbing, 5 to 10 s makes jobs faster.</p>
 </template>
 {% endblock %}
 
@@ -706,7 +655,7 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('step3Next').disabled = true;
             if (chosenEjServerId) {
                 fetch(`/api/servers/${encodeURIComponent(chosenEjServerId)}`).then(response => {
-                    if (!response.ok) throw new Error('Server could not be loaded');
+                    if (!response.ok) throw new Error("Couldn't load the server. Go back and pick it again.");
                     return response.json();
                 }).then(server => {
                     if (sequence !== navigationSequence) return;
@@ -715,7 +664,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     document.getElementById('step3Next').disabled = false;
                 }).catch(() => {
                     if (sequence !== navigationSequence) return;
-                    showSetupResumeMessage('Could not load this server’s saved paths. Go back and reconnect the server before continuing.', true);
+                    showSetupResumeMessage('Couldn\'t load this server\'s saved paths. Go back and reconnect the server.', true);
                 });
             } else {
                 settingsManager.get().then(settings => {
@@ -726,7 +675,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     document.getElementById('step3Next').disabled = false;
                 }).catch(() => {
                     if (sequence !== navigationSequence) return;
-                    showSetupResumeMessage('Could not load the saved Plex paths. Go back and try again before continuing.', true);
+                    showSetupResumeMessage("Couldn't load the saved Plex paths. Go back and try again before continuing.", true);
                 });
             }
             // Re-run validation against the prefilled Plex config folder so
@@ -750,7 +699,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     document.getElementById('plexSignInBtn').addEventListener('click', async function() {
         this.disabled = true;
-        this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Connecting...';
+        this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Connecting…';
 
         try {
             await plexAuth.login();
@@ -781,7 +730,7 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     function onAuthCancel() {
-        document.getElementById('authError').textContent = 'Authentication was cancelled.';
+        document.getElementById('authError').textContent = 'Plex sign-in was cancelled.';
         document.getElementById('authError').classList.remove('d-none');
     }
 
@@ -906,7 +855,7 @@ document.addEventListener('DOMContentLoaded', function() {
         }
 
         this.disabled = true;
-        this.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Checking...';
+        this.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Checking…';
 
         try {
             const resp = await fetch('/api/plex/libraries', {
@@ -917,7 +866,7 @@ document.addEventListener('DOMContentLoaded', function() {
             const data = await resp.json().catch(() => ({}));
 
             if (!resp.ok) {
-                const msg = data && data.error ? data.error : 'Couldn\'t reach Plex at that URL.';
+                const msg = data && data.error ? data.error : 'Couldn\'t reach Plex at that URL. Check the URL and the token.';
                 resultEl.className = 'small mt-2 text-danger';
                 resultEl.textContent = msg;
                 return;
@@ -954,15 +903,15 @@ document.addEventListener('DOMContentLoaded', function() {
             resultEl.className = 'small mt-2 text-success';
             resultEl.innerHTML =
                 '<i class="bi bi-check-circle-fill me-1"></i>' +
-                'Connected&nbsp;&mdash;&nbsp;found ' + libraryCount + ' librar' +
+                'Connected. Found ' + libraryCount + ' librar' +
                 (libraryCount === 1 ? 'y' : 'ies') + '.';
             // Auto-advance setTimeout removed — see onAuthSuccess comment.
         } catch (err) {
             resultEl.className = 'small mt-2 text-danger';
-            resultEl.textContent = 'Connection failed: ' + (err && err.message ? err.message : 'unknown error');
+            resultEl.textContent = 'Connection failed: ' + (err && err.message ? err.message : 'this app got no answer. Check the URL and that this container can reach Plex.');
         } finally {
             this.disabled = false;
-            this.innerHTML = '<i class="bi bi-plug me-1"></i>Verify connection';
+            this.innerHTML = '<i class="bi bi-plug me-1"></i>Test connection';
         }
     });
 
@@ -980,12 +929,12 @@ document.addEventListener('DOMContentLoaded', function() {
         try {
             const servers = await serverManager.getServers();
 
-            select.innerHTML = '<option value="">Select a server...</option>';
+            select.innerHTML = '<option value="">Select a server…</option>';
             servers.forEach(server => {
                 const option = document.createElement('option');
                 option.value = JSON.stringify(server);
                 option.textContent = `${server.name} (${server.host}:${server.port})`;
-                if (server.owned) option.textContent += ' - Owned';
+                if (server.owned) option.textContent += ' (owned)';
                 select.appendChild(option);
             });
 
@@ -993,7 +942,7 @@ document.addEventListener('DOMContentLoaded', function() {
             select.classList.remove('d-none');
 
         } catch (error) {
-            loading.innerHTML = `<p class="text-danger">Failed to load servers: ${escapeHtml(error.message)}</p>`;
+            loading.innerHTML = `<p class="text-danger">Couldn't load your Plex servers: ${escapeHtml(error.message)}</p>`;
         }
     }
 
@@ -1098,12 +1047,11 @@ document.addEventListener('DOMContentLoaded', function() {
             loading.classList.add('d-none');
             grid.innerHTML = `
                 <div class="alert alert-danger" role="alert">
-                    <strong>Failed to load libraries:</strong> ${escapeHtml(error.message)}
+                    <strong>Couldn't load libraries:</strong> ${escapeHtml(error.message)}
                     <hr class="my-2">
                     <small>
-                        Try editing the Server URL above. In Docker deployments the
-                        auto-detected address is often unreachable from inside the container
-                        &mdash; use the Docker network IP or <code>host.docker.internal</code> instead.
+                        Try changing the Server URL above. Inside Docker the detected address is often
+                        unreachable. Use the host's LAN IP or <code>host.docker.internal</code> instead.
                     </small>
                 </div>`;
         }
@@ -1195,8 +1143,8 @@ document.addEventListener('DOMContentLoaded', function() {
                     <div class="valid-feedback small">Path exists</div>
                 </div>
             </td>
-            <td data-label="Path on Sonarr / Radarr / Webhooks">
-                <input type="text" class="form-control form-control-sm path-mapping-webhook" aria-label="Path on Sonarr / Radarr / Webhooks" placeholder="Leave blank if same as server" value="${_esc(webhookVal)}">
+            <td data-label="Path on Apps (Sonarr, Radarr, Webhooks)">
+                <input type="text" class="form-control form-control-sm path-mapping-webhook" aria-label="Path on Apps (Sonarr, Radarr, Webhooks)" placeholder="Leave blank if same as server" value="${_esc(webhookVal)}">
             </td>
             <td class="text-end">
                 <button type="button" class="btn btn-outline-danger btn-sm path-mapping-remove" title="Remove this row"><i class="bi bi-dash-lg"></i></button>
@@ -1395,15 +1343,15 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (!resp.ok) {
                     const data = await resp.json().catch(() => ({}));
                     showToast(
-                        `Couldn't save ${chosenEjServerName} path settings`,
-                        (data && data.error) || `HTTP ${resp.status}`,
+                        `Couldn't save the path settings for ${chosenEjServerName}`,
+                        (data && data.error) || `The app answered with an error (HTTP ${resp.status}).`,
                         'warning',
                     );
                 }
             } catch (e) {
                 // Surface the error but don't block advancement — the user
                 // can always set paths later from /servers.
-                showToast('Path save failed', e.message || 'Network error', 'warning');
+                showFailure('save the path settings', e);
             }
         } else {
             await settingsManager.save({
@@ -1416,7 +1364,7 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     // =========================================================================
-    // Step 4: Processing Options
+    // Step 4: Processing options
     // =========================================================================
 
     // Step 4 reuses the same per-GPU panel as /settings (one card per detected
@@ -1441,20 +1389,20 @@ document.addEventListener('DOMContentLoaded', function() {
                 document.getElementById('gpuConfigList').innerHTML =
                     '<div class="alert alert-warning mb-0">' +
                     '<i class="bi bi-exclamation-triangle me-2"></i>' +
-                    'No GPU detected. Configure a CPU worker group below.</div>';
+                    'No GPU found. Set up a CPU worker group below.</div>';
             }
         } catch (error) {
             document.getElementById('gpuDetecting').classList.add('d-none');
             document.getElementById('gpuConfigList').innerHTML =
                 '<div class="alert alert-danger mb-0">' +
-                '<i class="bi bi-x-circle me-2"></i>Failed to detect GPUs.</div>';
+                '<i class="bi bi-x-circle me-2"></i>Couldn\'t detect GPUs. Try Rescan GPUs.</div>';
         }
     }
 
     document.getElementById('gpuRescanBtn').addEventListener('click', async function() {
         const btn = this;
         btn.disabled = true;
-        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Scanning...';
+        btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Scanning…';
         try {
             const response = await fetch('/api/system/rescan-gpus', { method: 'POST' });
             const data = await response.json();
@@ -1463,15 +1411,15 @@ document.addEventListener('DOMContentLoaded', function() {
                 window.WorkerGroups.refreshHardware();
             } else {
                 document.getElementById('gpuConfigList').innerHTML =
-                    '<div class="alert alert-warning mb-0">No GPUs detected.</div>';
+                    '<div class="alert alert-warning mb-0">No GPUs found.</div>';
             }
         } catch (error) {
             if (typeof showToast === 'function') {
-                showToast('GPU rescan failed', error.message, 'danger');
+                showFailure('rescan the GPUs', error);
             }
         }
         btn.disabled = false;
-        btn.innerHTML = '<i class="bi bi-arrow-clockwise me-1"></i>Re-scan GPUs';
+        btn.innerHTML = '<i class="bi bi-arrow-clockwise me-1"></i>Rescan GPUs';
     });
 
     // Quality slider value display
@@ -1488,7 +1436,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     document.getElementById('step4Next').addEventListener('click', async function() {
         this.disabled = true;
-        this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving...';
+        this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving…';
 
         try {
             await window.WorkerGroups.save();
@@ -1504,7 +1452,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
         } catch (error) {
             if (typeof showToast === 'function') {
-                showToast('Failed to save options', error.message, 'danger');
+                showFailure('save the options', error);
             }
         }
 
@@ -1546,8 +1494,8 @@ document.addEventListener('DOMContentLoaded', function() {
     if (skipBtn) {
         skipBtn.addEventListener('click', async function() {
             const skipConfirm = (typeof window.appConfirm === 'function')
-                ? await window.appConfirm("Skip the wizard? You'll need to add a media server from the Servers page before previews can be generated.", { title: 'Skip setup wizard', confirmText: 'Skip', variant: 'warning' })
-                : window.confirm("Skip the wizard? You'll need to add a media server from the Servers page before previews can be generated.");
+                ? await window.appConfirm("Skip setup? You'll need to add a server on the Servers page before anything is generated.", { title: 'Skip setup wizard', confirmText: 'Skip', variant: 'warning' })
+                : window.confirm("Skip setup? You'll need to add a server on the Servers page before anything is generated.");
             if (!skipConfirm) {
                 return;
             }
@@ -1565,17 +1513,13 @@ document.addEventListener('DOMContentLoaded', function() {
                     window.location.href = '/servers';
                 } else {
                     if (typeof showToast === 'function') {
-                        showToast('Could not skip setup', data.error || 'Unknown error', 'danger');
+                        showFailure('skip setup', data.error);
                     }
                     this.disabled = false;
                 }
             } catch (err) {
                 if (typeof showToast === 'function') {
-                    showToast(
-                        'Could not skip setup',
-                        err && err.message ? err.message : 'Network error',
-                        'danger',
-                    );
+                    showFailure('skip setup', err);
                 }
                 this.disabled = false;
             }
@@ -1584,13 +1528,13 @@ document.addEventListener('DOMContentLoaded', function() {
 
     document.getElementById('finishSetup').addEventListener('click', async function() {
         this.disabled = true;
-        this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving...';
+        this.innerHTML = '<span class="spinner-border spinner-border-sm me-2"></span>Saving…';
 
         const tokenError = document.getElementById('tokenError');
         const tokenSuccess = document.getElementById('tokenSuccess');
         const restoreBtn = () => {
             this.disabled = false;
-            this.innerHTML = '<i class="bi bi-check-lg me-1"></i> Complete Setup';
+            this.innerHTML = '<i class="bi bi-check-lg me-1"></i> Finish setup';
         };
         tokenError.classList.add('d-none');
         tokenSuccess.classList.add('d-none');
@@ -1604,19 +1548,19 @@ document.addEventListener('DOMContentLoaded', function() {
 
             if (!envControlled) {
                 if (!newToken || !confirmToken) {
-                    tokenError.textContent = 'Please set a new access token to finish setup.';
+                    tokenError.textContent = 'Set a new access token to finish.';
                     tokenError.classList.remove('d-none');
                     restoreBtn();
                     return;
                 }
                 if (newToken.length < 8) {
-                    tokenError.textContent = 'Token must be at least 8 characters long.';
+                    tokenError.textContent = 'The access token must be at least 8 characters.';
                     tokenError.classList.remove('d-none');
                     restoreBtn();
                     return;
                 }
                 if (newToken !== confirmToken) {
-                    tokenError.textContent = 'Tokens do not match.';
+                    tokenError.textContent = 'The tokens do not match.';
                     tokenError.classList.remove('d-none');
                     restoreBtn();
                     return;
@@ -1635,7 +1579,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 if (!tokenData.success) {
                     // Surfaces the server's "token must be different from
                     // the current one" rejection so the user knows what to fix.
-                    tokenError.textContent = tokenData.error || 'Failed to set token.';
+                    tokenError.textContent = tokenData.error || 'Couldn\'t set the access token. Try again.';
                     tokenError.classList.remove('d-none');
                     restoreBtn();
                     return;
@@ -1651,7 +1595,7 @@ document.addEventListener('DOMContentLoaded', function() {
             window.location.href = result.redirect || '/';
 
         } catch (error) {
-            tokenError.textContent = 'Failed to complete setup: ' + error.message;
+            tokenError.textContent = 'Couldn\'t finish setup: ' + (error.message || 'the app didn\'t answer. Check the Logs page.');
             tokenError.classList.remove('d-none');
             restoreBtn();
         }
@@ -1678,13 +1622,13 @@ document.addEventListener('DOMContentLoaded', function() {
                 const response = await fetch(`/api/servers/${encodeURIComponent(saved.chosenEjServerId)}`);
                 if (restoreSequence !== navigationSequence) return;
                 if (!response.ok) {
-                    showSetupResumeMessage('The server from your previous setup is unavailable. Choose a server to continue. Existing settings are kept.', true);
+                    showSetupResumeMessage('The server from your previous setup is unavailable. Choose a server to continue.', true);
                     return;
                 }
                 const server = await response.json();
                 if (restoreSequence !== navigationSequence) return;
                 if (server.type !== saved.chosenVendor || server.id !== saved.chosenEjServerId) {
-                    showSetupResumeMessage('Your saved setup no longer matches this server. Choose a server to continue.', true);
+                    showSetupResumeMessage('Your saved setup doesn\'t match this server. Choose a server to continue.', true);
                     return;
                 }
                 chosenVendor = server.type;
@@ -1692,7 +1636,7 @@ document.addEventListener('DOMContentLoaded', function() {
                 chosenEjServerName = server.name || server.type;
                 isAuthenticated = true;
                 document.getElementById('step3PlexConfigSection').classList.add('d-none');
-                showSetupResumeMessage(`Continuing setup for ${chosenEjServerName}. Your saved connection and paths are restored.`);
+                showSetupResumeMessage(`Continuing setup for ${chosenEjServerName}.`);
                 goToStep(requestedStep === 2 ? 3 : requestedStep);
                 return;
             }
@@ -1707,12 +1651,12 @@ document.addEventListener('DOMContentLoaded', function() {
             if (requestedStep > 1) {
                 const looksPlex = !!status.plex_authenticated && (!saved.chosenVendor || saved.chosenVendor === 'plex');
                 chosenVendor = looksPlex ? 'plex' : null;
-                if (looksPlex) showSetupResumeMessage('Continuing your Plex setup. Saved settings are restored; unsaved field edits need to be entered again.');
+                if (looksPlex) showSetupResumeMessage('Continuing your Plex setup. Re-enter any fields you hadn\'t saved.');
                 goToStep(looksPlex ? requestedStep : 1);
             }
         } catch (error) {
             if (restoreSequence !== navigationSequence) return;
-            showSetupResumeMessage('Saved setup could not be loaded. Reload to retry, or choose a server to continue.', true);
+            showSetupResumeMessage('Couldn\'t load your saved setup. Reload to retry, or choose a server to continue.', true);
         }
     }
 

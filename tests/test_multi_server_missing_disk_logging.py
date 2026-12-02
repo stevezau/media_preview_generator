@@ -119,11 +119,11 @@ class TestMissingOnDiskMessage:
         # A new download announced before its copy finished (a webhook's usual case).
         assert "it is still being copied" in msg
         # A file the server still lists after it was deleted or moved (a scan's usual case).
-        assert "it was deleted or moved and the media server still lists it" in msg
-        assert "the server drops it after its own library scan" in msg
+        assert "it was deleted or moved and the server still lists it" in msg
+        assert "The server drops it after its own library scan" in msg
         assert "webhook fires" not in msg and "between scan and dispatch" not in msg
         assert "mounted inside this container" in msg
-        assert msg.endswith(" The rest of the queue is unaffected.")
+        assert "unaffected" not in msg
 
     def test_base_message_when_no_siblings_probed(self):
         msg = _missing_on_disk_message(CANON, [])

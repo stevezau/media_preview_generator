@@ -37,9 +37,9 @@ def login():
         token = request.form.get("token", "")
         if validate_token(token):
             start_signed_in_session()
-            logger.info("User logged in successfully")
+            logger.info("User signed in successfully")
             return redirect(url_for("main.index"))
-        return render_template("login.html", error="Invalid token")
+        return render_template("login.html", error="Invalid access token")
 
     if is_authenticated():
         return redirect(url_for("main.index"))
@@ -81,7 +81,7 @@ def webhook_activity_page():
     """Read-only webhook activity history.
 
     Relocated from the Automation page so Tools owns the diagnostic /
-    history surfaces (Logs, Preview Inspector, Webhook Activity) while
+    history surfaces (Logs, Preview Inspector, Webhook activity) while
     Automation stays focused on configuration (Triggers, Schedules,
     Quiet Hours). The Automation page links here.
     """
@@ -142,7 +142,7 @@ def inspector():
 @main.route("/library-health")
 @login_required
 def library_health():
-    """Library health: what's done and what's left in each library, per server, from the last check."""
+    """Library Health: what's done and what's left in each library, per server, from the last check."""
     return render_template("library_health.html")
 
 

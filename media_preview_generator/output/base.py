@@ -44,7 +44,7 @@ class BifBundle:
     frame_count: int
     # Owning server's display name, threaded through purely for log
     # attribution in the BIF packing helper (``generate_bif`` prefixes its
-    # "Generated BIF file:" line with ``[server_display_name]`` so an op
+    # "Wrote preview file" line with ``[server_display_name]`` so an op
     # reading the log can tell which server's BIF was just written without
     # cross-referencing the next "Publisher result:" line).
     server_display_name: str | None = None

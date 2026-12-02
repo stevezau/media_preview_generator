@@ -308,13 +308,16 @@ def duration(seconds: float) -> str:
     return f"{hours} h {minutes} min" if minutes else f"{hours} h"
 
 
+TIME_RANGE_DASH = "–"  # prose-ok: time ranges in marker lines are asserted by tests and read by the job modal
+
+
 def _span(start_ms: int, end_ms: int | None) -> str:
-    return f"{clock(start_ms)}–{clock(end_ms)}" if end_ms is not None else f"from {clock(start_ms)}"
+    return f"{clock(start_ms)}{TIME_RANGE_DASH}{clock(end_ms)}" if end_ms is not None else f"from {clock(start_ms)}"
 
 
 def _typed_span(mtype: MarkerType, start_ms: int, end_ms: int | None) -> str:
     if end_ms is not None:
-        return f"{mtype.value} {clock(start_ms)}–{clock(end_ms)}"
+        return f"{mtype.value} {clock(start_ms)}{TIME_RANGE_DASH}{clock(end_ms)}"
     return f"{mtype.value} {'start' if mtype is MarkerType.CREDITS else 'starts'} at {clock(start_ms)}"
 
 
@@ -649,7 +652,7 @@ def _kept_phrase(result: ServerResult, name: str) -> str:
     text = f"kept {name}'s own {_types(result.kept)}"
     if result.withheld:
         vendor = str(result.row.get("server_type") or "").capitalize() or name
-        text += f' instead of ours ("Keep {vendor}\'s")'
+        text += f" instead of this app's (\"Keep {vendor}'s\")"
     return text
 
 
@@ -670,7 +673,7 @@ def _written_phrase(result: ServerResult, name: str) -> str:
     """
     new_by_type = {m.type: m for m in result.ours}
     if not new_by_type and not result.kept:
-        return "Cleared our markers"
+        return "Cleared this app's markers"
     had_by_type = _by_type(result.had)
     if had_by_type is not None:
         # A type the server keeps its own of was never ours to write: its prior value isn't a removal, it's
@@ -1043,7 +1046,7 @@ def server_source_line(server_id: str, name: str, view: _SourceView, server_deta
     """
     own = [r for r in view.rows if r.source in SERVER_SOURCES and r.origin == server_id]
     if not own:
-        reason = view.notes.server_not_read.get(server_id, "not due this run")
+        reason = view.notes.server_not_read.get(server_id, "not due yet")
         return f"Checking {name}'s own markers… not read ({reason})"
     imported = any(r.source is Source.SERVER_MARKERS_IMPORTED for r in own)
     label = f"{name}'s imported markers" if imported else f"{name}'s own markers"

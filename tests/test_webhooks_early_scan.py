@@ -300,7 +300,7 @@ def test_kick_early_scan_calls_trigger_refresh_and_logs_to_job(mock_job_mgr, moc
     assert call_kw["remote_path"] == "/data/movies/test.mkv"
 
     log_calls = mock_job_mgr.return_value.add_log.call_args_list
-    assert any("INFO - Early scan-nudge sent to PlexLocal" in c.args[1] for c in log_calls), log_calls
+    assert any("INFO - Early library refresh sent to PlexLocal" in c.args[1] for c in log_calls), log_calls
 
 
 @patch("media_preview_generator.web.webhooks.get_settings_manager")
@@ -324,7 +324,7 @@ def test_kick_early_scan_logs_when_no_owners(mock_job_mgr, mock_settings):
         _drain_thread("early-scan-")
 
     log_calls = mock_job_mgr.return_value.add_log.call_args_list
-    assert any("INFO - Early scan-nudge: no configured server owns" in c.args[1] for c in log_calls), log_calls
+    assert any("INFO - Early library refresh: no configured server owns" in c.args[1] for c in log_calls), log_calls
 
 
 @patch("media_preview_generator.web.webhooks.get_settings_manager")
@@ -397,8 +397,8 @@ def test_kick_early_scan_swallows_per_server_failures(mock_job_mgr, mock_setting
     good_server.trigger_refresh.assert_called_once()
     bad_server.trigger_refresh.assert_called_once()
     log_calls = [c.args[1] for c in mock_job_mgr.return_value.add_log.call_args_list]
-    assert any("WARNING - Early scan-nudge on Bad failed" in m for m in log_calls), log_calls
-    assert any("INFO - Early scan-nudge sent to Good" in m for m in log_calls), log_calls
+    assert any("WARNING - Early library refresh on Bad failed" in m for m in log_calls), log_calls
+    assert any("INFO - Early library refresh sent to Good" in m for m in log_calls), log_calls
 
 
 # ---------------------------------------------------------------------------

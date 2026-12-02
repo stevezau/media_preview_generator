@@ -57,7 +57,7 @@ class HealthStore:
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False, timeout=10)
         self._conn.execute("PRAGMA journal_mode=WAL")
-        ensure_incremental_autovacuum(self._conn, "Library health DB")
+        ensure_incremental_autovacuum(self._conn, "Library Health DB")
         with self._lock, self._conn:
             for statement in _SCHEMA:
                 self._conn.execute(statement)
@@ -100,7 +100,7 @@ class HealthStore:
             )
         # Each replace deletes and reinserts every to-do row; without this the file and its WAL only ever grow.
         with self._locked() as conn:
-            reclaim_space(conn, "Library health DB")
+            reclaim_space(conn, "Library Health DB")
 
     def remove_missing_servers(self, keep_ids: set[str]) -> None:
         """Forget servers that are no longer configured."""

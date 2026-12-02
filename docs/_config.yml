@@ -39,7 +39,7 @@ defaults:
         path: /images/social-preview.jpg
         width: 1280
         height: 640
-        alt: Media Preview Generator — GPU preview thumbnails and Skip Intro and Skip Credits for Plex, Emby and Jellyfin
+        alt: "Media Preview Generator: GPU preview thumbnails and Skip Intro and Skip Credits for Plex, Emby and Jellyfin"
       layout: doc
 
 # Reading order: drives the sidebar, prev/next, breadcrumbs, the footer and llms-full.txt.
@@ -55,12 +55,10 @@ nav:
     header: true
   - title: How-to
     url: /how-to/
-    blurb: Slow Plex previews, GPUs, Jellyfin trickplay, Emby BIFs, Sonarr and Radarr, HDR, skip buttons
+    blurb: Plex, Jellyfin and Emby previews, Sonarr and Radarr, HDR, Skip Intro and Skip Credits, loudness, worker nodes
     header: true
     children:
-      - title: Why Plex previews are slow
-        url: /plex-preview-thumbnails-slow/
-      - title: Plex previews with a GPU
+      - title: Slow Plex previews and GPUs
         url: /plex-preview-thumbnails-gpu/
       - title: Faster Jellyfin trickplay
         url: /jellyfin-trickplay-gpu/
@@ -74,7 +72,7 @@ nav:
         url: /skip-intro-credits/
       - title: Plex loudness
         url: /plex-loudness-normalization/
-      - title: Another machine's GPU
+      - title: Worker nodes
         url: /remote-nodes/
   - title: Guides
     url: /guides/
@@ -99,6 +97,7 @@ nav:
     blurb: The open films in the screenshots, and their licences
 
 plugins:
+  - jekyll-redirect-from
   - jekyll-relative-links
   - jekyll-seo-tag
   - jekyll-sitemap

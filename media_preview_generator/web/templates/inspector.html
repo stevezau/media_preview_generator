@@ -7,14 +7,14 @@
 {% endblock %}
 
 {% block content %}
-{# One page for a file's preview frames and its intro & credits. Everything below the search is drawn by
+{# One page for a file's previews, Intro & Credits and loudness. Everything below the search is drawn by
    static/js/inspector.js from GET /api/inspector/file and GET /api/markers/item. #}
 <div class="insp" id="inspector">
     <header class="insp-page-header">
         <div class="insp-page-title">
             <div class="insp-crumb">Tools › Inspector</div>
             <h1 class="insp-search-title" id="inspSearchTitle">Inspector</h1>
-            <p class="insp-lead">Preview frames, intro and credits, and loudness for one file.</p>
+            <p class="insp-lead">Previews, Intro &amp; Credits and loudness for one file.</p>
         </div>
     </header>
 
@@ -34,7 +34,7 @@
                             title="Search every server, or just one. A film several servers have shows once, with each server named."><i class="bi bi-info-circle"></i></button>
                 </span>
             </div>
-            <div class="insp-hint" id="inspHint">Results appear as you type. Paste a path starting with / to open that file directly.</div>
+            <div class="insp-hint" id="inspHint">Results appear as you type. A path starting with / opens that file directly.</div>
         </div>
 
         <div id="inspResults" class="insp-results" hidden aria-live="polite"></div>
@@ -42,7 +42,7 @@
         <div id="inspEmpty" class="insp-card insp-empty">
             <div class="insp-empty-tile"><i class="bi bi-film" aria-hidden="true"></i></div>
             <b>Search to inspect a file</b>
-            <p>Type a title or paste a file path.</p>
+            <p>Search a title or paste a file path.</p>
             <div class="insp-chips">
                 <button type="button" class="insp-suggest" id="inspChipPath"><i class="bi bi-input-cursor-text" aria-hidden="true"></i> Paste a path</button>
                 <button type="button" class="insp-suggest" id="inspChipSearch"><i class="bi bi-search" aria-hidden="true"></i> Search a title</button>

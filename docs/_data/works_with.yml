@@ -6,7 +6,7 @@
     - name: Docker
       note: linux/amd64 or linux/arm64, Unraid template included
     - name: Write access where previews live
-      note: Plex's data folder, or the media folder for Emby and Jellyfin
+      note: the Plex config folder, or the media folder for Emby and Jellyfin
 - group: GPUs (optional)
   items:
     - name: NVIDIA
@@ -14,7 +14,7 @@
     - name: Intel and AMD
       note: VAAPI decoding on Linux
     - name: Another machine's GPU
-      note: added as a worker node
+      note: worker node
     - name: No GPU
       note: CPU workers do the same job
 - group: Automation (optional)

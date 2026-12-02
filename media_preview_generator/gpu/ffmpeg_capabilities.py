@@ -96,9 +96,7 @@ def _get_ffmpeg_version() -> tuple[int, int, int] | None:
 
     except Exception:
         logger.warning(
-            "FFmpeg version detection raised an unexpected error. "
-            "Version-gated GPU features will fall back to the lowest-supported assumptions; "
-            "if a feature you expect doesn't appear, this is the place to look.",
+            "Couldn't read the FFmpeg version. Version-dependent GPU features assume the oldest supported version.",
             exc_info=True,
         )
         return None
@@ -114,9 +112,7 @@ def _check_ffmpeg_version() -> bool:
     version = _get_ffmpeg_version()
     if version is None:
         logger.warning(
-            "Could not detect the installed FFmpeg version. Carrying on, but if preview "
-            "generation fails later, run `ffmpeg -version` from a terminal inside the same "
-            "container/host to confirm FFmpeg is installed and on the PATH."
+            "Couldn't read FFmpeg's version. Run `ffmpeg -version` in the container to check that it is installed."
         )
         return True  # Don't fail if we can't determine version
 
@@ -132,10 +128,8 @@ def _check_ffmpeg_version() -> bool:
         )
         return True
     logger.warning(
-        "Installed FFmpeg is {}.{}.{} but this app needs at least {}.{}.{}. "
-        "Older FFmpeg builds are missing hardware-acceleration features (CUDA / VAAPI / QSV / VideoToolbox) "
-        "that BIF generation relies on for speed. CPU fallback may still work but will be slow. "
-        "Fix: rebuild the Docker image (it ships a recent FFmpeg) or upgrade FFmpeg on your host.",
+        "FFmpeg {}.{}.{} is older than the {}.{}.{} this app needs, so hardware acceleration may not work and the CPU will be slow. "
+        "Rebuild the Docker image (it ships a recent FFmpeg) or upgrade FFmpeg on your host.",
         version[0],
         version[1],
         version[2],

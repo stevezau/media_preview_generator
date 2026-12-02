@@ -12,12 +12,12 @@
 <div class="servers-page">
     <header class="page-header">
         <div>
-            <h1 class="page-title"><i class="bi bi-hdd-stack me-2"></i>Media Servers</h1>
-            <p class="page-subtitle mb-0">Plex, Emby and Jellyfin servers that get previews and analysis.</p>
+            <h1 class="page-title"><i class="bi bi-hdd-stack me-2"></i>Servers</h1>
+            <p class="page-subtitle mb-0">Plex, Emby and Jellyfin servers that get previews, markers and loudness analysis.</p>
         </div>
         <div class="page-actions">
             <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addServerModal">
-                <i class="bi bi-plus-lg me-1"></i>Add Server
+                <i class="bi bi-plus-lg me-1"></i>Add server
             </button>
         </div>
     </header>
@@ -53,10 +53,10 @@
                     <div class="sm-host" id="editServerHostLine"></div>
                 </div>
                 <div class="sm-enabled form-check form-switch mb-0">
-                    <span class="sm-paused" id="editServerPausedNote">Paused: no webhooks, scans or publishes</span>
+                    <span class="sm-paused" id="editServerPausedNote">Off: no webhooks, scans or jobs</span>
                     <label class="form-check-label sm-enabled-label" for="editServerEnabled">Enabled</label>
                     <input type="checkbox" role="switch" id="editServerEnabled" class="form-check-input">
-                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Off = this server is ignored entirely (no webhooks, no scans, no publishes). Use to pause one server without deleting it from your config." aria-label="About Server enabled"><i class="bi bi-info-circle"></i></button>
+                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="bottom" title="Turn off to pause this server without deleting it." aria-label="About server enabled"><i class="bi bi-info-circle"></i></button>
                 </div>
                 <button type="button" class="btn-close flex-shrink-0" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
@@ -134,7 +134,7 @@
                             <div class="sm-row2">
                                 <div class="sm-fld">
                                     <label class="sm-lab" for="editServerDisplayName">Display name
-                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What this server is called in the UI. Cosmetic only — pick anything memorable (e.g. 'Living Room Plex', 'NAS Jellyfin')."><i class="bi bi-info-circle"></i></button>
+                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The name shown for this server in this app."><i class="bi bi-info-circle"></i></button>
                                     </label>
                                     <input type="text" id="editServerDisplayName" class="form-control">
                                 </div>
@@ -142,8 +142,8 @@
                                     <label class="sm-lab" for="editServerUrl">Server URL
                                         <button type="button" class="info-icon info-icon-more" tabindex="0"
                                                 data-bs-toggle="tooltip" data-bs-placement="top"
-                                                title="How this app reaches your media server."
-                                                data-explain-title="Server URL — Docker &amp; networking"
+                                                title="How this app reaches your server."
+                                                data-explain-title="Server URL, Docker and networking"
                                                 data-explain-template="infoServerUrlTpl"
                                                 aria-label="Explain Server URL">
                                             <i class="bi bi-info-circle"></i>
@@ -164,7 +164,7 @@
                                  after a Re-authenticate flow. The pill shows the last probe outcome. -->
                             <div class="sm-testrow">
                                 <button type="button" class="btn btn-sm btn-outline-secondary" id="editTestConnectionBtn">
-                                    <i class="bi bi-broadcast me-1"></i>Test Connection
+                                    <i class="bi bi-broadcast me-1"></i>Test connection
                                 </button>
                                 <span id="editTestConnectionResult" class="sm-tres" role="status"></span>
                             </div>
@@ -176,7 +176,7 @@
                             <div class="sm-fld">
                                 <label class="sm-lab" for="editPlexConfigFolder">Plex config folder
                                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
-                                            title="Path inside this container to Plex's data folder (where this app writes preview bundles). Same value as Setup → Step 3."><i class="bi bi-info-circle"></i></button>
+                                            title="Plex's config folder inside this container: the folder that contains Media, for example /config/plex/Library/Application Support/Plex Media Server."><i class="bi bi-info-circle"></i></button>
                                 </label>
                                 <div class="input-group sm-vf has-validation">
                                     <input type="text" id="editPlexConfigFolder" class="form-control font-monospace">
@@ -186,13 +186,9 @@
                                         <i class="bi bi-folder2-open"></i>
                                     </button>
                                     <div class="invalid-feedback small"></div>
-                                    <div class="valid-feedback small">Path exists</div>
+                                    <div class="valid-feedback small">Valid Plex config folder</div>
                                 </div>
-                                <div class="sm-hint">Where this server's preview bundles are written. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Mirrors the Setup wizard Step 3 field." data-explain-title="Plex config folder" data-explain-template="infoEditPlexPathTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditPlexPathTpl">
-    <p>Where this Plex server's preview bundles will be written. Mirrors the <a href="{{ url_for('main.setup_wizard') }}">Setup wizard</a> &rarr; Step 3 field.</p>
-</template>
-                                </div>
+                                <div class="sm-hint">This app writes this server's previews here.</div>
                             </div>
                         </section>
 
@@ -202,13 +198,9 @@
                             <div class="sm-line">
                                 <div>
                                     <label class="sm-lab" for="editJellyfinSaveOffMedia">Store trickplay off the media drive
-                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
-                                                title="Write Jellyfin previews into Jellyfin's data folder instead of next to each video." data-explain-title="Store trickplay off the media drive" data-explain-template="infoJellyfinOffMediaTpl"><i class="bi bi-info-circle"></i></button>
+                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="On: previews go in &lt;config&gt;/data/trickplay/ under Jellyfin's config folder."><i class="bi bi-info-circle"></i></button>
                                     </label>
-                                    <div class="sm-hint">Previews go in Jellyfin's data folder, not next to videos. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Off keeps previews next to the media; on uses Jellyfin's data folder." data-explain-title="Store trickplay off the media drive" data-explain-template="infoEditJfOffMediaHintTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditJfOffMediaHintTpl">
-    <p>Off (default) = previews live next to the media (<code>&lt;media&gt;.trickplay/</code>). On = previews live in Jellyfin's data folder (<code>&lt;config&gt;/data/trickplay/</code>).</p>
-</template>
+                                    <div class="sm-hint">Off (default): next to each video, in <code>&lt;media&gt;.trickplay/</code>. On: Jellyfin's config folder.
                                     </div>
                                 </div>
                                 <div class="form-check form-switch markers-switch mb-0"><input type="checkbox" role="switch" id="editJellyfinSaveOffMedia" class="form-check-input"></div>
@@ -216,7 +208,7 @@
                             <div id="editJellyfinConfigFolderGroup" class="sm-fld d-none">
                                 <label class="sm-lab" for="editJellyfinConfigFolder">Jellyfin config folder (this container)
                                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
-                                            title="Where Jellyfin's config folder is mounted in this container. It must be mounted read-write (:rw)."><i class="bi bi-info-circle"></i></button>
+                                            title="The path to Jellyfin's config folder inside this container. Mount it read-write (:rw)."><i class="bi bi-info-circle"></i></button>
                                 </label>
                                 <div class="input-group sm-vf has-validation">
                                     <input type="text" id="editJellyfinConfigFolder" class="form-control font-monospace" placeholder="/jellyfin-config">
@@ -227,11 +219,7 @@
                                     <div class="valid-feedback small">Valid Jellyfin config folder</div>
                                 </div>
                                 <div class="sm-warnline" id="editJellyfinOffMediaWarning">
-                                    <i class="bi bi-exclamation-triangle-fill"></i><span>Writes to Jellyfin's config folder, not your media. Mount it :rw.</span>
-                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="With this on, the app writes to Jellyfin's config dir (not your media). Click for the full requirements." data-explain-title="Jellyfin config folder" data-explain-template="infoEditJfOffMediaWarnTpl" aria-label="About the Jellyfin config folder"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditJfOffMediaWarnTpl">
-    <p>With this on, the app writes to Jellyfin's config dir (not your media). Jellyfin's <code>SaveTrickplayWithMedia</code> must be <strong>off</strong> &mdash; the <strong>Setup Health</strong> tab guides you and flags the plugin + read-write mount.</p>
-</template>
+                                    <i class="bi bi-exclamation-triangle-fill"></i><span>Previews are written to Jellyfin's config folder. This needs the Media Preview Bridge plugin, and the folder mounted read-write (:rw). In Jellyfin, "Save trickplay with media" must be off. The <strong>Setup Health</strong> tab checks all three.</span>
                                 </div>
                             </div>
                         </section>
@@ -245,16 +233,16 @@
                                 <div class="sm-fld">
                                     <label class="sm-lab" for="markersPlexDatabase">Plex database
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
-                                                title="Where Plex's database is opened from: by this app, or by a node on the Plex machine." data-explain-title="Plex database" data-explain-template="infoEditPlexDatabaseTpl"><i class="bi bi-info-circle"></i></button>
+                                                title="Whether this app or a node opens Plex's database." data-explain-title="Plex database" data-explain-template="infoEditPlexDatabaseTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditPlexDatabaseTpl">
-    <p>Intro &amp; Credits, chapter thumbnails, loudness and Library Health counts read or write Plex's own database, which has to be on a local disk of the machine Plex runs on.</p>
-    <p><strong>Open it from this app</strong> when this app runs on the same machine as Plex. Pick a <strong>Plex database node</strong> when Plex runs on another machine or on Windows: the node opens the database there. Add one on the <a href="/nodes">Nodes</a> page.</p>
+    <p>Intro &amp; Credits, chapter thumbnails, loudness analysis and Library Health read or write Plex's own database. It has to be on a local disk of the machine Plex runs on.</p>
+    <p>Choose <strong>Open it from this app</strong> when this app runs on the same machine as Plex. Choose a <strong>Plex database node</strong> when Plex runs on another machine or on Windows. Add one on the <a href="/nodes">Nodes</a> page.</p>
 </template>
                                     </label>
                                     <select class="form-select" id="markersPlexDatabase">
                                         <option value="">Open it from this app</option>
                                     </select>
-                                    <div class="sm-hint">Pick a node when Plex runs on another machine or on Windows.
+                                    <div class="sm-hint">Choose a node when Plex runs on another machine or on Windows.
                                         <a href="/nodes#add" target="_blank" rel="noopener" id="markersAddPlexDbNode">Add a Plex database node</a></div>
                                 </div>
                                 <div id="markersAgentState" class="sm-hint d-none" role="status"></div>
@@ -266,8 +254,8 @@
                             <div class="sm-card"><div class="sm-card-b">
                                 <div class="sm-line">
                                     <div>
-                                        <b id="editCredWho">Credentials stored</b>
-                                        <div class="sm-hint" id="editCredHint">Stored; never shown in full.</div>
+                                        <b id="editCredWho">Credentials saved</b>
+                                        <div class="sm-hint" id="editCredHint">Never shown in full.</div>
                                     </div>
                                     <button type="button" class="btn btn-sm btn-outline-secondary" id="editCredToggle" aria-expanded="false" aria-controls="editReauthSection">
                                         <i class="bi bi-key me-1"></i>Re-authenticate
@@ -275,34 +263,31 @@
                                 </div>
                                 <div class="sm-cred-forms d-none" id="editReauthSection">
                                     <div class="sm-hint">
-                                        Existing credentials are kept until you confirm a new one. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Each vendor has its own auth options." data-explain-title="Re-authenticate" data-explain-template="infoEditReauthTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditReauthTpl">
-    <p>Existing credentials are kept until you confirm a new one. Each vendor has its own auth options; click <strong>Save changes</strong> at the bottom of the modal once you've chosen one.</p>
-</template>
+                                        The current credentials stay in use until you verify new ones and click <strong>Save changes</strong>.
                                     </div>
 
                                     <!-- Plex re-auth (token paste). Plex OAuth re-flow lives in the Add Server wizard;
                                          to switch accounts, delete the server and re-add it. -->
                                     <div id="editReauthPlex" class="sm-fld d-none">
                                         <label class="sm-lab" for="editReauthPlexToken">Plex token
-                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Where to find the token and how to switch accounts." data-explain-title="Plex token" data-explain-template="infoEditPlexTokenTpl"><i class="bi bi-info-circle"></i></button>
+                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="To switch Plex accounts, delete this server and add it again with Sign in with Plex." data-explain-title="Plex token" data-explain-template="infoEditPlexTokenTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditPlexTokenTpl">
-    <p>Find it via <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank">Plex's docs</a>. To switch Plex accounts entirely, delete this server and re-add via the Plex sign-in flow.</p>
+    <p>Open any item in the Plex web app and copy <code>X-Plex-Token</code> from the page URL. See the <a href="https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/" target="_blank">Plex support article</a>. To switch Plex accounts, delete this server and add it again with Sign in with Plex.</p>
 </template>
                                         </label>
-                                        <input type="password" id="editReauthPlexToken" class="form-control" placeholder="paste a new X-Plex-Token to rotate" autocomplete="off">
+                                        <input type="password" id="editReauthPlexToken" class="form-control" placeholder="Paste a new Plex token" autocomplete="off">
                                     </div>
 
-                                    <!-- Jellyfin re-auth: Quick Connect / Password / API Key -->
+                                    <!-- Jellyfin re-auth: Quick Connect / Password / API key -->
                                     <div id="editReauthJellyfin" class="sm-fld d-none">
                                         <span class="sm-lab">Method</span>
                                         <div class="btn-group sm-mseg" role="group" aria-label="Method">
                                             <input type="radio" class="btn-check" name="editReauthJfMethod" id="editReauthJfQc" value="quick_connect" autocomplete="off" checked>
                                             <label class="btn" for="editReauthJfQc">Quick Connect</label>
                                             <input type="radio" class="btn-check" name="editReauthJfMethod" id="editReauthJfPw" value="password" autocomplete="off">
-                                            <label class="btn" for="editReauthJfPw">Username + Password</label>
+                                            <label class="btn" for="editReauthJfPw">Username and password</label>
                                             <input type="radio" class="btn-check" name="editReauthJfMethod" id="editReauthJfKey" value="api_key" autocomplete="off">
-                                            <label class="btn" for="editReauthJfKey">API Key</label>
+                                            <label class="btn" for="editReauthJfKey">API key</label>
                                         </div>
                                         <div id="editReauthJfFieldsQc" class="">
                                             <button type="button" class="btn btn-sm btn-primary mb-2" id="editReauthJfQcStart"><i class="bi bi-magic me-1"></i>Start Quick Connect</button>
@@ -333,9 +318,9 @@
                                         <span class="sm-lab">Method</span>
                                         <div class="btn-group sm-mseg" role="group" aria-label="Method">
                                             <input type="radio" class="btn-check" name="editReauthEmbyMethod" id="editReauthEmbyPw" value="password" autocomplete="off" checked>
-                                            <label class="btn" for="editReauthEmbyPw">Username + Password</label>
+                                            <label class="btn" for="editReauthEmbyPw">Username and password</label>
                                             <input type="radio" class="btn-check" name="editReauthEmbyMethod" id="editReauthEmbyKey" value="api_key" autocomplete="off">
-                                            <label class="btn" for="editReauthEmbyKey">API Key</label>
+                                            <label class="btn" for="editReauthEmbyKey">API key</label>
                                         </div>
                                         <div id="editReauthEmbyFieldsPw" class="">
                                             <div class="sm-row2">
@@ -381,17 +366,17 @@
                         <div id="editReadinessGroup" class="sm-health d-none">
                             <div class="sm-hsum">
                                 <h6 class="sm-hsum-title"><i class="bi bi-clipboard-check"></i>Setup Health</h6>
-                                <span id="editReadinessBadge" class="pill">checking…</span>
+                                <span id="editReadinessBadge" class="pill">Checking…</span>
                                 <span class="sm-sp"></span>
                                 <button type="button" class="btn btn-sm btn-outline-secondary"
                                         id="editReadinessRecheckBtn"
                                         data-bs-toggle="tooltip"
-                                        title="Re-probe the server (e.g. after you've changed something in Jellyfin/Emby admin)">
-                                    <i class="bi bi-arrow-clockwise me-1"></i>Re-check
+                                        title="Check again after you change something in Emby or Jellyfin.">
+                                    <i class="bi bi-arrow-clockwise me-1"></i>Check again
                                 </button>
                                 <button type="button" class="info-icon info-icon-more" tabindex="0"
                                         data-bs-toggle="tooltip" data-bs-placement="top"
-                                        title="What Setup Health checks, and how the toggles work."
+                                        title="What Setup Health checks and how to read it."
                                         data-explain-title="Setup Health overview"
                                         data-explain-template="infoSetupHealthTpl"
                                         aria-label="Explain Setup Health overview">
@@ -399,109 +384,22 @@
                                 </button>
                             </div>
 
-                                <!-- Rich explanation for the Setup Health overview ⓘ. -->
                                 <template id="infoSetupHealthTpl">
-                                    <p><strong>What it checks:</strong> everything on
-                                    your media server that affects whether this app's
-                                    previews generate correctly, get activated, and
-                                    stay visible over time. The card groups checks
-                                    into sections:</p>
-
-                                    <ul>
-                                        <li><strong>Connection</strong> — can this
-                                            app reach the server? If not, every
-                                            other check is meaningless.</li>
-                                        <li><strong>Server version</strong> —
-                                            Jellyfin 10.10+ is required; Plex / Emby
-                                            are informational.</li>
-                                        <li><strong>Plugin</strong> (Jellyfin only) —
-                                            Media Preview Bridge plugin for instant
-                                            preview activation, vs. waiting for the
-                                            next library scan when absent.</li>
-                                        <li><strong>Library settings</strong> — per-
-                                            library flags that gate whether published
-                                            previews are actually served to clients.</li>
-                                        <li><strong>Server trickplay options</strong>
-                                            (Jellyfin only) — tile geometry the
-                                            server uses for scrubber rendering must
-                                            match what this app writes.</li>
-                                        <li><strong>Vendor-side preview generation</strong>
-                                            — whether the media server is ALSO
-                                            generating its own previews on top of
-                                            this app's (wasteful; disable recommended).</li>
-                                        <li><strong>Plex config folder / Path mappings</strong>
-                                            (Plex only) — filesystem state the BIF
-                                            publisher depends on.</li>
-                                    </ul>
-
-                                    <p><strong>Badge colour at the top:</strong></p>
-                                    <ul>
-                                        <li><strong>Green "ready (instant)" / "ready
-                                            (next scan)" / "ready"</strong> —
-                                            everything's fine; sub-label reflects
-                                            Jellyfin plugin state.</li>
-                                        <li><strong>Amber "recommendations"</strong>
-                                            — only non-critical issues (e.g. a
-                                            real-time-monitor flag that's off but
-                                            doesn't break anything).</li>
-                                        <li><strong>Red "action needed"</strong> —
-                                            at least one critical issue blocking
-                                            previews from working correctly.</li>
-                                    </ul>
-
-                                    <p><strong>Per-row tier badges:</strong> each
-                                    check is tagged so you know whether to act on it:</p>
-                                    <ul>
-                                        <li><span class="badge bg-success-subtle text-success-emphasis border border-success-subtle">Required</span>
-                                            (green ✓) — required for the server
-                                            to work; currently passing.</li>
-                                        <li><span class="badge bg-danger-subtle text-danger-emphasis border border-danger-subtle">Required — fix to enable</span>
-                                            (red ✗) — required and currently failing;
-                                            previews won't work until you fix this.</li>
-                                        <li><span class="badge bg-secondary-subtle text-secondary-emphasis border border-secondary-subtle">Recommended</span>
-                                            (grey ✓) — a recommended optimisation
-                                            that's already on; nothing to do.</li>
-                                        <li><span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle">Recommended — server still works</span>
-                                            (amber ⚠) — a recommended optimisation
-                                            that's not on. The server still works
-                                            without it; flip it on if you want the
-                                            recommended setup.</li>
-                                    </ul>
-
-                                    <p><strong>Per-row toggles:</strong> each check
-                                    that has a toggleable state shows <em>Enable</em>
-                                    or <em>Disable</em> inline. Clicking opens a
-                                    confirmation explaining exactly what the flip
-                                    will do. Destructive flips (the one case on
-                                    Jellyfin that deletes published preview tiles)
-                                    require typing a phrase to confirm — the UI
-                                    guard and the backend enforcement are both
-                                    in place, so there's no way to accidentally
-                                    destroy data.</p>
-
-                                    <p><strong>ⓘ icons</strong> next to each
-                                    check row open a detailed explanation of that
-                                    specific setting — hover for the one-liner,
-                                    click for the what/why/impact walk-through
-                                    plus a link to the full docs page.</p>
-
-                                    <p><strong>The refresh icon 🔄</strong> re-runs
-                                    the probe. Useful after changing something in
-                                    the media server's own admin UI — the card
-                                    caches state for the duration of the modal
-                                    open, so a manual re-probe picks up external
-                                    changes.</p>
+                                    <p>Setup Health checks the settings on this server that decide whether previews are generated and shown: the connection, the server version (Jellyfin 10.10 or newer is required), the Media Preview Bridge plugin (Jellyfin), library settings, trickplay options (Jellyfin), the server's own preview generation, and the Plex config folder and path mappings (Plex).</p>
+                                    <p><strong>Must fix</strong> items stop previews from working until you fix them. <strong>Recommended</strong> items improve the setup, and previews work without them. The badge at the top is red when a Must fix item is open, amber when only Recommended items are open, and green when everything is good.</p>
+                                    <p>Enable and Disable buttons ask you to confirm first. A change that deletes published previews also needs you to type a phrase.</p>
+                                    <p>Click <strong>Check again</strong> after you change something in the server's own admin pages.</p>
                                 </template>
 
                             <!-- Rendered list of checks, grouped Must fix / Recommended / All good. -->
                             <div id="editReadinessBody" class="sm-health-body"></div>
 
-                            <!-- Fix-all controls (sticky at the bottom of the pane): critical-only and full buttons.
+                            <!-- Fix-all controls (sticky at the bottom of the pane): must-fix-only and full buttons.
                                  Both open a confirm modal that lists the exact changes before anything mutates the
                                  server. -->
                             <div id="editReadinessFixControls" class="sm-stickybar d-none">
                                 <button type="button" class="btn btn-sm btn-danger d-none" id="editReadinessFixCriticalBtn">
-                                    <i class="bi bi-shield-exclamation me-1"></i>Fix critical
+                                    <i class="bi bi-shield-exclamation me-1"></i>Fix must-fix items
                                 </button>
                                 <button type="button" class="btn btn-sm btn-warning" id="editReadinessFixAllBtn">
                                     <i class="bi bi-magic me-1"></i>Fix all
@@ -515,12 +413,7 @@
                     <div class="tab-pane fade" id="edit-tab-libraries">
                         <div class="sm-line">
                             <p class="sm-hint mb-0">
-                                <strong class="sm-strong">Libraries to monitor.</strong> Previews covers every preview job for this server. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Webhooks, scheduled scans and Recently Added all use these." data-explain-title="Libraries to monitor" data-explain-template="infoEditLibrariesNoteTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditLibrariesNoteTpl">
-    <p><strong>Libraries to monitor</strong> — Previews covers every preview job for this server (webhooks, scheduled scans, Recently Added).</p>
-    <p>Untick Previews to make this app make no previews for anything in that library. Intro &amp; Credits, when it's on for this server, has its own column.</p>
-    <p>For a one-off run against a different subset, use the New Job button on the Dashboard — that picker is per-run only.</p>
-</template>
+                                Webhooks, schedules and the Recently added scan use these libraries. Untick Previews to skip. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="To run one job on other libraries, use Start new job on the Dashboard."><i class="bi bi-info-circle"></i></button>
                             </p>
                             <button type="button" class="btn btn-sm btn-outline-secondary" id="editRefreshLibrariesBtn">
                                 <i class="bi bi-arrow-clockwise me-1"></i>Refresh libraries
@@ -553,38 +446,35 @@
                          collapsed disclosure and in the (i). -->
                     <div class="tab-pane fade" id="edit-tab-paths">
                         <p class="sm-hint mb-0">
-                            <strong class="sm-strong">Only needed when paths differ.</strong> Leave empty if both see the same paths. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Most installs don't need any rows here." data-explain-title="Path mappings" data-explain-template="infoEditPathMapTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditPathMapTpl">
-    <p><strong>Use this when your media server and this app see the same files at different paths.</strong> Most installs don't need any rows here — leave the table empty if the server and this app mount media at the same paths.</p>
-</template>
+                            Only needed when your server and this app see the same files at different paths.
                         </p>
                         <details class="sm-ex">
-                            <summary>Worked example + when you'd need this</summary>
+                            <summary>Example</summary>
                             <div class="sm-ex-box">
                                 <p class="mb-2">
-                                    Suppose your server stores a file at <code>/data_16tb/movies/Inception.mkv</code> but this app's container mounts that disk as <code>/mnt/plex/movies/Inception.mkv</code> — the server tells this app "the file is at /data_16tb/...", but this app can't open that path because it doesn't exist inside the container. Add a row:
+                                    Your server reports a file at <code>/data_16tb/movies/Inception.mkv</code>, but this app's container mounts that disk as <code>/mnt/plex/movies/Inception.mkv</code>. This app can't open the reported path, so add a row:
                                 </p>
                                 <ul class="mb-2">
-                                    <li><strong>Path on media server:</strong> <code>/data_16tb/movies</code></li>
-                                    <li><strong>Local path on this app:</strong> <code>/mnt/plex/movies</code></li>
+                                    <li><strong>Path on the server:</strong> <code>/data_16tb/movies</code></li>
+                                    <li><strong>Path in this app:</strong> <code>/mnt/plex/movies</code></li>
                                 </ul>
                                 <p class="mb-1">
-                                    <strong>Path on Apps</strong> (third column) is for when you trigger generation from <strong>Sonarr / Radarr / Tdarr</strong> webhooks and those apps see your media at a <em>different</em> path than your media server reports — e.g. Sonarr sends <code>/tv/Show/S01E01.mkv</code> but Plex reports <code>/mnt/Media/TV/Show/S01E01.mkv</code>. Enter that app's path root here so we can map it to your local mount. Leave blank if your webhooks already send the same paths the server uses (e.g. Plex/Emby/Jellyfin <code>library.new</code> webhooks, which resolve the path through the server).
+                                    <strong>Path on Apps</strong> (third column) is for Sonarr, Radarr or Tdarr webhooks when those apps see your media at a different path than your server reports. For example, Sonarr sends <code>/tv/Show/S01E01.mkv</code> but Plex reports <code>/mnt/Media/TV/Show/S01E01.mkv</code>. Enter the app's path here and this app maps it to your local mount. Leave it blank when the webhooks send the same paths as the server, as the Plex, Emby and Jellyfin <code>library.new</code> webhooks do.
                                 </p>
                             </div>
                         </details>
                         <table class="table table-sm sm-tbl sm-tbl-stack" id="editPathMappingsTable">
                             <thead><tr>
-                                <th>Path on Media Server
-                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path your media server reports (what's stored in its database / shown in its admin UI)."><i class="bi bi-info-circle"></i></button>
+                                <th>Path on the server
+                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path your server shows for the file."><i class="bi bi-info-circle"></i></button>
                                 </th>
-                                <th>Local path on this app
-                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path the same file appears at INSIDE this app's container — i.e. the volume mount target."><i class="bi bi-info-circle"></i></button>
+                                <th>Path in this app
+                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path to the same file inside this app's container (your volume mount)."><i class="bi bi-info-circle"></i></button>
                                 </th>
                                 <th>Path on Apps (Sonarr, Radarr, Webhooks)
                                     <button type="button" class="info-icon info-icon-more" tabindex="0"
                                             data-bs-toggle="tooltip" data-bs-placement="top"
-                                            title="For Sonarr/Radarr/Tdarr webhooks that send a different path than your server reports."
+                                            title="For Sonarr, Radarr or Tdarr webhooks that send a different path than your server reports."
                                             data-explain-title="Webhook path mapping"
                                             data-explain-template="infoWebhookPathTpl"
                                             aria-label="Explain webhook path mapping">
@@ -608,16 +498,13 @@
                     <!-- Exclude paths -->
                     <div class="tab-pane fade" id="edit-tab-excludes">
                         <p class="sm-hint mb-0">
-                            <strong class="sm-strong">Skip preview generation for files matching these rules.</strong> <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Useful for trailer folders or sample videos." data-explain-title="Exclude paths" data-explain-template="infoEditExcludeNoteTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditExcludeNoteTpl">
-    <p><strong>Skip preview generation for files matching these rules.</strong> Useful for things like trailer folders or sample videos.</p>
-</template>
+                            Files matching these rules get no previews. Use them for trailer folders or sample videos.
                         </p>
                         <table class="table table-sm sm-tbl sm-tbl-stack" id="editExcludePathsTable">
                             <thead><tr>
                                 <th>Value</th>
                                 <th class="sm-col-type">Type
-                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Path prefix skips everything under a folder; Regex matches the full file path." data-explain-title="Exclude paths" data-explain-template="infoExcludeTypeTpl"><i class="bi bi-info-circle"></i></button>
+                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="A path prefix skips everything under a folder. A regex matches the full file path." data-explain-title="Exclude paths" data-explain-template="infoExcludeTypeTpl"><i class="bi bi-info-circle"></i></button>
                                 </th>
                                 <th class="sm-col-x"><span class="visually-hidden">Remove</span></th>
                             </tr></thead>
@@ -638,10 +525,7 @@
                          at modal-open time). -->
                     <div class="tab-pane fade" id="edit-tab-automation">
                         <p class="sm-hint mb-0">
-                            Webhook jobs use the delay set in Automation &rarr; Triggers. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Override it per URL with the delay parameter." data-explain-title="Webhook delay" data-explain-template="infoEditWebhookDelayTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditWebhookDelayTpl">
-    <p>Webhook jobs use <strong>Delay before processing</strong> in Automation &rarr; Triggers. To override it, append <code>?delay=30</code> to the webhook URL, or <code>&amp;delay=30</code> if it already contains <code>?</code>. Valid values are 1–3600 seconds; each file version waits independently.</p>
-</template>
+                            Webhook jobs wait for the delay in Automation &rarr; Triggers. Override per URL with <code>?delay=30</code>. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Use &amp;delay=30 if the URL already has a ?. Values run from 1 to 3600 seconds."><i class="bi bi-info-circle"></i></button>
                         </p>
                         <div id="editPlexWebhookServerCaption" class="sm-hint"></div>
 
@@ -650,14 +534,12 @@
                             <div class="sm-card-h" id="editVendorWebhookCardHead">
                                 <h3><i class="bi bi-broadcast"></i><span id="editVendorWebhookHeader">Webhook</span></h3>
                                 <span class="sm-sp"></span>
-                                <span class="pill" id="editVendorWebhookStatusPill">Not heard from yet</span>
+                                <span class="pill" id="editVendorWebhookStatusPill">No webhook yet</span>
                             </div>
                             <div class="sm-card-b">
-                                <div class="sm-hint">Point your server's webhook at this URL (one per server).</div>
+                                <div class="sm-hint">Point your server's webhook at this URL. Previews from it go only to this server. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Each server has its own URL, even if another server has the same file."><i class="bi bi-info-circle"></i></button></div>
                                 <div class="sm-fld">
-                                    <label class="sm-lab" for="editVendorWebhookUrl">Webhook URL
-                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Pinned to this server's ID, so previews go only to this server." data-explain-title="Webhook URL" data-explain-template="infoVendorWebhookUrlTpl"><i class="bi bi-info-circle"></i></button>
-                                    </label>
+                                    <label class="sm-lab" for="editVendorWebhookUrl">Webhook URL</label>
                                     <div class="input-group">
                                         <input type="text" class="form-control font-monospace" id="editVendorWebhookUrl" readonly>
                                         <button class="btn btn-outline-secondary" type="button" id="editVendorWebhookCopyBtn" title="Copy URL to clipboard" aria-label="Copy URL to clipboard">
@@ -673,11 +555,11 @@
                                 <div id="editVendorWebhookAuthBlock" class="sm-warnline">
                                     <i class="bi bi-shield-lock-fill"></i>
                                     <span><strong>Auth header (required).</strong> Add header <code id="editVendorWebhookHeaderName">X-Auth-Token</code> with value <code id="editVendorWebhookHeaderValuePlaceholder">[YOUR WEBHOOK SECRET]</code>. No header option in your server? Add <code>?token=[YOUR WEBHOOK SECRET]</code> to the URL instead.</span>
-                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Where to find the webhook secret and why a header is safer." data-explain-title="Webhook auth header" data-explain-template="infoEditWebhookTokenTpl" aria-label="About the auth header"><i class="bi bi-info-circle"></i></button>
+                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Where to find the webhook secret." data-explain-title="Webhook auth header" data-explain-template="infoEditWebhookTokenTpl" aria-label="About the auth header"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditWebhookTokenTpl">
-    <p>In your plugin's <strong>Headers</strong> / <strong>Request Headers</strong> section, add a custom header: Name <code>X-Auth-Token</code>, Value your webhook secret.</p>
+    <p>In your plugin's <strong>Headers</strong> or <strong>Request Headers</strong> section, add a custom header named <code>X-Auth-Token</code> with your webhook secret as the value.</p>
     <p>Emby before 4.9 has no header option. Add <code>?token=</code> followed by your webhook secret to the end of the webhook URL instead.</p>
-    <p>Set or generate the webhook secret under <a href="/automation#section-webhooks-settings">Automation → Triggers → Settings</a>. Sending it as a header keeps it out of access logs, screenshots, and clipboard history.</p>
+    <p>Set or generate the webhook secret under <a href="/automation#section-webhooks-settings">Automation → Triggers → Settings</a>. A header keeps the secret out of access logs.</p>
 </template>
                                 </div>
                                 <div id="editVendorWebhookPluginHint" class="sm-hint"></div>
@@ -688,46 +570,40 @@
                             </div>
                         </div>
 
-                        <!-- Plex Direct Webhook -->
+                        <!-- Plex Direct webhook -->
                         <div class="sm-card" id="editPlexWebhookCard">
                             <div class="sm-card-h">
-                                <h3><i class="bi bi-lightning-charge"></i>Plex Direct Webhook</h3>
-                                <span class="pill run">Instant</span>
+                                <h3><i class="bi bi-lightning-charge"></i>Plex Direct webhook</h3>
                                 <span class="pill warn">Plex Pass required</span>
                                 <span class="sm-sp"></span>
                                 <span class="badge badge-status bg-secondary" id="plexWebhookStatusBadge">Checking…</span>
                             </div>
                             <div class="sm-card-b">
-                                <div class="sm-hint">Instant: Plex pings this app the moment it adds a library item.</div>
+                                <div class="sm-hint">Plex calls this app as soon as it adds a library item.</div>
 
                                 <details class="sm-ex">
                                     <summary>Prerequisites</summary>
                                     <ul class="sm-ex-box sm-steps">
                                         <li><strong>Plex Pass</strong> active on your server-owner account.</li>
                                         <li>
-                                            <strong>Mobile Push Notifications enabled</strong> in Plex Web → Settings → General.
-                                            Needed for the <code>library.new</code> webhook to fire. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The toggle just needs to be on; no pushes are sent." data-explain-title="Mobile push notifications" data-explain-template="infoEditPlexPushTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditPlexPushTpl">
-    <p>Plex quirk: the <code>library.new</code> webhook only fires when push notifications are on. The toggle just needs to be enabled — you don't actually need to send pushes anywhere.</p>
-</template>
+                                            <strong>Mobile Push Notifications on</strong> in Plex Web → Settings → General. Plex sends the <code>library.new</code> webhook only when this is on. No pushes are sent to anyone.
                                         </li>
                                     </ul>
                                 </details>
 
                                 <div id="plexWebhookNoPlexPass" class="sm-warnline d-none">
                                     <i class="bi bi-exclamation-circle-fill"></i>
-                                    <span>Your Plex account doesn't appear to have an active Plex Pass subscription. Plex's webhook feature is Plex-Pass-only — use the Recently Added Scanner below instead.</span>
+                                    <span>This Plex account has no active Plex Pass, which Plex webhooks require. Use the Recently added scan below instead.</span>
                                 </div>
                                 <div id="plexWebhookError" class="sm-warnline bad d-none"></div>
                                 <div id="plexWebhookWarning" class="sm-warnline d-none"></div>
 
                                 <div class="sm-fld">
-                                    <label class="sm-lab" for="plexWebhookPublicUrl">URL Plex will POST to
-                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Must be reachable from your Plex Media Server, not just your browser." data-explain-title="URL Plex will POST to" data-explain-template="infoEditPlexWebhookUrlTpl" aria-label="About the webhook URL"><i class="bi bi-info-circle"></i></button>
+                                    <label class="sm-lab" for="plexWebhookPublicUrl">Webhook URL Plex calls
+                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Plex must be able to reach this URL." data-explain-title="Webhook URL Plex calls" data-explain-template="infoEditPlexWebhookUrlTpl" aria-label="About the webhook URL"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditPlexWebhookUrlTpl">
-    <p>Confirm the URL Plex will POST to. The default is the URL you're using right now, which works for most same-host setups. Override it if Plex is on a different machine or behind a different network/proxy.</p>
-    <p>It must be reachable from your <strong>Plex Media Server</strong>, not just your browser.</p>
-    <p>Click <strong>Register with Plex</strong>. The global webhook secret (set under <a href="/automation#section-webhooks-settings">Triggers &rarr; Settings</a>) is embedded in the registered URL so Plex can authenticate. <strong>If you change the secret later</strong>, click Register again to push the new value.</p>
+    <p>The default is the URL you're using now, which works when Plex and this app are on the same host. Change it if Plex is on another machine or behind a proxy. Your Plex server must be able to reach it, not just your browser.</p>
+    <p>Click <strong>Register with Plex</strong>. The webhook secret (set under <a href="/automation#section-webhooks-settings">Triggers &rarr; Settings</a>) is part of the registered URL. After you change the secret, click Register with Plex again.</p>
 </template>
                                     </label>
                                     <div class="input-group">
@@ -749,19 +625,18 @@
                             </div>
                         </div>
 
-                        <!-- Recently Added Scanner — universal across vendors, but the full config (intervals,
+                        <!-- Recently added scan — universal across vendors, but the full config (intervals,
                              lookback windows, per-server libraries) lives on the dedicated Schedules page. This card
                              surfaces the status + a deep-link. -->
                         <div class="sm-card" id="editRecentlyAddedCard">
                             <div class="sm-card-h">
-                                <h3><i class="bi bi-arrow-repeat"></i>Recently Added Scanner</h3>
-                                <span class="pill ok" id="editRecentlyAddedSafetyNetBadge">Safety net</span>
+                                <h3><i class="bi bi-arrow-repeat"></i>Recently added scan</h3>
                                 <span class="sm-sp"></span>
                                 <span class="badge badge-status bg-secondary" id="recentlyAddedStatusBadge">Loading…</span>
                             </div>
                             <div class="sm-card-b">
                                 <div class="sm-hint" id="editRecentlyAddedBlurb">
-                                    Polls recently added items so files the webhook missed still get picked up. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Polls this server's recently-added list on a schedule so files the live webhook missed (server down, plugin not configured) still get picked up." aria-label="About the Recently Added Scanner"><i class="bi bi-info-circle"></i></button>
+                                    Checks recently added items on a schedule, so files the webhook missed still get previews. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="A webhook can be missed when the server is down or the plugin is not set up."><i class="bi bi-info-circle"></i></button>
                                 </div>
                                 <div id="recentlyAddedScannerSummary" class="sm-hint">
                                     <span class="spinner-border spinner-border-sm me-1"></span>Loading scanners…
@@ -769,7 +644,7 @@
                                 <div class="sm-testrow">
                                     <a href="{{ url_for('main.automation_page') }}#section-schedules-list"
                                        class="btn btn-sm btn-primary" id="recentlyAddedManageLink">
-                                        <i class="bi bi-sliders me-1"></i>Configure on Schedules page
+                                        <i class="bi bi-sliders me-1"></i>Edit schedules
                                     </a>
                                     <button class="btn btn-sm btn-outline-secondary d-none" type="button" id="recentlyAddedScanNowBtn">
                                         <i class="bi bi-play-circle me-1"></i>Scan all now
@@ -794,11 +669,7 @@
                             <h3 id="processingPreviewsTitle" class="sm-ph" tabindex="-1">Previews</h3>
                             <div class="sm-card"><div class="sm-card-b">
                                 <div class="sm-dl-row"><span class="sm-dl-k">Written to</span><span class="sm-dl-v" id="processingPreviewOutput"></span></div>
-                                <div class="sm-hint">Selected libraries receive scrubber previews. <a href="#edit-tab-libraries" class="processing-section-link" data-section="libraries">Choose libraries</a>. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Where to choose libraries and edit quality." data-explain-title="Previews" data-explain-template="infoEditPreviewsTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditPreviewsTpl">
-    <p>Selected libraries receive scrubber previews. <a href="#edit-tab-libraries" class="processing-section-link" data-section="libraries">Choose libraries</a> or <a href="{{ url_for('main.settings') }}#section-processing">edit shared quality and processing settings</a>.</p>
-</template>
-                                </div>
+                                <div class="sm-hint"><a href="#edit-tab-libraries" class="processing-section-link" data-section="libraries">Choose libraries</a> to get previews. Quality settings are in <a href="{{ url_for('main.settings') }}#section-processing">Settings</a>.</div>
                             </div></div>
                         </section>
                         <section class="processing-feature sm-sec d-none" id="processingChapters" aria-labelledby="processingChaptersTitle">
@@ -807,10 +678,10 @@
                                 <div class="sm-line">
                                     <div>
                                         <label class="sm-lab" for="editPlexChapterThumbnails">Generate chapter thumbnails
-                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Separate from scrubber images; off by default." data-explain-title="Chapter thumbnails" data-explain-template="infoEditChaptersNoteTpl"><i class="bi bi-info-circle"></i></button>
+                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Off by default. Needs Plex 1.43.4.x, 1.43.5.x or 1.43.6.x." data-explain-title="Chapter thumbnails" data-explain-template="infoEditChaptersNoteTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditChaptersNoteTpl">
-    <p>Included in preview jobs for the selected preview libraries. Separate from scrubber images; off by default. Adds pictures to Plex's chapter menu and updates Plex's database. Plex may still show older cached images.</p>
-    <p>Requires Plex 1.43.4.x, 1.43.5.x or 1.43.6.x and supported chapter data. For Plex on another machine, choose its Plex database node in the Connection tab.</p>
+    <p>Off by default. Runs as part of preview jobs for the libraries chosen for previews. Writes chapter images into Plex's database. Plex may keep showing older cached images.</p>
+    <p>Needs Plex 1.43.4.x, 1.43.5.x or 1.43.6.x and supported chapter data. For Plex on another machine, choose its Plex database node in the Connection tab.</p>
 </template>
                                         </label>
                                         <div class="sm-hint" id="editPlexChapterThumbnailsHelp">Pictures in Plex's chapter menu.</div>
@@ -819,7 +690,7 @@
                                         <input class="form-check-input" type="checkbox" role="switch" id="editPlexChapterThumbnails" aria-describedby="editPlexChapterThumbnailsHelp">
                                     </div>
                                 </div>
-                                <div class="sm-hint">Check <a href="#" id="editPlexChapterHealthLink">Setup Health</a>. <a href="#edit-tab-general" class="processing-section-link" data-section="general">Plex database in Connection</a></div>
+                                <div class="sm-hint">See <a href="#" id="editPlexChapterHealthLink">Setup Health</a> and the <a href="#edit-tab-general" class="processing-section-link" data-section="general">Plex database setting</a> on the Connection tab.</div>
                             </div></div>
                         </section>
                         <!-- Intro & Credits: this server's switch and status. Filled by markers_server_tab.js; its library
@@ -830,11 +701,8 @@
                             <div class="sm-card"><div class="sm-card-b">
                                 <div class="sm-line markers-opt">
                                     <div>
-                                        <label class="sm-lab" for="markersEnabled">Send intro &amp; credits markers to this server
-                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
-                                                    title="Send the markers found for each file to this server too. Detection settings live in Settings → Intro &amp; Credits."><i class="bi bi-info-circle"></i></button>
-                                        </label>
-                                        <div class="sm-hint">Viewers on this server see Skip Intro / Skip Credits. <a href="{{ url_for('main.settings') }}#section-markers">Edit detection settings</a></div>
+                                        <label class="sm-lab" for="markersEnabled">Send Intro &amp; Credits markers to this server</label>
+                                        <div class="sm-hint">Viewers on this server see Skip Intro and Skip Credits. <a href="{{ url_for('main.settings') }}#section-markers">Edit detection settings</a></div>
                                     </div>
                                     <div class="form-check form-switch markers-switch mb-0">
                                         <input class="form-check-input" type="checkbox" role="switch" id="markersEnabled">
@@ -846,7 +714,7 @@
                                 </div>
 
                                 <div class="sm-hint" id="markersLibrariesPointer">
-                                    Choose which libraries get markers on the <a href="#" class="markers-libraries-link">Libraries</a> tab once this is on.
+                                    Once this is on, choose libraries on the <a href="#" class="markers-libraries-link">Libraries</a> tab.
                                 </div>
 
                                 <div class="sm-line markers-opt d-none" id="markersPlexRedetectGroup">
@@ -856,9 +724,9 @@
                                     </span>
                                     <div class="btn-group btn-group-sm sm-mseg" role="group" aria-label="When Plex has its own markers">
                                         <input type="radio" class="btn-check" name="markersPlexRedetect" id="markersRedetectRestore" value="restore" autocomplete="off">
-                                        <label class="btn" for="markersRedetectRestore">Use ours</label>
+                                        <label class="btn" for="markersRedetectRestore">Use this app's markers</label>
                                         <input type="radio" class="btn-check" name="markersPlexRedetect" id="markersRedetectKeep" value="keep_plex" autocomplete="off">
-                                        <label class="btn" for="markersRedetectKeep">Keep Plex's</label>
+                                        <label class="btn" for="markersRedetectKeep">Keep Plex's markers</label>
                                     </div>
                                 </div>
 
@@ -869,9 +737,9 @@
                                     </span>
                                     <div class="btn-group btn-group-sm sm-mseg" role="group" aria-label="When Emby has its own markers">
                                         <input type="radio" class="btn-check" name="markersEmbyRedetect" id="markersEmbyRedetectRestore" value="restore" autocomplete="off">
-                                        <label class="btn" for="markersEmbyRedetectRestore">Use ours</label>
+                                        <label class="btn" for="markersEmbyRedetectRestore">Use this app's markers</label>
                                         <input type="radio" class="btn-check" name="markersEmbyRedetect" id="markersEmbyRedetectKeep" value="keep_emby" autocomplete="off">
-                                        <label class="btn" for="markersEmbyRedetectKeep">Keep Emby's</label>
+                                        <label class="btn" for="markersEmbyRedetectKeep">Keep Emby's markers</label>
                                     </div>
                                 </div>
                             </div></div>
@@ -884,13 +752,10 @@
                             <div class="sm-card"><div class="sm-card-b">
                                 <div class="sm-line markers-opt">
                                     <div>
-                                        <label class="sm-lab" for="loudnessEnabled">Analyse loudness for this server
-                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
-                                                    title="Analyses each audio track on this app's or its nodes' workers and stores its loudness measurements in Plex for Normalize Loudness."><i class="bi bi-info-circle"></i></button>
-                                        </label>
-                                        <div class="sm-hint">Viewers on this server get Normalize Loudness sooner. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Requirements, CPU worker group and database writes." data-explain-title="Loudness requirements" data-explain-template="infoEditLoudnessReqTpl"><i class="bi bi-info-circle"></i></button>
+                                        <label class="sm-lab" for="loudnessEnabled">Analyze loudness for this server</label>
+                                        <div class="sm-hint">Measures each audio track so Plex can normalize loudness during playback. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Requirements." data-explain-title="Loudness requirements" data-explain-template="infoEditLoudnessReqTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditLoudnessReqTpl">
-    <p>Requires Plex 1.43.4.x, 1.43.5.x or 1.43.6.x, with Plex's config folder mounted locally, or a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6) beside a Plex on another machine. Network-mounted databases are not supported. Analysis requires a CPU worker group that allows Plex loudness; configure it in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPU workers or rewrite source media. Enabling this writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
+    <p>Needs Plex 1.43.4.x, 1.43.5.x or 1.43.6.x, with Plex's config folder mounted locally or a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex loudness, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
 </template>
                                         </div>
                                     </div>
@@ -899,12 +764,12 @@
                                     </div>
                                 </div>
                                 <div class="sm-hint d-none" id="loudnessHelperHint">
-                                    <i class="bi bi-info-circle"></i> <span>Loudness is written through the Plex database node, which needs version 1.2.0 or newer.</span>
+                                    <i class="bi bi-info-circle"></i> <span>Loudness needs Plex database node 1.2.0 or newer (1.2.1 for Plex 1.43.6).</span>
                                 </div>
                                 <div class="sm-hint" id="loudnessLibrariesPointer">
-                                    Choose movie and TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Music libraries are not supported." data-explain-title="Loudness libraries" data-explain-template="infoEditLoudnessLibsTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoEditLoudnessLibsTpl">
-    <p>Choose movie and TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab once this is on. Music libraries are not supported. Playback Normalize Loudness requires Plex Pass or Plex Home access and Plex audio transcoding.</p>
+                                    Once this is on, choose movie or TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Normalize Loudness playback" data-explain-template="infoEditLoudnessPlaybackTpl"><i class="bi bi-info-circle"></i></button>
+<template id="infoEditLoudnessPlaybackTpl">
+    <p>Playing with Normalize Loudness needs Plex Pass or Plex Home and Plex audio transcoding.</p>
 </template>
                                 </div>
                             </div></div>
@@ -938,16 +803,16 @@
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="markersPlexConfirmTitle">Send intro &amp; credits markers to Plex?</h5>
+                <h5 class="modal-title" id="markersPlexConfirmTitle">Send Intro &amp; Credits markers to Plex?</h5>
             </div>
             <div class="modal-body small">
-                <p>Plex has no way for apps to add intro or credits markers, so they are written straight into Plex's database — the same place Plex stores its own.</p>
+                <p>Plex has no way for apps to add intro or credits markers, so this app writes them into Plex's database, where Plex stores its own.</p>
                 <ul class="mb-0">
-                    <li>Tested on Plex 1.43. A future Plex update could change this; we stop writing if the database looks different.</li>
-                    <li><span id="markersPlexConfirmSameMachineText">The app must run on the same machine as Plex.</span> <span id="markersPlexConfirmLocal"></span>
+                    <li>Tested on Plex 1.43. A future Plex update could change this. This app stops writing if the database looks different.</li>
+                    <li><span id="markersPlexConfirmSameMachineText">This app must run on the same machine as Plex.</span> <span id="markersPlexConfirmLocal"></span>
                         <div class="text-muted" id="markersPlexConfirmSameMachineHint">Map Plex's config folder into both containers from the identical host path (on unRAID, don't mix /mnt/user and /mnt/cache).</div>
                     </li>
-                    <li>If Plex re-detects an item itself, it can replace ours. The next job that checks the file puts them back, unless you choose to keep Plex's.</li>
+                    <li>If Plex detects markers on an item itself, it can replace this app's. The next job that checks the file writes them again, unless you choose Keep Plex's markers.</li>
                     <li>Viewers need Plex Pass (or Plex Home) to see skip buttons.</li>
                 </ul>
             </div>
@@ -968,7 +833,7 @@
             <div class="modal-header">
                 <h5 class="modal-title">
                     <i class="bi bi-exclamation-triangle-fill text-warning me-2"></i>
-                    <span id="readinessConfirmTitle">Confirm action</span>
+                    <span id="readinessConfirmTitle">Confirm change</span>
                 </h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
@@ -991,7 +856,7 @@
     </div>
 </div>
 
-<!-- Bulk fix-plan preview modal: opens before "Fix all" / "Fix critical"
+<!-- Bulk fix-plan preview modal: opens before "Fix all" / "Fix must-fix items"
      run so the user can see the exact list of changes ABOUT to be
      applied. Pre-existing UX shipped a single one-click button that
      silently flipped everything; users had no way to scan-and-cancel. -->
@@ -1027,22 +892,14 @@
 <script src="{{ url_for('static', filename='js/loudness_server_tab.js') }}"></script>
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
-<template id="infoJellyfinOffMediaTpl">
-    <p>Keeps your media drive clean, as Plex does.</p>
-    <p>Requires the Media Preview Bridge plugin <strong>and</strong> Jellyfin's config folder mounted read-write into this container.</p>
-</template>
-<template id="infoVendorWebhookUrlTpl">
-    <p>The router dispatches previews only to this server, even if a sibling server owns the same path.</p>
-    <p>Each server has its own URL so payloads reach the right one when you run several Emby or Jellyfin installs.</p>
-</template>
 <template id="infoPlexOwnMarkersTpl">
-    <p>Plex can show intro and credits markers of its own, from its detection (for example Analyze on an item).</p>
-    <p><strong>Before we publish:</strong> 'Use ours' writes ours over them; 'Keep Plex's' leaves them and writes ours only for the types Plex has none of.</p>
-    <p><strong>After we publish</strong>, Plex's detection can replace ours: 'Use ours' writes ours again on the next Intro &amp; Credits job that checks the file; 'Keep Plex's' keeps Plex's until you switch to 'Use ours' or Plex removes them.</p>
+    <p>Plex can have intro and credits markers of its own, from its detection (for example Analyze on an item).</p>
+    <p><strong>Use this app's markers</strong> writes this app's markers over Plex's. If Plex's detection replaces them later, the next Intro &amp; Credits job that checks the file writes them again.</p>
+    <p><strong>Keep Plex's markers</strong> leaves Plex's markers alone and writes this app's only for types Plex has none of. Plex's stay until you switch to Use this app's markers or Plex removes them.</p>
 </template>
 <template id="infoEmbyOwnMarkersTpl">
-    <p>Emby can show intro and credits markers of its own, from its intro detection (Emby Premiere) or another plugin.</p>
-    <p><strong>Before we publish:</strong> 'Use ours' writes ours over them; 'Keep Emby's' leaves them and writes ours only for the types Emby has none of.</p>
-    <p><strong>After we publish</strong>, Emby's detection can replace ours: 'Use ours' writes ours again on the next Intro &amp; Credits job that checks the file; 'Keep Emby's' keeps Emby's until you switch to 'Use ours' or Emby removes them.</p>
+    <p>Emby can have intro and credits markers of its own, from its intro detection (Emby Premiere) or another plugin.</p>
+    <p><strong>Use this app's markers</strong> writes this app's markers over Emby's. If Emby's detection replaces them later, the next Intro &amp; Credits job that checks the file writes them again.</p>
+    <p><strong>Keep Emby's markers</strong> leaves Emby's markers alone and writes this app's only for types Emby has none of. Emby's stay until you switch to Use this app's markers or Emby removes them.</p>
 </template>
 {% endblock %}

@@ -11,46 +11,24 @@
     <Support>https://github.com/stevezau/media_preview_generator/issues</Support>
     <Project>https://github.com/stevezau/media_preview_generator</Project>
     <Overview>
-Generate video preview thumbnails for Plex, Emby and Jellyfin with GPU acceleration support. One FFmpeg pass writes the right format for each server (Plex BIF bundle, Emby sidecar BIF, Jellyfin trickplay tiles).
+Media Preview Generator makes scrubbing previews and Skip Intro and Skip Credits markers for Plex, Emby and Jellyfin.
+It runs in Docker and uses an NVIDIA, Intel or AMD GPU (NVIDIA only on Windows), or the CPU.
 
-This template seeds a Plex connection below; add Emby/Jellyfin servers (any mix) from the web UI after first start.
+If you installed the old plex_generate_vid_previews image, switch this container's repository to stevezzau/media_preview_generator. The old image is no longer updated.
 
-Features:
-- Web UI with setup wizard for easy configuration
-- Plex OAuth authentication (no manual token needed)
-- GPU acceleration (NVIDIA, Intel QuickSync, AMD)
-- Background processing with job queue
-- Real-time progress display
-- Scheduled generation via cron expressions
-- Browser notifications when jobs complete
+Open http://[IP]:8080 after the container starts. The setup wizard connects your servers. This template seeds a Plex connection below. Add Emby and Jellyfin servers in the web UI.
 
-The web interface is available at http://[IP]:8080 after starting the container.
-A setup wizard will guide you through connecting to your Plex server.
+To use a GPU in another machine, run this image there with MODE=node and add it under Settings > Nodes.
 
-To use the GPU in another machine, run this same image there with MODE=node and add it under Settings > Nodes.
+Network: if your Plex container uses a custom network (such as br1 or macvlan), set Network Type to the same network so this container can reach Plex.
 
-IMPORTANT - NETWORKING:
-If your Plex container uses a custom network (like br1 or macvlan), this container
-must use the SAME network to communicate with Plex. Change the Network Type setting
-to match your Plex container's network.
+GPU setup, Intel and AMD: pass /dev/dri through. The "Intel GPU Device" field below already does.
 
-GPU SETUP — pick ONE path:
-
-[Intel / AMD]
-  Pass /dev/dri through (already configured below — no further action needed).
-
-[NVIDIA] — REQUIRED STEPS, in this order:
-  1. Install the Nvidia-Driver plugin from Community Applications (bundles the NVIDIA driver and nvidia-container-toolkit needed for --runtime=nvidia).
-  2. Add  --runtime=nvidia  to "Extra Parameters" on this template (NOT --gpus all).
-  3. Set the NVIDIA_VISIBLE_DEVICES and NVIDIA_DRIVER_CAPABILITIES variables below.
-  4. Optional: if your host has no Intel iGPU and the container fails with a /dev/dri error, remove the Intel GPU Device field.
-
-  Common error: "docker: Error response from daemon: AMD CDI spec not found"
-    -> You're using --gpus all on Unraid. Replace it with --runtime=nvidia.
-
-  Why NVIDIA_DRIVER_CAPABILITIES=all? The 'graphics' capability is required for
-  Dolby Vision Profile 5 thumbnails (libplacebo Vulkan tone-mapping).
-  'compute,video,utility' alone covers only CUDA/NVDEC and nvidia-smi.
+GPU setup, NVIDIA:
+  1. Install the Nvidia-Driver plugin from Community Applications. It bundles the NVIDIA driver and the container toolkit that --runtime=nvidia needs.
+  2. Add --runtime=nvidia to "Extra Parameters" on this template. Don't use --gpus all: on Unraid it fails with "AMD CDI spec not found".
+  3. Set the NVIDIA_VISIBLE_DEVICES and NVIDIA_DRIVER_CAPABILITIES variables below. Use "all" for the capabilities: Dolby Vision profile 5 needs the graphics capability. Narrower lists such as 'compute,video,utility' cover only CUDA and NVDEC.
+  4. If your host has no Intel iGPU and the container fails with a /dev/dri error, remove the Intel GPU Device field.
     </Overview>
     <Category>MediaApp:Video MediaServer:Video</Category>
     <WebUI>http://[IP]:[PORT:8080]/</WebUI>
@@ -62,51 +40,49 @@ GPU SETUP — pick ONE path:
     <DateInstalled/>
     <Date>2026-06-01</Date>
     <Changes>
-[2026-06-01] Surfaced the NVIDIA --runtime=nvidia requirement in field labels and the Overview to prevent "AMD CDI spec not found" errors when users set NVIDIA env vars without adding the runtime flag to Extra Parameters (issue #260)
-[2026-05-27] Renamed to media-preview-generator; image moved to stevezzau/media_preview_generator (old plex_generate_vid_previews image is deprecated)
-[2025-01-01] Initial release with web UI and OAuth support
+[2026-06-01] NVIDIA needs --runtime=nvidia in Extra Parameters. The field labels and the Overview now say so.
     </Changes>
     <DonateText/>
     <DonateLink/>
     <Requires/>
 
     <!-- Web UI Port -->
-    <Config Name="Web UI Port" Target="8080" Default="8080" Mode="tcp" Description="Port for the web interface" Type="Port" Display="always" Required="true" Mask="false">8080</Config>
+    <Config Name="Web UI Port" Target="8080" Default="8080" Mode="tcp" Description="Port for the web interface." Type="Port" Display="always" Required="true" Mask="false">8080</Config>
 
     <!-- Plex Configuration -->
     <Config Name="Plex URL" Target="PLEX_URL" Default="" Mode="" Description="URL to your Plex Media Server, e.g. http://192.168.1.100:32400 (use IP address, not localhost). Leave empty if you only use Emby or Jellyfin; servers are added in the web UI." Type="Variable" Display="always" Required="false" Mask="false"/>
-    <Config Name="Plex Token" Target="PLEX_TOKEN" Default="" Mode="" Description="Plex authentication token. Find it at: https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/ (or use OAuth via Web UI)" Type="Variable" Display="always" Required="false" Mask="true"/>
+    <Config Name="Plex Token" Target="PLEX_TOKEN" Default="" Mode="" Description="Optional. Your Plex token (https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/). Without it, sign in to Plex in the setup wizard." Type="Variable" Display="always" Required="false" Mask="true"/>
 
     <!-- Path Mappings -->
     <Config Name="Media Path" Target="/media" Default="/mnt/user/media" Mode="ro" Description="Path to your media files on Unraid. Read-only is fine for Plex. Set to Read/Write for Emby, or Jellyfin in its default layout, because those previews are written next to each video." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/media</Config>
-    <Config Name="Plex Data Path" Target="/plex" Default="/mnt/user/appdata/plex/Library/Application Support/Plex Media Server" Mode="rw" Description="Path to Plex application data where previews will be stored" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/plex/Library/Application Support/Plex Media Server</Config>
+    <Config Name="Plex Data Path" Target="/plex" Default="/mnt/user/appdata/plex/Library/Application Support/Plex Media Server" Mode="rw" Description="Plex's config folder, where Plex previews are stored." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/plex/Library/Application Support/Plex Media Server</Config>
     <Config Name="Config Path" Target="/config" Default="/mnt/user/appdata/media-preview-generator" Mode="rw" Description="Path to store configuration, schedules, and job history" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/media-preview-generator</Config>
 
     <!-- Path Translation (for Docker-to-Host path mapping) -->
-    <Config Name="Local Videos Path" Target="PLEX_LOCAL_VIDEOS_PATH_MAPPING" Default="/media" Mode="" Description="How this container sees media (usually /media)" Type="Variable" Display="advanced" Required="false" Mask="false">/media</Config>
-    <Config Name="Plex Videos Path" Target="PLEX_VIDEOS_PATH_MAPPING" Default="" Mode="" Description="How Plex sees media (if different from this container's path)" Type="Variable" Display="advanced" Required="false" Mask="false"/>
+    <Config Name="Local Videos Path" Target="PLEX_LOCAL_VIDEOS_PATH_MAPPING" Default="/media" Mode="" Description="The media path as this container sees it (usually /media)." Type="Variable" Display="advanced" Required="false" Mask="false">/media</Config>
+    <Config Name="Plex Videos Path" Target="PLEX_VIDEOS_PATH_MAPPING" Default="" Mode="" Description="The media path as Plex sees it, if it differs from this container's path." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 
     <!-- Processing Options (seed values; configure per-GPU in Web UI Settings after first run) -->
-    <Config Name="Frame Interval (seconds)" Target="PLEX_BIF_FRAME_INTERVAL" Default="5" Mode="" Description="Seconds between each preview frame (default: 5). Migrated to settings.json on first start." Type="Variable" Display="advanced" Required="false" Mask="false">5</Config>
-    <Config Name="Thumbnail Quality" Target="THUMBNAIL_QUALITY" Default="4" Mode="" Description="Preview image quality 1-10, lower = better quality but larger files (2 = sharpest, 10 = blurriest; default: 4). Migrated to settings.json on first start." Type="Variable" Display="advanced" Required="false" Mask="false">4</Config>
-    <Config Name="CPU Threads" Target="CPU_THREADS" Default="1" Mode="" Description="Number of parallel CPU workers for fallback (default: 1). Migrated to settings.json on first start. GPU config (enable/disable, workers per GPU) is in Web UI Settings." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+    <Config Name="Frame Interval (seconds)" Target="PLEX_BIF_FRAME_INTERVAL" Default="5" Mode="" Description="Starting interval between thumbnails, in seconds. This template seeds 5; the app's own default is 10. It is copied into Settings on first start, so change it there later." Type="Variable" Display="advanced" Required="false" Mask="false">5</Config>
+    <Config Name="Thumbnail Quality" Target="THUMBNAIL_QUALITY" Default="4" Mode="" Description="Thumbnail quality from 1 to 10. Lower = better quality and larger files. 1 and 2 look the same. Default 4. Copied into Settings on first start." Type="Variable" Display="advanced" Required="false" Mask="false">4</Config>
+    <Config Name="CPU Threads" Target="CPU_THREADS" Default="1" Mode="" Description="Number of CPU workers used as a fallback (default 1). Copied into Settings on first start. GPU workers are set under Settings > Workers." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
 
     <!-- Web Authentication -->
-    <Config Name="Auth Token Override" Target="WEB_AUTH_TOKEN" Default="" Mode="" Description="Optional: Override the authentication token. If empty, use the token set during the setup wizard (or auto-generated if skipped). Left unmasked because Unraid's masked password fields can silently fail to save the value (issue #263)." Type="Variable" Display="advanced" Required="false" Mask="false"/>
-    <Config Name="Web Port" Target="WEB_PORT" Default="8080" Mode="" Description="Internal port for web server (usually matches Web UI Port)" Type="Variable" Display="advanced" Required="false" Mask="false">8080</Config>
+    <Config Name="Access Token Override" Target="WEB_AUTH_TOKEN" Default="" Mode="" Description="Optional. Sets the access token. If empty, the token from the setup wizard is used, or one is generated if you skip it." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+    <Config Name="Web Port" Target="WEB_PORT" Default="8080" Mode="" Description="Port the web server listens on inside the container. Keep it the same as Web UI Port." Type="Variable" Display="advanced" Required="false" Mask="false">8080</Config>
 
     <!-- User/Group -->
     <Config Name="PUID" Target="PUID" Default="99" Mode="" Description="User ID for file permissions (99 = nobody on Unraid)" Type="Variable" Display="advanced" Required="true" Mask="false">99</Config>
     <Config Name="PGID" Target="PGID" Default="100" Mode="" Description="Group ID for file permissions (100 = users on Unraid)" Type="Variable" Display="advanced" Required="true" Mask="false">100</Config>
-    <Config Name="UMASK" Target="UMASK" Default="022" Mode="" Description="File permission mask" Type="Variable" Display="advanced" Required="false" Mask="false">022</Config>
+    <Config Name="UMASK" Target="UMASK" Default="022" Mode="" Description="File permission mask for files this app writes." Type="Variable" Display="advanced" Required="false" Mask="false">022</Config>
 
     <!-- GPU Support (Intel) -->
-    <Config Name="Intel GPU Device" Target="/dev/dri" Default="/dev/dri" Mode="" Description="Pass through Intel GPU for QuickSync acceleration" Type="Device" Display="advanced" Required="false" Mask="false">/dev/dri</Config>
+    <Config Name="Intel GPU Device" Target="/dev/dri" Default="/dev/dri" Mode="" Description="Passes an Intel or AMD GPU through to the container." Type="Device" Display="advanced" Required="false" Mask="false">/dev/dri</Config>
 
     <!-- GPU Support (NVIDIA) -->
-    <Config Name="NVIDIA Driver Capabilities (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_DRIVER_CAPABILITIES" Default="all" Mode="" Description="REQUIRES --runtime=nvidia in Extra Parameters — without it, this variable is ignored and the container will either fail to start (e.g. 'AMD CDI spec not found') or fall back to CPU. Recommended value: 'all' (includes the 'graphics' capability needed for Dolby Vision Profile 5 thumbnails via libplacebo Vulkan tone-mapping). 'compute,video,utility' alone covers only CUDA/NVDEC and will NOT give you DV5 support." Type="Variable" Display="advanced" Required="false" Mask="false">all</Config>
-    <Config Name="NVIDIA Visible Devices (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_VISIBLE_DEVICES" Default="" Mode="" Description="REQUIRES --runtime=nvidia in Extra Parameters — without it, this variable is ignored. Which NVIDIA GPUs to expose to the container, e.g. 'all' or a specific GPU UUID. Do NOT use --gpus all on Unraid; that triggers CDI resolution and fails with 'AMD CDI spec not found'." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+    <Config Name="NVIDIA Driver Capabilities (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_DRIVER_CAPABILITIES" Default="all" Mode="" Description="Needs --runtime=nvidia in Extra Parameters. Use 'all': Dolby Vision profile 5 needs the graphics capability." Type="Variable" Display="advanced" Required="false" Mask="false">all</Config>
+    <Config Name="NVIDIA Visible Devices (requires --runtime=nvidia in Extra Parameters)" Target="NVIDIA_VISIBLE_DEVICES" Default="" Mode="" Description="Needs --runtime=nvidia in Extra Parameters. Without it this variable is ignored and the container fails to start or uses the CPU. Which NVIDIA GPUs the container can use: 'all' or a GPU UUID." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 
     <!-- Advanced -->
-    <Config Name="Log Level" Target="LOG_LEVEL" Default="INFO" Mode="" Description="Logging level: DEBUG, INFO, WARNING, ERROR" Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>
+    <Config Name="Log Level" Target="LOG_LEVEL" Default="INFO" Mode="" Description="DEBUG, INFO, WARNING or ERROR." Type="Variable" Display="advanced" Required="false" Mask="false">INFO</Config>
 </Container>

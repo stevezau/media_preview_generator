@@ -2,7 +2,7 @@
 <Maintainer>
     <Icon>https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/icon.png</Icon>
     <Profile>
-Maintainer of Media Preview Generator — GPU-accelerated video preview thumbnail generation for Plex, Emby and Jellyfin. One FFmpeg pass with hardware decoding (CUDA, VAAPI, QSV, VideoToolbox) writes the right format for every server (Plex BIF bundle, Emby sidecar BIF, Jellyfin trickplay tiles), with a web UI, scheduled jobs and Sonarr/Radarr webhook support.
+Media Preview Generator makes scrubbing previews and Skip Intro and Skip Credits markers for Plex, Emby and Jellyfin. It runs in Docker and uses an NVIDIA, Intel or AMD GPU (NVIDIA only on Windows), or the CPU.
     </Profile>
     <WebPage>https://github.com/stevezau</WebPage>
 </Maintainer>

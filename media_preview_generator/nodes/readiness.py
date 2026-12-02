@@ -119,7 +119,7 @@ def _connection(
     if view.state == STATE_DISABLED:
         row = _row(
             "node_disabled",
-            "Turned off — no work is sent",
+            "Turned off: no work is sent",
             severity=INFO,
             ok=False,
             explanation="Nothing is checked or sent to it until you turn it on.",
@@ -185,7 +185,7 @@ def _connection(
         rows.append(
             _row(
                 "node_duplicate",
-                "Added twice — remove one",
+                "Added twice: remove one",
                 severity=CRITICAL,
                 ok=False,
                 explanation="The same machine is added at two addresses. This app sends this one nothing, or the "
@@ -372,10 +372,10 @@ def _media_access(details: NodeDetails) -> list[dict[str, Any]]:
             severity=INFO,
             ok=False,
             explanation="Test access needs a file this app sees to ask the node for, so these weren't tested. That is "
-            "about this app's own access to them, not the node: fix it on Media Servers.",
+            "about this app's own access to them, not the node: fix it on Servers.",
             reason=", ".join(skipped),
             help_url=SERVERS_URL,
-            help_label="Fix on Media Servers",
+            help_label="Fix on Servers",
         )
         # A note, not a problem of the node: shown on its own line, outside the Must fix / Recommended buckets.
         row["informational"] = True

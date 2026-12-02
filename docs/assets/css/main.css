@@ -559,16 +559,6 @@ hr {
   text-align: center;
 }
 
-.eyebrow {
-  display: inline-block;
-  font-size: 0.76rem;
-  font-weight: 680;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: var(--accent-text);
-  margin-bottom: 0.75rem;
-}
-
 .section h2 {
   font-size: clamp(1.6rem, 1.2rem + 1.8vw, 2.35rem);
   margin-bottom: 0.85rem;
@@ -814,59 +804,6 @@ figcaption {
 .card__more span {
   display: inline-block;
   margin-left: 0.35rem;
-}
-
-/* --------------------------------------------------------- pipeline -- */
-
-/* Sources in, the app in the middle, results out, so the whole flow reads as one row
-   instead of being spread over several sections. */
-.pipeline {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  justify-content: center;
-  gap: 0.85rem;
-  max-width: 60rem;
-  margin: 0 auto clamp(2rem, 1rem + 3vw, 3rem);
-}
-
-.pipeline__stage {
-  flex: 1 1 14rem;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  padding: 1rem 1.1rem;
-  text-align: center;
-}
-
-.pipeline__stage--core {
-  border-color: var(--accent-line);
-  background: var(--accent-quiet);
-}
-
-.pipeline__stage h3 {
-  font-size: 0.94rem;
-  margin-bottom: 0.3rem;
-}
-
-.pipeline__stage p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.85rem;
-  line-height: 1.5;
-}
-
-.pipeline__arrow {
-  align-self: center;
-  color: var(--accent);
-  font-size: 1.2rem;
-  flex: none;
-}
-
-@media (max-width: 720px) {
-  .pipeline__arrow {
-    rotate: 90deg;
-  }
 }
 
 /* --------------------------------------------------------- works with -- */
@@ -1187,7 +1124,6 @@ figcaption {
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow);
-  text-align: center;
 }
 
 /* The same warm bloom as the hero, so the page opens and closes on one light
@@ -1211,13 +1147,14 @@ figcaption {
 }
 
 .cta p {
-  margin: 0 auto;
+  margin: 0;
   max-width: 34rem;
   color: var(--muted);
   text-wrap: pretty;
 }
 
 .cta .hero__cta {
+  justify-content: flex-start;
   margin-top: 1.75rem;
 }
 

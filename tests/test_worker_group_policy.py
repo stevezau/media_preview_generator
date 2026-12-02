@@ -87,7 +87,7 @@ def test_gpu_family_limit_applies_across_devices():
 def test_cpu_loudness_requirement_cannot_be_overridden_by_policy():
     group = cpu_group(resource="gpu", device="gpu:0")
     assert not supports_job(group, "loudness")
-    with pytest.raises(ValueError, match="requires CPU"):
+    with pytest.raises(ValueError, match="needs CPU"):
         validate_worker_groups([group])
 
 
@@ -359,7 +359,7 @@ def test_gpu_device_with_surrounding_whitespace_is_refused():
         ([member("bad id")], "each device needs a unique valid ID"),
         ([member(resource="tpu")], "choose CPU or GPU for each device"),
         ([member(resource="gpu", job_types=["previews"])], "choose a GPU device"),
-        ([member(device="cuda:0")], "a CPU member cannot select a GPU device"),
+        ([member(device="cuda:0")], "a CPU device cannot have a GPU selected"),
         ([member("a"), member("b")], "Off-hours: CPU appears twice; use one row per device"),
         (
             [member("a", "gpu", "cuda:0", 1, ["previews"]), member("b", "gpu", "cuda:0", 1, ["intro_credits"])],
@@ -372,7 +372,7 @@ def test_gpu_device_with_surrounding_whitespace_is_refused():
         ([member(job_types=["chapters"])], "select at least one supported job type"),
         (
             [member("g", "gpu", "cuda:0", 1, ["previews", "loudness"])],
-            "Off-hours (cuda:0): Plex loudness requires CPU workers",
+            "Off-hours (cuda:0): loudness analysis on Plex needs CPU workers",
         ),
         (["cpu"], "each device must be an object"),
     ],

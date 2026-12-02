@@ -412,7 +412,7 @@ class TestRetryThroughThePipeline:
             assert _outcome(engine.jm, first) == {"failed": 1}
             # The last retry queues none: the row keeps the accurate "next run" wording.
             assert server["status"] == "failed" and server["message"] == str(busy)
-            assert str(busy).endswith("; trying again on the next run")
+            assert str(busy).endswith("; trying again on the next job")
             assert publisher.write.call_count == 3
             assert len(self._retries(engine.jm)) == 2
 
@@ -856,7 +856,7 @@ class TestGoneFromDiskThroughThePipeline:
             assert _outcome(engine.jm, first) == {"skipped_file_not_found": 1}
             assert (job.status, job.error) == (
                 JobStatus.FAILED,
-                "All 1 file(s) weren't found on disk — check the path mappings",
+                "All 1 file(s) weren't found on disk. Check the server's Path mappings tab.",
             )
             os.rename(away, setup.path)
             second = self._job(engine, monkeypatch, setup.path, "schedule")
@@ -1124,7 +1124,7 @@ class TestCreditTextOnTheWorkers:
         cut_short = "the file ends before its stated length (10:00 of 22:01 readable)"
         assert setup.store.get_detector_failure(rec.id, Source.CREDITS_TEXT) == cut_short
         # The file's own read failed and nothing was written: the file failed and says why, with no retry job.
-        assert (job.status, job.error) == (JobStatus.FAILED, "All 1 file(s) failed — see the Files panel")
+        assert (job.status, job.error) == (JobStatus.FAILED, "All 1 file(s) failed. See the Files panel.")
         assert _outcome(engine.jm, job.id) == {"failed": 1}
         [row] = engine.jm.get_file_results(job.id)
         assert row["reason"].startswith(f"Couldn't read the credits: {cut_short}; ")

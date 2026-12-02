@@ -10,215 +10,90 @@
     here MUST be server-controlled literals only (no Jinja-
     interpolated user / library / path data).
 
-    Keep bodies focused: what-the-field-is → why-it-matters →
-    common-failure-modes → how-to-fix. Match the tone established
-    by the Setup Health explanations.
+    Keep bodies short: what to enter, then what goes wrong and how to fix it.
 #}
 
 <template id="infoServerUrlTpl">
-    <p><strong>What to enter:</strong> the URL this app uses to talk to your
-    media server — typically the host's LAN IP plus the server's port, e.g.
-    <code>http://192.168.1.100:32400</code> (Plex), <code>http://192.168.1.100:8096</code>
-    (Emby/Jellyfin).</p>
+    <p>Enter the URL this app uses to reach the server, usually the host's LAN IP and the server's port:
+    <code>http://192.168.1.100:32400</code> (Plex) or <code>http://192.168.1.100:8096</code> (Emby, Jellyfin).</p>
 
-    <p><strong>Why <code>localhost</code> usually doesn't work:</strong> this
-    app runs inside a Docker container. "localhost" inside the container
-    means <em>the container itself</em>, not your host machine. If your
-    media server runs in a different container or on the host, the URL
-    needs to reach outside this container — typically via the host's LAN
-    IP or a Docker network alias.</p>
+    <p>Don't use <code>localhost</code>. Inside this app's container it means the container itself. Use the host's LAN IP, or the service name when both containers share a Docker network (<code>http://plex:32400</code>). With host network mode on both containers, <code>http://127.0.0.1:32400</code> works.</p>
 
-    <p><strong>Docker network shortcuts:</strong></p>
+    <p>Behind a Cloudflare tunnel or reverse proxy, use the LAN URL this app reaches directly. Public URLs add latency.</p>
+
+    <p>Use <code>https://</code> only if the server has a real TLS endpoint. For a self-signed certificate, keep https and turn off <strong>Verify SSL certificate</strong>. The connection stays encrypted but the certificate is not validated.</p>
+
+    <p>If <strong>Test connection</strong> fails:</p>
     <ul>
-        <li><strong>Host IP</strong> (most portable): <code>http://192.168.1.100:32400</code></li>
-        <li><strong>Same Docker network</strong> as the media server:
-            use the service name, e.g. <code>http://plex:32400</code></li>
-        <li><strong>Host network mode</strong> (both containers on host):
-            <code>http://127.0.0.1:32400</code> works</li>
-        <li><strong>Cloudflare tunnel / reverse proxy</strong>: use the
-            LAN URL this app reaches directly — public URLs add latency
-            and may break with upstream caching</li>
-    </ul>
-
-    <p><strong>HTTPS &amp; self-signed certs:</strong> use <code>https://</code>
-    only if your media server has a real TLS endpoint. For self-signed
-    certs (Jellyfin behind your own reverse proxy), leave HTTPS on and
-    uncheck "Verify SSL certificate" below — the connection stays
-    encrypted but skips cert validation.</p>
-
-    <p><strong>When it fails:</strong> the Test Connection button will
-    show one of these:</p>
-    <ul>
-        <li><em>Connection refused / timeout</em> — wrong IP, wrong port,
-            or network isolation. Try the host's actual LAN IP.</li>
-        <li><em>SSL certificate verification failed</em> — turn off
-            "Verify SSL certificate".</li>
-        <li><em>401 / 403</em> — URL is correct but credentials are wrong.
-            Re-authenticate in the credentials section.</li>
+        <li><em>Connection refused or timeout</em>: wrong IP or port, or network isolation. Try the host's LAN IP.</li>
+        <li><em>Couldn't verify the SSL certificate</em>: turn off <strong>Verify SSL certificate</strong>.</li>
+        <li><em>401 or 403</em>: the URL is right but the credentials are wrong. Sign in again in the credentials section.</li>
     </ul>
 </template>
 
 <template id="infoWebhookPathTpl">
-    <p><strong>What this is:</strong> when Sonarr, Radarr, Tdarr, or another
-    automation tool posts a webhook to this app, the payload includes a
-    file path. That path is from the <em>automation tool's</em>
-    perspective — not necessarily what this app sees on its filesystem,
-    and not necessarily what the media server sees either. Path mappings
-    translate between the three views.</p>
+    <p>A webhook from Sonarr, Radarr, Tdarr or another tool carries a file path as that tool sees it. It can differ from the path this app sees and from the path the server reports. Path mappings translate between the three.</p>
 
-    <p><strong>The three perspectives:</strong></p>
     <ul>
-        <li><strong>Remote prefix</strong> — what the media server shows in
-            its admin UI or database (e.g. <code>/data/Movies</code>).</li>
-        <li><strong>Local prefix</strong> — the path this app can read inside
-            its container (e.g. <code>/mnt/media/Movies</code>, wherever
-            you've mounted the library volume).</li>
-        <li><strong>Webhook prefix (optional)</strong> — what the automation
-            tool uses, if it differs from both of the above.</li>
+        <li><strong>Path on the server</strong>: the path the server reports, for example <code>/data/Movies</code>.</li>
+        <li><strong>Path in this app</strong>: where this app reads the same files inside its container, for example <code>/mnt/media/Movies</code>.</li>
+        <li><strong>Path on Apps</strong> (optional): the path the automation tool uses, when it differs from both.</li>
     </ul>
 
-    <p><strong>When the webhook prefix matters:</strong></p>
+    <p>Fill in <strong>Path on Apps</strong> when:</p>
     <ul>
-        <li><strong>Sonarr/Radarr on the host, app in a container</strong> —
-            Sonarr sends <code>/tank/tv/Show/S01E01.mkv</code>; this app sees
-            <code>/mnt/media/tv/Show/S01E01.mkv</code>. The webhook prefix
-            maps Sonarr's view onto the app's.</li>
-        <li><strong>Union / merged mounts (MergerFS, overlayfs)</strong> —
-            your automation may report the merged path while the media
-            server's library has the individual-disk path. Webhook prefix
-            bridges the two.</li>
-        <li><strong>Different containers</strong> — if Sonarr uses
-            <code>/downloads</code> and your media server expects
-            <code>/data/Movies</code>, map the webhook-side
-            <code>/downloads</code> onto the shared local prefix.</li>
+        <li>Sonarr or Radarr runs on the host and this app in a container. Sonarr sends <code>/tank/tv/Show/S01E01.mkv</code>; this app sees <code>/mnt/media/tv/Show/S01E01.mkv</code>.</li>
+        <li>You use merged mounts (MergerFS, overlayfs). The tool may report the merged path while the server's library has the individual-disk path.</li>
+        <li>The tools run in different containers. If Sonarr uses <code>/downloads</code> and your server expects <code>/data/Movies</code>, map <code>/downloads</code> onto the local path.</li>
     </ul>
 
-    <p><strong>When it's not needed:</strong> if all three tools share the
-    same filesystem paths (most home setups), leave the webhook column
-    blank — the app falls back to the remote/local mapping.</p>
+    <p>Leave it blank when all three tools see the same paths, as in most home setups. This app then uses the other two columns.</p>
 
-    <p><strong>Diagnosing mismatches:</strong> watch the logs when a
-    webhook fires. If the app logs
-    <code>file not found on disk: /X/Y.mkv</code>, the webhook's path
-    needs a prefix mapping to rewrite it to something the app can
-    actually read.</p>
+    <p>If the log shows <code>file not found on disk: /X/Y.mkv</code> after a webhook, that path needs a mapping.</p>
 </template>
 
 <template id="infoAuthMethodTpl">
-    <p><strong>What this is:</strong> how this app authenticates with your
-    media server. The right choice depends on your server type, whether
-    you have UI access, and how long-lived you want the credential to be.</p>
+    <p><strong>Plex:</strong> click <em>Sign in with Plex</em> and authorize at plex.tv. The token lasts until you revoke it, and no password is stored. You can also paste a Plex token.</p>
 
-    <p><strong>For Plex:</strong> Click <em>Sign in with Plex</em> and
-    authorize at plex.tv. The returned token is long-lived — no
-    password is ever stored. You can also paste a Plex token manually.</p>
-
-    <p><strong>For Emby:</strong></p>
+    <p><strong>Emby:</strong></p>
     <ul>
-        <li><strong>API Key</strong> — create one in Emby
-            Dashboard → Advanced → API Keys. Copy-paste it here. Long-
-            lived, revocable, doesn't require your password.</li>
-        <li><strong>Username + Password</strong> (default) — sent ONCE to get a
-            session token; only the token is persisted. Useful for
-            headless setups where you can't open the Emby UI to make
-            an API key.</li>
+        <li><strong>API Key</strong>: create one under Emby Dashboard → Advanced → API Keys and paste it here. It is revocable and needs no password.</li>
+        <li><strong>Username + Password</strong> (default): sent once to get a session token. Only the token is stored. Use it when you can't open the Emby UI to make an API key.</li>
     </ul>
 
-    <p><strong>For Jellyfin:</strong></p>
+    <p><strong>Jellyfin:</strong></p>
     <ul>
-        <li><strong>Quick Connect</strong> (recommended) — the app shows a
-            short code; you type it into Jellyfin's Quick Connect screen
-            on any logged-in device. No password typed here, and
-            Jellyfin shows you the approval in its own UI.</li>
-        <li><strong>API Key</strong> — created in Dashboard → API Keys.
-            Long-lived, revocable, doesn't require your password.</li>
-        <li><strong>Username + Password</strong> — same flow as Emby:
-            sent once, exchanged for a token, only the token stored.</li>
+        <li><strong>Quick Connect</strong> (recommended): this app shows a code. Enter it on Jellyfin's Quick Connect screen on any signed-in device. No password is typed here.</li>
+        <li><strong>API Key</strong>: create one under Dashboard → API Keys. It is revocable and needs no password.</li>
+        <li><strong>Username + Password</strong>: sent once and exchanged for a token. Only the token is stored.</li>
     </ul>
-
-    <p><strong>Which to pick:</strong> Quick Connect on Jellyfin for
-    anyone with UI access — fastest, no typing credentials on a screen
-    you may not control. API Key is the right call for headless / CI /
-    automation environments. Username + Password works everywhere but
-    is the heaviest — you're trusting this app to not persist the
-    password (it doesn't, but that's a trust you're making).</p>
 </template>
 
 <template id="infoRetryChainJellyfinTpl">
-    <p><strong>What's happening:</strong> tiles for this file are on disk,
-    but the destination server hadn't indexed the file yet when this app
-    tried to register the trickplay row. The app is auto-retrying — each
-    attempt asks the server "do you have this file yet?" and finishes the
-    registration as soon as the answer is yes.</p>
+    <p>The previews for this file are on disk, but Jellyfin had not indexed the file when this app tried to register the trickplay. This app retries until Jellyfin has it.</p>
 
-    <p><strong>Why the wait:</strong> Jellyfin has a hard-coded
-    ~45-second delay in its <code>LibraryMonitor</code> before it
-    processes a file event (intentional — gives writes time to settle,
-    especially over the network). On top of that, Jellyfin has to fetch
-    metadata, download poster/fanart, and probe the video before the item
-    becomes registerable. Typical end-to-end: 1–5 minutes. Slow setups
-    (Jellyfin chewing through other background tasks): can stretch to
-    30+ minutes.</p>
+    <p>Jellyfin waits about 45 seconds before it processes a file event, then fetches metadata and artwork and probes the video. Registration usually succeeds after 1 to 5 minutes. It can take 30 minutes or more while Jellyfin is busy with other tasks.</p>
 
-    <p><strong>Backoff schedule:</strong></p>
-    <ul>
-        <li>Attempt 1 — 1 minute after the originating publish</li>
-        <li>Attempt 2 — 2 minutes later (3m total)</li>
-        <li>Attempt 3 — 5 minutes later (8m total)</li>
-        <li>Attempt 4 — 15 minutes later (23m total)</li>
-        <li>Attempt 5 — 60 minutes later (1h 23m total)</li>
-    </ul>
+    <p>This app retries 5 times, waiting 1, 2, 5, 15 and 60 minutes at the default retry delay (1 h 23 min in total). After the fifth attempt the job is marked failed. To start over, trigger the source webhook again, for example with a Sonarr or Radarr rescan.</p>
 
-    <p>After all five attempts, the chain marks FAILED. Re-trigger the
-    source webhook (Sonarr/Radarr "rescan" or this app's "Run scan now")
-    to start a fresh chain.</p>
-
-    <p><strong>If every chain exhausts:</strong> the most common cause is
-    Jellyfin's own <code>Generate Trickplay Images</code> scheduled task
-    competing for CPU + database locks. Check the Setup Health card on
-    the Servers page — the row "Jellyfin's daily 'Generate Trickplay
-    Images' task" flags this and offers a Disable button (safe when the
-    Media Preview Bridge plugin is installed).</p>
+    <p>If every job runs out of retries, the usual cause is Jellyfin's own <strong>Generate Trickplay Images</strong> scheduled task competing for CPU and database locks. The Setup Health card on the Servers page flags it and offers a Disable button, which is safe when the Media Preview Bridge plugin is installed.</p>
 </template>
 
 <template id="infoRetryChainPlexTpl">
-    <p><strong>What's happening:</strong> tiles for this file are on disk,
-    but Plex hadn't picked up the file in its library yet when this app
-    tried to register the trickplay row. The app is auto-retrying — each
-    attempt asks Plex "do you have this file yet?" and finishes the
-    registration as soon as the answer is yes.</p>
+    <p>The previews for this file are on disk, but Plex had not added the file to its library when this app tried to register the preview. This app retries until Plex has it.</p>
 
-    <p><strong>Why the wait:</strong> Plex hasn't completed its library
-    scan for this folder yet. Usually 30 seconds to 5 minutes after the
-    file lands, longer if a full scheduled scan is already running or if
-    your library is large. Plex's auto-scan kicks in on filesystem
-    events; this app also sends a targeted partial-scan to nudge it.</p>
+    <p>Plex has to finish its library scan of the folder first. That usually takes 30 seconds to 5 minutes after the file lands, longer during a full scheduled scan or in a large library. This app also sends Plex a scan of the folder.</p>
 
-    <p><strong>Backoff schedule:</strong></p>
-    <ul>
-        <li>Attempt 1 — 1 minute after the originating publish</li>
-        <li>Attempt 2 — 2 minutes later (3m total)</li>
-        <li>Attempt 3 — 5 minutes later (8m total)</li>
-        <li>Attempt 4 — 15 minutes later (23m total)</li>
-        <li>Attempt 5 — 60 minutes later (1h 23m total)</li>
-    </ul>
+    <p>This app retries 5 times, waiting 1, 2, 5, 15 and 60 minutes at the default retry delay (1 h 23 min in total). After the fifth attempt the job is marked failed. To start over, trigger the source webhook again, for example with a Sonarr or Radarr rescan.</p>
 
-    <p>After all five attempts, the chain marks FAILED. Re-trigger the
-    source webhook (Sonarr/Radarr "rescan" or this app's "Run scan now")
-    to start a fresh chain.</p>
-
-    <p><strong>If every chain exhausts:</strong> check your Plex library's
-    <em>Settings → Library → Scan my library automatically</em> is on, and
-    that the folder path actually maps to the file's location. A long-running
-    full scheduled scan can also delay incremental updates — look at Plex's
-    own Activity panel for in-progress library tasks.</p>
+    <p>If every job runs out of retries, check that <em>Settings → Library → Scan my library automatically</em> is on in Plex and that the folder path maps to the file's location. A long full scheduled scan can also delay updates. Look at Plex's Activity panel for library tasks in progress.</p>
 </template>
 
 <template id="infoThumbnailQualityTpl">
-    <p>Works like FFmpeg's <code>-q:v</code>: 2 = sharpest and largest, 10 = blurriest and smallest; 1 behaves the same as 2.</p>
-    <p>Default 4 looks fine at typical scrubbing sizes. Lower it if thumbs look blocky on a 4K display; raise it to shrink BIF files.</p>
+    <p>Works like FFmpeg's <code>-q:v</code>: 2 is sharpest and largest, 10 is blurriest and smallest.</p>
+    <p>Default 4. Lower it if thumbnails look blocky on a 4K display. Raise it for smaller BIF files.</p>
 </template>
 <template id="infoExcludeTypeTpl">
-    <p><strong>Path prefix</strong> skips anything under that folder (e.g. <code>/Trailers</code> skips every file under any folder called Trailers).</p>
-    <p><strong>Regex</strong> matches the full file path against a regular expression — for advanced patterns.</p>
+    <p><strong>Path prefix</strong> skips anything under that folder. For example, <code>/Trailers</code> skips every file under any folder called Trailers.</p>
+    <p><strong>Regex</strong> matches the full file path against a regular expression, for advanced patterns.</p>
 </template>

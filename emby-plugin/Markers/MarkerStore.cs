@@ -179,7 +179,7 @@ namespace MediaPreviewBridge.Emby.Markers
 
             if (Warned.TryGetValue(internalId, out var seen) && seen == version) return;
             Warned[internalId] = version;
-            _log.Warn("Media Preview Bridge: ignoring marker file for item {0}: {1}", internalId, problem);
+            _log.Warn("Media Preview Bridge: ignoring marker file for item {0}: {1}. The next push of markers replaces it", internalId, problem);
         }
     }
 }

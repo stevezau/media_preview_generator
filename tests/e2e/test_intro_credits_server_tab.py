@@ -276,11 +276,11 @@ class TestPlexTab:
         block = authed_page.locator("#markersStatusBlock")
         expect(block).to_contain_text("How markers get here", timeout=5000)
         expect(block).to_contain_text("Written into this Plex server's database")
-        expect(block).to_contain_text("✓ Active")
+        expect(block).to_contain_text("Active")
         expect(block).to_contain_text(PLEX_DB_DIR)
         expect(block).to_contain_text("local disk")
         expect(block.locator(".markers-detection")).to_have_text("On")
-        expect(block).to_contain_text("it can replace ours; we put them back")
+        expect(block).to_contain_text("it can replace this app's markers, which are then written again")
         expect(block.locator(".alert-warning")).to_have_count(0)
 
         expect(authed_page.locator("#markersPlexRedetectGroup")).to_be_visible()
@@ -314,7 +314,7 @@ class TestPlexTab:
         tab = authed_page.locator("#edit-tab-markers")
         expect(tab.locator("input[type='checkbox'][data-id]")).to_have_count(0)
         pointer = authed_page.locator("#markersLibrariesPointer")
-        expect(pointer).to_have_text("Choose which libraries get markers on the Libraries tab once this is on.")
+        expect(pointer).to_have_text("Once this is on, choose libraries on the Libraries tab.")
 
         pointer.get_by_role("link", name="Libraries").click()
         expect(authed_page.locator("#edit-tab-libraries")).to_be_visible(timeout=5000)
@@ -335,8 +335,8 @@ class TestPlexTab:
         _mock_server_page(authed_page, server, _status(server, "ready", "", _plex_ready_details()))
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
-        expect(block).to_contain_text("it can replace ours; Plex's are kept", timeout=5000)
-        expect(block).not_to_contain_text("we put them back")
+        expect(block).to_contain_text("it can replace this app's markers; Plex's are kept", timeout=5000)
+        expect(block).not_to_contain_text("which are then written again")
 
     def test_detection_never_renders_off(self, authed_page: Page, app_url: str) -> None:
         server = _plex_server()
@@ -382,7 +382,7 @@ class TestPlexTab:
         assert tip_of("Database location") == (
             "The folder of Plex's library database, as this app sees it. Click for more."
         )
-        assert "a database on a network share can't be written safely" in detail_of("Database location")
+        assert "A network share can't be written safely." in detail_of("Database location")
         expect(icon_of("Database location")).to_have_class(re.compile(r"\binfo-icon-more\b"))
 
     def test_ready_plex_whose_plex_pass_couldnt_be_checked_shows_the_warning(
@@ -399,8 +399,8 @@ class TestPlexTab:
         block = authed_page.locator("#markersStatusBlock")
         expect(block.locator(".alert-warning")).to_have_count(1, timeout=5000)
         expect(block.locator(".alert-warning")).to_contain_text(warning)
-        expect(block).not_to_contain_text("✓ Active")
-        expect(block).to_contain_text("✓ local disk")
+        expect(block).not_to_contain_text("Active")
+        expect(block).to_contain_text("local disk")
 
     def test_plex_markers_setting_is_named_and_explained_before_and_after_we_publish(
         self, authed_page: Page, app_url: str
@@ -411,8 +411,8 @@ class TestPlexTab:
         group = authed_page.locator("#markersPlexRedetectGroup")
         expect(group.locator(".fw-semibold")).to_have_text("When Plex has its own markers")
         expect(group.locator("[role='group']")).to_have_attribute("aria-label", "When Plex has its own markers")
-        expect(group.locator("label[for='markersRedetectRestore']")).to_have_text("Use ours")
-        expect(group.locator("label[for='markersRedetectKeep']")).to_have_text("Keep Plex's")
+        expect(group.locator("label[for='markersRedetectRestore']")).to_have_text("Use this app's markers")
+        expect(group.locator("label[for='markersRedetectKeep']")).to_have_text("Keep Plex's markers")
         expect(group.locator("#markersRedetectRestore")).to_have_attribute("value", "restore")
         expect(group.locator("#markersRedetectKeep")).to_have_attribute("value", "keep_plex")
         icon = group.locator(".info-icon")
@@ -421,7 +421,7 @@ class TestPlexTab:
         icon.click()
         expect(authed_page.locator("#globalInfoTitle")).to_have_text("When Plex has its own markers", timeout=5000)
         expect(authed_page.locator("#globalInfoBody")).to_contain_text(
-            "'Keep Plex's' keeps Plex's until you switch to 'Use ours' or Plex removes them."
+            "Plex's stay until you switch to Use this app's markers or Plex removes them."
         )
 
     def test_flip_then_cancel_unticks_switch_and_sends_nothing(self, authed_page: Page, app_url: str) -> None:
@@ -432,16 +432,16 @@ class TestPlexTab:
             _status(server, "ready", "Written into this Plex server's database", _plex_ready_details()),
         )
         _open_tab(authed_page, app_url, server)
-        expect(authed_page.locator("#markersStatusBlock")).to_contain_text("✓ Active", timeout=5000)
+        expect(authed_page.locator("#markersStatusBlock")).to_contain_text("Active", timeout=5000)
 
         _flip_switch_on(authed_page)
         modal = _plex_confirmation_open(authed_page)
         expect(modal).to_contain_text(
-            "Plex has no way for apps to add intro or credits markers, so they are written straight into Plex's "
-            "database — the same place Plex stores its own."
+            "Plex has no way for apps to add intro or credits markers, so this app writes them into Plex's "
+            "database, where Plex stores its own."
         )
         expect(modal).to_contain_text("Tested on Plex 1.43.")
-        expect(modal).to_contain_text("Checked: local disk ✓")
+        expect(modal).to_contain_text("Checked: local disk")
         expect(modal).to_contain_text(SAME_HOST_HINT)
         authed_page.locator("#markersPlexConfirmCancel").click()
         expect(modal).to_be_hidden(timeout=5000)
@@ -479,7 +479,7 @@ class TestPlexTab:
             _status(server, "ready", "Written into this Plex server's database", _plex_ready_details()),
         )
         _open_tab(authed_page, app_url, server)
-        expect(authed_page.locator("#markersStatusBlock")).to_contain_text("✓ Active", timeout=5000)
+        expect(authed_page.locator("#markersStatusBlock")).to_contain_text("Active", timeout=5000)
 
         _flip_switch_on(authed_page)
         _plex_confirmation_open(authed_page)
@@ -558,7 +558,7 @@ class TestPlexTab:
             _status(server, "ready", "Written into this Plex server's database", _plex_ready_details()),
         )
         _open_tab(authed_page, app_url, server)
-        expect(authed_page.locator("#markersStatusBlock")).to_contain_text("✓ Active", timeout=5000)
+        expect(authed_page.locator("#markersStatusBlock")).to_contain_text("Active", timeout=5000)
 
         _flip_switch_on(authed_page)
         expect(authed_page.locator("#markersEnabled")).to_be_checked()
@@ -583,12 +583,12 @@ class TestPlexTab:
 
         block = authed_page.locator("#markersStatusBlock")
         expect(block.locator(".alert-warning")).to_contain_text(message, timeout=5000)
-        expect(block).to_contain_text("✕ network share (nfs4)")
+        expect(block).to_contain_text("network share (nfs4)")
 
         _flip_switch_on(authed_page)
         modal = authed_page.locator("#markersPlexConfirmModal")
         expect(modal).to_be_visible(timeout=5000)
-        expect(modal).to_contain_text("Checked: network share ✕ — writes will stay off")
+        expect(modal).to_contain_text("Checked: network share. Marker writes stay off.")
         expect(modal).to_contain_text(SAME_HOST_HINT)
 
     def test_confirm_modal_same_machine_text_without_an_agent(self, authed_page: Page, app_url: str) -> None:
@@ -603,7 +603,7 @@ class TestPlexTab:
         _flip_switch_on(authed_page)
         modal = authed_page.locator("#markersPlexConfirmModal")
         expect(modal).to_be_visible(timeout=5000)
-        expect(modal).to_contain_text("The app must run on the same machine as Plex.")
+        expect(modal).to_contain_text("This app must run on the same machine as Plex.")
         expect(modal).to_contain_text(SAME_HOST_HINT)
         expect(authed_page.locator("#markersPlexConfirmSameMachineHint")).to_be_visible()
         expect(modal).not_to_contain_text("The Plex database node writes the markers")
@@ -633,7 +633,7 @@ class TestPlexTab:
         expect(modal).to_contain_text(
             "The Plex database node writes the markers on the Plex machine, so this app can run anywhere."
         )
-        expect(modal).not_to_contain_text("The app must run on the same machine as Plex.")
+        expect(modal).not_to_contain_text("This app must run on the same machine as Plex.")
         # The config-folder sub-line's text() is still in the DOM (untouched innerHTML), but the element itself
         # is display:none — textContent-based assertions above see the text; visibility is what actually matters.
         expect(authed_page.locator("#markersPlexConfirmSameMachineHint")).to_be_hidden()
@@ -672,7 +672,7 @@ class TestPlexTab:
         assert text.lower().count("unraid") == 1, f"same-host-path advice not shown exactly once: {text!r}"
         assert (SAME_HOST_HINT in text) is hint_shown
         # The disk itself is local; the problem is the path, which the warning explains.
-        expect(authed_page.locator("#markersStatusBlock")).to_contain_text("✓ local disk")
+        expect(authed_page.locator("#markersStatusBlock")).to_contain_text("local disk")
 
     @pytest.mark.parametrize(
         ("state", "message", "details", "expected"),
@@ -687,35 +687,35 @@ class TestPlexTab:
                     "plex_pass": False,
                     "plex_version": "1.43",
                 },
-                ["✕ Not active"],
+                ["Not active"],
             ),
             (
                 "needs_plex_detection_once",
                 "Plex hasn't created its marker tag yet. Run Plex's own intro or credits detection once on any item, "
                 "then try again.",
                 _plex_ready_details(detection={"intro": "never", "credits": "never"}),
-                ["✓ Active", "✓ local disk"],
+                ["Active", "local disk"],
             ),
             (
                 "unsupported_schema",
                 "Plex's database has more than one marker tag row, so it's unclear which one Plex serves; not writing "
                 "markers.",
                 _plex_ready_details(),
-                ["✓ Active"],
+                ["Active"],
             ),
             (
                 "unreachable",
                 "Plex doesn't have its database open through this folder right now (Plex is stopped, or this app sees "
                 "a different path to the file). Markers are only written while Plex is running.",
                 {"db_path": PLEX_DB, "fs_type": "ext4", "lock_holder": False},
-                ["✓ local disk"],
+                ["local disk"],
             ),
             ("unknown", "Couldn't check this server (TimeoutError)", {}, ["Written into this Plex server's database"]),
             (
                 "misconfigured",
                 f"Plex database not found at {PLEX_DB}",
                 {"plex_pass": True, "plex_version": "1.43"},
-                ["✓ Active"],
+                ["Active"],
             ),
             ("disabled", "This server is turned off on the Servers page", {}, ["How markers get here"]),
         ],
@@ -746,7 +746,7 @@ class TestPlexTab:
 
         captured["state"]["status_code"] = 200
         block.locator("a", has_text="Retry").click()
-        expect(block).to_contain_text("✓ Active", timeout=5000)
+        expect(block).to_contain_text("Active", timeout=5000)
         assert captured["status_calls"] == calls_before + 1
 
     def test_save_without_opening_tab_keeps_stored_markers(self, authed_page: Page, app_url: str) -> None:
@@ -895,7 +895,7 @@ class TestJellyfinTab:
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
         expect(block).to_contain_text("Update needed", timeout=5000)
-        expect(block.locator(".markers-plugin-installed")).to_have_text("— installed 1.2.0.0")
+        expect(block.locator(".markers-plugin-installed")).to_have_text("(installed 1.2.0.0)")
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_text("Update")
 
     @pytest.mark.parametrize(("vendor", "server_id"), [("jellyfin", "jf-1"), ("emby", "emby-1")])
@@ -912,7 +912,7 @@ class TestJellyfinTab:
         _mock_server_page(authed_page, server, status)
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
-        expect(block.locator(".markers-plugin-installed")).to_have_text("— installed version unknown", timeout=5000)
+        expect(block.locator(".markers-plugin-installed")).to_have_text("(installed version unknown)", timeout=5000)
         plugin_row = block.locator(".markers-kv-label", has_text="Plugin").locator("xpath=following-sibling::div[1]")
         tip = plugin_row.locator(".info-icon")
         assert (tip.get_attribute("data-bs-original-title") or tip.get_attribute("title")) == (
@@ -930,7 +930,7 @@ class TestJellyfinTab:
         _mock_server_page(authed_page, server, status)
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
-        expect(block).to_contain_text("1.5.0.0 ✓", timeout=5000)
+        expect(block).to_contain_text("1.5.0.0", timeout=5000)
         expect(block).to_contain_text("Intro · credits · recap · preview")
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_count(0)
         expect(block.locator(".alert-warning")).to_have_count(0)
@@ -1087,7 +1087,7 @@ class TestEmbyTab:
         _mock_server_page(authed_page, server, status)
         _open_tab(authed_page, app_url, server)
         expect(authed_page.locator("#markersStatusBlock")).to_contain_text("Update needed", timeout=5000)
-        expect(authed_page.locator("#markersStatusBlock .markers-plugin-installed")).to_have_text("— installed 0.9.0.0")
+        expect(authed_page.locator("#markersStatusBlock .markers-plugin-installed")).to_have_text("(installed 0.9.0.0)")
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_text("Update")
 
     def test_ready_shows_the_version_without_a_warning(self, authed_page: Page, app_url: str) -> None:
@@ -1099,7 +1099,7 @@ class TestEmbyTab:
         )
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
-        expect(block).to_contain_text("1.0.0.0 ✓", timeout=5000)
+        expect(block).to_contain_text("1.0.0.0", timeout=5000)
         expect(block.locator(".alert-warning")).to_have_count(0)
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_count(0)
 
@@ -1142,7 +1142,7 @@ class TestEmbyTab:
         )
         _open_tab(authed_page, app_url, server)
         block = authed_page.locator("#markersStatusBlock")
-        expect(block).to_contain_text("1.0.0.0 ✓", timeout=5000)
+        expect(block).to_contain_text("1.0.0.0", timeout=5000)
         expect(block.locator(".markers-premiere-note")).to_have_count(0)
         expect(block).not_to_contain_text("Emby Premiere")
 
@@ -1177,8 +1177,8 @@ class TestEmbyTab:
         expect(authed_page.locator("#markersPlexRedetectGroup")).to_be_hidden()
         expect(group.locator(".fw-semibold")).to_have_text("When Emby has its own markers")
         expect(group.locator("[role='group']")).to_have_attribute("aria-label", "When Emby has its own markers")
-        expect(group.locator("label[for='markersEmbyRedetectRestore']")).to_have_text("Use ours")
-        expect(group.locator("label[for='markersEmbyRedetectKeep']")).to_have_text("Keep Emby's")
+        expect(group.locator("label[for='markersEmbyRedetectRestore']")).to_have_text("Use this app's markers")
+        expect(group.locator("label[for='markersEmbyRedetectKeep']")).to_have_text("Keep Emby's markers")
         expect(group.locator("#markersEmbyRedetectRestore")).to_have_attribute("value", "restore")
         expect(group.locator("#markersEmbyRedetectKeep")).to_have_attribute("value", "keep_emby")
         expect(group.locator("#markersEmbyRedetectRestore")).to_be_checked()
@@ -1187,7 +1187,7 @@ class TestEmbyTab:
         assert tooltip == "Which markers win when Emby has intro or credits markers of its own. Click for more."
         detail = authed_page.locator("#infoEmbyOwnMarkersTpl").evaluate("tpl => tpl.content.textContent")
         assert "from its intro detection (Emby Premiere) or another plugin" in detail
-        assert "'Keep Emby's' keeps Emby's until you switch to 'Use ours' or Emby removes them." in detail
+        assert "Emby's stay until you switch to Use this app's markers or Emby removes them." in detail
 
     @pytest.mark.parametrize(
         ("stored", "click", "sent"), [("restore", "Keep", "keep_emby"), ("keep_emby", "Restore", "restore")]
@@ -1472,7 +1472,7 @@ class TestSetupHealthMarkerRows:
         expect(must_fix).to_contain_text("Nothing is written until the server has Plex Pass.")
         expect(must_fix).to_contain_text("not active")
         # Nothing this app can toggle → the shipped badge, and no "Manual" chip.
-        expect(must_fix).to_contain_text("Change in Plex UI")
+        expect(must_fix).to_contain_text("Change in Plex")
         expect(must_fix).not_to_contain_text("Manual")
 
         # The Recommended bucket stays folded while there is anything to fix — open it like a user would.
@@ -1483,7 +1483,7 @@ class TestSetupHealthMarkerRows:
         # Every recommended row carries the shipped Dismiss link.
         expect(recommended.get_by_text("Dismiss")).to_be_visible()
 
-        expect(authed_page.locator("#editReadinessBadge")).to_have_text("action needed")
+        expect(authed_page.locator("#editReadinessBadge")).to_have_text("Must fix")
 
     def test_agent_row_says_fix_on_the_agent_unlike_plex_pass(self, authed_page: Page, app_url: str) -> None:
         """One payload, two badges: the agent row's fix lives on the agent, Plex Pass's fix lives in Plex."""
@@ -1502,7 +1502,7 @@ class TestSetupHealthMarkerRows:
         expect(must_fix).to_contain_text("The Plex database node isn't answering", timeout=5000)
         expect(must_fix).to_contain_text("Skip buttons need Plex Pass")
         expect(must_fix).to_contain_text("Fix on the node")
-        expect(must_fix).to_contain_text("Change in Plex UI")
+        expect(must_fix).to_contain_text("Change in Plex")
 
     def test_database_row_with_an_agent_says_fix_on_the_agent(self, authed_page: Page, app_url: str) -> None:
         from media_preview_generator.markers.readiness import MarkerFacts, plex_section
@@ -1521,7 +1521,7 @@ class TestSetupHealthMarkerRows:
             "The Plex database node isn't on the machine with Plex's database", timeout=5000
         )
         expect(must_fix).to_contain_text("Fix on the node")
-        expect(must_fix).not_to_contain_text("Change in Plex UI")
+        expect(must_fix).not_to_contain_text("Change in Plex")
 
     @staticmethod
     def _detection_envelope(library_detection: dict | None, *, keep_plex: bool = False) -> dict:
@@ -1552,7 +1552,7 @@ class TestSetupHealthMarkerRows:
     TV_OFF = {**BOTH_ON, "2": {"type": "show", "intro": False, "credits": False}}
     HIDDEN_REASON = (
         'Plex\'s "Intro markers" and "Credits markers" are off for this library, and Plex then hides every skip '
-        "marker in it, ours included."
+        "marker in it, this app's included."
     )
     NEVER_NOTE = (
         "Don't want Plex detecting intros itself? Set Plex's server-wide \"Generate intro video markers\" and "
@@ -1577,11 +1577,11 @@ class TestSetupHealthMarkerRows:
         authed_page.route("**/api/servers/plex-1/plex-library-markers", turn_on)
 
         must_fix = authed_page.locator("#editReadinessBody details[data-tier='critical']")
-        expect(must_fix).to_contain_text("TV Shows — skip buttons are hidden", timeout=5000)
+        expect(must_fix).to_contain_text("TV Shows: skip buttons are hidden", timeout=5000)
         expect(must_fix).to_contain_text(self.HIDDEN_REASON)
         expect(must_fix.locator(".readiness-current")).to_contain_text("off")
         expect(must_fix.locator(".readiness-recommended")).to_contain_text("on")
-        expect(must_fix).not_to_contain_text("Movies — skip buttons are hidden")
+        expect(must_fix).not_to_contain_text("Movies: skip buttons are hidden")
         expect(authed_page.locator("#editReadinessBody")).not_to_contain_text("Turn off")
         note = must_fix.locator(".readiness-note")
         expect(note).to_contain_text(self.NEVER_NOTE)
@@ -1614,10 +1614,10 @@ class TestSetupHealthMarkerRows:
         authed_page.route("**/api/servers/plex-1/plex-marker-detection", never)
 
         must_fix = authed_page.locator("#editReadinessBody details[data-tier='critical']")
-        expect(must_fix).to_contain_text("Movies — skip buttons are hidden", timeout=5000)
+        expect(must_fix).to_contain_text("Movies: skip buttons are hidden", timeout=5000)
         expect(must_fix).to_contain_text(
             'Plex\'s "Credits markers" is off for this library, and Plex then hides every credits marker in it, '
-            "ours included."
+            "this app's included."
         )
         must_fix.locator(".readiness-note").get_by_role("button", name="Set server-wide to Never").click()
         expect(authed_page.locator("#readinessConfirmBody")).to_contain_text(
@@ -1644,7 +1644,7 @@ class TestSetupHealthMarkerRows:
         authed_page.locator(button).click()
 
         plan = authed_page.locator("#readinessFixPlanList")
-        expect(plan).to_contain_text("TV Shows — skip buttons are hidden", timeout=5000)
+        expect(plan).to_contain_text("TV Shows: skip buttons are hidden", timeout=5000)
         expect(plan).to_contain_text(re.compile(r"off\s*→\s*on"))
         expect(plan).not_to_contain_text("Plex's own detection")
         expect(plan.locator("li")).to_have_count(1)
@@ -1697,7 +1697,7 @@ class TestSetupHealthMarkerRows:
         # No value pair on this row — the label already says the state.
         expect(all_good).not_to_contain_text("Currently")
         expect(authed_page.locator("#editReadinessBody details[data-tier='critical']")).to_have_count(0)
-        expect(authed_page.locator("#editReadinessBadge")).to_have_text("ready")
+        expect(authed_page.locator("#editReadinessBadge")).to_have_text("Ready")
 
     def test_embys_markers_plugin_does_not_relabel_the_card(self, authed_page: Page, app_url: str) -> None:
         """Emby's markers rows share the ``plugin`` section id with Jellyfin's previews plugin.
@@ -1714,7 +1714,7 @@ class TestSetupHealthMarkerRows:
 
         all_good = authed_page.locator("#editReadinessBody details[data-tier='ok']")
         expect(all_good).to_contain_text("Media Preview Bridge for Emby plugin", timeout=5000)
-        expect(authed_page.locator("#editReadinessBadge")).to_have_text("ready")
+        expect(authed_page.locator("#editReadinessBadge")).to_have_text("Ready")
 
     def test_updating_an_outdated_plugin_waits_for_the_server_to_come_back(
         self, authed_page: Page, app_url: str

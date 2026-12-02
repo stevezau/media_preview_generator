@@ -12,14 +12,14 @@
     </summary>
     <div class="ov-flt-body">
         <div class="ov-flt-head">
-            <p class="ov-hint mb-0">Filters combine. Only matching media is included in this run.</p>
+            <p class="ov-hint mb-0">Filters combine. Only matching media is included in this job.</p>
             <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap" data-filter-clear aria-label="Clear media filters">Clear</button>
         </div>
         <p class="ov-hint" data-filter-scope-note hidden></p>
         <fieldset data-filter-fields class="ov-flt-fields">
             <div class="ov-fld">
                 <label for="{{ filter_prefix }}AddedFilter" class="ov-lbl">Added to library
-                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Uses the date added to your media server, not the release date." data-explain-title="Date added filter" data-explain-template="{{ filter_prefix }}InfoAddedTpl" aria-label="Uses the date added to your media server, not the release date."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About the date added filter" data-explain-title="Date added filter" data-explain-template="{{ filter_prefix }}InfoAddedTpl" aria-label="About the date added filter"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                 </label>
                 <select id="{{ filter_prefix }}AddedFilter" class="form-select" data-filter="added_filter">
                     <option value="all">Any time</option>
@@ -43,7 +43,7 @@
                     <div class="ov-err ov-span2" data-filter-error="added_to" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
                 </div>
 <template id="{{ filter_prefix }}InfoAddedTpl">
-    <p>Filters by the date added to your media server. Uses the date recorded by your media server, not the release date. Date ranges include both days in the app timezone.</p>
+    <p>Uses the date the server recorded when it added the item, not the release date. Date ranges include both days, in the app timezone.</p>
 </template>
             </div>
             <fieldset class="ov-flt-grp" data-filter-type="tv">
@@ -57,13 +57,12 @@
                 </div>
                 <div class="ov-fld" data-filter-section="seasons" hidden>
                     <label for="{{ filter_prefix }}LatestSeasons" class="ov-lbl">Number of seasons per show
-                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Excludes specials; applies only to TV shows." data-explain-title="Seasons per show" data-explain-template="{{ filter_prefix }}InfoSeasonsTpl" aria-label="Excludes specials; applies only to TV shows."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About seasons per show" data-explain-title="Seasons per show" data-explain-template="{{ filter_prefix }}InfoSeasonsTpl" aria-label="About seasons per show"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                     </label>
                     <input id="{{ filter_prefix }}LatestSeasons" class="form-control" type="number" min="1" step="1" value="1" data-filter="latest_seasons">
-                    <div class="ov-hint">Highest-numbered seasons per show.</div>
                     <div class="ov-err" data-filter-error="latest_seasons" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
 <template id="{{ filter_prefix }}InfoSeasonsTpl">
-    <p>Highest numbered seasons in the library; excludes specials. Applies only to TV shows, including ended shows.</p>
+    <p>Includes the highest-numbered seasons of each show, ended shows too. Specials are excluded.</p>
 </template>
                 </div>
             </fieldset>
@@ -85,18 +84,15 @@
                         <label for="{{ filter_prefix }}MovieYearTo" class="ov-lbl">Through year</label>
                         <input id="{{ filter_prefix }}MovieYearTo" class="form-control" type="number" min="1" max="9999" step="1" placeholder="Any" data-filter="movie_year_to">
                     </div>
-                    <div class="ov-hint ov-span2">Inclusive release years, for movies only.<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Release year range." data-explain-title="Release year range" data-explain-template="{{ filter_prefix }}InfoYearsTpl" aria-label="Release year range."><i class="bi bi-info-circle" aria-hidden="true"></i></button></div>
+                    <div class="ov-hint ov-span2">Both years are included. Enter at least one; leave the other blank for no limit.</div>
                     <div class="ov-err ov-span2" data-filter-error="movie_year_from" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
                     <div class="ov-err ov-span2" data-filter-error="movie_year_to" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
-<template id="{{ filter_prefix }}InfoYearsTpl">
-    <p>Inclusive release years, for movies only. Enter at least one year; leave the other blank for no limit.</p>
-</template>
                 </div>
             </fieldset>
         </fieldset>
-        <p class="ov-hint mb-0">Media missing a value an active filter needs is excluded.<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Filters and existing previews." data-explain-title="Filter matching" data-explain-template="{{ filter_prefix }}InfoExcludedTpl" aria-label="Filters and existing previews."><i class="bi bi-info-circle" aria-hidden="true"></i></button></p>
+        <p class="ov-hint mb-0">Media missing a date, season or year that a filter needs is excluded.<button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Filters and existing previews" data-explain-title="Filters and existing previews" data-explain-template="{{ filter_prefix }}InfoExcludedTpl" aria-label="Filters and existing previews"><i class="bi bi-info-circle" aria-hidden="true"></i></button></p>
 <template id="{{ filter_prefix }}InfoExcludedTpl">
-    <p>Media missing a date, season or year needed by an active filter is excluded. Existing previews are checked after selection.</p>
+    <p>The filters pick the media first. Existing previews are checked after that.</p>
 </template>
     </div>
 </details>

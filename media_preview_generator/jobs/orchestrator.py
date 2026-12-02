@@ -129,7 +129,7 @@ def _resolve_webhook_path_to_canonical(
         if log_resolution and folder_present:
             logger.info(
                 "Path mapping: webhook {!r} matched {}'s library, but the file isn't in its folder on any mapped disk "
-                "(replaced or not there yet) — checked {}. Falling back to {!r}.",
+                "(replaced or not there yet). Checked {}. Falling back to {!r}.",
                 path,
                 _owner_label(aggregated, server_configs),
                 ", ".join(matching_candidates),
@@ -137,10 +137,9 @@ def _resolve_webhook_path_to_canonical(
             )
         elif log_resolution:
             logger.warning(
-                "Path mapping: webhook {!r} matched {}'s library but exists on NONE of the mapped "
-                "disks — checked {}. Falling back to {!r}. If the file is clearly present on the host, "
-                "the media volume may not be mounted inside this container "
-                "(stale bind-mount / unmounted volume).",
+                "Path mapping: webhook {!r} matched {}'s library but isn't on any mapped disk. "
+                "Checked {}. Falling back to {!r}. If the file is on the host, the media volume may not "
+                "be mounted inside this container (stale bind-mount or unmounted volume).",
                 path,
                 _owner_label(aggregated, server_configs),
                 ", ".join(matching_candidates),
@@ -538,7 +537,7 @@ def _log_webhook_owning_servers(config, paths: list[str]) -> None:
 
         if not configs:
             logger.info(
-                "Resolving {} webhook path(s) — no media servers configured yet, skipping ownership lookup.",
+                "Resolving {} webhook path(s). No servers are set up yet, so ownership isn't checked.",
                 len(paths),
             )
             return
@@ -557,8 +556,7 @@ def _log_webhook_owning_servers(config, paths: list[str]) -> None:
 
         if not owners_by_server:
             logger.info(
-                "Resolving {} webhook path(s) — none match any configured server's enabled libraries yet "
-                "(retry queue will keep trying).",
+                "Resolving {} webhook path(s). None are in an enabled library yet. They are retried in the background.",
                 len(paths),
             )
             return
@@ -719,7 +717,7 @@ def _dispatch_processable_items(
     if created:
         worker_pool.log_created()
     else:
-        logger.info("Multi-server {}: reusing shared worker pool ({})", label, worker_pool.size_summary())
+        logger.info("Multi-server {}: using the running worker pool ({})", label, worker_pool.size_summary())
 
     # Reconcile the (possibly reused/stale) pool to the current GPU config —
     # the same hook the webhook path uses so worker counts track settings.
@@ -869,7 +867,7 @@ def _enumerate_items_for_servers(
             enumeration_errors.append((server_cfg.name or server_cfg.id or server_cfg.type.value, f"KeyError: {exc}"))
             continue
         if cancel_check and cancel_check():
-            logger.info("Cancellation requested while enumerating items — aborting {}.", label)
+            logger.info("Cancelled while listing items. Stopping {}.", label)
             return _one_entry_per_file(all_items), enumeration_errors
         # Surface a "Querying…" status BEFORE the per-server walk so the UI
         # progress bar shows the system is alive during the slow library
@@ -880,7 +878,7 @@ def _enumerate_items_for_servers(
         # stream is in-memory only — the Job Detail log tab reads the
         # file that the loguru log_sink writes to).
         _server_label = server_cfg.name or server_cfg.id or server_cfg.type.value
-        logger.info("Querying {} library… (can take 10–60s for large libraries)", _server_label)
+        logger.info("Querying {} library… (can take a while for large libraries)", _server_label)
         if progress_callback:
             try:
                 progress_callback(0, 0, f"Querying {_server_label} library…")
@@ -889,13 +887,13 @@ def _enumerate_items_for_servers(
         try:
             for item in enumerate_one(processor, server_cfg):
                 if cancel_check and cancel_check():
-                    logger.info("Cancellation requested mid-enumeration — aborting {}.", label)
+                    logger.info("Cancelled while listing items. Stopping {}.", label)
                     return _one_entry_per_file(all_items), enumeration_errors
 
                 all_items.append((server_cfg, item))
         except Exception as exc:
             logger.warning(
-                "Enumeration on {} server {!r} failed ({}: {}). Continuing with the next server in scope.",
+                "Couldn't list items on {} server {!r} ({}: {}). Continuing with the next server in scope.",
                 server_cfg.type.value,
                 server_cfg.name or server_cfg.id,
                 type(exc).__name__,
@@ -925,7 +923,7 @@ def _build_multi_server_registry():
         raw_servers = list(get_settings_manager().get("media_servers") or [])
     except Exception as exc:
         logger.warning(
-            "Could not read media_servers when running multi-server scan ({}: {}). "
+            "Couldn't read the server list for this job ({}: {}). "
             "Open the Servers page and verify at least one enabled server is configured.",
             type(exc).__name__,
             exc,
@@ -935,7 +933,7 @@ def _build_multi_server_registry():
         return ServerRegistry.from_settings(raw_servers)
     except Exception as exc:
         logger.warning(
-            "Could not build the media-server registry for multi-server scan ({}: {}). "
+            "Couldn't load the servers for this job ({}: {}). "
             "Open the Servers page and verify each server has valid auth and a reachable URL.",
             type(exc).__name__,
             exc,
@@ -999,8 +997,7 @@ def _run_full_scan_multi_server(
     ]
     if not candidates:
         logger.warning(
-            "No enabled servers matched the multi-server scan request (server_id_filter={!r}). Nothing to process.",
-            server_id_filter,
+            "No enabled server matches this job's server choice. Nothing to process.",
         )
         return counts
 
@@ -1008,7 +1005,7 @@ def _run_full_scan_multi_server(
         if warnings_out is not None:
             walked = {cfg.id for cfg in candidates}
             warnings_out.extend(
-                f"Skipped server {sid}: it is disabled or no longer configured"
+                f"Skipped server {sid}: it is disabled or not configured"
                 for sid in library_ids_by_server
                 if sid not in walked
             )
@@ -1047,16 +1044,16 @@ def _run_full_scan_multi_server(
         error_detail = "; ".join(f"{name}: {msg}" for name, msg in enumeration_errors)
         if all_items:
             warnings_out.append(
-                f"Enumeration failed for {len(enumeration_errors)} server(s) "
-                f"({servers_with_errors}) — these libraries were skipped but other "
-                f"servers contributed items. {error_detail}. Retry the scan once "
-                f"the server is healthy to pick up the missed catalogue."
+                f"Couldn't list items on {len(enumeration_errors)} server(s) "
+                f"({servers_with_errors}). Their libraries were skipped; other "
+                f"servers added items. {error_detail}. Run the job again once "
+                f"the server is healthy to pick up the missed items."
             )
         else:
             warnings_out.append(
-                f"Enumeration failed for {len(enumeration_errors)} server(s) "
-                f"({servers_with_errors}) — zero items processed. {error_detail}. "
-                f"Retry the scan once the server is healthy."
+                f"Couldn't list items on {len(enumeration_errors)} server(s) "
+                f"({servers_with_errors}). No items were processed. {error_detail}. "
+                f"Run the job again once the server is healthy."
             )
 
     if not all_items and filters.active and not enumeration_errors:
@@ -1071,14 +1068,11 @@ def _run_full_scan_multi_server(
         # library, vendor's background indexer still catching up, or a
         # library type that filters to no Movies/Episodes. Surface it loudly.
         logger.warning(
-            "Multi-server scan walked {} server(s) for library_ids={!r} but found "
-            "ZERO items to process. Common causes: (a) the library_ids you passed "
-            "no longer match a library on the server (try Refresh libraries on the "
-            "Servers page), (b) the auth token can't see this library, (c) the "
-            "vendor hasn't finished its own library scan yet, or (d) the library "
-            "contains no Movie/Episode items.",
+            "Scanned {} server(s){} and found no items. Check that the libraries still exist "
+            "(use Refresh libraries on the Servers page), that the token can see them, that the "
+            "server has finished its own scan, and that the libraries hold movies or episodes.",
             len(candidates),
-            library_ids,
+            f" for libraries {', '.join(str(i) for i in library_ids)}" if library_ids else "",
         )
         return counts
 
@@ -1155,8 +1149,7 @@ def _run_recently_added_multi_server(
     ]
     if not candidates:
         logger.warning(
-            "No enabled servers matched the recently-added scan request (server_id_filter={!r}). Nothing to process.",
-            server_id_filter,
+            "No enabled server matches this job's server choice. Nothing to process.",
         )
         return counts
 
@@ -1182,19 +1175,19 @@ def _run_recently_added_multi_server(
         error_detail = "; ".join(f"{name}: {msg}" for name, msg in enumeration_errors)
         if all_items:
             warnings_out.append(
-                f"Recently-added enumeration failed for {len(enumeration_errors)} server(s) "
-                f"({servers_with_errors}) — those libraries were skipped but other servers "
-                f"contributed items. {error_detail}."
+                f"Recently added scan couldn't list items on {len(enumeration_errors)} server(s) "
+                f"({servers_with_errors}). Their libraries were skipped; other servers "
+                f"added items. {error_detail}."
             )
         else:
             warnings_out.append(
-                f"Recently-added enumeration failed for {len(enumeration_errors)} server(s) "
-                f"({servers_with_errors}) — zero items processed. {error_detail}."
+                f"Recently added scan couldn't list items on {len(enumeration_errors)} server(s) "
+                f"({servers_with_errors}). No items were processed. {error_detail}."
             )
 
     if not all_items:
         logger.info(
-            "Recently-added scan walked {} server(s) but found no items in the lookback window ({}h).",
+            "Recently added scan checked {} server(s) but found no items in the lookback window ({}h).",
             len(candidates),
             lookback_hours,
         )
@@ -1212,7 +1205,7 @@ def _run_recently_added_multi_server(
             f"{name} ({len(queued_follow_ups[kind])})" for kind, name in _FOLLOW_UP_NAMES if queued_follow_ups.get(kind)
         ]
         logger.info(
-            "Recently-added scan found {} new file(s); previews are off, so it only queued {}.",
+            "Recently added scan found {} new file(s); previews are off, so it only added {}.",
             len(all_items),
             ", ".join(queued_names) if queued_names else "nothing",
         )
@@ -1273,8 +1266,8 @@ def _remember_item_origins(job_id: str, items: list, config, registry) -> None:
         get_job_manager().merge_job_config(job_id, {"webhook_item_id_hints": hints})
     except Exception as exc:
         logger.warning(
-            "Couldn't keep which server {} file(s) of Recently Added scan {} came from ({}: {}); a retry of them "
-            "publishes to every server that has them",
+            "Couldn't keep which server {} file(s) of Recently added scan {} came from ({}: {}). A retry of them "
+            "publishes to every server that has them.",
             len(hints),
             job_id,
             type(exc).__name__,
@@ -1317,7 +1310,7 @@ def _queue_intro_credits_follow_ups(
         if kinds is None or JOB_KIND_LOUDNESS in kinds:
             queued[JOB_KIND_LOUDNESS] = _queue_loudness_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE)
     except Exception:
-        logger.exception("Could not queue the Intro & Credits jobs for the files Recently Added scan {} listed", job_id)
+        logger.exception("Could not queue the Intro & Credits jobs for the files Recently added scan {} listed", job_id)
     return queued
 
 
@@ -1453,10 +1446,9 @@ def _maybe_log_path_mapping_misconfig(aggregate_outcome: dict, processed: int) -
     not_found = aggregate_outcome.get("skipped_file_not_found", 0)
     if processed > 0 and not_found > 0 and count_successes(aggregate_outcome) == 0:
         logger.warning(
-            "All {} item(s) finished with the file not found locally — no previews were generated this run. "
-            "This almost always means your path mappings are wrong: Plex reports the file at one path, but this "
-            "app can't see it at that path. Open Settings → Path mappings and add a row that translates Plex's "
-            "path to the local path this app sees. The Plex server itself is fine — only file access is broken.",
+            "None of the {} item(s) were found on disk, so no previews were made. The server reports each file at "
+            "a path this app can't see. Add a row on the server's Path mappings tab that turns the server's path "
+            "into this app's path.",
             not_found,
         )
         return True
@@ -1584,13 +1576,13 @@ def _build_path_mapping_mismatch_hints(unresolved_paths: list[str], server_confi
             if other_covers:
                 hints[upath] = (
                     f"Path mapping '{webhook_pfx}' → '{server_pfx}' is configured on a different "
-                    "server but the owning server is missing it — add the mapping there too in "
-                    "Settings → Path mappings"
+                    "server but the owning server is missing it. Add the mapping on that server's "
+                    "Path mappings tab too."
                 )
             else:
                 hints[upath] = (
                     f"Possible prefix mismatch: webhook sends '{webhook_pfx}' but a configured "
-                    f"library uses '{server_pfx}'. Add a path mapping in Settings: server path = "
+                    f"library uses '{server_pfx}'. Add a row on the server's Path mappings tab: server path = "
                     f"{server_pfx}, webhook path = {webhook_pfx}"
                 )
             break
@@ -1614,8 +1606,8 @@ def _build_path_mapping_mismatch_hints(unresolved_paths: list[str], server_confi
                 f"Webhook sent '{upath_norm}' but no configured library matches it. "
                 f"If this came from Sonarr/Radarr/Tdarr, they see your media at a different path "
                 f"than {owner_name} reports (e.g. '{example_loc}'). Add the webhook's path root "
-                f"(e.g. '{webhook_root}') under Settings → {owner_name} → Path mappings → "
-                "'Path on Apps (Sonarr, Radarr, Webhooks)'."
+                f"(e.g. '{webhook_root}') in the 'Path on Apps (Sonarr, Radarr, Webhooks)' column on "
+                f"{owner_name}'s Path mappings tab."
             )
 
     return hints
@@ -1815,8 +1807,8 @@ def _run_webhook_paths_phase(
                 continue
             logger.debug(
                 "Webhook path {} has no library coverage but vendor hint(s) supplied "
-                "{!r} — honouring hint and dispatching anyway (library cache may be "
-                "stale post library-add).",
+                "{!r}. Using the hint and dispatching anyway (the library list may be "
+                "stale after a library was added).",
                 path,
                 list(per_path.keys()),
             )
@@ -1856,10 +1848,8 @@ def _run_webhook_paths_phase(
 
     if no_owners:
         logger.info(
-            "Webhook arrived with {} path(s) that no enabled server claims — no worker pickup. "
-            "These are retried in the background in case a library is still being added, but if "
-            "your path mappings are wrong the retries won't find them. Verify path mappings under "
-            "Settings line up with what each server reports for its libraries.",
+            "{} webhook path(s) aren't in any enabled library. They are retried in the background. "
+            "If they keep failing, check each server's Path mappings tab.",
             len(no_owners),
         )
         # When a path is unowned but a configured library's location is
@@ -1948,12 +1938,13 @@ def _run_plex_full_scan_phase(
             all_media_items.append(item)
     except Exception:
         logger.exception(
-            "Plex full-scan enumeration failed. Verify Plex is reachable and the access token in Settings is valid."
+            "Couldn't list the Plex libraries. Check that Plex is reachable and that the token on the server's "
+            "Connection tab is valid."
         )
         return False
 
     if cancel_check and cancel_check():
-        logger.info("Cancellation requested before dispatch — skipping processing")
+        logger.info("Cancelled before any file started. Nothing was processed.")
         totals["cancelled"] = True
         return True
 
@@ -2117,12 +2108,9 @@ def run_processing(
         # tests/test_orchestrator_webhook_fallthrough.py.
         if _classify_processing_mode(config) == "refuse_malformed_webhook":
             logger.error(
-                "Refusing to run job as full library scan: it carries a webhook "
-                "source ({!r}) but no webhook_paths. Most likely cause: the job "
-                "was created by a webhook, persisted without webhook_paths in "
-                "job.config, then revived after a container restart with the path "
-                "list lost. Re-trigger the originating webhook to process the "
-                "original file.",
+                "Refusing to run job as full library scan: it came from a webhook "
+                "({!r}) but lost its file list, which a restart can cause. "
+                "Send the webhook again to process the file.",
                 getattr(config, "webhook_source", None),
             )
             empty_outcome = {r.value: 0 for r in ProcessingResult}
@@ -2134,8 +2122,7 @@ def run_processing(
             # routed through the fan-out path (issue #244 fix) can be
             # spotted in logs without grepping the gate function.
             logger.info(
-                "Full-scan dispatch: multi-server path (pin={!r}). Walks every "
-                "enabled server matching the pin; honours server_id_filter end-to-end.",
+                "Scanning every enabled server that matches this job's server choice ({!r}).",
                 sid_filter,
             )
             scan_warnings = []
@@ -2294,20 +2281,17 @@ def run_processing(
     except JobParked:
         raise
     except KeyboardInterrupt:
-        logger.info("Received interrupt signal, shutting down gracefully...")
+        logger.info("Received an interrupt signal. Shutting down.")
     except ConnectionError as e:
         logger.error(
-            "Could not reach Plex while running this job ({}). "
-            "Job aborted — verify the Plex URL and token in Settings, that the Plex server is running, "
-            "and that there's no firewall between the two. Re-run the job once Plex is reachable.",
+            "Couldn't reach Plex while running this job ({}). The job stopped. Check that Plex is running and "
+            "that the URL and token on the server's Connection tab are right, then run the job again.",
             e,
         )
         return None
     except Exception:
         logger.exception(
-            "Unexpected error during the preview-generation job — aborting this job. "
-            "This is likely a bug. The web UI and other jobs keep running. "
-            "The full traceback is included above; please report it at "
+            "This job stopped on an unexpected error (details above). Other jobs keep running. Please report it at "
             "https://github.com/stevezau/media_preview_generator/issues."
         )
         raise
@@ -2318,9 +2302,7 @@ def run_processing(
                 logger.debug("Cleaned up working temp folder: {}", config.working_tmp_folder)
         except Exception as cleanup_error:
             logger.warning(
-                "Could not delete the working temp folder at {}: {}. "
-                "This won't break future runs but the folder will accumulate data over time — "
-                "watch your disk and manually clear it if it grows large.",
+                "Couldn't delete the temp folder {}: {}. Delete it by hand if it grows.",
                 config.working_tmp_folder,
                 cleanup_error,
             )

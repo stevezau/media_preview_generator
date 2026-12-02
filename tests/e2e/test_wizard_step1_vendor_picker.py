@@ -109,6 +109,6 @@ def test_logout_button_has_an_accessible_name_when_icon_only(wizard_page, app_ur
     wizard_page.set_viewport_size({"width": 390, "height": 844})
     wizard_page.goto(f"{app_url_wizard}/setup")
     logout = wizard_page.locator("#setupLogoutBtn")
-    expect(logout).to_have_attribute("aria-label", "Log out")
+    expect(logout).to_have_attribute("aria-label", "Sign out")
     box = logout.bounding_box()
     assert box["height"] >= 44

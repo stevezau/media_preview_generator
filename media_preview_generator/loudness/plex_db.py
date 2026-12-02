@@ -311,7 +311,7 @@ _STREAM_SELECT = (
 # Plex's metadata_type of a trailer, featurette or other extra.
 PLEX_TYPE_EXTRA = 12
 # What Plex calls an item loudness isn't read for, by its metadata_type (1 movie and 4 episode are).
-_NOT_ANALYSED = {10: "music isn't analysed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analysed"}
+_NOT_ANALYSED = {10: "music isn't analyzed", PLEX_TYPE_EXTRA: "trailers and other extras aren't analyzed"}
 
 
 def _audio_stream(row: tuple) -> AudioStream:

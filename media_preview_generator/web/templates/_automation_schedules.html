@@ -5,24 +5,20 @@
             </div>
             <div class="card-body">
                 <p class="lead-copy mb-3">
-                    Schedules run jobs on a timer so you don't have to start them by hand. Tick any of Previews, Intro &amp; Credits and Plex loudness, then choose which files:
+                    Schedules start jobs on a timer. Tick any of Previews, Intro &amp; Credits and loudness analysis, then choose which files:
                 </p>
                 <ul class="mb-3">
                     <li>
-                        <strong>Whole library</strong> — check every file in the chosen libraries and do whatever is missing. Good for weekly or nightly runs.
+                        <strong>Whole library</strong>: checks every file in the chosen libraries and does whatever is missing. Good for nightly or weekly jobs.
                     </li>
                     <li>
-                        <strong>Recently added</strong> — a fast poll that only looks at what was added in the last few minutes or hours. Good for tight, frequent intervals (every 15 min) so fresh imports are handled quickly. If your downloader (Sonarr/Radarr/Tdarr) can fire a webhook on import, the
+                        <strong>Recently added</strong>: only files added in the last few minutes or hours. Good for frequent intervals such as every 15 minutes. A webhook on the
                         <a href="#section-webhooks-sonarr-radarr"
-                           onclick="showAutomationTab('triggers'); setTimeout(function(){ var el=document.getElementById('section-webhooks-sonarr-radarr'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); }, 100); return false;">Triggers tab</a> is even faster — it fires the moment new media lands.
+                           onclick="showAutomationTab('triggers'); setTimeout(function(){ var el=document.getElementById('section-webhooks-sonarr-radarr'); if(el) el.scrollIntoView({behavior:'smooth',block:'start'}); }, 100); return false;">Triggers tab</a> starts a job the moment new media lands.
                     </li>
                 </ul>
                 <div class="small text-muted">
-                    You can have as many schedules as you like. <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Example schedules that can coexist." data-explain-title="Multiple schedules" data-explain-template="infoScheduleExamplesTpl"><i class="bi bi-info-circle"></i></button>
-<template id="infoScheduleExamplesTpl">
-    <p>You can have as many schedules as you like — e.g. <em>"Nightly full scan of Movies at 2 AM"</em> and <em>"Recently Added scan every 15 minutes with 1h lookback"</em> can coexist.</p>
-</template>
-
+                    You can have several schedules, for example a nightly Whole library job and a Recently added job every 15 minutes.
                 </div>
             </div>
         </div>
@@ -30,18 +26,18 @@
         <div class="note" id="section-schedules-quiet-hours">
             <span class="tile" aria-hidden="true"><i class="bi bi-moon-stars"></i></span>
             <div>
-                <strong>Jobs request work; worker groups provide capacity.</strong>
-                <p>Jobs wait while their groups are outside available hours. A global pause skips scheduled runs. A schedule's optional Stop pauses its own current work.</p>
-                <a href="/settings#section-worker-quiet-hours">Edit the global pause schedule in Workers</a>
+                <strong>Jobs wait while their worker groups are outside available hours.</strong>
+                <p>The pause schedule skips scheduled jobs. A schedule's optional stop time pauses its own current work.</p>
+                <a href="/settings#section-worker-quiet-hours">Edit the pause schedule in Settings</a>
             </div>
         </div>
 
-        <!-- All Schedules -->
+        <!-- All schedules -->
         <div class="card section-card" id="section-schedules-list">
             <div role="heading" aria-level="2" class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
-                <span><i class="bi bi-calendar-event me-2"></i>All Schedules <span class="pill ms-2" id="scheduleCountPill" hidden></span></span>
+                <span><i class="bi bi-calendar-event me-2"></i>All schedules <span class="pill ms-2" id="scheduleCountPill" hidden></span></span>
                 <button class="btn btn-sm btn-primary" onclick="showNewScheduleModal()">
-                    <i class="bi bi-plus me-1"></i>Add Schedule
+                    <i class="bi bi-plus me-1"></i>Add schedule
                 </button>
             </div>
             <div class="card-body">
@@ -54,7 +50,7 @@
                                 <th>Library</th>
                                 <th>Schedule</th>
                                 <th>Priority</th>
-                                <th>Next Run</th>
+                                <th>Next run</th>
                                 <th>Status</th>
                                 <th>Actions</th>
                             </tr>
@@ -62,7 +58,7 @@
                         <tbody id="scheduleList">
                             <tr>
                                 <td colspan="7" class="text-center text-muted py-4">
-                                    Loading schedules...
+                                    Loading schedules…
                                 </td>
                             </tr>
                         </tbody>
@@ -74,9 +70,7 @@
         <!-- Built-in jobs: the app's own daily jobs. Time and on/off can change; they can't be deleted. -->
         <div class="card section-card" id="section-schedules-builtin">
             <div role="heading" aria-level="2" class="card-header">
-                <span><i class="bi bi-gear-wide-connected me-2"></i>Built-in jobs
-                    <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The app runs these itself. You can change their time or switch them off, but not delete them." aria-label="The app runs these itself. You can change their time or switch them off, but not delete them."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
-                </span>
+                <span><i class="bi bi-gear-wide-connected me-2"></i>Built-in jobs</span>
             </div>
             <div class="card-body">
                 <p class="text-body-secondary small mb-3">The app runs these itself. You can change their time or switch them off, but not delete them.</p>
@@ -88,14 +82,14 @@
                                 <th>Library</th>
                                 <th>Schedule</th>
                                 <th>Priority</th>
-                                <th>Next Run</th>
+                                <th>Next run</th>
                                 <th>Status</th>
                                 <th>Actions</th>
                             </tr>
                         </thead>
                         <tbody id="builtinJobList">
                             <tr>
-                                <td colspan="7" class="text-center text-muted py-4">Loading built-in jobs...</td>
+                                <td colspan="7" class="text-center text-muted py-4">Loading built-in jobs…</td>
                             </tr>
                         </tbody>
                     </table>
@@ -115,15 +109,15 @@
             <div class="modal-body d-grid gap-4">
                 <input type="hidden" id="builtinJobId" value="">
                 <section class="ov-sec" id="builtinJobCheckServersSection" hidden>
-                    <p class="ov-hint">Each day, checks that every server still has the intro and credits markers this app put there, and puts back any it lost. Runs only while Intro &amp; Credits is on.</p>
+                    <p class="ov-hint">Each day, checks that every server still has the Intro &amp; Credits markers this app wrote, and writes back any that are missing. Runs only while Intro &amp; Credits is on.</p>
                 </section>
                 <section class="ov-sec">
                     <div class="ov-fld">
                         <label for="builtinJobTime" class="ov-lbl">Time
-                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The time of day it runs, every day." aria-label="The time of day it runs, every day."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+
                         </label>
                         <input type="time" class="form-control ov-narrow" id="builtinJobTime" required>
-                        <div class="ov-hint">Every day. Pick a time clear of your host's other nightly work.</div>
+                        <div class="ov-hint">Runs every day. Pick a time when the host is otherwise idle.</div>
                         <div class="ov-err" id="builtinJobError" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
                     </div>
                 </section>
@@ -133,9 +127,9 @@
                             <label class="ov-switch" for="builtinJobCatchUp">
                                 <input type="checkbox" id="builtinJobCatchUp"><span class="ov-track" aria-hidden="true"></span>Start catch-up jobs after the check
                             </label>
-                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Starts a low-priority Previews job for each Plex library with only a few files still to do." aria-label="Starts a low-priority Previews job for each Plex library with only a few files still to do."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About catch-up jobs" aria-label="About catch-up jobs"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                         </div>
-                        <div class="ov-hint">For each Plex library with 500 files or fewer still to do, start a low-priority Previews job for just those files. A library with more is left for your own schedules. Files that fail are retried the usual way.</div>
+                        <div class="ov-hint">Starts a low-priority Previews job for each Plex library with 500 files or fewer still to do. A library with more is left for your own schedules.</div>
                     </div>
                 </section>
                 <div class="ov-hint ov-warn" id="builtinJobOffHint" hidden></div>
@@ -159,7 +153,7 @@
         <div class="modal-content">
             <div class="modal-header">
                 <span class="ov-tile" aria-hidden="true"><i class="bi bi-calendar-plus" id="scheduleModalIcon"></i></span>
-                <h5 class="modal-title" id="scheduleModalTitle">Add Schedule</h5>
+                <h5 class="modal-title" id="scheduleModalTitle">Add schedule</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body">
@@ -167,7 +161,7 @@
                     <section class="ov-sec">
                         <div class="ov-fld">
                             <label for="scheduleName" class="ov-lbl">Name <span class="ov-req" aria-hidden="true">*</span></label>
-                            <input type="text" class="form-control" id="scheduleName" placeholder="e.g., Nightly Scan" required>
+                            <input type="text" class="form-control" id="scheduleName" placeholder="e.g. Nightly previews" required>
                             <div class="ov-err" id="scheduleNameError" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
                         </div>
                     </section>
@@ -177,7 +171,7 @@
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Options</div>
                         <div class="ov-fld" id="scheduleFilesGroup">
                             <div class="ov-lbl" id="scheduleFilesLabel">Files
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Whole library checks every file. Recently added only looks at what each server added lately, so it is quick enough to run every few minutes." data-explain-title="Files" data-explain-template="infoScheduleFilesTpl" aria-label="Whole library checks every file. Recently added only looks at what each server added lately, so it is quick enough to run every few minutes."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About Whole library and Recently added" data-explain-title="Files" data-explain-template="infoScheduleFilesTpl" aria-label="About Whole library and Recently added"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                             </div>
                             <div class="ov-seg" role="radiogroup" aria-labelledby="scheduleFilesLabel">
                                 <span class="ov-seg-opt"><input type="radio" name="scheduleFiles" id="scheduleFilesAll" value="full_library" checked onchange="onScheduleFilesChange()"><label for="scheduleFilesAll"><i class="bi bi-collection" aria-hidden="true"></i>Whole library</label></span>
@@ -187,7 +181,7 @@
                         </div>
                         <div class="ov-fld ov-narrow" id="scheduleLookbackGroup" hidden>
                             <label for="scheduleLookback" class="ov-lbl">Look back
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How far back to look for newly added items." data-explain-title="Look back" data-explain-template="infoScheduleLookbackTpl" aria-label="How far back to look for newly added items."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About look back" data-explain-title="Look back" data-explain-template="infoScheduleLookbackTpl" aria-label="About look back"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                             </label>
                             <select class="form-select" id="scheduleLookback">
                                 <option value="0.25">Last 15 minutes</option>
@@ -205,9 +199,9 @@
                     <section class="ov-sec">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>When</div>
                         <div class="ov-seg ov-seg-full" role="radiogroup" aria-label="Schedule type">
-                            <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeTime" value="specific-time" checked onchange="onScheduleTypeChange()"><label for="scheduleTypeTime"><i class="bi bi-clock" aria-hidden="true"></i>Specific Time</label></span>
+                            <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeTime" value="specific-time" checked onchange="onScheduleTypeChange()"><label for="scheduleTypeTime"><i class="bi bi-clock" aria-hidden="true"></i>Specific time</label></span>
                             <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeInterval" value="interval" onchange="onScheduleTypeChange()"><label for="scheduleTypeInterval"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Interval</label></span>
-                            <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeCron" value="cron" onchange="onScheduleTypeChange()"><label for="scheduleTypeCron"><i class="bi bi-terminal" aria-hidden="true"></i>Cron Expression</label></span>
+                            <span class="ov-seg-opt"><input type="radio" name="scheduleType" id="scheduleTypeCron" value="cron" onchange="onScheduleTypeChange()"><label for="scheduleTypeCron"><i class="bi bi-terminal" aria-hidden="true"></i>Cron expression</label></span>
                         </div>
                         <div id="scheduleFieldsTime" class="ov-sec">
                             <div class="ov-fld ov-narrow">
@@ -239,23 +233,21 @@
                                         <option value="hours" selected>Hours</option>
                                     </select>
                                 </div>
-                                <div class="ov-hint">How often the schedule repeats.</div>
                                 <div class="ov-err" id="scheduleIntervalError" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
                             </div>
                         </div>
                         <div id="scheduleFieldsCron" class="d-none">
                             <div class="ov-fld">
-                                <label for="scheduleCronInput" class="ov-lbl">Cron Expression <span class="ov-req" aria-hidden="true">*</span>
-                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Five-field cron: minute, hour, day of month, month, day of week." data-explain-title="Cron Expression" data-explain-template="infoScheduleCronTpl" aria-label="Five-field cron: minute, hour, day of month, month, day of week."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                                <label for="scheduleCronInput" class="ov-lbl">Cron expression <span class="ov-req" aria-hidden="true">*</span>
+                                    <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Five-field cron: minute, hour, day of month, month, day of week." data-explain-title="Cron expression" data-explain-template="infoScheduleCronTpl" aria-label="Five-field cron: minute, hour, day of month, month, day of week."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                                 </label>
                                 <input type="text" class="form-control font-monospace" id="scheduleCronInput" placeholder="0 */2 * * *">
-                                <div class="ov-hint">Standard five-field cron schedule.</div>
                                 <div class="ov-err" id="scheduleCronError" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span></span></div>
                             </div>
                         </div>
                         <div class="ov-fld ov-narrow" id="scheduleStopTimeGroup">
                             <label for="scheduleStopTime" class="ov-lbl">Stop time (optional)
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Pauses a running job from this schedule at this time of day." data-explain-title="Stop time" data-explain-template="infoScheduleStopTimeTpl" aria-label="Pauses a running job from this schedule at this time of day."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About stop time" data-explain-title="Stop time" data-explain-template="infoScheduleStopTimeTpl" aria-label="About stop time"><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                             </label>
                             <input type="time" class="form-control" id="scheduleStopTime" value="">
                             <div class="ov-hint">Pauses the running job at this time of day.</div>
@@ -273,7 +265,7 @@
                 </label>
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                 <button type="button" class="btn btn-primary" id="scheduleSubmitBtn" onclick="saveSchedule()">
-                    <i class="bi bi-check me-1"></i>Create Schedule
+                    <i class="bi bi-check me-1"></i>Create schedule
                 </button>
             </div>
         </div>
@@ -291,17 +283,16 @@ document.addEventListener('DOMContentLoaded', function() {
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
 <template id="infoScheduleFilesTpl">
     <p><strong>Whole library</strong> checks every file in the chosen libraries each time the schedule runs. Files that are already done are skipped.</p>
-    <p><strong>Recently added</strong> only looks at what each server added within the look-back window, so it is quick enough to run every few minutes. It runs the ticked jobs on just those files. If Previews is not ticked, no previews are made.</p>
+    <p><strong>Recently added</strong> only looks at files each server added within the look back time, so it is quick enough to run every few minutes. It runs the ticked jobs on just those files. If Previews is not ticked, no previews are made.</p>
 </template>
 <template id="infoScheduleLookbackTpl">
-    <p>How far back to look for newly added items. Items that are already done are skipped automatically, so a generous window is safe.</p>
+    <p>How far back to look for newly added items. Items that are already done are skipped, so a long look back is safe.</p>
 </template>
 <template id="infoScheduleCronTpl">
     <p>Format: <code>minute hour day-of-month month day-of-week</code></p>
-    <p>Examples: <code>0 */2 * * *</code> (every 2 hrs), <code>0,30 * * * *</code> (every 30 min), <code>0 3 * * sun</code> (Sun 3 AM)</p>
+    <p>Examples: <code>0 */2 * * *</code> (every 2 hours), <code>0,30 * * * *</code> (every 30 min), <code>0 3 * * sun</code> (Sunday at 03:00)</p>
     <p>Use day names (<code>mon</code>, <code>sun</code>, <code>mon-fri</code>) for the day of week. Numbers are not standard cron here: <code>0</code> is Monday and <code>6</code> is Sunday.</p>
 </template>
 <template id="infoScheduleStopTimeTpl">
-    <p>Pauses any running job from this schedule at this time of day. The next start tick resumes from where it stopped &mdash; no progress lost.
-    Uses the container's local timezone. Leave blank to disable.</p>
+    <p>Pauses any running job from this schedule at this time of day. The next start resumes from where it stopped. Uses the app timezone. Leave blank for no stop time.</p>
 </template>

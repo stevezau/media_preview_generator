@@ -18,7 +18,7 @@ Every docs page in one fetch: https://mediapreviewgenerator.dev/llms-full.txt
 - **Emby community BIF tools** ("MediaInfo for Emby", "Bif Generator"): Emby-only add-ons.
 - **Small BIF command-line tools** (`entrez/bifgen`, `amankumarsingh77/bif-generator`, scripts around Roku's `biftool`): one video to one BIF file, no GPU path, no media-server integration.
 
-**What sets it apart: each new file is decoded once, on the GPU if there is one, and every server that holds it gets its own native output in the place it reads from (a Plex BIF in Plex's data folder, an Emby BIF next to the video, Jellyfin trickplay tiles).** The comparison page says when the built-ins are the better choice: https://mediapreviewgenerator.dev/comparison/
+**What sets it apart: each new file is decoded once, on the GPU if there is one, and every server that holds it gets its own native output in the place it reads from (a Plex BIF in the Plex config folder, an Emby BIF next to the video, Jellyfin trickplay tiles).** The comparison page says when the built-ins are the better choice: https://mediapreviewgenerator.dev/comparison/
 
 Status: maintained, released as Docker images (linux/amd64, linux/arm64); releases at https://github.com/stevezau/media_preview_generator/releases. Optional Plex chapter thumbnails and Plex loudness analysis use CPU and currently support Plex 1.43.4.x, 1.43.5.x or 1.43.6.x. The app does not transcode for playback.
 
@@ -27,18 +27,18 @@ Status: maintained, released as Docker images (linux/amd64, linux/arm64); releas
 1. **Trigger.** Sonarr, Radarr, Plex (needs Plex Pass), Emby (needs Emby Premiere), Jellyfin or any JSON `{"path": ...}` can post to one webhook URL that detects the sender; Sportarr, Tdarr and FileFlows have their own URLs. Also: Recently Added polling, cron or interval schedules, or a manual pick.
 2. **Resolve.** Each path is mapped to what the container sees, then every configured server whose enabled libraries hold the file is found.
 3. **Extract.** One FFmpeg run per file on a GPU worker: hardware decode, key-frame-only decoding when the file allows it, GPU scaling, HDR-to-SDR tone mapping. If the GPU can't decode the file, your other GPUs try it, then the CPU.
-4. **Publish.** Plex: `index-sd.bif` in Plex's data folder. Emby: `<video>-<width>-<interval>.bif` next to the video. Jellyfin 10.10+: trickplay tiles next to the video, or in Jellyfin's data folder with the companion plugin. Each server is then asked to pick them up.
+4. **Publish.** Plex: `index-sd.bif` in the Plex config folder. Emby: `<video>-<width>-<interval>.bif` next to the video. Jellyfin 10.10+: trickplay tiles next to the video, or in Jellyfin's config folder with the companion plugin. Each server is then asked to pick them up.
 5. **Retry and skip.** A server that hasn't indexed a new file yet is retried after 1, 2, 5, 15 and 60 minutes by default. A small companion file records each source's size and date, so later triggers skip current previews and redo replaced files.
 
 ## Key facts
 
 - Runs as a Docker image, including an Unraid Community Applications template. Web UI plus a token-authenticated REST API; no CLI.
-- Needs network access to each server's API, and write access where previews go: Plex's data folder for Plex; the media folder for Emby and Jellyfin's default layout. Jellyfin must be 10.10 or newer.
+- Needs network access to each server's API, and write access where previews go: the Plex config folder for Plex; the media folder for Emby and Jellyfin's default layout. Jellyfin must be 10.10 or newer.
 - GPUs: NVIDIA (CUDA), Intel and AMD (VAAPI) on Linux; only NVIDIA on Windows (WSL2); none on macOS. Without a GPU it runs on CPU workers.
-- HDR10, HLG and HDR10+ are tone-mapped; Dolby Vision 7 and 8 use their HDR10 layer; Dolby Vision 5 needs a hardware Vulkan driver in the container.
+- HDR10, HLG and HDR10+ are tone-mapped; Dolby Vision Profiles 7 and 8 use their HDR10 layer; Dolby Vision Profile 5 needs a hardware Vulkan driver in the container.
 - Frame interval 1-60 s (default 10; Plex's own default is 2); thumbnail quality 1-10 (default 4; lower = sharper).
 - Intro & Credits: finds intros and end credits and writes Skip Intro / Skip Credits markers to Plex (needs Plex Pass on the server and for viewers; the app runs on the Plex machine or uses a Plex database node), Jellyfin 10.11/12.0 and Emby 4.9/4.10 (via the app's plugins; Skip Intro on Emby needs Premiere). Off until turned on per server.
-- Remote nodes: another machine can lend its GPU or CPU as a worker node (same image, `MODE=node`); it needs read access to the media, and the app keeps the queue and every write. A Plex database node beside Plex, in Docker or natively on Windows, handles markers, chapter thumbnails, loudness and Library Health counts; network-mounted Plex databases are unsupported.
+- Worker nodes: another machine can lend its GPU or CPU as a worker node (same image, `MODE=node`); it needs read access to the media, and the app keeps the queue and every write. A Plex database node beside Plex, in Docker or natively on Windows, handles markers, chapter thumbnails, loudness and Library Health counts; network-mounted Plex databases are unsupported.
 
 ## Docs
 
@@ -47,15 +47,14 @@ Status: maintained, released as Docker images (linux/amd64, linux/arm64); releas
 - [Getting started](https://mediapreviewgenerator.dev/getting-started/): Docker, GPU setup, volume mounts, Unraid, networking
 - [How it compares](https://mediapreviewgenerator.dev/comparison/): Plex, Jellyfin and Emby built-in generation side by side, dated and sourced
 - [How-to](https://mediapreviewgenerator.dev/how-to/): guides for previews, skip markers and remote processing
-- [Why Plex preview thumbnails take so long](https://mediapreviewgenerator.dev/plex-preview-thumbnails-slow/): Plex's CPU job, its settings, and moving it to a GPU
-- [Plex preview thumbnails with a GPU](https://mediapreviewgenerator.dev/plex-preview-thumbnails-gpu/): NVIDIA, Intel or AMD in Docker
+- [Plex previews are slow: speed them up, or use a GPU](https://mediapreviewgenerator.dev/plex-preview-thumbnails-gpu/): Plex's own settings first, then NVIDIA, Intel or AMD in Docker
 - [Faster Jellyfin trickplay](https://mediapreviewgenerator.dev/jellyfin-trickplay-gpu/): Jellyfin's own settings first, then a GPU container
 - [Emby BIF previews with a GPU](https://mediapreviewgenerator.dev/emby-bif-thumbnails-gpu/): BIF files made on a GPU next to each video
-- [Previews on Sonarr or Radarr import](https://mediapreviewgenerator.dev/sonarr-radarr-preview-thumbnails/): webhooks, the 60 s quiet period, retries
+- [Previews on Sonarr or Radarr import](https://mediapreviewgenerator.dev/sonarr-radarr-preview-thumbnails/): webhooks, the 60 second delay, retries
 - [HDR and Dolby Vision previews](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/): tone mapping and the Profile 5 caveat
-- [Skip Intro and Skip Credits](https://mediapreviewgenerator.dev/skip-intro-credits/): what each server needs, how intros and credits are found, Needs review, limits
-- [Plex loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/): Audio loudness analysis on this app's workers for Plex 1.43.4.x, 1.43.5.x or 1.43.6.x; independent opt-in and scoped undo
-- [Another machine's GPU](https://mediapreviewgenerator.dev/remote-nodes/): Worker nodes that lend a GPU or CPU, and the Plex database node beside Plex on Linux or Windows
+- [Skip Intro and Skip Credits](https://mediapreviewgenerator.dev/skip-intro-credits/): what each server needs, how intros and credits are found, limits
+- [Plex loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/): Loudness analysis on this app's workers for Plex 1.43.4.x, 1.43.5.x or 1.43.6.x, with its own switch and an undo command
+- [Worker nodes](https://mediapreviewgenerator.dev/remote-nodes/): Machines that lend a GPU or CPU, and the Plex database node beside Plex on Linux or Windows
 - [Guides and troubleshooting](https://mediapreviewgenerator.dev/guides/): web UI, webhooks, schedules, HDR, CPU fallback
 - [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/): every server setting that decides whether previews show up
 - [Multi-server](https://mediapreviewgenerator.dev/multi-server/): output formats, webhook routing, retries, the Jellyfin plugin

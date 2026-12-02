@@ -4,10 +4,10 @@
 # its text) under the body.
 - title: GPU first, CPU when needed
   body: >-
-    NVIDIA, Intel and AMD on Linux; NVIDIA on Windows through WSL2. Add GPUs from other machines as
+    NVIDIA, Intel and AMD on Linux; NVIDIA on Windows through WSL2. GPUs in other machines join as
     worker nodes. A file one GPU can't decode goes to your other GPUs first, then the CPU.
   url: /remote-nodes/
-  link: Use another machine's GPU
+  link: Add a worker node
   icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>
 - title: Starts per file
   body: >-
@@ -21,8 +21,8 @@
   icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></svg>
 - title: Skips what's already done
   body: >-
-    Each preview is matched to the file it came from. A quality upgrade from Radarr is redone; an
-    untouched file is skipped, even after a remount or a move.
+    Previews already made are skipped. Plex previews are found again after a remount or a move. A file that was replaced, such as a quality upgrade from Radarr,
+    is redone.
   icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>
 - title: Says why previews don't show
   body: >-
@@ -33,7 +33,7 @@
   body: >-
     Finds intros and end credits from the file's chapters, online skip databases, the season's theme
     song or the credit roll itself, then sends the markers to every server. When it isn't sure, it
-    sends nothing instead of a guess.
+    sends nothing.
   url: /skip-intro-credits/
   link: What each server needs
   icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 4v16l9-8zM17 4v16"/></svg>

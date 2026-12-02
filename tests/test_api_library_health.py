@@ -1,4 +1,4 @@
-"""Library health API routes."""
+"""Library Health API routes."""
 
 from __future__ import annotations
 

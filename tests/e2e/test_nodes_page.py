@@ -505,9 +505,7 @@ class TestNodeList:
     ) -> None:
         _open_nodes(authed_page, app_url, _four_nodes()[:count])
         guide = authed_page.locator(".page-header").get_by_role("link", name="Nodes guide")
-        expect(guide).to_have_attribute(
-            "href", "https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#remote-nodes"
-        )
+        expect(guide).to_have_attribute("href", "https://mediapreviewgenerator.dev/remote-nodes/")
         expect(guide).to_have_attribute("target", "_blank")
 
     def test_empty_list_explains_nodes_and_links_the_docs(self, authed_page: Page, app_url: str) -> None:
@@ -515,9 +513,7 @@ class TestNodeList:
         empty = authed_page.locator(".nd-empty")
         expect(empty).to_contain_text("No nodes yet")
         expect(empty).to_contain_text("lend its GPU or CPU")
-        expect(empty.locator("a")).to_have_attribute(
-            "href", "https://github.com/stevezau/media_preview_generator/blob/main/docs/guides.md#remote-nodes"
-        )
+        expect(empty.locator("a")).to_have_attribute("href", "https://mediapreviewgenerator.dev/remote-nodes/")
         # Nothing to check yet: the button is hidden, not greyed out.
         expect(authed_page.locator("#nodesCheckNow")).to_be_hidden()
         watch_modal_shown(authed_page, "addNodeModal")
@@ -561,7 +557,7 @@ class TestNodeList:
         button.hover()
         tip = authed_page.locator(".tooltip.show")
         expect(tip).to_contain_text("checked every 30 seconds")
-        expect(tip).to_contain_text("every 15 seconds while a job waits for it")
+        expect(tip).to_contain_text("Checks every node now")
 
     def test_list_is_polled(self, authed_page: Page, app_url: str) -> None:
         authed_page.clock.install()
@@ -782,7 +778,7 @@ class TestAddNode:
         page.locator("#addNodeConnect").click()
 
         probe = page.locator("#addNodeProbe")
-        expect(probe).to_contain_text("✓ Connected")
+        expect(probe).to_contain_text("Connected")
         expect(probe).to_contain_text(f"version {APP_VERSION} · same as this app")
         expect(probe).to_contain_text("GPU0 · Quadro P5000 · test decode ✓")
         expect(probe).to_contain_text("24 CPU cores")
@@ -942,10 +938,8 @@ class TestAddNode:
         self._to_step_2(page)
 
         note = page.locator("#addNodeMappings .nd-map-note")
-        expect(note).to_contain_text("Your media servers have no libraries loaded yet.")
-        expect(note.get_by_role("link", name="Refresh libraries on Media Servers")).to_have_attribute(
-            "href", "/servers"
-        )
+        expect(note).to_contain_text("No server has libraries loaded yet. Refresh libraries on Servers first.")
+        expect(note.get_by_role("link", name="Refresh libraries on Servers")).to_have_attribute("href", "/servers")
         expect(page.locator("#addNodeMappings")).not_to_contain_text("Add a media server")
 
     def test_plex_database_node_skips_the_media_step(self, authed_page: Page, app_url: str) -> None:
@@ -1248,10 +1242,10 @@ class TestNodeDialog:
         pane.locator(".nd-test").click()
 
         note = pane.locator(".nd-map-note")
-        expect(note).to_contain_text("No libraries to test yet. Your media servers have no libraries loaded yet.")
-        expect(note.get_by_role("link", name="Refresh libraries on Media Servers")).to_have_attribute(
-            "href", "/servers"
+        expect(note).to_contain_text(
+            "No libraries to test yet. No server has libraries loaded yet. Refresh libraries on Servers first."
         )
+        expect(note.get_by_role("link", name="Refresh libraries on Servers")).to_have_attribute("href", "/servers")
 
     def test_closing_the_dialog_gives_focus_back_to_the_nodes_button_even_after_a_poll(
         self, authed_page: Page, app_url: str
@@ -1732,7 +1726,7 @@ class TestNodeDialog:
             "informational": True,
             "reason": "Home · Synth",
             "help_url": "/servers",
-            "help_label": "Fix on Media Servers",
+            "help_label": "Fix on Servers",
         }
         passing = {"id": "lib_movies", "label": "Movies visible", "ok": True, "severity": "critical"}
         api.health_answer = {"overall_ok": True, "sections": [{"id": "a", "title": "Media", "checks": [passing, note]}]}
@@ -1740,9 +1734,7 @@ class TestNodeDialog:
         _open_node(authed_page, "n-storage")
         _node_tab(authed_page, "health")
         body = authed_page.locator("#nodeHealthBody")
-        expect(body.locator(".nd-note")).to_have_text(
-            "7 libraries skipped: this app can't open them. Fix on Media Servers"
-        )
+        expect(body.locator(".nd-note")).to_have_text("7 libraries skipped: this app can't open them. Fix on Servers")
         expect(body.locator('.readiness-bucket[data-tier="recommended"]')).to_have_count(0)
         expect(authed_page.locator("#nodeHealthSummary")).to_have_text("✓ All good")
 
@@ -2124,7 +2116,7 @@ class TestPlexDatabaseSelector:
         self._open(authed_page, app_url, {"enabled": True, "node_id": "n-pc"}, details)
         expect(authed_page.locator("#markersPlexDatabase")).to_have_value("n-pc")
         state = authed_page.locator("#markersAgentState")
-        expect(state).to_contain_text("✓ Connected")
+        expect(state).to_contain_text("Connected")
         expect(state).to_contain_text(f"gaming-pc · v{APP_VERSION}")
         expect(state.locator("#markersAgentCheckBtn")).to_be_visible()
 
@@ -2143,7 +2135,7 @@ class TestPlexDatabaseSelector:
         self._open(authed_page, app_url, {"enabled": True, "node_id": "n-gone"})
         select = authed_page.locator("#markersPlexDatabase")
         expect(select).to_have_value("n-gone")
-        expect(select.locator("option[value='n-gone']")).to_contain_text("not on the Nodes page any more")
+        expect(select.locator("option[value='n-gone']")).to_contain_text("not on the Nodes page")
         body = _save_and_read_put(authed_page, "plex-1")
         assert body["markers"]["plex"]["agent"] == {"enabled": True, "node_id": "n-gone"}
 

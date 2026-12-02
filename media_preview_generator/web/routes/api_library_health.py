@@ -1,4 +1,4 @@
-"""Library health API: the cached check results, starting/cancelling a check, and the to-do file lists."""
+"""Library Health API: the cached check results, starting/cancelling a check, and the to-do file lists."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from ..auth import api_token_required
 from ..builtin_jobs import LIBRARY_HEALTH_ID, load_builtin_jobs
 from ..scheduler import _LIBRARY_HEALTH_NIGHTLY, job_next_run
 from . import api
+from ._helpers import SERVER_NOT_FOUND
 
 # Above this many files the page runs a library job instead of a path job.
 PATH_JOB_LIMIT = 1000
@@ -170,12 +171,12 @@ def start_chapters_job():
     registry = _settings_registry()
     cfg = next((c for c in registry.configs() if c.id == server_id), None) if registry else None
     if cfg is None:
-        return jsonify({"error": "That server isn't available"}), 404
+        return jsonify({"error": SERVER_NOT_FOUND}), 404
     if cfg.type is not ServerType.PLEX or cfg.output.get("chapter_thumbnails") is not True:
         return jsonify({"error": "Chapter thumbnails are off for this server"}), 400
     files = [(f.path, f.item_id) for f in default_store().todo_for(server_id, library_id, Feature.CHAPTERS)]
     if not files:
-        return jsonify({"error": "Nothing left to do here — run Check now."}), 400
+        return jsonify({"error": "Nothing left to do here: run Check now."}), 400
     library_name = next((lib.name for lib in cfg.libraries if lib.id == library_id), library_id)
     start_files_job(cfg, files, f"Chapter thumbnails for {library_name}")
     return jsonify({"started": True, "files": len(files)}), 202

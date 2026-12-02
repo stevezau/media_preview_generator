@@ -482,7 +482,7 @@ class TestAnotherJobsRunOfTheFile:
     """A worker whose file another job's worker is running (the file run lock): how long it waits and how it gives the
     file back. The holder is a real worker run whose detector blocks until the test lets it go."""
 
-    NEXT_RUN_ROW = "Another Intro & Credits job is running this file; trying again on the next run"
+    NEXT_RUN_ROW = "Another Intro & Credits job is running this file; trying again on the next job"
     RETRY_ROW = "Another Intro & Credits job is running this file; this job tries again in a few minutes"
 
     @pytest.fixture
@@ -691,3 +691,16 @@ class TestSeasonAudioChecksAnIntroChapter:
         _again, _decision, marker = self._run(store, media, detect)
         assert marker == Marker(T.INTRO, 126_771, 157_068, ("chapters",))
         assert calls == [media]  # not asked again for the chapter
+
+
+@pytest.mark.parametrize("node_wording", ["trying again on the next job", "trying again on the next run"])
+def test_a_busy_message_from_an_older_node_is_reworded_when_this_job_retries_the_file(node_wording):
+    """Plex database nodes 1.2.1 and older still say "next run"; the row must promise the retry this job queues."""
+    from types import SimpleNamespace
+
+    from media_preview_generator.markers.pipeline import _busy_wording
+    from media_preview_generator.markers.publishers.base import RETRY_SOON
+
+    ctx = SimpleNamespace(promise_busy_retry=lambda _path: True)
+    message = f"Plex's database is busy; {node_wording}"
+    assert _busy_wording(ctx, message, "/m/a.mkv") == f"Plex's database is busy; {RETRY_SOON}"

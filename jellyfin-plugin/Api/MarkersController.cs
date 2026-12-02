@@ -115,7 +115,7 @@ public class MarkersController : ControllerBase
 
         if (request.FileSize is <= 0)
         {
-            return BadRequest(new { error = $"invalid fileSize {request.FileSize}" });
+            return BadRequest(new { error = $"fileSize must be greater than 0 (got {request.FileSize})" });
         }
 
         if (request.Segments.Count > MaxSegments)
@@ -128,7 +128,7 @@ public class MarkersController : ControllerBase
         {
             if (s is null)
             {
-                return BadRequest(new { error = "segment is null" });
+                return BadRequest(new { error = "each entry in segments must be an object" });
             }
 
             if (s.Type is null || !TypesByName.TryGetValue(s.Type, out var type))
@@ -139,7 +139,7 @@ public class MarkersController : ControllerBase
             var segment = new StoredSegment(type, s.StartTicks, s.EndTicks);
             if (!MarkerStore.IsValid(segment))
             {
-                return BadRequest(new { error = $"invalid ticks {s.StartTicks}..{s.EndTicks}" });
+                return BadRequest(new { error = $"startTicks must be 0 or more and less than endTicks (got {s.StartTicks}..{s.EndTicks})" });
             }
 
             stored.Add(segment);
@@ -148,7 +148,7 @@ public class MarkersController : ControllerBase
         MarkerStore.Save(itemId, new StoredMarkers(request.FileSize, stored));
         // forceOverwrite:false replaces only this provider's rows when they changed, leaving other providers' segments alone.
         await _segmentManager.RunSegmentPluginProviders(item, _libraryManager.GetLibraryOptions(item), false, cancellationToken).ConfigureAwait(false);
-        _logger.LogInformation("Media Preview Bridge stored {Count} marker segment(s) for {ItemId}", stored.Count, itemId);
+        _logger.LogInformation("Media Preview Bridge: stored {Count} marker segment(s) for {ItemId}", stored.Count, itemId);
         return Ok(new { itemId, stored = stored.Count });
     }
 

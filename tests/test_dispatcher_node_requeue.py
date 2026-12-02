@@ -427,9 +427,9 @@ class TestNodeDrops:
                     callbacks={"progress_callback": lambda _done, _total, message, **_k: messages.append(message)},
                 )  # fmt: skip
                 deadline = time.monotonic() + 8
-                while time.monotonic() < deadline and messages[-1:] != ["Waiting for a node — A: checking it again"]:
+                while time.monotonic() < deadline and messages[-1:] != ["Waiting for a node: A: checking it again"]:
                     time.sleep(0.05)
-                assert tracker.progress_message() == "Waiting for a node — A: checking it again", messages
+                assert tracker.progress_message() == "Waiting for a node: A: checking it again", messages
                 assert tries == ["a"]
 
                 registry.back("a")
@@ -449,7 +449,7 @@ class TestNodeDrops:
         tracker.kind = "intro_credits"
         tracker.dropped_on = {"/m/x.mkv": "n1"}
         try:
-            assert dispatcher._node_wait(tracker) == "Waiting for a node — n1: checking it again"
+            assert dispatcher._node_wait(tracker) == "Waiting for a node: n1: checking it again"
         finally:
             dispatcher.shutdown()
             h.registry.stop()

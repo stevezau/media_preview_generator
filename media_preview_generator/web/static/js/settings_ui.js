@@ -105,7 +105,7 @@
             graph.innerHTML = window.WeekGraph.render([], window.WeekGraph.pauseSegments(), { height: 14, timeZone: timeZone() });
             if (hint) {
                 const next = window.WeekGraph.nextStart(timeZone());
-                if (!enabled.checked) hint.textContent = 'Applied when on.';
+                if (!enabled.checked) hint.textContent = 'Windows are saved but not applied while this is off.';
                 else if (window.WeekGraph.pausedNow(timeZone())) hint.textContent = 'Everything is paused, including current files.';
                 else hint.textContent = next ? `Next pause ${next}.` : 'Add a window to pause on a schedule.';
             }

@@ -339,7 +339,7 @@ def submit_webhook_follow_up(
         queued = _queued_in_waiting_follow_ups(jm, configs, server_id, source)
         fresh = [p for p in owned if not (_local_candidates(p, configs) & queued)]
         if not fresh:
-            logger.info("Intro & Credits for {}: its files are already queued", origin)
+            logger.info("Intro & Credits for {}: its files are already pending", origin)
             return None
         rest = list(fresh)
         joined_id: str | None = None
@@ -483,7 +483,7 @@ def submit_webhook_jobs(
     try:
         queued += submit_follow_ups(preview_job_id=None, items=items, source=source, pin=pin, delay_s=delay_s)
     except Exception:
-        logger.exception("Could not queue the Intro & Credits job for a {} webhook", source)
+        logger.exception("Couldn't create the Intro & Credits job for a {} webhook", source)
     return queued + _submit_loudness_follow_up(None, paths, source, pin, delay_s=delay_s)
 
 
@@ -538,7 +538,7 @@ def _submit_loudness_follow_up(
             )
     except Exception as exc:
         origin = f"preview job {preview_job_id[:8]}" if preview_job_id else f"a {source} webhook"
-        logger.warning("Couldn't queue the Plex loudness job for {}: {}", origin, exc)
+        logger.warning("Couldn't create the Plex loudness job for {}: {}", origin, exc)
         return []
 
 
@@ -654,7 +654,7 @@ def submit_redetect(path: str) -> str:
                 # A job only counting down to its retry has done its forced run; its retry forces nothing.
                 and not is_live_retry_chain(cfg)
             ):
-                logger.info("Re-detect for {} is already queued as job {}", os.path.basename(path), job.id[:8])
+                logger.info("Re-detect for {} is already pending as job {}", os.path.basename(path), job.id[:8])
                 return job.id
         job = create_intro_credits_job(
             library_name=f"Intro & Credits: {os.path.basename(path)}",
@@ -695,7 +695,7 @@ def submit_publish_retry(path: str) -> str:
                 and not cfg.get("retry_not_before")
                 and not is_live_retry_chain(cfg)
             ):
-                logger.info("Intro & Credits for {} is already queued as job {}", os.path.basename(path), job.id[:8])
+                logger.info("Intro & Credits for {} is already pending as job {}", os.path.basename(path), job.id[:8])
                 return job.id
         job = create_intro_credits_job(
             library_name=f"Intro & Credits: {os.path.basename(path)}",
@@ -744,7 +744,7 @@ def submit_season_publish(episode: str) -> str:
                 # A job only counting down to its retry has published; its retry lists only the files still waiting.
                 and not is_live_retry_chain(cfg)
             ):
-                logger.info("Publish for {} is already queued as job {}", os.path.basename(group.folder), job.id[:8])
+                logger.info("Publish for {} is already pending as job {}", os.path.basename(group.folder), job.id[:8])
                 return job.id
         job = create_intro_credits_job(
             library_name=_season_job_name(episode, group.folder),

@@ -2080,7 +2080,9 @@ class LocalPlexDb(PlexDatabase):
             tag_id = self._marker_tag_id(conn)
             fresh = self._item_parts(conn, rating_key)
             if not _same_files(fresh, parts):
-                raise PublishError("Plex changed this item's files while we were writing; trying again on the next run")
+                raise PublishError(
+                    "Plex changed this item's files while this app was writing; trying again on the next job"
+                )
             plan, siblings = self._plans(
                 conn,
                 rating_key,
@@ -2533,7 +2535,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         )
         if result.replaced_stale:
             logger.info(
-                "Plex {}: item {} showed Plex's own {}, detected for an earlier file at its path; replaced with ours",
+                "Plex {}: item {} showed Plex's own {}, detected for an earlier file at its path; replaced with this app's",
                 self._config.name,
                 rating_key,
                 " and ".join(t.value for t in MarkerType if t in result.replaced_stale),
@@ -2543,7 +2545,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         if newly_kept:
             # The file's "Sent to" job log line says so.
             logger.debug(
-                "Plex {}: item {} shows Plex's own {} instead of ours; keeping them (Keep Plex's)",
+                "Plex {}: item {} shows Plex's own {} instead of this app's; keeping them (Keep Plex's)",
                 self._config.name,
                 rating_key,
                 " and ".join(t.value for t in MarkerType if t in newly_kept),

@@ -51,7 +51,7 @@ function Invoke-Elevated([string]$Command, [string]$LogFile) {
     }
     if ($process.ExitCode) {
         $why = if (Test-Path -LiteralPath $LogFile) { (Get-Content -Raw -LiteralPath $LogFile).Trim() } else { "" }
-        throw "The administrator step failed (exit $($process.ExitCode)). $why"
+        throw "The administrator step failed (exit $($process.ExitCode)). $why Run this again from a normal PowerShell window."
     }
 }
 
@@ -63,7 +63,7 @@ function Wait-TaskStopped {
         Start-Sleep -Milliseconds 500
     }
     # Its files would stay locked, and only Task Scheduler can stop it from here.
-    throw "The node's boot task didn't stop within 10 seconds, so nothing was changed. Run this again."
+    throw "The node's start-at-boot task didn't stop within 10 seconds, so nothing was changed. Run this again."
 }
 
 function Get-OwnNode {

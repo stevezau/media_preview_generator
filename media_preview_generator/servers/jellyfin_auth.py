@@ -105,10 +105,10 @@ def initiate_quick_connect(
             verify=verify_ssl,
         )
     except requests.RequestException as exc:
-        return None, f"Could not contact Jellyfin: {exc}"
+        return None, f"Couldn't contact Jellyfin: {exc}"
 
     if response.status_code == 401:
-        return None, "Jellyfin rejected the request (401) — Quick Connect may not be enabled by the admin"
+        return None, "Jellyfin rejected the request (401): Quick Connect may not be enabled by the admin"
     if response.status_code >= 400:
         return None, f"Jellyfin returned HTTP {response.status_code}"
 
@@ -164,7 +164,7 @@ def poll_quick_connect(
     if response.status_code == 401:
         return False, "Jellyfin rejected the poll (401)"
     if response.status_code == 404:
-        return False, "Quick Connect session not found — the secret may have expired"
+        return False, "Quick Connect session not found: the secret may have expired"
     if response.status_code >= 400:
         return False, f"Jellyfin returned HTTP {response.status_code}"
 
@@ -216,7 +216,7 @@ def exchange_quick_connect(
     if response.status_code == 401:
         return JellyfinAuthResult(
             ok=False,
-            message="Jellyfin rejected the secret (401) — code may not have been approved yet",
+            message="Jellyfin rejected the secret (401): code may not have been approved yet",
         )
     if response.status_code >= 400:
         return JellyfinAuthResult(

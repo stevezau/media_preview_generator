@@ -16,6 +16,8 @@ from dataclasses import dataclass
 import requests
 import urllib3
 
+from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
+
 # These show up in the server's "Devices" UI; keep them stable so users
 # can distinguish this tool's sessions from their own client devices.
 _AUTH_CLIENT = "PlexGeneratePreviews"
@@ -130,13 +132,13 @@ def authenticate_with_password(
             verify=verify_ssl,
         )
     except requests.exceptions.SSLError as exc:
-        return MediaBrowserAuthResult(ok=False, message=f"SSL verification failed: {exc}")
+        return MediaBrowserAuthResult(ok=False, message=ssl_failed_message(exc))
     except requests.exceptions.Timeout:
-        return MediaBrowserAuthResult(ok=False, message=f"Connection to {base_url} timed out")
+        return MediaBrowserAuthResult(ok=False, message=timed_out_message(vendor, base_url, timeout))
     except requests.exceptions.ConnectionError as exc:
         return MediaBrowserAuthResult(
             ok=False,
-            message=f"Could not connect to {vendor} at {base_url}: {exc}",
+            message=unreachable_message(vendor, base_url, exc),
         )
     except requests.RequestException as exc:
         return MediaBrowserAuthResult(ok=False, message=f"Request failed: {exc}")

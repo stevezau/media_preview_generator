@@ -285,7 +285,7 @@ def test_known_bad_index_without_a_bif_matching_the_content_hash_stops_without_a
     monkeypatch.setattr(chapters, "create_ffmpeg_runner", runner)
     result = chapters.publish_chapters(plan, SimpleNamespace())
     assert (result.status, result.completed, result.total, result.retryable) == ("failed", 0, 1, False)
-    assert "no source-verified scrubber frame" in result.message
+    assert "no source-verified preview frame" in result.message
     runner.assert_not_called()
 
 

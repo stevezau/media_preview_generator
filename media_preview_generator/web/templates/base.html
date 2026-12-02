@@ -118,7 +118,7 @@
                         </a>
                         <ul class="dropdown-menu" id="navAutomationMenu" aria-labelledby="navAutomationDropdown">
                             <li>{{ menu_item(url_for('main.automation_page') ~ '#section-webhooks-overview', 'lightning-charge', 'Triggers', 'Webhooks that start jobs as media arrives', anchor='section-webhooks-overview', label='Triggers: webhooks that start jobs as new media arrives') }}</li>
-                            <li>{{ menu_item(url_for('main.automation_page') ~ '#section-schedules-list', 'calendar-event', 'Schedules', 'Recurring library scans', anchor='section-schedules-list', label='Schedules: recurring library scans') }}</li>
+                            <li>{{ menu_item(url_for('main.automation_page') ~ '#section-schedules-list', 'calendar-event', 'Schedules', 'Recurring jobs', anchor='section-schedules-list', label='Schedules: recurring jobs') }}</li>
                         </ul>
                     </li>
                     <li class="nav-item dropdown nav-hover-menu">
@@ -133,12 +133,12 @@
                             <li><h6 class="dropdown-header">Processing</h6></li>
                             <li>{{ menu_item(url_for('main.settings') ~ '#section-workers', 'cpu', 'Workers', 'Groups, job permissions and availability', anchor='section-workers', label='Workers: groups, job permissions and availability') }}</li>
                             <li>{{ menu_item(url_for('main.nodes_page'), 'pc-display-horizontal', 'Nodes', 'Other machines that lend a GPU, CPU or Plex database', label='Nodes: other machines that lend this app their GPU, CPU or Plex database', active=request.endpoint == 'main.nodes_page') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-worker-quiet-hours', 'moon-stars', 'Global pause schedule', 'Times when all processing pauses', anchor='section-worker-quiet-hours', label='Global pause schedule: times when all processing pauses') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-processing', 'speedometer2', 'Processing Options', 'Job limits, device tuning, thumbnails', anchor='section-processing', label='Processing Options: job limits, device tuning and thumbnails') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-markers', 'skip-forward', 'Intro & Credits', 'Skip-intro and credits markers', anchor='section-markers', label='Intro & Credits: skip-intro and credits markers') }}</li>
+                            <li>{{ menu_item(url_for('main.settings') ~ '#section-worker-quiet-hours', 'moon-stars', 'Pause schedule', 'Times when all processing pauses', anchor='section-worker-quiet-hours', label='Pause schedule: times when all processing pauses') }}</li>
+                            <li>{{ menu_item(url_for('main.settings') ~ '#section-processing', 'speedometer2', 'Processing options', 'Job limits, device tuning, thumbnails', anchor='section-processing', label='Processing options: job limits, device tuning and thumbnails') }}</li>
+                            <li>{{ menu_item(url_for('main.settings') ~ '#section-markers', 'skip-forward', 'Intro & Credits', 'Intro and credits markers', anchor='section-markers', label='Intro & Credits: intro and credits markers') }}</li>
                             <li><h6 class="dropdown-header">System</h6></li>
                             <li>{{ menu_item(url_for('main.settings') ~ '#section-logging', 'journal-text', 'Logging', 'Level, log files, job history', anchor='section-logging', label='Logging: log level, log files and job history') }}</li>
-                            <li>{{ menu_item(url_for('main.settings') ~ '#section-auth', 'key', 'Authentication', 'The token that signs in to this app', anchor='section-auth', label='Authentication: the token that signs in to this web app') }}</li>
+                            <li>{{ menu_item(url_for('main.settings') ~ '#section-auth', 'key', 'Authentication', 'The access token that signs in to this app', anchor='section-auth', label='Authentication: the access token that signs in to this app') }}</li>
                             <li>{{ menu_item(url_for('main.settings') ~ '#section-backups', 'clock-history', 'Backups', 'Earlier copies of the config files', anchor='section-backups', label='Backups: earlier copies of the config files') }}</li>
                             <li>{{ menu_item(url_for('main.settings') ~ '#section-about', 'info-circle', 'About', 'Version and project links', anchor='section-about', label='About: version and project links') }}</li>
                         </ul>
@@ -154,9 +154,9 @@
                         <ul class="dropdown-menu" id="navToolsMenu" aria-labelledby="navToolsDropdown">
                             {# One page for a file's preview frames and its intro & credits. #}
                             <li>{{ menu_item(url_for('main.inspector'), 'film', 'Inspector', "A file's preview frames and markers", active=request.endpoint == 'main.inspector') }}</li>
-                            <li>{{ menu_item(url_for('main.library_health'), 'clipboard2-pulse', 'Library health', "What's done and what's left in each library", active=request.endpoint == 'main.library_health') }}</li>
+                            <li>{{ menu_item(url_for('main.library_health'), 'clipboard2-pulse', 'Library Health', "What's done and what's left in each library", active=request.endpoint == 'main.library_health') }}</li>
                             <li>{{ menu_item(url_for('main.logs_page'), 'terminal', 'Logs', 'Live application log', active=request.endpoint == 'main.logs_page') }}</li>
-                            <li>{{ menu_item(url_for('main.webhook_activity_page'), 'clock-history', 'Webhook Activity', 'History of incoming webhooks', active=request.endpoint == 'main.webhook_activity_page') }}</li>
+                            <li>{{ menu_item(url_for('main.webhook_activity_page'), 'clock-history', 'Webhook activity', 'History of incoming webhooks', active=request.endpoint == 'main.webhook_activity_page') }}</li>
                             <li><hr class="dropdown-divider"></li>
                             {# ?rerun=1: the setup_wizard route normally redirects authenticated post-setup users to the
                                dashboard; the flag opts the user into re-entering the wizard explicitly. #}
@@ -213,7 +213,7 @@
                             <div id="notificationList" class="notification-list">
                                 <div class="text-center" id="notificationEmpty">
                                     <i class="bi bi-bell-slash d-block mb-2" style="font-size: 1.6rem; opacity: 0.55;"></i>
-                                    <div class="small">You're all caught up.</div>
+                                    <div class="small">No notifications.</div>
                                 </div>
                             </div>
                         </div>
@@ -248,7 +248,7 @@
                             </li>
                             <li>
                                 <a class="dropdown-item d-flex align-items-center"
-                                   href="https://github.com/stevezau/media_preview_generator#readme"
+                                   href="https://mediapreviewgenerator.dev/"
                                    target="_blank" rel="noopener noreferrer">
                                     <i class="bi bi-book me-2"></i>Documentation
                                     <i class="bi bi-box-arrow-up-right ms-auto small text-muted" aria-label="Opens in a new tab"></i>
@@ -256,7 +256,7 @@
                             </li>
                             <li>
                                 <a class="dropdown-item d-flex align-items-center"
-                                   href="https://github.com/stevezau/media_preview_generator/blob/main/docs/multi-server.md"
+                                   href="https://mediapreviewgenerator.dev/multi-server/"
                                    target="_blank" rel="noopener noreferrer">
                                     <i class="bi bi-hdd-stack me-2"></i>Multi-server guide
                                     <i class="bi bi-box-arrow-up-right ms-auto small text-muted" aria-label="Opens in a new tab"></i>
@@ -313,7 +313,7 @@
                         <form method="post" action="{{ url_for('main.logout') }}" class="m-0">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                             <button type="submit" class="nav-link w-100 text-start" id="navLogoutBtn">
-                                <i class="bi bi-box-arrow-right me-1"></i>Logout
+                                <i class="bi bi-box-arrow-right me-1"></i>Sign out
                             </button>
                         </form>
                     </li>
@@ -416,14 +416,14 @@
             <div class="modal-content">
                 <div class="modal-header">
                     <h5 class="modal-title" id="whatsNewModalTitle">
-                        <i class="bi bi-megaphone me-2"></i>What's New
+                        <i class="bi bi-megaphone me-2"></i>What's new
                     </h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                 </div>
                 <div class="modal-body" id="whatsNewBody">
                     <div class="text-center py-3">
                         <div class="spinner-border spinner-border-sm" role="status"></div>
-                        <span class="ms-2">Loading changelog...</span>
+                        <span class="ms-2">Loading the changelog…</span>
                     </div>
                 </div>
                 <div class="modal-footer">

@@ -33,10 +33,10 @@ QUALITY_COPY_SURFACES = {
 # The wording each surface must carry, one entry per key above.
 # ``test_every_surface_has_a_direction_row`` fails if the two drift apart.
 DIRECTION_PHRASE = {
-    "settings.html": "lower is better",
-    "setup.html": "lower is better",
+    "settings.html": "lower is sharper",
+    "setup.html": "lower is sharper",
     "unraid-template": "lower = better quality",
-    "faq.md": "lower numbers = higher quality",
+    "faq.md": "lower numbers give higher quality",
     "reference.md": "lower = better quality",
     "llms.txt": "lower = sharper",
 }

@@ -68,7 +68,7 @@ class TestCanonicalFallbackLogging:
         assert [m.server_id for m in owners] == ["plex-1"]
 
         logged = " ".join(r.msg for r in loguru_caplog.records if r.levelno >= _std_logging.WARNING)
-        assert "NONE of the mapped disks" in logged, logged
+        assert "isn't on any mapped disk" in logged, logged
         # The source path the operator recognises (what Sonarr sent).
         assert WEBHOOK_PATH in logged, logged
         # Names the owning server, not its opaque id, so the per-job log is readable.
@@ -111,7 +111,7 @@ class TestCanonicalFallbackLogging:
 
         assert canonical == "/data_16tb3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
         warnings = " ".join(r.msg for r in loguru_caplog.records if r.levelno >= _std_logging.WARNING)
-        assert "NONE of the mapped disks" not in warnings, warnings
+        assert "isn't on any mapped disk" not in warnings, warnings
         # The mapping must be visible at INFO (captured into job logs), not DEBUG.
         infos = " ".join(r.msg for r in loguru_caplog.records if r.levelno == _std_logging.INFO)
         assert WEBHOOK_PATH in infos and canonical in infos, infos

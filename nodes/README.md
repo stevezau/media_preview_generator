@@ -1,16 +1,16 @@
 # Nodes
 
-A **node** is another machine that does work for the app. The app keeps the queue, the schedules, your server tokens
+A node is another machine that does work for the app. The app keeps the queue, the schedules, your server tokens
 and every write. A node runs the heavy step it is handed and sends the result back.
 
 There are two kinds:
 
 | Kind | Use it to | Runs on |
 |---|---|---|
-| **Worker node** | Lend a GPU or CPU for previews, Intro & Credits detection and loudness. | Any machine that can read your media. |
-| **Plex database node** | Get markers, chapter thumbnails, loudness and Library Health counts into a Plex that runs on another machine. | The machine Plex runs on. |
+| Worker node | Lend a GPU or CPU for previews, Intro & Credits detection and loudness. | Any machine that can read your media. |
+| Plex database node | Get markers, chapter thumbnails, loudness and Library Health counts into a Plex that runs on another machine. | The machine Plex runs on. |
 
-The Plex database node was called the Plex marker agent before 5.2.0. An existing install keeps working.
+The Plex database node image is named `plex-marker-agent`, and its release tags are `marker-agent-v*`. An existing install keeps working.
 
 Overview with screenshots: [Remote nodes](https://mediapreviewgenerator.dev/remote-nodes/).
 
@@ -22,7 +22,7 @@ You need:
 
 - Docker on the other machine.
 - Read access to your media from that machine.
-- The same image tag as the app. A worker node must run the app's exact version.
+- The app's exact image tag. A worker node must run the same version as the app.
 
 Steps:
 
@@ -63,14 +63,13 @@ All node settings are in the [reference](https://mediapreviewgenerator.dev/refer
 
 ### Update a worker node
 
-Update the node to the app's tag whenever you update the app. Until then the node says **Update needed** and gets no
-work.
+Update the node to the app's tag whenever you update the app. Until then the node shows **Update needed** and gets no work.
 
 1. Use the new tag in your compose file or `docker run` command.
 2. Compose: `docker compose pull && docker compose up -d`. Plain Docker: `docker pull`, then
    `docker stop media-preview-node && docker rm media-preview-node`, then the same `docker run` again.
 
-`/config` stays, so the node keeps its id and key. Watchtower can update nodes like it updates the app.
+`/config` stays, so the node keeps its id and key. Watchtower can update a node the same way it updates the app.
 
 ### Remove a worker node
 
@@ -82,10 +81,10 @@ Take the node out of every worker group. Then open it under **Settings → Nodes
 
 Run it beside Plex, with Plex's config folder mounted.
 
-- **Plex in Docker, or on Linux, Unraid or a NAS:** use the container in [`plex-db/`](plex-db/).
-- **Plex installed on Windows:** use the Windows program in [`windows/`](windows/).
+- Plex in Docker, or on Linux, Unraid or a NAS: use the container in [`plex-db/`](plex-db/).
+- Plex installed on Windows: use the Windows program in [`windows/`](windows/).
 
-It doesn't have to match the app's version, only be new enough. The app says when it needs an update.
+Its version doesn't have to match the app's. The app says when it needs an update.
 
 Then add it in the app: **Settings → Nodes → Add node**, with its address and key. After that, choose it for your
 Plex server under **Servers → your Plex → Edit → Connection → Plex database**.

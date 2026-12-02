@@ -17,7 +17,7 @@ Current sources:
 - ``credits_on_cpu_<device>`` — one per GPU whose credit text self-test failed, so its credits are read on the CPU,
   sourced from ``markers.credits.textdet_helper``.
 - ``library_health_not_showing`` / ``library_health_check_failed`` — from the
-  last Library health check (stored results; nothing is re-counted here).
+  last Library Health check (stored results; nothing is re-counted here).
 
 Session-only dismissals live in ``_SESSION_DISMISSED`` (process memory,
 cleared on restart); permanent dismissals live in ``settings.json``.
@@ -131,8 +131,8 @@ def _vulkan_card_body(failures: list[tuple[dict[str, Any], Any]]) -> str:
     effects = []
     if any(gpu.get("type") in _WEBGPU_VENDORS for gpu, _ in failures):
         effects.append("Credits text is read on the CPU: just as accurate, slower.")
-    effects.append("Dolby Vision Profile 5 thumbnails get a green and purple tint.")
-    effects.append("Previews and intros still use the GPU.")
+    effects.append("Dolby Vision Profile 5 previews get a green and purple tint.")
+    effects.append("Previews and Intro & Credits still use the GPU.")
     html = "<strong>What this means</strong><ul>" + "".join(f"<li>{escape(e)}</li>" for e in effects) + "</ul>"
 
     why_items, fix_items = [], []
@@ -181,7 +181,7 @@ def _build_vulkan_software_fallback_notification() -> dict[str, Any] | None:
     card = {
         "id": VULKAN_SOFTWARE_FALLBACK_ID,
         "severity": "warning",
-        "title": "Dolby Vision Profile 5 thumbnails will have the wrong colours",
+        "title": "Dolby Vision Profile 5 previews will have the wrong colors",
         "body_html": warning_html,
         "dismissable": True,
         "source": "vulkan_probe",
@@ -279,8 +279,7 @@ def _build_schema_migration_notification() -> dict[str, Any] | None:
             + "</ul></details>"
         )
     backup_html = (
-        f"<div class='small mt-2'>A backup of your previous settings is at "
-        f"<code>{backup}</code> &mdash; safe to ignore unless you need to roll back.</div>"
+        f"<div class='small mt-2'>A backup of your previous settings is at <code>{backup}</code>. You only need it to roll back.</div>"
         if backup
         else ""
     )
@@ -290,10 +289,7 @@ def _build_schema_migration_notification() -> dict[str, Any] | None:
     if from_v is None or to_v is None or from_v == to_v:
         headline = "<p class='mb-0'>Your settings were updated.</p>"
     else:
-        headline = (
-            f"<p class='mb-0'>Your settings were migrated from schema "
-            f"<strong>v{from_v}</strong> to <strong>v{to_v}</strong>.</p>"
-        )
+        headline = f"<p class='mb-0'>Your settings were updated from version {from_v} to {to_v}.</p>"
     body = f"{headline}{backup_html}{notes_html}"
     return {
         "id": SCHEMA_MIGRATION_ID,
@@ -335,21 +331,17 @@ def _build_deprecated_image_notification() -> dict[str, Any] | None:
 
     body = (
         f"<p class='mb-1'>You're running the Docker image "
-        f"<code>{DEPRECATED_IMAGE_NAME}</code>, which has been <strong>retired</strong> "
-        f"and renamed to <code>{CANONICAL_IMAGE_NAME}</code> (this app now supports "
-        f"Plex, Emby, and Jellyfin).</p>"
-        f"<p class='mb-1'>The old image name <strong>no longer receives updates</strong>. "
-        f"Update your <code>compose</code> file&apos;s <code>image:</code> line to "
-        f"<code>{CANONICAL_IMAGE_NAME}</code> and run "
-        f"<code>docker compose pull &amp;&amp; docker compose up -d</code> to keep "
-        f"getting updates.</p>"
-        f"<p class='mb-0 small text-muted'>Existing volumes, settings, and "
-        f"configuration are unchanged — only the image name moves.</p>"
+        f"<code>{DEPRECATED_IMAGE_NAME}</code>. It gets no updates. Use "
+        f"<code>{CANONICAL_IMAGE_NAME}</code> instead.</p>"
+        f"<p class='mb-0'>Change the <code>image:</code> line in your compose file to "
+        f"<code>{CANONICAL_IMAGE_NAME}</code>, then run "
+        f"<code>docker compose pull &amp;&amp; docker compose up -d</code>. Your volumes and settings stay "
+        f"as they are.</p>"
     )
     return {
         "id": DEPRECATED_IMAGE_ID,
         "severity": "warning",
-        "title": "Your Docker image has been retired",
+        "title": "Your Docker image gets no updates",
         "body_html": body,
         "dismissable": True,
         "source": "image_deprecation",
@@ -389,18 +381,18 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
     from markupsafe import escape
 
     rows = "".join(
-        f"<li><code>{escape(i['path'])}</code> — "
+        f"<li><code>{escape(i['path'])}</code>: "
         f"{'exists but is empty (volume not mounted?)' if i['issue'] == 'empty' else 'does not exist'}</li>"
         for i in issues
     )
     body = (
         "<p class='mb-1'>One or more configured media paths look unusable inside this container. "
-        "Preview jobs for files on these disks will fail as <em>“missing on disk”</em> even when the "
+        'Jobs for files on these disks will fail with "missing on disk" even when the '
         "files exist on the host:</p>"
         f"<ul class='mb-1'>{rows}</ul>"
-        "<p class='mb-0 small text-muted'>This usually means the volume isn’t mounted (stale "
-        "bind-mount / unmounted network share). Recreate the container after the share is mounted, "
-        "or use slave bind-mount propagation, then re-check Settings → Media Servers.</p>"
+        "<p class='mb-0 small text-muted'>The volume is usually not mounted (a stale bind mount or an "
+        "unmounted network share). Mount the share, then recreate the container, or use slave bind-mount propagation "
+        "on the media volume. Check the path mappings in Edit server, Path mappings tab.</p>"
     )
     return {
         "id": MEDIA_MOUNT_UNHEALTHY_ID,
@@ -479,7 +471,7 @@ def _build_gpu_keeps_failing_notifications() -> list[dict[str, Any]]:
     for state in get_gpu_fallback_tracker().flagged():
         node_id = _gpu_streak_node_id(state.key)
         if node_id is None:
-            todo = "Check the GPU driver, and the GPU in Settings → Processing Options → GPU device tuning."
+            todo = "Check the GPU driver, and the GPU in Settings → Processing options → GPU device tuning."
         else:
             todo = f"Check the GPU driver on {_node_name(node_id)}, then Rescan GPUs on its Nodes page."
         body = (
@@ -545,7 +537,7 @@ def _not_showing_by_plex_server() -> dict[str, int]:
 def _build_library_health_not_showing_notification() -> dict[str, Any] | None:
     """Previews made on disk that Plex hasn't flagged, so it doesn't show them; links to Review & fix.
 
-    Hidden while Library health is already asking Plex to re-read them. The body names no libraries or files because
+    Hidden while Library Health is already asking Plex to re-read them. The body names no libraries or files because
     the notifications endpoint is readable before login.
     """
     from urllib.parse import quote
@@ -581,9 +573,9 @@ def _build_library_health_not_showing_notification() -> dict[str, Any] | None:
 
 
 def _build_library_health_check_failed_notification() -> dict[str, Any] | None:
-    """The latest Library health check failed, for the whole run or for a server.
+    """The latest Library Health check failed, for the whole run or for a server.
 
-    Session-only dismissal: the next check that works clears it anyway. The error text stays on the Library health
+    Session-only dismissal: the next check that works clears it anyway. The error text stays on the Library Health
     page, which needs login.
     """
     from ..library_health.runner import get_runner
@@ -599,9 +591,9 @@ def _build_library_health_check_failed_notification() -> dict[str, Any] | None:
     return {
         "id": LIBRARY_HEALTH_CHECK_FAILED_ID,
         "severity": "warning",
-        "title": "Library health check failed",
-        "body_html": "<p class='mb-0'>The last check couldn't finish. Library health shows why.</p>",
-        "action": {"label": "Open Library health", "href": "/library-health"},
+        "title": "Library Health check failed",
+        "body_html": "<p class='mb-0'>The last check couldn't finish. Library Health shows why.</p>",
+        "action": {"label": "Open Library Health", "href": "/library-health"},
         "dismissable": True,
         "permanent_dismissable": False,
         "source": "library_health",

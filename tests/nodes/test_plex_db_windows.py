@@ -298,7 +298,11 @@ class TestTheWindowsEntryPoint:
         if listens:
             assert code == 0 and f"Listening on http://{shown} ({entry.THREADS} threads)" in lines
         else:
-            assert code == 1 and f"Couldn't listen on {shown}: Address already in use" in lines
+            assert (
+                code == 1
+                and f"Couldn't listen on {shown}: Address already in use. Another copy of the node may already be running."
+                in lines
+            )
 
     def test_a_windows_node_without_its_own_folder_writes_no_loudness(self, monkeypatch):
         monkeypatch.setattr(plex_db_role, "_ON_WINDOWS", True)

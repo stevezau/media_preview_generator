@@ -79,9 +79,8 @@ class _MediaServerProcessor:
         except Exception as exc:  # noqa: BLE001 — protocol contract is "empty list on failure"
             logger.warning(
                 "Could not list libraries on {} server {!r}: {}. "
-                "Scans will skip this server until the API call succeeds — "
-                "verify the URL, token, and that the user account has access "
-                "to the libraries.",
+                "It is skipped until this works. "
+                "Check its URL, token and library access.",
                 self.vendor_name,
                 server_config.name or server_config.id,
                 exc,
@@ -133,7 +132,7 @@ class _MediaServerProcessor:
 
         for lib_index, library in enumerate(targets, start=1):
             if cancel_check is not None and cancel_check():
-                logger.info("Cancellation requested — stopping {} scan.", self.vendor_name)
+                logger.info("Cancelled. Stopping the {} scan.", self.vendor_name)
                 return
             # Announce the per-library query at INFO so both the app
             # log and the per-job log panel show user-meaningful
@@ -172,7 +171,7 @@ class _MediaServerProcessor:
             items_yielded = 0
             for media_item in items_iter:
                 if cancel_check is not None and cancel_check():
-                    logger.info("Cancellation requested — stopping {} scan.", self.vendor_name)
+                    logger.info("Cancelled. Stopping the {} scan.", self.vendor_name)
                     return
                 for processable in self._yield_processable_for(media_item, library, server_config):
                     items_yielded += 1

@@ -229,11 +229,12 @@ def build_output(site: Path) -> str:
 
 @pytest.fixture(scope="session")
 def pages(site: Path) -> dict[str, Head]:
-    # 404.html is served with a 404 status and has no canonical URL.
+    # 404.html is served with a 404 status and has no canonical URL. A redirect stub (jekyll-redirect-from)
+    # is a meta refresh to the page that replaced it, so it has no title or description of its own.
     return {
         path.relative_to(site).as_posix(): parse_head(path)
         for path in sorted(site.rglob("*.html"))
-        if path.name != "404.html"
+        if path.name != "404.html" and 'http-equiv="refresh"' not in path.read_text(encoding="utf-8")
     }
 
 

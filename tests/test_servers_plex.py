@@ -2797,7 +2797,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
     }
     BOTH_REASON = (
         'Plex\'s "Intro markers" and "Credits markers" are off for this library, and Plex then hides every skip '
-        "marker in it, ours included."
+        "marker in it, this app's included."
     )
     BOTH_NOTE = (
         "Don't want Plex detecting intros itself? Set Plex's server-wide \"Generate intro video markers\" and "
@@ -2827,13 +2827,13 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
 
         [row] = self._hidden(payload)
         assert row["id"] == "markers_plex_library_markers_2"
-        assert row["label"] == "TV Shows — skip buttons are hidden"
+        assert row["label"] == "TV Shows: skip buttons are hidden"
         assert (row["severity"], row["ok"]) == ("critical", False)
         assert row["reason"] == self.BOTH_REASON
         assert (row["current"], row["recommended"]) == ("off", "on")
         assert (row["fix_action"], row["fix_label"]) == ("enable", "Turn on")
         assert list(row["actions"]) == ["enable"], "Turn on is the only fix: nothing turns a library's markers off"
-        assert "bulk" not in row, "Turn on is in Fix critical / Fix all"
+        assert "bulk" not in row, "Turn on is in Fix must-fix items / Fix all"
         action = row["actions"]["enable"]
         assert action["action"] == "turn_on_plex_library_markers"
         assert action["args"] == {"library_id": "2", "prefs": [self.INTRO, self.CREDITS]}
@@ -2862,14 +2862,14 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
                 "1",
                 {"type": "movie", "intro": None, "credits": False},
                 'Plex\'s "Credits markers" is off for this library, and Plex then hides every credits marker in it, '
-                "ours included.",
+                "this app's included.",
                 [CREDITS],
             ),
             (
                 "2",
                 {"type": "show", "intro": False, "credits": True},
                 'Plex\'s "Intro markers" is off for this library, and Plex then hides every intro marker in it, '
-                "ours included.",
+                "this app's included.",
                 [INTRO],
             ),
         ],
@@ -2905,8 +2905,8 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
         rows = self._hidden(self._payload(self._server_with_libraries(library_ids=["1", "2"]), both_off))
 
         assert [row["label"] for row in rows] == [
-            "Movies — skip buttons are hidden",
-            "TV Shows — skip buttons are hidden",
+            "Movies: skip buttons are hidden",
+            "TV Shows: skip buttons are hidden",
         ]
         assert "note" not in rows[0]
         assert rows[1]["note"]["action"]["args"] == {"types": ["intro", "credits"]}
@@ -2926,7 +2926,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
 
         [row] = self._hidden(self._payload(server, tv_off, detection=detection))
 
-        assert row["label"] == "TV Shows — skip buttons are hidden"
+        assert row["label"] == "TV Shows: skip buttons are hidden"
         assert "note" not in row
 
     def test_every_library_showing_its_markers_is_one_passing_row(self):
@@ -2968,7 +2968,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
         )
 
         assert calls == [["1", "2", "3"]]
-        assert [row["label"] for row in self._hidden(payload)] == ["TV Shows — skip buttons are hidden"]
+        assert [row["label"] for row in self._hidden(payload)] == ["TV Shows: skip buttons are hidden"]
 
     def test_the_confirm_body_escapes_the_library_name(self):
         """``_openConfirmModal`` renders the body as HTML."""
@@ -2979,7 +2979,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
 
         body = row["actions"]["enable"]["confirm"]["body"]
         assert "&lt;b&gt;TV&lt;/b&gt;" in body and "<b>" not in body
-        assert row["label"] == "<b>TV</b> — skip buttons are hidden", "the page escapes the label itself"
+        assert row["label"] == "<b>TV</b>: skip buttons are hidden", "the page escapes the label itself"
 
 
 class TestPlexDetectionRow(_MarkerReadinessHarness):
@@ -3284,7 +3284,7 @@ class TestPlexMarkerAgentReadiness(_MarkerReadinessHarness):
             "Run the Plex database node on the Plex machine, with Plex's config folder on a local disk."
         )
         assert "run this app on the same machine as Plex" not in row["reason"]
-        assert "the Plex database node already does this write for you" in row["explanation"]
+        assert "The Plex database node does this write" in row["explanation"]
         # Every piece of the row's copy switches together — a tooltip still saying "this app must run on the
         # Plex machine" would contradict the label right next to it.
         assert row["tooltip"] == (

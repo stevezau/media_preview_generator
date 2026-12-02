@@ -58,11 +58,11 @@ def test_both_retry_chain_templates_exist(template_html: str):
 
 
 def test_plex_template_avoids_jellyfin_specific_language(template_html: str):
-    """The Plex variant must NOT cite Jellyfin's 45s LibraryMonitor or the
+    """The Plex variant must NOT cite Jellyfin's 45 second wait or the
     "Generate Trickplay Images" scheduled task — those concepts only apply
     to Jellyfin and confused Plex-only users in the original unified copy."""
     plex_section = _extract_template(template_html, "infoRetryChainPlexTpl")
-    assert "LibraryMonitor" not in plex_section
+    assert "45 seconds" not in plex_section
     assert "Generate Trickplay Images" not in plex_section
     # And it should reference Plex's actual root cause.
     assert "Plex" in plex_section
@@ -70,11 +70,11 @@ def test_plex_template_avoids_jellyfin_specific_language(template_html: str):
 
 
 def test_jellyfin_template_keeps_existing_explanation(template_html: str):
-    """The Jellyfin variant keeps the LibraryMonitor + Generate-Trickplay
+    """The Jellyfin variant keeps the 45 second wait + Generate-Trickplay
     explanation — those are real Jellyfin behaviors and the Setup Health
     card already cross-references them."""
     jellyfin_section = _extract_template(template_html, "infoRetryChainJellyfinTpl")
-    assert "LibraryMonitor" in jellyfin_section
+    assert "45 seconds" in jellyfin_section
     assert "Generate Trickplay Images" in jellyfin_section
 
 

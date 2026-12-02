@@ -2358,8 +2358,7 @@ class TestEmbyMarkersReadiness:
         assert row["actions"] == {}
         assert "fix_action" not in row
         assert row["reason"] == (
-            "This Emby's plugin catalogue doesn't list it. Install it by hand — the guide is in the Intro & "
-            "Credits tab."
+            "This Emby's plugin catalog doesn't list it. Install it by hand. The guide is in the Intro & Credits tab."
         )
         assert payload["overall_ok"] is False
 
@@ -2374,7 +2373,7 @@ class TestEmbyMarkersReadiness:
         row = self._plugin_section(payload)["checks"][0]
         assert row["actions"] == {}
         assert row["reason"] == (
-            "Couldn't read this Emby's plugin catalogue. Install it by hand — the guide is in the Intro & Credits tab."
+            "Couldn't read this Emby's plugin catalog. Install it by hand. The guide is in the Intro & Credits tab."
         )
 
     def test_installed_plugin_with_markers_support_passes(self):

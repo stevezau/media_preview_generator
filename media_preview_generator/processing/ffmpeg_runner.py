@@ -39,6 +39,7 @@ from loguru import logger
 from ..logging_config import per_file_logger
 from ..utils import (
     FFMPEG_LOG_PREFIX,
+    JOB_CONTINUES,
     dies_with_node,
     gpu_settings_hint,
     is_node_mode,
@@ -705,7 +706,7 @@ def create_ffmpeg_runner(
                             paused_locally = True
                             last_progress_time = time.time()  # freeze stall clock
                             logger.info(
-                                "FFmpeg paused for {} (PID {}) — global pause is active",
+                                "FFmpeg paused for {} (PID {}) because Pause all is active",
                                 video_file,
                                 proc.pid,
                             )
@@ -753,8 +754,7 @@ def create_ffmpeg_runner(
                     # One verdict before any frame is enough: all 68 failed production runs that printed it wrote no
                     # frame, and FFmpeg itself ends a run at the first such failure for a decoder with a software path.
                     logger.info(
-                        "The GPU can't decode the video codec of {} — stopping the GPU run now instead of letting "
-                        "FFmpeg fail on every frame to the end of the file.",
+                        "The GPU can't decode the video of {}. Stopping the GPU run here.",
                         video_file,
                     )
                     proc.terminate()
@@ -767,11 +767,10 @@ def create_ffmpeg_runner(
                     break
                 if time.time() - last_progress_time > FFMPEG_STALL_TIMEOUT_SEC:
                     logger.warning(
-                        "FFmpeg stopped making progress for {}s while processing {} — killing it. "
-                        "This usually means a slow disk, a stuck hardware decoder, or a damaged file. "
-                        "Other files in the queue will keep processing; this one will be marked failed. "
-                        "If it happens often on the same file, try toggling hardware acceleration off "
-                        "in {}.",
+                        "FFmpeg stopped making progress for {}s on {} and was killed. The file is marked failed. "
+                        + JOB_CONTINUES
+                        + " Likely causes are a slow disk or network share, a stuck hardware decoder or a damaged file. "
+                        "If it keeps happening on the same file, turn hardware acceleration off in {}.",
                         FFMPEG_STALL_TIMEOUT_SEC,
                         video_file,
                         gpu_settings_hint(),
@@ -842,7 +841,7 @@ def create_ffmpeg_runner(
         )
         if gpu_lacks_decoder:
             logger.info(
-                "The GPU can't decode the video of {} (FFmpeg exit code {}); another GPU or the CPU makes its "
+                "The GPU can't decode the video of {} (FFmpeg exit code {}). Another GPU or the CPU makes its "
                 "thumbnails instead.",
                 video_file,
                 proc.returncode,
@@ -854,7 +853,7 @@ def create_ffmpeg_runner(
         if side_data_twice:
             logger.info(
                 "{} is a 3D video FFmpeg can't read as it is: its 3D layout is stored twice (FFmpeg exit code {}). "
-                "Reading it again without the video stream's copy, decoding every frame.",
+                "Reading it again without the video stream's copy, which is slower.",
                 video_file,
                 proc.returncode,
             )
@@ -883,7 +882,7 @@ def create_ffmpeg_runner(
                 fix = folder_write_fix(refused)
                 (logger.warning if handed_back else logger.error)(
                     "FFmpeg couldn't write thumbnails for {} to {} {}: {} (exit code {}). None of them are kept. "
-                    "{}, or {}. Other files in the queue will keep processing.",
+                    "{}, or {}. " + JOB_CONTINUES,
                     video_file,
                     folder,
                     output_folder,
@@ -896,18 +895,15 @@ def create_ffmpeg_runner(
                 # The file's only failure line: the caller neither reruns it nor logs it again.
                 logger.error(
                     "This file's video can't be decoded by any device (an unknown or protected codec, such as an "
-                    "encrypted track), so it is skipped and not retried on the CPU: {}. "
-                    "Other files in the queue will keep processing.",
+                    "encrypted track), so it is skipped and not retried on the CPU: {}. " + JOB_CONTINUES,
                     video_file,
                 )
             else:
                 per_file_logger.info(
-                    "FFmpeg failed while extracting frames from {} (exit code {}: {}). "
-                    "See the FFmpeg stderr lines logged below — they usually point at the cause "
-                    "(unsupported codec, broken hardware acceleration, corrupted file, full disk). "
-                    "Other files in the queue will keep processing. "
-                    "If this happens often on the same file, try toggling hardware acceleration off "
-                    "in {}.",
+                    "FFmpeg failed while extracting frames from {} (exit code {}: {}). " + JOB_CONTINUES + " "
+                    "The FFmpeg lines below usually show the cause (unsupported codec, broken hardware "
+                    "acceleration, damaged file, full disk). "
+                    "If this keeps happening on the same file, turn hardware acceleration off in {}.",
                     video_file,
                     proc.returncode,
                     exit_diagnosis,
@@ -921,8 +917,8 @@ def create_ffmpeg_runner(
             if crash is not None:
                 per_file_logger.info(
                     "FFmpeg crashed on {} ({}, exit code {}). A crash like this comes from the file itself (damaged "
-                    "data) or a bug in FFmpeg or the GPU driver, and happens at the same place on every try; the "
-                    "stderr lines below usually show where. Other files in the queue will keep processing.",
+                    "data) or a bug in FFmpeg or the GPU driver, and happens at the same place on every try. The "
+                    "lines below usually show where.",
                     video_file,
                     crash.name,
                     proc.returncode,
@@ -931,16 +927,14 @@ def create_ffmpeg_runner(
                 per_file_logger.info(
                     "FFmpeg was killed with SIGKILL (exit code {}) while processing {}. This is usually the "
                     "out-of-memory killer: the system or the container ran out of memory. Check container memory "
-                    "limits and free RAM; if nothing was short of memory, someone force-stopped the process. "
-                    "Other files in the queue will keep processing.",
+                    "limits and free RAM. If memory was fine, someone force-stopped the process.",
                     proc.returncode,
                     video_file,
                 )
             elif _is_signal_killed(proc.returncode):
                 per_file_logger.info(
                     "FFmpeg was stopped by {} (exit code {}) while processing {}: something outside this file "
-                    "stopped it, such as the container stopping or restarting, or someone ending the process. "
-                    "Other files in the queue will keep processing.",
+                    "stopped it, such as the container stopping or restarting, or someone ending the process.",
                     _signal_name(proc.returncode),
                     proc.returncode,
                     video_file,
@@ -952,8 +946,7 @@ def create_ffmpeg_runner(
                 per_file_logger.info(
                     "FFmpeg hit an I/O error on {}: reading the video from its disk or network share, or writing "
                     "thumbnails to {} ({}, exists: {}), failed. Check that disk or share, and that "
-                    "{} isn't full and is writable. "
-                    "Other files in the queue will keep processing.",
+                    "{} isn't full and is writable.",
                     video_file,
                     folder,
                     output_folder,
@@ -963,9 +956,8 @@ def create_ffmpeg_runner(
             elif exit_diagnosis == "high_exit_non_signal":
                 per_file_logger.info(
                     "FFmpeg crashed with an unusual exit code ({}) while processing {}. "
-                    "This usually points to an internal FFmpeg bug, a broken hardware acceleration "
-                    "driver, or a malformed video file. The stderr lines below should explain. "
-                    "Other files in the queue will keep processing.",
+                    "Likely causes are an FFmpeg bug, a broken hardware acceleration "
+                    "driver or a malformed video file. The lines below should explain.",
                     proc.returncode,
                     video_file,
                 )
