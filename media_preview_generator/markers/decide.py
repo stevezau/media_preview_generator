@@ -193,6 +193,8 @@ class DecisionContext:
         frame_rate: The file's video frame rate, None when unknown. On a 25 fps or film-rate file an IntroDB or
             TheIntroDB answer timed on a release at the other speed is read on this file's clock
             (:func:`_on_file_clock`).
+        credits_scan_window_ms: An episode's credit text tail (0 for anything else). A credit text start inside it
+            that an online start agrees with is kept even before the last 25 % (:func:`_confirmed_early_credits`).
     """
 
     duration_ms: int
@@ -204,8 +206,6 @@ class DecisionContext:
     movie_credits_max_from_end_ms: int = MOVIE_CREDITS_MAX_FROM_END_MS
     credits_window_ms: int = 0
     frame_rate: float | None = None
-    # Episode credits-text tail actually searched (0 when no episode scan is known).
-    # Only an independently corroborated OCR answer may use it beyond the usual 25% limit.
     credits_scan_window_ms: int = 0
 
 
@@ -1268,27 +1268,32 @@ def _without_another_releases_intro(sane: list[Candidate], ctx: DecisionContext)
     return [c for c in sane if not on_another_clock(c)]
 
 
-def _confirmed_early_credits_ids(of_type: list[Candidate], ctx: DecisionContext) -> set[int]:
-    """Early credits independently verified by local OCR and an online provider.
+def _confirmed_early_credits(of_type: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
+    """Credit text and online starts that agree with each other inside the episode's tail but before the last 25 %.
 
-    Do not relax the normal last-quarter placement rule for chapters, online
-    timestamps alone, or unrelated text runs. Both candidates must pass every
-    normal sanity check when *only* the placement window is widened to the
-    actual episode scan window; their starts must agree within 10 seconds.
+    An episode under 30 minutes reads a tail longer than its last quarter, so a roll can start where the position rule
+    refuses it: a short episode with a long roll, or a scene after the roll. Two independent readings of the same
+    start, the file's own frames and an online database, are kept there; nothing else is (a chapter, a server's marker,
+    an online answer alone). Each has to pass every other sanity check with only the window widened to the tail.
+
+    Args:
+        of_type: The credits candidates.
+        ctx: The file's context.
+
+    Returns:
+        The agreeing candidates the usual rule refuses; empty when the tail reaches no earlier than the window the
+        rules already keep.
     """
     if ctx.credits_scan_window_ms <= ctx.credits_window_ms:
-        return set()
+        return []
     scan_ctx = replace(ctx, credits_window_ms=ctx.credits_scan_window_ms)
-    in_scan = [c for c in of_type if sanity_problem(c, scan_ctx) is None]
-    local = [c for c in in_scan if c.source is Source.CREDITS_TEXT]
-    online = [c for c in in_scan if c.source in _ONLINE_SOURCES]
-    return {
-        id(candidate)
-        for text in local
-        for hint in online
-        if _agree(text, hint, ctx.duration_ms)
-        for candidate in (text, hint)
-    }
+    in_tail = [c for c in of_type if sanity_problem(c, scan_ctx) is None]
+    text = [c for c in in_tail if c.source is Source.CREDITS_TEXT]
+    online = [c for c in in_tail if c.source in _ONLINE_SOURCES]
+    agreeing = [(t, o) for t in text for o in online if _agree(t, o, ctx.duration_ms)]
+    # One of a pair may already be kept by the usual rule (an online start just inside the last quarter): only the
+    # early ones are added.
+    return [c for c in in_tail if sanity_problem(c, ctx) is not None and any(c is t or c is o for t, o in agreeing)]
 
 
 def _decide_type(
@@ -1540,16 +1545,12 @@ def decide(
         else:
             of_type = [c for c in candidates if c.type is mtype]
             type_ctx = ctx
-            if mtype is MarkerType.CREDITS and (confirmed := _confirmed_early_credits_ids(of_type, ctx)):
-                # Only the corroborating OCR/online pair may enter the wider scan window.
-                # Other early evidence (including chapter markers) must still fail sanity.
-                normal_floor = _earliest_placed_ms(ctx.duration_ms, ctx.credits_window_ms)
-                of_type_for_clock = [c for c in of_type if c.start_ms >= normal_floor or id(c) in confirmed]
+            on_clock[mtype] = _without_another_releases_intro(_on_file_clock(of_type, ctx), ctx)
+            if mtype is MarkerType.CREDITS and (early := _confirmed_early_credits(of_type, ctx)):
+                # Everything else was read on the file's clock under the usual position rule above.
                 type_ctx = replace(ctx, credits_window_ms=ctx.credits_scan_window_ms)
-            else:
-                of_type_for_clock = of_type
+                on_clock[mtype] = [*on_clock[mtype], *early]
             type_contexts[mtype] = type_ctx
-            on_clock[mtype] = _without_another_releases_intro(_on_file_clock(of_type_for_clock, type_ctx), type_ctx)
             out[mtype] = _decide_type(mtype, of_type, on_clock[mtype], type_ctx)
 
     _apply_overlap_demotions(out)

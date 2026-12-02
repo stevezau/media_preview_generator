@@ -140,3 +140,60 @@ def test_unchanged_last_quarter_rule_for_unconfirmed_credits() -> None:
         decision_context=replace(context(), credits_scan_window_ms=600_000),
     )
     assert result.status is DecisionStatus.NO_EVIDENCE
+
+
+def test_an_early_text_start_is_kept_when_the_online_start_is_just_inside_the_last_quarter() -> None:
+    result = verdict(
+        candidate(Source.INTRODB, 1_096_000),  # 18:16, inside the last quarter
+        candidate(Source.CREDITS_TEXT, 1_090_000, CREDITS_END_MS),  # 18:10, before it
+    )
+    assert result.status is DecisionStatus.DECIDED
+    assert result.marker is not None and result.marker.start_ms == 1_090_000
+
+
+@pytest.mark.parametrize(
+    "early",
+    [
+        candidate(Source.SERVER_MARKERS, 1_060_000),
+        replace(candidate(Source.SERVER_MARKERS_IMPORTED, 1_060_000), copied_from="introdb"),
+        candidate(Source.CHAPTERS, 1_060_000),
+    ],
+    ids=["server-marker", "imported-marker", "chapter"],
+)
+@pytest.mark.parametrize("frame_rate", [None, 25.0, 24000 / 1001], ids=["unknown-rate", "25fps", "film-rate"])
+def test_only_the_agreeing_pair_gets_the_tail(early: Candidate, frame_rate: float | None) -> None:
+    order = (*ORDER, Source.CHAPTERS.value, Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
+    result = verdict(
+        early,
+        candidate(Source.INTRODB, ONLINE_START_MS),
+        candidate(Source.CREDITS_TEXT, TEXT_START_MS, CREDITS_END_MS),
+        decision_context=replace(context(), frame_rate=frame_rate, source_order=order),
+    )
+    assert result.status is DecisionStatus.DECIDED
+    assert result.marker is not None
+    assert (result.marker.start_ms, result.marker.end_ms) == (TEXT_START_MS, CREDITS_END_MS)
+    assert set(result.marker.decided_by) == {Source.CREDITS_TEXT.value, Source.INTRODB.value}
+
+
+def test_an_online_start_read_on_the_files_clock_gets_no_tail() -> None:
+    # On a 25 fps file IntroDB's 18:20 reads as 17:35 on the file's clock (x 23.976 / 25), where credit text found a
+    # start. Read as it is it agrees with nothing, so no pair: the tail is only for two readings that agree as stored.
+    result = verdict(
+        candidate(Source.INTRODB, 1_100_000),
+        candidate(Source.CREDITS_TEXT, 1_055_000, CREDITS_END_MS),
+        decision_context=replace(context(), frame_rate=25.0),
+    )
+    assert result.marker is None
+
+
+def test_a_third_online_start_on_the_other_clock_does_not_undo_the_pair() -> None:
+    # 25 fps: credit text and SkipDB agree at 17:35-17:37; IntroDB's 18:20 was timed on the film-rate release and
+    # reads as 17:35 on this file's clock, before the last quarter. It neither joins the pair nor contradicts it.
+    result = verdict(
+        candidate(Source.CREDITS_TEXT, 1_055_000, CREDITS_END_MS),
+        candidate(Source.SKIPDB, 1_057_000),
+        candidate(Source.INTRODB, 1_100_000),
+        decision_context=replace(context(), frame_rate=25.0),
+    )
+    assert result.status is DecisionStatus.DECIDED
+    assert result.marker is not None and result.marker.start_ms == 1_055_000

@@ -488,6 +488,21 @@ class TestCreditsWindow:
         tail_s = find.calls[0]["tail_s"]
         assert frames.tail_start_s(DUR, tail_s=tail_s) == DUR / 1000.0 - 600.0
 
+    @pytest.mark.parametrize(
+        ("season", "window", "scan_ms"),
+        [("s", None, 450_000), ("s", {"tv_s": 600}, 600_000), (None, None, 0)],
+        ids=["episode-automatic", "episode-window", "movie"],
+    )
+    def test_the_decision_gets_the_episode_tail_for_agreeing_early_credits(
+        self, store, media, monkeypatch, season, window, scan_ms
+    ):
+        seen = []
+        monkeypatch.setattr(pipeline, "decide", lambda candidates, dctx, locked: seen.append(dctx) or {})
+        ctx = ctx_for(store, media, credits_window=window)
+        rec = store.upsert_file(*_identity(media), duration_ms=DUR, season_key=season, is_movie=season is None)
+        pipeline._decide(ctx, rec, frozenset({T.CREDITS}))
+        assert {dctx.credits_scan_window_ms for dctx in seen} == {scan_ms}
+
     def test_the_kinds_a_window_does_not_name_are_still_automatic_in_the_stored_version(self, store, media, movie):
         ctx_tv = ctx_for(store, media, credits_window={"tv_s": 600})
         ctx_movie = ctx_for(store, movie, credits_window={"tv_s": 600})
