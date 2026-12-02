@@ -10,6 +10,7 @@ handful of plausible job rows (the lab's open films), then drives
 Playwright to capture one idea per shot, each one element, no full-page
 scrolls:
 
+    /           -> dashboard.webp     (the Dashboard: workers and job queue, for the README)
     /automation -> tour-trigger.webp  (Sonarr/Radarr webhook setup)
     /servers    -> tour-resolve.webp  (one card per server)
     /           -> tour-extract.webp  (GPU workers making previews)
@@ -849,6 +850,31 @@ def _capture_publish(page: Page, app_url: str, job_id: str, out_path: Path) -> N
     _clip_padded(page, "#logsModal .modal-content", out_path, full_width=False)
 
 
+def _capture_dashboard(page: Page, app_url: str, out_path: Path, version: str) -> None:
+    """The Dashboard as a user opens it: navbar, workers and the job queue, top of the page down to the queue."""
+    page.goto(f"{app_url}/", wait_until="domcontentloaded", timeout=15_000)
+    page.wait_for_function(
+        "() => document.querySelectorAll('#workerStatusContainer .progress').length >= 6"
+        " && /Retry starting/.test(document.getElementById('jobQueue').innerText)",
+        timeout=15_000,
+    )
+    page.add_style_tag(
+        content=".toast-container, #updateBanner, #whatsNewModal, #navVersionDot { display: none !important; }"
+    )
+    # The navbar shows the checkout's own build (e.g. 4.3.dev1); show the release the System card reports.
+    page.evaluate(
+        "(v) => { document.getElementById('navVersionText').textContent = v.startsWith('v') ? v : 'v' + v; }", version
+    )
+    page.wait_for_timeout(1200)
+    bottom = page.evaluate(
+        "() => { const r = document.querySelector('.card:has(.queue-table-wrap)').getBoundingClientRect();"
+        " return r.bottom + scrollY; }"
+    )
+    clip = {"x": 0.0, "y": 0.0, "width": float(SHOT_WIDTH), "height": bottom + SHOT_PADDING}
+    page.screenshot(path=str(out_path), clip=clip, full_page=True, animations="disabled")
+    print(f"[regen_readme] wrote {out_path.name}", file=sys.stderr)
+
+
 def regenerate(out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     config_dir = tempfile.mkdtemp(prefix="regen_readme_")
@@ -894,6 +920,10 @@ def regenerate(out_dir: Path) -> int:
                 page.wait_for_timeout(500)
 
                 written_pngs = []
+                dashboard_png = out_dir / "dashboard.png"
+                _capture_dashboard(page, app_url, dashboard_png, current_version)
+                written_pngs.append(dashboard_png)
+
                 for name, path, selector, ready, full_width in TOUR_SHOTS:
                     png_path = out_dir / f"{name}.png"
                     _capture_element(page, app_url, path, selector, png_path, ready=ready, full_width=full_width)

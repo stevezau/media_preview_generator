@@ -698,7 +698,7 @@ Try Plex's own settings first. If they are not enough, run Media Preview Generat
 
 ![Plex's web player mid-scrub, showing a preview thumbnail this app made](https://mediapreviewgenerator.dev/images/player-plex.webp)
 
-*Plex's web player on a test server. Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
+*Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 
 ## Speed it up with Plex's own settings
 
@@ -765,7 +765,7 @@ If a backlog is still too slow after tuning Jellyfin, or you also run Plex or Em
 
 ![Jellyfin's web player mid-scrub, showing a preview thumbnail this app made](https://mediapreviewgenerator.dev/images/player-jellyfin.webp)
 
-*Jellyfin's web player on a test server. Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
+*Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 
 ## Start with Jellyfin's own settings
 
@@ -861,7 +861,7 @@ Run Media Preview Generator in Docker with your GPU passed through. It decodes e
 
 ![Emby's web player mid-scrub, showing a preview thumbnail this app made](https://mediapreviewgenerator.dev/images/player-emby.webp)
 
-*Emby's web player on a test server. Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
+*Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 
 ## Setup
 
@@ -5709,7 +5709,7 @@ Source: https://mediapreviewgenerator.dev/credits/
 
 The open films in this site's screenshots and preview thumbnails, their licences and authors, and the work this site builds on.
 
-The player screenshots on this site were taken on test servers holding films released under Creative Commons licences. Thank you to the people who made them.
+The screenshots on this site show these films, used under their Creative Commons licences.
 
 ## Films
 
