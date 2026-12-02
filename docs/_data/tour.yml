@@ -5,7 +5,8 @@
 - title: A new file arrives
   body: >-
     Sonarr, Radarr, Tdarr or the media server itself sends a webhook when a file lands, to the URL the
-    Automation page gives it. Scheduled scans and a hand-picked list work too.
+    Automation page gives it. Sonarr, Radarr, Plex, Emby and Jellyfin can share one URL. Scheduled scans
+    and a hand-picked list work too.
   image: tour-trigger.webp
   alt: "The Automation page's *arr apps card with Sonarr, Radarr and Sportarr tabs, a Publish to which server? choice and the Sonarr webhook URL"
   path: /automation

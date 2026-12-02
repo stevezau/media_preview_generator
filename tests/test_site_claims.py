@@ -2,9 +2,8 @@
 
 Rule: a speed number is published only from
 docs/benchmark/summary.json, which a test recomputes from the raw results. A "5x faster" typed into a
-card or a README has no source and goes stale the day the benchmark is re-run. The stats under the
-landing page's hero are quoted by people and by AI agents, so the ones that describe the app are
-checked against the code here too.
+card or a README has no source and goes stale the day the benchmark is re-run. The landing page's
+claim about which senders share one webhook URL is checked against the code here too.
 """
 
 from __future__ import annotations
@@ -22,7 +21,7 @@ from scripts.generate_llms_full import excluded_folders
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = REPO_ROOT / "docs"
-STATS = DOCS / "_data" / "stats.yml"
+TOUR = DOCS / "_data" / "tour.yml"
 BENCHMARK_PAGE = DOCS / "benchmark.md"
 # Any multiplier ("15–60×", "~17×", "3x") or frame rate, not only a number followed by "faster": the
 # figures a review had to remove by hand were bare multipliers, and the old pattern missed them all.
@@ -76,8 +75,8 @@ def _sources() -> list[Path]:
     )
 
 
-def _stats() -> list[dict]:
-    return yaml.safe_load(STATS.read_text(encoding="utf-8"))
+def _tour() -> list[dict]:
+    return yaml.safe_load(TOUR.read_text(encoding="utf-8"))
 
 
 def _kind_at_the_universal_url(sender: str) -> str:
@@ -109,12 +108,6 @@ def test_speed_pattern_catches_bare_multipliers() -> None:
     assert _speed_claims("A 1920x1080 frame, 0x1f, x86_64, half the 2x capture's pixels.") == []
 
 
-def test_every_stat_names_its_source() -> None:
-    stats = _stats()
-    assert stats
-    assert all(stat.get("source") in {"fact", "benchmark"} for stat in stats)
-
-
 def test_the_universal_url_recognises_each_sender_it_should() -> None:
     # Pins the table below to the router, so a sender dropping out of /incoming fails here first.
     kinds = {sender: _kind_at_the_universal_url(sender) for sender in SENDER_BODIES}
@@ -129,12 +122,11 @@ def test_the_universal_url_recognises_each_sender_it_should() -> None:
     }
 
 
-def test_the_one_webhook_url_stat_names_only_senders_that_url_recognises() -> None:
-    # "1 webhook URL" is true for the senders POST /api/webhooks/incoming tells apart by payload, and
+def test_the_one_webhook_url_claim_names_only_senders_that_url_recognises() -> None:
+    # "can share one URL" is true for the senders POST /api/webhooks/incoming tells apart by payload, and
     # for nobody else: Tdarr and FileFlows post {"file_path": ...}, which only /custom accepts.
-    (stat,) = [s for s in _stats() if s["label"] == "webhook URL"]
-    assert stat["value"] == "1"
-    named = [sender for sender in [*SENDER_BODIES, *OTHER_SENDERS] if sender in stat["note"]]
-    assert named, "the stat should say which senders share the URL"
+    (claim,) = [s for s in _tour()[0]["body"].split(". ") if "share one URL" in s]
+    named = [sender for sender in [*SENDER_BODIES, *OTHER_SENDERS] if sender in claim]
+    assert named, "the tour should say which senders share the URL"
     recognised = {sender for sender in SENDER_BODIES if _kind_at_the_universal_url(sender) != "unknown"}
     assert [sender for sender in named if sender not in recognised] == []

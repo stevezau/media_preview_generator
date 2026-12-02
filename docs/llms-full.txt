@@ -49,15 +49,9 @@ Source: https://mediapreviewgenerator.dev/
 
 Media Preview Generator makes Plex, Emby and Jellyfin preview thumbnails on your GPU, plus Skip Intro and Skip Credits markers. Install guide and FAQ.
 
-## At a glance
-
-- **1 decode per file**: A file held by several servers is read once. Each server gets its own format.
-- **3 media servers**: Plex, Emby and Jellyfin, in any mix, from one container.
-- **1 webhook URL**: Sonarr, Radarr, Plex, Emby and Jellyfin can all post to the same address. The app works out who sent it.
-
 ## How it works
 
-1. **A new file arrives.** Sonarr, Radarr, Tdarr or the media server itself sends a webhook when a file lands, to the URL the Automation page gives it. Scheduled scans and a hand-picked list work too.
+1. **A new file arrives.** Sonarr, Radarr, Tdarr or the media server itself sends a webhook when a file lands, to the URL the Automation page gives it. Sonarr, Radarr, Plex, Emby and Jellyfin can share one URL. Scheduled scans and a hand-picked list work too.
 2. **Your GPU makes the previews.** FFmpeg reads the file once on the GPU and tone-maps HDR, however many servers hold it. If one GPU can't decode a file, your other GPUs try it, then the CPU. The GPU can be in another machine.
 3. **Each server gets its previews.** The app finds each Plex, Emby and Jellyfin library that holds the file, writes that server's own format and tells the server to pick it up.
 4. **It waits for slow servers.** A server that hasn't indexed the new file yet is tried again after 1, 2, 5, 15 and 60 minutes by default. Files whose previews are current are skipped next time.
