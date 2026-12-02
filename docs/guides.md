@@ -1047,8 +1047,10 @@ Automatic fits nearly every library. When credits are already rolling at the sta
 minutes at a time, only as far as a start could still be used: the last quarter of the file, and for a movie 15 minutes
 from the end (or your movie window, if that is longer). When an episode's search finds no credit text but the online
 databases agree on a credits start inside it, the 2 minutes around that start are read again at 2 frames a second, once for
-each start they give. One decode stops after 10 minutes. A file that runs out of time is tried again the next day. Raise a window only if credits are being missed because they start earlier than it
-reaches. A longer window takes longer to decode for every file. Credits never start before the middle of the file. Changing
+each start they give. For a 25 fps file, or a 23.976 or 24 fps one, IntroDB and TheIntroDB times may come from a release
+at the other speed, so the same start adjusted to the file's speed is read too. One decode stops after 10 minutes. A file
+that runs out of time is tried again the next day. Raise a window only if credits are being missed because they start
+earlier than it reaches. A longer window takes longer to decode for every file. Credits never start before the middle of the file. Changing
 a window reads files again on the new window (files on Automatic are not read again). Locked markers are unaffected.
 
 **TheIntroDB.** This app uses TheIntroDB without the site's written permission, and its terms restrict server-side use. It's
