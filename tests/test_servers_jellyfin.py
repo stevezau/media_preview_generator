@@ -3715,7 +3715,7 @@ class TestJellyfinMarkersReadiness:
         # The install controls read this exact value off the section's FIRST check.
         assert row["current"] == "not installed"
         assert row["recommended"] == "installed"
-        assert row["label"] == "Plugin required — not installed"
+        assert row["label"] == "Plugin required: not installed"
         assert row["reason"].startswith("Without it, nothing can send markers to this server.")
         assert row["tooltip"] == (
             "Jellyfin takes intro and credits markers only through this plugin. Installing it restarts Jellyfin."
@@ -3752,7 +3752,7 @@ class TestJellyfinMarkersReadiness:
 
         reason = self._plugin_section(payload)["checks"][0]["reason"]
         assert reason.startswith("Without it, nothing can send markers to this server.")
-        assert "scan-time extraction is disabled on: Movies" in reason
+        assert "scan-time extraction is off on: Movies" in reason
 
     def test_installed_plugin_with_markers_support_passes_as_a_required_row(self):
         payload = self._readiness(

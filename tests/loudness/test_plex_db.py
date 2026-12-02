@@ -419,9 +419,9 @@ def test_journal_contains_database_and_row_identity(db, tmp_path):
 @pytest.mark.parametrize(
     ("metadata_type", "said"),
     [
-        (10, "music isn't analysed"),
+        (10, "music isn't analyzed"),
         # A trailer used to be refused as music.
-        (12, "trailers and other extras aren't analysed"),
+        (12, "trailers and other extras aren't analyzed"),
         (13, "this item is neither (Plex type 13)"),
     ],
     ids=["music-track", "extra", "photo"],

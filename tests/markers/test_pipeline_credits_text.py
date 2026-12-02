@@ -394,7 +394,7 @@ class TestAvailability:
         registered = source_on and credits_on and state is TextDetState.AVAILABLE
         assert [s.source for s in found] == ([Source.CREDITS_TEXT] if registered else [])
         warned = source_on and credits_on and state is not TextDetState.AVAILABLE
-        assert ("On-screen credit text is on" in loguru_caplog.text) is warned
+        assert ("Credit text is on" in loguru_caplog.text) is warned
 
     @pytest.mark.parametrize(
         ("source_on", "credits_on", "asked"), [(True, True, True), (False, True, False), (True, False, False)]

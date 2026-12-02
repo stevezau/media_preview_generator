@@ -168,7 +168,7 @@ class JellyfinServer(EmbyApiClient):
             return
         except Exception as exc:
             logger.warning(
-                "Jellyfin /Library/Media/Updated failed for {}: {} — falling back to /Library/Refresh",
+                "Jellyfin /Library/Media/Updated failed for {}: {}: falling back to /Library/Refresh",
                 server_view_path,
                 exc,
             )
@@ -239,7 +239,7 @@ class JellyfinServer(EmbyApiClient):
                 )
             elif resp.status_code == 404:
                 logger.debug(
-                    "Media Preview Bridge plugin not installed on Jellyfin {!r} — "
+                    "Media Preview Bridge plugin not installed on Jellyfin {!r}: "
                     "trickplay will be picked up by the next library scan instead.",
                     self.name,
                 )
@@ -285,7 +285,7 @@ class JellyfinServer(EmbyApiClient):
         claimed_at = _claim_full_refresh(throttle_key)
         if claimed_at is None:
             logger.debug(
-                "Jellyfin /Library/Refresh suppressed for {!r} — requested less than {:.0f}s ago",
+                "Jellyfin /Library/Refresh suppressed for {!r}: requested less than {:.0f}s ago",
                 self.name,
                 _JELLYFIN_FULL_REFRESH_COOLDOWN_S,
             )
@@ -353,7 +353,7 @@ class JellyfinServer(EmbyApiClient):
             # slow-backoff retry queue try again later; losing one webhook
             # fire to an overloaded server is far cheaper.
             logger.warning(
-                "Media Preview Bridge ResolvePath unreachable for {!r} ({}: {}) — "
+                "Media Preview Bridge ResolvePath unreachable for {!r} ({}: {}): "
                 "skipping base-resolver fallback to avoid a second timeout against the "
                 "same overloaded server. Slow-backoff retry queue will pick this up.",
                 remote_path,
@@ -366,7 +366,7 @@ class JellyfinServer(EmbyApiClient):
             # is plugin-specific and the base resolver may still find
             # the file via Pass 0/1/2. Fall through.
             logger.debug(
-                "Media Preview Bridge ResolvePath failed for {!r}: {} — falling back to public API",
+                "Media Preview Bridge ResolvePath failed for {!r}: {}: falling back to public API",
                 remote_path,
                 exc,
             )
@@ -385,8 +385,8 @@ class JellyfinServer(EmbyApiClient):
                 # silently re-paying the Pass-0 cost on every webhook
                 # is visible.
                 logger.debug(
-                    "Media Preview Bridge ResolvePath returned 200 with empty itemId for {!r} "
-                    "— falling back to base resolver. Plugin may be misconfigured.",
+                    "Media Preview Bridge ResolvePath returned 200 with empty itemId for {!r}: "
+                    "falling back to base resolver. Plugin may be misconfigured.",
                     remote_path,
                 )
             except (ValueError, AttributeError) as exc:
@@ -405,7 +405,7 @@ class JellyfinServer(EmbyApiClient):
             return super()._uncached_resolve_remote_path_to_item_id(remote_path)
         else:
             logger.debug(
-                "Media Preview Bridge ResolvePath returned HTTP {} for {!r} — falling back",
+                "Media Preview Bridge ResolvePath returned HTTP {} for {!r}: falling back",
                 response.status_code,
                 remote_path,
             )
@@ -714,7 +714,7 @@ class JellyfinServer(EmbyApiClient):
         # responds 204 immediately and starts the shutdown asynchronously.
         try:
             self._request("POST", "/System/Restart").raise_for_status()
-            _record("restart", True, "restart requested — wait ~30s then poll plugin status")
+            _record("restart", True, "restart requested: wait ~30s then poll plugin status")
         except Exception as exc:
             # Restart is the only step that fails benignly — plugin is
             # downloaded, just won't load until next manual restart.
@@ -792,7 +792,7 @@ class JellyfinServer(EmbyApiClient):
 
         try:
             self._request("POST", "/System/Restart").raise_for_status()
-            _record("restart", True, "restart requested — wait ~30s then poll plugin status")
+            _record("restart", True, "restart requested: wait ~30s then poll plugin status")
         except Exception as exc:
             # Restart is the only step that fails benignly — plugin is
             # removed, just won't unload until next manual restart.
@@ -846,13 +846,12 @@ class JellyfinServer(EmbyApiClient):
         scan_ext_severity = "recommended" if plugin_installed else "critical"
         scan_ext_rationale = (
             "With the Media Preview Bridge plugin installed, this app registers "
-            "previews instantly and Jellyfin's scan-time extraction is just wasted "
-            "CPU. Recommended: off."
+            "previews right away and Jellyfin making its own during scans is wasted "
+            "CPU. Turn it off."
             if plugin_installed
-            else "Without the plugin, Jellyfin needs this flag ON to trigger the "
-            "'import existing tiles' path — which is how our previews get adopted "
-            "when they land on disk. Off = previews only activate at 3 AM "
-            "(Jellyfin's daily scheduled task). Strongly recommended: on."
+            else "Without the plugin, Jellyfin needs this on to pick up the previews "
+            "this app saves. With it off, new previews only appear at 3 AM, when "
+            "Jellyfin's daily task runs. Turn it on."
         )
 
         # Off-media flips SaveTrickplayWithMedia: the app writes into
@@ -862,16 +861,15 @@ class JellyfinServer(EmbyApiClient):
         if off_media:
             save_with_media_label = "Store trickplay in Jellyfin's data folder (off the media drive)"
             save_with_media_rationale = (
-                "This server is set to off-media trickplay, so the app writes into "
-                "'<config>/data/trickplay/' (the Jellyfin data folder). Jellyfin must "
-                "have SaveTrickplayWithMedia OFF to read from there instead of next to "
-                "the media file."
+                "This server saves previews in Jellyfin's data folder "
+                "('<config>/data/trickplay/'). Jellyfin has to be set to read from there instead "
+                "of next to the media file, so this setting must be off."
             )
         else:
             save_with_media_label = "Look for trickplay next to the media file"
             save_with_media_rationale = (
-                "Tells Jellyfin to look in '<media>.trickplay/' (where this app writes) "
-                "instead of '<config>/data/trickplay/' (which we never write to)."
+                "Makes Jellyfin look in '<media>.trickplay/', where this app saves previews, "
+                "instead of '<config>/data/trickplay/'."
             )
 
         return (
@@ -880,8 +878,8 @@ class JellyfinServer(EmbyApiClient):
                 "Trickplay enabled in Jellyfin",
                 True,
                 "critical",
-                "Without this, Jellyfin ignores our published trickplay sheets entirely "
-                "AND deletes them on the next library refresh. Must stay on.",
+                "Without this, Jellyfin ignores this app's previews and deletes them on the next "
+                "library refresh. Keep it on.",
             ),
             (
                 "SaveTrickplayWithMedia",
@@ -902,9 +900,8 @@ class JellyfinServer(EmbyApiClient):
                 "Auto-detect new files (real-time monitoring)",
                 True,
                 "recommended",
-                "Without this, new files added by Sonarr/Radarr only get noticed on Jellyfin's "
-                "next manual scan or a webhook nudge — the 'not in library yet' status hangs "
-                "around longer than it needs to.",
+                "Without this, new files from Sonarr or Radarr are only noticed at Jellyfin's next scan, "
+                'so they stay "not in library yet" longer.',
             ),
         )
 
@@ -988,10 +985,9 @@ class JellyfinServer(EmbyApiClient):
         "kind": "type",
         "phrase": "disable trickplay",
         "body": (
-            "Jellyfin will DELETE the published .trickplay/ directory on its "
-            "next library refresh — every preview tile this app has generated "
-            "will be gone. You will need to re-run the generator to restore "
-            "them. Type the phrase below to confirm."
+            "Jellyfin will delete the .trickplay/ folders on its next library refresh. "
+            "All previews this app made are removed, and you have to generate them again. "
+            "Type the phrase below to confirm."
         ),
     }
     _CONFIRM_SAVE_TRICKPLAY_OFF: dict[str, str] = {
@@ -999,29 +995,26 @@ class JellyfinServer(EmbyApiClient):
         "phrase": "",
         "body": (
             "Jellyfin will stop looking for previews next to your media files. "
-            "Published tiles will stay on disk but become invisible to Jellyfin "
-            "until this is re-enabled."
+            "The previews stay on disk but Jellyfin can't see them until you turn this back on."
         ),
     }
     _CONFIRM_SCAN_EXTRACTION_OFF: dict[str, str] = {
         "kind": "button",
         "phrase": "",
         "body": (
-            "Without this AND without the Media Preview Bridge plugin, Jellyfin "
-            "only adopts our previews at 3 AM (its daily scheduled task). "
-            "Newly added files will have no scrubbing preview until that runs."
+            "Without this and without the Media Preview Bridge plugin, Jellyfin "
+            "only picks up this app's previews at 3 AM, when its daily task runs. "
+            "New files have no preview until then."
         ),
     }
     _CONFIRM_UNINSTALL_PLUGIN: dict[str, str] = {
         "kind": "button",
         "phrase": "",
         "body": (
-            "Removes the Media Preview Bridge plugin and restarts Jellyfin (~30 seconds). "
-            "After restart, activation switches from instant to on-next-scan: newly "
-            "generated previews will wait for Jellyfin's next library scan or the 3 AM "
-            "daily refresh before appearing in the player. "
-            "Already-published tile files stay on disk untouched — this change is "
-            "reversible by re-installing the plugin any time."
+            "Removes the Media Preview Bridge plugin and restarts Jellyfin (about 30 seconds). "
+            "New previews then wait for Jellyfin's next library scan or the 3 AM daily task "
+            "before they appear in the player. Existing previews stay on disk, and you can "
+            "install the plugin again at any time."
         ),
     }
 
@@ -1055,31 +1048,20 @@ class JellyfinServer(EmbyApiClient):
             "docs_anchor": "enable-trickplay",
             "tooltip": "Jellyfin's master trickplay switch",
             "explanation": (
-                "<p><strong>What it does:</strong> this is Jellyfin's master trickplay gate. "
-                "When on, Jellyfin recognises trickplay tile directories (the scrubbing-preview "
-                "images this app writes to <code>&lt;media&gt;.trickplay/</code>) and serves them "
-                "to the web/mobile players.</p>"
-                "<p><strong>Why we recommend on:</strong> without this flag Jellyfin completely "
-                "ignores our published tiles — AND will DELETE the <code>.trickplay/</code> "
-                "directory on the next library refresh because its internal logic treats the "
-                "files as orphaned. That's data loss: you'd need to re-run the generator to "
-                "restore previews for every file in the library.</p>"
-                "<p><strong>What happens if you disable it:</strong> Jellyfin stops serving "
-                "scrubbing previews across all players, and on the next scheduled library "
-                "refresh (or a manual Refresh Metadata) every <code>.trickplay/</code> directory "
-                "on disk gets deleted. Re-enabling later doesn't bring those files back — you "
-                "have to regenerate them.</p>"
+                "<p>Jellyfin's main trickplay switch. When it is on, Jellyfin shows the previews this app "
+                "saves in <code>&lt;media&gt;.trickplay/</code> in its web and mobile players.</p>"
+                "<p>Keep it on. When it is off, Jellyfin ignores those previews and deletes the "
+                "<code>.trickplay/</code> folders on the next library refresh or Refresh Metadata. Turning "
+                "it back on doesn't restore them, so you have to generate the previews again.</p>"
             ),
             "enable_body": (
-                "Turns ON Jellyfin's master trickplay switch. Published preview tiles become "
-                "visible to clients and are no longer at risk of being deleted by Jellyfin's "
-                "next refresh cycle. This is the recommended state."
+                "Turns on Jellyfin's main trickplay switch. Jellyfin shows this app's previews and "
+                "no longer deletes them on its next refresh."
             ),
             "disable_body": (
-                "Jellyfin will DELETE the published .trickplay/ directory on its next library "
-                "refresh — every preview tile this app has generated will be gone. "
-                "You will need to re-run the generator to restore them. "
-                "Type the phrase below to confirm you understand this is data-destructive."
+                "Jellyfin will delete the .trickplay/ folders on its next library refresh. All "
+                "previews this app made are removed, and you have to generate them again. "
+                "Type the phrase below to confirm."
             ),
             "disable_kind": "type",
             "disable_phrase": "disable trickplay",
@@ -1089,28 +1071,20 @@ class JellyfinServer(EmbyApiClient):
             "docs_anchor": "save-trickplay-with-media",
             "tooltip": "Look for trickplay next to the media file",
             "explanation": (
-                "<p><strong>What it does:</strong> tells Jellyfin where on disk to look for "
-                "trickplay tiles. On = next to the video file "
-                "(<code>&lt;media&gt;.trickplay/</code>, which is where this app writes). "
-                "Off = inside Jellyfin's config directory "
-                "(<code>&lt;config&gt;/data/trickplay/</code>, which this app never writes to).</p>"
-                "<p><strong>Why we recommend on:</strong> off effectively hides every preview "
-                "this app has ever published — the files stay on disk but Jellyfin can't find "
-                "them. Re-enabling makes them visible again without regenerating, so this "
-                "isn't data-destructive, just invisibility.</p>"
-                "<p><strong>What happens if you disable it:</strong> every scrubbing preview "
-                "this app has published becomes invisible to Jellyfin clients. Existing "
-                "<code>.trickplay/</code> files stay on disk untouched, so the change is "
-                "reversible by simply re-enabling.</p>"
+                "<p>Where Jellyfin looks for previews. On means next to the video file, in "
+                "<code>&lt;media&gt;.trickplay/</code>, which is where this app saves them. Off means in "
+                "Jellyfin's config folder, <code>&lt;config&gt;/data/trickplay/</code>.</p>"
+                "<p>Keep it on unless this server saves previews in Jellyfin's data folder. When it is "
+                "off, Jellyfin can't find the previews this app saved next to your videos. They stay on "
+                "disk and show again when you turn it back on.</p>"
             ),
             "enable_body": (
-                "Jellyfin will look for trickplay next to each media file (where this app "
-                "writes), so published previews become visible again. Safe and reversible."
+                "Jellyfin will look for previews next to each media file, where this app saves them, so "
+                "they show again."
             ),
             "disable_body": (
-                "Jellyfin will stop looking for previews next to your media files. Published "
-                "tiles stay on disk (nothing is deleted) but become invisible to Jellyfin "
-                "clients until this is re-enabled."
+                "Jellyfin will stop looking for previews next to your media files. The previews stay "
+                "on disk but Jellyfin can't see them until you turn this back on."
             ),
         },
         "ExtractTrickplayImagesDuringLibraryScan": {
@@ -1120,40 +1094,30 @@ class JellyfinServer(EmbyApiClient):
             # The recommendation flips with plugin state — explanation text
             # covers BOTH modes so the popover is informative in either state.
             "explanation": (
-                "<p><strong>What it does:</strong> controls whether Jellyfin runs its own "
-                "trickplay generation during library scans. When on, Jellyfin will scan every "
-                "video file and generate preview tiles itself if none exist.</p>"
-                "<p><strong>Why we recommend it depends on the plugin:</strong></p>"
+                "<p>Whether Jellyfin runs its own trickplay generation during library scans. When it "
+                "finds previews next to a video, it adds them to its database without running FFmpeg.</p>"
                 "<ul>"
-                "<li><strong>With the Media Preview Bridge plugin installed:</strong> "
-                "recommend OFF. The plugin registers our published tiles instantly via a direct "
-                "API call, so Jellyfin running its own extraction on top is just wasted CPU "
-                "and produces duplicate output.</li>"
-                "<li><strong>Without the plugin:</strong> recommend ON. Jellyfin's "
-                "scan-time code is the ADOPTION path — when it scans a file with existing "
-                "<code>.trickplay/</code> tiles next to it, it imports them into its database "
-                "(no ffmpeg, instant). With this flag off AND no plugin, adoption stalls until "
-                "the 3 AM daily 'Refresh Trickplay Images' task runs.</li>"
+                "<li>With the Media Preview Bridge plugin installed, turn it off. The plugin registers this "
+                "app's previews right away, so Jellyfin's own pass is wasted CPU.</li>"
+                "<li>Without the plugin, turn it on. Otherwise Jellyfin only picks up new previews when its "
+                "3 AM daily task runs.</li>"
                 "</ul>"
-                "<p><strong>What happens if you deviate:</strong> extra CPU spikes during scans "
-                "(when on with plugin), or delayed adoption until the next daily task (when "
-                "off without plugin). Never data-destructive.</p>"
+                "<p>The wrong choice costs CPU during scans or delays previews. It never deletes "
+                "anything.</p>"
             ),
             "enable_body": (
-                "Jellyfin will run its own trickplay generation during library scans. "
-                "Without the Media Preview Bridge plugin this is how our published tiles get "
-                "adopted — keep it ON. With the plugin installed this just duplicates work "
-                "and wastes CPU during scans."
+                "Jellyfin will run its own trickplay generation during library scans. Without the "
+                "Media Preview Bridge plugin this is how Jellyfin picks up this app's previews, so keep "
+                "it on. With the plugin installed it duplicates work and wastes CPU."
             ),
             "disable_body_no_plugin": (
-                "Without the Media Preview Bridge plugin AND without this flag, Jellyfin only "
-                "adopts our previews at 3 AM (its daily scheduled task). New files will have "
-                "no scrubbing preview until then. Nothing is deleted."
+                "Without the Media Preview Bridge plugin and without this setting, Jellyfin only picks "
+                "up this app's previews at 3 AM, when its daily task runs. New files have no preview "
+                "until then. Nothing is deleted."
             ),
             "disable_body_with_plugin": (
-                "With the plugin installed, Jellyfin's scan-time extraction is wasted CPU. "
-                "Disabling stops the duplicate work — adoption still happens instantly via "
-                "the plugin. Safe."
+                "With the plugin installed, Jellyfin's own pass is wasted CPU. Turning it off stops "
+                "that, and the plugin still registers previews right away."
             ),
         },
         "EnableRealtimeMonitor": {
@@ -1161,27 +1125,19 @@ class JellyfinServer(EmbyApiClient):
             "docs_anchor": "realtime-monitor",
             "tooltip": "Auto-detect new files (real-time monitoring)",
             "explanation": (
-                "<p><strong>What it does:</strong> tells Jellyfin to watch the library's folder "
-                "tree for filesystem changes (new files, moves, renames) and pick them up "
-                "immediately instead of waiting for the next scheduled scan.</p>"
-                "<p><strong>Why we recommend on:</strong> Sonarr/Radarr imports a file, Jellyfin "
-                "notices within seconds, this app's webhook gets fired, preview gets generated "
-                "and published — total latency measured in seconds. With this off, the flow "
-                "stalls on Jellyfin's next manual scan or a webhook nudge from this app (we "
-                "send them, but they can be missed on network hiccups).</p>"
-                "<p><strong>What happens if you disable it:</strong> new files don't show up in "
-                "Jellyfin (or this app's preview pipeline) until someone triggers a scan. "
-                "Non-destructive and reversible — just slower.</p>"
+                "<p>Jellyfin watches the library's folders and picks up new, moved and renamed files "
+                "right away instead of waiting for the next scheduled scan.</p>"
+                "<p>Turn it on. A file imported by Sonarr or Radarr then shows up in Jellyfin within "
+                "seconds and this app can make its preview right after. With it off, both wait for the "
+                "next scan.</p>"
             ),
             "enable_body": (
-                "Jellyfin will watch the library folders and auto-detect new files instantly. "
-                "This is the recommended state for fast preview generation after Sonarr/Radarr "
-                "imports."
+                "Jellyfin will watch the library folders and detect new files right away, so previews "
+                "start sooner after a Sonarr or Radarr import."
             ),
             "disable_body": (
-                "Jellyfin will stop watching the filesystem for new files. New episodes/movies "
-                "imported by Sonarr/Radarr won't show up in Jellyfin — or kick off preview "
-                "generation — until a manual scan runs. Nothing is deleted; re-enable any time."
+                "Jellyfin will stop watching for new files. Files imported by Sonarr or Radarr won't "
+                "show up in Jellyfin, or get previews, until a manual scan runs."
             ),
         },
     }
@@ -1492,11 +1448,11 @@ class JellyfinServer(EmbyApiClient):
             }
         mismatches: list[str] = []
         if int(server.get("TileWidth") or 0) != ours["tile_w"]:
-            mismatches.append(f"TileWidth={server.get('TileWidth')!r} (ours={ours['tile_w']})")
+            mismatches.append(f"TileWidth={server.get('TileWidth')!r} (this app uses {ours['tile_w']})")
         if int(server.get("TileHeight") or 0) != ours["tile_h"]:
-            mismatches.append(f"TileHeight={server.get('TileHeight')!r} (ours={ours['tile_h']})")
+            mismatches.append(f"TileHeight={server.get('TileHeight')!r} (this app uses {ours['tile_h']})")
         if int(server.get("Interval") or 0) != ours["interval_ms"]:
-            mismatches.append(f"Interval={server.get('Interval')!r}ms (ours={ours['interval_ms']}ms)")
+            mismatches.append(f"Interval={server.get('Interval')!r}ms (this app uses {ours['interval_ms']}ms)")
         widths = [int(w) for w in (server.get("WidthResolutions") or [])]
         if ours["width"] not in widths:
             mismatches.append(f"WidthResolutions missing {ours['width']} (has {widths})")
@@ -1525,8 +1481,8 @@ class JellyfinServer(EmbyApiClient):
         parsed = self._parse_version_tuple(version_value)
         if parsed and parsed < (10, 10):
             return False, (
-                f"Jellyfin {version_value} is pre-10.10 — SaveTrickplayWithMedia "
-                "isn't supported. Upgrade to 10.10+ for native adoption."
+                f"Jellyfin {version_value} is older than 10.10 and can't read previews saved next to your "
+                "videos. Update Jellyfin to 10.10 or newer."
             )
         return True, ""
 
@@ -1677,20 +1633,13 @@ class JellyfinServer(EmbyApiClient):
                         "id": "reachable",
                         "label": "Jellyfin reachable",
                         "docs_anchor": "connection",
-                        "tooltip": "Server is reachable and responds to API calls",
+                        "tooltip": "This app can reach Jellyfin and Jellyfin accepted the credentials",
                         "explanation": (
-                            "<p><strong>What it checks:</strong> this app sent a GET to "
-                            "<code>/System/Info</code> on the configured Jellyfin URL and got back "
-                            "a successful JSON response.</p>"
-                            "<p><strong>Why it matters:</strong> every downstream check "
-                            "(plugin probe, library settings, trickplay geometry) depends on "
-                            "talking to Jellyfin. If this fails, the rest of the card is "
-                            "meaningless.</p>"
-                            "<p><strong>Common causes when it fails:</strong> wrong URL (e.g. "
-                            "<code>localhost</code> from inside this container — see the URL field "
-                            "tooltip in General), expired API key, Jellyfin restarting, or "
-                            "network issue. Read-only check — fix the URL/credentials in the "
-                            "General tab.</p>"
+                            "<p>This app asked Jellyfin for its system information and got an answer. Every "
+                            "other check on this card depends on it.</p>"
+                            "<p>If it fails, check the URL (<code>localhost</code> inside this container is "
+                            "the container itself, so use the host's IP), that the API key is still valid, "
+                            "and that Jellyfin is running. Fix them in Edit server, Connection tab.</p>"
                         ),
                         "ok": connection_ok,
                         "severity": "critical",
@@ -1718,15 +1667,11 @@ class JellyfinServer(EmbyApiClient):
                         "docs_anchor": "version",
                         "tooltip": "Jellyfin 10.10+ required",
                         "explanation": (
-                            "<p><strong>What it checks:</strong> Jellyfin's reported version is at least "
-                            "10.10, the release that introduced the <code>SaveTrickplayWithMedia</code> "
-                            "code path this app depends on.</p>"
-                            "<p><strong>Why it matters:</strong> on Jellyfin 10.9 and earlier, trickplay "
-                            "is stored exclusively under <code>&lt;config&gt;/data/trickplay/</code> — "
-                            "where this app never writes. Published previews would sit on disk invisible "
-                            "forever.</p>"
-                            "<p><strong>How to fix:</strong> upgrade Jellyfin via your package manager "
-                            "or container image. Read-only check — there's no toggle here.</p>"
+                            "<p>This app needs Jellyfin 10.10 or newer. Jellyfin 10.10 added the setting that "
+                            "lets it read previews saved next to your videos.</p>"
+                            "<p>On Jellyfin 10.9 and older, Jellyfin only reads previews from "
+                            "<code>&lt;config&gt;/data/trickplay/</code>, so the previews this app saves never "
+                            "show. Update Jellyfin through your package manager or container image.</p>"
                         ),
                         "ok": version_ok,
                         "severity": "critical",
@@ -1781,7 +1726,7 @@ class JellyfinServer(EmbyApiClient):
             # Credits) — the "next scan" fallback doesn't apply here, so
             # saying "Activates on next scan" would contradict the red
             # critical row below.
-            plugin_mode = "Plugin required — not installed"
+            plugin_mode = "Plugin required: not installed"
         else:
             plugin_mode = "Activates on next scan"
         if plugin_installed:
@@ -1838,18 +1783,16 @@ class JellyfinServer(EmbyApiClient):
                 why.append(
                     "Plugin required because this server stores trickplay off the media "
                     "drive (in Jellyfin's data folder). Only the Media Preview Bridge "
-                    "plugin can register those tiles with the correct thumbnail count — "
+                    "plugin can register those tiles with the correct thumbnail count: "
                     "without it, scrubbing previews will not render. Install the plugin, "
                     "or turn off 'Store trickplay off the media drive' for this server."
                 )
             elif mode_a_library_names:
                 libs = ", ".join(mode_a_library_names)
                 why.append(
-                    f"Plugin required because scan-time extraction is disabled on: {libs}. "
-                    f"Without the plugin, this app's published tiles never get adopted by "
-                    f"Jellyfin and scrubbing previews will not render. Either install the "
-                    f"plugin (for instant activation) or re-enable scan-time extraction on "
-                    f"the listed libraries (Jellyfin will adopt our tiles on its next scan)."
+                    f"The plugin is required because scan-time extraction is off on: {libs}. "
+                    f"Without it, Jellyfin never picks up this app's previews. Install the "
+                    f"plugin, or turn scan-time extraction back on for those libraries."
                 )
             plugin_reason = " ".join(why) + (f" Probe: {probe_error}" if probe_error else "")
             plugin_current = "not installed"
@@ -1868,31 +1811,21 @@ class JellyfinServer(EmbyApiClient):
                     else "Optional plugin for instant preview activation"
                 ),
                 "explanation": (
-                    "<p><strong>What it is:</strong> the Media Preview Bridge plugin is a "
-                    "small Jellyfin plugin we publish alongside this app. When installed, "
-                    "it exposes an internal endpoint this app calls to register published "
-                    "previews directly with Jellyfin's trickplay manager — instantly, without "
-                    "waiting for a library scan.</p>"
-                    "<p><strong>How previews get activated:</strong></p>"
+                    "<p>The Media Preview Bridge plugin lets this app register each new preview with "
+                    "Jellyfin as soon as it is made.</p>"
                     "<ul>"
-                    "<li><strong>With the plugin installed:</strong> new previews appear in "
-                    "the player the moment generation completes. Near-zero latency.</li>"
-                    "<li><strong>Without the plugin:</strong> Jellyfin adopts our tiles on "
-                    "its next library scan (usually within minutes) or at worst on the 3 AM "
-                    "scheduled 'Refresh Trickplay Images' task. Fully functional — just slower.</li>"
+                    "<li>With the plugin, new previews appear in the player right after they are made.</li>"
+                    "<li>Without it, Jellyfin finds them at its next library scan, usually within minutes, "
+                    "or at the 3 AM task at the latest.</li>"
                     "</ul>"
-                    "<p><strong>When the plugin is required:</strong> if any library has "
-                    "<code>ExtractTrickplayImagesDuringLibraryScan</code> set to <em>false</em> "
-                    "(scan-time extraction disabled), plugin absence is a hard "
-                    "failure — nothing registers our tiles and the scrubber stays blank. "
-                    "Either install the plugin or enable scan-extraction on those libraries.</p>"
-                    "<p><strong>Install / uninstall:</strong> both require a Jellyfin restart "
-                    "(~30 seconds). Published tiles stay on disk either way — switching modes "
-                    "is non-destructive and reversible.</p>"
+                    "<p>The plugin is required when scan-time extraction is off in any library. Without it "
+                    "nothing registers the previews and none appear in the player. Install the plugin or turn "
+                    "scan-time extraction back on for those libraries.</p>"
+                    "<p>Installing or removing the plugin restarts Jellyfin (about 30 seconds). Existing "
+                    "previews stay on disk.</p>"
                     + (
-                        "<p><strong>Intro &amp; Credits:</strong> this server is set to receive intro and "
-                        "credits markers, and the plugin is the only route they have into Jellyfin. Without "
-                        "it the markers are decided and stored here, and wait.</p>"
+                        "<p>This server is set to receive Intro &amp; Credits markers, and the plugin is the "
+                        "only way they reach Jellyfin. Without it the markers are saved in this app and wait.</p>"
                         if markers_on
                         else ""
                     )
@@ -1994,7 +1927,7 @@ class JellyfinServer(EmbyApiClient):
                 folder_current = "wrong folder"
                 folder_reason = (
                     f"{config_folder!r} exists and is writable, but it doesn't look like "
-                    f"Jellyfin's config directory — none of '{data_marker}/', 'plugins/', 'config/' "
+                    f"Jellyfin's config directory: none of '{data_marker}/', 'plugins/', 'config/' "
                     "(or other standard Jellyfin files) are inside it. Point this at the folder "
                     "Jellyfin uses as its config dir (the one mounted into Jellyfin as /config, "
                     f"containing '{data_marker}/'), not a media folder or unrelated path."
@@ -2016,21 +1949,17 @@ class JellyfinServer(EmbyApiClient):
             "checks": [
                 {
                     "id": "config_folder_writable",
-                    "label": "Config dir mounted read-write & valid",
+                    "label": "Config folder mounted read-write and valid",
                     "docs_anchor": "jellyfin-config-folder",
-                    "tooltip": "Off-media writes trickplay into Jellyfin's config dir",
+                    "tooltip": "Previews saved off the media drive go into Jellyfin's config folder",
                     "explanation": (
-                        "<p><strong>Why:</strong> with 'Store trickplay off the media drive' on, "
-                        "this app writes tile sheets into Jellyfin's data folder "
-                        "(<code>&lt;config&gt;/data/trickplay/…</code>) instead of next to the media. "
-                        "That means Jellyfin's config dir must be bind-mounted into THIS container "
-                        "read-write, and the 'Jellyfin config folder' setting must point at that mount.</p>"
-                        "<p>This is a read-only probe — it checks the path (1) exists, (2) is writable "
-                        "(<code>os.access</code>), and (3) actually looks like Jellyfin's config dir "
-                        "(contains <code>data/</code>, <code>plugins/</code>, <code>config/</code>, or "
-                        "other standard Jellyfin files) so a wrong path is caught instead of silently "
-                        "writing tiles Jellyfin can't find. "
-                        "It never writes a test file.</p>"
+                        "<p>With Store trickplay off the media drive turned on, this app saves previews in "
+                        "Jellyfin's data folder (<code>&lt;config&gt;/data/trickplay/</code>) instead of next "
+                        "to the media. Jellyfin's config folder must be mounted read-write into this "
+                        "container, and the Jellyfin config folder setting must point at that mount.</p>"
+                        "<p>The check tests that the path exists, that this app can write to it, and that it "
+                        "looks like a Jellyfin config folder (it contains <code>data/</code>, "
+                        "<code>plugins/</code> or <code>config/</code>). It writes no test file.</p>"
                     ),
                     "ok": folder_ok,
                     "severity": "critical" if not folder_ok else "info",
@@ -2097,7 +2026,7 @@ class JellyfinServer(EmbyApiClient):
                     library_checks.append(
                         {
                             "id": f"{meta.get('check_id', flag)}:{lib_id}",
-                            "label": f"{lib_name or 'library'} — {label}",
+                            "label": f"{lib_name or 'library'}: {label}",
                             "docs_anchor": meta.get("docs_anchor", "library-settings"),
                             "tooltip": meta.get("tooltip", rationale),
                             # Rich-HTML multi-paragraph what/why/impact for
@@ -2146,9 +2075,9 @@ class JellyfinServer(EmbyApiClient):
                     "body": (
                         "Writes this app's tile geometry (TileWidth, TileHeight, Interval, "
                         "WidthResolutions) back to Jellyfin's server-wide TrickplayOptions so "
-                        "the scrubber renders the correct pixel range for each tile. "
+                        "previews show the correct part of each tile. "
                         "Existing admin-customised fields (like additional resolutions) are "
-                        "preserved. Non-destructive — no tiles are deleted and no restart is "
+                        "kept. No previews are deleted and no restart is "
                         "required. The change takes effect immediately for newly served previews."
                     ),
                 },
@@ -2162,27 +2091,18 @@ class JellyfinServer(EmbyApiClient):
             "checks": [
                 {
                     "id": "trickplay_geometry",
-                    "label": "Tile geometry matches adapter",
+                    "label": "Tile settings match this app",
                     "docs_anchor": "trickplay-options",
                     "tooltip": "Server tile geometry must match what this app writes",
                     "explanation": (
-                        "<p><strong>What it checks:</strong> Jellyfin's server-wide "
-                        "<code>TrickplayOptions</code> — tile width, tile height, frame interval, "
-                        "and resolution list — match the geometry this app uses when writing "
-                        "tile sheets.</p>"
-                        "<p><strong>Why it matters:</strong> Jellyfin synthesises the client-"
-                        "facing <code>TrickplayInfo</code> row from server-wide "
-                        "<code>TrickplayOptions</code> VERBATIM — not measured from the tile "
-                        "files themselves. A mismatch (e.g. server <code>TileWidth=8</code> vs "
-                        "app <code>10</code>) means Jellyfin tells the client to slice tiles "
-                        "at the wrong pixel coordinates. The preview loads, but renders "
-                        "wrong: stretched, sheared, or showing the wrong frame at each "
-                        "scrubber position.</p>"
-                        "<p><strong>What 'Sync options' does:</strong> rewrites only the "
-                        "fields we control (TileWidth, TileHeight, Interval, adds our width "
-                        "to WidthResolutions if missing) and POSTs the full config back. "
-                        "Admin-customised fields are preserved. No restart required; no "
-                        "tiles deleted.</p>"
+                        "<p>Jellyfin has server-wide trickplay settings: tile width, tile height, interval "
+                        "and the list of widths. They must match the previews this app makes.</p>"
+                        "<p>Jellyfin cuts each preview sheet using its own settings, not the sheet itself. "
+                        "If they differ from this app's (for example 8 tiles wide against 10), previews look "
+                        "stretched or show the wrong frame.</p>"
+                        "<p>Sync options changes only those settings and adds this app's width to the list if "
+                        "it is missing. Your other Jellyfin settings are kept, nothing restarts and no "
+                        "previews are deleted.</p>"
                     ),
                     "ok": server_ok,
                     "severity": "critical" if not server_ok else "info",
@@ -2211,7 +2131,7 @@ class JellyfinServer(EmbyApiClient):
         try:
             extraction_status = self.get_vendor_extraction_status()
         except Exception as exc:
-            logger.debug("Vendor-extraction status probe failed for {!r}: {}", self.name, exc)
+            logger.debug("Jellyfin preview-generation status probe failed for {!r}: {}", self.name, exc)
             extraction_status = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
             vendor_probe_ok = False
             vendor_probe_reason = f"Could not read library extraction state: {exc}"
@@ -2233,38 +2153,30 @@ class JellyfinServer(EmbyApiClient):
             vendor_fix_action = "disable"
             vendor_tooltip = "Stop Jellyfin running its own trickplay generation"
             vendor_why = (
-                "<p><strong>Why we recommend stopping it:</strong> the Media Preview "
-                "Bridge plugin registers this app's previews instantly, so letting "
-                "Jellyfin ALSO extract tiles during scans is pure duplicate CPU.</p>"
-                "<p><strong>What happens if you re-enable:</strong> Jellyfin starts "
-                "generating tiles during scans in parallel to this app's output. "
-                "Wasteful but non-destructive — both sets of tiles end up in the "
-                "same <code>.trickplay/</code> directory structure, and whichever "
-                "gets registered first wins.</p>"
+                "<p>Turn it off. The Media Preview Bridge plugin registers this app's previews "
+                "right away, so Jellyfin making its own during scans is duplicate CPU work. If you turn "
+                "it on again, both sets land in the same <code>.trickplay/</code> folders and whichever "
+                "registers first wins.</p>"
             )
             enable_body = (
-                "Re-enables Jellyfin's scan-time trickplay extraction "
-                "across all libraries. Jellyfin will generate its OWN "
-                "preview tiles in parallel to this app — duplicate CPU, "
-                "but no data loss. Useful only if you want Jellyfin to "
-                "take over preview generation and plan to stop using "
-                "this app for the affected libraries."
+                "Lets Jellyfin make its own previews during library scans again, in all libraries. "
+                "That is duplicate CPU work and loses no data. Only turn it on if you want Jellyfin "
+                "to take over previews and plan to stop using this app for those libraries."
             )
         else:
             vendor_recommended = "running (no Media Preview Bridge plugin)"
             vendor_fix_action = "enable"
-            vendor_tooltip = "Keep Jellyfin's scan-time extraction on — it's how Jellyfin picks up this app's previews"
+            vendor_tooltip = "Keep Jellyfin's scan-time extraction on: it's how Jellyfin picks up this app's previews"
             vendor_why = (
-                "<p><strong>Why we recommend keeping it on:</strong> the Media Preview "
-                "Bridge plugin isn't installed, so Jellyfin only picks up this app's "
-                "previews during a library scan with this setting on. Turning it off "
-                "leaves them unused until Jellyfin's daily 3 AM task. To stop Jellyfin's "
-                "own extraction, install the plugin first.</p>"
+                "<p>Keep it on. The Media Preview Bridge plugin isn't installed, so Jellyfin only picks "
+                "up this app's previews during a library scan with this setting on. With it off they "
+                "are unused until Jellyfin's 3 AM task. To stop Jellyfin's own extraction, install the "
+                "plugin first.</p>"
             )
             enable_body = (
-                "Turns Jellyfin's scan-time trickplay extraction on for "
-                "every library. Without the Media Preview Bridge plugin, this "
-                "is how Jellyfin picks up this app's previews on its next scan."
+                "Turns Jellyfin's scan-time trickplay extraction on for every library. Without the "
+                "Media Preview Bridge plugin, this is how Jellyfin picks up this app's previews at its "
+                "next scan."
             )
         vendor_actions: dict[str, Any] = {
             "enable": {
@@ -2281,18 +2193,15 @@ class JellyfinServer(EmbyApiClient):
                     "kind": "button",
                     "phrase": "",
                     "body": (
-                        "Stops Jellyfin running its own trickplay extraction "
-                        "during library scans across all libraries. "
-                        "Recommended when this app owns preview generation. "
-                        "Non-destructive — existing tiles stay on disk and "
-                        "continue to work."
+                        "Stops Jellyfin making its own trickplay previews during library scans, in all "
+                        "libraries. Existing previews are kept."
                     ),
                 },
             }
 
         return {
             "id": "vendor_extraction",
-            "title": "Vendor-side preview generation",
+            "title": "Jellyfin's own preview generation",
             "docs_anchor": "vendor-extraction",
             # Advisory only — the per-library rows carry the real
             # severity for this flag. When the probe itself fails we
@@ -2307,11 +2216,8 @@ class JellyfinServer(EmbyApiClient):
                     "docs_anchor": "vendor-extraction",
                     "tooltip": vendor_tooltip,
                     "explanation": (
-                        "<p><strong>What this controls:</strong> whether Jellyfin runs its own "
-                        "trickplay extraction during library scans across every configured "
-                        "library in one batch. This is a shortcut for flipping "
-                        "<code>ExtractTrickplayImagesDuringLibraryScan</code> + "
-                        "<code>SaveTrickplayWithMedia</code> on every library at once.</p>" + vendor_why
+                        "<p>Whether Jellyfin makes its own trickplay previews during library scans, set for "
+                        "every library at once.</p>" + vendor_why
                     ),
                     "ok": vendor_probe_ok,
                     "severity": "info",
@@ -2381,29 +2287,18 @@ class JellyfinServer(EmbyApiClient):
         """
         triggers_count = int(sched_state.get("triggers_count") or 0)
         task_state = (sched_state.get("state") or "").lower()
-        task_running_note = " (currently running — Jellyfin is mid-pass right now)" if task_state == "running" else ""
+        task_running_note = " (running now)" if task_state == "running" else ""
 
         sched_explanation_common = (
-            "<p><strong>What this task does:</strong> Jellyfin's built-in "
-            "<code>Generate Trickplay Images</code> scheduled task runs daily at 3 AM "
-            "by default. It walks every video in your libraries and creates trickplay "
-            "tiles (the scrub-bar previews) for any file that doesn't already have "
-            "them, using its own FFmpeg pass.</p>"
-            "<p><strong>How this app handles trickplay:</strong> when a webhook fires "
-            "(Sonarr/Radarr import), this app generates tiles to disk and tells "
-            "Jellyfin about them. The path depends on whether the Media Preview Bridge "
-            "plugin is installed:</p>"
+            "<p>Jellyfin's <code>Generate Trickplay Images</code> scheduled task runs daily at 3 AM by "
+            "default. It makes previews for every video that has none, with its own FFmpeg pass.</p>"
+            "<p>What this app needs from the task depends on the Media Preview Bridge plugin:</p>"
             "<ul>"
-            "<li><strong>With the plugin (Mode A):</strong> this app calls the plugin's "
-            "<code>/MediaPreviewBridge/Trickplay/{itemId}</code> endpoint, which writes "
-            "the trickplay row in Jellyfin's database directly. Registration is instant. "
-            "The scheduled daily task ends up scanning the same files Jellyfin already "
-            "knows about — wasted CPU and IO that also competes with library scans "
-            "(slower scans = longer retry windows when new files arrive).</li>"
-            "<li><strong>Without the plugin (Mode B):</strong> this app writes tiles to "
-            "disk and crosses its fingers. Jellyfin's only chance to discover them is "
-            "the daily scheduled task. Disabling it means tiles sit on disk forever "
-            "with no DB row — trickplay silently never appears in the player.</li>"
+            "<li>With the plugin, this app registers each new preview in Jellyfin as soon as it is made. "
+            "The daily task only repeats work and competes with library scans.</li>"
+            "<li>Without the plugin, the daily task is the only way Jellyfin learns about this app's "
+            "previews. If it is disabled, the files stay on disk and no previews appear in the "
+            "player.</li>"
             "</ul>"
         )
 
@@ -2419,15 +2314,10 @@ class JellyfinServer(EmbyApiClient):
                         "repeats the work. Recommend disabling it."
                     ),
                     "explanation": (
-                        sched_explanation_common + "<p><strong>Your setup:</strong> the Bridge plugin <em>is</em> "
-                        "installed, so disabling the daily task is safe — trickplay "
-                        "registration will continue to work instantly via the plugin's "
-                        "direct DB write. You'll free up CPU and your library scans will "
-                        "finish faster (which also shortens the retry window when new "
-                        "files arrive before Jellyfin has indexed them).</p>"
-                        "<p><strong>If you ever uninstall the plugin:</strong> re-enable "
-                        "this task — it becomes the only way Jellyfin discovers tiles this "
-                        "app published.</p>"
+                        sched_explanation_common + "<p>The Bridge plugin is installed, so you can disable the "
+                        "daily task. Previews are still registered right away, you free up CPU, and library "
+                        "scans finish faster.</p>"
+                        "<p>If you uninstall the plugin, enable the task again.</p>"
                     ),
                     "ok": False,
                     "severity": "recommended",
@@ -2451,13 +2341,10 @@ class JellyfinServer(EmbyApiClient):
                                 "phrase": "",
                                 "body": (
                                     "Clears all triggers on Jellyfin's daily "
-                                    "<code>Generate Trickplay Images</code> task. The task "
-                                    "will no longer auto-fire at 3 AM. You can still run it "
-                                    "manually from Jellyfin's Dashboard → Scheduled Tasks. "
-                                    "<br><br><strong>Why this is safe for you:</strong> the "
-                                    "Bridge plugin is installed, so this app registers "
-                                    "trickplay instantly — Jellyfin already knows about every "
-                                    "tile this app publishes."
+                                    "<code>Generate Trickplay Images</code> task, so it no longer runs at "
+                                    "3 AM. You can still run it from Jellyfin's Dashboard, Scheduled Tasks. "
+                                    "The Bridge plugin is installed, so Jellyfin already knows about every "
+                                    "preview this app made."
                                 ),
                             },
                         },
@@ -2468,10 +2355,10 @@ class JellyfinServer(EmbyApiClient):
                                 "kind": "button",
                                 "phrase": "",
                                 "body": (
-                                    "Restores the default daily 3 AM trigger on the "
-                                    "<code>Generate Trickplay Images</code> task. Useful if "
-                                    "you plan to uninstall the Bridge plugin or want a "
-                                    "safety-net pass that re-scans for missing tiles."
+                                    "Restores the daily 3 AM trigger on the "
+                                    "<code>Generate Trickplay Images</code> task. Use it if you plan to "
+                                    "uninstall the Bridge plugin, or to have Jellyfin check for missing "
+                                    "previews every night."
                                 ),
                             },
                         },
@@ -2484,11 +2371,10 @@ class JellyfinServer(EmbyApiClient):
                     "id": "scheduled_trickplay_task",
                     "label": "Jellyfin's daily 'Generate Trickplay Images' task",
                     "docs_anchor": "scheduled-trickplay",
-                    "tooltip": "Disabled — the Bridge plugin handles registration directly.",
+                    "tooltip": "Disabled: the Bridge plugin handles registration directly.",
                     "explanation": (
-                        sched_explanation_common + "<p><strong>Your setup:</strong> the Bridge plugin handles "
-                        "registration and the daily task is disabled. Optimal — no duplicate "
-                        "work, library scans aren't fighting an extra background pass.</p>"
+                        sched_explanation_common + "<p>The Bridge plugin registers previews and the daily task "
+                        "is disabled. That is the recommended setup: no duplicate work.</p>"
                     ),
                     "ok": True,
                     "severity": "info",
@@ -2506,9 +2392,8 @@ class JellyfinServer(EmbyApiClient):
                                 "kind": "button",
                                 "phrase": "",
                                 "body": (
-                                    "Restores the default daily 3 AM trigger. Useful if you "
-                                    "plan to uninstall the Bridge plugin and need Jellyfin's "
-                                    "scheduled task to take over registration."
+                                    "Restores the daily 3 AM trigger. Use it if you plan to uninstall the "
+                                    "Bridge plugin and need Jellyfin's task to register previews."
                                 ),
                             },
                         },
@@ -2523,17 +2408,12 @@ class JellyfinServer(EmbyApiClient):
                     "id": "scheduled_trickplay_task",
                     "label": "Jellyfin's daily 'Generate Trickplay Images' task",
                     "docs_anchor": "scheduled-trickplay",
-                    "tooltip": (
-                        "Keep enabled — without the Bridge plugin, this task is how Jellyfin "
-                        "discovers the tiles this app publishes."
-                    ),
+                    "tooltip": "Keep enabled: without the Bridge plugin, Jellyfin finds this app's previews through it",
                     "explanation": (
-                        sched_explanation_common + "<p><strong>Your setup:</strong> the Bridge plugin is NOT "
-                        "installed, so this task is the only way Jellyfin ever sees the "
-                        "tiles this app publishes. Keep it enabled.</p>"
-                        "<p><strong>Better alternative:</strong> install the Media Preview "
-                        "Bridge plugin (separate row in this card) for instant registration "
-                        "instead of waiting up to 24 hours for the daily pass to run.</p>"
+                        sched_explanation_common + "<p>The Bridge plugin is not installed, so this task is the "
+                        "only way Jellyfin learns about this app's previews. Keep it enabled.</p>"
+                        "<p>Installing the Media Preview Bridge plugin (see the plugin row) registers previews "
+                        "right away instead of up to 24 hours later.</p>"
                     ),
                     "ok": True,
                     "severity": "info",
@@ -2548,23 +2428,17 @@ class JellyfinServer(EmbyApiClient):
                     "id": "scheduled_trickplay_task",
                     "label": "Jellyfin's daily 'Generate Trickplay Images' task",
                     "docs_anchor": "scheduled-trickplay",
-                    "tooltip": (
-                        "Critical: without the Bridge plugin AND without this task running, "
-                        "Jellyfin will never see the tiles this app publishes."
-                    ),
+                    "tooltip": "Without the Bridge plugin and without this task, Jellyfin never sees this app's previews",
                     "explanation": (
-                        sched_explanation_common + "<p><strong>Your setup:</strong> the Bridge plugin is NOT "
-                        "installed AND the daily task has no triggers. Tiles this app "
-                        "publishes will sit on disk indefinitely with no Jellyfin DB row "
-                        "— trickplay never appears in the player.</p>"
-                        "<p><strong>Fix:</strong> either install the Bridge plugin "
-                        "(recommended — instant registration) or re-enable this task "
-                        "(slow — registration happens up to 24h after each new file).</p>"
+                        sched_explanation_common + "<p>The Bridge plugin is not installed and the daily task has "
+                        "no triggers, so no previews appear in the player.</p>"
+                        "<p>Install the Bridge plugin (previews register right away), or enable this task "
+                        "(previews register up to 24 hours after each new file).</p>"
                     ),
                     "ok": False,
                     "severity": "critical",
                     "current": "disabled (no triggers)",
-                    "recommended": "enabled (no Bridge plugin → this is the only registration path)",
+                    "recommended": "enabled (no Bridge plugin)",
                     # Mode B + no triggers: the fix is to re-enable.
                     "fix_action": "enable",
                     "actions": {
@@ -2575,10 +2449,9 @@ class JellyfinServer(EmbyApiClient):
                                 "kind": "button",
                                 "phrase": "",
                                 "body": (
-                                    "Restores the default daily 3 AM trigger. Without this "
-                                    "task AND without the Bridge plugin, Jellyfin has no way "
-                                    "to discover the tiles this app publishes — trickplay "
-                                    "never appears in the player."
+                                    "Restores the daily 3 AM trigger. Without this task and without the "
+                                    "Bridge plugin, Jellyfin never finds this app's previews and none appear "
+                                    "in the player."
                                 ),
                             },
                         },
@@ -2633,7 +2506,7 @@ class JellyfinServer(EmbyApiClient):
                     _record(
                         "install_plugin",
                         True,
-                        "queued — poll plugin status after restart (~30s)",
+                        "queued: poll plugin status after restart (~30s)",
                     )
                 else:
                     _record(
@@ -2663,7 +2536,7 @@ class JellyfinServer(EmbyApiClient):
 
         geometry_outcome = self.sync_trickplay_options()
         if geometry_outcome["ok"]:
-            _record("sync_trickplay_options", True, "server geometry matches adapter")
+            _record("sync_trickplay_options", True, "server tile settings match this app")
         else:
             _record(
                 "sync_trickplay_options",
@@ -2703,7 +2576,7 @@ class JellyfinServer(EmbyApiClient):
         try:
             folders = self._video_library_folders()
         except Exception as exc:
-            logger.debug("Vendor-extraction status probe failed for {!r}: {}", self.name, exc)
+            logger.debug("Jellyfin preview-generation status probe failed for {!r}: {}", self.name, exc)
             return {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
 
         extracting = stopped = 0

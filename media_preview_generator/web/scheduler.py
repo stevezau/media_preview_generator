@@ -121,7 +121,7 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
                 exc_info=True,
             )
         if effective:
-            logger.info("Quiet hours: processing paused (queue will fill until resume time)")
+            logger.info("Pause schedule: processing paused, jobs wait until it ends")
         elif drain:
             # Start the PENDING backlog the same way the manual/auto resume
             # paths do — otherwise jobs revived PENDING-while-paused at boot
@@ -130,7 +130,7 @@ def _quiet_hours_recompute_and_apply(*, drain: bool = True) -> None:
             from .routes.job_runner import resume_running_and_drain_pending
 
             resume_running_and_drain_pending()
-            logger.info("Quiet hours: processing resumed (queue draining)")
+            logger.info("Pause schedule ended: processing resumed")
     except Exception:
         logger.exception("Quiet-hours recompute hit an unexpected error")
 
@@ -869,7 +869,7 @@ def execute_scheduled_job(
 
         if not ignore_pause and get_settings_manager().processing_paused:
             logger.info(
-                "Schedule {} skipped — processing is currently paused (quiet hours / manual pause). "
+                "Schedule {} skipped: processing is currently paused (Pause schedule or Pause all). "
                 "It will fire again on its next normal tick.",
                 schedule_id,
             )
@@ -932,7 +932,7 @@ def execute_scheduled_job(
                 return
         except Exception:
             logger.exception(
-                "Could not check for resumable paused jobs for schedule {} — falling back "
+                "Could not check for resumable paused jobs for schedule {}: falling back "
                 "to spawning a new job (the previous paused one will need a manual resume).",
                 schedule_id,
             )
@@ -981,7 +981,7 @@ def execute_scheduled_job(
         except Exception:
             logger.exception(
                 "Scheduled 'recently added' scan {} could not run. "
-                "It will retry on its next scheduled tick — verify the target server is reachable and credentials are valid.",
+                "It will retry on its next scheduled tick: verify the target server is reachable and credentials are valid.",
                 schedule_id,
             )
         return
@@ -1052,7 +1052,7 @@ def _start_scheduled_previews_job(
     """
     if not manager.run_job_callback:
         logger.warning(
-            "Scheduled job {} fired but no job runner is wired up — this is an internal startup issue. "
+            "Scheduled job {} fired but no job runner is wired up: this is an internal startup issue. "
             "Restart the app; if it persists, please open an issue with the latest log lines.",
             schedule_id,
         )
@@ -1231,13 +1231,13 @@ class ScheduleManager:
             except (OSError, json.JSONDecodeError) as e:
                 backup_path = self._latest_schedules_backup()
                 bak_hint = (
-                    f" A backup is at {backup_path} — `mv` it to {self.schedules_file} and restart to recover."
+                    f" A backup is at {backup_path}: `mv` it to {self.schedules_file} and restart to recover."
                     if backup_path
                     else ""
                 )
                 logger.warning(
                     "Could not read saved schedules from {} ({}: {}).{}"
-                    " Starting with an empty schedule list — your existing schedules will reappear "
+                    " Starting with an empty schedule list: your existing schedules will reappear "
                     "if the file becomes readable; otherwise re-create them on the Schedules page.",
                     self.schedules_file,
                     type(e).__name__,
@@ -1430,9 +1430,7 @@ class ScheduleManager:
             return {
                 "status": "no_backup",
                 "message": (
-                    "Found backup file(s) but none were readable. "
-                    "Most likely the same chown event that broke schedules.json also "
-                    "affected the most recent backup(s) — see attempts for details."
+                    "Backups exist but none could be read. Check the file ownership of schedules.json and its backups."
                 ),
                 "primary_error": primary,
                 "attempts": attempts,
@@ -1462,7 +1460,7 @@ class ScheduleManager:
                 "error": f"{type(exc).__name__}: {exc}",
                 "recovery_hint": (
                     "Could not write the restored file. The config directory may not be "
-                    "writable by the running process — fix ownership on the host."
+                    "writable by the running process: fix ownership on the host."
                 ),
             }
         # Best-effort chown so a future load isn't blocked by the same issue
@@ -1478,7 +1476,7 @@ class ScheduleManager:
             chown_result["error"] = f"{type(exc).__name__}: {exc}"
             chown_result["hint"] = (
                 f"Could not chown the restored file to {os.getuid()}:{os.getgid()} "
-                "(typical in unprivileged containers). The restore still wrote successfully — "
+                "(typical in unprivileged containers). The restore still wrote successfully: "
                 "if the next load fails, run `chown` on the host."
             )
 
@@ -1651,7 +1649,7 @@ class ScheduleManager:
         except OSError as e:
             logger.error(
                 "Could not save schedules to {} ({}: {}). "
-                "Your changes are still active in memory but won't survive a restart — "
+                "Your changes are still active in memory but won't survive a restart: "
                 "check that the config directory is writable (Docker: confirm the volume mount permissions and PUID/PGID).",
                 self.schedules_file,
                 type(e).__name__,
@@ -1693,7 +1691,7 @@ class ScheduleManager:
         """Handle job execution error."""
         logger.error(
             "Scheduled job {} raised an error: {}. "
-            "It will retry on its next scheduled tick — see earlier log lines for the underlying cause.",
+            "It will retry on its next scheduled tick: see earlier log lines for the underlying cause.",
             event.job_id,
             event.exception,
         )
@@ -1702,7 +1700,7 @@ class ScheduleManager:
         """Handle missed job."""
         logger.warning(
             "Scheduled job {} did not run on time and was skipped. "
-            "This usually means the app was offline when the schedule fired — "
+            "This usually means the app was offline when the schedule fired: "
             "it will run normally on the next scheduled tick.",
             event.job_id,
         )

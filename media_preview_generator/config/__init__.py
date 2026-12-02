@@ -255,13 +255,13 @@ def resolve_frame_interval(server_output: dict | None) -> int:
 
 def show_docker_help():
     """Show help message pointing users to the web UI for configuration."""
-    logger.info("🐳 Docker Environment Detected")
+    logger.info("Docker environment detected")
     logger.info("=" * 80)
     logger.info("")
     logger.info("Configuration is managed through the web UI (Settings page).")
     logger.info("Open http://<host>:<port> in your browser to get started.")
     logger.info("")
-    logger.info("📋 One-time seed environment variables (applied on first startup):")
+    logger.info("One-time seed environment variables (applied on first startup):")
     logger.info("")
     logger.info("  PLEX_URL                    Plex server URL (e.g., http://localhost:32400)")
     logger.info("  PLEX_TOKEN                  Plex authentication token")
@@ -273,7 +273,7 @@ def show_docker_help():
     logger.info("  These are migrated into settings.json on first run and")
     logger.info("  ignored afterwards. Use the web UI to change them.")
     logger.info("")
-    logger.info("📋 Infrastructure environment variables (always active):")
+    logger.info("Infrastructure environment variables (always active):")
     logger.info("")
     logger.info("  CONFIG_DIR                  Config directory (default: /config)")
     logger.info("  WEB_PORT                    Web UI port (default: 8080)")
@@ -601,35 +601,36 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
             logger.error(
                 "FFmpeg is installed but failed to run (it returned an error after {:.1f}s). "
                 "Without a working FFmpeg this app can't generate any previews. "
-                "Try running 'ffmpeg -version' on the host or inside the container — if that also fails, your "
-                "FFmpeg install is broken (re-install or rebuild the container). FFmpeg's own error output: {}",
+                "Run 'ffmpeg -version' in the container. If that also fails, FFmpeg is broken: rebuild the "
+                "container. FFmpeg's own error output: {}",
                 _ffmpeg_elapsed,
                 (result.stderr or "").strip()[:500] or "(no error output)",
             )
             if result.stdout:
                 logger.debug("FFmpeg stdout: {}", result.stdout.strip()[:500])
-            validation_errors.append("FFmpeg found but not working properly")
+            validation_errors.append(
+                "FFmpeg is installed but failed a test run. Run 'ffmpeg -version' in the container to see why."
+            )
         else:
             version_line = result.stdout.split("\n")[0].strip() if result.stdout else "unknown"
             logger.debug("FFmpeg: {} (checked in {:.1f}s)", version_line, _ffmpeg_elapsed)
     except subprocess.TimeoutExpired:
         logger.error(
             "FFmpeg didn't respond within 30 seconds when asked for its version (binary at {}). "
-            "This usually means FFmpeg is hung or the binary is corrupt. The app cannot generate previews until "
-            "this is fixed — try running 'ffmpeg -version' manually; if it also hangs, re-install FFmpeg or "
-            "rebuild the container.",
+            "FFmpeg is hung or the binary is corrupt. This app can't make previews until it works. Run "
+            "'ffmpeg -version' in the container, and rebuild the container if that also hangs.",
             ffmpeg_path,
         )
-        validation_errors.append("FFmpeg found but cannot execute properly")
+        validation_errors.append("FFmpeg didn't answer within 30 seconds. Run 'ffmpeg -version' in the container.")
     except OSError as exc:
         logger.error(
-            "Could not run FFmpeg at {}: {}. This is usually a permission problem (the binary isn't executable) "
-            "or a missing system library. The app cannot generate previews until FFmpeg works — fix the binary "
-            "permissions (chmod +x) or rebuild the container.",
+            "Couldn't run FFmpeg at {}: {}. The binary is probably not executable or a system library is "
+            "missing. This app can't make previews until FFmpeg works: fix the binary's permissions or rebuild "
+            "the container.",
             ffmpeg_path,
             exc,
         )
-        validation_errors.append("FFmpeg found but cannot execute properly")
+        validation_errors.append(f"FFmpeg at {ffmpeg_path} could not be run: {exc}")
 
     # Plex validation only applies when the user actually has a Plex server.
     # An Emby/Jellyfin-only install has no Plex entry in media_servers and would
@@ -663,7 +664,7 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     # Handle missing parameters (show help)
     if missing_params:
         if log_validation_errors:
-            logger.error("❌ Configuration Error: Missing required parameters:")
+            logger.error("Configuration error. Required settings are missing:")
             for i, error_msg in enumerate(missing_params, 1):
                 logger.error("   {}. {}", i, error_msg)
             logger.info("")
@@ -671,16 +672,14 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
             if is_docker_environment():
                 show_docker_help()
             else:
-                logger.info(
-                    "💡 Open the web UI at http://localhost:8080 and complete the setup wizard to configure these settings."
-                )
+                logger.info("Open the web UI at http://localhost:8080 and finish the setup wizard to set these.")
 
         raise ConfigValidationError(missing_params)
 
     # Handle validation errors (standard error messages)
     if validation_errors:
         if log_validation_errors:
-            logger.error("❌ Configuration Error:")
+            logger.error("Configuration error:")
             for i, error_msg in enumerate(validation_errors, 1):
                 logger.error("   {}. {}", i, error_msg)
         raise ConfigValidationError(validation_errors)
@@ -688,10 +687,8 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
     # No worker here or on a node — not fatal; jobs will stay pending until the
     # user adds workers.  Log a visible warning so it's obvious in the container log.
     if no_workers and not node_workers:
-        logger.warning(
-            "⚠️  No GPU or CPU workers, here or on a node — jobs will remain pending until workers are configured."
-        )
-        logger.info("💡 Open the Settings page in the web UI to add GPU or CPU workers.")
+        logger.warning("No GPU or CPU workers here or on a node. Jobs stay pending until you add workers.")
+        logger.info("Add GPU or CPU workers under Settings, Workers.")
 
     config = Config(
         plex_url=plex_url,

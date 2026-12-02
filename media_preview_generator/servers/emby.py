@@ -119,7 +119,7 @@ class EmbyServer(EmbyApiClient):
                     return item_id
         except Exception as exc:
             logger.debug(
-                "Emby exact-Path lookup failed for {!r}: {} — falling back to public API",
+                "Emby exact-Path lookup failed for {!r}: {}: falling back to public API",
                 remote_path,
                 exc,
             )
@@ -432,7 +432,7 @@ class EmbyServer(EmbyApiClient):
         try:
             folders = self._video_library_folders()
         except Exception as exc:
-            logger.debug("Vendor-extraction status probe failed for {!r}: {}", self.name, exc)
+            logger.debug("Emby preview-generation status probe failed for {!r}: {}", self.name, exc)
             return {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
 
         extracting = stopped = 0
@@ -482,26 +482,22 @@ class EmbyServer(EmbyApiClient):
             "Skip Emby's own trickplay generation",
             False,
             "recommended",
-            "When this app owns trickplay, Emby's scan-time extraction is wasted CPU and "
-            "produces duplicate output. Off = let this app do it; on = Emby also burns CPU.",
+            "This app makes the previews, so Emby making its own during scans is duplicate work and extra CPU.",
         ),
         (
             "ExtractChapterImagesDuringLibraryScan",
             "Skip Emby's chapter-image extraction",
             False,
             "recommended",
-            "Older Emby's preview-thumbnail mechanism. We don't write chapter images, so "
-            "leaving this on means Emby generates them every scan with no display impact "
-            "from anything this app publishes.",
+            "This app doesn't use chapter images, so leaving this on makes Emby spend CPU on them every scan.",
         ),
         (
             "EnableRealtimeMonitor",
             "Auto-detect new files (real-time monitoring)",
             True,
             "recommended",
-            "Without this, new files added by Sonarr/Radarr only get noticed on Emby's "
-            "next manual scan or a webhook nudge — the 'not in library yet' status hangs "
-            "around longer than it needs to.",
+            "Without this, new files from Sonarr or Radarr are only noticed at Emby's next scan, so they stay "
+            '"not in library yet" longer.',
         ),
     )
 
@@ -565,88 +561,62 @@ class EmbyServer(EmbyApiClient):
                 )
         return issues
 
-    # Per-flag UX metadata. Every Emby flag flip is reversible (sidecars
-    # aren't deleted by any change), so confirm.kind is always "button"
-    # and the body explains what the action does + what it costs.
+    # Turning these on or off deletes nothing, so every confirm is a plain button.
     _FLAG_METADATA: dict[str, dict[str, Any]] = {
         "ExtractTrickplayImagesDuringLibraryScan": {
             "check_id": "scan_extraction",
             "docs_anchor": "scan-extraction",
-            "tooltip": "Emby's own scan-time trickplay generation",
+            "tooltip": "Emby's own preview generation during library scans",
             "explanation": (
-                "<p><strong>What it does:</strong> on Emby 4.8+, controls whether Emby generates "
-                "its own trickplay tiles during library scans.</p>"
-                "<p><strong>Why we recommend off:</strong> this app owns preview generation "
-                "(GPU-accelerated, HDR-aware, with frame-reuse caching). Letting Emby also "
-                "extract tiles during scans is pure duplicate CPU — both sets land in the same "
-                "place and whichever registers first wins, but you've burned twice the work.</p>"
-                "<p><strong>What happens if you enable it:</strong> Emby starts generating its own "
-                "trickplay tiles on every scan in parallel to this app. Nothing breaks, but scans "
-                "get longer and CPU usage during scans roughly doubles.</p>"
+                "<p>On Emby 4.8 and newer, this decides whether Emby makes its own trickplay previews while "
+                "it scans a library.</p>"
+                "<p>Turn it off. This app makes the previews, so Emby's copy is duplicate work that roughly "
+                "doubles CPU use during scans.</p>"
             ),
             "enable_body": (
-                "Re-enables Emby's scan-time trickplay generation. Emby will generate its OWN "
-                "preview tiles in parallel to this app on every library scan — duplicate work, "
-                "but nothing is deleted. Useful only if you plan to stop using this app for "
-                "Emby previews."
+                "Emby will make its own previews on every library scan, in addition to this app's. Nothing "
+                "is deleted. Only turn this on if you plan to stop using this app for Emby previews."
             ),
             "disable_body": (
-                "Stops Emby from generating its own trickplay tiles during library scans. "
-                "This app keeps publishing previews the same way — Emby just stops doing "
-                "duplicate work. Non-destructive and reversible."
+                "Emby will stop making its own previews during library scans. This app keeps saving previews as before."
             ),
         },
         "ExtractChapterImagesDuringLibraryScan": {
             "check_id": "chapter_extraction",
             "docs_anchor": "chapter-extraction",
-            "tooltip": "Emby's older chapter-image preview pipeline",
+            "tooltip": "Emby's chapter images during library scans",
             "explanation": (
-                "<p><strong>What it does:</strong> generates chapter-image thumbnails during "
-                "library scans — the preview mechanism Emby used before 4.8 introduced "
-                "trickplay tiles.</p>"
-                "<p><strong>Why we recommend off:</strong> chapter images aren't what this app "
-                "publishes (we write trickplay tiles). Leaving chapter-image extraction on means "
-                "Emby burns CPU during every scan generating thumbnails nothing in this pipeline "
-                "reads or displays.</p>"
-                "<p><strong>What happens if you enable it:</strong> Emby generates chapter images "
-                "during scans. They don't replace or conflict with this app's trickplay tiles — "
-                "just wasted CPU. Reversible any time.</p>"
+                "<p>Emby makes chapter images while it scans a library. This is the older way Emby made "
+                "previews, before trickplay in 4.8.</p>"
+                "<p>Turn it off. This app doesn't use chapter images, so the scan spends CPU on images "
+                "nothing displays.</p>"
             ),
             "enable_body": (
-                "Re-enables Emby's chapter-image extraction during library scans. Legacy Emby "
-                "preview mechanism; doesn't affect trickplay tiles this app publishes. Just "
-                "costs CPU during scans."
+                "Emby will make chapter images during library scans again. This doesn't affect this app's "
+                "previews and costs CPU during scans."
             ),
             "disable_body": (
-                "Stops Emby generating chapter-image thumbnails during scans. This app's "
-                "trickplay tiles aren't affected — they're a separate mechanism. Non-destructive "
-                "and reversible."
+                "Emby will stop making chapter images during scans. This app's previews are not affected."
             ),
         },
         "EnableRealtimeMonitor": {
             "check_id": "realtime_monitor",
             "docs_anchor": "realtime-monitor",
-            "tooltip": "Auto-detect new files (real-time monitoring)",
+            "tooltip": "Emby watches library folders for new files",
             "explanation": (
-                "<p><strong>What it does:</strong> tells Emby to watch the library's folder tree "
-                "for filesystem changes (new files, moves, renames) and pick them up "
-                "immediately instead of waiting for the next scheduled scan.</p>"
-                "<p><strong>Why we recommend on:</strong> Sonarr/Radarr imports a file → Emby "
-                "notices within seconds → this app's webhook fires → preview gets generated and "
-                "published, total latency in seconds. Off means everything stalls until the next "
-                "scheduled scan or a webhook nudge from this app.</p>"
-                "<p><strong>What happens if you disable it:</strong> new files won't show up in "
-                "Emby — or trigger preview generation — until a manual scan runs. Non-destructive; "
-                "re-enabling any time restores the instant-notification flow.</p>"
+                "<p>Emby watches the library's folders and picks up new, moved and renamed files right "
+                "away instead of waiting for the next scheduled scan.</p>"
+                "<p>Turn it on. With it on, a file imported by Sonarr or Radarr shows up in Emby within "
+                "seconds and this app can make its preview right after. With it off, both wait for the next "
+                "scan.</p>"
             ),
             "enable_body": (
-                "Emby will watch the library folders and auto-detect new files instantly. "
-                "Recommended for fast preview generation after Sonarr/Radarr imports."
+                "Emby will watch the library folders and detect new files right away, so previews start "
+                "sooner after a Sonarr or Radarr import."
             ),
             "disable_body": (
-                "Emby will stop watching the filesystem for new files. New episodes/movies "
-                "imported by Sonarr/Radarr won't show up in Emby — or trigger preview "
-                "generation — until a manual scan runs. Reversible any time."
+                "Emby will stop watching for new files. Files imported by Sonarr or Radarr won't show up in "
+                "Emby, or get previews, until a manual scan runs."
             ),
         },
     }
@@ -791,18 +761,13 @@ class EmbyServer(EmbyApiClient):
                         "id": "reachable",
                         "label": "Emby reachable",
                         "docs_anchor": "connection",
-                        "tooltip": "Server is reachable and responds to API calls",
+                        "tooltip": "This app can reach Emby and Emby accepted the credentials",
                         "explanation": (
-                            "<p><strong>What it checks:</strong> this app sent a GET to "
-                            "<code>/System/Info</code> on the configured Emby URL and got back a "
-                            "successful JSON response.</p>"
-                            "<p><strong>Why it matters:</strong> every downstream check depends "
-                            "on talking to Emby. If this fails, the rest of the card is "
-                            "meaningless.</p>"
-                            "<p><strong>Common causes when it fails:</strong> wrong URL (e.g. "
-                            "<code>localhost</code> from inside this container), expired API "
-                            "key, Emby restarting, or a network issue. Read-only check — fix "
-                            "the URL/credentials in the General tab.</p>"
+                            "<p>This app asked Emby for its system information and got an answer. Every other "
+                            "check on this card depends on it.</p>"
+                            "<p>If it fails, check the URL (<code>localhost</code> inside this container is "
+                            "the container itself, so use the host's IP), that the API key is still valid, "
+                            "and that Emby is running. Fix them in Edit server, Connection tab.</p>"
                         ),
                         "ok": connection_ok,
                         "severity": "critical",
@@ -828,17 +793,10 @@ class EmbyServer(EmbyApiClient):
                         "id": "server_version",
                         "label": f"Emby {version_value}" if version_value else "Emby version",
                         "docs_anchor": "version",
-                        "tooltip": "Informational — any recent Emby release works",
+                        "tooltip": "Any recent Emby release works",
                         "explanation": (
-                            "<p><strong>What it reports:</strong> Emby's self-reported version "
-                            "from <code>/System/Info</code>.</p>"
-                            "<p><strong>Why it's informational:</strong> Emby's sidecar BIF "
-                            "auto-discovery (how this app's previews become visible) works by "
-                            "filename convention — no minimum-version gate. Any recent Emby "
-                            "release supports it out of the box.</p>"
-                            "<p><strong>When it would matter:</strong> if Emby ever ships a "
-                            "major version that breaks sidecar discovery, this row will surface "
-                            "the version and recommend an action. Read-only check.</p>"
+                            "<p>The version Emby reports. Any recent release works with this app, so there is "
+                            "nothing to set.</p>"
                         ),
                         "ok": True,
                         "severity": "info",
@@ -936,7 +894,7 @@ class EmbyServer(EmbyApiClient):
                     library_checks.append(
                         {
                             "id": f"{meta.get('check_id', flag)}:{lib_id}",
-                            "label": f"{lib_name or 'library'} — {label}",
+                            "label": f"{lib_name or 'library'}: {label}",
                             "docs_anchor": meta.get("docs_anchor", "library-settings"),
                             "tooltip": meta.get("tooltip", rationale),
                             "explanation": meta.get("explanation")
@@ -960,19 +918,14 @@ class EmbyServer(EmbyApiClient):
             library_checks.append(
                 {
                     "id": "trickplay_flag_unavailable",
-                    "label": "Trickplay extraction toggle not available",
+                    "label": "Emby's trickplay setting is not available",
                     "docs_anchor": "library-settings",
                     "tooltip": "This Emby version is older than 4.8",
                     "explanation": (
-                        "<p><strong>What this means:</strong> the per-library "
-                        "<code>ExtractTrickplayImagesDuringLibraryScan</code> flag "
-                        "was added in Emby 4.8. Older versions don't expose it, so "
-                        "this app can't toggle Emby's scan-time trickplay extraction "
-                        "for you.</p>"
-                        "<p><strong>Impact:</strong> sidecar BIF previews this app "
-                        "publishes still work — Emby auto-discovers them by filename "
-                        "convention regardless of version. Upgrade to Emby 4.8+ if "
-                        "you want the toggle exposed here.</p>"
+                        "<p>Emby added the per-library setting for making trickplay previews during scans in "
+                        "4.8. This Emby is older, so this app can't change that setting.</p>"
+                        "<p>Previews this app saves still work on any Emby version. Update to Emby 4.8 or newer "
+                        "to manage the setting here.</p>"
                     ),
                     "ok": True,
                     "severity": "info",
@@ -1002,14 +955,14 @@ class EmbyServer(EmbyApiClient):
         try:
             extraction_status = self.get_vendor_extraction_status()
         except Exception as exc:
-            logger.debug("Vendor-extraction status probe failed for {!r}: {}", self.name, exc)
+            logger.debug("Emby preview-generation status probe failed for {!r}: {}", self.name, exc)
             extraction_status = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
         stopped = extraction_status.get("stopped_count", 0)
         extracting = extraction_status.get("extracting_count", 0)
         vendor_current = f"stopped on {stopped}/{stopped + extracting}" if (stopped + extracting) else "unknown"
         return {
             "id": "vendor_extraction",
-            "title": "Vendor-side preview generation",
+            "title": "Emby's own preview generation",
             "docs_anchor": "vendor-extraction",
             "ok": True,
             "severity": "info",
@@ -1020,17 +973,9 @@ class EmbyServer(EmbyApiClient):
                     "docs_anchor": "vendor-extraction",
                     "tooltip": "Stop Emby running its own preview extraction",
                     "explanation": (
-                        "<p><strong>What this controls:</strong> a server-wide shortcut for "
-                        "disabling Emby's own preview extraction (trickplay + chapter images) "
-                        "across every configured library in one batch.</p>"
-                        "<p><strong>Why we recommend stopping it:</strong> this app handles "
-                        "preview generation end-to-end (GPU-accelerated, HDR-aware, frame-"
-                        "reuse caching). Letting Emby ALSO extract during scans is "
-                        "duplicate CPU — both sets of images land in the same place, but "
-                        "you've burned twice the work.</p>"
-                        "<p><strong>What happens if you re-enable:</strong> Emby starts "
-                        "extracting its own preview images during library scans in parallel "
-                        "to this app. Wasteful but non-destructive.</p>"
+                        "<p>Stops Emby from making its own previews (trickplay and chapter images) while it "
+                        "scans, in every library at once.</p>"
+                        "<p>Turn it off. This app makes the previews, so Emby's copy is duplicate CPU work.</p>"
                     ),
                     "ok": True,
                     "severity": "info",
@@ -1044,11 +989,8 @@ class EmbyServer(EmbyApiClient):
                                 "kind": "button",
                                 "phrase": "",
                                 "body": (
-                                    "Stops Emby running its own trickplay + chapter-image "
-                                    "extraction during library scans across all libraries. "
-                                    "Recommended when this app owns preview generation. "
-                                    "Non-destructive — existing previews stay on disk and "
-                                    "continue to work."
+                                    "Stops Emby making its own trickplay previews and chapter images during "
+                                    "library scans, in all libraries. Existing previews are kept."
                                 ),
                             },
                         },
@@ -1059,11 +1001,9 @@ class EmbyServer(EmbyApiClient):
                                 "kind": "button",
                                 "phrase": "",
                                 "body": (
-                                    "Re-enables Emby's scan-time preview extraction across "
-                                    "all libraries. Emby will generate its OWN preview "
-                                    "images in parallel to this app — duplicate CPU, no "
-                                    "data loss. Useful only if you plan to stop using this "
-                                    "app for Emby previews."
+                                    "Lets Emby make its own previews during library scans again, in all "
+                                    "libraries. That is duplicate CPU work and loses no data. Only turn it on "
+                                    "if you plan to stop using this app for Emby previews."
                                 ),
                             },
                         },
@@ -1093,17 +1033,10 @@ class EmbyServer(EmbyApiClient):
         triggers_count = int(sched_state.get("triggers_count") or 0)
         task_running = (sched_state.get("state") or "").lower() == "running"
         sched_explanation = (
-            "<p><strong>What this task does:</strong> Emby's built-in "
-            "<code>Generate Trickplay Images</code> scheduled task scans every video "
-            "in your libraries and ingests sidecar trickplay tiles (the ones this app "
-            "publishes) into Emby's database so the player can serve them.</p>"
-            "<p><strong>Why it matters on Emby:</strong> unlike Jellyfin (which has a "
-            "Bridge-plugin path for instant registration), Emby's only registration "
-            "path is this scheduled task. This app writes the tile files next to your "
-            "media; Emby's daily task discovers them and wires them up. Disable the "
-            "task and tiles sit on disk indefinitely — trickplay never appears in the "
-            "player.</p>"
-            "<p><strong>Recommendation:</strong> keep this enabled on Emby.</p>"
+            "<p>Emby's <code>Generate Trickplay Images</code> scheduled task finds the preview files this "
+            "app saves next to your videos and adds them to Emby, so the player can show them.</p>"
+            "<p>Keep it enabled. It is the only way Emby learns about this app's previews. If it is "
+            "disabled, the files stay on disk and no previews appear in the player.</p>"
         )
         if triggers_count > 0:
             running_note = " (currently running)" if task_running else ""
@@ -1111,7 +1044,7 @@ class EmbyServer(EmbyApiClient):
                 "id": "scheduled_trickplay_task",
                 "label": "Emby's daily 'Generate Trickplay Images' task",
                 "docs_anchor": "scheduled-trickplay",
-                "tooltip": "Keep enabled — Emby's only path to register the tiles this app publishes.",
+                "tooltip": "Keep enabled: Emby finds this app's previews through it",
                 "explanation": sched_explanation,
                 "ok": True,
                 "severity": "info",
@@ -1128,19 +1061,15 @@ class EmbyServer(EmbyApiClient):
                 "id": "scheduled_trickplay_task",
                 "label": "Emby's daily 'Generate Trickplay Images' task",
                 "docs_anchor": "scheduled-trickplay",
-                "tooltip": (
-                    "Critical: Emby has no other way to discover the tiles this app "
-                    "publishes — trickplay will never appear in the player."
-                ),
+                "tooltip": "Keep this on. Without it Emby never shows this app's previews.",
                 "explanation": (
-                    sched_explanation + "<p><strong>Your setup:</strong> the task has no triggers. Tiles "
-                    "this app publishes will never be registered. Re-enable the task in "
-                    "Emby → Dashboard → Scheduled Tasks.</p>"
+                    sched_explanation + "<p>The task has no triggers, so Emby never finds this app's previews. "
+                    "Turn it back on here, or in Emby under Dashboard, Scheduled Tasks.</p>"
                 ),
                 "ok": False,
                 "severity": "critical",
                 "current": "disabled (no triggers)",
-                "recommended": "enabled (Emby has no other registration path)",
+                "recommended": "enabled",
                 # Recommended fix on Emby = re-enable. Without the
                 # explicit hint, the JS direction-picker would treat
                 # the string ``recommended`` as truthy and pick the
@@ -1155,9 +1084,8 @@ class EmbyServer(EmbyApiClient):
                             "kind": "button",
                             "phrase": "",
                             "body": (
-                                "Restores the default daily 3 AM trigger. Without this "
-                                "task running, Emby will never discover the tiles this "
-                                "app publishes — trickplay will not appear in the player."
+                                "Restores the daily 3 AM trigger. Without it Emby never finds this "
+                                "app's previews, and none appear in the player."
                             ),
                         },
                     },

@@ -123,7 +123,7 @@ def _title(raw: dict[str, Any]) -> str:
     season = raw.get("ParentIndexNumber")
     number = raw.get("IndexNumber")
     if series and season is not None and number is not None:
-        return f"{series} – S{season:02d}E{number:02d} – {name}"
+        return f"{series} S{season:02d}E{number:02d}: {name}"
     return name
 
 

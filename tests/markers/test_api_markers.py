@@ -111,7 +111,7 @@ def _secret_free(resp):
 def test_status_for_an_unknown_server_is_404(client, servers):
     resp = client.get("/api/markers/servers/nope/status", headers=_api_headers())
     assert resp.status_code == 404
-    assert resp.get_json() == {"error": "server not found"}
+    assert resp.get_json() == {"error": "Server not found. Check the Servers page."}
 
 
 @pytest.mark.parametrize(
@@ -681,7 +681,7 @@ def test_season_payload_never_carries_the_servers_credentials(client, servers, m
 
 @pytest.mark.parametrize(
     ("relative", "error"),
-    [("../secret.mkv", "Path is not a file inside any server library"), ("movies/Film/Film.mkv", "Not a TV episode")],
+    [("../secret.mkv", "That path isn't a file in any server library."), ("movies/Film/Film.mkv", "Not a TV episode")],
 )
 def test_season_refuses_other_paths(client, servers, media, season_calls, relative, error):
     resp = client.get("/api/markers/season", query_string={"path": str(media / relative)}, headers=_api_headers())
@@ -691,7 +691,7 @@ def test_season_refuses_other_paths(client, servers, media, season_calls, relati
 
 def test_season_without_a_path_is_400(client, servers, season_calls):
     resp = client.get("/api/markers/season", headers=_api_headers())
-    assert (resp.status_code, resp.get_json()) == (400, {"error": "Path is not a file inside any server library"})
+    assert (resp.status_code, resp.get_json()) == (400, {"error": "That path isn't a file in any server library."})
     assert season_calls == []
 
 
@@ -726,8 +726,8 @@ def test_season_publish_queues_a_normal_priority_job_for_the_seasons_episodes(cl
     ("body", "error"),
     [
         ({"path": "MOVIE"}, "Not a TV episode"),
-        ({"path": "SECRET"}, "Path is not a file inside any server library"),
-        ({}, "Path is not a file inside any server library"),
+        ({"path": "SECRET"}, "That path isn't a file in any server library."),
+        ({}, "That path isn't a file in any server library."),
         ([1], "The request body must be a JSON object with a path"),
     ],
     ids=["movie", "outside-libraries", "no-path", "not-an-object"],

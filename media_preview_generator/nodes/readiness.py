@@ -119,7 +119,7 @@ def _connection(
     if view.state == STATE_DISABLED:
         row = _row(
             "node_disabled",
-            "Turned off — no work is sent",
+            "Turned off: no work is sent",
             severity=INFO,
             ok=False,
             explanation="Nothing is checked or sent to it until you turn it on.",
@@ -185,7 +185,7 @@ def _connection(
         rows.append(
             _row(
                 "node_duplicate",
-                "Added twice — remove one",
+                "Added twice: remove one",
                 severity=CRITICAL,
                 ok=False,
                 explanation="The same machine is added at two addresses. This app sends this one nothing, or the "

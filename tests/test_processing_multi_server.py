@@ -1534,7 +1534,7 @@ class TestCrossServerBifReuse:
 
         canonical_path = str(tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv")
         why = [line.rstrip("\n") for line in lines if line.startswith("Needs a new preview:")]
-        assert why == [f"Needs a new preview: {canonical_path} — {reason}"], lines
+        assert why == [f"Needs a new preview: {canonical_path}. {reason}"], lines
 
 
 class TestPartialFailureIsolation:
@@ -2617,7 +2617,7 @@ class TestSummariseResults:
 
         results = [self._result(PublisherStatus.SKIPPED_NOT_INDEXED)]
         msg = _summarise_results(results, MultiServerStatus.SKIPPED_NOT_INDEXED)
-        assert msg == "Waiting for 1 server to scan / analyse the file"
+        assert msg == "Waiting for 1 server to scan and analyze the file"
         assert "publisher" not in msg.lower()
 
     def test_no_publisher_jargon_in_any_branch(self):
@@ -2664,7 +2664,7 @@ class TestItemIdLookupMissIsNotAWarning:
         level, message = misses[0]
         assert level == "INFO"
         assert message.startswith("'Show - S01E01.mkv' not found on Plex (")
-        assert message.endswith("indexing may be delayed")
+        assert message.endswith("Indexing may be delayed.")
 
     def test_hit_logs_no_miss_line(self):
         records = self._lookup("12345")
@@ -3295,7 +3295,7 @@ class TestPlexBundleNeedsNoNote:
         result = _publish_one(self._plex_server(), adapter, bundle, "42", skip_if_exists=False)
 
         assert result.status is PublisherStatus.PUBLISHED
-        warned = [r for r in loguru_caplog.records if "until Plex is restarted" in r.getMessage()]
+        warned = [r for r in loguru_caplog.records if "until Plex restarts" in r.getMessage()]
         assert len(warned) == (1 if existing else 0)
         if existing:
             assert warned[0].levelname == "WARNING"

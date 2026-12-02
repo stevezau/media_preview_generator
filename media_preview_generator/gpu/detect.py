@@ -188,7 +188,7 @@ def _test_hwaccel_functionality(
                             logger.warning(
                                 "VAAPI hardware decoding unavailable on {}: permission denied. "
                                 "Device is owned by group {}, but the container is running as groups {}. "
-                                "CPU fallback will be used for any GPU job that needed this device. "
+                                "The CPU is used instead. "
                                 "Fix: make sure your docker run / compose passes --device /dev/dri:/dev/dri "
                                 "(the whole directory, not a single sub-device); the container auto-detects "
                                 "the render group at startup. On the host, check `ls -l {}` to see the owning group.",
@@ -201,8 +201,8 @@ def _test_hwaccel_functionality(
                             logger.warning(
                                 "VAAPI hardware decoding unavailable on {}: permission denied even though the "
                                 "container is in the device's group ({}). This usually means host-side permissions "
-                                "on the device node are restricted. CPU fallback will be used for jobs that needed "
-                                "this GPU. Fix: on the host, run `ls -l {}` and confirm the render group has rw "
+                                "on the device node are restricted. The CPU is used instead. "
+                                "Fix: on the host, run `ls -l {}` and confirm the render group has rw "
                                 "access (typical: `crw-rw---- root render`). Adjust host udev rules if needed.",
                                 device_path,
                                 device_gid,
@@ -211,8 +211,8 @@ def _test_hwaccel_functionality(
                     except Exception:
                         logger.warning(
                             "VAAPI hardware decoding unavailable on {}: permission denied (could not inspect "
-                            "device ownership to give a more specific hint). CPU fallback will be used for jobs "
-                            "that needed this GPU. Fix: make sure your docker run / compose passes "
+                            "device ownership to give a more specific hint). The CPU is used instead. "
+                            "Fix: make sure your docker run / compose passes "
                             "--device /dev/dri:/dev/dri (the whole directory, not a single sub-device), "
                             "and that the device is readable on the host (run `ls -l {}`).",
                             device_path,
@@ -305,8 +305,8 @@ def _test_hwaccel_functionality(
                 if hwaccel == "vaapi":
                     logger.warning(
                         "FFmpeg VAAPI hardware-decode test failed on {} (exit code {}). "
-                        "This GPU will be marked failed; CPU fallback still works for affected jobs. "
-                        "FFmpeg's last 15 lines of output follow — paste them into a GitHub issue if "
+                        "This GPU is marked failed and the CPU is used instead. "
+                        "FFmpeg's last 15 lines of output follow. Paste them into a GitHub issue if "
                         "you can't tell what driver is missing:",
                         device_path,
                         result.returncode,
@@ -318,10 +318,10 @@ def _test_hwaccel_functionality(
                     if "permission denied" in stderr_lower:
                         logger.warning(
                             "FFmpeg reported 'permission denied' for the VAAPI device. "
-                            "Fix: (1) the container auto-detects the GPU device group at startup — check the "
-                            "container's earlier startup logs for lines about 'adding' and 'permissions'; "
-                            "(2) verify your docker run / compose passes --device /dev/dri:/dev/dri "
-                            "(the whole directory, not a single sub-device)."
+                            "Fix: check that your docker run or compose file passes --device /dev/dri:/dev/dri "
+                            "(the whole directory, not a single sub-device). The container finds the GPU's "
+                            "device group at startup; the earlier startup lines about 'adding' and "
+                            "'permissions' show what it found."
                         )
                 else:
                     logger.debug("FFmpeg {} stderr: {}", hwaccel, stderr_text[-500:])
@@ -336,9 +336,9 @@ def _test_hwaccel_functionality(
     except subprocess.TimeoutExpired as e:
         logger.warning(
             "{} hardware-decode test timed out after 20s on {}. "
-            "This usually means the driver is hanging during init (common with broken VA-API drivers, "
-            "stuck NVIDIA contexts, or an over-loaded host). "
-            "This GPU will be marked failed; CPU fallback still works for affected jobs.",
+            "The driver may be hanging during init (broken VA-API drivers, "
+            "stuck NVIDIA contexts or an overloaded host). "
+            "This GPU is marked failed and the CPU is used instead.",
             hwaccel,
             device_path or "default device",
         )
@@ -360,9 +360,8 @@ def _test_hwaccel_functionality(
     except Exception:
         logger.warning(
             "{} hardware-decode test failed with an unexpected error on {}. "
-            "This GPU will be skipped; CPU fallback still works for affected jobs. "
-            "The traceback is included above — paste it into a GitHub issue if you can't tell "
-            "what went wrong, since this catch-all path catches genuinely unexpected failures.",
+            "This GPU is skipped and the CPU is used instead. "
+            "The traceback is above. Paste it into a GitHub issue if you can't tell what went wrong.",
             hwaccel,
             device_path or "default device",
             exc_info=True,
@@ -556,10 +555,9 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                 # Windows always reports a WSL2 /proc/version), so this is advisory
                 # only — a WARNING here would flag every working Windows install.
                 logger.info(
-                    "WSL2 detected — NVIDIA GPUs are accelerated here via CUDA passthrough. "
-                    "Detection is less reliable than on a native Linux host; if GPU jobs misbehave, "
-                    "run the container on Linux. Intel/AMD GPUs are NOT usable under WSL2 — "
-                    "disable them in {}.",
+                    "WSL2 detected: only NVIDIA GPUs work here (through CUDA passthrough). "
+                    "Detection is less reliable than on a native Linux host. "
+                    "Turn off Intel and AMD GPUs in {}.",
                     gpu_settings_hint(),
                 )
             for g in smi_gpus:
@@ -580,7 +578,7 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                     }
                     detected_gpus.append(("NVIDIA", device, gpu_info))
                     detected_vendors.add("NVIDIA")
-                    logger.info("  ✅ NVIDIA CUDA working: GPU {} ({})", idx, g["name"])
+                    logger.info("  NVIDIA CUDA working: GPU {} ({})", idx, g["name"])
                 else:
                     # Silent skip (matches legacy WSL2/container fallback
                     # behaviour) — the warning below tells the user what
@@ -588,12 +586,12 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                     # row that they can't act on individually.
                     logger.warning(
                         "NVIDIA GPU {} ({}): CUDA hardware-decode test failed. "
-                        "This GPU will not be used — CPU fallback still works for jobs targeted at it. "
-                        "Fix: (1) set NVIDIA_DRIVER_CAPABILITIES=all on the container (the 'graphics' "
-                        "capability is also required for Dolby Vision Profile 5 thumbnails); "
-                        "(2) confirm /dev/nvidia* devices are exposed: docker run --gpus all ... "
-                        "or use the NVIDIA Container Toolkit runtime; "
-                        "(3) check: nvidia-smi (inside the container) — if it fails, the toolkit isn't wired up.",
+                        "This GPU is not used and the CPU is used instead. Fix: "
+                        "start the container with the NVIDIA runtime (docker run --gpus all, or the NVIDIA Container "
+                        "Toolkit runtime). "
+                        "Set NVIDIA_DRIVER_CAPABILITIES=all (the 'graphics' capability is also needed for Dolby Vision "
+                        "profile 5 thumbnails). "
+                        "Then run nvidia-smi inside the container. If it fails, the toolkit isn't set up.",
                         idx,
                         g["name"],
                     )
@@ -614,7 +612,7 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
         if not [g for g in detected_gpus if g[2].get("status") == "ok"]:
             render_devices = _scan_dev_dri_render_devices()
             if render_devices and _is_hwaccel_available("vaapi"):
-                logger.info("  /sys/class/drm unavailable — probing /dev/dri render devices directly")
+                logger.info("  /sys/class/drm unavailable, probing /dev/dri render devices directly")
                 vendor = _detect_gpu_type_from_lspci()
                 if vendor == "UNKNOWN":
                     logger.debug("  lspci could not identify GPU vendor")
@@ -637,7 +635,7 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                             "status": "ok",
                         }
                         detected_gpus.append((vendor, device_path, gpu_info))
-                        logger.info("  ✅ VAAPI working on {}: {}", device_path, gpu_name)
+                        logger.info("  VAAPI working on {}: {}", device_path, gpu_name)
                     else:
                         logger.debug("  ✗ VAAPI test failed on {}", device_path)
                         vaapi_cfg = GPU_ACCELERATION_MAP.get(vendor, {})
@@ -684,11 +682,9 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                     vendor = "NVIDIA"
                     if _is_wsl2():
                         logger.warning(
-                            "WSL2 detected and the GPU vendor couldn't be identified via the usual channels — "
-                            "treating as NVIDIA because nvidia-smi succeeded. "
-                            "If GPU jobs misbehave, run the container on a Linux host. "
-                            "Intel/AMD GPUs are NOT usable under WSL2 — "
-                            "disable them in {}.",
+                            "WSL2 detected and the GPU vendor couldn't be identified, so it is treated as NVIDIA "
+                            "because nvidia-smi worked. Only NVIDIA GPUs work under WSL2. "
+                            "Turn off Intel and AMD GPUs in {}.",
                             gpu_settings_hint(),
                         )
                 else:
@@ -696,9 +692,7 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                     # This allows unofficial WSL2 support where detection may be unreliable
                     logger.debug("nvidia-smi did not confirm NVIDIA, but will attempt CUDA acceleration anyway")
                     if _is_wsl2():
-                        logger.debug(
-                            "WSL2 detected - allowing CUDA acceleration attempt with unknown vendor (unofficial support)"
-                        )
+                        logger.debug("WSL2 detected: trying CUDA with an unknown vendor (unofficial support)")
                         # Test CUDA directly - if it works, treat as NVIDIA
                         logger.info("  Checking {} (UNKNOWN vendor, attempting CUDA)...", card_name)
                         logger.info("    Testing CUDA acceleration...")
@@ -706,10 +700,9 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                             # CUDA works! Treat as NVIDIA even though we couldn't confirm
                             vendor = "NVIDIA"
                             logger.warning(
-                                "CUDA hardware-decode works on this GPU but the vendor couldn't be confirmed — "
-                                "treating it as NVIDIA. Things may still work, but if GPU jobs misbehave, "
-                                "run the container on a Linux host. Intel/AMD GPUs are NOT usable under WSL2 — "
-                                "disable them in {}.",
+                                "CUDA hardware-decode works on this GPU but the vendor couldn't be confirmed, so it is "
+                                "treated as NVIDIA. Only NVIDIA GPUs work under WSL2. "
+                                "Turn off Intel and AMD GPUs in {}.",
                                 gpu_settings_hint(),
                             )
                             # Fall through to normal NVIDIA processing
@@ -766,7 +759,7 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
             }
             detected_gpus.append((vendor, cast(str, device_path), gpu_info))
             detected_vendors.add(vendor)
-            logger.info("  ✅ {}: {} {} working", card_name, vendor, primary_method)
+            logger.info("  {}: {} {} working", card_name, vendor, primary_method)
             continue  # Primary worked, skip fallback
 
         # Primary failed, log appropriate message
@@ -775,8 +768,8 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                 logger.warning(
                     "{}: {} CUDA hardware-decode test failed. "
                     "This usually means the NVIDIA Container Toolkit runtime isn't configured. "
-                    "This GPU is unusable until fixed; CPU fallback still works for affected jobs. "
-                    "Install/configure the toolkit: "
+                    "This GPU is unusable until fixed and the CPU is used instead. "
+                    "Install and configure the toolkit: "
                     "https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html",
                     card_name,
                     vendor,
@@ -784,7 +777,7 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
             else:
                 logger.warning(
                     "{}: {} {} hardware-decode test failed and the required runtime isn't configured. "
-                    "This GPU is unusable; CPU fallback still works for affected jobs.",
+                    "This GPU is unusable and the CPU is used instead.",
                     card_name,
                     vendor,
                     primary_method,
@@ -811,12 +804,12 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                 }
                 detected_gpus.append((vendor, cast(str, fallback_device_path), gpu_info))
                 detected_vendors.add(vendor)
-                logger.info("  ✅ {}: {} {} working (fallback)", card_name, vendor, fallback_method)
+                logger.info("  {}: {} {} working (fallback)", card_name, vendor, fallback_method)
             else:
                 logger.warning(
                     "{}: every hardware-acceleration method tested ({} primary, {} fallback) failed. "
-                    "This GPU will be skipped; CPU fallback still works for jobs that targeted it. "
-                    "See {} for the per-device error detail.",
+                    "This GPU is skipped and the CPU is used instead. "
+                    "See {} for the error detail.",
                     card_name,
                     primary_method,
                     fallback_method,
@@ -839,8 +832,8 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
         else:
             logger.warning(
                 "{}: {} {} test failed and there's no fallback acceleration method for this vendor. "
-                "This GPU will be skipped; CPU fallback still works for jobs that targeted it. "
-                "See {} for the per-device error detail.",
+                "This GPU is skipped and the CPU is used instead. "
+                "See {} for the error detail.",
                 card_name,
                 vendor,
                 primary_method,
@@ -888,7 +881,7 @@ def _detect_windows_gpus() -> list[tuple[str, str, dict]]:
                 "device_path": "cuda",
             }
             detected_gpus.append(("NVIDIA", "cuda", gpu_info))
-            logger.info("  ✅ Windows NVIDIA CUDA working: {}", gpu_name)
+            logger.info("  Windows NVIDIA CUDA working: {}", gpu_name)
             return detected_gpus
         else:
             logger.debug("  CUDA functionality test failed, falling back to D3D11VA")
@@ -905,7 +898,7 @@ def _detect_windows_gpus() -> list[tuple[str, str, dict]]:
                 "device_path": "d3d11va",
             }
             detected_gpus.append(("WINDOWS_GPU", "d3d11va", gpu_info))
-            logger.info("  ✅ Windows D3D11VA working")
+            logger.info("  Windows D3D11VA working")
     else:
         logger.debug("d3d11va not reported by FFmpeg; skipping Windows D3D11VA probe")
 
@@ -933,11 +926,11 @@ def _detect_macos_gpus() -> list[tuple[str, str, dict]]:
             "device_path": "videotoolbox",
         }
         detected_gpus.append(("APPLE", "videotoolbox", gpu_info))
-        logger.info("  ✅ Apple VideoToolbox working")
+        logger.info("  Apple VideoToolbox working")
     else:
         logger.warning(
             "Apple VideoToolbox hardware-decode test failed on this Mac. "
-            "All preview generation will fall back to CPU, which is slow on large libraries. "
+            "Previews are made on the CPU instead. "
             "Fix: confirm `ffmpeg -hwaccels` lists 'videotoolbox' on this machine, "
             "and that you're not running ffmpeg under Rosetta. See {} for details.",
             gpu_details_hint(),

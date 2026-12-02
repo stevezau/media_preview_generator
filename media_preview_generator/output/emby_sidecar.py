@@ -116,20 +116,19 @@ class EmbyBifAdapter(OutputAdapter):
                 raise
             if exc.errno == errno.EROFS:
                 logger.error(
-                    "Cannot save Emby preview file next to media at {}: the media folder is mounted "
-                    "read-only. Emby reads .bif previews from beside the video, so this tool needs the "
-                    "media folder mounted read-write (remove :ro from the Docker volume). "
-                    "Original error: {}",
+                    "Can't save the Emby preview next to the video in {}: the media folder is mounted "
+                    "read-only. Emby reads .bif previews from beside the video, so mount the "
+                    "media folder read-write (remove :ro from the Docker volume). "
+                    "Error: {}",
                     sidecar.parent,
                     exc,
                 )
             elif exc.errno in (errno.EACCES, errno.EPERM):
                 logger.error(
-                    "Cannot save Emby preview file next to media at {}: permission denied. "
-                    "The Emby BIF format requires writing the .bif file alongside the source video. "
-                    "Verify the media folder is mounted read-write (not :ro in Docker) and that "
-                    "the user running this tool has write permission. "
-                    "Original error: {}",
+                    "Can't save the Emby preview next to the video in {}: permission denied. "
+                    "Emby reads .bif previews from beside the video, so mount the media folder "
+                    "read-write (not :ro) and check that PUID and PGID can write to it. "
+                    "Error: {}",
                     sidecar.parent,
                     exc,
                 )
@@ -141,11 +140,8 @@ class EmbyBifAdapter(OutputAdapter):
         # diagnosable in the field.
         if not sidecar.name.endswith(f"-{self._width}-{self._frame_interval}.bif"):
             logger.warning(
-                "Emby preview file saved with an unexpected name: {}. "
-                "The file is on disk and is valid, but Emby looks for the pattern "
-                "'<video-name>-<width>-<interval>.bif' to auto-discover previews — "
-                "with this name Emby will likely ignore it. This is a configuration "
-                "bug worth reporting; previews on other servers are unaffected.",
+                "Saved {}, but Emby only reads previews named '<video-name>-<width>-<interval>.bif', "
+                "so it will probably ignore this one. Please report it.",
                 sidecar.name,
             )
 

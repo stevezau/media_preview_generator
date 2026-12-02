@@ -2055,8 +2055,8 @@ class TestMigrationNoticeUserFacingSplit:
         # Exact friendly notes catch raw developer strings or duplicate notes.
         assert notes == [_USER_FACING_NOTES[v] for v in (7, 11, 21)]
         joined = " ".join(notes)
-        assert "multi-server format" in joined, f"v7 user-facing note missing: {notes}"
-        assert "Frame-reuse" in joined, f"v11 user-facing note missing: {notes}"
+        assert "Jellyfin or Emby next to Plex" in joined, f"v7 user-facing note missing: {notes}"
+        assert "frame cache" in joined, f"v11 user-facing note missing: {notes}"
         assert not any("synthesised" in n for n in notes), (
             f"Dev-facing 'synthesised' string leaked into user notice: {notes}"
         )
@@ -2098,9 +2098,7 @@ class TestMigrationNoticeUserFacingSplit:
         notes = notice.get("notes") or []
         assert notes == [_USER_FACING_NOTES[13], _USER_FACING_NOTES[21]]
         joined = notes[0]
-        assert "every server consistently" in joined, (
-            f"v13 user-facing note missing the expected friendly copy: {notes}"
-        )
+        assert "applies to every server" in joined, f"v13 user-facing note missing the expected friendly copy: {notes}"
         assert not joined.startswith("v13:"), f"Dev-facing 'v13:' prefix leaked into user notice: {notes}"
         assert "aligned" not in joined, f"Dev string token 'aligned N server(s)' leaked into user notice: {notes}"
 
@@ -2130,7 +2128,7 @@ class TestMigrationNoticeUserFacingSplit:
         # Pinning the count is the real invariant: any leak — dev string,
         # accidental dupe, anything — produces a count != 1.
         assert len(notes) == 1, f"expected 1 user note (v7 only), got {len(notes)}: {notes}"
-        assert "multi-server" in notes[0], f"v7 user note missing: {notes}"
+        assert "Jellyfin or Emby next to Plex" in notes[0], f"v7 user note missing: {notes}"
 
 
 class TestReleaseNotesBundle:
@@ -2876,7 +2874,8 @@ class TestMigrationNoticeRetryBoot:
         with patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings_manager):
             card = notif._build_schema_migration_notification()
 
-        assert ("migrated from schema" in card["body_html"]) is expect_sentence, card["body_html"]
+        assert "schema" not in card["body_html"], card["body_html"]
+        assert "Your settings were updated" in card["body_html"]
         assert "v?" not in card["body_html"], f"placeholder leaked into the card: {card['body_html']}"
 
 
@@ -3952,6 +3951,6 @@ class TestFreshInstallNotice:
 
         assert sm.get("media_servers")[0]["url"] == "http://plex.lan:32400"
         notice = sm.get("_pending_migration_notice")
-        assert notice and any("multi-server" in note for note in notice["notes"])
+        assert notice and any("Jellyfin or Emby next to Plex" in note for note in notice["notes"])
         # What's New already treats it as an upgrade; the card now agrees.
         assert sm.get("last_seen_version") == "0.0.0"

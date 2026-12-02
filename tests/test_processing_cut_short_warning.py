@@ -61,33 +61,33 @@ class TestCutShortWarning:
         text = loguru_caplog.text
         assert "'Show - S03E16.mkv' looks cut short" in text
         assert "says it runs 42 min, but its video stops at 11 min" in text
-        assert "re-download the file" in text
-        assert "please report it" not in text
+        assert "Re-download the file" in text
+        assert "Please report it" not in text
 
     def test_asks_for_a_report_when_file_runs_to_its_stated_end(self, loguru_caplog):
         _warn(image_count=106, video_end_s=STATED_S - 0.04)
 
-        assert "please report it" in loguru_caplog.text
+        assert "Please report it" in loguru_caplog.text
         assert "cut short" not in loguru_caplog.text
 
     def test_asks_for_a_report_when_thumbnails_stop_well_before_where_the_video_stops(self, loguru_caplog):
         """The file is short, but not as short as the thumbnails: the cut doesn't explain it all."""
         _warn(image_count=106, video_end_s=1800.0)
 
-        assert "please report it" in loguru_caplog.text
+        assert "Please report it" in loguru_caplog.text
         assert "cut short" not in loguru_caplog.text
 
     def test_asks_for_a_report_when_the_probe_has_no_answer(self, loguru_caplog):
         _warn(image_count=106, video_end_s=None)
 
-        assert "please report it" in loguru_caplog.text
+        assert "Please report it" in loguru_caplog.text
         assert "cut short" not in loguru_caplog.text
 
     def test_does_not_probe_when_there_are_more_thumbnails_than_the_runtime_needs(self, loguru_caplog):
         probe = _warn(image_count=900, video_end_s=632.1)
 
         probe.assert_not_called()
-        assert "please report it" in loguru_caplog.text
+        assert "Please report it" in loguru_caplog.text
 
     def test_stays_quiet_and_does_not_probe_when_thumbnails_span_the_runtime(self, loguru_caplog):
         probe = _warn(image_count=425, video_end_s=632.1)

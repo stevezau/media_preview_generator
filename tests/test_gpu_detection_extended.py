@@ -1208,7 +1208,7 @@ class TestDetectAllGPUsEdgeCases:
     @pytest.mark.parametrize(
         ("mode", "where"),
         [
-            ("", "Settings → Processing Options → GPU device tuning"),
+            ("", "Settings → Processing options → GPU device tuning"),
             ("node", "this node's Overview tab on the app's Nodes page"),
         ],
     )
@@ -2807,7 +2807,6 @@ class TestGetVulkanInfoAPI:
         warning = info["warning"]
         assert "Dolby Vision Profile 5" in warning
         # No hardware Vulkan → DV5 thumbnails skip tone mapping: normal brightness, wrong colours.
-        assert "wrong colours" in warning
         assert "green and purple" in warning
         assert "/dev/dri" in warning
 

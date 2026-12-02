@@ -227,7 +227,7 @@ def test_nothing_found_from_markers_db(monkeypatch, tmp_path):
     credits = _cell(result, "2", Feature.CREDITS)
     assert (credits.nothing_found, credits.todo) == (0, 2)
     titles = {t.title for t in result.todo}
-    assert "Show – S01E03 – Pilot" in titles
+    assert "Show S01E03: Pilot" in titles
 
 
 def test_excluded_paths_left_out(monkeypatch, tmp_path):

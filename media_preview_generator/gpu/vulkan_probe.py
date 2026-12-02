@@ -49,7 +49,7 @@ _VULKAN_PROBE_LOCK = threading.Lock()
 # thumbnails keep normal brightness but get a green and purple tint. Shared by
 # every log line below so they can't drift.
 DV5_NO_VULKAN_EFFECT = (
-    "Dolby Vision Profile 5 thumbnails will have the wrong colours, a green and purple tint (no tone mapping); "
+    "Dolby Vision Profile 5 thumbnails will have the wrong colors, a green and purple tint (no tone mapping); "
     "everything else (regular previews, HDR10, other Dolby Vision) is unaffected."
 )
 
@@ -122,8 +122,8 @@ _NODE_VULKAN_HELP = (
 )
 
 _DASHBOARD_VULKAN_HELP = (
-    "Settings → Processing Options → GPU device tuning in the dashboard says why "
-    "each GPU can't use Vulkan and has a 'Copy diagnostic bundle' button ({size} bytes captured) for a GitHub issue."
+    "Settings → Processing options → GPU device tuning says why "
+    "each GPU can't use Vulkan and has a 'Copy diagnostic bundle' button for a GitHub issue."
 )
 
 # Candidate paths the Vulkan loader searches for the NVIDIA ICD JSON. The
@@ -507,18 +507,16 @@ def _probe_vulkan_device() -> str | None:
         # NVIDIA ICD is present but strategy 1 didn't select NVIDIA,
         # fall through to the NVIDIA-specific retries.
         if _is_nvidia_vulkan_device(device) or _find_nvidia_icd_json() is None:
-            logger.debug("Vulkan probe (strategy 1): FFmpeg selected hardware device: {}", device)
+            logger.debug("Vulkan probe: FFmpeg selected hardware device: {}", device)
             return device
         logger.debug(
-            "Vulkan probe (strategy 1): selected {!r} but NVIDIA ICD is also present; falling through to NVIDIA-specific retries to avoid cross-GPU libplacebo on NVIDIA workers.",
+            "Vulkan probe: selected {!r} but NVIDIA ICD is also present; falling through to NVIDIA-specific retries to avoid cross-GPU libplacebo on NVIDIA workers.",
             device,
         )
     elif device:
-        logger.debug(
-            "Vulkan probe (strategy 1): got software device {!r}; will attempt NVIDIA-specific retries", device
-        )
+        logger.debug("Vulkan probe: got software device {!r}; will attempt NVIDIA-specific retries", device)
     else:
-        logger.debug("Vulkan probe (strategy 1): no 'Device N selected:' line; will attempt NVIDIA-specific retries")
+        logger.debug("Vulkan probe: no 'Device N selected:' line; will attempt NVIDIA-specific retries")
 
     nvidia_egl_vendor = _find_nvidia_egl_vendor_json()
     nvidia_icd = _find_nvidia_icd_json()
@@ -548,25 +546,25 @@ def _probe_vulkan_device() -> str | None:
     # present filters out non-NVIDIA hits so we still fall through to
     # Strategy 2b in that case.
     if nvidia_egl_vendor:
-        logger.debug("Vulkan probe (strategy 2): forcing __EGL_VENDOR_LIBRARY_FILENAMES={}", nvidia_egl_vendor)
+        logger.debug("Vulkan probe: forcing __EGL_VENDOR_LIBRARY_FILENAMES={}", nvidia_egl_vendor)
         retry_env = {"__EGL_VENDOR_LIBRARY_FILENAMES": nvidia_egl_vendor}
         retry_device, _ = _run_vulkan_probe(retry_env)
         if _retry_is_useful(retry_device):
             logger.debug(
-                "Vulkan probe (strategy 2): success with {!r} via __EGL_VENDOR_LIBRARY_FILENAMES={}",
+                "Vulkan probe: success with {!r} via __EGL_VENDOR_LIBRARY_FILENAMES={}",
                 retry_device,
                 nvidia_egl_vendor,
             )
             _VULKAN_ENV_OVERRIDES = dict(retry_env)
             return retry_device
         logger.debug(
-            "Vulkan probe (strategy 2): forcing __EGL_VENDOR_LIBRARY_FILENAMES={} still returned {!r}; trying Strategy 2b.",
+            "Vulkan probe: forcing __EGL_VENDOR_LIBRARY_FILENAMES={} still returned {!r}; trying another method.",
             nvidia_egl_vendor,
             retry_device,
         )
     else:
         logger.debug(
-            "Vulkan probe: no NVIDIA GLVND EGL vendor JSON found at {}; skipping Strategy 2.",
+            "Vulkan probe: no NVIDIA GLVND EGL vendor JSON found at {}; skipping this method.",
             _NVIDIA_EGL_VENDOR_JSON_PATHS,
         )
 
@@ -608,7 +606,7 @@ def _probe_vulkan_device() -> str | None:
             )
             if synth_vendor_path:
                 logger.debug(
-                    "Vulkan probe (strategy 2c): synthesised GLVND NVIDIA EGL vendor JSON at {} (libEGL_nvidia.so found at {}); retrying probe",
+                    "Vulkan probe: generated NVIDIA EGL vendor file at {} (libEGL_nvidia.so found at {}); retrying probe",
                     synth_vendor_path,
                     libegl_nvidia,
                 )
@@ -616,19 +614,19 @@ def _probe_vulkan_device() -> str | None:
                 retry_device, _ = _run_vulkan_probe(retry_env)
                 if _retry_is_useful(retry_device):
                     logger.info(
-                        "Vulkan probe (strategy 2c): success with {!r} via synthesised GLVND vendor JSON at {}",
+                        "Vulkan probe: success with {!r} via generated vendor file at {}",
                         retry_device,
                         synth_vendor_path,
                     )
                     _VULKAN_ENV_OVERRIDES = dict(retry_env)
                     return retry_device
                 logger.debug(
-                    "Vulkan probe (strategy 2c): synthesised vendor JSON probe still returned {!r}; trying Strategy 2d.",
+                    "Vulkan probe: generated vendor file probe still returned {!r}; trying another method.",
                     retry_device,
                 )
         else:
             logger.debug(
-                "Vulkan probe: no libEGL_nvidia.so* found in standard library paths ({}); skipping Strategy 2c.",
+                "Vulkan probe: no libEGL_nvidia.so* found in standard library paths ({}); skipping that method.",
                 _LIBEGL_NVIDIA_GLOBS,
             )
 
@@ -650,7 +648,7 @@ def _probe_vulkan_device() -> str | None:
                 if egl_vendor:
                     retry_env["__EGL_VENDOR_LIBRARY_FILENAMES"] = egl_vendor
                 logger.debug(
-                    "Vulkan probe (strategy 2d): synthesised NVIDIA ICD JSON at {} (libGLX_nvidia.so found at {}); retrying probe with {}",
+                    "Vulkan probe: generated NVIDIA ICD file at {} (libGLX_nvidia.so found at {}); retrying probe with {}",
                     synth_icd_path,
                     libglx_nvidia,
                     retry_env,
@@ -658,19 +656,19 @@ def _probe_vulkan_device() -> str | None:
                 retry_device, _ = _run_vulkan_probe(retry_env)
                 if retry_device and _is_nvidia_vulkan_device(retry_device):
                     logger.info(
-                        "Vulkan probe (strategy 2d): success with {!r} via synthesised NVIDIA ICD JSON at {}",
+                        "Vulkan probe: success with {!r} via generated NVIDIA ICD file at {}",
                         retry_device,
                         synth_icd_path,
                     )
                     _VULKAN_ENV_OVERRIDES = dict(retry_env)
                     return retry_device
                 logger.debug(
-                    "Vulkan probe (strategy 2d): synthesised ICD JSON probe still returned {!r}; running diagnostic capture.",
+                    "Vulkan probe: generated ICD file probe still returned {!r}; running diagnostic capture.",
                     retry_device,
                 )
         else:
             logger.debug(
-                "Vulkan probe: no libGLX_nvidia.so* found in standard library paths ({}); skipping Strategy 2d.",
+                "Vulkan probe: no libGLX_nvidia.so* found in standard library paths ({}); skipping that method.",
                 _LIBGLX_NVIDIA_GLOBS,
             )
 
@@ -679,7 +677,7 @@ def _probe_vulkan_device() -> str | None:
     # vendor config is not (nvidia-container-toolkit#1559 / partial CDI
     # manifests), and for general belt-and-suspenders coverage.
     if nvidia_icd:
-        logger.debug("Vulkan probe (strategy 2b): forcing VK_DRIVER_FILES={}", nvidia_icd)
+        logger.debug("Vulkan probe: forcing VK_DRIVER_FILES={}", nvidia_icd)
         # If Strategy 2 ran and found an EGL vendor, carry it through
         # the 2b retry as well so the two fixes stack.
         retry_env = {"VK_DRIVER_FILES": nvidia_icd}
@@ -687,16 +685,16 @@ def _probe_vulkan_device() -> str | None:
             retry_env["__EGL_VENDOR_LIBRARY_FILENAMES"] = nvidia_egl_vendor
         retry_device, _ = _run_vulkan_probe(retry_env)
         if _retry_is_useful(retry_device):
-            logger.debug("Vulkan probe (strategy 2b): success with {!r} via {}", retry_device, retry_env)
+            logger.debug("Vulkan probe: success with {!r} via {}", retry_device, retry_env)
             _VULKAN_ENV_OVERRIDES = dict(retry_env)
             return retry_device
         logger.debug(
-            "Vulkan probe (strategy 2b): forcing VK_DRIVER_FILES={} still returned {!r}; running diagnostic capture.",
+            "Vulkan probe: forcing VK_DRIVER_FILES={} still returned {!r}; running diagnostic capture.",
             nvidia_icd,
             retry_device,
         )
     else:
-        logger.debug("Vulkan probe: no NVIDIA ICD JSON found at {}; skipping Strategy 2b.", _NVIDIA_ICD_JSON_PATHS)
+        logger.debug("Vulkan probe: no NVIDIA ICD JSON found at {}; skipping that method.", _NVIDIA_ICD_JSON_PATHS)
 
     # Strategy 3: VK_LOADER_DEBUG=all capture for issue reports.
     diag_overrides: dict = {"VK_LOADER_DEBUG": "all"}

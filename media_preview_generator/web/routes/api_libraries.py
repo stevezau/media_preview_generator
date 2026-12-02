@@ -24,9 +24,10 @@ import urllib3
 from flask import jsonify, request
 from loguru import logger
 
+from ...servers.connection_messages import timed_out_message, unreachable_message
 from ..auth import api_token_required
 from . import api
-from ._helpers import _param_to_bool, resolve_plex_credentials
+from ._helpers import PLEX_NOT_CONFIGURED, _param_to_bool, resolve_plex_credentials
 
 _SPORTS_AGENT_PATTERNS = ("sportarr", "sportscanner")
 
@@ -292,7 +293,7 @@ def get_libraries():
                 if config is None:
                     return jsonify(
                         {
-                            "error": "Plex not configured. Complete setup in Settings.",
+                            "error": PLEX_NOT_CONFIGURED,
                             "libraries": [],
                         }
                     ), 400
@@ -334,12 +335,12 @@ def get_libraries():
             except Exception:
                 logger.exception(
                     "Could not load Plex libraries using the saved configuration. "
-                    "The library picker will show 'Plex not configured. Complete setup in Settings.' "
+                    "The library picker will show the Plex not-configured message. "
                     "Verify the Plex URL and token in Settings, and that Plex is reachable from this app."
                 )
                 return jsonify(
                     {
-                        "error": "Plex not configured. Complete setup in Settings.",
+                        "error": PLEX_NOT_CONFIGURED,
                         "libraries": [],
                     }
                 ), 400
@@ -367,7 +368,6 @@ def get_libraries():
         return jsonify({"libraries": libraries})
 
     except req_lib.ConnectionError:
-        detail = f"Could not connect to Plex at {plex_url}"
         logger.error(
             "Plex libraries: could not connect to Plex at {} (network unreachable / refused). "
             "The library picker will fail until Plex is reachable. "
@@ -376,21 +376,20 @@ def get_libraries():
         )
         return jsonify(
             {
-                "error": f"{detail}. Check the server URL and ensure Plex is running and reachable from this host.",
+                "error": unreachable_message("Plex", plex_url),
                 "libraries": [],
             }
         ), 502
     except req_lib.Timeout:
-        detail = f"Connection to Plex at {plex_url} timed out"
         logger.error(
             "Plex libraries: connection to Plex at {} timed out. "
             "The library picker will fail until Plex responds. "
-            "Plex may be overloaded or unreachable — try again in a minute.",
+            "Plex may be overloaded or unreachable: try again in a minute.",
             plex_url,
         )
         return jsonify(
             {
-                "error": f"{detail}. The server may be overloaded or unreachable.",
+                "error": timed_out_message("Plex", plex_url),
                 "libraries": [],
             }
         ), 504
@@ -406,7 +405,7 @@ def get_libraries():
             detail = f"Plex returned HTTP {status}"
             hint = "Check Plex server logs for details."
         logger.error(
-            "Plex libraries: Plex returned HTTP {} — {}. The library picker will fail until this is resolved. {}",
+            "Plex libraries: Plex returned HTTP {}: {}. The library picker will fail until this is resolved. {}",
             status,
             detail,
             hint,

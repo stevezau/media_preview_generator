@@ -428,7 +428,7 @@ class TestCapacityAndParking:
         capacity = pool.capacity_for("previews")
         assert (capacity["configured"], capacity["open"], capacity["reason"]) == (3, 0, "node_unavailable")
         assert capacity["detail"] == "storage: node offline"
-        assert capacity_wait_message(capacity) == "Waiting for a node — storage: node offline"
+        assert capacity_wait_message(capacity) == "Waiting for a node: storage: node offline"
 
     def test_a_job_waiting_only_for_nodes_asks_for_them_to_be_checked_soon(self, registry):
         """Its back-off kept a node that was back reading offline for minutes while the job waited."""
@@ -585,9 +585,9 @@ class TestWaitingForAnAwayNode:
                     callbacks={"progress_callback": lambda _done, _total, message, **_k: messages.append(message)},
                 )
                 deadline = time.monotonic() + 8
-                while time.monotonic() < deadline and "Waiting for a node — nuc: node offline" not in messages:
+                while time.monotonic() < deadline and "Waiting for a node: nuc: node offline" not in messages:
                     time.sleep(0.05)
-                assert messages[-1] == "Waiting for a node — nuc: node offline", messages
+                assert messages[-1] == "Waiting for a node: nuc: node offline", messages
                 assert seen == ["storage"] and not pool.has_busy_workers()
 
                 registry.put("nuc")

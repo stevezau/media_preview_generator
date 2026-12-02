@@ -546,12 +546,12 @@ def wait_for_retry_time(
 
     if cfg.get("verify"):
         waiting_for = (
-            f"Check starting in {remaining}s — servers often rescan a replaced file after its markers are sent"
+            f"Check starting in {remaining}s. Servers often rescan a replaced file after its markers are sent."
         )
     elif not cfg.get("retry_attempt"):
-        waiting_for = f"Starting in {remaining}s — giving the servers time to add these files"
+        waiting_for = f"Starting in {remaining}s to give the servers time to add these files"
     else:
-        waiting_for = f"Retry starting in {remaining}s — waiting for these files to appear on disk or on a server"
+        waiting_for = f"Retry starting in {remaining}s. Waiting for these files to appear on disk or on a server."
     update_wait(
         percent=0,
         processed_items=0,
@@ -566,7 +566,7 @@ def wait_for_retry_time(
             return False
         # The chain head's "Retry now" (POST /api/jobs/<head>/retry-now) flags this retry, as for preview retries.
         if _is_force_fire_now_set(jm, job_id):
-            jm.add_log(job_id, "INFO - Retry backoff skipped — operator forced fire-now")
+            jm.add_log(job_id, "INFO - Retry started now, as you asked")
             break
         paused = get_settings_manager().processing_paused
         if was_paused and not paused:
@@ -755,7 +755,7 @@ def _mark_retried_items_gone(
         for server_id, item_id in sorted(items):
             try:
                 store.mark_item_gone(server_id, item_id)
-                logger.info("{} no longer has item {}; Check servers stops reading it back", server_id, item_id)
+                logger.info("{} no longer has item {}. Check servers will stop reading it.", server_id, item_id)
             except Exception as exc:
                 logger.warning("Check servers couldn't mark item {} of {} gone: {}", item_id, server_id,
                                type(exc).__name__)  # fmt: skip
@@ -774,7 +774,7 @@ def hold_pause_from_before_restart(job_id: str, cancel_check: Callable[[], bool]
     job = jm.get_job(job_id)
     jm.request_pause(job_id, by_schedule=bool(job and (job.config or {}).get(PAUSED_BY_SCHEDULE)))
     jm.add_log(job_id, "INFO - Still paused from before the restart; resume the job to continue")
-    jm.update_progress(job_id, current_item="Paused — resume this job to continue")
+    jm.update_progress(job_id, current_item="Paused. Resume this job to continue.")
     while jm.is_pause_requested(job_id):
         if cancel_check():
             return False
@@ -956,11 +956,11 @@ def finish_job(
     succeeded = sum(outcome.values()) - failed - missing
     if (failed or missing) and not succeeded:
         if not missing:
-            message = f"All {failed} file(s) failed — see the Files panel"
+            message = f"All {failed} file(s) failed. See the Files panel."
         elif not failed:
-            message = f"All {missing} file(s) weren't found on disk — check the path mappings"
+            message = f"All {missing} file(s) weren't found on disk. Check the server's Path mappings tab."
         else:
-            message = f"All {failed + missing} file(s) failed or weren't found on disk — see the Files panel"
+            message = f"All {failed + missing} file(s) failed or weren't found on disk. See the Files panel."
         jm.complete_job(job_id, error=" | ".join([message, *warnings]))
         return
     parts = ([f"{failed} file(s) failed"] if failed else []) + warnings
@@ -1135,11 +1135,11 @@ def _run_intro_credits_pass(job_id: str) -> bool | None:
     if (job.config or {}).get("is_retry_chain"):
         # Its hidden retry job runs the files still waiting; a resume that starts every pending job mustn't run the
         # whole job again.
-        logger.info("Intro & Credits job {} not started — its retry runs the files still waiting", job_id)
+        logger.info("Intro & Credits job {} not started. Its retry runs the files still waiting.", job_id)
         return None
     settings = get_settings_manager()
     if settings.processing_paused:
-        logger.info("Intro & Credits job {} not started — processing is paused; job stays pending", job_id)
+        logger.info("Intro & Credits job {} not started: processing is paused, so it stays pending.", job_id)
         return None
     register_job_thread(job_id)
     handler_id = loguru_logger.add(
@@ -1764,7 +1764,7 @@ def start_intro_credits_job_async(job_id: str, config_overrides: dict | None = N
                     jm.merge_job_config(job_id, updates)
     with _inflight_lock:
         if job_id in _inflight_jobs:
-            logger.info("Skipping duplicate Intro & Credits start for {} — already in flight", job_id)
+            logger.info("Skipping duplicate Intro & Credits start for {}: already running", job_id)
             return
         _inflight_jobs.add(job_id)
 

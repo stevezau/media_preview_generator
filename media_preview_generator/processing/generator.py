@@ -384,10 +384,7 @@ def record_failure(file_path: str, exit_code: int, reason: str, worker_type: str
     job_id = _failure_job_id_var.get()
     if job_id is None:
         logger.warning(
-            "Internal bookkeeping bug: failure for {!r} (exit={}, reason={!r}) was reported "
-            "outside an active job and could not be recorded in the run summary. "
-            "The file itself was processed normally; only the summary entry is missing. "
-            "Please report this if you see it — it indicates a missed `failure_scope` block.",
+            "A failure for {!r} (exit={}, reason={!r}) couldn't be added to the job summary. Please report it.",
             file_path,
             exit_code,
             reason,
@@ -519,7 +516,7 @@ def log_failure_summary() -> None:
         return
 
     logger.warning(
-        "Run finished with {} failed file(s). Each was logged above with its reason and file path.",
+        "Run finished with {} failed file(s). Each is logged above with its reason and file path.",
         len(failures),
     )
     for i, f in enumerate(failures, 1):
@@ -542,17 +539,17 @@ try:
     MediaInfo.can_parse()
 except ImportError:
     logger.error(
-        "Required package 'pymediainfo' is missing — the app cannot read video metadata "
-        "and will exit. If you're using the official Docker image this indicates a broken "
-        "build (please report as a bug). For local development, run: pip install pymediainfo"
+        "The pymediainfo package is missing, so the app can't read video metadata and will exit. "
+        "With the official Docker image this is a broken build; please report it. "
+        "For local development, run: pip install pymediainfo"
     )
     sys.exit(1)
 except OSError as e:
     if "libmediainfo" in str(e).lower():
         logger.error(
-            "The native MediaInfo library is missing — the app cannot read video metadata "
-            "and will exit. If you're using the official Docker image this indicates a broken "
-            "build (please report as a bug). For local installs, install MediaInfo via:"
+            "The MediaInfo library is missing, so the app can't read video metadata and will exit. "
+            "With the official Docker image this is a broken build; please report it. "
+            "For local installs, install MediaInfo with:"
         )
         if sys.platform == "darwin":
             logger.error("  macOS: brew install media-info")
@@ -564,9 +561,8 @@ except OSError as e:
         sys.exit(1)
 except Exception:
     logger.exception(
-        "Could not verify the MediaInfo library on startup. "
-        "Continuing anyway — preview generation may still work, but if processing fails "
-        "with metadata-related errors, reinstalling MediaInfo usually fixes it."
+        "Couldn't check the MediaInfo library at startup. Continuing. "
+        "If files fail with metadata errors, reinstall MediaInfo."
     )
 
 
@@ -658,10 +654,7 @@ def gpu_fallback_announcement(kind: str, video_file: str) -> str:
         return f"FFmpeg was stopped by a signal on the GPU for {video_file}."
     if kind == FALLBACK_HWACCEL:
         return f"The GPU's decoder or filters failed on {video_file}."
-    return (
-        f"Hardware acceleration could not handle the codec for {video_file}. "
-        "No action needed; this is normal for codecs your GPU doesn't support."
-    )
+    return f"Hardware acceleration could not handle the codec for {video_file}. The GPU doesn't support it."
 
 
 def gpu_fallback_advice(kind: str) -> str:
@@ -675,18 +668,18 @@ def gpu_fallback_advice(kind: str) -> str:
     """
     if kind == FALLBACK_STALL:
         return (
-            "No action needed for one file. If it keeps happening, check the disk or network share your media is on; "
-            "a slow or failing read slows the CPU retry too."
+            "If this keeps happening, check the disk or network share your media is on. "
+            "A slow or failing read slows the CPU retry too."
         )
     if kind == FALLBACK_IO_ERROR:
-        return f"No action needed for one file. If it keeps happening, check {_io_error_places()}."
+        return f"If this keeps happening, check {_io_error_places()}."
     if kind == FALLBACK_CODEC:
         return (
-            "No action needed — the file will still get a preview, it'll just be slower. If this happens for many "
-            f"files, your GPU may not support the codec; consider raising CPU worker count under {cpu_workers_hint()}."
+            "The file still gets a preview, just slower. If this happens for many "
+            f"files, your GPU may not support the codec. Consider raising the CPU worker count under {cpu_workers_hint()}."
         )
     return (
-        "No action needed — the file will still get a preview, it'll just be slower. If this happens for many files, "
+        "The file still gets a preview, just slower. If this happens for many files, "
         f"check the GPU driver under {gpu_details_hint()}."
     )
 
@@ -1636,8 +1629,8 @@ def _warn_if_frame_count_disagrees_with_duration(
         if video_end_s is not None and video_end_s < duration_s - slack_s and span_s >= video_end_s - slack_s:
             logger.warning(
                 "'{}' looks cut short: it says it runs {:.0f} min, but its video stops at {:.0f} min, so its "
-                "preview thumbnails stop there too. The download or copy was probably interrupted — "
-                "re-download the file and its previews will be rebuilt.",
+                "preview thumbnails stop there too. The download or copy was probably interrupted. "
+                "Re-download the file and its previews will be rebuilt.",
                 os.path.basename(video_file),
                 duration_s / 60,
                 video_end_s / 60,
@@ -1645,8 +1638,8 @@ def _warn_if_frame_count_disagrees_with_duration(
             return
         logger.warning(
             "Preview thumbnails for '{}' span {:.0f} min but the video runs {:.0f} min "
-            "({} thumbnails x {}s). Plex scrubbing would be out of sync. This is unexpected — "
-            "please report it with this log line. Frames folder: {}",
+            "({} thumbnails x {}s). Plex scrubbing would be out of sync. "
+            "Please report it with this log line. Frames folder: {}",
             os.path.basename(video_file),
             image_count * interval / 60,
             duration_s / 60,
@@ -2098,12 +2091,12 @@ def generate_images(
         # NVDEC decodes H.264 greyscale into coloured stripes and FFmpeg reports success (a Quadro P5000 and a TITAN
         # RTX; Intel's VAAPI decodes it right), so it's a codec the GPU lacks, known before any GPU run.
         logger.info(
-            "{} is greyscale H.264, which this GPU decodes into the wrong colours; another GPU or the CPU makes its "
+            "{} is grayscale H.264, which this GPU decodes into the wrong colors; another GPU or the CPU makes its "
             "thumbnails instead.",
             video_file,
         )
         raise CodecNotSupportedError(
-            f"GPU processing skipped (the GPU decodes greyscale H.264 into the wrong colours) for {video_file}",
+            f"GPU processing skipped (the GPU decodes grayscale H.264 into the wrong colors) for {video_file}",
             kind=FALLBACK_CODEC,
         )
     # Only frames kept as CUDA or VAAPI surfaces need turning by the app: FFmpeg turns frames in memory itself (the
@@ -2199,27 +2192,21 @@ def generate_images(
                     how_to_fix = (
                         (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
                         if is_node_mode()
-                        else "See the dashboard notification centre for steps to enable Vulkan."
+                        else "See the dashboard notification center for steps to enable Vulkan."
                     )
                     logger.warning(
-                        "Dolby Vision Profile 5 file {} (hdr_format={!r}, transfer={!r}) needs a real GPU "
-                        "with Vulkan to produce correctly-coloured thumbnails. No working Vulkan device was found "
-                        "(detected device: {!r}), so this file's thumbnails will have the wrong colours, "
-                        "a green and purple tint. The file is still processed. {}",
+                        "{} is Dolby Vision profile 5, which needs a GPU with working Vulkan. "
+                        "No working Vulkan device was found (detected device: {!r}), so its thumbnails will "
+                        "come out green and purple. It is still processed. {}",
                         video_file,
-                        hdr_fmt,
-                        transfer,
                         vk_device,
                         how_to_fix,
                     )
                     dv5_software_fallback = True
                 else:
                     logger.info(
-                        "Dolby Vision Profile 5 detected for {}; using libplacebo tone mapping "
-                        "(hdr_format={!r}, transfer={!r})",
+                        "Dolby Vision profile 5 detected for {}. Using libplacebo tone mapping.",
                         video_file,
-                        hdr_fmt,
-                        transfer,
                     )
                     use_libplacebo = True
                     # Pick the DV5 filter chain based on GPU vendor.
@@ -2275,11 +2262,8 @@ def generate_images(
                 # by default, so the standard zscale/tonemap chain works
                 # correctly.  This avoids all libplacebo/RPU complexity.
                 logger.info(
-                    "Dolby Vision with an HDR10/HLG base layer detected for {}; tone mapping the base layer "
-                    "(hdr_format={!r}, transfer={!r})",
+                    "Dolby Vision with an HDR10/HLG base layer detected for {}. Tone mapping the base layer.",
                     video_file,
-                    hdr_fmt,
-                    transfer,
                 )
             # For both DV-with-fallback (above) and non-DV HDR, use
             # the zscale/tonemap chain.  Skip for DV5 software fallback:
@@ -2404,17 +2388,16 @@ def generate_images(
         )
         if max_gap is None:
             logger.info(
-                "Slow path for '{}': we couldn't read this file's snapshot frame layout. "
-                "To play it safe we'll fully decode the video instead of reusing snapshot "
-                "frames — correct, but slower for this file.",
+                "Slow path for '{}': couldn't read this file's snapshot frame layout. "
+                "Decoding every frame instead of reusing snapshot frames (slower).",
                 os.path.basename(video_file),
             )
             use_skip_initial = False
         elif max_gap > gap_limit:
             logger.info(
                 "Slow path for '{}': this video stores a fresh snapshot frame every ~{:.1f}s, "
-                "while you've asked for thumbnails every {}s. We'll fully decode the video to "
-                "make each thumbnail unique — correct, but slower for this file.",
+                "while thumbnails are set to every {}s. Decoding every frame so each thumbnail is "
+                "unique (slower).",
                 os.path.basename(video_file),
                 max_gap,
                 interval,
@@ -2481,7 +2464,7 @@ def generate_images(
         share = f", {count / expected_frames:.0%} of the {expected_frames:.0f} expected," if expected_frames else ""
         if interrupted:
             logger.warning(
-                "FFmpeg {} (exit code {}) after writing {} thumbnails for {} — discarding them rather than "
+                "FFmpeg {} (exit code {}) after writing {} thumbnails for {}, discarding them rather than "
                 "publishing a preview that ends where it stopped.",
                 "hit an I/O error" if rc == FFMPEG_IO_ERROR_EXIT else "was stopped",
                 rc,
@@ -2490,8 +2473,8 @@ def generate_images(
             )
         elif expected_frames and count / expected_frames >= PUBLISH_MIN_FRAME_RATIO:
             logger.warning(
-                "FFmpeg exited with code {} after writing {} thumbnails{} for {} — publishing them. Some decoders "
-                "report an error right at the end of a file; if this preview stops early, try playing the file.",
+                "FFmpeg exited with code {} after writing {} thumbnails{} for {}, publishing them. Some decoders "
+                "report an error right at the end of a file. If this preview stops early, try playing the file.",
                 rc,
                 count,
                 share,
@@ -2500,8 +2483,8 @@ def generate_images(
             return count
         elif gpu is None:
             logger.warning(
-                "FFmpeg exited with code {} on CPU after writing {} thumbnails{} for {} — publishing them, but the "
-                "preview may be short. The file is likely truncated or damaged; try playing it to check.",
+                "FFmpeg exited with code {} on CPU after writing {} thumbnails{} for {}, publishing them. The "
+                "preview may be short. The file is likely truncated or damaged. Try playing it to check.",
                 rc,
                 count,
                 share,
@@ -2510,7 +2493,7 @@ def generate_images(
             return count
         else:
             logger.warning(
-                "FFmpeg exited with code {} on the GPU after writing {} thumbnails{} for {} — discarding them so "
+                "FFmpeg exited with code {} on the GPU after writing {} thumbnails{} for {}, discarding them so "
                 "the CPU can try the whole file.",
                 rc,
                 count,
@@ -2546,8 +2529,7 @@ def generate_images(
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_retry = True
         logger.warning(
-            "Fast keyframe-only decode produced no thumbnails for {} — retrying with full-frame "
-            "decode (slower but more compatible). No action needed; this is automatic.",
+            "Fast keyframe-only decode produced no thumbnails for {}. Retrying with a full decode (slower).",
             video_file,
         )
         # Clean up any partial files from first attempt (no need to rename if we're retrying)
@@ -2580,8 +2562,7 @@ def generate_images(
             did_retry = True
             if came_up_short:
                 logger.warning(
-                    "Re-running '{}' with a full decode: the quick pass made only {} thumbnail(s){}. Taking the slow "
-                    "path now.",
+                    "Re-running '{}' with a full decode: the quick pass made only {} thumbnail(s){}.",
                     os.path.basename(video_file),
                     written,
                     f" of the ~{expected_frames:.0f} this video needs" if expected_frames else "",
@@ -2590,7 +2571,7 @@ def generate_images(
                 logger.warning(
                     "Re-running '{}' without snapshot reuse: the first pass produced duplicate "
                     "thumbnails even though the upfront check looked safe. This file has unusual "
-                    "snapshot spacing — taking the slow path now.",
+                    "snapshot spacing, so it is decoded in full.",
                     os.path.basename(video_file),
                 )
                 # Only here: the job's slow-path note says a longer interval helps, which no interval does for a
@@ -2640,14 +2621,12 @@ def generate_images(
         did_sw_libplacebo_retry = True
         hw_name = "Intel OpenCL" if use_intel_opencl_dv5_path else "VAAPI+Vulkan"
         if use_intel_opencl_dv5_path:
-            reason = "Intel OpenCL init failed — uncommon, usually a container runtime / ICD conflict"
+            reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
         else:
             reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
         logger.warning(
-            "Hardware-accelerated Dolby Vision processing ({}) failed for {} — {}. "
-            "Falling back to CPU + software tone mapping. Output will be correct but slower "
-            "(typically 5-10x realtime instead of 15-25x). No action needed unless this happens "
-            "for every Dolby Vision file, in which case it's worth investigating GPU drivers.",
+            "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
+            "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
             hw_name,
             video_file,
             reason,
@@ -2692,9 +2671,8 @@ def generate_images(
                 "\n".join(stderr_excerpt_source[-5:]) if len(stderr_excerpt_source) > 0 else "No stderr output"
             )
             logger.warning(
-                "{} for {} — retrying with a simpler filter chain that avoids tone mapping. "
-                "Thumbnails may come out with the wrong colours. "
-                "No action needed; this is automatic.",
+                "{} for {}. Retrying with simpler filters that skip tone mapping. "
+                "Thumbnails may come out with the wrong colors.",
                 diag_label,
                 video_file,
             )
@@ -2741,8 +2719,8 @@ def generate_images(
                 elif disk is not None:
                     # The simpler chain's own run was stopped by the disk, not the file: no remux helps.
                     logger.error(
-                        "{} for {}, and the retry with the simpler filter chain failed too: {}. The file is tried "
-                        "again on a later run; if this keeps happening, check {}.",
+                        "{} for {}, and the retry with simpler filters failed too: {}. The file is tried "
+                        "again in a later job. If this keeps happening, check {}.",
                         diag_label,
                         video_file,
                         disk[1],
@@ -2751,10 +2729,10 @@ def generate_images(
                 else:
                     # Already on CPU: no further fallback available without remuxing/bitstream filtering.
                     logger.error(
-                        "{} for {} — both hardware and CPU paths failed even with the simpler filter chain. "
-                        "This file will be skipped. Try upgrading FFmpeg to a newer build, or remux the file "
+                        "{} for {}: the GPU and the CPU both failed, even with simpler filters. "
+                        "The file is skipped. Try a newer FFmpeg, or remux the file "
                         "with `ffmpeg -i input -map 0 -c copy -bsf:v hevc_metadata=remove_dovi=1 output` to "
-                        "strip Dolby Vision metadata. Other files in the queue continue processing.",
+                        "strip the Dolby Vision data.",
                         diag_label,
                         video_file,
                     )
@@ -2778,7 +2756,7 @@ def generate_images(
             # Log relevant stderr excerpt for debugging
             stderr_excerpt = "\n".join(stderr_lines[-5:]) if len(stderr_lines) > 0 else "No stderr output"
             logger.warning(
-                "GPU processing failed for {} (reason: {}, exit code {}) — another GPU or the CPU takes it. {}",
+                "GPU processing failed for {} (reason: {}, exit code {}). Another GPU or the CPU takes it. {}",
                 video_file,
                 fallback_reason,
                 rc,
@@ -2795,23 +2773,22 @@ def generate_images(
     if rc != 0 and image_count == 0 and gpu is None and not no_decoder:
         if _detect_codec_error(rc, stderr_lines):
             logger.warning(
-                "Could not process {} on CPU either (exit code {}). The file is most likely corrupt "
-                "or in a codec your FFmpeg build doesn't support. Try playing it in a media player to "
-                "confirm; if it plays fine, your FFmpeg may need an upgrade. This file is skipped; "
-                "the rest of the queue keeps processing.",
+                "{} failed on the CPU too (exit code {}). It is skipped. The file is probably damaged "
+                "or uses a codec this FFmpeg can't read. Try playing it in a media player. "
+                "If it plays, FFmpeg may need an upgrade.",
                 video_file,
                 rc,
             )
 
     if image_count > 0 and gpu is not None and _thumbnails_lost_their_colour(output_folder):
         logger.info(
-            "The GPU decoded {} without its colours (every thumbnail came out green), so its decoder can't handle this "
+            "The GPU decoded {} without its colors (every thumbnail came out green), so its decoder can't handle this "
             "video; another GPU or the CPU makes its thumbnails instead.",
             video_file,
         )
         _clean_output_images(output_folder)
         raise CodecNotSupportedError(
-            f"GPU processing failed (the GPU decoded the video without its colours) for {video_file}",
+            f"GPU processing failed (the GPU decoded the video without its colors) for {video_file}",
             kind=FALLBACK_CODEC,
         )
 
@@ -2846,13 +2823,13 @@ def generate_images(
         # so multi-server installs see which server the preview was generated for.
         _server_prefix = f"[{config.server_display_name}] " if getattr(config, "server_display_name", None) else ""
         logger.info(
-            "{}Generated Video Preview for {} HW={} TIME={}seconds SPEED={} IMAGES={}{}",
+            "{}{}: made {} thumbnails in {}s on the {}, speed {}{}",
             _server_prefix,
             video_file,
-            hw,
-            seconds,
-            speed,
             image_count,
+            seconds,
+            "GPU" if hw else "CPU",
+            speed,
             fallback_suffix,
         )
     else:
@@ -2879,14 +2856,12 @@ def generate_images(
                 else f"0 images{fallback_suffix}"
             )
             if error_summary:
-                reason = f"{reason} — {error_summary}"
+                reason = f"{reason}: {error_summary}"
             if not no_decoder:
                 logger.error(
-                    "FFmpeg produced no preview frames for {}: {}. "
-                    "Common causes: video file is corrupted, codec is unsupported by your FFmpeg build, "
-                    "or hardware acceleration failed silently. Try playing the file in a media player to "
-                    "confirm it's intact, then {} to see FFmpeg's "
-                    "detailed output. The rest of the queue continues; only this file is skipped.",
+                    "FFmpeg produced no preview frames for {}: {}. The file may be damaged or use a codec "
+                    "this FFmpeg can't read. Try playing it in a media player, then {} to see FFmpeg's "
+                    "own output. The file is skipped.",
                     video_file,
                     reason,
                     debug_logging_hint(),
@@ -2912,9 +2887,7 @@ def _cleanup_temp_directory(tmp_path: str) -> None:
             logger.debug("Temp directory already absent, skipping cleanup: {}", tmp_path)
     except Exception as cleanup_error:
         logger.warning(
-            "Could not delete temporary working folder {}: {}. "
-            "This won't break preview generation, but the folder will accumulate over time — "
-            "watch your disk space and manually delete it if it grows large.",
+            "Couldn't delete the temp folder {}: {}. Delete it by hand if it grows.",
             tmp_path,
             cleanup_error,
         )
@@ -3006,9 +2979,8 @@ def generate_bif(
         images = [img for img in os.listdir(images_path) if os.path.splitext(img)[1] == ".jpg"]
     except PermissionError as e:
         logger.error(
-            "Cannot read the temporary thumbnails folder at {}: permission denied ({}). "
-            "Verify the working folder is readable by the user running this "
-            "tool. In Docker, check PUID/PGID. This file is skipped; the queue continues.",
+            "Can't read the temporary thumbnails folder {}: permission denied ({}). "
+            "Check that the user running this app can read it (in Docker, check PUID/PGID). The file is skipped.",
             images_path,
             e,
         )
@@ -3031,10 +3003,10 @@ def generate_bif(
         f = open(tmp_filename, "xb")
     except PermissionError as e:
         logger.error(
-            "Cannot write the preview file at {}: permission denied ({}). "
-            "The user running this tool needs WRITE access to {}. In Docker, check your "
-            "Plex config volume is mounted read-write and PUID/PGID match the file owner. "
-            "This file is skipped; the queue continues.",
+            "Can't write the preview file {}: permission denied ({}). "
+            "The user running this app needs write access to {}. In Docker, check that the "
+            "Plex config volume is mounted read-write and PUID/PGID match the folder's owner. "
+            "The file is skipped.",
             bif_filename,
             e,
             os.path.dirname(bif_filename),
@@ -3059,9 +3031,9 @@ def generate_bif(
                     statinfo = os.stat(os.path.join(images_path, image))
                 except PermissionError as e:
                     logger.error(
-                        "Cannot read a thumbnail file at {}: permission denied ({}). "
-                        "Verify {} is readable by the user running this tool (in Docker, check PUID/PGID). "
-                        "This file is skipped; the queue continues.",
+                        "Can't read a thumbnail file {}: permission denied ({}). "
+                        "Check that the user running this app can read {} (in Docker, check PUID/PGID). "
+                        "The file is skipped.",
                         os.path.join(images_path, image),
                         e,
                         images_path,
@@ -3082,9 +3054,9 @@ def generate_bif(
                         data = img_file.read()
                 except PermissionError as e:
                     logger.error(
-                        "Cannot read a thumbnail file at {}: permission denied ({}). "
-                        "Verify {} is readable by the user running this tool (in Docker, check PUID/PGID). "
-                        "This file is skipped; the queue continues.",
+                        "Can't read a thumbnail file {}: permission denied ({}). "
+                        "Check that the user running this app can read {} (in Docker, check PUID/PGID). "
+                        "The file is skipped.",
                         os.path.join(images_path, image),
                         e,
                         images_path,
@@ -3108,4 +3080,4 @@ def generate_bif(
         raise
     # K2: server context — destination path encodes the server but the log is silent on it.
     _bif_server_prefix = f"[{config.server_display_name}] " if getattr(config, "server_display_name", None) else ""
-    logger.info("{}Generated BIF file: {} ({} thumbnails)", _bif_server_prefix, bif_filename, len(images))
+    logger.info("{}Wrote preview file {} ({} thumbnails)", _bif_server_prefix, bif_filename, len(images))

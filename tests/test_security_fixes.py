@@ -122,7 +122,7 @@ class TestPathTraversalPrevention:
         assert response.status_code == 200
         data = json.loads(response.data)
         assert data["valid"] is False
-        assert any("Invalid Plex Data Path" in e for e in data["errors"]), data["errors"]
+        assert any("Invalid Plex config folder" in e for e in data["errors"]), data["errors"]
 
     def test_validate_paths_traversal_resolved(self, client, auth_headers, tmp_path, monkeypatch):
         """Paths with .. components are resolved via realpath."""

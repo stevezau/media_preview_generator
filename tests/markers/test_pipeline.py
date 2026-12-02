@@ -6087,8 +6087,8 @@ class TestHandlersAndContext:
         ("state", "found", "warning"),
         [
             (ChromaprintState.AVAILABLE, "/usr/lib/jellyfin-ffmpeg/ffmpeg", None),
-            (ChromaprintState.ABSENT, None, "no ffmpeg with chromaprint was found"),
-            (ChromaprintState.UNKNOWN, None, "ffmpeg didn't answer the check for chromaprint"),
+            (ChromaprintState.ABSENT, None, "this FFmpeg has no chromaprint support"),
+            (ChromaprintState.UNKNOWN, None, "FFmpeg didn't answer the chromaprint check"),
         ],
         ids=["available", "absent", "unknown"],
     )
@@ -6109,7 +6109,7 @@ class TestHandlersAndContext:
         assert all(call.args == ("/usr/local/bin/ffmpeg",) for call in looked_up.call_args_list)
         assert ctx.chromaprint is state
         assert [s.source for s in ctx.local_detectors] == ([Source.SEASON_AUDIO] if found else [])
-        messages = {"no ffmpeg with chromaprint was found", "ffmpeg didn't answer the check for chromaprint"}
+        messages = {"this FFmpeg has no chromaprint support", "FFmpeg didn't answer the chromaprint check"}
         assert {m for m in messages if m in loguru_caplog.text} == ({warning} if warning else set())
 
     def test_decision_order_ranks_each_rider_right_after_its_switch(self):

@@ -126,7 +126,7 @@ def _load_history_from_disk() -> None:
     except Exception as exc:
         logger.warning(
             "Could not load saved webhook history from {} ({}: {}). "
-            "Starting with an empty history — past webhook activity won't show up on the Webhooks page, "
+            "Starting with an empty history: past webhook activity won't show up on the Webhooks page, "
             "but new webhooks will still be received and recorded normally.",
             path,
             type(exc).__name__,
@@ -374,7 +374,7 @@ def _resolve_webhook_server_context(server_id: str | None) -> tuple[str | None, 
         # is the usual culprit). Surface it so the operator can debug
         # instead of silently treating the webhook as unpinned.
         logger.warning(
-            "Webhook server lookup: id={!r} not found in media_servers — webhook will be treated as "
+            "Webhook server lookup: id={!r} not found in media_servers: webhook will be treated as "
             "unpinned (publishes to every owning server). Verify the server is still configured "
             "or use /api/webhooks/server/<id> to override.",
             server_id,
@@ -566,7 +566,7 @@ def create_vendor_webhook_job(
         age_sec = _check_and_record_dedup(safe_source, server_id, canonical_path)
     if age_sec is not None:
         logger.info(
-            "Webhook from {}: dropping duplicate dispatch for '{}' (last seen {}s ago — Plex commonly "
+            "Webhook from {}: dropping duplicate dispatch for '{}' (last seen {}s ago: Plex commonly "
             "repeats library.new after metadata refresh; the original Job is the authoritative one).",
             safe_source,
             os.path.basename(canonical_path),
@@ -598,7 +598,7 @@ def create_vendor_webhook_job(
             queued = _queue_webhook_jobs(safe_source, canonical_path, server_id_filter, delay, hints)
             if not queued:
                 logger.info(
-                    "Webhook from {}: '{}' ignored — {}",
+                    "Webhook from {}: '{}' ignored: {}",
                     safe_source,
                     library_display,
                     _why_no_job(canonical_path, previews_pin),
@@ -676,7 +676,7 @@ def create_vendor_webhook_job(
         server_type=b_stype,
     )
     logger.info(
-        "Webhook from {}: created job {} for '{}'{} — processing in {}s",
+        "Webhook from {}: created job {} for '{}'{}: processing in {}s",
         safe_source,
         job.id[:8],
         basename,
@@ -1106,7 +1106,7 @@ def _schedule_webhook_job(
     normalized_input_path = str(file_path or "").strip()
     if not normalized_input_path:
         logger.warning(
-            "Webhook from {}: ignored {!r} — the payload didn't carry a file path. "
+            "Webhook from {}: ignored {!r}: the payload didn't carry a file path. "
             "Other webhooks from this source are still being processed. "
             "If this keeps happening, check the sending tool's webhook template includes the file path "
             "(Radarr: 'movieFile.path' or 'movie.folderPath'+'movieFile.relativePath'; "
@@ -1135,7 +1135,7 @@ def _schedule_webhook_job(
             return False
         if _queue_webhook_jobs(safe_source, normalized_path, b_sid, delay):
             return True
-        logger.info("Webhook from {}: '{}' ignored — {}", safe_source, safe_title, _why_no_job(normalized_path, b_sid))
+        logger.info("Webhook from {}: '{}' ignored: {}", safe_source, safe_title, _why_no_job(normalized_path, b_sid))
         _add_history_entry(safe_source, "Download", safe_title, "ignored")
         return False
 
@@ -1230,7 +1230,7 @@ def _schedule_webhook_job(
                     )
                     job_manager.add_log(
                         job.id,
-                        f"INFO - Webhook accepted from {source}: {safe_title} — processing in ~{delay}s",
+                        f"INFO - Webhook accepted from {source}: {safe_title}: processing in ~{delay}s",
                     )
                     batch = {
                         "source": source,
@@ -1335,7 +1335,7 @@ def _schedule_webhook_job(
     _queue_webhook_jobs(safe_source, normalized_path, b_sid, round(wait_s))
 
     logger.info(
-        "Webhook: {} imported '{}' — scheduling job with {} path(s) in {}s",
+        "Webhook: {} imported '{}': scheduling job with {} path(s) in {}s",
         safe_source,
         safe_title,
         path_count,
@@ -1467,7 +1467,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
             logger.warning(
                 "Webhook from {}: debounced batch had no valid file paths after de-duplication, "
                 "so no job was created. Other webhooks are still being processed. "
-                "If you expected files here, the sender most likely posted blank or duplicate paths — "
+                "If you expected files here, the sender most likely posted blank or duplicate paths: "
                 "check the recent webhook history on the Webhooks page for the raw payloads.",
                 source,
             )
@@ -1595,7 +1595,7 @@ def _ignore_no_path_response(source: str, label: str, title: str, data: dict):
 
 def _not_queued_response(title: str):
     """Answer a webhook that queued nothing: a recent duplicate, or no job to make (history says which, the log why)."""
-    message = f"Nothing queued for '{title}': already queued recently, or no job to make — see the webhook history"
+    message = f"Nothing queued for '{title}': already queued recently, or no job to make: see the webhook history"
     return jsonify({"success": True, "message": message}), 200
 
 
@@ -1619,7 +1619,7 @@ def radarr_webhook():
     data = request.get_json(force=True, silent=True)
     if not data or not isinstance(data, dict):
         logger.warning(
-            "Webhook from {}: Radarr request ignored — the body wasn't valid JSON "
+            "Webhook from {}: Radarr request ignored: the body wasn't valid JSON "
             "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
             "Make sure Radarr is configured to send JSON (Settings → Connect → your webhook → "
             "Method = POST). If you've added a custom proxy, check it isn't transforming the body.",
@@ -1681,7 +1681,7 @@ def _handle_sonarr_compatible_webhook(source: str):
     data = request.get_json(force=True, silent=True)
     if not data or not isinstance(data, dict):
         logger.warning(
-            "Webhook from {}: {} request ignored — the body wasn't valid JSON "
+            "Webhook from {}: {} request ignored: the body wasn't valid JSON "
             "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
             "Check the {} Connect webhook is configured for POST with JSON body; if you've added a "
             "proxy in front, confirm it isn't transforming the body.",
@@ -1780,7 +1780,7 @@ def _handle_sonarr_import_complete(
     queued = [path for path in fresh if _schedule_webhook_job(source, display_title, path, early_scan=False, **kwargs)]
     if not queued:
         logger.debug(
-            "Webhook from {}: import-complete event for {!r} ignored — its {} file(s) were already queued by their "
+            "Webhook from {}: import-complete event for {!r} ignored: its {} file(s) were already queued by their "
             "own import events",
             source,
             display_title,
@@ -1895,7 +1895,7 @@ def _resolve_plex_paths_from_rating_key(
     except Exception as exc:
         logger.warning(
             "Plex webhook lookup: could not load the app's saved settings ({}: {}). "
-            "The incoming Plex webhook for this item is being ignored — open the Settings page and "
+            "The incoming Plex webhook for this item is being ignored: open the Settings page and "
             "confirm it saves cleanly, then try again.",
             type(exc).__name__,
             exc,
@@ -1940,7 +1940,7 @@ def _resolve_plex_paths_from_rating_key(
     except Exception as exc:
         logger.warning(
             "Plex webhook lookup: Plex returned an error when asked for item ratingKey={} ({}: {}). "
-            "This webhook is being skipped — Plex itself is reachable, but doesn't recognise that "
+            "This webhook is being skipped: Plex itself is reachable, but doesn't recognise that "
             "ratingKey. The item may still be analysing; another library.new event should fire when "
             "Plex finishes. If it doesn't, trigger 'Refresh Metadata' on the item.",
             rating_key,
@@ -1998,7 +1998,7 @@ def _walk_to_leaf_items(item) -> list:
     except Exception as exc:
         logger.warning(
             "Plex webhook: could not enumerate child items for {!r} (type={}, ratingKey={}): {}. "
-            "Falling back to the parent item — file paths may be missing.",
+            "Falling back to the parent item: file paths may be missing.",
             getattr(item, "title", "?"),
             item_type or "?",
             getattr(item, "ratingKey", "?"),
@@ -2124,7 +2124,7 @@ def _resolve_plex_source_server_id(payload: dict) -> str | None:
     if len(matches) > 1:
         logger.warning(
             "Plex webhook routing: two or more configured Plex servers share the same "
-            "machineIdentifier ({!r}, {} matches). Can't tell which one this webhook came from — "
+            "machineIdentifier ({!r}, {} matches). Can't tell which one this webhook came from: "
             "falling back to the default Plex view. Fix by re-installing one server so it has a "
             "fresh identity, or pin the URL with ``?server_id=<id>``.",
             payload_uuid,
@@ -2209,7 +2209,7 @@ def plex_webhook():
     data, parse_error = _extract_plex_payload(request)
     if data is None:
         logger.warning(
-            "Webhook from {}: Plex request ignored — {} (Content-Type={}). "
+            "Webhook from {}: Plex request ignored: {} (Content-Type={}). "
             "Other Plex webhooks are still being accepted. "
             "Plex normally sends multipart/form-data with a 'payload' field; if you're seeing this "
             "repeatedly, re-register it from Servers → your Plex server → Webhook & Scanner → Register with Plex.",
@@ -2246,7 +2246,7 @@ def plex_webhook():
         raw_title = str(metadata.get("title", "")).strip() or "Plex item"
         fallback_display = _format_plex_title_from_metadata(metadata) or raw_title
         logger.warning(
-            "Plex 'library.new' webhook for {!r} arrived without a ratingKey — we can't look the item up. "
+            "Plex 'library.new' webhook for {!r} arrived without a ratingKey: we can't look the item up. "
             "Plex usually includes this; if you see this often the webhook source may be a third-party tool "
             "sending a stripped-down payload. Payload structure for diagnosis: {}",
             fallback_display,
@@ -2265,7 +2265,7 @@ def plex_webhook():
         logger.warning(
             "Plex 'library.new' webhook for {!r} (ratingKey={}) had no file paths attached and we "
             "couldn't recover any from a Plex API lookup either. The item won't be processed. "
-            "This usually means Plex hasn't finished analyzing the file yet — it should fire again "
+            "This usually means Plex hasn't finished analyzing the file yet: it should fire again "
             "when analysis completes. If it doesn't, trigger a 'Refresh Metadata' on that item in Plex.",
             display_title,
             rating_key,
@@ -2328,7 +2328,7 @@ def custom_webhook():
     data = request.get_json(force=True, silent=True)
     if not data or not isinstance(data, dict):
         logger.warning(
-            "Webhook from {}: Custom request ignored — the body wasn't valid JSON "
+            "Webhook from {}: Custom request ignored: the body wasn't valid JSON "
             "(Content-Type={}, Content-Length={}). Other webhooks are still being accepted. "
             "Custom webhooks need a JSON body with at least 'file_path' (string) or 'file_paths' "
             "(array of strings). Confirm Content-Type: application/json on the sender's side.",

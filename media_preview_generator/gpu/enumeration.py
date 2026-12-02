@@ -359,12 +359,8 @@ def _get_gpu_vendor_from_driver(driver_name: str) -> str:
         if vendor == "UNKNOWN" and _is_wsl2():
             logger.debug("WSL2 detected and lspci failed, attempting nvidia-smi detection")
             logger.warning(
-                "WSL2 detected — GPU vendor detection via lspci is unreliable in WSL2. "
-                "Only NVIDIA GPUs can be accelerated in WSL2 (via CUDA passthrough). "
-                "AMD and Intel GPUs are NOT usable under WSL2. "
-                "If you have an AMD or Intel GPU, disable GPU acceleration in "
-                "{} "
-                "(CPU-only processing will still work, just slower).",
+                "WSL2 detected: only NVIDIA GPUs work here (through CUDA passthrough), and lspci can't "
+                "identify the vendor. Turn off AMD and Intel GPUs in {}.",
                 gpu_settings_hint(),
             )
             nvidia_vendor = _detect_nvidia_via_nvidia_smi()

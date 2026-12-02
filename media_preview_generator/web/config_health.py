@@ -294,10 +294,9 @@ def probe_config_health(config_dir: str) -> dict:
                 {
                     "kind": "network_fs",
                     "message": (
-                        f"Config folder {config_dir} is on a '{result['fs_type']}' network "
-                        "filesystem. SQLite's file locking is unreliable over network shares and "
-                        "can cause intermittent 'database is locked' errors — a local disk/volume "
-                        "for the config folder is strongly recommended."
+                        f"Config folder {config_dir} is on a network filesystem ('{result['fs_type']}'). "
+                        "Use a local disk or volume for it. SQLite's file locking is unreliable over network "
+                        "shares and causes 'database is locked' errors."
                     ),
                 }
             )
@@ -306,11 +305,9 @@ def probe_config_health(config_dir: str) -> dict:
                 {
                     "kind": "unraid_share",
                     "message": (
-                        f"Config folder {config_dir} is on an Unraid user share (/mnt/user). That's "
-                        "local storage, not a network share — but running the app's database on a "
-                        "user share can still cause intermittent 'database is locked' errors. "
-                        "Pointing the config volume at /mnt/cache/appdata (or a specific disk) is "
-                        "the usual fix. If it's working fine for you, you can dismiss this."
+                        f"Config folder {config_dir} is on an Unraid user share (/mnt/user). A database on a "
+                        "user share can cause 'database is locked' errors. Point the config volume at "
+                        "/mnt/cache/appdata or a specific disk instead. If it works for you, you can dismiss this."
                     ),
                 }
             )
@@ -320,8 +317,8 @@ def probe_config_health(config_dir: str) -> dict:
                 {
                     "kind": "low_space",
                     "message": (
-                        f"Only {free_mb} MB free on the config filesystem. Settings, schedules, and "
-                        "job history will start failing to save when it fills up — free up space."
+                        f"Only {free_mb} MB free on the config filesystem. When it fills up, settings, "
+                        "schedules and job history stop saving. Free up space."
                     ),
                 }
             )

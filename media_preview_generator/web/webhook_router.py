@@ -124,7 +124,7 @@ def _classify_payload(req) -> tuple[str, dict[str, Any] | None, str]:
     if "path" in data:
         return "path", data, ""
 
-    return "unknown", data, "no recognised vendor signature in payload"
+    return "unknown", data, "payload matches no known server type"
 
 
 def _server_id_from_payload(kind: str, payload: dict[str, Any]) -> str | None:
@@ -192,9 +192,8 @@ def _match_registry_server(
             # or use the per-server fallback URL ``/api/webhooks/server/<id>``.
             logger.warning(
                 "Two or more configured {} servers share the same server identity ({!r}, {} matches). "
-                "We can't tell which one this webhook came from, so it's being dropped to avoid the "
-                "wrong server getting credit. Fix: either re-install one server so it has a fresh "
-                "identity, or point each server at its own URL '/api/webhooks/server/<server_id>' "
+                "This app can't tell which one this webhook came from, so it is dropped. Either re-install one "
+                "server so it has a fresh identity, or point each server at its own URL '/api/webhooks/server/<server_id>' "
                 "(found on the Servers page).",
                 kind,
                 server_id_hint,
@@ -406,7 +405,7 @@ def webhook_incoming():
     if payload is None:
         logger.warning(
             "Webhook from {} rejected: {}. "
-            "The body couldn't be parsed — make sure the source is sending JSON (Content-Type: application/json). "
+            "The body couldn't be parsed: make sure the source is sending JSON (Content-Type: application/json). "
             "Plex sends multipart/form-data with a 'payload' field; that's also accepted.",
             request.remote_addr,
             parse_error or "unrecognised payload",
@@ -442,7 +441,7 @@ def webhook_incoming():
 
     if not resolved:
         logger.info(
-            "Webhook router: ignoring {} payload from {} — {}",
+            "Webhook router: ignoring {} payload from {}: {}",
             kind,
             request.remote_addr,
             error,
@@ -503,7 +502,7 @@ def webhook_per_server(server_id: str):
         # and stops retrying. 404 would imply "fix your config"; the user's
         # config is fine, they just paused this server.
         logger.info(
-            "Webhook router: ignoring per-server payload for {!r} ({}) — server is disabled. "
+            "Webhook router: ignoring per-server payload for {!r} ({}): server is disabled. "
             "Re-enable on the Servers page if you want webhooks to flow.",
             server_cfg.name,
             server_id,
@@ -626,7 +625,7 @@ def _create_webhook_job(
             "status": "ignored_duplicate",
             "kind": kind,
             "canonical_path": canonical_path,
-            "message": "Recent duplicate webhook for this file — the original Job is the authoritative one.",
+            "message": "Already queued: a recent webhook for this file started a job.",
         }
     if not job_id:
         return {

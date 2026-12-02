@@ -62,6 +62,7 @@ from .external_ids import ids_from_path, ids_from_server_dict, is_extra, is_seas
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
+    TIME_RANGE_DASH,
     RunNotes,
     ServerResult,
     chapter_names,
@@ -937,26 +938,26 @@ def default_local_detectors(
             detectors.append(spec)
         elif chromaprint is ChromaprintState.UNKNOWN:
             logger.warning(
-                "Season audio matching is on, but ffmpeg didn't answer the check for chromaprint; no episode is matched "
-                "by this job, saved season audio answers still count, and ffmpeg is checked again in 10 minutes"
+                "Season audio is on, but FFmpeg didn't answer the chromaprint check. No episode is matched "
+                "by this job. Saved season audio answers still count, and FFmpeg is checked again in 10 minutes."
             )
         else:
             logger.warning(
-                "Season audio matching is on, but no ffmpeg with chromaprint was found; TV intros come from the other "
-                "sources only"
+                "Season audio is on, but this FFmpeg has no chromaprint support, so TV intros come from the other "
+                "sources only."
             )
     if settings.detect_credits and settings.source_enabled(Source.CREDITS_TEXT.value):
         if credits_text is TextDetState.AVAILABLE:
             detectors.append(credits_text_spec())
         elif credits_text is TextDetState.UNKNOWN:
             logger.warning(
-                "On-screen credit text is on, but the text detection check didn't answer; this job reads no credit "
-                "text, saved credit text answers still count, and the check runs again in 10 minutes"
+                "Credit text is on, but the text detection check didn't answer. This job reads no credit "
+                "text. Saved credit text answers still count, and the check runs again in 10 minutes."
             )
         else:
             logger.warning(
-                "On-screen credit text is on, but text detection isn't available here (see Settings → Intro & "
-                "Credits for the reason); credits come from the other sources only"
+                "Credit text is on, but text detection isn't available here (the reason is in Settings → Intro & "
+                "Credits). Credits come from the other sources only."
             )
     return tuple(detectors)
 
@@ -2908,7 +2909,7 @@ def _summary(
             continue
         if d.status is DecisionStatus.DECIDED and d.marker:
             by = ", ".join(d.marker.decided_by)
-            parts.append(f"{mtype.value} {clock(d.marker.start_ms)}–{clock(d.marker.end_ms)} ({by})")
+            parts.append(f"{mtype.value} {clock(d.marker.start_ms)}{TIME_RANGE_DASH}{clock(d.marker.end_ms)} ({by})")
         elif d.status is DecisionStatus.DISABLED:
             # Only a type every server keeps its own of is off among the enabled types (``kept_own_reason``).
             parts.append(f"{mtype.value}: {d.reason}")
@@ -3950,7 +3951,7 @@ def _run(
             ctx._answers_before.pop(path, None)  # what the new file had stored is read again
             ctx._replaced_at_start.pop(path, None)
     _forget_run(ctx, path)
-    message = "The file kept changing while it was analysed; it will be tried again on the next run"
+    message = "The file kept changing while it was analyzed; it will be tried again on the next run"
     _log_failure(ctx, path, notes or RunNotes(), message)
     return ItemOutcome(FileOutcome.FAILED.value, message)
 

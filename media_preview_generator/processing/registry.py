@@ -54,7 +54,7 @@ def get_processor_for(server_type: ServerType | str) -> VendorProcessor:
         return _PROCESSORS[server_type]
     except KeyError as exc:
         raise KeyError(
-            f"no VendorProcessor registered for {server_type} — "
+            f"no VendorProcessor registered for {server_type}. "
             "ensure media_preview_generator.processing is imported (it "
             "triggers per-vendor registration on import)."
         ) from exc

@@ -610,7 +610,7 @@ def test_the_job_log_says_when_scheduled_jobs_make_plex_wait(monkeypatch):
         multi_server._log_held_refresh(server, "/media/Film/Film.mkv", "1")
         assert len(messages) == 1
         assert "Film.mkv: Plex runs intro markers and loudness analysis as a scheduled task" in messages[0]
-        assert "(2:00–5:00)" in messages[0]
+        assert "(2:00 to 5:00)" in messages[0]
 
         messages.clear()
         monkeypatch.setattr(multi_server, "datetime", SimpleNamespace(now=lambda: datetime(2026, 10, 21, 3)))

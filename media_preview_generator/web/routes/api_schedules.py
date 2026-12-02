@@ -124,7 +124,7 @@ def create_schedule():
         return jsonify(schedule), 201
     except ValueError as e:
         logger.warning(
-            "New schedule rejected — invalid parameters ({}: {}). "
+            "New schedule rejected: invalid parameters ({}: {}). "
             "Common causes are an empty name, missing trigger (need either a cron expression "
             "or an interval in minutes), or a malformed cron syntax.",
             type(e).__name__,
@@ -149,7 +149,7 @@ def create_schedule():
                 "mount isn't read-only), then try again."
             )
             logger.error(
-                "Could not save the new schedule {!r} — the config folder isn't writable. {} {}",
+                "Could not save the new schedule {!r}: the config folder isn't writable. {} {}",
                 data.get("name", "<unnamed>"),
                 detail,
                 hint,
@@ -157,7 +157,7 @@ def create_schedule():
             return jsonify({"error": detail, "hint": hint, "config_health": health}), 503
         logger.exception(
             "Could not save the new schedule {!r} ({}: {}). "
-            "Most often this is a malformed cron expression or a clash with an existing schedule — "
+            "Most often this is a malformed cron expression or a clash with an existing schedule: "
             "check the cron syntax (e.g. '0 3 * * *' for 3am daily) and the schedules list for duplicates.",
             data.get("name", "<unnamed>"),
             type(e).__name__,
@@ -207,7 +207,7 @@ def update_schedule(schedule_id):
         # input. Surface a friendly 400 instead of the generic 500 the
         # framework would otherwise emit, mirroring create_schedule's contract.
         logger.warning(
-            "Schedule {} update rejected — invalid parameters ({}: {}). "
+            "Schedule {} update rejected: invalid parameters ({}: {}). "
             "Common causes: malformed cron syntax, or both cron_expression and "
             "interval_minutes set to mutually-incompatible values.",
             schedule_id,

@@ -308,9 +308,8 @@ class TestDeprecatedImageNotification:
         # The body names both the old and the new image so users can copy-paste.
         assert "stevezzau/plex_generate_vid_previews" in deprecated["body_html"]
         assert "stevezzau/media_preview_generator" in deprecated["body_html"]
-        # And makes clear the old image is retired (no longer updated).
-        assert "retired" in deprecated["body_html"].lower()
-        assert deprecated["title"] == "Your Docker image has been retired"
+        assert "no longer receives updates" in deprecated["body_html"]
+        assert deprecated["title"] == "Your Docker image is no longer updated"
 
 
 class TestSettingsManagerDismissedNotifications:
@@ -425,7 +424,7 @@ class TestSchemaMigrationNotification:
 
             migration = [c for c in cards if c["id"] == "schema_migration_completed"]
             assert len(migration) == 1
-            assert "<strong>v15</strong> to <strong>v16</strong>" in migration[0]["body_html"]
+            assert "Your settings were updated for this version." in migration[0]["body_html"]
         finally:
             sm.set("_pending_migration_notice", None)
             sm.reset_dismissed_notifications()

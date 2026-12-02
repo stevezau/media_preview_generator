@@ -1027,7 +1027,7 @@ class TestUnknownPayload:
         # Production returns "unrecognised" or a parse error message — pin the
         # canonical anchor so a regression that emitted "" or "ok" fails.
         reason = body.get("reason") or ""
-        assert "unrecognised" in reason or "no recognised vendor signature" in reason, (
+        assert "unrecognised" in reason or "payload matches no known server type" in reason, (
             f"Expected body.reason to identify the unrecognised payload; got {reason!r}"
         )
 

@@ -39,6 +39,7 @@ from .base import (
     ServerConfig,
     ServerType,
 )
+from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
 # How long the per-instance reverse-lookup cache holds a result before
 # re-querying the server. 5 min is a generous floor — the only way the
@@ -429,7 +430,7 @@ class EmbyApiClient(MediaServer):
         except Exception as exc:  # noqa: BLE001 — protocol contract is "empty list on failure"
             logger.warning(
                 "Could not query /Items on {} server {!r} ({}: {}). "
-                "Returning empty list — verify the server is reachable and the token is valid.",
+                "Returning empty list: verify the server is reachable and the token is valid.",
                 self.vendor_name,
                 self._config.name or self._config.id,
                 type(exc).__name__,
@@ -459,16 +460,16 @@ class EmbyApiClient(MediaServer):
                 message="Connected",
             )
         except requests.exceptions.SSLError as exc:
-            return ConnectionResult(ok=False, message=f"SSL certificate verification failed: {exc}")
+            return ConnectionResult(ok=False, message=ssl_failed_message(exc))
         except requests.exceptions.Timeout:
             return ConnectionResult(
                 ok=False,
-                message=f"Connection to {self._config.url} timed out",
+                message=timed_out_message(self.vendor_name, self._config.url),
             )
-        except requests.exceptions.ConnectionError as exc:
+        except requests.exceptions.ConnectionError:
             return ConnectionResult(
                 ok=False,
-                message=f"Could not connect to {self.vendor_name} at {self._config.url}: {exc}",
+                message=unreachable_message(self.vendor_name, self._config.url),
             )
         except requests.exceptions.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else None
@@ -480,7 +481,7 @@ class EmbyApiClient(MediaServer):
                 msg = f"{self.vendor_name} returned HTTP {status}"
             return ConnectionResult(ok=False, message=msg)
         except (ValueError, requests.RequestException) as exc:
-            return ConnectionResult(ok=False, message=f"Connection test failed: {exc}")
+            return ConnectionResult(ok=False, message=f"Couldn't test the connection: {exc}")
 
     def _trigger_path_deleted(self, server_view_path: str) -> None:
         """Tell the server a previously-imported file is gone.
@@ -613,7 +614,7 @@ class EmbyApiClient(MediaServer):
             logger.warning(
                 "Could not fetch the library list from {} server {!r}: {}. "
                 "Verify the server is running and your access token / API key in "
-                "Settings → Media Servers is still valid.",
+                "the Servers page is still valid.",
                 self.vendor_name,
                 self.name,
                 exc,
@@ -622,7 +623,7 @@ class EmbyApiClient(MediaServer):
 
         if not isinstance(data, list):
             logger.warning(
-                "{} server {!r} returned an unexpected library list — the response wasn't in the format we expected. "
+                "{} server {!r} returned an unexpected library list: the response wasn't in the format we expected. "
                 "This usually means the server is misconfigured or running a version this app doesn't support. "
                 "Library scanning is paused for this server; other servers continue normally. "
                 "Check the server's version, then restart it and try again.",
@@ -1068,7 +1069,7 @@ class EmbyApiClient(MediaServer):
                     logger.warning(
                         "Could not list items in {} library {} (first page exhausted "
                         "{} attempts, last error {}: {}). This library will be skipped "
-                        "for this run — verify the server is reachable, the API key / "
+                        "for this run: verify the server is reachable, the API key / "
                         "token is still valid, and that the library hasn't been deleted "
                         "on the server side.",
                         self.vendor_name,
@@ -1956,7 +1957,7 @@ class EmbyApiClient(MediaServer):
             total = body.get("TotalRecordCount")
         except Exception as exc:
             logger.debug(
-                "{} pass-0 NameStartsWith failed for {!r}: {} — falling back",
+                "{} pass-0 NameStartsWith failed for {!r}: {}: falling back",
                 self.vendor_name,
                 remote_path,
                 exc,
@@ -2031,7 +2032,7 @@ class EmbyApiClient(MediaServer):
                 episodes = ep_response.json().get("Items") or []
             except Exception as exc:
                 logger.debug(
-                    "{} pass-0 episode enumerate for series {} failed: {} — trying next candidate",
+                    "{} pass-0 episode enumerate for series {} failed: {}: trying next candidate",
                     self.vendor_name,
                     series_id,
                     exc,

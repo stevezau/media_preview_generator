@@ -1495,10 +1495,7 @@ class TestGetMediaItemsByPaths:
 
         result = get_media_items_by_paths(mock_plex, mock_config, ["/data/movies/No Key Movie/No Key Movie.mkv"])
         assert result.items == []
-        assert any(
-            "metadata key" in str(call).lower() or "without metadata key" in str(call)
-            for call in mock_warning.call_args_list
-        )
+        assert any("item key" in str(call).lower() for call in mock_warning.call_args_list)
 
     def test_get_media_items_by_paths_webhook_path_matches_plex_via_mapping(self, mock_config):
         """Webhook sends /data/...; Plex item at /data_disk1/...; mapping links them."""

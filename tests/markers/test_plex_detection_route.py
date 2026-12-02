@@ -159,7 +159,7 @@ class TestTurnOn:
     @pytest.mark.parametrize(
         ("server", "status", "error"),
         [
-            (JELLYFIN, 400, "Plex's marker settings are Plex settings"),
+            (JELLYFIN, 400, "This server isn't Plex. Marker settings only apply to Plex."),
             ({**_plex(), "enabled": False}, 409, "is disabled"),
         ],
         ids=["not-plex", "disabled-server"],
@@ -235,7 +235,7 @@ class TestServerWideNever:
     @pytest.mark.parametrize(
         ("server", "status", "error"),
         [
-            (JELLYFIN, 400, "Plex's marker settings are Plex settings"),
+            (JELLYFIN, 400, "This server isn't Plex. Marker settings only apply to Plex."),
             ({**_plex(), "enabled": False}, 409, "is disabled"),
             (_plex(enabled=False), 400, "Intro & Credits is off for this server"),
         ],

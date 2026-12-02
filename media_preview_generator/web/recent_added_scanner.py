@@ -183,7 +183,7 @@ def _iter_window_items(section, libtype: str, cutoff: datetime):
         except Exception as exc2:
             logger.warning(
                 "Recently Added scan: could not search the Plex library {!r} ({}: {}). "
-                "This library is being skipped for this run — other libraries will still scan. "
+                "This library is being skipped for this run: other libraries will still scan. "
                 "Verify the Plex server is reachable and the library hasn't been removed.",
                 getattr(section, "title", "?"),
                 type(exc2).__name__,
@@ -279,7 +279,7 @@ def scan_recently_added(
     except Exception as exc:
         logger.warning(
             "Recently Added scan: could not list Plex libraries ({}: {}). "
-            "This run is skipped — verify the Plex server is reachable and the token in Settings is still valid.",
+            "This run is skipped: verify the Plex server is reachable and the token in Settings is still valid.",
             type(exc).__name__,
             exc,
         )
@@ -347,7 +347,7 @@ def scan_recently_added(
     elif skipped_already_processed:
         logger.info(
             "Recently Added: {} item(s) in the last {:.2g}h already have "
-            "previews — nothing to do ({} section(s) scanned)",
+            "previews: nothing to do ({} section(s) scanned)",
             skipped_already_processed,
             lookback,
             scanned_sections,
@@ -381,7 +381,7 @@ def _build_plex_client(settings):
     except ImportError as exc:
         logger.warning(
             "Recently Added scan: a required module is missing ({}). "
-            "This usually means the image is incomplete — re-pull or rebuild the Docker image.",
+            "This usually means the image is incomplete: re-pull or rebuild the Docker image.",
             exc,
         )
         return None
@@ -391,7 +391,7 @@ def _build_plex_client(settings):
     except Exception as exc:
         logger.warning(
             "Recently Added scan: could not load app settings ({}: {}). "
-            "This run is skipped — open the Settings page and confirm the configuration saves cleanly.",
+            "This run is skipped: open the Settings page and confirm the configuration saves cleanly.",
             type(exc).__name__,
             exc,
         )
@@ -400,7 +400,7 @@ def _build_plex_client(settings):
     if not (config.plex_url and config.plex_token):
         logger.warning(
             "Recently Added scan: skipped because no Plex server is configured. "
-            "The Recently Added Scanner is Plex-only — for Emby/Jellyfin, use the Sonarr/Radarr "
+            "The Recently Added Scanner is Plex-only: for Emby/Jellyfin, use the Sonarr/Radarr "
             "or Custom webhook on the Triggers tab. If you do want a Plex scanner, add a Plex "
             "server on the Servers page first."
         )
@@ -411,7 +411,7 @@ def _build_plex_client(settings):
     except Exception as exc:
         logger.warning(
             "Recently Added scan: could not connect to Plex ({}: {}). "
-            "This run is skipped — check the Plex URL and token in Settings, and that the server is up.",
+            "This run is skipped: check the Plex URL and token in Settings, and that the server is up.",
             type(exc).__name__,
             exc,
         )

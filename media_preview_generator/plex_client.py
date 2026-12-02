@@ -85,8 +85,7 @@ def retry_plex_call(func, *args, max_retries=3, retry_delay=1.0, **kwargs):
             last_exception = e
             if attempt < max_retries:
                 logger.warning(
-                    "Plex returned a malformed response (attempt {} of {}); will retry in {:.1f}s. "
-                    "This usually means Plex is busy or restarting — no action needed unless every attempt fails.",
+                    "Plex gave an unreadable reply (try {} of {}). Trying again in {:.1f}s.",
                     attempt + 1,
                     max_retries + 1,
                     retry_delay,
@@ -95,9 +94,8 @@ def retry_plex_call(func, *args, max_retries=3, retry_delay=1.0, **kwargs):
                 retry_delay *= 1.5  # Exponential backoff
             else:
                 logger.error(
-                    "Plex kept returning malformed responses after {} attempts — giving up on this call. "
-                    "Plex is likely overloaded or in the middle of a restart. Wait a minute and retry, "
-                    "or restart Plex Media Server if it keeps happening. Other queued work continues; only this call failed.",
+                    "Plex kept giving unreadable replies after {} tries, so this call was dropped. "
+                    "Plex may be overloaded or restarting. Wait a minute and try again.",
                     max_retries + 1,
                 )
         except (
@@ -110,22 +108,18 @@ def retry_plex_call(func, *args, max_retries=3, retry_delay=1.0, **kwargs):
             last_exception = e
             if attempt < max_retries:
                 logger.warning(
-                    "Couldn't reach Plex (attempt {} of {}); will retry in {:.1f}s. Underlying cause: {}. "
-                    "If retries succeed, no action needed; if they all fail, check that Plex is running "
-                    "and the URL in Settings → Plex is reachable.",
+                    "Couldn't reach Plex (try {} of {}): {}. Trying again in {:.1f}s.",
                     attempt + 1,
                     max_retries + 1,
-                    retry_delay,
                     e,
+                    retry_delay,
                 )
                 time.sleep(retry_delay)
                 retry_delay *= 1.5
             else:
                 logger.error(
-                    "Could not reach Plex after {} attempts — giving up on this call. Last error: {}. "
-                    "Check that Plex is running, the URL and token in Settings → Plex are correct, and that "
-                    "nothing on the network (firewall, VPN) is blocking the connection. The current job will "
-                    "abort but other jobs and the web UI keep running.",
+                    "Couldn't reach Plex after {} tries: {}. Check that Plex is running and that the URL and "
+                    "token on the server's Connection tab are right. This job stops; other jobs go on.",
                     max_retries + 1,
                     e,
                 )
@@ -165,7 +159,8 @@ def plex_server(config: Config):
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         logger.warning(
-            "SSL verification is DISABLED for Plex connections. Set PLEX_VERIFY_SSL=true (default) to re-enable."
+            "Plex HTTPS certificates are not being checked. Turn Verify SSL certificate back on in the "
+            "server's Connection tab."
         )
     session.mount("http://", adapter)
     session.mount("https://", adapter)
@@ -192,11 +187,9 @@ def plex_server(config: Config):
         requests.exceptions.RequestException,
     ) as e:
         logger.error(
-            "Could not connect to Plex at {}. Underlying cause: {}. "
-            "Things to check: (1) Plex Media Server is running and reachable from this container/host; "
-            "(2) the Plex URL in Settings → Plex is correct, including http:// or https:// and the port "
-            "(usually 32400); (3) no firewall is blocking the connection. The current job will abort; the "
-            "web UI and other servers continue working.",
+            "Can't reach Plex at {} ({}). Check that Plex is running and that the URL on the server's "
+            "Connection tab is right (include http:// or https:// and the port, usually 32400). "
+            "This job stops; other jobs go on.",
             config.plex_url,
             e,
         )
@@ -285,10 +278,8 @@ def get_library_sections(plex, config: Config, cancel_check=None, progress_callb
         xml.etree.ElementTree.ParseError,
     ) as e:
         logger.error(
-            "Could not list Plex libraries after several retries — aborting this run. Underlying cause: {}. "
-            "Most likely Plex is offline, the URL or token in Settings is wrong, or the network "
-            "between this tool and Plex is broken. Confirm Plex is reachable at the configured "
-            "URL, then click Test Connection in Settings → Plex.",
+            "Can't list Plex libraries after several tries ({}). Check the server's Connection tab, "
+            "then click Test Connection.",
             e,
         )
         return
@@ -314,7 +305,7 @@ def get_library_sections(plex, config: Config, cancel_check=None, progress_callb
     scoped_index = 0
     for section in sections:
         if cancel_check and cancel_check():
-            logger.info("Cancellation detected during library scan — aborting")
+            logger.info("Cancelled while reading libraries. Stopping.")
             return
         # Filter by section key (ID) when plex_library_ids is set; otherwise by title (plex_libraries)
         library_ids = getattr(config, "plex_library_ids", None)
@@ -336,8 +327,8 @@ def get_library_sections(plex, config: Config, cancel_check=None, progress_callb
             progress_callback(
                 0,
                 0,
-                f"Querying library '{section.title}' ({scoped_index}/{total_scoped}) — "
-                "this can take a while for big libraries...",
+                f"Querying library '{section.title}' ({scoped_index}/{total_scoped}). "
+                "This can take a while for big libraries...",
             )
         library_start_time = time.time()
 
@@ -390,10 +381,8 @@ def get_library_sections(plex, config: Config, cancel_check=None, progress_callb
             xml.etree.ElementTree.ParseError,
         ) as e:
             logger.error(
-                "Could not fetch items from Plex library {!r} after several retries — skipping it for this run. "
-                "Underlying cause: {}. This usually means Plex is overloaded, restarting, or the library is huge "
-                "and timing out. Try again in a few minutes; if it keeps failing, increase the Plex timeout under "
-                "Settings → Plex. Other libraries are unaffected and will still be processed.",
+                "Can't read library {!r} after several tries ({}). Skipped for this job. "
+                "If Plex is slow, raise its timeout on the server's Connection tab.",
                 section.title,
                 e,
             )
@@ -405,7 +394,7 @@ def get_library_sections(plex, config: Config, cancel_check=None, progress_callb
         )
 
         if cancel_check and cancel_check():
-            logger.info("Cancellation detected after retrieving library '{}' — aborting", section.title)
+            logger.info("Cancelled after reading library '{}'. Stopping.", section.title)
             return
 
         media_with_lib = [(k, t, mt, section.title) for k, t, mt in media]
@@ -657,9 +646,8 @@ def trigger_plex_partial_scan(
         sections = resp.json().get("MediaContainer", {}).get("Directory", [])
     except requests.RequestException as e:
         logger.warning(
-            "Could not ask Plex for its library list to trigger a targeted scan: {}. "
-            "Preview files were still saved — Plex just won't know about the new files until its own "
-            "scheduled scan runs (or you trigger a scan manually in Plex). Verify Plex is reachable.",
+            "Couldn't ask Plex for its library list to start a targeted scan: {}. "
+            "The preview files were saved. Plex finds them at its next scheduled scan, or when you scan manually.",
             e,
         )
         return []
@@ -741,17 +729,17 @@ def trigger_plex_partial_scan(
                 else:
                     logger.warning(
                         "Plex refused to start a targeted scan (HTTP {}) for library section {} at {!r}. "
-                        "Preview files were saved successfully — only the scan-trigger nudge failed; "
-                        "Plex's next scheduled scan will pick the file up. If you see this often, "
-                        "verify the Plex token in Settings → Plex still has admin permissions.",
+                        "The preview files were saved. Plex finds them at its next scheduled scan. "
+                        "If this keeps happening, check that the token on the server's Connection tab "
+                        "still has admin permissions.",
                         scan_resp.status_code,
                         section_key,
                         scan_folder,
                     )
             except requests.RequestException as e:
                 logger.warning(
-                    "Could not ask Plex to scan the folder {!r}: {}. The preview file was still saved — "
-                    "Plex just won't know about it until its own scheduled scan runs (or you trigger one manually).",
+                    "Couldn't ask Plex to scan the folder {!r}: {}. The preview file was saved. "
+                    "Plex finds it at its next scheduled scan, or when you scan manually.",
                     scan_folder,
                     e,
                 )
@@ -832,11 +820,8 @@ def _expand_directory_to_media_files(
                 expanded.extend(media_files)
             else:
                 logger.warning(
-                    "Folder {!r} doesn't contain any recognised video files "
-                    "(.mkv/.mp4/.avi/.m4v/.ts/.wmv/.mov/.flv/.webm). "
-                    "Skipping this folder — the file path is being kept in the queue so other resolution "
-                    "attempts can try it. If you expected videos here, check the file extensions and "
-                    "folder permissions.",
+                    "No video files in folder {!r} (looked for .mkv, .mp4, .avi, .m4v, .ts, .wmv, .mov, .flv, "
+                    ".webm). Skipped. If you expected videos here, check the file extensions and folder permissions.",
                     resolved_dir,
                 )
                 expanded.append(path)
@@ -892,7 +877,7 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
         if not isinstance(path, str):
             logger.warning(
                 "Webhook included a file path that wasn't text (got {} instead). "
-                "Skipping it — check the webhook source's payload template if you keep seeing this.",
+                "Skipped it. If this keeps happening, check the webhook source's payload template.",
                 type(path).__name__,
             )
             continue
@@ -1011,8 +996,8 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
                 ) as e:
                     logger.warning(
                         "Couldn't search Plex library {!r} for the webhook file (Plex error: {}). "
-                        "This library will be skipped for this webhook only — other libraries are still being checked. "
-                        "Re-fire the webhook in a minute or two if Plex was busy.",
+                        "This library is skipped for this webhook. Other libraries are still checked. "
+                        "Send the webhook again in a minute or two if Plex was busy.",
                         section_title,
                         e,
                     )
@@ -1029,7 +1014,7 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
                     if not matched_for_item:
                         plex_locs = _extract_item_locations(item)
                         logger.debug(
-                            "Plex item '{}' matched basename but paths differ — Plex locations: {}",
+                            "Plex item '{}' matched the file name but its paths differ. Plex locations: {}",
                             getattr(item, "title", "?"),
                             plex_locs,
                         )
@@ -1054,9 +1039,8 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
                         item_key = url_key.rsplit("/", 1)[-1] if url_key else ""
                     if not item_key:
                         logger.warning(
-                            "Plex returned a search match for {} but didn't include the item's "
-                            "metadata key — usually means Plex is still indexing this file. "
-                            "It will be picked up on the next webhook or library scan.",
+                            "Plex found {} but gave no item key. Plex may still be indexing the file. "
+                            "It is picked up on the next webhook or library scan.",
                             plex_path or "(unknown path)",
                         )
                         continue
@@ -1190,7 +1174,7 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
             excluded_count += 1
             excluded_input_paths_from_loop.add(input_path)
             logger.info("  [{}/{}] {}", file_index, total_for_index, input_path)
-            logger.info("        Result: excluded (path rule — matches exclude list)")
+            logger.info("        Result: excluded (matches an exclude path)")
             continue
 
         if input_targets.intersection(matched_targets):
@@ -1284,14 +1268,13 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
     ]
     if excluded_count > 0:
         summary_parts.insert(1, f"excluded={excluded_count} (path rule)")
-    logger.info("Resolution summary: {} file(s) — {}", len(input_paths), ", ".join(summary_parts))
+    logger.info("Resolution summary: {} file(s): {}", len(input_paths), ", ".join(summary_parts))
     if excluded_count > 0:
-        logger.info("Excluded {} file(s) by path rule (see Settings → Exclude paths)", excluded_count)
+        logger.info("Excluded {} file(s) by path rule (see the server's Exclude paths tab)", excluded_count)
     if skipped_input_paths:
         logger.warning(
-            "Skipped {} file(s) from this webhook because they belong to Plex libraries you haven't "
-            "selected for processing (found in: {}). Currently selected libraries: {}. "
-            "If you want previews for these files too, open Settings → Plex and tick the additional libraries.",
+            "Skipped {} file(s) from this webhook: they are in libraries you haven't picked (found in: {}). "
+            "Picked libraries: {}. To process them, pick their libraries on the server's Libraries tab.",
             len(skipped_input_paths),
             ", ".join(sorted(skipped_library_names)),
             (
@@ -1306,9 +1289,9 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
         paths_to_log = unresolved_input_paths[:cap]
         if len(unresolved_input_paths) > cap:
             logger.warning(
-                "Could not match {} of {} webhook file(s) to anything in Plex (showing the first {}): {}. "
-                "Most often this means Plex hasn't indexed the file yet, or the path the webhook sent doesn't "
-                "match how Plex sees the file. Check Settings → Path mappings and the hints below.",
+                "{} of {} webhook file(s) weren't found in Plex (showing the first {}): {}. "
+                "Plex may not have indexed them yet, or the path differs from Plex's. "
+                "Check the server's Path mappings tab and the hints below.",
                 len(paths_to_log),
                 len(unresolved_input_paths),
                 cap,
@@ -1316,9 +1299,9 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
             )
         else:
             logger.warning(
-                "Could not match these {} webhook file(s) to anything in Plex: {}. "
-                "Most often this means Plex hasn't indexed the file yet, or the path the webhook sent doesn't "
-                "match how Plex sees the file. Check Settings → Path mappings and the hints below.",
+                "{} webhook file(s) weren't found in Plex: {}. "
+                "Plex may not have indexed them yet, or the path differs from Plex's. "
+                "Check the server's Path mappings tab and the hints below.",
                 len(paths_to_log),
                 ", ".join(repr(p) for p in paths_to_log),
             )
@@ -1347,7 +1330,7 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
                 hint = (
                     f"Possible prefix mismatch: webhook sends '{webhook_pfx}' "
                     f"but Plex uses '{plex_pfx}'. Consider adding a path mapping "
-                    f"in Settings: Plex path = {plex_pfx}, "
+                    f"on the server's Path mappings tab: Plex path = {plex_pfx}, "
                     f"Sonarr/Radarr path = {webhook_pfx}"
                 )
             path_hints.append(hint)
@@ -1356,7 +1339,7 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
         if has_uncovered_mismatch:
             logger.info(
                 "If this app, Plex, or Sonarr/Radarr use different paths for the same files, "
-                "configure Path mapping in Settings."
+                "add a row on the server's Path mappings tab."
             )
     if excluded_count > 0 and len(matched_items) == 0:
         logger.info(

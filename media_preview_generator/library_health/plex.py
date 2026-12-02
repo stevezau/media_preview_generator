@@ -203,7 +203,7 @@ def _error_library(scope: LibraryScope, message: str) -> LibraryResult:
 
 
 def _episode_title(show: str | None, season_index: int | None, index: int | None, title: str | None) -> str:
-    return f"{show} – S{season_index or 0:02d}E{index or 0:02d} – {title}"
+    return f"{show} S{season_index or 0:02d}E{index or 0:02d}: {title}"
 
 
 def _bif_exists(plex_config_folder: str, bundle_hash: str) -> bool:

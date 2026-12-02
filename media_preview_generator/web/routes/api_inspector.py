@@ -19,7 +19,7 @@ from loguru import logger
 
 from ..auth import api_token_required
 from . import api
-from ._helpers import MEDIA_ROOT, _safe_resolve_within, limiter
+from ._helpers import MEDIA_ROOT, PATH_NOT_IN_LIBRARY, _safe_resolve_within, limiter
 from .api_bif import _get_plex_config_folder, _validate_path_under_any_server
 from .api_markers import _library_file, _library_roots, _registry, _without_secrets
 
@@ -153,7 +153,7 @@ def inspector_show():
         if safe and os.path.isdir(safe) and _safe_resolve_within(safe, MEDIA_ROOT) is not None:
             folders.append(safe)
     if not folders:
-        return jsonify({"error": "None of these is a folder inside a server library"}), 400
+        return jsonify({"error": "None of those folders are in a server library."}), 400
     return jsonify({"seasons": show_seasons(folders, get_marker_store())})
 
 
@@ -381,7 +381,7 @@ def inspector_frames():
     registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
     safe = _library_file(request.args.get("path"), registry)
     if safe is None or os.path.splitext(safe)[1].lower() not in VIDEO_EXTENSIONS:
-        return jsonify({"error": "Path is not a video inside any server library"}), 400
+        return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     start_ms = _int_arg("start_ms", 0)
     count = _int_arg("count", DEFAULT_FRAME_COUNT)
     width = _int_arg("width", 320)

@@ -19,6 +19,7 @@ from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_HIGH, PRIORITY_LABELS, parse_pr
 from . import api
 from ._helpers import (
     MEDIA_ROOT,
+    PATH_OUTSIDE_MEDIA_ROOT,
     PLEX_DATA_ROOT,
     _safe_resolve_within,
 )
@@ -48,7 +49,7 @@ def _loopback_in_docker_warning(url: str) -> str | None:
     if _url_has_loopback_host(url) and is_docker_environment():
         return (
             f"The webhook URL '{url}' points to localhost, which inside a Docker "
-            "container refers to the container itself — not the host. Use the "
+            "container is the container itself, not the host. Use the "
             "Docker host's LAN IP or a DNS name reachable from both this "
             "container and your Plex Media Server "
             "(e.g. http://192.168.1.50:9191/api/webhooks/incoming)."
@@ -142,7 +143,7 @@ def _auto_pause_if_needed(settings) -> None:
     if settings.processing_paused:
         return
     settings.pause_for_no_workers()
-    logger.info("Processing auto-paused — no workers configured")
+    logger.info("Processing auto-paused: no workers configured")
     try:
         from ..jobs import get_job_manager
 
@@ -314,10 +315,10 @@ def _auto_resume_if_needed(settings) -> None:
     if is_now_in_any_quiet_window(settings.get("quiet_hours")):
         # Quiet hours take the pause over; the window's end resumes processing.
         settings.processing_paused = True
-        logger.info("Workers available again, but quiet hours are active — processing stays paused until they end")
+        logger.info("Workers available again, but quiet hours are active: processing stays paused until they end")
         return
     settings.processing_paused = False
-    logger.info("Processing auto-resumed — workers available")
+    logger.info("Processing auto-resumed: workers available")
     try:
         from ..jobs import get_job_manager
         from .job_runner import resume_running_and_drain_pending
@@ -401,7 +402,7 @@ def get_settings():
             # exactly as before until the user opts in.
             "config_backup_keep": settings.get("config_backup_keep", 10),
             "config_backup_max_age_days": settings.get("config_backup_max_age_days", 0),
-            # B0c — frame_reuse block. The Settings → Performance UI
+            # B0c — frame_reuse block. The Settings → Processing UI
             # populates its toggle/TTL/disk-cap inputs from this field;
             # without it here the panel shows defaults forever and
             # POST below silently drops user changes.
@@ -1067,7 +1068,7 @@ def validate_local_path():
             {
                 "exists": False,
                 "readable": False,
-                "error": "Path is outside the allowed media root",
+                "error": PATH_OUTSIDE_MEDIA_ROOT,
             }
         )
     if not os.path.exists(resolved):
@@ -1135,7 +1136,7 @@ def preview_file_path():
         return jsonify({"error": "The resulting path must be absolute inside this container. Check the mapping."}), 400
     resolved = _safe_resolve_within(mapped, MEDIA_ROOT)
     if resolved is None:
-        return jsonify({"error": "The resulting path is outside the allowed media root."}), 400
+        return jsonify({"error": PATH_OUTSIDE_MEDIA_ROOT}), 400
     try:
         exists = os.path.exists(resolved)
         is_file = os.path.isfile(resolved)
@@ -1255,7 +1256,7 @@ def validate_plex_config_folder():
                 "shard_count": 0,
                 "writable": os.access(resolved, os.W_OK),
                 "detail": "",
-                "error": 'Missing "Media" subfolder — this does not look like a Plex config folder',
+                "error": "No Media folder inside it. Is this the Plex config folder?",
             }
         )
     if not os.path.exists(localhost_path):
@@ -1266,7 +1267,7 @@ def validate_plex_config_folder():
                 "shard_count": 0,
                 "writable": os.access(resolved, os.W_OK),
                 "detail": "",
-                "error": 'Missing "Media/localhost" subfolder — this does not look like a Plex config folder',
+                "error": "No Media/localhost folder inside it. Is this the Plex config folder?",
             }
         )
 
@@ -1291,18 +1292,16 @@ def validate_plex_config_folder():
                 "shard_count": shard_count,
                 "writable": False,
                 "detail": "",
-                "error": "Folder is not writable — check PUID/PGID on the container",
+                "error": "This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
             }
         )
 
     if shard_count >= 10:
-        detail = f"valid Plex structure ({shard_count}/16 hash shards under Media/localhost)"
+        detail = f"valid Plex structure ({shard_count} of 16 hash folders under Media/localhost)"
     elif shard_count > 0:
-        detail = (
-            f"Plex structure looks new — only {shard_count}/16 hash shards present (will populate as previews generate)"
-        )
+        detail = f"Plex structure looks new: only {shard_count} of 16 hash folders so far. The rest appear as previews are made."
     else:
-        detail = "Media/localhost exists but has no hash shards yet (will populate as previews generate)"
+        detail = "Media/localhost exists but has no hash folders yet. They appear as previews are made."
 
     return jsonify(
         {
@@ -1366,9 +1365,9 @@ def validate_jellyfin_config_folder():
             exists=True,
             writable=writable,
             error=(
-                f"This doesn't look like Jellyfin's config dir — no '{marker}/', 'plugins/' or "
-                "'config/' inside. Point it at the folder mounted into Jellyfin as /config "
-                f"(containing '{marker}/'), not a media folder or unrelated path."
+                f"This doesn't look like Jellyfin's config folder: it has no '{marker}/', 'plugins/' or "
+                "'config/' inside. Use the folder mounted into Jellyfin as /config "
+                f"(the one containing '{marker}/')."
             ),
         )
     if not writable:
@@ -1376,7 +1375,7 @@ def validate_jellyfin_config_folder():
             exists=True,
             valid=True,
             writable=False,
-            error="Folder is not writable by this container — check the mount isn't :ro and PUID/PGID",
+            error="This app can't write to that folder. Check PUID and PGID, and that it isn't mounted :ro.",
         )
     return _resp(exists=True, valid=True, writable=True, detail="valid Jellyfin config folder")
 
@@ -1504,24 +1503,24 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
     multiple validators can co-write into the same response.
     """
     if not plex_data_path:
-        result["errors"].append("Plex Data Path is required")
+        result["errors"].append("The Plex config folder is required")
         result["valid"] = False
         return
 
     if "\x00" in plex_data_path:
-        result["errors"].append("Invalid Plex Data Path")
+        result["errors"].append("Invalid Plex config folder")
         result["valid"] = False
         return
 
     resolved = _safe_resolve_within(plex_data_path, PLEX_DATA_ROOT)
     if resolved is None:
         canonical_root = os.path.realpath(PLEX_DATA_ROOT)
-        result["errors"].append(f"Plex Data Path must be within the configured root: {canonical_root}")
+        result["errors"].append(f"The Plex config folder must be inside {canonical_root}")
         result["valid"] = False
         return
 
     if not os.path.exists(resolved):
-        result["errors"].append(f"Plex data folder not found: {resolved}")
+        result["errors"].append(f"Plex config folder not found: {resolved}")
         result["valid"] = False
         return
 
@@ -1529,10 +1528,10 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
     localhost_path = os.path.join(media_path, "localhost")
 
     if not os.path.exists(media_path):
-        result["errors"].append(f'Plex data folder ({resolved}): missing "Media" subfolder')
+        result["errors"].append(f"Plex config folder ({resolved}): no Media folder inside it")
         result["valid"] = False
     elif not os.path.exists(localhost_path):
-        result["errors"].append(f'Plex data folder ({resolved}): missing "Media/localhost" subfolder')
+        result["errors"].append(f"Plex config folder ({resolved}): no Media/localhost folder inside it")
         result["valid"] = False
     else:
         try:
@@ -1540,11 +1539,11 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
             hex_dirs = [d for d in contents if len(d) == 1 and d in "0123456789abcdef"]
             if len(hex_dirs) >= 10:
                 result["info"].append(
-                    f"✓ Plex data folder ({resolved}): valid structure ({len(hex_dirs)} hash directories)"
+                    f"Plex config folder ({resolved}): valid structure ({len(hex_dirs)} hash folders)"
                 )
             else:
                 result["warnings"].append(
-                    f"Plex data folder ({resolved}): structure looks incomplete ({len(hex_dirs)}/16 hash directories)"
+                    f"Plex config folder ({resolved}): structure looks incomplete ({len(hex_dirs)} of 16 hash folders)"
                 )
         except Exception:
             logger.warning(
@@ -1554,12 +1553,12 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
                 "subfolder with single-character hex directories like 0/1/2/.../f).",
                 exc_info=True,
             )
-            result["warnings"].append(f"Plex data folder ({resolved}): could not verify structure")
+            result["warnings"].append(f"Plex config folder ({resolved}): couldn't verify the structure")
 
     if os.access(resolved, os.W_OK):
-        result["info"].append(f"✓ Plex data folder ({resolved}): write permissions OK")
+        result["info"].append(f"Plex config folder ({resolved}): writable")
     else:
-        result["errors"].append(f"Plex data folder ({resolved}): no write permission — check PUID/PGID")
+        result["errors"].append(f"Plex config folder ({resolved}): this app can't write to it. Check PUID and PGID.")
         result["valid"] = False
 
 
@@ -1587,7 +1586,7 @@ def _validate_local_media_folder(
 
     resolved = _safe_resolve_within(local_path, MEDIA_ROOT)
     if resolved is None:
-        result["errors"].append(f"{label}: path must be inside the allowed media folder")
+        result["errors"].append(f"{label}: {PATH_OUTSIDE_MEDIA_ROOT}")
         result["valid"] = False
         return
 
@@ -1613,7 +1612,7 @@ def _validate_local_media_folder(
     if warn_on_empty and len(contents) == 0:
         result["warnings"].append(f"{label}: folder is empty")
     else:
-        result["info"].append(f"✓ {label}: accessible ({len(contents)} items)")
+        result["info"].append(f"{label}: accessible ({len(contents)} items)")
 
 
 @api.route("/setup/validate-paths", methods=["POST"])

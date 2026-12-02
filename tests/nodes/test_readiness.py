@@ -159,7 +159,7 @@ def test_a_node_added_twice_is_one_must_fix_row_pointing_at_its_remove_button():
     envelope = _envelope(_details(reg.STATE_DUPLICATE, roles=(ROLE_WORKER, ROLE_PLEX_DB), reason=reason))
     assert [s["id"] for s in envelope["sections"]] == ["node_connection"]
     row = _check(envelope, "node_duplicate")
-    assert (row["label"], row["severity"], row["reason"]) == ("Added twice — remove one", "critical", reason)
+    assert (row["label"], row["severity"], row["reason"]) == ("Added twice: remove one", "critical", reason)
     assert (row["fix_tab"], row["fix_label"]) == ("settings", "Open Settings")
     assert to_fix(envelope) == {"must_fix": 1, "recommended": 0}
 
@@ -170,7 +170,7 @@ def test_a_disabled_node_is_one_neutral_note_and_nothing_else():
     assert [c["id"] for s in envelope["sections"] for c in s["checks"]] == ["node_disabled"]
     row = _check(envelope, "node_disabled")
     assert (row["label"], row["severity"], row["ok"], row["informational"]) == (
-        "Turned off — no work is sent",
+        "Turned off: no work is sent",
         "info",
         False,
         True,

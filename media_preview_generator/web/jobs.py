@@ -262,8 +262,7 @@ def _synthesize_retry_chain_log_lines(job: "Job") -> list[str]:
         lines.append(f"[{started_ts}] INFO - Per-attempt Job IDs (newest last): " + ", ".join(child_ids))
     else:
         lines.append(
-            f"[{started_ts}] INFO - No per-attempt Jobs recorded yet — the first firing "
-            "will spawn one and link it here."
+            f"[{started_ts}] INFO - No per-attempt Jobs recorded yet: the first firing will spawn one and link it here."
         )
 
     if job.progress and job.progress.retry_eta:
@@ -319,7 +318,7 @@ def incoming_job_priority() -> int:
     defaults to :data:`PRIORITY_HIGH` (issue #285) so a freshly imported
     episode overtakes a running full-library regeneration instead of
     queueing behind its remaining ~100k items. Users who prefer the old
-    behaviour set it to Normal under Settings → Processing Options →
+    behaviour set it to Normal under Settings → Processing →
     Job Execution → Incoming job priority.
 
     Returns:
@@ -912,7 +911,7 @@ class JobManager:
         except OSError as e:
             logger.warning(
                 "Could not create the job-logs directory at {} ({}: {}). "
-                "Jobs will still run, but per-job log lines won't be saved to disk — "
+                "Jobs will still run, but per-job log lines won't be saved to disk: "
                 "they'll only show in the live Job Detail page while the job is running. "
                 "Check the config directory is writable (Docker: confirm volume mount permissions and PUID/PGID).",
                 self._job_logs_dir,
@@ -953,7 +952,7 @@ class JobManager:
             stored_jobs = self._storage.all_jobs()
         except sqlite3.Error as e:
             logger.error(
-                "Could not read jobs from {} ({}: {}). Starting this session with an empty jobs list — "
+                "Could not read jobs from {} ({}: {}). Starting this session with an empty jobs list: "
                 "your history is still on disk and should reappear on the next clean start.",
                 self.jobs_db_path,
                 type(e).__name__,
@@ -1033,7 +1032,7 @@ class JobManager:
             if job.config.get("is_retry_attempt") and job.status in (JobStatus.PENDING, JobStatus.RUNNING):
                 job.status = JobStatus.FAILED
                 job.error = (
-                    "Attempt interrupted by container restart — a fresh attempt will run from the chain's next firing."
+                    "Attempt interrupted by container restart: a fresh attempt will run from the chain's next firing."
                 )
                 job.completed_at = datetime.now(UTC).isoformat()
                 needs_resave.append(job)
@@ -1044,8 +1043,8 @@ class JobManager:
             # restart/crash). Same policy as the legacy JSON loader had.
             if job.status == JobStatus.RUNNING:
                 logger.warning(
-                    "Job {} was still running when the app last shut down — marking it as failed. "
-                    "If auto-requeue-on-restart is enabled (Settings → Jobs), it will be revived shortly; "
+                    "Job {} was still running when the app last shut down: marking it as failed. "
+                    "If auto-requeue-on-restart is enabled (Settings → Processing → Restart recovery), it will be revived shortly; "
                     "otherwise re-run it from the Jobs page when you're ready.",
                     job.id,
                 )
@@ -1066,7 +1065,7 @@ class JobManager:
             )
         if self._interrupted_retry_chains:
             logger.info(
-                "Found {} retry-chain Job(s) interrupted by restart — keeping PENDING; "
+                "Found {} retry-chain Job(s) interrupted by restart: keeping PENDING; "
                 "the boot reconciler will check each for a living retry child.",
                 len(self._interrupted_retry_chains),
             )
@@ -1639,7 +1638,7 @@ class JobManager:
                     ref_time = max(ref_time, activity)
                 held = processing_paused or bool(job_pause_reasons(job))
                 if ref_time < cutoff and not held and not (job.config or {}).get("resource_wait"):
-                    logger.debug("Skipping revive of job {} — too old (ref={})", job.id[:8], ref_str)
+                    logger.debug("Skipping revive of job {}: too old (ref={})", job.id[:8], ref_str)
                     not_revived.append(job)
                     continue
             except (ValueError, AttributeError):
@@ -1776,7 +1775,7 @@ class JobManager:
                 failed.append(job)
         for job in failed:
             self.add_log(job.id, "WARNING - Interrupted by a restart and not resumed")
-            logger.info("Marked interrupted job {} ({}) failed — it was not resumed", job.id[:8], job.library_name)
+            logger.info("Marked interrupted job {} ({}) failed: it was not resumed", job.id[:8], job.library_name)
         return failed
 
     def interrupted_retry_chains(self) -> list[Job]:
@@ -2750,7 +2749,7 @@ class JobManager:
             blockers = [jid for jid in (job_id, *child_ids) if jid in self._running_job_ids]
             if blockers:
                 logger.warning(
-                    "Refusing to delete job {} — running descendants: {}",
+                    "Refusing to delete job {}: running descendants: {}",
                     job_id,
                     ", ".join(b[:8] for b in blockers),
                 )
@@ -3114,10 +3113,9 @@ class JobManager:
                         "file": "",
                         "outcome": marker_key,
                         "reason": (
-                            f"per-outcome file-results cap reached for {bucket!r} "
-                            f"({self._FILE_RESULTS_PER_OUTCOME_CAP} entries) — later items "
-                            "with this outcome processed normally but not listed here. "
-                            "Aggregate counts in the job summary remain accurate."
+                            f"Only the first {self._FILE_RESULTS_PER_OUTCOME_CAP} files with the outcome "
+                            f"{bucket!r} are listed. All files were processed, and the job summary "
+                            "counts are complete."
                         ),
                         "worker": "",
                         "ts": log_clock(),

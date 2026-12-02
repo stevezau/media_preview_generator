@@ -756,11 +756,11 @@ class TestRun:
                 ["Couldn't list X"],
                 {"warning": "2 file(s) failed | Couldn't list X"},
             ),
-            ({"markers_published": 0, "failed": 3}, [], {"error": "All 3 file(s) failed — see the Files panel"}),
+            ({"markers_published": 0, "failed": 3}, [], {"error": "All 3 file(s) failed. See the Files panel."}),
             (
                 {"markers_published": 0, "failed": 3},
                 ["Couldn't list X"],
-                {"error": "All 3 file(s) failed — see the Files panel | Couldn't list X"},
+                {"error": "All 3 file(s) failed. See the Files panel. | Couldn't list X"},
             ),
             ({"markers_published": 0, "failed": 0}, [], {"warning": None}),
             # The preview runner's rule (web/routes/job_runner.py all_not_found): a job whose files are all missing
@@ -768,12 +768,12 @@ class TestRun:
             (
                 {"skipped_file_not_found": 3},
                 [],
-                {"error": "All 3 file(s) weren't found on disk — check the path mappings"},
+                {"error": "All 3 file(s) weren't found on disk. Check the server's Path mappings tab."},
             ),
             (
                 {"skipped_file_not_found": 2, "failed": 1},
                 ["Couldn't list X"],
-                {"error": "All 3 file(s) failed or weren't found on disk — see the Files panel | Couldn't list X"},
+                {"error": "All 3 file(s) failed or weren't found on disk. See the Files panel. | Couldn't list X"},
             ),
             # One file found is a job that did something: the missing ones are its rows, as before.
             ({"skipped_file_not_found": 2, "markers_up_to_date": 1}, [], {"warning": None}),
@@ -2061,7 +2061,7 @@ class TestLibraryRetry:
         ("source", "expected"),
         [
             ("sonarr", {"warning": None}),  # the retry waits for the files: the chain head stays pending
-            ("manual", {"error": "All 1 file(s) weren't found on disk — check the path mappings"}),
+            ("manual", {"error": "All 1 file(s) weren't found on disk. Check the server's Path mappings tab."}),
         ],
         ids=["retried", "not-retried"],
     )
@@ -3180,10 +3180,10 @@ class TestRetryWait:
     @pytest.mark.parametrize(
         ("kind", "waiting_for"),
         [
-            ({"retry_attempt": 2}, "Retry starting in 120s — waiting for these files to appear on disk or on a server"),
+            ({"retry_attempt": 2}, "Retry starting in 120s. Waiting for these files to appear on disk or on a server."),
             (
                 {"verify": True},
-                "Check starting in 120s — servers often rescan a replaced file after its markers are sent",
+                "Check starting in 120s. Servers often rescan a replaced file after its markers are sent.",
             ),
         ],
         ids=["retry", "verify"],
@@ -3246,7 +3246,7 @@ class TestRetryWait:
         with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
             job_runner.run_intro_credits_job("j1")
         assert sleeps == [1]
-        env.jm.add_log.assert_any_call("j1", "INFO - Retry backoff skipped — operator forced fire-now")
+        env.jm.add_log.assert_any_call("j1", "INFO - Retry started now, as you asked")
         env.dispatcher.submit_items.assert_called_once()
 
     def test_the_countdown_stands_still_while_everything_is_paused(self, env, monkeypatch):

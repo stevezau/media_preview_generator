@@ -308,13 +308,16 @@ def duration(seconds: float) -> str:
     return f"{hours} h {minutes} min" if minutes else f"{hours} h"
 
 
+TIME_RANGE_DASH = "–"  # prose-ok: time ranges in marker lines are asserted by tests and read by the job modal
+
+
 def _span(start_ms: int, end_ms: int | None) -> str:
-    return f"{clock(start_ms)}–{clock(end_ms)}" if end_ms is not None else f"from {clock(start_ms)}"
+    return f"{clock(start_ms)}{TIME_RANGE_DASH}{clock(end_ms)}" if end_ms is not None else f"from {clock(start_ms)}"
 
 
 def _typed_span(mtype: MarkerType, start_ms: int, end_ms: int | None) -> str:
     if end_ms is not None:
-        return f"{mtype.value} {clock(start_ms)}–{clock(end_ms)}"
+        return f"{mtype.value} {clock(start_ms)}{TIME_RANGE_DASH}{clock(end_ms)}"
     return f"{mtype.value} {'start' if mtype is MarkerType.CREDITS else 'starts'} at {clock(start_ms)}"
 
 

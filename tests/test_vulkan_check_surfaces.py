@@ -79,8 +79,8 @@ class TestBellCard:
         body = card["body_html"]
         assert body.index("What this means") < body.index("<strong>Why</strong>") < body.index("What to do")
         assert "Credits text is read on the CPU: just as accurate, slower." in body
-        assert "Dolby Vision Profile 5 thumbnails get a green and purple tint." in body
-        assert "Previews and intros still use the GPU." in body
+        assert "Dolby Vision Profile 5 previews get a green and purple tint." in body
+        assert "Previews still use the GPU." in body
         assert "Intel&#39;s Vulkan driver needs softpin (Linux 4.5 or newer)." in body
         assert "Nothing, if the CPU keeps up. A host OS update with a newer kernel fixes it." in body
         assert "Nothing in the container can add it" not in body
@@ -126,7 +126,7 @@ class TestBellCard:
 
     def test_without_a_known_failure_the_general_dolby_vision_card_stays(self, monkeypatch):
         card = _card(monkeypatch, [APPLE], [None])
-        assert card["title"] == "Dolby Vision Profile 5 thumbnails will have the wrong colours"
+        assert card["title"] == "Dolby Vision Profile 5 previews will have the wrong colors"
         assert "action" not in card
 
     def test_no_card_when_vulkan_is_fine(self, monkeypatch):
@@ -255,7 +255,7 @@ class TestProbeWarnings:
             messages = self._warnings(vulkan_probe.get_vulkan_device_info)
         _reset_vulkan_device_cache()
         assert len(messages) == 1
-        assert "Settings → Processing Options → GPU device tuning" in messages[0]
+        assert "Settings → Processing options → GPU device tuning" in messages[0]
         assert "Settings → System" not in messages[0]
 
     @pytest.mark.parametrize(("nvidia_files", "expected"), [(True, True), (False, False)])
@@ -273,4 +273,4 @@ class TestProbeWarnings:
             messages = self._warnings(real_probe_vulkan_device)
         text = next(m for m in messages if "couldn't be detected" in m)
         assert ("NVIDIA-specific fixes" in text) is expected
-        assert "Settings → Processing Options → GPU device tuning" in text
+        assert "Settings → Processing options → GPU device tuning" in text

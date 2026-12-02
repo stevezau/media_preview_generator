@@ -33,6 +33,11 @@ from ...servers import (
 from ..auth import setup_or_auth_required
 from ..settings_manager import get_settings_manager
 from . import api
+from ._helpers import SERVER_CLIENT_FAILED, SERVER_NOT_FOUND
+
+LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
+LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
+LOUDNESS_CHECK_FAILED = "Couldn't check loudness analysis. Check the Plex connection, then check Setup Health again."
 
 _SECRET_AUTH_KEYS = ("token", "api_key", "password", "access_token")
 _REDACTED_PLACEHOLDER = "***REDACTED***"
@@ -87,7 +92,7 @@ def _enabled_target(server_id: str, *, readiness_envelope: bool = False) -> tupl
     """
     target = _find_server(server_id)
     if target is None:
-        msg = f"server {server_id!r} not found"
+        msg = SERVER_NOT_FOUND
         return None, None, (jsonify({"ok": False, "error": msg, "message": msg}), 404)
     if _is_disabled(target):
         return None, None, _disabled_response(target, include_readiness_envelope=readiness_envelope)
@@ -205,9 +210,9 @@ def _probe_for_identity(entry: dict) -> str | None:
         result = live.test_connection()
     except Exception as exc:
         logger.info(
-            "Could not auto-discover the server identity for {} — connection probe failed ({}: {}). "
+            "Could not auto-discover the server identity for {}: connection probe failed ({}: {}). "
             "Webhooks for this server will rely on the vendor-type fallback. "
-            "Verify the URL + credentials in Settings → Media Servers if this matters for your setup.",
+            "Verify the URL + credentials on the Servers page if this matters for your setup.",
             cfg.name or cfg.id,
             type(exc).__name__,
             exc,
@@ -595,7 +600,7 @@ def list_servers() -> Any:
         logger.warning(
             "The 'media_servers' entry in settings.json isn't in the expected format "
             "(should be a list of servers, found a single value of type {!r}). "
-            "Treating it as empty — your previously-added servers will not appear on the Servers page "
+            "Treating it as empty: your previously-added servers will not appear on the Servers page "
             "until the setting is fixed. Easiest fix: re-add the servers via the UI; "
             "advanced fix: edit settings.json so 'media_servers' is a JSON array and restart the app.",
             type(raw_servers).__name__,
@@ -612,7 +617,7 @@ def list_servers() -> Any:
             logger.warning(
                 "Hiding one configured media server because its type isn't recognised ({}). "
                 "Other configured servers still appear normally. "
-                "Open Settings → Media Servers and either correct the type "
+                "Open the Servers page and either correct the type "
                 "(must be one of: plex, emby, jellyfin) or delete the entry.",
                 exc,
             )
@@ -654,7 +659,7 @@ def get_server(server_id: str):
             }
         )
 
-    return jsonify({"error": f"server {server_id!r} not found"}), 404
+    return jsonify({"error": SERVER_NOT_FOUND}), 404
 
 
 @api.route("/servers/owners", methods=["GET"])
@@ -731,25 +736,25 @@ def refresh_server_libraries(server_id: str):
         logger.warning(
             "Refresh Libraries: could not build a client for media server {!r} ({}: {}). "
             "Other servers still refresh normally. "
-            "Verify the URL, type, and credentials in Settings → Media Servers; "
+            "Verify the URL, type, and credentials on the Servers page; "
             "use 'Test Connection' there to confirm the server is reachable.",
             target_cfg.name or server_id,
             type(exc).__name__,
             exc,
         )
-        return jsonify({"error": f"could not instantiate server {server_id!r}: {exc}"}), 500
+        return jsonify({"error": f"{SERVER_CLIENT_FAILED} ({exc})"}), 500
     if server is None:
-        return jsonify({"error": f"could not instantiate server {server_id!r}"}), 500
+        return jsonify({"error": SERVER_CLIENT_FAILED}), 500
 
     try:
         new_libraries = server.list_libraries()
     except Exception as exc:
         logger.warning(
             "Refresh Libraries: media server {!r} returned an error when asked for its library list "
-            "({}: {}). The cached library list isn't being updated this time — the existing list "
+            "({}: {}). The cached library list isn't being updated this time: the existing list "
             "stays in place, so jobs and the Servers page keep working. "
             "Verify the server is reachable and credentials haven't expired; "
-            "use 'Test Connection' under Settings → Media Servers to confirm.",
+            "use 'Test Connection' on the Servers page to confirm.",
             target_cfg.name or server_id,
             type(exc).__name__,
             exc,
@@ -792,7 +797,7 @@ def refresh_server_libraries(server_id: str):
             entry["server_identity"] = probed_identity
 
     if _update_server_entry(server_id, apply_refresh) is None:
-        return jsonify({"error": f"server {server_id!r} not found"}), 404
+        return jsonify({"error": SERVER_NOT_FOUND}), 404
 
     return jsonify(
         {
@@ -883,7 +888,7 @@ def update_server(server_id: str):
 
     entry = _find_server(server_id)
     if entry is None:
-        return jsonify({"error": f"server {server_id!r} not found"}), 404
+        return jsonify({"error": SERVER_NOT_FOUND}), 404
     updated, error = _validate_server_payload(payload, is_update=True, existing=entry)
     if updated is None:
         return jsonify({"error": error}), 400
@@ -900,7 +905,7 @@ def update_server(server_id: str):
         servers = _get_media_servers()
         index = next((i for i, s in enumerate(servers) if isinstance(s, dict) and s.get("id") == server_id), None)
         if index is None:
-            return jsonify({"error": f"server {server_id!r} not found"}), 404
+            return jsonify({"error": SERVER_NOT_FOUND}), 404
         if servers[index] != entry:
             # Edited while we were probing: apply this payload on top of the current entry instead.
             updated, error = _validate_server_payload(payload, is_update=True, existing=servers[index])
@@ -935,7 +940,7 @@ def delete_server(server_id: str):
     """
     target = _find_server(server_id)
     if target is None:
-        return jsonify({"error": f"server {server_id!r} not found"}), 404
+        return jsonify({"error": SERVER_NOT_FOUND}), 404
 
     # Best-effort: unregister this server's webhook from plex.tv before
     # we drop the entry. Otherwise Plex keeps POSTing to a URL that's no
@@ -1008,7 +1013,7 @@ def test_server_connection():
             type(exc).__name__,
             exc,
         )
-        return jsonify({"ok": False, "message": f"unexpected error: {exc}"}), 200
+        return jsonify({"ok": False, "message": f"Couldn't test the connection: {exc}"}), 200
 
     response_body = {
         "ok": result.ok,
@@ -1053,7 +1058,7 @@ def test_existing_server_connection(server_id: str):
             type(exc).__name__,
             exc,
         )
-        return jsonify({"ok": False, "message": f"unexpected error: {exc}"}), 200
+        return jsonify({"ok": False, "message": f"Couldn't test the connection: {exc}"}), 200
 
     response_payload: dict = {
         "ok": result.ok,
@@ -1175,7 +1180,7 @@ def previews_readiness(server_id: str):
 
     live = _instantiate_for_probe(cfg)
     if live is None:
-        return jsonify({"ok": False, "error": "could not instantiate server client"}), 400
+        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
 
     # NOTE: JellyfinServer.previews_readiness() self-warms the plugin
     # cache as its first step — no route-level warm needed here. See
@@ -1233,7 +1238,7 @@ def _toggle_health_dismissal(server_id: str, check_id: str, *, dismiss: bool) ->
 
     updated = _update_server_entry(server_id, apply)
     if updated is None:
-        return {"ok": False, "error": f"server {server_id!r} not found"}, 404
+        return {"ok": False, "error": SERVER_NOT_FOUND}, 404
     current = updated["health_dismissals"]
     return {"ok": True, "health_dismissals": current}, 200
 
@@ -1332,7 +1337,7 @@ def set_server_enabled(server_id: str):
 
     entry = _update_server_entry(server_id, lambda e: e.__setitem__("enabled", payload["enabled"]))
     if entry is None:
-        return jsonify({"error": f"server {server_id!r} not found"}), 404
+        return jsonify({"error": SERVER_NOT_FOUND}), 404
     logger.info("Server {!r} enabled={}", entry.get("name") or server_id, payload["enabled"])
 
     return jsonify({"server_id": server_id, "enabled": payload["enabled"]})
@@ -1392,7 +1397,7 @@ def set_vendor_extraction(server_id: str):
             return jsonify(
                 {
                     "error": (
-                        "library_ids must be non-empty — omit the field entirely to apply server-wide. "
+                        "library_ids must be non-empty: omit the field entirely to apply server-wide. "
                         "An empty list is rejected because it would silently widen scope to every library."
                     )
                 }
@@ -1473,7 +1478,10 @@ def _plex_marker_target(server_id: str) -> tuple[ServerConfig | None, Any]:
     if refused is not None:
         return None, refused
     if cfg.type is not ServerType.PLEX:
-        return None, (jsonify({"ok": False, "error": "Plex's marker settings are Plex settings"}), 400)
+        return None, (
+            jsonify({"ok": False, "error": "This server isn't Plex. Marker settings only apply to Plex."}),
+            400,
+        )
     return cfg, None
 
 
@@ -1512,7 +1520,7 @@ def turn_on_plex_library_markers(server_id: str):
 
     live = _instantiate_for_probe(cfg)
     if live is None or not hasattr(live, "turn_on_library_marker_detection"):
-        return jsonify({"ok": False, "error": "could not instantiate server client"}), 400
+        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
     try:
         error = live.turn_on_library_marker_detection(library_id, prefs)
     except Exception as exc:
@@ -1553,7 +1561,7 @@ def set_plex_marker_detection_never(server_id: str):
 
     live = _instantiate_for_probe(cfg)
     if live is None or not hasattr(live, "set_marker_detection_never"):
-        return jsonify({"ok": False, "error": "could not instantiate server client"}), 400
+        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
     try:
         error = live.set_marker_detection_never(types)
     except Exception as exc:
@@ -1585,7 +1593,7 @@ def set_plex_loudness_analysis_never(server_id: str):
         return jsonify(
             {
                 "ok": False,
-                "error": "Choose at least one movie or TV library for this app's loudness analysis first",
+                "error": LOUDNESS_NO_LIBRARIES,
             }
         ), 409
     from ..settings_manager import get_settings_manager
@@ -1595,12 +1603,12 @@ def set_plex_loudness_analysis_never(server_id: str):
         return jsonify(
             {
                 "ok": False,
-                "error": "Configure a CPU worker group for Loudness with hours outside global quiet hours first",
+                "error": LOUDNESS_NO_CPU_GROUP,
             }
         ), 409
     live = _instantiate_for_probe(cfg)
     if live is None or not hasattr(live, "set_loudness_analysis_never"):
-        return jsonify({"ok": False, "error": "could not instantiate server client"}), 400
+        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
     # Setup Health may have been opened before a settings, mount or Plex change. Reuse the writer's current
     # capability check immediately before disabling the server-wide native fallback.
     try:
@@ -1610,7 +1618,7 @@ def set_plex_loudness_analysis_never(server_id: str):
         return jsonify(
             {
                 "ok": False,
-                "error": "Could not check loudness analysis. Check the Plex connection and try Setup Health again.",
+                "error": LOUDNESS_CHECK_FAILED,
             }
         ), 409
     if not report.ready:
@@ -1639,7 +1647,7 @@ def set_plex_scheduled_jobs(server_id: str):
     cfg = cast(ServerConfig, cfg)
     live = _instantiate_for_probe(cfg)
     if live is None or not hasattr(live, "set_jobs_for_previews"):
-        return jsonify({"ok": False, "error": "could not instantiate server client"}), 400
+        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
     try:
         prefs = plex_scheduled_jobs.wanted_prefs(live, cfg)
         if not prefs:
@@ -1707,7 +1715,7 @@ def get_vendor_extraction_status(server_id: str):
 
     live = _instantiate_for_probe(cfg)
     if live is None:
-        return jsonify({"error": "could not instantiate server client"}), 500
+        return jsonify({"error": SERVER_CLIENT_FAILED}), 500
 
     try:
         status = live.get_vendor_extraction_status()
@@ -1760,7 +1768,7 @@ def get_server_health_check(server_id: str):
 
     live = _instantiate_for_probe(cfg)
     if live is None:
-        return jsonify({"error": "could not instantiate server client"}), 500
+        return jsonify({"error": SERVER_CLIENT_FAILED}), 500
 
     # Warm the plugin cache BEFORE check_settings_health on Jellyfin.
     # Fresh JellyfinServer instance → cold cache → _recommended_settings
@@ -1833,7 +1841,7 @@ def apply_server_health_fixes(server_id: str):
 
     live = _instantiate_for_probe(cfg)
     if live is None:
-        return jsonify({"error": "could not instantiate server client"}), 500
+        return jsonify({"error": SERVER_CLIENT_FAILED}), 500
 
     body = request.get_json(silent=True) or {}
     if not isinstance(body, dict):
@@ -1900,11 +1908,11 @@ def apply_server_health_fixes(server_id: str):
                         return jsonify(
                             {
                                 "error": (
-                                    f"flag {row['flag']!r} → {row['value']!r} is "
-                                    "destructive and requires an explicit typed confirmation. "
-                                    f'Include {{"confirm": {{{row["flag"]!r}: <phrase>}}}} '
-                                    "in the request body. See /api/servers/<id>/previews-readiness "
-                                    "for the required phrase (in actions.disable.confirm.phrase)."
+                                    f"Setting {row['flag']!r} to {row['value']!r} deletes previews, so it needs "
+                                    "a typed confirmation. "
+                                    f'Send {{"confirm": {{{row["flag"]!r}: <phrase>}}}} '
+                                    "in the request body. The phrase is in actions.disable.confirm.phrase of "
+                                    "the server's previews-readiness response."
                                 )
                             }
                         ), 400
@@ -1999,7 +2007,7 @@ def get_output_status(server_id: str):
             }
         )
     except Exception as exc:
-        return jsonify({"error": f"compute_output_paths failed: {exc}"}), 400
+        return jsonify({"error": f"Couldn't work out where previews are saved: {exc}"}), 400
 
     str_paths = [str(p) for p in paths]
     missing = [str(p) for p in paths if not p.exists()]
@@ -2057,7 +2065,7 @@ def set_plex_loudness_library_analysis_off(server_id: str):
         return jsonify(
             {
                 "ok": False,
-                "error": "Choose at least one movie or TV library for this app's loudness analysis first",
+                "error": LOUDNESS_NO_LIBRARIES,
             }
         ), 409
     if not set(library_ids) <= {str(lib.id) for lib in selected}:
@@ -2069,12 +2077,12 @@ def set_plex_loudness_library_analysis_off(server_id: str):
         return jsonify(
             {
                 "ok": False,
-                "error": "Configure a CPU worker group for Loudness with hours outside global quiet hours first",
+                "error": LOUDNESS_NO_CPU_GROUP,
             }
         ), 409
     live = _instantiate_for_probe(cfg)
     if live is None or not hasattr(live, "set_library_loudness_analysis_off"):
-        return jsonify({"ok": False, "error": "could not instantiate server client"}), 400
+        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
     try:
         report = loudness_capability(live, cfg)
     except Exception as exc:
@@ -2082,7 +2090,7 @@ def set_plex_loudness_library_analysis_off(server_id: str):
         return jsonify(
             {
                 "ok": False,
-                "error": "Could not check loudness analysis. Check the Plex connection and try Setup Health again.",
+                "error": LOUDNESS_CHECK_FAILED,
             }
         ), 409
     if not report.ready:

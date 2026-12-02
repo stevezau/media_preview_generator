@@ -1501,9 +1501,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
 
     @pytest.mark.parametrize("chroma", [64, 32, 8], ids=["most-a-quarter-leaves", "10-bit", "12-bit"])
     @pytest.mark.parametrize(("gpu", "device", "hwaccel"), VENDORS, ids=[v[0] for v in VENDORS])
-    def test_frames_without_their_colours_stop_the_gpu_decode_at_the_first(
-        self, gpu, device, hwaccel, chroma, tmp_path
-    ):
+    def test_frames_without_their_colors_stop_the_gpu_decode_at_the_first(self, gpu, device, hwaccel, chroma, tmp_path):
         pid_file = tmp_path / "ffmpeg.pid"
         calls: list[np.ndarray] = []
         started = time.monotonic()
@@ -1518,7 +1516,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
         assert time.monotonic() - started < 5, "the rest of the window would be read in vain"
         assert type(excinfo.value) is GpuDecodeError
         assert excinfo.value.fallback_kind == "codec"
-        assert str(excinfo.value) == "the GPU decoded this file's video without its colours"
+        assert str(excinfo.value) == "the GPU decoded this file's video without its colors"
         assert calls == []
         _assert_gone(pid_file)
 
@@ -1557,7 +1555,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
         assert [row[0] for row in rows] == [1.0, 2.0]
 
     def test_the_colour_check_reads_a_scaled_frames_own_chroma(self):
-        with pytest.raises(GpuDecodeError, match="without its colours"):
+        with pytest.raises(GpuDecodeError, match="without its colors"):
             frames.run_decode(
                 fake_ffmpeg([10, 250], ["1", "2"], chroma=32, width=640, height=360),
                 hw_active=True,
@@ -1579,7 +1577,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
                 name="Movie.mkv",
             )  # fmt: skip
         assert excinfo.value.fallback_kind == "codec"
-        assert str(excinfo.value) == "the GPU decodes greyscale H.264 into the wrong colours"
+        assert str(excinfo.value) == "the GPU decodes grayscale H.264 into the wrong colors"
         mediainfo.parse.assert_called_once_with(MOVIE, parse_speed=0)
         _assert_gone(pid_file)
 

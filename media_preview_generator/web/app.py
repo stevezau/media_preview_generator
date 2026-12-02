@@ -192,9 +192,8 @@ def get_or_create_flask_secret(config_dir: str) -> str:
         except OSError as e:
             logger.warning(
                 "Could not read the saved Flask secret seed file at {} ({}: {}). "
-                "We'll generate a new one and keep going — the only side effect is that "
-                "any active web sessions will be signed out and need to log in again. "
-                "Check the file's permissions if you'd like to preserve sessions across restarts.",
+                "A new one is generated. Active web sessions are signed out and must sign in again. "
+                "Check the file's permissions to keep sessions across restarts.",
                 seed_file,
                 type(e).__name__,
                 e,
@@ -368,7 +367,7 @@ def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
                 if now - started > max_chain_age and not durable_wait:
                     chain.status = JobStatus.FAILED
                     chain.error = (
-                        "Chain resume: skipped — chain has been pending for >24h. "
+                        "Chain resume: skipped: chain has been pending for >24h. "
                         "Re-trigger the source webhook if you still want these files processed."
                     )
                     chain.completed_at = now.isoformat()
@@ -388,7 +387,7 @@ def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
 
                 chain.status = JobStatus.FAILED
                 chain.error = (
-                    "Retry chain interrupted by restart — no pending child Job survived. "
+                    "Retry chain interrupted by restart: no pending child Job survived. "
                     "Re-trigger the source webhook (or use the Reprocess action) to "
                     "resume processing of the remaining files."
                 )
@@ -398,7 +397,7 @@ def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
 
         if revived:
             logger.info(
-                "Found {} interrupted retry chain(s) with living children — generic requeue will resume them",
+                "Found {} interrupted retry chain(s) with living children: generic requeue will resume them",
                 revived,
             )
         if orphaned:
@@ -408,7 +407,7 @@ def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
             )
     except Exception as e:
         logger.warning(
-            "Retry chain reconciliation hit an unexpected error ({}: {}) — "
+            "Retry chain reconciliation hit an unexpected error ({}: {}): "
             "chains may remain PENDING. Re-trigger the source webhook to resume them.",
             type(e).__name__,
             e,
@@ -448,7 +447,7 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
     for issue in issues:
         if issue["issue"] == "empty":
             logger.warning(
-                "Media mount {!r} exists but is EMPTY inside this container — the volume is "
+                "Media mount {!r} exists but is EMPTY inside this container: the volume is "
                 "probably not mounted (stale bind-mount / unmounted NFS). Every preview job for "
                 "files on this disk will fail as 'missing on disk'. Recreate the container after "
                 "the share is mounted, or use slave bind-mount propagation.",
@@ -456,8 +455,8 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
             )
         else:
             logger.warning(
-                "Media mount {!r} does not exist inside this container — check the volume mount "
-                "and the path mapping under Settings → Media Servers.",
+                "Media mount {!r} does not exist inside this container: check the volume mount "
+                "and the path mapping on the Servers page.",
                 issue["path"],
             )
     return issues
@@ -575,7 +574,7 @@ def _requeue_interrupted_on_startup(config_dir: str) -> None:
 
         if paused:
             logger.info(
-                "Revived {} interrupted job(s) on startup — held PENDING (processing is paused)",
+                "Revived {} interrupted job(s) on startup: held PENDING (processing is paused)",
                 len(revived),
             )
         else:
@@ -583,7 +582,7 @@ def _requeue_interrupted_on_startup(config_dir: str) -> None:
     except Exception as e:
         logger.warning(
             "Could not resume jobs that were running when the app last shut down ({}: {}). "
-            "Those jobs are still recorded in the database but won't restart automatically — "
+            "Those jobs are still recorded in the database but won't restart automatically: "
             "you can re-run them manually from the Jobs page when ready.",
             type(e).__name__,
             e,
@@ -629,7 +628,7 @@ def _log_image_deprecation_warning() -> None:
     if image_name != DEPRECATED_IMAGE_NAME:
         return
     logger.warning(
-        "Running RETIRED Docker image {!r} — it no longer receives updates. "
+        "Running RETIRED Docker image {!r}: it no longer receives updates. "
         "Switch your compose 'image:' line to {!r} and re-pull to keep getting "
         "updates. Your volumes and settings are unchanged.",
         DEPRECATED_IMAGE_NAME,
@@ -639,7 +638,7 @@ def _log_image_deprecation_warning() -> None:
 
 _CSRF_REFUSED_MESSAGE = (
     "This page's security token is missing or out of date. Reload the page and try again. "
-    "Scripts: send the API token in an Authorization: Bearer or X-Auth-Token header instead."
+    "Scripts: send the access token in an Authorization: Bearer or X-Auth-Token header instead."
 )
 
 
@@ -761,7 +760,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     cors_origins, cors_is_default_wildcard = get_cors_origins()
     if cors_is_default_wildcard:
         logger.warning(
-            "CORS is allowing all origins ('*') — fine for LAN-only deployments, "
+            "CORS is allowing all origins ('*'): fine for LAN-only deployments, "
             "but set CORS_ORIGINS=http://your-host:8080 (comma-separated for "
             "multiple) when the web UI is reachable from the public internet."
         )

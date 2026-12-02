@@ -14,10 +14,19 @@ from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config, pi
 from ..auth import api_token_required
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_LABELS, PRIORITY_LOW
 from . import api
-from ._helpers import MEDIA_ROOT, _param_to_bool, _safe_resolve_within
+from ._helpers import (
+    MEDIA_ROOT,
+    PATH_NOT_IN_LIBRARY,
+    PATH_OUTSIDE_MEDIA_ROOT,
+    SERVER_NOT_FOUND,
+    _param_to_bool,
+    _safe_resolve_within,
+)
 from .api_bif import _validate_path_under_any_server
 from .api_jobs import _check_servers_answer, _config_unwritable_response
 
+FILE_NOT_CHECKED = "Intro & Credits hasn't checked this file yet. Click Check Intro & Credits now first."
+FILE_CHANGED_SINCE_CHECK = "This file changed on disk since Intro & Credits checked it. Check it again first."
 _ONLINE_SOURCE_IDS = ("theintrodb", "introdb", "skipdb")
 _AUTH_SECRET_KEYS = ("token", "api_key", "password", "access_token")
 _MASK = "****"
@@ -104,7 +113,7 @@ def parse_job_request():
     for raw in file_paths:
         resolved = _safe_resolve_within(raw.strip(), MEDIA_ROOT)
         if resolved is None:
-            return None, (jsonify({"error": f"Path is outside allowed media root: {raw.strip()}"}), 400)
+            return None, (jsonify({"error": f"{PATH_OUTSIDE_MEDIA_ROOT} ({raw.strip()})"}), 400)
         resolved_paths.append(resolved)
     libraries = [{"server_id": str(x["server_id"]), "library_id": str(x["library_id"])} for x in libraries]
     return (libraries, resolved_paths, priority, library_name, data), None
@@ -294,7 +303,7 @@ def marker_server_status(server_id: str):
     registry = _registry()
     cfg = registry.get_config(server_id)
     if cfg is None:
-        return jsonify({"error": "server not found"}), 404
+        return jsonify({"error": SERVER_NOT_FOUND}), 404
     if _param_to_bool(request.args.get("refresh"), False):
         inspect.forget_capability(server_id)
     try:
@@ -371,7 +380,7 @@ def _resolve_item_path(get: Callable[[str], Any], registry: Any) -> tuple[str | 
     cfg = registry.get_config(server_id)
     server = registry.get(server_id)
     if cfg is None or server is None:
-        return None, (jsonify({"error": "server not found"}), 404)
+        return None, (jsonify({"error": SERVER_NOT_FOUND}), 404)
     item_id_re = _PLEX_ITEM_ID_RE if cfg.type is ServerType.PLEX else _EMBYISH_ITEM_ID_RE
     if not item_id_re.fullmatch(item_id):
         return None, (jsonify({"error": "item_id isn't an item id this server uses"}), 400)
@@ -411,7 +420,7 @@ def marker_item():
         return refused
     safe = _library_file(path, registry)
     if safe is None:
-        return jsonify({"error": "Path is not a file inside any server library"}), 400
+        return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     try:
         payload = inspect.item_payload(safe, registry=registry, store=get_marker_store())
     except Exception as exc:
@@ -440,7 +449,7 @@ def marker_item_redetect():
         return jsonify({"error": "The request body must be a JSON object with a path"}), 400
     safe = _library_file(data.get("path"), _registry())
     if safe is None:
-        return jsonify({"error": "Path is not a file inside any server library"}), 400
+        return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     blocked = _config_unwritable_response()
     if blocked is not None:
         return blocked
@@ -644,7 +653,7 @@ def marker_item_save():
         return refused
     safe = _library_file(path, registry)
     if safe is None:
-        return jsonify({"error": "Path is not a file inside any server library"}), 400
+        return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     blocked = _config_unwritable_response()
     if blocked is not None:
         return blocked
@@ -652,14 +661,10 @@ def marker_item_save():
     store = get_marker_store()
     rec = store.get_file(safe)
     if rec is None or not rec.duration_ms:
-        return jsonify(
-            {"error": "This file hasn't been analysed yet. Run Re-detect first.", "reason": "not_analysed"}
-        ), 409
+        return jsonify({"error": FILE_NOT_CHECKED, "reason": "not_analysed"}), 409
     if identity_changed(rec):
         # The stored duration describes the old file, so every bound below would be checked against the wrong length.
-        return jsonify(
-            {"error": "This file changed on disk since it was analysed; re-detect it first.", "reason": "file_changed"}
-        ), 409
+        return jsonify({"error": FILE_CHANGED_SINCE_CHECK, "reason": "file_changed"}), 409
     saved, problem = _user_markers(data.get("markers"), rec.duration_ms)
     if saved is None:
         return jsonify({"error": problem}), 400
@@ -679,13 +684,9 @@ def marker_item_save():
     try:
         rows = publish_now(safe, registry=registry)
     except FileNotAnalysedError:
-        return jsonify(
-            {"error": "This file hasn't been analysed yet. Run Re-detect first.", "reason": "not_analysed"}
-        ), 409
+        return jsonify({"error": FILE_NOT_CHECKED, "reason": "not_analysed"}), 409
     except FileChangedError:
-        return jsonify(
-            {"error": "This file changed on disk since it was analysed; re-detect it first.", "reason": "file_changed"}
-        ), 409
+        return jsonify({"error": FILE_CHANGED_SINCE_CHECK, "reason": "file_changed"}), 409
     server_rows = [
         _editor_server_row(row, saved=saved, duration_ms=rec.duration_ms, enabled_ids=enabled_ids) for row in rows
     ]
@@ -751,7 +752,7 @@ def marker_item_unlock():
         return refused
     safe = _library_file(path, registry)
     if safe is None:
-        return jsonify({"error": "Path is not a file inside any server library"}), 400
+        return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
     types, problem = _marker_types(data.get("types"))
     if types is None:
         return jsonify({"error": problem}), 400
@@ -761,9 +762,7 @@ def marker_item_unlock():
     store = get_marker_store()
     rec = store.get_file(safe)
     if rec is None:
-        return jsonify(
-            {"error": "This file hasn't been analysed yet. Run Re-detect first.", "reason": "not_analysed"}
-        ), 409
+        return jsonify({"error": FILE_NOT_CHECKED, "reason": "not_analysed"}), 409
     unlocked = store.unlock_markers(rec.id, types)
     decisions = store.get_decisions(rec.id)
     return jsonify(
@@ -786,7 +785,7 @@ def _library_episode(path: object, registry: Any) -> tuple[str | None, tuple[Any
 
     safe = _library_file(path, registry)
     if safe is None:
-        return None, (jsonify({"error": "Path is not a file inside any server library"}), 400)
+        return None, (jsonify({"error": PATH_NOT_IN_LIBRARY}), 400)
     if not ids_from_path(safe).is_episode:
         return None, (jsonify({"error": "Not a TV episode"}), 400)
     return safe, None

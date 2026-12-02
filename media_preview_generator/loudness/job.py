@@ -403,8 +403,8 @@ def _not_on_disk(path: str, ctx: LoudnessContext) -> ItemOutcome:
         write_line(f"{display_name(path)}: not on disk")
         return ItemOutcome(FILE_NOT_FOUND, "Not on disk")
     logger.bind(**{JOB_LOG_SKIP: True}).info(
-        "Source file {} is no longer on disk and a newer file took its place ({}); skipping without a retry. "
-        "The newer file gets its own loudness run from its own webhook or the next scan.",
+        "{} was replaced by a newer file ({}), so it is skipped. "
+        "The newer file is measured on its own webhook or the next scan.",
         path,
         replaced.removeprefix("Skipped: "),
     )
@@ -439,7 +439,7 @@ def check_item(item: ProcessableItem, *, ctx: LoudnessContext) -> ItemOutcome | 
             rows.append(_row(cfg, UP_TO_DATE))
     outcome = _settle(rows)
     if outcome.outcome_key == SKIPPED:
-        write_line(f"{display_name(path)}: extras aren't analysed for loudness")
+        write_line(f"{display_name(path)}: extras aren't analyzed for loudness")
     return outcome
 
 
@@ -710,10 +710,10 @@ def process_item(
         elif waiting:
             rows.append(_row(cfg, WAITING, "; ".join(waiting)))
         elif written:
-            done = [f"{written} stream(s)"] + (["item marked analysed"] if marked else []) + skipped
+            done = [f"{written} stream(s)"] + (["item marked analyzed"] if marked else []) + skipped
             rows.append(_row(cfg, WRITTEN, ", ".join(done)))
         elif marked:
-            done = ["Item marked analysed" if skipped else "Existing loudness reused; item marked analysed", *skipped]
+            done = ["Item marked analyzed" if skipped else "Existing loudness reused; item marked analyzed", *skipped]
             rows.append(_row(cfg, UP_TO_DATE, ", ".join(done)))
         else:
             rows.append(_row(cfg, UP_TO_DATE, ", ".join(skipped)))
@@ -919,7 +919,7 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                 if cancel_check():
                     jm.cancel_job(job_id)
                     return None
-                logger.info("{}: {} file(s) to check", LABEL, len(items))
+                logger.info("{}: {} files to check", LABEL, len(items))
                 if not items:
                     _finish(jm, job_id, {}, ["No files to check.", *warnings])
                     if chain_head:
@@ -979,7 +979,7 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                 total = len(items) + restored
                 progress_callback(restored, total, f"Resuming loudness: {restored}/{total} already completed")
                 if restored:
-                    logger.info("{}: restored {} completed file(s); {} remaining", LABEL, restored, len(items))
+                    logger.info("{}: resumed with {} done and {} left", LABEL, restored, len(items))
                 if not items:
                     _finish(jm, job_id, carried_state["outcome_counts"], warnings)
                     if chain_head:

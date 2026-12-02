@@ -453,7 +453,10 @@ class TestMemberScale:
         reconcile.reset_mock()
         response = client.post(self.url(member_id="m1"), json={"delta": delta})
         assert response.status_code == 400
-        assert response.get_json()["error"] == "A device needs 1\u201364 workers. Remove it in Settings to use zero."
+        assert (
+            response.get_json()["error"]
+            == "A device needs 1 to 64 workers. To use zero, remove it in Settings, Workers."
+        )
         assert stored(client)["revision"] == state["revision"]
         reconcile.assert_not_called()
 

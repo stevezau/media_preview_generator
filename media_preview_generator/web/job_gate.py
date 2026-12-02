@@ -61,7 +61,7 @@ def format_wait_message(active: int) -> str:
     Returns:
         The message explaining the wait.
     """
-    return f"Queued — waiting to start ({active} of {STARTUP_SLOTS} jobs starting up)"
+    return f"Queued: waiting to start ({active} of {STARTUP_SLOTS} jobs starting up)"
 
 
 def release_slot(slot: dict, gate: JobGate) -> None:

@@ -1019,7 +1019,7 @@ class TestGpuListSurvivesARescan:
             resp = app.test_client().get("/api/system/vulkan")
 
         assert resp.status_code == 200
-        assert "<strong>Your GPU:</strong> Fake GPU" in resp.get_json()["warning"]
+        assert "Your GPU: Fake GPU" in resp.get_json()["warning"]
 
     def test_vulkan_debug_bundle_lists_the_detected_gpu(self, app, software_vulkan):
         with self._rescan_lands_after_the_warm_up("api_vulkan"):

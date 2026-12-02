@@ -43,7 +43,7 @@ _PLUGIN_INSTRUCTIONS = {
         "config_steps": [
             "In Emby: Settings → Notifications → Add Webhook (Emby 4.6+ ships this built-in; no plugin install required).",
             "Set 'Url' to the Webhook URL shown above.",
-            "Expand 'Request Headers' and add a header — Name: 'X-Auth-Token', Value: [YOUR WEBHOOK SECRET] (set or generate it under Automation → Triggers → Settings). No 'Request Headers' option (Emby before 4.9)? Add ?token=[YOUR WEBHOOK SECRET] to the end of the Url instead.",
+            "Expand 'Request Headers' and add a header: Name: 'X-Auth-Token', Value: [YOUR WEBHOOK SECRET] (set or generate it under Automation → Triggers → Settings). No 'Request Headers' option (Emby before 4.9)? Add ?token=[YOUR WEBHOOK SECRET] to the end of the Url instead.",
             "Tick 'New Media Added' under Events. Add any other events you want to forward.",
             "Save, then press 'Test'. This server's Webhook card here shows 'Working' once the test arrives.",
         ],

@@ -106,7 +106,7 @@ class SettingsManager:
                 )
                 logger.error(
                     "Could not read settings file at {} ({}: {}).{}"
-                    " Falling back to defaults — your previously-saved configuration will not be loaded. "
+                    " Falling back to defaults: your previously-saved configuration will not be loaded. "
                     "The file may be corrupted or have wrong permissions; check it is valid JSON and readable "
                     "by this process. Back up the file before any manual edits.",
                     self.settings_file,
@@ -291,7 +291,7 @@ class SettingsManager:
             except Exception:
                 logger.exception(
                     "Could not read setup-state file at {}. "
-                    "The setup wizard will treat this as a fresh install — you may be asked "
+                    "The setup wizard will treat this as a fresh install: you may be asked "
                     "to re-complete first-run setup. Check the file is valid JSON and readable.",
                     self.setup_state_file,
                 )
@@ -868,7 +868,7 @@ class SettingsManager:
                 except Exception as e:
                     logger.warning(
                         "Could not read the saved client identifier from {} ({}: {}). "
-                        "A new one will be generated — Plex will treat this as a fresh client "
+                        "A new one will be generated: Plex will treat this as a fresh client "
                         "the next time you sign in.",
                         self.client_id_file,
                         type(e).__name__,
@@ -934,7 +934,7 @@ class SettingsManager:
                 except Exception as e:
                     logger.warning(
                         "Could not delete the setup-state file at {} ({}: {}). "
-                        "Setup is complete and the app will keep working — the leftover file is harmless and "
+                        "Setup is complete and the app will keep working: the leftover file is harmless and "
                         "will be ignored. If it bothers you, remove it manually from the config directory.",
                         self.setup_state_file,
                         type(e).__name__,

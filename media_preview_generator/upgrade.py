@@ -106,56 +106,42 @@ def _v14_record_failure(sm) -> None:
 # backup; that's enough on its own.
 # -------------------------------------------------------------------------
 _USER_FACING_NOTES: dict[int, str] = {
-    24: (
-        "Your Plex helper is now a Plex database node, on the new Nodes page, which holds its address and key. "
-        "It works as before."
-    ),
-    23: "The Max concurrent jobs setting is gone — jobs now run as soon as a worker that handles them is free.",
-    22: "Groups can now include several devices — your existing groups are unchanged.",
-    21: "Your worker counts are now worker groups. Existing availability and pauses are preserved.",
-    7: (
-        "Your Plex configuration was upgraded to the new multi-server format. "
-        "You can now add Jellyfin or Emby alongside Plex from Settings → Servers — "
-        "your existing Plex setup is unchanged."
-    ),
+    24: ("Your Plex helper is now a Plex database node on the Nodes page. It works as before."),
+    23: "The Max concurrent jobs setting is gone. A job now starts as soon as a worker that handles it is free.",
+    22: "Worker groups can now include several devices. Your existing groups are unchanged.",
+    21: "Your worker counts are now worker groups. Your hours and pauses are kept.",
+    7: ("You can now add Jellyfin or Emby next to Plex on the Servers page. Your Plex setup is unchanged."),
     11: (
-        "Frame-reuse caching is now on by default. When the same frame shows up "
-        "across multiple files, it's reused instead of re-encoded — saves time on "
-        "large libraries. Tunable under Settings → Performance."
+        "The frame cache is now on by default. When several files need the same frame, it is "
+        "reused instead of extracted again, which saves time on large libraries. Change it under "
+        "Settings → Processing."
     ),
     12: (
-        "Your Plex server's internal id was renamed so it matches the shape used by "
-        "Jellyfin and Emby. Existing Plex Direct webhooks keep working as-is — "
-        "routing matches on Plex's own machine identifier, not on the renamed id. "
-        "If you'd like the URL on plex.tv to use the new cleaner form, open "
-        "Servers → Plex → Webhook & Scanner and click Re-register. Optional, not required."
+        "Your Plex server's internal id was renamed to match Emby and Jellyfin. Existing Plex webhooks "
+        "keep working. To move the URL on plex.tv to the new form, open the Servers page, Edit your Plex "
+        "server, and click Re-register on the Webhook & Scanner tab. This is optional."
     ),
     14: (
-        "Your Recently Added schedules now follow the new Incoming job priority "
-        "setting (High by default), so newly imported media is processed ahead of "
-        "a running full-library scan. Schedules set to Normal were changed — the "
-        "old dialog wrote Normal automatically and had no way to say 'use the "
-        "default', so it couldn't be told apart from a deliberate choice. If you "
-        "did mean Normal, re-pin it under Automation → Schedules. Anything you set "
-        "to High or Low was left alone."
+        "Your Recently Added schedules now follow the Incoming job priority setting (High by default), "
+        "so newly imported media is processed ahead of a running full-library scan. Schedules set to "
+        "Normal were changed, because the old dialog saved Normal even when you hadn't chosen it. If you "
+        "did want Normal, set it again on the Automation page. Schedules set to High or Low were not "
+        "changed."
     ),
     16: (
-        "Intro & Credits no longer waits for two sources to agree when one source that checks your own file found a "
-        "marker (on-screen credit text or chapters), so far fewer files wait in Needs review. The files already "
-        "waiting there are checked again by your next manual or scheduled Find markers job, reusing saved answers."
+        "Intro & Credits no longer waits for two sources to agree when a source that checks your own file "
+        "(on-screen credit text or chapters) found a marker, so far fewer files wait in Needs review. Files "
+        "already waiting there are checked again by your next Find markers job, reusing saved answers."
     ),
     20: (
-        "Intro & Credits no longer has a Needs review list. When it can't confirm an intro or credits from your own "
-        "file, it writes nothing, and you can still add or adjust one in the Inspector. The files that were waiting "
-        "there are checked again by your next manual or scheduled Find markers job, reusing saved answers."
+        "Intro & Credits no longer has a Needs review list. When it can't confirm an intro or credits from "
+        "your own file, it writes nothing, and you can still add or adjust one in the Inspector. Files that "
+        "were waiting there are checked again by your next Find markers job, reusing saved answers."
     ),
     13: (
-        "Your Thumbnail Interval setting now applies to every server consistently. "
-        "Previously a server entry either kept a stale per-server copy of the "
-        "interval (typically Plex, after a later UI change) or had none at all "
-        "(typically Jellyfin/Emby added before the field existed), which made "
-        "BIF previews drift out of sync with playback. Existing previews "
-        "regenerate normally next time the job runs."
+        "Your Thumbnail Interval setting now applies to every server. Some servers kept an old copy "
+        "of the interval, or had none, so their previews drifted out of sync with playback. Existing "
+        "previews are regenerated the next time a job runs."
     ),
 }
 
@@ -335,7 +321,7 @@ def _migrate_env_vars(sm) -> bool:
         except (ValueError, TypeError):
             logger.warning(
                 "Could not import the {} environment variable (value {!r} isn't a valid {}). "
-                "Other settings migrated normally — only this one was skipped. "
+                "Other settings migrated normally: only this one was skipped. "
                 "Set the value in Settings instead, then remove the env var.",
                 env_name,
                 raw,
@@ -503,7 +489,7 @@ def _migrate_schema(sm, *, announce: bool = True, plex_server_id: str | None = N
                ``output.webhook_secret`` keys.
         v11 -- Seeds the ``frame_reuse`` block (enabled, ttl_minutes,
                max_cache_disk_mb) so cross-server webhook reuse is on
-               by default. Tunable under Settings → Performance.
+               by default. Tunable under Settings → Processing.
         v12 -- Renames the legacy ``plex-default`` server id to a generated UUID, in the settings and the files that
                name it.
         v13 -- Aligns per-server ``output.frame_interval`` with the global
@@ -548,9 +534,9 @@ def _migrate_schema(sm, *, announce: bool = True, plex_server_id: str | None = N
                 f"version you upgraded from"
             )
         raise SchemaDowngradeError(
-            f"settings.json was written by schema v{current} but this binary supports up to "
-            f"v{_CURRENT_SCHEMA_VERSION}. Refusing to start (would silently drop fields on next save). "
-            f"Either run a newer build of the app, or restore a settings.json from before the upgrade "
+            f"Your settings file is newer than this app (schema v{current}, this app supports up to "
+            f"v{_CURRENT_SCHEMA_VERSION}). Refusing to start, because saving would drop settings this version "
+            f"doesn't know. Update the app, or restore a settings.json from before the upgrade "
             f"({upgrade_copy}; the app's other backups sit next to it as {settings_path}.<timestamp>.bak) "
             f"and start the older app version that wrote it."
         )
@@ -711,9 +697,9 @@ def _migrate_to_v2(sm) -> list:
             old_ffmpeg = int(sm.get("ffmpeg_threads", 2))
         except (ValueError, TypeError):
             logger.warning(
-                "Old GPU settings (gpu_threads={!r}, ffmpeg_threads={!r}) aren't valid numbers — "
+                "Old GPU settings (gpu_threads={!r}, ffmpeg_threads={!r}) aren't valid numbers: "
                 "they can't be migrated to the new per-GPU layout. Defaulting to 0 GPU workers + 2 ffmpeg threads. "
-                "Open Settings → Processing Options → GPU device tuning and configure your devices manually.",
+                "Open Settings → Processing → GPU device tuning and configure your devices manually.",
                 old_threads_val,
                 sm.get("ffmpeg_threads"),
             )
@@ -782,7 +768,7 @@ def _migrate_to_v3(sm) -> list:
 def _v4_scanner_name(entry: str | None) -> str:
     """The name v4 gives the Recently Added schedule it makes for a ``recently_added_libraries`` entry (None: every
     library)."""
-    return "Recently Added Scanner" if entry is None else f"Recently Added Scanner — {entry}"
+    return "Recently Added Scanner" if entry is None else f"Recently Added Scanner: {entry}"
 
 
 def _has_recently_added_schedule(schedules: list[dict], entry: str | None) -> bool:
@@ -909,7 +895,7 @@ def _migrate_to_v4(sm) -> list:
             logger.warning(
                 "Could not migrate your old 'Recently Added' scanner settings into the new schedules system: {}. "
                 "Your other settings are intact and the app will start normally; you'll just need to recreate the "
-                "scanner manually under Settings → Schedules (Add → Recently Added Scanner).",
+                "scanner manually on the Automation page (Add schedule, Recently Added Scanner).",
                 exc,
             )
 
@@ -1137,7 +1123,7 @@ def _migrate_to_v8(sm) -> list:
 
     if not media_servers and (global_path_mappings or global_exclude_paths):
         notes.append(
-            "v8: keeping global path_mappings/exclude_paths at top level — no media_servers configured yet "
+            "v8: keeping global path_mappings/exclude_paths at top level: no media_servers configured yet "
             "(they'll be picked up automatically once you add a server, or moved by re-running the migration)"
         )
         # Still clean up the pre-v6 keys.
@@ -1148,9 +1134,9 @@ def _migrate_to_v8(sm) -> list:
 
     if len(media_servers) > 1 and (global_path_mappings or global_exclude_paths):
         notes.append(
-            f"v8: {len(media_servers)} servers configured — global path_mappings ({len(global_path_mappings)}) "
+            f"v8: {len(media_servers)} servers configured: global path_mappings ({len(global_path_mappings)}) "
             f"and exclude_paths ({len(global_exclude_paths)}) kept at top level. "
-            "Open Settings → Media Servers and assign each rule explicitly to its target server."
+            "Open the Servers page and assign each rule explicitly to its target server."
         )
         if legacy_pre_v6_present:
             sm.apply_changes(deletes=["plex_videos_path_mapping", "plex_local_videos_path_mapping"])
@@ -1344,7 +1330,7 @@ def _migrate_to_v10(sm) -> list:
         if urls_rewritten:
             parts.append(
                 f"rewrote {len(urls_rewritten)} Plex Direct webhook URL(s) "
-                f"({', '.join(urls_rewritten)}) from /plex → /incoming — "
+                f"({', '.join(urls_rewritten)}) from /plex → /incoming: "
                 "click Re-register on each Plex card so plex.tv stores the new URL"
             )
         if secrets_removed:
@@ -1379,9 +1365,7 @@ def _migrate_to_v11(sm) -> list:
             }
         }
     )
-    return [
-        "v11: seeded frame_reuse defaults (enabled, ttl=60min, max_disk=2GB) — tunable under Settings → Performance"
-    ]
+    return ["v11: seeded frame_reuse defaults (enabled, ttl=60min, max_disk=2GB): tunable under Settings → Processing"]
 
 
 def _migrate_to_v12(sm) -> list:
@@ -1522,7 +1506,7 @@ def _migrate_to_v12(sm) -> list:
             runtime_notes.append("plex_bundle_cache: renamed")
         except Exception as exc:
             logger.warning(
-                "v12: plex_bundle_cache rename failed ({}). Cache will be regenerated on next scan — non-fatal.",
+                "v12: plex_bundle_cache rename failed ({}). Cache will be regenerated on next scan: non-fatal.",
                 exc,
             )
 
@@ -1656,7 +1640,7 @@ def _migrate_to_v14(sm) -> list:
         _v14_record_failure(sm)
         logger.error(
             "v14: could not read schedules.json ({}). Recently Added schedules keep their "
-            "existing Normal priority — set Job Priority to 'Default (from Settings)' on each "
+            "existing Normal priority: set Job Priority to 'Default (from Settings)' on each "
             "one if you want them to follow the Incoming job priority setting. Retried on "
             "the next start.",
             exc,
@@ -2093,7 +2077,7 @@ def _build_gpu_config_from_env() -> list[dict[str, Any]] | None:
         logger.warning(
             "The legacy GPU_THREADS ({!r}) or FFMPEG_THREADS ({!r}) environment variable wasn't a valid number. "
             "Falling back to defaults (1 GPU worker, 2 ffmpeg threads). "
-            "Open Settings → Processing Options → GPU device tuning after startup and configure the values you actually want.",
+            "Open Settings → Processing → GPU device tuning after startup and configure the values you actually want.",
             gpu_threads_str,
             ffmpeg_threads_str,
         )

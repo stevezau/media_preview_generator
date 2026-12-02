@@ -21,7 +21,7 @@ _NEVER_ACTION = {
         "body": (
             "Sets Plex's server-wide <em>Analyze audio tracks for loudness</em> to Never (Plex Settings → Library). "
             "Plex stops creating loudness measurements in every library, including music and unselected movie and TV "
-            "libraries. This app analyses only its chosen movie and TV libraries and respects your exclusions. "
+            "libraries. This app analyzes only its chosen movie and TV libraries and respects your exclusions. "
             "Keep Plex's analysis on if you need it for those other files, music loudness leveling or smart transitions. "
             "Existing measurements remain available. You can restore Plex's schedule in Plex Settings → Library."
         ),
@@ -39,7 +39,7 @@ def _library_action(libraries_on: list[Library]) -> dict[str, Any]:
             "phrase": "",
             "body": (
                 f"Turns off Plex's <em>Enable Loudness Analysis</em> in {titles} (Library settings → Advanced). "
-                "Plex keeps analysing every other library. Existing measurements, this app's included, "
+                "Plex keeps analyzing every other library. Existing measurements, this app's included, "
                 "stay in use for playback leveling. You can turn it back on in each library's settings."
             ),
         },
@@ -108,7 +108,7 @@ def loudness_readiness_section(
     except Exception as exc:
         logger.debug("Loudness readiness probe failed for {} ({})", server.id, type(exc).__name__)
         ready = False
-        reason = "Could not check loudness analysis. Check the Plex connection and try Setup Health again."
+        reason = "Couldn't check loudness analysis. Check the Plex connection, then check Setup Health again."
     checks: list[dict[str, Any]] = [
         {
             "id": "loudness_registration",
@@ -167,7 +167,7 @@ def loudness_readiness_section(
                     f" Choose at least one movie or TV library for this app's loudness analysis to use {fix_name}."
                 )
             elif not workers_ready:
-                native_reason += f" Configure CPU workers for Loudness with hours outside global quiet hours before using {fix_name}."
+                native_reason += f" Add CPU workers for loudness analysis with hours outside the Pause schedule before using {fix_name}."
             if has_other is None:
                 native_reason += " Couldn't read Plex's libraries. Try Setup Health again."
         actions: dict[str, Any] = {}
@@ -189,7 +189,7 @@ def loudness_readiness_section(
         elif off_in_libraries:
             label = "Plex's own loudness analysis is off in this app's libraries"
         else:
-            label = "Plex also analyses loudness"
+            label = "Plex also analyzes loudness"
         checks.append(
             {
                 "id": "loudness_plex_analysis",
@@ -201,7 +201,7 @@ def loudness_readiness_section(
                 ),
                 "explanation": (
                     "<p>Plex's <em>Analyze audio tracks for loudness</em> schedule applies server-wide, including music. "
-                    "For video libraries with Plex's <em>Enable Loudness Analysis</em> on, Plex analyses the same files "
+                    "For video libraries with Plex's <em>Enable Loudness Analysis</em> on, Plex analyzes the same files "
                     "this app does.</p>"
                     "<p>Either setting stops that repeat work. Never stops Plex's analysis everywhere, so music loudness "
                     "leveling and smart transitions lose new measurements. Turning off <em>Enable Loudness Analysis</em> "

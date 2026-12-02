@@ -84,7 +84,7 @@ def test_window_open(start, end, hour, expected):
 
 
 def test_window_text():
-    assert jobs.window_text(_settings(start=2, end=5)) == "2:00–5:00"
+    assert jobs.window_text(_settings(start=2, end=5)) == "2:00 to 5:00"
     assert jobs.window_text(_settings(start=None, end=None)) == "unknown hours"
 
 
@@ -228,7 +228,7 @@ def test_readiness_row_for_jobs_the_app_does_not_do():
     assert check["id"] == "plex_scheduled_jobs_hold_previews"
     assert check["ok"] is False
     assert check["severity"] == "recommended"
-    assert check["label"] == "New previews only show in Plex after its maintenance window (2:00–5:00)"
+    assert check["label"] == "New previews only show in Plex after its maintenance window (2:00 to 5:00)"
     assert check["current"] == "Intro markers, Loudness analysis: As a scheduled task"
     assert check["recommended"] == "As a scheduled task and when media is added"
     assert check["fix_label"] == "Run them when media is added"

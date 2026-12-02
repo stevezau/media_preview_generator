@@ -385,7 +385,7 @@ def setup_logging(
             logger.warning(
                 "Could not create the persistent log file at {}: {}. "
                 "Logging continues to the console and {}, but log history won't survive restarts. "
-                "Usually a permissions problem — make sure the user running this app can write to that folder "
+                "Usually a permissions problem: make sure the user running this app can write to that folder "
                 "(check PUID/PGID and the volume mount).",
                 os.path.join(log_dir, "app.log"),
                 exc,
