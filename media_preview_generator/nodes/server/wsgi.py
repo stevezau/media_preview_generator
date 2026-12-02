@@ -42,7 +42,10 @@ CHANNEL_TIMEOUT_S = 60
 # connections; poll() instead of select() so it isn't capped at 1024 file descriptors.
 CONNECTION_LIMIT = 1000
 # Windows has no poll(), and its select() takes at most 512 sockets: room is left for the listener and waitress's own.
+# macOS uses select() too: its poll() flags ordinary sockets with POLLPRI, and waitress warns "unhandled incoming
+# priority event" for each one (seen on every request in macos-node.yml).
 SELECT_CONNECTION_LIMIT = 500
+USE_POLL = hasattr(select, "poll") and sys.platform != "darwin"
 # Connections one address may hold at once. Each of the app's workers running a file here keeps one open (a keep-alive
 # per worker thread), and one app can give a node up to MAX_CPU_WORKERS + MAX_GPU_WORKERS of them, plus its checks,
 # clean-ups and pages (a few dozen at most). An address at the limit only loses an idle keep-alive, which it opens again,
@@ -328,8 +331,8 @@ def create_node_server(app: Any, *, host: str, port: int, threads: int, ident: s
         port=port,
         threads=threads,
         channel_timeout=CHANNEL_TIMEOUT_S,
-        connection_limit=CONNECTION_LIMIT if hasattr(select, "poll") else SELECT_CONNECTION_LIMIT,
-        asyncore_use_poll=True,
+        connection_limit=CONNECTION_LIMIT if USE_POLL else SELECT_CONNECTION_LIMIT,
+        asyncore_use_poll=USE_POLL,
         max_request_body_size=MAX_REQUEST_BODY_BYTES,
         inbuf_overflow=INBUF_OVERFLOW_BYTES,
         outbuf_high_watermark=OUTBUF_HIGH_WATERMARK_BYTES,

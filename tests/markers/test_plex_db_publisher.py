@@ -1411,10 +1411,11 @@ class TestLockDomain:
         # Why every connection and the probe share one per-path lock: this is the kernel's POSIX-lock rule.
         _folder, db = self._db(tmp_path)
         checker = (
-            "import fcntl, os, struct, sys\n"
+            "import fcntl, os, sys\n"
+            "from media_preview_generator.markers.publishers.plex_db import _flock_request, _flock_type\n"
             "fd = os.open(sys.argv[1], os.O_RDONLY)\n"
-            "req = struct.pack('hhqqi', fcntl.F_WRLCK, 0, 128, 1, 0)\n"
-            "print(struct.unpack('hhqqi', fcntl.fcntl(fd, fcntl.F_GETLK, req))[0] != fcntl.F_UNLCK)\n"
+            "req = _flock_request(fcntl.F_WRLCK, 128, 1)\n"
+            "print(_flock_type(fcntl.fcntl(fd, fcntl.F_GETLK, req)) != fcntl.F_UNLCK)\n"
         )
 
         def held() -> bool:
@@ -2636,19 +2637,6 @@ class TestUnknownPrevious:
         assert (_rows(db, "SELECT * FROM taggings"), _rows(db, "SELECT extra_data FROM media_parts")) == before
 
 
-class _FastClock:
-    """Stands in for ``time`` in plex_db: ``monotonic`` runs ``factor`` times faster, so waits end sooner."""
-
-    def __init__(self, factor: int) -> None:
-        self._factor = factor
-
-    def monotonic(self) -> float:
-        return time.monotonic() * self._factor
-
-    def __getattr__(self, name: str):
-        return getattr(time, name)
-
-
 class TestLockTimeouts:
     def _paused_writer(self, tmp_path, monkeypatch):
         folder = tmp_path / "Plex Media Server"
@@ -2830,7 +2818,8 @@ class TestLockTimeouts:
     def test_a_busy_stretch_is_counted_from_its_start_across_writes(self, tmp_path, monkeypatch):
         # The second write starts waiting right after the first gave up: Plex has been busy since the first began.
         monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 1.0)
-        monkeypatch.setattr(plex_db, "time", _FastClock(4))  # the "1 s" of the messages passes in 0.25 s
+        # Real time: the messages round to whole seconds, and a fast clock let a slow runner's sleep overshoot change
+        # them (macOS CI read 2 s for the first write).
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder)

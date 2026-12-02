@@ -57,6 +57,11 @@ if sys.platform != "win32":
 
 # Plex on Windows keeps its preferences in the registry and never writes a Preferences.xml.
 _PLEX_PREFS_IN_REGISTRY = sys.platform == "win32"
+# Plex on macOS keeps them in a property list in the user's Library/Preferences, and never writes a Preferences.xml.
+_PLEX_PREFS_IN_PLIST = sys.platform == "darwin"
+# ``struct flock`` for F_GETLK. Linux: l_type, l_whence, l_start, l_len, l_pid. macOS (BSD) puts l_start, l_len and l_pid
+# first, and the Linux layout there reads as lock type 0, which F_GETLK refuses.
+_FLOCK_FORMAT = "qqihh" if sys.platform == "darwin" else "hhqqi"
 
 if TYPE_CHECKING:
     from ...servers.base import ServerConfig
@@ -429,7 +434,8 @@ def plex_machine_identifier(plex_config_folder: str) -> str:
     """Plex's own server id (``ProcessedMachineIdentifier``) for the Plex whose config folder this is, or "".
 
     Plex writes it into ``Preferences.xml`` in that folder; Plex on Windows keeps it in the registry instead
-    (``winplatform.plex_machine_identifier``). No database is opened.
+    (``winplatform.plex_machine_identifier``), and Plex on macOS in a property list
+    (``macplatform.plex_machine_identifier``). No database is opened.
 
     Args:
         plex_config_folder: The "Plex Media Server" folder as this process sees it.
@@ -439,6 +445,10 @@ def plex_machine_identifier(plex_config_folder: str) -> str:
     """
     if _PLEX_PREFS_IN_REGISTRY:
         found = _winplatform().plex_machine_identifier(plex_config_folder)
+        if found:
+            return found
+    if _PLEX_PREFS_IN_PLIST:
+        found = _macplatform().plex_machine_identifier(plex_config_folder)
         if found:
             return found
     try:
@@ -555,6 +565,26 @@ def _winplatform() -> ModuleType:
     return winplatform
 
 
+def _macplatform() -> ModuleType:
+    # Imported on macOS only, like _winplatform.
+    from ...nodes.server import macplatform
+
+    return macplatform
+
+
+def _flock_request(lock_type: int, start: int, length: int) -> bytes:
+    """A ``struct flock`` asking about ``length`` bytes at ``start`` from the file's start, in this platform's layout."""
+    if _FLOCK_FORMAT == "qqihh":
+        return struct.pack(_FLOCK_FORMAT, start, length, 0, lock_type, os.SEEK_SET)
+    return struct.pack(_FLOCK_FORMAT, lock_type, os.SEEK_SET, start, length, 0)
+
+
+def _flock_type(answer: bytes) -> int:
+    """The ``l_type`` of a ``struct flock`` F_GETLK filled in."""
+    fields = struct.unpack(_FLOCK_FORMAT, answer)
+    return fields[3] if _FLOCK_FORMAT == "qqihh" else fields[0]
+
+
 def _shm_dms_locked_elsewhere(db_path: str) -> bool:
     if sys.platform == "win32":
         # None (neither Restart Manager nor the lock could tell) proves nothing, like a failed F_GETLK below.
@@ -564,13 +594,26 @@ def _shm_dms_locked_elsewhere(db_path: str) -> bool:
     except OSError:
         return False
     try:
-        request = struct.pack("hhqqi", fcntl.F_WRLCK, os.SEEK_SET, _SHM_DMS_BYTE, 1, 0)
-        lock_type = struct.unpack("hhqqi", fcntl.fcntl(fd, fcntl.F_GETLK, request))[0]
+        lock_type = _flock_type(fcntl.fcntl(fd, fcntl.F_GETLK, _flock_request(fcntl.F_WRLCK, _SHM_DMS_BYTE, 1)))
     except OSError:
         return False
     finally:
         os.close(fd)
     return lock_type != fcntl.F_UNLCK
+
+
+def _linux_plex_on_a_mac(db_path: str) -> str:
+    """On macOS, the Preferences.xml in the Plex folder holding ``db_path``, or "".
+
+    Plex for macOS keeps its preferences in a property list. A Preferences.xml means a Linux Plex (in Docker Desktop,
+    OrbStack or a VM) whose folder is shared into macOS: its SQLite locks live in the VM, where this node's lock probe
+    can't be trusted to see them.
+    """
+    if not _PLEX_PREFS_IN_PLIST:
+        return ""
+    folder = os.path.dirname(os.path.dirname(os.path.dirname(db_path)))
+    prefs = os.path.join(folder, "Preferences.xml")
+    return prefs if os.path.isfile(prefs) else ""
 
 
 def _this_user() -> str:
@@ -1635,6 +1678,17 @@ class LocalPlexDb(PlexDatabase):
                 "Plex stays read-only.",
                 details,
             )
+        linux_prefs = _linux_plex_on_a_mac(real)
+        if linux_prefs:
+            details["linux_plex_prefs"] = linux_prefs
+            return CapabilityReport(
+                Capability.MISCONFIGURED,
+                f"Plex's config folder holds {linux_prefs}, which Plex for macOS never writes: this Plex runs in Linux "
+                "(Docker or a virtual machine on this Mac), and macOS can't see its database locks. Plex stays "
+                "read-only. Run the Plex database node's Docker image beside that Plex instead. If Plex for macOS "
+                "runs here and the file is left from another machine, rename it.",
+                details,
+            )
         unwritable = self._unwritable_paths(db)
         if unwritable:
             owner, writer = _file_owner(db), _this_user()
@@ -2307,7 +2361,8 @@ class PlexMarkerPublisher(MarkerPublisher):
         """Refuse an agent that is next to a different Plex than this server (a mistyped address).
 
         Both sides name Plex's own machine identifier — this app from the server it is connected to, the agent from
-        the Preferences.xml beside the database it would write. Anything else would write one Plex's markers into
+        the preferences of the Plex whose database it would write (``plex_machine_identifier``: Preferences.xml, the
+        registry on Windows, a property list on macOS). Anything else would write one Plex's markers into
         another Plex's database. Silence isn't proof: when either side doesn't say, the write goes ahead.
 
         Args:

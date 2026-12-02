@@ -95,7 +95,7 @@ The frames were grabbed without tone mapping, so HDR colours land in an ordinary
 No. Without one it runs on CPU workers; set how many in Settings → Workers. Remove the GPU devices from your worker groups, or turn off the groups that use them. With a GPU, decoding moves off the CPU. A file one GPU can't decode goes to your other GPUs first, then the CPU.
 
 **Does it run on Windows or Unraid?**
-Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used; Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows needs a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it for Intro & Credits. [More](https://mediapreviewgenerator.dev/getting-started/#windows)
+Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used; Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it for Intro & Credits. [More](https://mediapreviewgenerator.dev/getting-started/#windows)
 
 ---
 
@@ -395,6 +395,8 @@ Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](https://mediap
 ### macOS
 
 Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
+
+**Plex installed on the Mac (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Mac folder, run a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex and add it as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon. See [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/#set-up-a-plex-database-node).
 
 ### Worker configuration
 
@@ -1165,7 +1167,7 @@ Skipped without error: tracks Plex or an earlier job already analysed, and track
 
 ## Undoing it
 
-Before each write, the app saves an undo record in `loudness-writes.jsonl` in its config folder. Through a Plex database node, the node keeps this record in its own `/config` instead (on the Windows node, in `%LOCALAPPDATA%\MediaPreviewGenerator\node`), because undo has to run beside the database file. If the record can't be saved, the write is cancelled.
+Before each write, the app saves an undo record in `loudness-writes.jsonl` in its config folder. Through a Plex database node, the node keeps this record in its own `/config` instead (on the Windows node, in `%LOCALAPPDATA%\MediaPreviewGenerator\node`; on the macOS node, in `~/Library/Application Support/MediaPreviewGenerator/node`), because undo has to run beside the database file. If the record can't be saved, the write is cancelled.
 
 If the app warns that it couldn't confirm a write, the loudness data is still in Plex's database. Keep `loudness-writes.jsonl`. Undo won't restore an unconfirmed write on its own.
 
@@ -1180,6 +1182,8 @@ docker exec -it media-preview-generator python3 -m media_preview_generator.loudn
 
 On the Windows Plex database node there is no container. Stop Plex and run `PlexDbNode-debug.exe --undo-loudness` from `%LOCALAPPDATA%\Programs\MediaPreviewGenerator\PlexDbNode` (add `--dry-run` first). It finds its own record, and Plex's database from that record.
 
+On the macOS Plex database node, quit Plex and run `PlexDbNode --undo-loudness` from `~/Library/Application Support/MediaPreviewGenerator/PlexDbNode` (add `--dry-run` first). It finds its record and Plex's database the same way.
+
 Use the original database at the same mounted location. Undo refuses a copied, replaced or different database, and logs without database identity. Records for other servers and changed audio sources are left alone.
 
 A track or item still holding exactly what the app wrote gets its old data back. One Plex changed since keeps Plex's change and loses only the fields the app added, and is left alone if Plex changed those fields too.
@@ -1189,7 +1193,7 @@ A track or item still holding exactly what the app wrote gets its old data back.
 # Use another machine's GPU for Plex, Emby and Jellyfin previews
 Source: https://mediapreviewgenerator.dev/remote-nodes/
 
-Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex on Linux or Windows for markers and loudness.
+Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex on Linux, Windows or macOS for markers and loudness.
 
 A **node** is another machine that runs part of the app's work. The app keeps the queue, the schedules, your server tokens and
 every write to your servers. A node runs the heavy step it is handed and sends the result back.
@@ -1203,8 +1207,8 @@ You need a node if any of these is true:
 - Your GPU is in a different machine from the app, or you have GPUs in more than one machine. Use a **worker node**.
 - Plex runs on another machine and you want Intro & Credits markers, chapter thumbnails or loudness in it. Use a
   **Plex database node**. Previews alone don't need one: they only need Plex's config folder mounted.
-- Plex is installed on Windows without Docker. Use a **Plex database node** for Windows. Docker Desktop can't open
-  Plex's database safely through a Windows folder mount.
+- Plex is installed on Windows or macOS without Docker. Use a **Plex database node** for Windows or macOS. Docker
+  Desktop can't open Plex's database safely through a Windows or Mac folder mount.
 
 If the app runs on the same machine as the GPU and Plex, you don't need a node.
 
@@ -1213,7 +1217,7 @@ If the app runs on the same machine as the GPU and Plex, you don't need a node.
 - A **worker node** lends its GPU or CPU for previews, Intro & Credits detection and loudness. Run it on any machine
   that can read your media. It never gets a server token and writes nothing outside its own temp folder.
 - A **Plex database node** runs on the machine Plex runs on and opens Plex's database there. It runs in Docker or
-  natively on Windows.
+  natively on Windows or macOS.
 
 One container on the Plex machine can be both.
 
@@ -1254,6 +1258,11 @@ no work.
   or starts before anyone signs in, add `-AtStartup` (that user must be an administrator), plus `-AddFirewallRule`
   when the app is on another machine. With the app in Docker Desktop on the same PC, the node's address is
   `http://host.docker.internal:9494`. See the [Windows node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md).
+- **Plex installed on a Mac with Apple silicon:** download `PlexDbNode-macos.tar.gz` from the same release. In Terminal,
+  signed in as the user Plex runs as, run `tar -xzf PlexDbNode-macos.tar.gz` and `./PlexDbNode-macos/install.sh`. Add
+  `--allow-firewall` when the macOS firewall is on and the app is on another machine. With the app in Docker Desktop
+  on the same Mac, the node's address is `http://host.docker.internal:9494`. See the
+  [macOS node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md).
 
 Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex → Edit → Connection → Plex database**.
 
@@ -1865,7 +1874,7 @@ write to your servers. A node runs the heavy step it is handed and sends the res
 
 - A **worker node** lends its GPU or CPU for video previews, Intro & Credits detection and loudness. It must be able to
   read your media. It never gets a server token and writes nothing outside its own temp folder.
-- A **Plex database node** runs where Plex runs (Linux or Windows) and opens Plex's database for Intro & Credits, chapter
+- A **Plex database node** runs where Plex runs (Linux, Windows or macOS) and opens Plex's database for Intro & Credits, chapter
   thumbnails, loudness and Library Health counts.
 
 ### Running a worker node
@@ -1930,7 +1939,8 @@ and run `docker compose pull && docker compose up -d`. Keep its `/config` volume
 your container has no `/config` volume, add `-v plex-db-node-config:/config` (or the compose file's `volumes:` line), or it
 writes no loudness. On Windows, download `PlexDbNode-windows.zip` from the newest
 [Plex database node release](https://github.com/stevezau/media_preview_generator/releases) and run its `install.ps1` again
-with the options you installed with (`-Port`, `-PlexConfigDir`). The key stays.
+with the options you installed with (`-Port`, `-PlexConfigDir`). On macOS, download `PlexDbNode-macos.tar.gz` from the
+same release and run its `install.sh` again with your options. The key stays.
 
 ### Removing a node
 
@@ -1939,20 +1949,25 @@ removed until you take it out of them. The node keeps running after that. Stop a
 down` in its folder, or `docker rm -f media-preview-node`) and, if you won't add it again, its `/config` folder.
 
 A Plex database node keeps the undo record of its loudness writes in `/config` (`loudness-writes.jsonl`; on Windows, in
-`%LOCALAPPDATA%\MediaPreviewGenerator\node`). Keep it, or [undo](https://mediapreviewgenerator.dev/plex-loudness-normalization/#undoing-it) those writes
-first. On Windows, remove the node with its `uninstall.ps1`, which keeps the record.
+`%LOCALAPPDATA%\MediaPreviewGenerator\node`; on macOS, in `~/Library/Application Support/MediaPreviewGenerator/node`).
+Keep it, or [undo](https://mediapreviewgenerator.dev/plex-loudness-normalization/#undoing-it) those writes first. On Windows, remove the node with its
+`uninstall.ps1`, and on macOS with its `uninstall.sh`. Both keep the record.
 
 ### Plex on another machine
 
 Run a Plex database node beside Plex: the
 [Linux image](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md) or the
-[Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md). Add it under
+[Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
+[macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md). Add it under
 **Settings → Nodes**, then pick it in **Servers → your Plex → Edit → Connection → Plex database**. An existing Plex database node that
 uses `AGENT_TOKEN` keeps working and shows on the Nodes page.
 
 Plex on Windows with this app in Docker Desktop on the same PC needs the Windows node too. Its address is
 `http://host.docker.internal:9494`. If Plex runs as a service or starts before anyone signs in, install the Windows node
 with `-AtStartup` so it starts at boot too. Plex's Windows user must be an administrator.
+
+Plex on a Mac with this app in Docker Desktop on the same Mac needs the macOS node too, at the same address. It starts
+when Plex's user logs in, as Plex for macOS does.
 
 ### One node with both roles
 
@@ -3474,7 +3489,7 @@ Limits:
 
 Nodes are other machines that run work for this app. Add them on the **Nodes** page. Setup is in
 [Remote nodes](https://mediapreviewgenerator.dev/remote-nodes/) and the [remote nodes guide](https://mediapreviewgenerator.dev/guides/#remote-nodes). A worker node runs the files sent
-to it. A Plex database node opens Plex's database for a Plex on another machine or on Windows. Nodes are stored in
+to it. A Plex database node opens Plex's database for a Plex on another machine, on Windows or on macOS. Nodes are stored in
 `settings.json["nodes"]`:
 
 | Field | Rules |
@@ -3841,7 +3856,7 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 | `emby.on_emby_redetect` | `"restore"` or `"keep_emby"` | `"restore"` | **When Emby has its own markers.** `restore` ("Use this app's markers") has the Media Preview Bridge for Emby plugin replace them. `keep_emby` ("Keep Emby's") keeps Emby's markers of a type and shows this app's markers only for the other types. |
 | `plex.db_write_confirmed_at` | ISO-8601 timestamp or `null` | `null` | Set when you accept the one-time "Send intro & credits markers to Plex?" confirmation. Clearing it while `enabled` stays `true` is refused (`400`). Send `enabled: false` in the same `PUT` to revoke. |
 | `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** `restore` ("Use this app's markers") writes this app's markers over Plex's. `keep_plex` ("Keep Plex's") keeps Plex's markers of a type until you switch back to `restore` or Plex has none of that type. |
-| `plex.agent` | object | `{"enabled": false, "node_id": null}` | **Edit → Connection → Plex database.** The [Plex database node](https://mediapreviewgenerator.dev/reference/#plex-marker-agent) that opens this Plex's database, for a Plex on another machine or on Windows. Address and key are on the node's record in [`nodes`](https://mediapreviewgenerator.dev/reference/#nodes). |
+| `plex.agent` | object | `{"enabled": false, "node_id": null}` | **Edit → Connection → Plex database.** The [Plex database node](https://mediapreviewgenerator.dev/reference/#plex-marker-agent) that opens this Plex's database, for a Plex on another machine, on Windows or on macOS. Address and key are on the node's record in [`nodes`](https://mediapreviewgenerator.dev/reference/#nodes). |
 | `plex.agent.enabled` | bool | `false` | `false`: this app opens Plex's database. `true`: the node named by `node_id` does, for Intro & Credits, chapter thumbnails, loudness and Library Health counts. Needs `node_id` (`400`: "Choose the node that opens this Plex server's database before turning it on"). The database write confirmation still applies. |
 | `plex.agent.node_id` | string or `null` | `null` | The `id` of a node in `nodes`. A newly chosen node must be on the Nodes page and, once it has answered, have its Plex database role on (`400` otherwise). Kept while `enabled` is `false`. |
 
@@ -3863,7 +3878,7 @@ Notes on the two re-detect settings:
 
 The container for a Plex on another machine (`nodes/plex-db/`, image `ghcr.io/stevezau/plex-marker-agent`), or the
 [Windows program](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) for Plex on
-Windows. Add it on the Nodes page and choose it per server in `plex.agent`. Setup, the compose file and version rules are
+Windows, or the [macOS program](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) for Plex on a Mac. Add it on the Nodes page and choose it per server in `plex.agent`. Setup, the compose file and version rules are
 in its [README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md). It takes the
 variables in [A node's own settings](https://mediapreviewgenerator.dev/reference/#a-nodes-own-settings), plus:
 
@@ -5541,7 +5556,7 @@ Turn off each server's own preview generation. In Plex, set **Generate video pre
 
 ### Does it run on Windows or Unraid?
 
-Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows needs a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it for Intro & Credits. See [Windows](https://mediapreviewgenerator.dev/getting-started/#windows) and [Unraid](https://mediapreviewgenerator.dev/getting-started/#unraid).
+Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside it for Intro & Credits. See [Windows](https://mediapreviewgenerator.dev/getting-started/#windows) and [Unraid](https://mediapreviewgenerator.dev/getting-started/#unraid).
 
 ### Does it make chapter thumbnails too?
 

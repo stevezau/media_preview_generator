@@ -310,4 +310,14 @@ powershell -ExecutionPolicy Bypass -File nodes\windows\build.ps1
 
 This makes `dist\PlexDbNode\` (about 25 MB) with `PlexDbNode.exe` (no window, what the logon entry runs) and `PlexDbNode-debug.exe` (the same program with a console). Only the Plex database role's libraries (`requirements-windows.txt`) are bundled, not FFmpeg or GPU libraries.
 
-`smoke_test.py` starts a build against a throwaway Plex folder and checks it answers and sees the database held open. `.github/workflows/windows-node.yml` runs it on every change, then installs the build both ways (logon entry and `-AtStartup`), calls it and uninstalls it.
+`nodes/standalone/smoke_test.py` starts a build against a throwaway Plex folder and checks it answers and sees the database held open. `.github/workflows/windows-node.yml` runs it on every change, then installs the build both ways (logon entry and `-AtStartup`), calls it and uninstalls it.
+
+### Building the macOS node
+
+On a Mac with Apple silicon, with Python 3.12 (`python3.12` on `PATH`, or `PYTHON=/path/to/python3.12`) and a git clone with its tags:
+
+```bash
+nodes/macos/build.sh
+```
+
+This makes `dist/PlexDbNode/` with the `PlexDbNode` program, signed ad hoc by PyInstaller. Windows and macOS share the entry point (`nodes/standalone/plex_db_node.py`), the smoke test and the bundled libraries (`nodes/windows/requirements-windows.txt`). `.github/workflows/macos-node.yml` runs the Plex database tests on a Mac, builds the node, smoke-tests it, then installs it with `install.sh`, calls it and uninstalls it.

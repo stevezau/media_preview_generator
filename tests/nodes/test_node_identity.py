@@ -79,6 +79,7 @@ class TestNodeJson:
         self, tmp_path, monkeypatch
     ):
         # A PUID/PGID change left node.json (0600) to the old user, and the advice to remove it re-keyed the node.
+        monkeypatch.setattr(sys, "platform", "linux")  # the container's wording; a Mac or Windows node names its user
         identity.load_identity(str(tmp_path))
         path = tmp_path / "node.json"
         owner = os.stat(path).st_uid
@@ -124,6 +125,7 @@ class TestNodeJson:
 
     @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root reads any file")
     def test_an_unreadable_node_json_on_the_plex_database_image_doesnt_name_puid(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")  # the container's wording; a Mac or Windows node names its user
         identity.load_identity(str(tmp_path))
         path = tmp_path / "node.json"
         path.chmod(0)

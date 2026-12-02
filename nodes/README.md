@@ -83,6 +83,7 @@ Run it beside Plex, with Plex's config folder mounted.
 
 - Plex in Docker, or on Linux, Unraid or a NAS: use the container in [`plex-db/`](plex-db/).
 - Plex installed on Windows: use the Windows program in [`windows/`](windows/).
+- Plex installed on a Mac with Apple silicon: use the macOS program in [`macos/`](macos/).
 
 Its version doesn't have to match the app's. The app says when it needs an update.
 
