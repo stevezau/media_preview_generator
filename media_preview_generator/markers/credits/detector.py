@@ -1211,20 +1211,23 @@ def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int
     """
     if rec.season_key is None or not rec.duration_ms:
         return ()
+    scale = online_time_scale(ctx.store.get_frame_rate(rec.id)[1])
+    # A start past the end of the file can still be one on the file's clock: credits timed on the longer film-rate
+    # release can start after a 25 fps file ends.
     agreeing = [
         c
         for c in ctx.store.get_evidence(rec.id)
         if c.type is MarkerType.CREDITS
         and c.source in _ONLINE_SOURCES
         and ctx.settings.source_enabled(c.source.value)
-        and 0 < c.start_ms < rec.duration_ms
+        and 0 < c.start_ms
+        and (c.start_ms < rec.duration_ms or (scale is not None and timed_on_any_release(c)))
     ]
     starts = sorted(c.start_ms for c in agreeing)
     if not starts or starts[-1] - starts[0] > CREDITS_START_TOLERANCE_MS:
         return ()
     start_ms = starts[len(starts) // 2]
     candidates = [start_ms]
-    scale = online_time_scale(ctx.store.get_frame_rate(rec.id)[1])
     if scale is not None and all(timed_on_any_release(c) for c in agreeing):
         candidates.append(int(round(start_ms * scale)))
     tail_s = _tail_s(rec, ctx)

@@ -274,6 +274,15 @@ class TestOnlineCreditsStart:
             ctx.store.set_frame_rate(rec.id, frame_rate, identity=(100, 1))
         assert detector.online_credits_starts_ms(rec, ctx) == expected
 
+    @pytest.mark.parametrize(("frame_rate", "expected"), [(25.0, (1_457_263,)), (None, ())])
+    def test_a_start_past_the_end_is_read_on_the_files_clock(self, ctx, frame_rate, expected) -> None:
+        # IntroDB timed the longer film-rate release: its credits start after this 25 fps file ends.
+        rec = _episode(ctx)
+        _online(ctx, rec, Source.INTRODB, 1_519_500)
+        if frame_rate is not None:
+            ctx.store.set_frame_rate(rec.id, frame_rate, identity=(100, 1))
+        assert detector.online_credits_starts_ms(rec, ctx) == expected
+
     def test_a_start_on_the_files_clock_outside_the_reading_is_left_out(self, ctx) -> None:
         # 1052 s is inside the 450 s tail (from 1050 s); 4.1 % sooner, on a 25 fps file, it isn't.
         rec = _episode(ctx)

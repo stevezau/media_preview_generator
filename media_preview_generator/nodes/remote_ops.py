@@ -523,7 +523,7 @@ def find_credits(
         phase=phase,
         fallback=on_cpu,
     )
-    params = {
+    params: dict[str, Any] = {
         "duration_ms": int(duration_ms),
         "is_episode": bool(is_episode),
         "tail_s": tail_s,
