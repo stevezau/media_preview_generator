@@ -5,34 +5,26 @@
 - title: A new file arrives
   body: >-
     Sonarr, Radarr, Tdarr or the media server itself sends a webhook when a file lands, to the URL the
-    Automation page gives it. Scheduled scans and a hand-picked list work too.
+    Automation page gives it. Sonarr, Radarr, Plex, Emby and Jellyfin can share one URL. Scheduled scans
+    and a hand-picked list work too.
   image: tour-trigger.webp
   alt: "The Automation page's *arr apps card with Sonarr, Radarr and Sportarr tabs, a Publish to which server? choice and the Sonarr webhook URL"
   path: /automation
   width: 1070
   height: 578
-- title: It finds every server with that file
+- title: Your GPU makes the previews
   body: >-
-    The path Sonarr reports is mapped to the path the container sees. Then every Plex, Emby and
-    Jellyfin library that holds the file is found.
-  image: tour-resolve.webp
-  alt: "The Servers page with one card each for Home Plex, Home Jellyfin and Home Emby, each showing its address and enabled libraries"
-  path: /servers
-  width: 1280
-  height: 528
-- title: One decode per file
-  body: >-
-    FFmpeg decodes the video on the GPU and tone-maps HDR. The GPU can be in another machine. If one
-    GPU can't decode a file, your other GPUs try it, then the CPU.
+    FFmpeg reads the file once on the GPU and tone-maps HDR, however many servers hold it. If one GPU
+    can't decode a file, your other GPUs try it, then the CPU. The GPU can be in another machine.
   image: tour-extract.webp
   alt: "Workers panel as a table: busy GPU and CPU workers with percent, speed and ETA, idle workers folded into one line, and a worker group on the gpu-box node"
   path: /
   width: 1280
   height: 831
-- title: Each server gets its own format
+- title: Each server gets its previews
   body: >-
-    A BIF in the Plex config folder, a BIF next to the video for Emby, trickplay tiles for Jellyfin. Then
-    each server is told to pick them up.
+    The app finds each Plex, Emby and Jellyfin library that holds the file, writes that server's own
+    format and tells the server to pick it up.
   image: tour-publish.webp
   alt: "A completed job's details with the Files tab open: one file marked Generated, with Home Plex, Home Jellyfin and Home Emby listed as its servers"
   path: /

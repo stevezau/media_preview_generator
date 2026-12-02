@@ -85,32 +85,13 @@ width/height at half its 2x capture's pixels (tested).
     </div>
   </section>
 
-  {%- comment -%} Verifiable product facts follow the walkthrough, where they confirm the flow
-  instead of repeating the hero. The real values remain in the HTML when animation is unavailable. {%- endcomment -%}
-  <section class="stats-band" aria-label="Media Preview Generator at a glance">
-    <div class="wrap">
-      <ul class="stats stats--{{ site.data.stats | size }}" role="list">
-        {%- for s in site.data.stats %}
-        <li class="stat">
-          <p class="stat__value">{{ s.value }}{% if s.unit %}<span class="stat__unit">{{ s.unit }}</span>{% endif %}</p>
-          <p class="stat__label">{{ s.label }}</p>
-          <p class="stat__note">{{ s.note }}{% if s.source == "benchmark" %} <a href="{{ '/benchmark/' | relative_url }}">How it was measured</a>{% endif %}</p>
-        </li>
-        {%- endfor %}
-      </ul>
-      <p class="mt-lg"><a class="btn btn--ghost" href="{{ '/getting-started/' | relative_url }}">Choose your setup path
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6"/></svg>
-      </a></p>
-    </div>
-  </section>
-
   <section class="section section--tint" id="three-servers">
     <div class="wrap">
       <div class="section__head">
-        <h2>Plex, Jellyfin and Emby from one decode</h2>
+        <h2>The same preview in Plex, Jellyfin and Emby</h2>
         <p class="section__lede">
-          Run more than one server and the app reads each file once, then writes what each one expects:
-          a BIF for Plex, a BIF next to the video for Emby, trickplay tiles for Jellyfin.
+          Plex gets a BIF in its config folder, Emby a BIF next to the video, Jellyfin trickplay tiles. A
+          file several servers hold is read once.
         </p>
       </div>
       <figure class="players">
@@ -131,7 +112,7 @@ width/height at half its 2x capture's pixels (tested).
   <section class="section" id="hdr">
     <div class="wrap">
       <div class="section__head">
-        <h2>Previews in normal colour, not grey or green</h2>
+        <h2>HDR previews in the right colors</h2>
         <p class="section__lede">
           The app tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profiles 7 and
           8. Profile 5 needs a GPU with a hardware Vulkan driver.

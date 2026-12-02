@@ -7,7 +7,7 @@ project's scripts/build_llms_full.py (Shortlist):
 
 - Page order comes from `nav` in docs/_config.yml, the list that drives the sidebar, pager and
   breadcrumbs. A published page missing from nav is an error, never a silent drop.
-- The landing page is built from docs/_data/*.yml, so its stats, tour, features, works-with and FAQ
+- The landing page is built from docs/_data/*.yml, so its tour, features, works-with and FAQ
   are flattened from those files into the home section. Editing a data file changes this output,
   and the drift test catches a forgotten regeneration.
 - Front matter, Liquid comments, JSON-LD, HTML comments and heading anchors are stripped; `.md` and
@@ -196,9 +196,6 @@ def _squash(text: object) -> str:
 def _landing_text(docs_dir: Path, root: str) -> str:
     """The landing page's data-driven sections, in page order, as Markdown."""
     parts: list[str] = []
-    if stats := _data(docs_dir, "stats"):
-        rows = [f"- **{s['value']}{s.get('unit') or ''} {s['label']}**: {_squash(s['note'])}" for s in stats]
-        parts.append("## At a glance\n\n" + "\n".join(rows))
     if tour := _data(docs_dir, "tour"):
         rows = [f"{i}. **{s['title']}.** {_squash(s['body'])}" for i, s in enumerate(tour, 1)]
         parts.append("## How it works\n\n" + "\n".join(rows))
