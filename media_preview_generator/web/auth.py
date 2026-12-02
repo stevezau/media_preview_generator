@@ -27,7 +27,7 @@ MIN_PROXY_SECRET_LENGTH = 32
 
 
 class ProxyAuthConfigError(RuntimeError):
-    """AUTH_METHOD=proxy is set without a usable AUTH_PROXY_SECRET."""
+    """AUTH_METHOD=proxy is set without a usable AUTH_PROXY_SECRET, or AUTH_PROXY_LOGOUT_URL is not an address."""
 
 
 def get_config_dir() -> str:
@@ -256,13 +256,33 @@ def _proxy_header_name(env_var: str, default: str) -> str:
     return os.environ.get(env_var, "").strip() or default
 
 
+def proxy_logout_url() -> str:
+    """The proxy's sign-out page from AUTH_PROXY_LOGOUT_URL, or "" when unset."""
+    return os.environ.get("AUTH_PROXY_LOGOUT_URL", "").strip()
+
+
+def signed_in_by_proxy() -> bool:
+    """True when the proxy or VPN signs this request in, so clearing this app's session cannot sign it out."""
+    return is_auth_external() or proxy_user() is not None
+
+
 def validate_proxy_auth_config() -> None:
-    """Refuse to start in proxy mode without a long enough secret, rather than run with no proxy sign-in.
+    """Refuse to start when proxy or external sign-in is set up wrong, rather than run without it.
 
     Raises:
-        ProxyAuthConfigError: AUTH_METHOD=proxy and AUTH_PROXY_SECRET is unset or shorter than 32 characters.
+        ProxyAuthConfigError: AUTH_METHOD=proxy and AUTH_PROXY_SECRET is unset or shorter than 32 characters, or
+            AUTH_METHOD is proxy or external and AUTH_PROXY_LOGOUT_URL is set but is not an address.
     """
-    if get_auth_method() != AUTH_METHOD_PROXY:
+    method = get_auth_method()
+    if method == AUTH_METHOD_INTERNAL:
+        return
+    logout_url = proxy_logout_url()
+    # Without a scheme, "auth.example.com/logout" would redirect to a path on this app and 404.
+    if logout_url and not logout_url.startswith(("https://", "http://", "/")):
+        raise ProxyAuthConfigError(
+            "AUTH_PROXY_LOGOUT_URL must start with https://, http:// or /, for example https://auth.example.com/logout"
+        )
+    if method != AUTH_METHOD_PROXY:
         return
     secret = _proxy_secret()
     if not secret:
