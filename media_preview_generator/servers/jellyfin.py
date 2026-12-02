@@ -1750,7 +1750,7 @@ class JellyfinServer(EmbyApiClient):
                             "server. Previews you generate after install will appear right away "
                             "in Jellyfin clients instead of waiting for the next library scan "
                             "or the 3 AM scheduled task. Takes ~30 seconds for Jellyfin to "
-                            "restart and re-index. Reversible via the Uninstall button."
+                            "restart and re-index. You can remove it later with Disable (override)."
                         ),
                     },
                 }
@@ -2100,7 +2100,7 @@ class JellyfinServer(EmbyApiClient):
                         "<p>Jellyfin cuts each preview sheet using its own settings, not the sheet itself. "
                         "If they differ from this app's (for example 8 tiles wide against 10), previews look "
                         "stretched or show the wrong frame.</p>"
-                        "<p>Sync options changes only those settings and adds this app's width to the list if "
+                        "<p>The Apply recommended button changes only those settings and adds this app's width to the list if "
                         "it is missing. Your other Jellyfin settings are kept, nothing restarts and no "
                         "previews are deleted.</p>"
                     ),

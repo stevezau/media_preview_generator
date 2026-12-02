@@ -131,6 +131,7 @@ from .outcomes import (
 from .ownership import marker_matches, owning_servers
 from .probe import ProbeError, ffprobe_path_for, probe_media
 from .publishers.base import (
+    LEGACY_NEXT_RUN,
     NEXT_RUN,
     RETRY_SOON,
     Capability,
@@ -2469,7 +2470,9 @@ def _live_markers_settings(ctx: PipelineContext, cfg: ServerConfig) -> ServerMar
 def _busy_wording(ctx: PipelineContext, message: str, path: str) -> str:
     """A busy database's message for a file's row: "this job tries again in a few minutes" only where the job does queue
     the file's retry (``PipelineContext.promise_busy_retry``), its own "trying again on the next job" otherwise."""
-    return message.replace(NEXT_RUN, RETRY_SOON) if ctx.promise_busy_retry(path) else message
+    if not ctx.promise_busy_retry(path):
+        return message
+    return message.replace(NEXT_RUN, RETRY_SOON).replace(LEGACY_NEXT_RUN, RETRY_SOON)
 
 
 def _publish_to(

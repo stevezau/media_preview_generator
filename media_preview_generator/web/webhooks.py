@@ -2482,7 +2482,9 @@ def _fire_pending_batch_now(debounce_key: str, job_id: str | None = None) -> boo
             JobStatus.RUNNING,
         )
         if fired:
-            logger.info("Webhook job {!r}: started now on request.", debounce_key)
+            logger.info(
+                "Webhooks waiting under {!r}: job {} started now on request.", debounce_key, batch.get("job_id")
+            )
         _execute_webhook_job(debounce_key)
         return fired
 

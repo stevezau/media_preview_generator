@@ -239,6 +239,8 @@ class DatabaseBusyError(PublishError):
 # what a job that queues the file's retry says instead.
 NEXT_RUN = "trying again on the next job"
 RETRY_SOON = "this job tries again in a few minutes"
+# Plex database nodes released before this wording still send it.
+LEGACY_NEXT_RUN = "trying again on the next run"
 
 _waits = threading.local()
 
