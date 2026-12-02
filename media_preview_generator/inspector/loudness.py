@@ -82,7 +82,9 @@ def _stream(audio: Any, part: Any, item_id: str) -> dict:
             "partial",
             "Plex has incomplete or invalid loudness metadata, or Plex cannot normalize this stream.",
         )
-        if valid and version == ANALYSIS_VERSION and normalization is True:
+        # Plex can't level a silent track (-inf loudness), so it reports canNormalizeLoudness="0" for one.
+        silent = fields.get("ln:loudness") == "-inf"
+        if valid and version == ANALYSIS_VERSION and (normalization is True or (silent and normalization is False)):
             state, note = "available", None
             if any(not math.isfinite(float(value)) for value in fields.values()):
                 note = "Silent or very short audio: Plex reports infinite loudness or gain values."
