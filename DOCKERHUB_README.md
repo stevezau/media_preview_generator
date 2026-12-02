@@ -62,8 +62,8 @@ catch the rest, or pick a show, movie or folder yourself. See [webhooks and sche
 
 ### One file, every server
 
-Plex and Emby get BIF files, Jellyfin gets trickplay. If a server hasn't picked up a new file yet, the app tries again
-a few minutes later. Setup Health checks each server's settings and offers fixes.
+Plex and Emby get BIF files, Jellyfin gets trickplay. Files with current previews are skipped, and a replaced file, such
+as a Radarr upgrade, is redone. If a server hasn't picked up a new file yet, the app tries again a few minutes later.
 
 ### Skip Intro and Skip Credits
 
@@ -71,14 +71,24 @@ The app finds intros and end credits and sends the markers to each server. Plex 
 for Skip Intro, and Jellyfin and Emby need this app's plugin. It is off until you turn it on. See
 [what each server needs](https://mediapreviewgenerator.dev/skip-intro-credits/).
 
-### Plex loudness
+### Plex chapter thumbnails and loudness
 
-Measures each file's audio loudness and stores it in Plex 1.43.4 to 1.43.6, so Plex can even out volume. Off until you
-[turn it on](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
+Chapter thumbnails fill Plex's chapter menu. Loudness analysis measures each file's audio so Plex can even out volume.
+Both need Plex 1.43.4 to 1.43.6 and are off until you turn them on. See
+[chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) and [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
 
-### Use another machine's GPU
+### Shows what's missing and why
 
-Add a GPU in another machine as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/). The app keeps the queue and every write.
+Setup Health checks each server's settings and offers fixes. Library Health counts the files in each library that still
+need previews, markers, chapter thumbnails or loudness. The Inspector shows one file on every server.
+
+### Runs when and where you choose
+
+Worker groups set which GPUs and CPUs do which jobs, and at what hours. The Pause schedule stops all work in set windows. A GPU
+in another machine can join as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/), and a Plex database node serves a Plex on another
+machine or on Windows.
+
+Everything else is in the [guides](https://mediapreviewgenerator.dev/guides/).
 
 ## Where it fits
 
