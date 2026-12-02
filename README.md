@@ -62,7 +62,7 @@ The GPU can be in another machine. Add it as a [worker node](docs/remote-nodes.m
 | --- |
 | ![Servers page with one card each for Home Plex, Home Jellyfin and Home Emby, each showing its address and enabled libraries](docs/images/tour-resolve.webp) |
 
-| One GPU pass per file |
+| One decode per file |
 | --- |
 | ![Workers panel as a table: busy GPU and CPU workers with percent, speed and ETA, idle workers folded into one line, and a worker group on the gpu-box node](docs/images/tour-extract.webp) |
 
@@ -150,7 +150,7 @@ docker run -d \
 - Intel or AMD: keep `--device /dev/dri` as above. NVIDIA: use `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all` instead. No GPU, or on Windows or macOS: delete the `--device /dev/dri` line.
 - Plex writes into `/plex`, so the media mount can be `:ro`. Emby, and Jellyfin in its default layout, write next to each video, so for them the media mount must be read-write. Without Plex, drop the `/plex` mount.
 - Open `http://YOUR_IP:8080` and sign in with the access token saved in `auth.json` in your app config folder (or set your own with `-e WEB_AUTH_TOKEN=...`). Then follow the setup wizard.
-- The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`. The old `plex_generate_vid_previews` image is no longer updated: switch to this one.
+- The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`. The old `plex_generate_vid_previews` image gets no updates. Switch to this one.
 
 Docker Compose, Unraid and GPU details: [Getting started](docs/getting-started.md).
 

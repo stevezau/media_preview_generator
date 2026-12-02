@@ -152,7 +152,7 @@ class TestWhenTheNodeCantCount:
 class TestADatabaseThatCantBeReadIsRefusedAsItIs:
     """Opening Plex's database read-only reads nothing, so a lock or damage shows at the first row. Read once the
     answer's 200 had gone out, either reached the app as "an answer this app can't read" instead of what it is: a
-    busy database (tried again on the next run) or one that needs repairing."""
+    busy database (tried again on the next job) or one that needs repairing."""
 
     BODY = {"section_ids": [1], "want_markers": True, "want_chapters": True}
 
@@ -216,7 +216,7 @@ class TestADatabaseThatCantBeReadIsRefusedAsItIs:
         finally:
             release.set()
             holder.join()
-        assert str(busy.value) == "Another task is still using this Plex database; trying again on the next run"
+        assert str(busy.value) == "Another task is still using this Plex database; trying again on the next job"
         assert busy.value.state == Capability.UNREACHABLE
 
     @pytest.mark.parametrize(

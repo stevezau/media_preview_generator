@@ -161,7 +161,7 @@ class TestLibraryHealthPage:
         self, authed_page: Page, app_url: str, seeded_health: HealthStore
     ) -> None:
         result = _result()
-        off = "Intro & credits are off for this library"
+        off = "Intro & Credits is off for this library"
         result.libraries.append(
             LibraryResult(
                 library_id="2",
@@ -249,7 +249,9 @@ class TestLibraryHealthPage:
         expect(modal.locator("#lhFilesConfirmText")).to_have_text("Start a loudness job for 8 files in Movies?")
         modal.get_by_role("button", name="Start", exact=True).click()
 
-        expect(authed_page.locator("#toastNotification")).to_contain_text("Nothing left to do here")
+        expect(authed_page.locator("#toastNotification")).to_contain_text(
+            "Nothing left to do. Run Check now to refresh."
+        )
         assert posts == []
 
     @pytest.mark.parametrize(

@@ -105,7 +105,7 @@ class SettingsManager:
                     else ""
                 )
                 logger.error(
-                    "Could not read settings file at {} ({}: {}).{}"
+                    "Couldn't read the settings file at {} ({}: {}).{}"
                     " Falling back to defaults: your previously-saved configuration will not be loaded. "
                     "The file may be corrupted or have wrong permissions; check it is valid JSON and readable "
                     "by this process. Back up the file before any manual edits.",
@@ -178,7 +178,7 @@ class SettingsManager:
         self._settings["nodes_revision"] = self.nodes_revision + 1
         if named:
             logger.info(
-                "Gave {} node(s) in settings.json with no id, or one another node has, an id: {}",
+                "Gave {} node(s) in settings.json a new ID because they had none or shared one: {}",
                 len(named),
                 ", ".join(named),
             )
@@ -256,8 +256,8 @@ class SettingsManager:
             if not self._refused_write_logged:
                 self._refused_write_logged = True
                 logger.error(
-                    "Not writing {}: it could not be read, so the app is keeping it untouched. Fix the file or "
-                    "restore a backup (Settings > Backup & Restore), then restart; changes made meanwhile are not saved.",
+                    "Not writing {}: it could not be read, so this app is leaving it untouched. Fix the file or "
+                    "restore a backup (Settings → Backups), then restart; changes made meanwhile are not saved.",
                     self.settings_file,
                 )
             return
@@ -274,7 +274,7 @@ class SettingsManager:
                 pass
         except Exception:
             logger.exception(
-                "Could not save settings to {}. "
+                "Couldn't save settings to {}. "
                 "Your changes were NOT persisted and will be lost on restart. Check the config "
                 "directory exists and is writable, and that the disk isn't full.",
                 self.settings_file,

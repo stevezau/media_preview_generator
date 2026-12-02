@@ -105,7 +105,7 @@ def initiate_quick_connect(
             verify=verify_ssl,
         )
     except requests.RequestException as exc:
-        return None, f"Could not contact Jellyfin: {exc}"
+        return None, f"Couldn't contact Jellyfin: {exc}"
 
     if response.status_code == 401:
         return None, "Jellyfin rejected the request (401): Quick Connect may not be enabled by the admin"

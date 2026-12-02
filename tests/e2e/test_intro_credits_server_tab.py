@@ -1552,7 +1552,7 @@ class TestSetupHealthMarkerRows:
     TV_OFF = {**BOTH_ON, "2": {"type": "show", "intro": False, "credits": False}}
     HIDDEN_REASON = (
         'Plex\'s "Intro markers" and "Credits markers" are off for this library, and Plex then hides every skip '
-        "marker in it, ours included."
+        "marker in it, this app's included."
     )
     NEVER_NOTE = (
         "Don't want Plex detecting intros itself? Set Plex's server-wide \"Generate intro video markers\" and "
@@ -1617,7 +1617,7 @@ class TestSetupHealthMarkerRows:
         expect(must_fix).to_contain_text("Movies: skip buttons are hidden", timeout=5000)
         expect(must_fix).to_contain_text(
             'Plex\'s "Credits markers" is off for this library, and Plex then hides every credits marker in it, '
-            "ours included."
+            "this app's included."
         )
         must_fix.locator(".readiness-note").get_by_role("button", name="Set server-wide to Never").click()
         expect(authed_page.locator("#readinessConfirmBody")).to_contain_text(

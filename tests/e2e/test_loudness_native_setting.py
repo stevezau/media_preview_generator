@@ -106,7 +106,7 @@ def _open(page: Page, native_server):
         page.locator('#editServerModal [data-bs-target="#edit-tab-health"]').click()
     expect(page.locator("#edit-tab-health")).to_have_css("opacity", "1")
     body = page.locator("#editReadinessBody")
-    expect(body).to_contain_text("Plex also analyses loudness")
+    expect(body).to_contain_text("Plex also analyzes loudness")
     body.locator("details").evaluate_all("els => els.forEach(el => { el.open = true; })")
     return body
 
@@ -115,7 +115,7 @@ def _open(page: Page, native_server):
 def test_native_schedule_is_recommended_off(page: Page, native_server, mode, description):
     native_server.mode = mode
     body = _open(page, native_server)
-    row = body.locator("details[data-tier='recommended'] .rd-row", has_text="Plex also analyses loudness").first
+    row = body.locator("details[data-tier='recommended'] .rd-row", has_text="Plex also analyzes loudness").first
     expect(row).to_contain_text(description)
     expect(row).to_contain_text("Recommended")
     expect(row).to_contain_text("repeating this app's work")

@@ -61,7 +61,7 @@ def _account(token: str):
         return MyPlexAccount(token=str(token).strip())
     except Unauthorized as exc:
         raise PlexWebhookError(
-            "Plex token was rejected by plex.tv. Re-authenticate via the Setup Wizard and try again.",
+            "Plex token was rejected by plex.tv. Sign in to Plex again in Edit server, Connection tab, then try again.",
             reason="unauthorized",
         ) from exc
     except BadRequest as exc:
@@ -207,7 +207,7 @@ def list_webhooks(token: str) -> list[str]:
                 "Webhooks require an active Plex Pass subscription on the server-owner account.",
                 reason="plex_pass_required",
             ) from exc
-        raise PlexWebhookError(f"Failed to list Plex webhooks: {exc}", reason="unknown") from exc
+        raise PlexWebhookError(f"Couldn't list Plex webhooks: {exc}", reason="unknown") from exc
     return [_normalize_url(u) for u in (urls or []) if u]
 
 
@@ -319,7 +319,7 @@ def register(token: str, url: str, auth_token: str | None = None, *, server_id: 
                 "Webhooks require an active Plex Pass subscription on the server-owner account.",
                 reason="plex_pass_required",
             ) from exc
-        raise PlexWebhookError(f"Failed to register Plex webhook: {exc}", reason="unknown") from exc
+        raise PlexWebhookError(f"Couldn't register Plex webhook: {exc}", reason="unknown") from exc
 
     logger.info("Registered Plex webhook (token embedded in URL): {}", target_base)
     try:
@@ -366,7 +366,7 @@ def unregister(token: str, url: str) -> list[str]:
         try:
             account.deleteWebhook(match)
         except Exception as exc:
-            raise PlexWebhookError(f"Failed to remove Plex webhook: {exc}", reason="unknown") from exc
+            raise PlexWebhookError(f"Couldn't remove Plex webhook: {exc}", reason="unknown") from exc
         logger.info("Removed Plex webhook: {}", match)
 
     try:

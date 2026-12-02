@@ -180,7 +180,7 @@ class TestThumbnailQualityDirection:
         title = icon.get_attribute("data-bs-original-title") or icon.get_attribute("title")
         assert title, "thumbnail quality tooltip has no text"
         title_lc = title.lower()
-        assert "lower is better" in title_lc
+        assert "lower is sharper" in title_lc
         assert "higher = better" not in title_lc
         assert "10 = sharpest" not in title_lc
 

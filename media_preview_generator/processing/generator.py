@@ -523,7 +523,7 @@ def log_failure_summary() -> None:
         return
 
     logger.warning(
-        "Run finished with {} failed file(s). Each is logged above with its reason and file path.",
+        "Job finished with {} failed file(s). Each is logged above with its reason and file path.",
         len(failures),
     )
     for i, f in enumerate(failures, 1):
@@ -2199,7 +2199,7 @@ def generate_images(
                     how_to_fix = (
                         (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
                         if is_node_mode()
-                        else "See the dashboard notification center for steps to enable Vulkan."
+                        else "See Notifications (the bell) for steps to enable Vulkan."
                     )
                     logger.warning(
                         "{} is Dolby Vision profile 5 (HDR format: {}, transfer: {}), which needs a GPU with working Vulkan. "

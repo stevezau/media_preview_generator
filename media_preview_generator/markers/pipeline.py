@@ -253,10 +253,10 @@ PUBLISH_NOW_LOCK_WAIT_S = 2.0
 # file asks again (the weekly online re-check only lists files a source answered "no entry" for). The checking stage,
 # which holds no worker, keeps the limiter's own wait.
 WORKER_LOOKUP_WAIT_S = 1.0
-PUBLISH_DEADLINE_MESSAGE = "Couldn't publish to this server in time; the next Intro & Credits run publishes it"
+PUBLISH_DEADLINE_MESSAGE = "Couldn't publish to this server in time; the next Intro & Credits job publishes it"
 # Not "that run publishes it": a job that already read the markers publishes the pre-save answer, and the run after
 # it puts the user's marker there (the file's publish basis no longer matches, so it is written again).
-PUBLISH_BUSY_MESSAGE = "Intro & Credits is running for this file; the next run publishes your marker"
+PUBLISH_BUSY_MESSAGE = "Intro & Credits is running for this file; the next job publishes your marker"
 SERVER_MARKERS_OFF = "Intro & Credits is off for this server"
 
 LocalDetector = Callable[..., "list[Candidate] | DetectorAnswer"]
@@ -1954,7 +1954,7 @@ def _read_server_markers(
         if published and published.markers:
             # What's there now is (partly) ours: never a second opinion.
             if notes is not None:
-                notes.server_not_read[cfg.id] = "this server shows our markers"
+                notes.server_not_read[cfg.id] = "this server shows this app's markers"
             if cfg.type is ServerType.PLEX and _drop_older_reader_answer(ctx, rec, cfg.id):
                 dropped.add(cfg.id)
             continue
@@ -1974,7 +1974,7 @@ def _read_server_markers(
         item_wide = cfg.type in _ITEM_WIDE_MARKERS
         if item_wide and ctx.store.published_to_item(cfg.id, item_id):
             if notes is not None:
-                notes.server_not_read[cfg.id] = "another version of this item shows our markers"
+                notes.server_not_read[cfg.id] = "another version of this item shows this app's markers"
             if cfg.type is ServerType.PLEX and _drop_older_reader_answer(ctx, rec, cfg.id, OURS_ON_ITEM_DETAIL):
                 dropped.add(cfg.id)
             continue
@@ -2003,7 +2003,7 @@ def _read_server_markers(
         if item_wide and ctx.store.published_to_item(cfg.id, item_id):
             # Another version of this item was published while the read was out: it may show ours.
             if notes is not None:
-                notes.server_not_read[cfg.id] = "another version of this item shows our markers"
+                notes.server_not_read[cfg.id] = "another version of this item shows this app's markers"
             if cfg.type is ServerType.PLEX and _drop_older_reader_answer(ctx, rec, cfg.id, OURS_ON_ITEM_DETAIL):
                 dropped.add(cfg.id)
             continue
@@ -2468,7 +2468,7 @@ def _live_markers_settings(ctx: PipelineContext, cfg: ServerConfig) -> ServerMar
 
 def _busy_wording(ctx: PipelineContext, message: str, path: str) -> str:
     """A busy database's message for a file's row: "this job tries again in a few minutes" only where the job does queue
-    the file's retry (``PipelineContext.promise_busy_retry``), its own "trying again on the next run" otherwise."""
+    the file's retry (``PipelineContext.promise_busy_retry``), its own "trying again on the next job" otherwise."""
     return message.replace(NEXT_RUN, RETRY_SOON) if ctx.promise_busy_retry(path) else message
 
 
@@ -2763,7 +2763,7 @@ def _publish_to(
         if ours:
             message = f"{len(ours)} marker(s)"
         else:
-            message = "Cleared our markers from this server" if changed or not note else ""
+            message = "Cleared this app's markers from this server" if changed or not note else ""
         message = with_sentence(with_kept_note(message, note), override)
         written = _finish(
             ServerStatus.WRITTEN, message, name=publisher.name, item_id=item_id, published=ours, kept_types=kept
@@ -3506,8 +3506,8 @@ def _attempt(
 _UNUSED_SERVER_MARKERS = {
     UNUSABLE_SERVER_MARKERS_DETAIL: "couldn't be used (unreadable, another cut, or its library hides a type in Plex)",
     PLUGINS_UNKNOWN_DETAIL: "not used (couldn't read its plugins)",
-    OURS_SHOWN_DETAIL: "not used (read by an older version; it shows our markers now)",
-    OURS_ON_ITEM_DETAIL: "not used (read by an older version; its item may show our markers now)",
+    OURS_SHOWN_DETAIL: "not used (read by an older version; it shows this app's markers now)",
+    OURS_ON_ITEM_DETAIL: "not used (read by an older version; its item may show this app's markers now)",
 }
 
 
@@ -3951,7 +3951,7 @@ def _run(
             ctx._answers_before.pop(path, None)  # what the new file had stored is read again
             ctx._replaced_at_start.pop(path, None)
     _forget_run(ctx, path)
-    message = "The file kept changing while it was analyzed; it will be tried again on the next run"
+    message = "The file kept changing while it was analyzed; it will be tried again on the next job"
     _log_failure(ctx, path, notes or RunNotes(), message)
     return ItemOutcome(FileOutcome.FAILED.value, message)
 

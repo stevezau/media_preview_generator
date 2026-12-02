@@ -145,7 +145,7 @@ class TestServerCardPill:
         expect(glyph).to_be_visible(timeout=5000)
         glyph_class = glyph.get_attribute("class") or ""
         assert "pill" in glyph_class and "warn" in glyph_class, glyph_class
-        expect(glyph).to_have_text("1 to fix")
+        expect(glyph).to_have_text("1 recommended")
 
 
 def _health_result(waiting: int, not_showing: int) -> ServerResult:

@@ -306,7 +306,7 @@ class TestPreviewsOn:
         assert _jobs(JOB_KIND_PREVIEWS) == []
         assert _jobs(JOB_KIND_INTRO_CREDITS) == []
         assert _jobs(JOB_KIND_LOUDNESS) == []
-        (line,) = [line for line in lines if "ignored — no library on your servers holds" in line]
+        (line,) = [line for line in lines if "ignored: no library on your servers holds" in line]
         assert UNKNOWN in line
 
 

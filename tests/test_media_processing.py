@@ -2097,9 +2097,7 @@ class TestProactiveDVSkip:
                 "set NVIDIA_DRIVER_CAPABILITIES",
                 id="node-caps-all",
             ),
-            pytest.param(
-                False, "all", "See the dashboard notification centre", "NVIDIA_DRIVER_CAPABILITIES", id="app-caps-all"
-            ),
+            pytest.param(False, "all", "See Notifications (the bell)", "NVIDIA_DRIVER_CAPABILITIES", id="app-caps-all"),
         ],
     )
     @patch("media_preview_generator.processing.generator.MediaInfo")
@@ -2168,7 +2166,7 @@ class TestProactiveDVSkip:
         finally:
             logger.remove(sink_id)
 
-        hits = [m for m in messages if "needs a real GPU with Vulkan" in m]
+        hits = [m for m in messages if "needs a GPU with working Vulkan" in m]
         assert len(hits) == 1, messages
         assert says in hits[0]
         assert doesnt_say not in hits[0]

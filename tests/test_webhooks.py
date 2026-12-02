@@ -2060,7 +2060,7 @@ class TestSonarrImportComplete:
             )
 
         assert resp.status_code == 200
-        assert "already queued" in resp.get_json()["message"]
+        assert "already has a job" in resp.get_json()["message"]
         assert self._batch_paths() == {_sonarr_episode_file(6)["path"], _sonarr_episode_file(7)["path"]}
         assert self._statuses() == ["queued", "queued"], "the summary event must add no history row"
         warnings = " | ".join(str(call) for call in mock_logger.warning.call_args_list)
@@ -2126,7 +2126,7 @@ class TestSonarrImportComplete:
         )
 
         assert resp.status_code == 200, resp.get_json()
-        assert "already queued" in resp.get_json()["message"]
+        assert "already has a job" in resp.get_json()["message"]
         assert self._batch_paths() == set()
 
     @pytest.mark.parametrize(
@@ -2361,7 +2361,7 @@ class TestUntrustedInputHandling:
             resp = client.post("/api/webhooks/radarr", json=payload, headers=_auth_headers())
 
         assert resp.status_code == 200
-        assert "already queued" in resp.get_json()["message"]
+        assert "already started one" in resp.get_json()["message"]
         assert not any(e["status"] == "ignored_no_path" for e in wh._webhook_history)
 
     def test_payload_without_path_is_reported_as_missing_path(self, client):

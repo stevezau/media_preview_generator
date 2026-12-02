@@ -52,8 +52,7 @@ class PlexProcessor(_MediaServerProcessor):
             plex = client._connect()  # noqa: SLF001 — sibling-module access by design
         except Exception as exc:  # noqa: BLE001
             logger.warning(
-                "Could not connect to Plex server {!r} for recently-added scan: {}. "
-                "This scheduled run will produce no items.",
+                "Could not connect to Plex server {!r} for recently-added scan: {}. This job finds no items.",
                 server_config.name or server_config.id,
                 exc,
             )

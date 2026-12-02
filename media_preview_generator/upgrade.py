@@ -142,7 +142,7 @@ _USER_FACING_NOTES: dict[int, str] = {
         "were waiting there are checked again by your next Find markers job, reusing saved answers."
     ),
     13: (
-        "Your Thumbnail Interval setting now applies to every server. Some servers kept an old copy "
+        "Your Thumbnail interval setting now applies to every server. Some servers kept an old copy "
         "of the interval, or had none, so their previews drifted out of sync with playback. Existing "
         "previews are regenerated the next time a job runs."
     ),
@@ -798,7 +798,8 @@ def _has_recently_added_schedule(schedules: list[dict], entry: str | None) -> bo
         name = str(schedule.get("library_name") or "")
         if not ids and not name:
             return True
-        if schedule.get("name") == _v4_scanner_name(entry):
+        legacy_name = f"Recently Added Scanner — {entry}"  # prose-ok: stored by older versions
+        if schedule.get("name") in (_v4_scanner_name(entry), legacy_name):
             return True
         if (entry in ids) if entry.isdigit() else (name == entry):
             return True

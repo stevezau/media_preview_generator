@@ -287,7 +287,7 @@ def worker_group_payload(settings=None) -> dict:
                 {
                     "code": "no_eligible_workers",
                     "job_type": kind,
-                    "message": f"{labels[kind]} has no compatible worker hours outside global quiet hours. Add or enable a group and check its hours.",
+                    "message": f"{labels[kind]} has no compatible worker hours outside the Pause schedule. Add or enable a group and check its hours.",
                 }
             )
     gpu_peak, cpu_peak = configured_group_totals(groups)

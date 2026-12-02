@@ -948,7 +948,7 @@ class TestAddFlow:
         authed_page.locator("#authApiKey").fill("key")
         authed_page.locator("#step-connect-test").click()
         result = authed_page.locator("#connectResult")
-        expect(result).to_contain_text("Could not connect", timeout=5000)
+        expect(result).to_contain_text("Couldn't connect", timeout=5000)
         expect(result).to_contain_text("Connection refused at the URL")
         expect(authed_page.locator("#serverModalSubtitle")).to_have_text("Fix the connection and try again")
         authed_page.locator("#step-result-back").click()

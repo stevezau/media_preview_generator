@@ -268,7 +268,7 @@ class TestThumbnailQualityDirection:
         title = icon.get_attribute("data-bs-original-title") or icon.get_attribute("title")
         assert title, "thumbnail quality tooltip has no text"
         title_lc = title.lower()
-        assert "lower is better" in title_lc
+        assert "lower is sharper" in title_lc
         assert "higher = better" not in title_lc
         assert "10 = sharpest" not in title_lc
 
@@ -294,7 +294,7 @@ class TestSettingsPolish:
         expect(settings_page.locator("#pauseWeekCard")).to_be_visible()
 
     def test_pause_rules_sentence_lives_in_the_info_dialog_when_page_loads(self, settings_page: Page) -> None:
-        assert "Missed scheduled runs are not caught up" in settings_page.evaluate(
+        assert "Missed scheduled jobs are not caught up" in settings_page.evaluate(
             "document.getElementById('infoPauseRulesTpl').content.textContent"
         )
         expect(settings_page.locator("#section-worker-quiet-hours .lead-note")).to_have_count(0)

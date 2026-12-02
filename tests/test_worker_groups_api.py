@@ -65,7 +65,7 @@ def test_gpu_cannot_accept_loudness_and_bad_policy_is_not_saved(client):
         json={"revision": state["revision"], "groups": [cpu_group(resource="gpu", device="cuda:0")]},
     )
     assert response.status_code == 400
-    assert "requires CPU" in response.get_json()["error"]
+    assert "needs CPU" in response.get_json()["error"]
     assert client.get("/api/worker-groups").get_json()["groups"] == state["groups"]
 
 
@@ -393,7 +393,7 @@ class TestPut:
             (group(members=[]), "Off-hours: add at least one device"),
             (
                 group(members=[gpu_member(job_types=["loudness"])]),
-                "Off-hours (cuda:0): Plex loudness requires CPU workers",
+                "Off-hours (cuda:0): loudness analysis on Plex needs CPU workers",
             ),
             (
                 group(members=[member(count=2), member(id="c2", count=2)]),

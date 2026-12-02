@@ -5994,7 +5994,7 @@ class TestBifSearchPhases:
         # body (defence-in-depth: the route formats the exception into
         # the error message and we want to be sure no auth secret leaks).
         body = resp.get_json()
-        assert "Plex search failed" in body["error"]
+        assert "Couldn't search Plex" in body["error"]
         assert body["results"] == []
         raw = resp.data
         assert b"test-plex-token" not in raw, "Plex token leaked in 502 response body"

@@ -416,7 +416,7 @@ def _run_vulkan_probe(
     except Exception as exc:
         logger.warning(
             "Vulkan probe raised an unexpected error ({}). {} "
-            "Please open a GitHub issue with the exception text above so we can handle this case explicitly.",
+            "Please open a GitHub issue with the exception text above so this case can be handled explicitly.",
             exc,
             DV5_NO_VULKAN_EFFECT,
         )

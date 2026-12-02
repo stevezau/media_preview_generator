@@ -140,7 +140,7 @@ class TestStartNewJob:
     @pytest.mark.parametrize(
         ("radio", "label", "url", "priority"),
         [
-            ("jobKindMarkers", "Start intro & credits job", "markers/jobs", 3),
+            ("jobKindMarkers", "Start Intro & Credits job", "markers/jobs", 3),
             ("jobKindLoudness", "Start loudness job", "loudness/jobs", 3),
         ],
     )
@@ -207,7 +207,7 @@ class TestStartNewJob:
         expect(page.locator("#newJobModal")).to_be_hidden()
         posted = [w["url"] for w in writes if w["url"] in ("jobs", "markers/jobs", "loudness/jobs")]
         assert posted == ["jobs", "markers/jobs", "loudness/jobs"]
-        expect(page.locator("#toastBody")).to_have_text("3 jobs have been started")
+        expect(page.locator("#toastBody")).to_have_text("Started 3 jobs.")
 
     def test_unticking_previews_hides_its_options_and_defaults_to_low(self, overlay_page) -> None:
         page, _ = overlay_page
@@ -247,7 +247,7 @@ class TestManualTrigger:
             ),
             (
                 "manualKindMarkers",
-                "Start intro & credits job",
+                "Start Intro & Credits job",
                 "markers/jobs",
                 {"file_paths": ["/data/tv/Show"], "priority": 1, "force": True},
             ),

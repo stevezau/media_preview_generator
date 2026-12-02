@@ -173,7 +173,7 @@ class TestPathTraversalPrevention:
         assert response.status_code == 200
         data = json.loads(response.data)
         assert data["valid"] is False
-        assert any("must be within" in e for e in data["errors"])
+        assert any("must be inside" in e for e in data["errors"])
 
     def test_validate_paths_traversal_escape_rejected(self, client, auth_headers, tmp_path, monkeypatch):
         """Path using .. to escape the root is rejected."""
@@ -195,7 +195,7 @@ class TestPathTraversalPrevention:
         assert response.status_code == 200
         data = json.loads(response.data)
         assert data["valid"] is False
-        assert any("must be within" in e for e in data["errors"])
+        assert any("must be inside" in e for e in data["errors"])
 
     def test_validate_paths_local_media_null_byte(self, client, auth_headers):
         """Local media path with null bytes is rejected."""

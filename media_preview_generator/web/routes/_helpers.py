@@ -156,7 +156,7 @@ def _detect_and_cache_gpus() -> list[dict]:
             "GPU detection failed ({}: {}). "
             "The app will fall back to CPU-only processing: jobs will still run, just slower. "
             "If you have a GPU, check it's visible inside the container "
-            "(Docker: --runtime=nvidia / --device /dev/dri:/dev/dri) and use Settings → Rescan GPUs.",
+            "(Docker: --runtime=nvidia / --device /dev/dri:/dev/dri) and use Rescan GPUs under Settings → Processing options → GPU device tuning.",
             type(e).__name__,
             e,
         )

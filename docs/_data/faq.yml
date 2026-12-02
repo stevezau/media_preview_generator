@@ -11,7 +11,7 @@
   a: >-
     Not with Plex itself: Plex documents no GPU option for this job. Media Preview Generator runs it
     with FFmpeg on an NVIDIA, Intel or AMD GPU and writes the result where Plex expects it, in Plex's
-    data folder, which it needs read-write. [More](/plex-preview-thumbnails-gpu/)
+    config folder, which it needs read-write. [More](/plex-preview-thumbnails-gpu/)
 - q: How do I make Jellyfin trickplay generation faster?
   a: >-
     Start with Jellyfin's own settings: hardware decoding, key-frame-only extraction, and more FFmpeg

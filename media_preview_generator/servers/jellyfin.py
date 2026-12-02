@@ -923,7 +923,7 @@ class JellyfinServer(EmbyApiClient):
         except Exception as exc:
             logger.warning(
                 "Could not load Jellyfin library settings for health check on {!r}: {}. "
-                "The health-check panel will report 'unknown' until the server is reachable again.",
+                "Setup Health will report 'unknown' until the server is reachable again.",
                 self.name,
                 exc,
             )
@@ -1747,7 +1747,7 @@ class JellyfinServer(EmbyApiClient):
                         "phrase": "",
                         "body": (
                             "Adds the Media Preview Bridge plugin to Jellyfin and restarts the "
-                            "server. Previews you generate after install will appear INSTANTLY "
+                            "server. Previews you generate after install will appear right away "
                             "in Jellyfin clients instead of waiting for the next library scan "
                             "or the 3 AM scheduled task. Takes ~30 seconds for Jellyfin to "
                             "restart and re-index. Reversible via the Uninstall button."

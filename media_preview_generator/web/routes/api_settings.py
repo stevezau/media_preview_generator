@@ -315,7 +315,7 @@ def _auto_resume_if_needed(settings) -> None:
     if is_now_in_any_quiet_window(settings.get("quiet_hours")):
         # Quiet hours take the pause over; the window's end resumes processing.
         settings.processing_paused = True
-        logger.info("Workers available again, but quiet hours are active: processing stays paused until they end")
+        logger.info("Workers available again, but the Pause schedule is active: processing stays paused until it ends")
         return
     settings.processing_paused = False
     logger.info("Processing auto-resumed: workers available")
@@ -744,7 +744,7 @@ def _reregister_plex_webhooks_after_secret_rotation(settings) -> list[str]:
             except Exception:
                 logger.warning(
                     "Could not re-register Plex webhook for {!r} after secret rotation. "
-                    "Plex will keep posting with the OLD token until you re-register from "
+                    "Plex will keep posting with the old token until you re-register from "
                     "Servers → Edit → Webhook & Scanner.",
                     name,
                     exc_info=True,
@@ -1219,7 +1219,7 @@ def validate_plex_config_folder():
             )
         else:
             msg = (
-                f"Path must be inside {canonical_root} (the container's Plex data "
+                f"Path must be inside {canonical_root} (the container's Plex config "
                 f"mount). Mount your host Plex config folder there with "
                 f"-v /your/host/path:{canonical_root}, then enter {canonical_root} here."
             )
@@ -1484,7 +1484,7 @@ def set_setup_token():
     confirm_token = data.get("confirm_token", "")
 
     if new_token != confirm_token:
-        return jsonify({"success": False, "error": "Tokens do not match."}), 400
+        return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
     result = set_auth_token(new_token)
 
@@ -1547,7 +1547,7 @@ def _validate_plex_data_path(plex_data_path: str, result: dict) -> None:
                 )
         except Exception:
             logger.warning(
-                "Setup Wizard: could not verify the Plex data folder's internal structure. "
+                "Setup Wizard: could not verify the Plex config folder's internal structure. "
                 "The wizard will continue with a 'structure unverified' note instead of blocking. "
                 "Check the folder is the correct Plex 'Media' parent (it should contain a 'localhost' "
                 "subfolder with single-character hex directories like 0/1/2/.../f).",
@@ -1925,7 +1925,7 @@ def _restored_pause_applied(settings: Any, paused_before: bool) -> None:
         # Without draining: the pending jobs are started below, once, whichever owner's pause changed.
         get_schedule_manager().apply_quiet_hours(settings.get("quiet_hours") or {}, drain=False)
     except Exception:
-        logger.exception("Could not apply the restored quiet hours; they apply from the next restart")
+        logger.exception("Could not apply the restored Pause schedule; they apply from the next restart")
     try:
         get_schedule_manager().apply_builtin_jobs()
     except Exception:

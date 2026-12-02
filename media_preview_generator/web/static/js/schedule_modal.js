@@ -534,7 +534,7 @@ async function deleteSchedule(scheduleId) {
     try {
         await apiDelete(`/api/schedules/${scheduleId}`);
         loadSchedules();
-        showToast('Schedule deleted', 'It will no longer run.', 'info');
+        showToast('Schedule deleted', "It won't run again.", 'info');
     } catch (error) {
         showFailure('delete the schedule', error);
     }

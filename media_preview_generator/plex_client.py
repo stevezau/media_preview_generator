@@ -911,7 +911,7 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
     ) as e:
         logger.error(
             "Could not list Plex libraries to resolve incoming webhook paths: {}. "
-            "Webhooks for files this run can't be processed; verify Plex is reachable and the "
+            "Webhooks for these files can't be processed; verify Plex is reachable and the "
             "token is valid, then re-fire the webhook (or wait for the next scheduled scan).",
             e,
         )
@@ -1344,7 +1344,7 @@ def get_media_items_by_paths(plex, config: Config, file_paths: list[str]) -> Web
             )
     if excluded_count > 0 and len(matched_items) == 0:
         logger.info(
-            "Matched {} path(s) in Plex; {} item(s) queued ({} excluded by path rule)",
+            "Matched {} path(s) in Plex; {} item(s) to process ({} excluded by path rule)",
             len(matched_targets) + len(excluded_by_path_targets),
             len(matched_items),
             excluded_count,

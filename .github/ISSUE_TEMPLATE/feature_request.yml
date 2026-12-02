@@ -7,7 +7,7 @@ body:
     id: problem
     attributes:
       label: What can't you do today?
-      description: Describe the problem first. What can't you do today, or what is slow or confusing?
+      description: "Describe the problem first: what is slow, confusing or missing?"
     validations:
       required: true
 

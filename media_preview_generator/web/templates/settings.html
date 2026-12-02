@@ -220,7 +220,7 @@
                     <div class="sr-label">
                         <label for="thumbnailQuality" class="sr-title">Thumbnail quality
                             <small class="fw-normal">(lower = sharper)</small>
-                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="JPEG quality of each thumbnail. Lower is better: 2 is sharpest, 10 is smallest. Default 4." data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="JPEG quality of each thumbnail. Lower is sharper: 2 is sharpest, 10 is smallest. Default 4." data-explain-title="Thumbnail quality" data-explain-template="infoThumbnailQualityTpl"><i class="bi bi-info-circle"></i></button>
                         </label>
                     </div>
                     <div class="sr-control">
@@ -549,8 +549,6 @@
                     </summary>
                     <div class="fold-body">
                         <p class="sr-hint mb-2">Every file goes through the same four steps, once for intros and once for credits. One type can be sent when the other is not found.</p>
-</template>
-</p>
                         <ol class="markers-steps list-unstyled mb-2">
                             <li class="markers-step">
                                 <span class="markers-step-num" aria-hidden="true">1</span><div class="markers-step-title">Ask the sources, in your order</div>
@@ -590,8 +588,6 @@
                         </tbody>
                     </table>
                     <p class="small text-muted">A plugin&#39;s imported copy of IntroDB or SkipDB counts as that database, not as a second opinion.</p>
-</template>
-</p>
 
                     <h3 class="settings-subheading mt-4">The two outcomes</h3>
                     <dl class="markers-outcomes">
@@ -638,7 +634,7 @@
                     <div class="collapse" id="markersAdvanced">
                         <div class="pt-2">
                             <h3 class="settings-subheading">Where to look for credits
-                                <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Automatic checks the last 7½ minutes of an episode and the last 15 of a film. If credits are already rolling at the start of that window, it reads back 2 minutes at a time."><i class="bi bi-info-circle"></i></button>
+                                <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Automatic checks the last 7½ minutes of an episode and the last 15 of a film. If credits already roll at the start of that window, it reads back 2 minutes at a time."><i class="bi bi-info-circle"></i></button>
                             </h3>
                             <div class="setting-row">
                                 <div class="sr-label">
@@ -1539,7 +1535,7 @@ async function regenerateToken() {
             document.getElementById('newTokenCopyBtn').onclick = async () => {
                 try {
                     await navigator.clipboard.writeText(data.token);
-                    showToast('Copied', 'New token copied to clipboard.', 'success');
+                    showToast('Copied', 'New access token copied to clipboard.', 'success');
                 } catch (_) {
                     document.getElementById('newTokenValue').select();
                 }
@@ -1568,20 +1564,20 @@ async function setCustomToken() {
 
     if (!tok) {
         result.classList.add('text-danger');
-        result.textContent = 'Enter a token first.';
+        result.textContent = 'Enter an access token first.';
         return;
     }
     if (tok.length < 8) {
         result.classList.add('text-danger');
-        result.textContent = 'Token must be at least 8 characters.';
+        result.textContent = 'The access token must be at least 8 characters.';
         return;
     }
     if (tok !== conf) {
         result.classList.add('text-danger');
-        result.textContent = 'Tokens do not match.';
+        result.textContent = 'The two access tokens do not match.';
         return;
     }
-    if (!await window.appConfirm('Set the new token? Every open session (including this one) will be signed out.', { title: 'Set new token', confirmText: 'Set token' })) {
+    if (!await window.appConfirm('Set the new access token? Every open session (including this one) will be signed out.', { title: 'Set access token', confirmText: 'Set token' })) {
         return;
     }
     try {

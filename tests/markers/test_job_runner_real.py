@@ -412,7 +412,7 @@ class TestRetryThroughThePipeline:
             assert _outcome(engine.jm, first) == {"failed": 1}
             # The last retry queues none: the row keeps the accurate "next run" wording.
             assert server["status"] == "failed" and server["message"] == str(busy)
-            assert str(busy).endswith("; trying again on the next run")
+            assert str(busy).endswith("; trying again on the next job")
             assert publisher.write.call_count == 3
             assert len(self._retries(engine.jm)) == 2
 

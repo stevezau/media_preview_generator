@@ -46,14 +46,14 @@ Movie (2010).trickplay/
         1.jpg
 ```
 
-Jellyfin adopts these tiles as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same tiles go to `<Jellyfin config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` in Jellyfin's config folder instead. Details are in [Per-vendor output formats](multi-server.md#per-vendor-output-formats).
+Jellyfin adopts these tiles as its own and doesn't run FFmpeg on them again. With **Store trickplay off the media drive** on (**Servers → Edit** for the server), the same tiles go to `<Jellyfin config>/data/trickplay/<first two characters of the item id>/<item id>/320 - 10x10/` in Jellyfin's config folder instead. Details are in [Output formats per server](multi-server.md#per-vendor-output-formats).
 
 What that needs:
 
 - Jellyfin 10.10 or newer ([why](guides/previews-readiness.md#version)). Skip Intro and Skip Credits need 10.11 or 12.0 ([requirements](skip-intro-credits.md)).
 - The media folder mounted read-write in the container for the default layout, because the tiles are written beside the video. Match `PUID` and `PGID` to the media's owner. Off-media mode needs the Jellyfin config folder mounted read-write instead.
 - In each library, **Enable trickplay image extraction** and **Save trickplay with media** on, and scan-time extraction set as described below.
-- Tile geometry that matches Jellyfin's server trickplay options. The **Sync options** button does this ([details](guides/previews-readiness.md#trickplay-options)).
+- Tile geometry that matches Jellyfin's server trickplay options. **Apply recommended** on the Jellyfin server sets it ([details](guides/previews-readiness.md#trickplay-options)).
 
 > [!WARNING]
 > Don't turn off **Enable trickplay image extraction** on a library. Jellyfin then deletes the `.trickplay` folders on its next refresh, including ones this app wrote. The app asks you to type a confirmation before it changes that setting.
@@ -85,7 +85,7 @@ If the tiles exist but the player doesn't show them, check the plugin, library s
 
 ## Triggering from Jellyfin
 
-Install Jellyfin's **Webhook** plugin. Add a Generic destination pointing at `https://<this-app>/api/webhooks/incoming?token=<webhook secret>`, and subscribe it to **Item Added**. The app recognises Jellyfin's payload and looks up the file path. A "Recently Added" schedule also works with Jellyfin, and needs no plugin. See [Webhook configuration per vendor](multi-server.md#webhook-configuration-per-vendor).
+Install Jellyfin's **Webhook** plugin. Add a Generic destination pointing at `https://<this-app>/api/webhooks/incoming?token=<webhook secret>`, and subscribe it to **Item Added**. The app recognises Jellyfin's payload and looks up the file path. A **Recently added** schedule also works with Jellyfin, and needs no plugin. See [Webhook setup per server](multi-server.md#webhook-configuration-per-vendor).
 
 ## Limits
 

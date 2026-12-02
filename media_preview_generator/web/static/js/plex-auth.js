@@ -220,7 +220,7 @@ class PlexServerManager {
         });
 
         if (!response.ok) {
-            let detail = `The app answered with an error (HTTP ${response.status}).`;
+            let detail = `This app answered with an error (HTTP ${response.status}).`;
             try {
                 const body = await response.json();
                 if (body.error) detail = body.error;

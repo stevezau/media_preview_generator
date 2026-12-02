@@ -477,7 +477,7 @@ class TestFileBlocks:
             f"{EPISODE} · Checking Plex's own markers… credits start at 21:30 (asked now)",
             f'{EPISODE} · Decided: intro 2:06–2:37, from the "Intro" chapter · credits 21:35–22:01, from the '
             '"Credits" chapter',
-            f"{EPISODE} · [Plex] Added intro 2:06–2:37; kept Plex's own credits instead of ours (\"Keep Plex's\")",
+            f"{EPISODE} · [Plex] Added intro 2:06–2:37; kept Plex's own credits instead of this app's (\"Keep Plex's\")",
             DONE,
         ]
         assert out.outcome_key == FileOutcome.PUBLISHED.value
@@ -1131,7 +1131,7 @@ class TestASourceOfferedAgain:
         # Plex's stored answer, read by an older reader, is dropped without ever contacting Plex this run: its line
         # says "dropped now", not "asked now" (which would claim a contact that never happened).
         assert (
-            f"{EPISODE} · Checking Plex's own markers… not used (read by an older version; it shows our markers "
+            f"{EPISODE} · Checking Plex's own markers… not used (read by an older version; it shows this app's markers "
             "now; dropped now)" in messages
         )
         # Intro is undecided again (only one online source, unconfirmed): IntroDB is asked for real, and its own
@@ -1423,8 +1423,8 @@ class TestSourceLines:
     @pytest.mark.parametrize(
         ("server_not_read", "reason"),
         [
-            ({"plex-1": "this server shows our markers"}, "this server shows our markers"),
-            ({}, "not due this run"),
+            ({"plex-1": "this server shows this app's markers"}, "this server shows this app's markers"),
+            ({}, "not due yet"),
         ],
         ids=["known", "unknown"],
     )
@@ -1569,7 +1569,7 @@ class TestSentLine:
             (_server(ServerStatus.NONE), "Nothing to send"),
             (_server(ServerStatus.UP_TO_DATE, kept={T.CREDITS}), "Kept Plex's own credits"),
             (_server(ServerStatus.WRITTEN, (INTRO_M,), had=(), kept={T.CREDITS}, withheld={T.CREDITS}),
-             "Added intro 0:41–1:12; kept Plex's own credits instead of ours (\"Keep Plex's\")"),
+             "Added intro 0:41–1:12; kept Plex's own credits instead of this app's (\"Keep Plex's\")"),
             (_server(ServerStatus.FAILED, message="Plex's database was busy"), "Failed (Plex's database was busy)"),
             (_server(ServerStatus.SKIPPED, message="Plex Pass needed"), "Skipped (Plex Pass needed)"),
             (_server(ServerStatus.WAITING, reason_code=NOT_IN_LIBRARY),
@@ -1598,7 +1598,7 @@ class TestSentLine:
 
     def test_cleared_when_nothing_is_ours_there_any_more(self):
         assert server_result_line(_server(ServerStatus.WRITTEN, (), had=(CREDITS_M_OLD,))) == (
-            "[Plex] Cleared our markers"
+            "[Plex] Cleared this app's markers"
         )
 
     def test_the_prior_value_unknown_says_so_instead_of_guessing(self):

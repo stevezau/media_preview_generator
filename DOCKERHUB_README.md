@@ -2,7 +2,7 @@
      release tag. It is README.md with every link and image made absolute (Docker Hub has no repository
      to resolve a relative path against) and without the badge block or centred HTML. Three differences
      are deliberate: the logo is a sized <img> of the PNG, the captions are _italics_ rather than
-     HTML sub tags, and the Image Tags section is Docker-only. tests/test_readmes.py fails when the
+     HTML sub tags, and the Image tags section is Docker-only. tests/test_readmes.py fails when the
      sections the two files share drift apart, so edit both. -->
 
 <img src="https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/icon.png" alt="" width="110" height="110">
@@ -43,7 +43,7 @@ The GPU can be in another machine. Add it as a [worker node](https://mediaprevie
 | --- |
 | ![Servers page with one card each for Home Plex, Home Jellyfin and Home Emby, each showing its address and enabled libraries](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/tour-resolve.webp) |
 
-| One GPU pass per file |
+| One decode per file |
 | --- |
 | ![Workers panel as a table: busy GPU and CPU workers with percent, speed and ETA, idle workers folded into one line, and a worker group on the gpu-box node](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/tour-extract.webp) |
 
@@ -131,11 +131,11 @@ docker run -d \
 - Intel or AMD: keep `--device /dev/dri` as above. NVIDIA: use `--gpus all -e NVIDIA_VISIBLE_DEVICES=all -e NVIDIA_DRIVER_CAPABILITIES=all` instead. No GPU, or on Windows or macOS: delete the `--device /dev/dri` line.
 - Plex writes into `/plex`, so the media mount can be `:ro`. Emby, and Jellyfin in its default layout, write next to each video, so for them the media mount must be read-write. Without Plex, drop the `/plex` mount.
 - Open `http://YOUR_IP:8080` and sign in with the access token saved in `auth.json` in your app config folder (or set your own with `-e WEB_AUTH_TOKEN=...`). Then follow the setup wizard.
-- The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`. The old `plex_generate_vid_previews` image is no longer updated: switch to this one.
+- The Docker Hub account is `stevezzau` (two z's), so the image is `stevezzau/media_preview_generator`. The old `plex_generate_vid_previews` image gets no updates. Switch to this one.
 
 Docker Compose, Unraid and GPU details: [Getting started](https://mediapreviewgenerator.dev/getting-started/).
 
-## Image Tags
+## Image tags
 
 | Tag | Source | Use for |
 |---|---|---|

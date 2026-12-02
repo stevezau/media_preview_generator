@@ -65,7 +65,7 @@ def library_scopes(cfg: ServerConfig) -> list[LibraryScope]:
         markers_off = not markers.enabled or not library_allowed(
             markers, library_id=lib.id, library_name=lib.name, kind=lib.kind
         )
-        off_reason = "Intro & credits are off for this library"
+        off_reason = "Intro & Credits is off for this library"
         features[Feature.INTRO] = Cell(CellState.OFF, reason=off_reason) if markers_off else None
         features[Feature.CREDITS] = Cell(CellState.OFF, reason=off_reason) if markers_off else None
         if is_movie:

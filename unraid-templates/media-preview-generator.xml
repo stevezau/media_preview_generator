@@ -68,7 +68,7 @@ GPU setup, NVIDIA:
     <Config Name="CPU Threads" Target="CPU_THREADS" Default="1" Mode="" Description="Number of CPU workers used as a fallback (default 1). Copied into Settings on first start. GPU workers are set under Settings > Workers." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
 
     <!-- Web Authentication -->
-    <Config Name="Auth Token Override" Target="WEB_AUTH_TOKEN" Default="" Mode="" Description="Optional. Sets the access token. If empty, the token from the setup wizard is used, or one is generated if you skip it." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+    <Config Name="Access Token Override" Target="WEB_AUTH_TOKEN" Default="" Mode="" Description="Optional. Sets the access token. If empty, the token from the setup wizard is used, or one is generated if you skip it." Type="Variable" Display="advanced" Required="false" Mask="false"/>
     <Config Name="Web Port" Target="WEB_PORT" Default="8080" Mode="" Description="Port the web server listens on inside the container. Keep it the same as Web UI Port." Type="Variable" Display="advanced" Required="false" Mask="false">8080</Config>
 
     <!-- User/Group -->

@@ -20,7 +20,7 @@
   path: /servers
   width: 1280
   height: 528
-- title: One GPU pass per file
+- title: One decode per file
   body: >-
     FFmpeg decodes the video on the GPU and tone-maps HDR. The GPU can be in another machine. If one
     GPU can't decode a file, your other GPUs try it, then the CPU.

@@ -522,11 +522,11 @@ def bif_search() -> Any:
         logger.error(
             "BIF Viewer: Plex search request failed ({}: {}). "
             "The viewer's search box can't return results until this is resolved: "
-            "verify the Plex URL and token in Settings, and that Plex is reachable from this app.",
+            "verify the Plex URL and token in Edit server, Connection tab, and that Plex is reachable from this app.",
             type(e).__name__,
             e,
         )
-        return jsonify({"error": f"Plex search failed: {e}", "results": []}), 502
+        return jsonify({"error": f"Couldn't search Plex: {e}", "results": []}), 502
 
     results: list[dict] = []
     seen_keys: set[str] = set()
@@ -599,7 +599,7 @@ def bif_info():
     try:
         meta = read_bif_metadata(resolved)
     except (ValueError, OSError) as e:
-        return jsonify({"error": f"Failed to read BIF: {e}"}), 400
+        return jsonify({"error": f"Couldn't read BIF: {e}"}), 400
 
     sizes = meta.frame_sizes
     avg_size = sum(sizes) / len(sizes) if sizes else 0

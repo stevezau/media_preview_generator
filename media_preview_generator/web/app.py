@@ -845,7 +845,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     except Exception:
         from loguru import logger as _qh_logger
 
-        _qh_logger.exception("Could not apply quiet-hours config on startup")
+        _qh_logger.exception("Could not apply the Pause schedule on startup")
 
     # Register blueprints
     # Importing webhook_router registers its routes onto webhooks_bp.

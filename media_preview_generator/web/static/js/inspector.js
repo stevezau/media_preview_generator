@@ -3204,7 +3204,7 @@
         card.append(heading, el('p', 'insp-loudness-note',
             'Measurements reported by Plex for this file’s audio tracks.'));
         const labels = {
-            available: 'Available in Plex', not_analysed: 'Not analysed', partial: 'Partial measurements',
+            available: 'Available in Plex', not_analysed: 'Not analyzed', partial: 'Partial measurements',
             unavailable: 'Couldn’t read loudness', unsupported: 'Unsupported',
         };
         const fields = [

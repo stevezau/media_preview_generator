@@ -19,9 +19,9 @@ You can add any number of Plex, Emby and Jellyfin servers to one instance of the
 
 In **Servers → Add server**, choose the server type and follow its flow:
 
-- **Plex:** click **Sign in with Plex** (one sign-in at plex.tv). **Discovered Plex servers** lists every server the account can reach. Pick one to fill in its URL and name, set its Plex config folder, then click **Test connection** and **Save server**. To add a second server from the same account, sign in again after saving the first. You can also enter a server URL and token by hand.
-- **Emby:** enter the server URL, then a username and password or an API key.
-- **Jellyfin:** enter the server URL, then use **Quick Connect**, a username and password, or an API key. A Jellyfin admin must first turn on Quick Connect under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu, under **Quick Connect**.
+- Plex: click **Sign in with Plex** (one sign-in at plex.tv). **Discovered Plex servers** lists every server the account can reach. Pick one to fill in its URL and name, set its Plex config folder, then click **Test connection** and **Save server**. To add a second server from the same account, sign in again after saving the first. You can also enter a server URL and token by hand.
+- Emby: enter the server URL, then a username and password or an API key.
+- Jellyfin: enter the server URL, then use **Quick Connect**, a username and password, or an API key. A Jellyfin admin must first turn on Quick Connect under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu, under **Quick Connect**.
 
 To add servers from a script, see [Multi-Media-Server Endpoints](reference.md#multi-media-server-endpoints).
 
@@ -31,11 +31,11 @@ Use a [worker node](remote-nodes.md). The app stays where it is and hands the he
 
 Or install the app on the GPU machine and leave Plex, Emby or Jellyfin on the media server. Both machines must reach the same media files, and the container needs network access to each server's API. Map the server's media paths to the paths inside this container.
 
-- **Plex previews:** mount Plex's config folder read-write. The media mount may be read-only. See [the Plex config folder check](guides/previews-readiness.md#plex-config-folder).
-- **Emby previews:** the container needs write access to the media, because the preview file is saved next to each video.
-- **Jellyfin previews:** the default is next to each video as well. [Off-media mode](guides/previews-readiness.md#jellyfin-config-folder) needs a writable Jellyfin config mount and the Media Preview Bridge plugin, and then the media may stay read-only.
-- **Plex Intro & Credits and chapter thumbnails:** run a [Plex database node](remote-nodes.md) beside Plex.
-- **Plex loudness:** needs Plex 1.43.4.x or 1.43.5.x and database access, either local or through a Plex database node (version 1.2.0 or newer). A database on a network share is not supported. See [Plex loudness requirements](plex-loudness-normalization.md).
+- Plex previews: mount Plex's config folder read-write. The media mount may be read-only. See [the Plex config folder check](guides/previews-readiness.md#plex-config-folder).
+- Emby previews: the container needs write access to the media, because the preview file is saved next to each video.
+- Jellyfin previews: the default is next to each video as well. [Off-media mode](guides/previews-readiness.md#jellyfin-config-folder) needs a writable Jellyfin config mount and the Media Preview Bridge plugin, and then the media may stay read-only.
+- Plex Intro & Credits and chapter thumbnails: run a [Plex database node](remote-nodes.md) beside Plex.
+- Plex loudness: needs Plex 1.43.4.x or 1.43.5.x and database access, either local or through a Plex database node (version 1.2.0 or newer). A database on a network share is not supported. See [Plex loudness requirements](plex-loudness-normalization.md).
 
 Start with one file and compare the worker's activity with each server's result. A network share or a slow disk can limit speed even when the GPU is idle.
 
@@ -43,7 +43,8 @@ Start with one file and compare the worker's activity with each server's result.
 
 The webhook URL for Sonarr, Radarr and the media servers is on the **Automation** page, under **Webhooks**. A Plex server's own webhook is under **Servers → Edit → Webhook & Scanner**.
 
-## Per-vendor output formats
+## Output formats per server
+<a id="per-vendor-output-formats"></a>
 
 | Server | What is written | Where |
 |---|---|---|
@@ -80,7 +81,8 @@ Plex may not show a new preview until it has scanned or analysed the file. The a
 > [!WARNING]
 > Plex's **Clean Bundles** task can delete previews for files Plex has not indexed yet. If several Plex servers share one `Media` folder, check each server's libraries before you run it.
 
-## Webhook configuration per vendor
+## Webhook setup per server
+<a id="webhook-configuration-per-vendor"></a>
 
 Set the same URL in every server's webhook settings:
 

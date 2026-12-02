@@ -1324,7 +1324,7 @@ class TestSeasonExtras:
         dots = authed_page.locator("#inspSeason button.insp-season-row").nth(0).locator(".insp-dot")
         expect(dots).to_have_count(2)
         assert api.season_requests == [fx.EPISODE]
-        for i, title in enumerate(("Plex: shows our markers", "Jellyfin: Waiting for Jellyfin to add the file")):
+        for i, title in enumerate(("Plex: shows this app's markers", "Jellyfin: Waiting for Jellyfin to add the file")):
             expect(dots.nth(i)).to_have_attribute("title", title)
             expect(dots.nth(i)).to_have_attribute("aria-label", title)
             expect(dots.nth(i)).to_have_attribute("role", "img")
@@ -1334,7 +1334,7 @@ class TestSeasonExtras:
         api.answers["season"] = (500, {"error": "Couldn't list the season folder"})
         _open(authed_page, app_url, fx.EPISODE, view="season")
         season = authed_page.locator("#inspSeason")
-        expect(season.locator(".insp-message-title")).to_have_text("Couldn't load this season")
+        expect(season.locator(".insp-message-title")).to_have_text("Couldn't read this season")
         expect(season.locator(".insp-small")).to_have_text("Couldn't list the season folder")
 
     def test_a_refused_publish_says_why(self, authed_page: Page, app_url: str) -> None:

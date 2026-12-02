@@ -336,7 +336,7 @@ def get_libraries():
                 logger.exception(
                     "Could not load Plex libraries using the saved configuration. "
                     "The library picker will show the Plex not-configured message. "
-                    "Verify the Plex URL and token in Settings, and that Plex is reachable from this app."
+                    "Verify the Plex URL and token in Edit server, Connection tab, and that Plex is reachable from this app."
                 )
                 return jsonify(
                     {
@@ -415,7 +415,7 @@ def get_libraries():
         logger.exception(
             "Plex libraries: could not retrieve the library list. "
             "The library picker will show an error until this is fixed. "
-            "The traceback above identifies the cause; verify the Plex URL/token in Settings "
+            "The traceback above identifies the cause; verify the Plex URL/token in Edit server, Connection tab, "
             "and that Plex is reachable."
         )
-        return jsonify({"error": f"Failed to retrieve libraries: {e}", "libraries": []}), 500
+        return jsonify({"error": f"Couldn't load libraries: {e}", "libraries": []}), 500

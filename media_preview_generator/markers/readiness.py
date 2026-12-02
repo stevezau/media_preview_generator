@@ -160,10 +160,10 @@ HIDDEN_LABEL = "{library}: skip buttons are hidden"
 HIDDEN_LABEL_OK = "Plex shows skip buttons in your Intro & Credits libraries"
 HIDDEN_REASON_BOTH = (
     'Plex\'s "Intro markers" and "Credits markers" are off for this library, and Plex then hides every skip marker in '
-    "it, ours included."
+    "it, this app's included."
 )
 HIDDEN_REASON_ONE = (
-    'Plex\'s "{setting}" is off for this library, and Plex then hides every {kind} marker in it, ours included.'
+    "Plex's \"{setting}\" is off for this library, and Plex then hides every {kind} marker in it, this app's included."
 )
 HIDDEN_TOOLTIP = (
     "While a library's own Intro markers or Credits markers setting is off, Plex shows no skip buttons there."
@@ -202,8 +202,8 @@ DETECTION_TOOLTIP = (
     "Plex finds markers itself only in libraries where its server setting and the library's own setting are both on."
 )
 DETECTION_EXPLANATION = (
-    "<p>When Plex analyzes a file again, its own detection replaces every marker on it, ours included. The next "
-    "Intro &amp; Credits job puts ours back, but the file shows Plex's times until then. This check looks at Plex's "
+    "<p>When Plex analyzes a file again, its own detection replaces every marker on it, this app's included. The next "
+    "Intro &amp; Credits job puts this app's back, but the file shows Plex's times until then. This check looks at Plex's "
     "server-wide <em>Generate intro video markers</em> and <em>Generate credits video markers</em> settings (Plex "
     "settings → Library). Only TV libraries have intro detection.</p>"
     "<p><strong>Set server-wide to Never</strong> stops Plex's detection in every library and keeps skip buttons "
@@ -631,7 +631,7 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
                 ok=has_pass,
                 tooltip=PASS_TOOLTIP,
                 explanation=(
-                    "<p>A Plex server without Plex Pass serves no intro or credits markers, ours or its own, "
+                    "<p>A Plex server without Plex Pass serves no intro or credits markers, this app's or its own, "
                     "so nobody sees Skip Intro or Skip Credits. This app writes nothing to it until the server "
                     "has a Pass. The account watching also needs Plex Pass, or to be in your Plex Home.</p>"
                 ),
@@ -736,7 +736,7 @@ def _turn_on_action(library_name: str, library_id: str, types: tuple[str, ...]) 
             # The confirm modal renders this as HTML, so the library's name is escaped.
             "body": (
                 f"Turns Plex's {settings} back on in {html.escape(library_name)} only (Edit library → Advanced), so "
-                "Plex serves the skip markers there again, ours included."
+                "Plex serves the skip markers there again, this app's included."
             ),
         },
     }
@@ -754,7 +754,7 @@ def _never_action(types: tuple[str, ...]) -> dict[str, Any]:
             "phrase": "",
             "body": (
                 f"Sets Plex's server-wide {settings} to Never (Plex settings → Library). Plex stops detecting {what} "
-                "itself in every library, and every library keeps its skip buttons, ours included."
+                "itself in every library, and every library keeps its skip buttons, this app's included."
             ),
         },
     }
@@ -906,7 +906,7 @@ def _install_action(vendor: str, *, update: bool) -> dict[str, Any]:
     """
     server = "Jellyfin" if vendor == "jellyfin" else "Emby"
     what = "Updates" if update else "Installs"
-    catalogue = "our plugin repository" if vendor == "jellyfin" else f"{server}'s plugin catalog"
+    catalogue = "this app's plugin repository" if vendor == "jellyfin" else f"{server}'s plugin catalog"
     return {
         "action": "update_plugin" if update else "install_plugin",
         "args": {},

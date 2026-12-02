@@ -176,7 +176,7 @@
                             <div class="sm-fld">
                                 <label class="sm-lab" for="editPlexConfigFolder">Plex config folder
                                     <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
-                                            title="The path to Plex's config folder inside this container. It is the folder that contains Media, for example /config/plex/Library/Application Support/Plex Media Server inside the Plex container."><i class="bi bi-info-circle"></i></button>
+                                            title="Plex's config folder inside this container: the folder that contains Media, for example /config/plex/Library/Application Support/Plex Media Server."><i class="bi bi-info-circle"></i></button>
                                 </label>
                                 <div class="input-group sm-vf has-validation">
                                     <input type="text" id="editPlexConfigFolder" class="form-control font-monospace">
@@ -318,9 +318,9 @@
                                         <span class="sm-lab">Method</span>
                                         <div class="btn-group sm-mseg" role="group" aria-label="Method">
                                             <input type="radio" class="btn-check" name="editReauthEmbyMethod" id="editReauthEmbyPw" value="password" autocomplete="off" checked>
-                                            <label class="btn" for="editReauthEmbyPw">Username + Password</label>
+                                            <label class="btn" for="editReauthEmbyPw">Username and password</label>
                                             <input type="radio" class="btn-check" name="editReauthEmbyMethod" id="editReauthEmbyKey" value="api_key" autocomplete="off">
-                                            <label class="btn" for="editReauthEmbyKey">API Key</label>
+                                            <label class="btn" for="editReauthEmbyKey">API key</label>
                                         </div>
                                         <div id="editReauthEmbyFieldsPw" class="">
                                             <div class="sm-row2">
@@ -701,7 +701,7 @@
                             <div class="sm-card"><div class="sm-card-b">
                                 <div class="sm-line markers-opt">
                                     <div>
-                                        <label class="sm-lab" for="markersEnabled">Send intro &amp; credits markers to this server</label>
+                                        <label class="sm-lab" for="markersEnabled">Send Intro &amp; Credits markers to this server</label>
                                         <div class="sm-hint">Viewers on this server see Skip Intro and Skip Credits. <a href="{{ url_for('main.settings') }}#section-markers">Edit detection settings</a></div>
                                     </div>
                                     <div class="form-check form-switch markers-switch mb-0">
@@ -803,7 +803,7 @@
     <div class="modal-dialog modal-dialog-centered">
         <div class="modal-content">
             <div class="modal-header">
-                <h5 class="modal-title" id="markersPlexConfirmTitle">Send intro &amp; credits markers to Plex?</h5>
+                <h5 class="modal-title" id="markersPlexConfirmTitle">Send Intro &amp; Credits markers to Plex?</h5>
             </div>
             <div class="modal-body small">
                 <p>Plex has no way for apps to add intro or credits markers, so this app writes them into Plex's database, where Plex stores its own.</p>

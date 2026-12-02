@@ -893,7 +893,7 @@ def _enumerate_items_for_servers(
                 all_items.append((server_cfg, item))
         except Exception as exc:
             logger.warning(
-                "Enumeration on {} server {!r} failed ({}: {}). Continuing with the next server in scope.",
+                "Couldn't list items on {} server {!r} ({}: {}). Continuing with the next server in scope.",
                 server_cfg.type.value,
                 server_cfg.name or server_cfg.id,
                 type(exc).__name__,
@@ -923,7 +923,7 @@ def _build_multi_server_registry():
         raw_servers = list(get_settings_manager().get("media_servers") or [])
     except Exception as exc:
         logger.warning(
-            "Could not read media_servers when running multi-server scan ({}: {}). "
+            "Couldn't read the server list for this job ({}: {}). "
             "Open the Servers page and verify at least one enabled server is configured.",
             type(exc).__name__,
             exc,
@@ -933,7 +933,7 @@ def _build_multi_server_registry():
         return ServerRegistry.from_settings(raw_servers)
     except Exception as exc:
         logger.warning(
-            "Could not build the media-server registry for multi-server scan ({}: {}). "
+            "Couldn't load the servers for this job ({}: {}). "
             "Open the Servers page and verify each server has valid auth and a reachable URL.",
             type(exc).__name__,
             exc,
@@ -1005,7 +1005,7 @@ def _run_full_scan_multi_server(
         if warnings_out is not None:
             walked = {cfg.id for cfg in candidates}
             warnings_out.extend(
-                f"Skipped server {sid}: it is disabled or no longer configured"
+                f"Skipped server {sid}: it is disabled or not configured"
                 for sid in library_ids_by_server
                 if sid not in walked
             )
@@ -1175,19 +1175,19 @@ def _run_recently_added_multi_server(
         error_detail = "; ".join(f"{name}: {msg}" for name, msg in enumeration_errors)
         if all_items:
             warnings_out.append(
-                f"Recently-added enumeration failed for {len(enumeration_errors)} server(s) "
+                f"Recently added scan couldn't list items on {len(enumeration_errors)} server(s) "
                 f"({servers_with_errors}). Their libraries were skipped; other servers "
                 f"added items. {error_detail}."
             )
         else:
             warnings_out.append(
-                f"Recently-added enumeration failed for {len(enumeration_errors)} server(s) "
+                f"Recently added scan couldn't list items on {len(enumeration_errors)} server(s) "
                 f"({servers_with_errors}). No items were processed. {error_detail}."
             )
 
     if not all_items:
         logger.info(
-            "Recently-added scan walked {} server(s) but found no items in the lookback window ({}h).",
+            "Recently added scan checked {} server(s) but found no items in the lookback window ({}h).",
             len(candidates),
             lookback_hours,
         )
@@ -1205,7 +1205,7 @@ def _run_recently_added_multi_server(
             f"{name} ({len(queued_follow_ups[kind])})" for kind, name in _FOLLOW_UP_NAMES if queued_follow_ups.get(kind)
         ]
         logger.info(
-            "Recently-added scan found {} new file(s); previews are off, so it only queued {}.",
+            "Recently added scan found {} new file(s); previews are off, so it only added {}.",
             len(all_items),
             ", ".join(queued_names) if queued_names else "nothing",
         )

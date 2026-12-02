@@ -162,7 +162,7 @@ Lower numbers give higher quality and larger files.
 
 ### Why is generation slow on my Unraid or mergerfs array?<a id="generation-feels-disk-bound-on-my-multi-disk-setup-unraidmergerfsjbod--how-do-i-speed-it-up"></a>
 
-When one share is backed by several disks (Unraid's `shfs`, mergerfs, JBOD), workers that process files in alphabetical order pile onto one disk at a time. Open **Start new job** (or edit a full-library schedule) and set **Processing Order** to **Random**. Workers then read from different disks in parallel. Webhook jobs and Recently added scans don't have this setting, because they handle only a few files.
+When one share is backed by several disks (Unraid's `shfs`, mergerfs, JBOD), workers that process files in alphabetical order pile onto one disk at a time. Open **Start new job** (or edit a full-library schedule) and set **Processing order** to **Random**. Workers then read from different disks in parallel. Webhook jobs and Recently added scans don't have this setting, because they handle only a few files.
 
 ---
 

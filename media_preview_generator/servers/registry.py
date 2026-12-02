@@ -169,7 +169,7 @@ class ServerRegistry:
                 server = registry._build_server(cfg)
             except Exception as exc:
                 logger.warning(
-                    "Skipping media server {!r} (id={}): could not initialise: {}. "
+                    "Skipping media server {!r} (id={}): could not initialize: {}. "
                     "Verify the server URL, credentials, and type on the Servers page.",
                     cfg.name or "(no name)",
                     cfg.id,

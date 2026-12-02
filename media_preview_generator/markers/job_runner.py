@@ -208,7 +208,7 @@ def _upsert_chain(
     except Exception as exc:
         # As the preview runner: the retry still runs, the row just doesn't show it.
         logger.warning(
-            "upsert_retry_chain_job({}) failed for Intro & Credits job {}: {}: {}",
+            "Couldn't update the retry status ({}) of Intro & Credits job {}: {}: {}",
             outcome,
             head_id,
             type(exc).__name__,
@@ -310,7 +310,7 @@ def _queue_retry(
     # Check servers leaves the items of a file it doesn't retry to be read back again; any other job's file is only
     # tried again by a job that lists it (a retry chain started by Check servers included: its items are gone).
     again = (
-        "Check servers checks them again on its next run"
+        "Check servers checks them again on its next job"
         if cfg.get("reconcile")
         else "a later job for them tries again"
     )
@@ -363,7 +363,7 @@ def _queue_retry(
         )
         return paths
     except Exception:
-        logger.exception("Could not queue the retry for files job {} found waiting", job.id)
+        logger.exception("Couldn't create the retry for files job {} found waiting", job.id)
         return []
 
 
@@ -433,7 +433,7 @@ def _queue_verify(job, cfg: dict, files: set[str], sender_paths: dict[str, str])
         if len(sent) > len(paths):
             jm.add_log(
                 job.id,
-                f"INFO - {len(sent) - len(paths)} more replaced file(s) aren't checked again later; the next run for "
+                f"INFO - {len(sent) - len(paths)} more replaced file(s) aren't checked again later; the next job for "
                 "them checks them",
             )
         delay = max(MIN_VERIFY_DELAY_S, scaled_backoff_delay(1, delay_setting) * VERIFY_DELAY_FACTOR)
@@ -450,7 +450,7 @@ def _queue_verify(job, cfg: dict, files: set[str], sender_paths: dict[str, str])
         )
         jm.add_log(job.id, f"INFO - {len(paths)} replaced file(s) are checked again in {delay}s (job {check.id[:8]})")
     except Exception:
-        logger.exception("Could not queue the later check of the replaced files job {} published", job.id)
+        logger.exception("Couldn't create the later check of the replaced files job {} published", job.id)
 
 
 # What started the preview job a follow-up follows (its ``source``), in words.

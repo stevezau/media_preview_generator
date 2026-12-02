@@ -37,9 +37,9 @@ def login():
         token = request.form.get("token", "")
         if validate_token(token):
             start_signed_in_session()
-            logger.info("User logged in successfully")
+            logger.info("User signed in successfully")
             return redirect(url_for("main.index"))
-        return render_template("login.html", error="Invalid token")
+        return render_template("login.html", error="Invalid access token")
 
     if is_authenticated():
         return redirect(url_for("main.index"))

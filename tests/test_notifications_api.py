@@ -308,8 +308,8 @@ class TestDeprecatedImageNotification:
         # The body names both the old and the new image so users can copy-paste.
         assert "stevezzau/plex_generate_vid_previews" in deprecated["body_html"]
         assert "stevezzau/media_preview_generator" in deprecated["body_html"]
-        assert "no longer receives updates" in deprecated["body_html"]
-        assert deprecated["title"] == "Your Docker image is no longer updated"
+        assert "It gets no updates" in deprecated["body_html"]
+        assert deprecated["title"] == "Your Docker image gets no updates"
 
 
 class TestSettingsManagerDismissedNotifications:

@@ -183,14 +183,14 @@ schedule start can't clear a manual pause. **Resume** in the Workers header does
 ### Schedules
 
 The Dashboard shows the next scheduled job in **Job statistics**, and **Run next schedule now** in **Quick actions**. Manage
-schedules on the **Automation** page, under **Schedules**. **Add Schedule** asks for:
+schedules on the **Automation** page, under **Schedules**. **Add schedule** asks for:
 
 - **Job type**: any of **Previews**, **Intro & Credits** and **Plex loudness**, as in **Start new job**. Each tick creates
   its own job.
 - **Libraries**: all, or specific ones.
 - **Files**: **Whole library**, or **Recently added** (see [Auto-trigger from Plex](#auto-trigger-from-plex-no-sonarrradarr)).
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
-- **Schedule type**: **Specific Time**, **Interval** or **Cron Expression**.
+- **Schedule type**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
 - **Job priority**, and for a whole library **Processing order** (Previews and loudness) and the same media filters as
   **Start new job**.
@@ -407,7 +407,7 @@ never starts more FFmpeg processes. Your worker counts govern those.
 The **Automation** page has two tabs, switched from its side menu:
 
 - **Triggers**: incoming webhooks from Radarr, Sonarr, Sportarr, Tdarr, FileFlows and custom scripts, and how to hook up
-  Plex, Emby and Jellyfin. It has **Enable webhook processing**, **Delay before processing** and **Webhook Secret**
+  Plex, Emby and Jellyfin. It has **Enable webhook processing**, **Delay before processing** and **Webhook secret**
   controls, a **Publish to which server?** menu that scopes the copy-ready webhook URLs to one server, and setup
   instructions for each source.
 - **Schedules**: recurring job starts and optional stops (cron, interval or specific time). See [Schedules](#schedules).
@@ -425,13 +425,13 @@ server, and the loudness measurements Plex reports for its audio tracks.
   **Intro + credits**, **Intro only**, **Credits only**, **Credits set** (films), **Not checked yet** or **Nothing found**.
   A TV show opens in place: pick the season, then the episode, each with its own state. A path starting with `/` opens that
   file directly. Choosing a file folds the results away, and **Results for “…”** brings them back.
-- **Links.** `/inspector?path=<file>` opens a file and can be bookmarked. The eye button on a job's file rows opens the
+- Links. `/inspector?path=<file>` opens a file and can be bookmarked. The eye button on a job's file rows opens the
   Inspector on that file.
-- **The file.** Four tiles show what your servers show, what the app found, the preview (how many frames, how far apart,
+- The file. Four tiles show what your servers show, what the app found, the preview (how many frames, how far apart,
   and where it stops if it is shorter than the video), and when Intro & Credits last checked it.
 - **Timeline.** One strip of every preview frame, each labelled with its time. Scroll it, drag it, use **‹ ›** to step ten
   frames, or click the bar above it to jump. **Jump to** goes straight to the intro, the credits or a server's own markers.
-  Under the strip, on the same scale, **We found** shows the app's intro (blue) and credits (orange), then one row per server
+  Under the strip, on the same scale, **Found by this app** shows the app's intro (blue) and credits (orange), then one row per server
   shows what that server gives viewers: this app's markers tinted, a server's own markers outlined in grey. Click a frame to
   see it large. **←** / **→** step and **Esc** closes. Places the preview doesn't cover say **No preview**.
 - **How it was decided** lists every source, what it found and whether it was used. **On your servers** says, per server,
@@ -563,9 +563,9 @@ Traefik v2 and later forwards WebSocket upgrade headers automatically. A standar
 
 The web interface signs in with an access token. It comes from one of three places:
 
-1. **Generated:** created on first run and saved to `/config/auth.json`.
-2. **Custom:** set your own in the setup wizard (**Set your access token**).
-3. **Fixed:** set the `WEB_AUTH_TOKEN` environment variable. It overrides the wizard setting.
+1. Generated: created on first run and saved to `/config/auth.json`.
+2. Custom: set your own in the setup wizard (**Set your access token**).
+3. Fixed: set the `WEB_AUTH_TOKEN` environment variable. It overrides the wizard setting.
 
 A media server token, API key or password inside an error shows as `****` in the app log (tracebacks included), in a job's
 error and log, and in the Files panel.
@@ -683,8 +683,8 @@ first. On Windows, remove the node with its `uninstall.ps1`, which keeps the rec
 Run a Plex database node beside Plex: the
 [Linux image](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md) or the
 [Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md). Add it under
-**Settings → Nodes**, then pick it in **Servers → your Plex → Edit → Connection → Plex database**. A Plex marker agent from
-before nodes moves to the Nodes page on upgrade and keeps working with its `AGENT_TOKEN`.
+**Settings → Nodes**, then pick it in **Servers → your Plex → Edit → Connection → Plex database**. An existing Plex database node that
+uses `AGENT_TOKEN` keeps working and shows on the Nodes page.
 
 Plex on Windows with this app in Docker Desktop on the same PC needs the Windows node too. Its address is
 `http://host.docker.internal:9494`. If Plex runs as a service or starts before anyone signs in, install the Windows node
@@ -740,7 +740,7 @@ processes only the imported files, after a delay that gives your media server ti
 
 Webhooks authenticate with your access token by default. You can set a separate **webhook secret** instead:
 
-1. On **Automation → Triggers**, click **Generate** next to **Webhook Secret**. It saves automatically.
+1. On **Automation → Triggers**, click **Generate** next to **Webhook secret**. It saves automatically.
 2. Use the secret wherever these steps say token.
 
 In Radarr and Sonarr, leave **Username** empty and put the token or webhook secret in **Password**, which works in all
@@ -878,7 +878,7 @@ These settings are on **Automation → Triggers**. They save as you edit.
 |---------|---------|-------------|
 | **Enable webhook processing** | On | Master toggle |
 | **Delay before processing** | 60 s | Initial wait for every webhook URL (slider: 10 to 300 s). Override per request with `delay`. |
-| **Webhook Secret** | empty | A separate token for webhooks. See [Webhook secret](#webhook-secret). |
+| **Webhook secret** | empty | A separate token for webhooks. See [Webhook secret](#webhook-secret). |
 
 Webhook processing uses each server's library selection (**Servers → Edit → Libraries**). If a webhook path belongs to a
 library that isn't selected, it is skipped.
@@ -953,15 +953,14 @@ A scanner is a schedule. You create, edit, turn on, turn off and delete it on th
 several scanners with different libraries, intervals or look-back windows. For example, scan Movies every 15 minutes with a
 1-hour look back, and your 4K library every 6 hours with a 24-hour look back.
 
-1. Open **Automation → Schedules** and click **Add Schedule** (or **Edit** on an existing scanner). The **Recently Added
-   Scanner** card under **Servers → Edit → Webhook & Scanner** has **Configure on Schedules page** and **Scan all now**.
+1. Open **Automation → Schedules** and click **Add schedule** (or **Edit** on an existing scanner). The **Recently added scan**
+   card under **Servers → Edit → Webhook & Scanner** has **Edit schedules** and **Scan all now**.
 2. Under **Files**, choose **Recently added**. Pick your **Schedule type** (an interval suits a scanner) and frequency.
 3. Choose a **Look back** window: 15 minutes, 30 minutes, 1 hour (default), 2 hours, 6 hours, 24 hours, 3 days or 7 days.
 4. Pick a server and libraries (or leave all) and save.
 
 Items that already have previews are skipped, so a larger window is cheap. Pick a window a few times your scan interval so a
-short outage doesn't cause missed items. The default 1 hour is 4 times a 15-minute interval. Scanners carry a **Recently
-Added** badge next to the schedule name in the Schedules table.
+short outage doesn't cause missed items. The default 1 hour is 4 times a 15-minute interval. The Files column of the Schedules table shows a scanner as **Recently added** with its look-back window.
 
 ### Which option to pick
 
@@ -1000,7 +999,7 @@ job that's already running: its next per-file write to that server is skipped.
 
 ### Sources and the publish rule
 
-In **Settings → Intro & Credits**, **Where we check** lists every source in the order it's checked. Drag to reorder. Each
+In **Settings → Intro & Credits**, **Where to check** lists every source in the order it's checked. Drag to reorder. Each
 source's ⓘ says what it is and when it's used.
 
 | Source | Notes |
@@ -1334,11 +1333,11 @@ paused. Run it now from **Automation → Schedules** (the **Check servers** card
 
 Check servers reads back every item whose last publish succeeded, on each server with Intro & Credits on, and sends this
 app's markers again where they're missing or changed, unless that server is set to keep its own. Only one runs at a time.
-Asking again while one is pending or running reuses it, with the message **A Check servers job is already queued**. When the
-job already there is paused, the message is **A Check servers job is paused. Resume or cancel it on the dashboard.** **Re-run**
+Asking again while one is pending or running reuses it, with the message **A Check servers job is already pending**. When the
+job already there is paused, the message is **A Check servers job is paused. Resume or cancel it on the Dashboard.** **Re-run**
 on a finished Check servers job clears **Pause all**, as it does for any job. A marker you locked that a server didn't get is
-published again on every run until the server has it. One run takes at most 500 files, and the job warns **N more changed
-file(s) are checked on a later run**. A run with nothing to fix finishes at once and logs **Every server checked still shows
+published again on every job until the server has it. One job takes at most 500 files, and it warns **N more changed
+file(s) are checked on a later run**. A job with nothing to fix finishes at once and logs **Every server checked still shows
 what this app published**.
 Check servers reads items 500 at a time, so progress moves. Pausing the job holds it until you resume. Only files whose
 markers are gone or different, whose Plex item gained or lost a version, or that the server replaced with a new item go
@@ -1425,7 +1424,7 @@ is a film whose credit text a GPU worker read:
 
 ### Troubleshooting Intro & Credits
 
-Each server's **Configure → Processing → Intro & Credits** section checks whether that server can receive markers right now.
+Each server's **Edit → Processing → Intro & Credits** section checks whether that server can receive markers right now.
 The first table covers what that check and Settings can report. The second covers what a file's row can say.
 
 | What you see | What it means and what to do |
@@ -1472,7 +1471,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Up to date**: "Keeping Plex's intro" (or credits), "Keeping Emby's intro" | The server is set to **Keep Plex's** or **Keep Emby's** and shows its own markers of that type. Switch it to **Use this app's markers** if you want this app's. The next job that checks the file writes them. |
 | **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Unlock it to get the server's own back. |
 | Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, but Emby's Skip Credits always skips to the end. Nothing to fix. |
-| **Skipped**: "This server was removed", "This server is turned off on the Servers page", "Intro & Credits is off for this server", "This library isn't selected for Intro & Credits on this server" | A setting changed while the job ran. Turn it back on, then run the library or Re-detect the file. For a library, use **Configure → Libraries → Intro & Credits** column. |
+| **Skipped**: "This server was removed", "This server is turned off on the Servers page", "Intro & Credits is off for this server", "This library isn't selected for Intro & Credits on this server" | A setting changed while the job ran. Turn it back on, then run the library or Re-detect the file. For a library, use the **Edit → Libraries → Intro & Credits** column. |
 | **Skipped**: "This file is excluded on this server" | The file matches one of that server's exclude paths. Remove the exclusion if it's wrong. |
 | **Failed**: "This file is Emby item 55, another version of item 53; markers not written" | The job found another version's item for this file. Check how Emby grouped this item's versions. |
 | **Failed**: "Couldn't read this server's saved settings (…)" | Check the config volume and the log. The next job tries again. |
@@ -1569,7 +1568,7 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 
 ### Debug logging
 
-For a persistent problem, open **Settings → Logging**, set **Log level** to `DEBUG` and click **Apply Log Level Now**. You can
+For a persistent problem, open **Settings → Logging**, set **Log level** to `DEBUG` and click **Apply now**. You can
 also set `LOG_LEVEL=DEBUG` as an environment variable (it is read once, on first start).
 
 ---

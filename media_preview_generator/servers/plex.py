@@ -743,7 +743,7 @@ class PlexServer(MediaServer):
         except Exception as exc:
             logger.warning(
                 "Could not load Plex preferences for health check on {!r}: {}. "
-                "The health-check panel will report 'unavailable' until Plex is reachable.",
+                "Setup Health will report 'unavailable' until Plex is reachable.",
                 self.name,
                 exc,
             )

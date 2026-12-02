@@ -61,7 +61,7 @@ def create_plex_pin():
             type(e).__name__,
             e,
         )
-        return jsonify({"error": "Failed to create PIN"}), 500
+        return jsonify({"error": "Couldn't start Plex sign-in"}), 500
 
 
 @api.route("/plex/auth/pin/<int:pin_id>")
@@ -115,7 +115,7 @@ def check_plex_pin(pin_id: int):
             type(e).__name__,
             e,
         )
-        return jsonify({"error": "Failed to check PIN"}), 500
+        return jsonify({"error": "Couldn't check Plex sign-in"}), 500
 
 
 @api.route("/plex/servers")
@@ -206,7 +206,7 @@ def get_plex_servers():
             type(e).__name__,
             e,
         )
-        return jsonify({"error": "Failed to get servers", "servers": []}), 500
+        return jsonify({"error": "Couldn't load Plex servers", "servers": []}), 500
 
 
 @api.route("/plex/libraries", methods=["GET", "POST"])
@@ -245,8 +245,8 @@ def get_plex_libraries():
         # recover. Mirrors the test_plex_connection branch above.
         logger.error(
             "Plex libraries: SSL certificate verification failed for {} ({}: {}). "
-            "Likely a self-signed cert (normal for raw-IP Plex URLs). "
-            "User can disable 'Verify SSL' in the wizard / settings to proceed.",
+            "Likely a self-signed certificate, which is common with raw-IP Plex URLs. "
+            "Turn off 'Verify SSL certificate' in the wizard or in Edit server, Connection tab, to proceed.",
             plex_url,
             type(e).__name__,
             e,
@@ -305,11 +305,11 @@ def get_plex_libraries():
         logger.error(
             "Plex libraries: request to Plex failed ({}: {}). "
             "The Settings page library picker will fail until this is fixed. "
-            "Verify the Plex URL/token in Settings and that Plex is reachable from this app.",
+            "Verify the Plex URL/token in Edit server, Connection tab, and that Plex is reachable from this app.",
             type(e).__name__,
             e,
         )
-        return jsonify({"error": f"Failed to get libraries: {e}", "libraries": []}), 500
+        return jsonify({"error": f"Couldn't load libraries: {e}", "libraries": []}), 500
 
 
 @api.route("/plex/test", methods=["POST"])
@@ -353,8 +353,8 @@ def test_plex_connection():
     except requests.exceptions.SSLError as e:
         logger.error(
             "Plex connection test: SSL certificate verification failed for {} ({}: {}). "
-            "If you're using a self-signed certificate or an internal CA, uncheck 'Verify SSL' "
-            "in Settings → Plex; otherwise check that Plex's certificate is valid and trusted.",
+            "If you're using a self-signed certificate or an internal CA, turn off 'Verify SSL certificate' "
+            "in Edit server, Connection tab; otherwise check that Plex's certificate is valid and trusted.",
             plex_url,
             type(e).__name__,
             e,

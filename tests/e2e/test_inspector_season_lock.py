@@ -158,7 +158,7 @@ class TestLock:
         expect(confirm.locator(".insp-confirm-title")).to_have_text(
             "Lock these times? Intro 2:45-2:59 · Credits 24:59 → end"
         )
-        expect(confirm).to_contain_text("they go to Plex and Jellyfin now")
+        expect(confirm).to_contain_text("They go to Plex and Jellyfin now")
         fx.screenshot(authed_page, "20-lock-confirm")
 
         with authed_page.expect_response(
@@ -225,7 +225,7 @@ class TestLock:
         confirm = authed_page.locator("#inspUnlockConfirmRow")
         expect(confirm.locator(".insp-confirm-title")).to_have_text("Back to automatic?")
         expect(confirm.locator(".insp-small")).to_have_text(
-            "Your times stay on your servers for now; the next check decides again and may move them."
+            "Your times stay on your servers until the next check decides again and may move them."
         )
         fx.screenshot(authed_page, "21-unlock-confirm")
 

@@ -44,24 +44,24 @@ The mounts depend on the server: the Plex config folder read-write for Plex, and
 
 - They are already in the server. There is no container to run, no GPU to pass through and no path mapping to get right.
 - Previews follow the server's own settings, upgrades and file handling, so there is one system to maintain.
-- They already have write access to where previews are stored. This project needs write access to the Plex config folder, or to your media folders for Emby and Jellyfin.
+- They already have write access to where previews are stored. This app needs write access to the Plex config folder, or to your media folders for Emby and Jellyfin.
 - Jellyfin has hardware options of its own. On a Jellyfin-only server with a spare Intel or AMD GPU, its own settings may be enough. See [Faster Jellyfin trickplay generation](jellyfin-trickplay-gpu.md).
 
 ## Which should you use?
 
 - One server, a small or slowly growing library, and waiting overnight is fine: use the built-in.
-- Jellyfin only: first try Jellyfin's hardware decoding, key-frame-only extraction and a higher thread count. Move to this project if a backlog still takes too long, or you want the work on another machine.
-- Plex with a large backlog, or new files that should have previews within minutes: use this project. See [Plex preview thumbnails and GPUs](plex-preview-thumbnails-gpu.md).
-- Two or more servers holding the same files: use this project. Each file is decoded once, not once per server.
-- Emby with a large library: use this project if your storage is fast enough to keep a GPU busy. If disks are the bottleneck, neither option will be fast. See [Emby BIF thumbnails](emby-bif-thumbnails-gpu.md).
+- Jellyfin only: first try Jellyfin's hardware decoding, key-frame-only extraction and a higher thread count. Move to this app if a backlog still takes too long, or you want the work on another machine.
+- Plex with a large backlog, or new files that should have previews within minutes: use this app. See [Plex preview thumbnails and GPUs](plex-preview-thumbnails-gpu.md).
+- Two or more servers holding the same files: use this app. Each file is decoded once, not once per server.
+- Emby with a large library: use this app if your storage is fast enough to keep a GPU busy. If disks are the bottleneck, neither option will be fast. See [Emby BIF thumbnails](emby-bif-thumbnails-gpu.md).
 - HDR or Dolby Vision thumbnails look wrong: see [HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md).
-- Windows with an AMD or Intel GPU, or any Mac: Docker can't reach those GPUs, so this project runs on the CPU there. The built-in is simpler unless you run the container on a Linux host ([Getting started](getting-started.md#windows)).
+- Windows with an AMD or Intel GPU, or any Mac: Docker can't reach those GPUs, so this app runs on the CPU there. The built-in is simpler unless you run the container on a Linux host ([Getting started](getting-started.md#windows)).
 - No Docker, or you can't give a container write access to where previews are stored: use the built-in. For Jellyfin, [off-media mode](guides/previews-readiness.md#jellyfin-config-folder) needs write access to Jellyfin's config folder instead of the media.
 - You need Plex chapter thumbnails: they are optional, off by default, made on the CPU and support Plex 1.43.4.x or 1.43.5.x. See the [requirements and limits](guides.md#plex-chapter-thumbnails).
 - You need a single BIF for a Roku app or one file: a small tool such as [bifgen](https://github.com/entrez/bifgen) is enough.
 
 > [!NOTE]
-> Speed depends on the GPU, codec, storage and frame interval. This project defaults to one frame every 10 seconds, and Plex documents a default of one every 2 seconds [P6][p6], so compare at the same interval.
+> Speed depends on the GPU, codec, storage and frame interval. This app defaults to one frame every 10 seconds, and Plex documents a default of one every 2 seconds [P6][p6], so compare at the same interval.
 
 ## Other tools you may see suggested
 
@@ -95,7 +95,7 @@ All checked on the date at the top of this page unless a line says otherwise. "U
 - **E6.** Emby forum, [Bif Generator Windows tool](https://emby.media/community/topic/71614-bif-generator-windows-tool/).
 - **E7.** Emby docs, [Intro Skip](https://emby.media/support/articles/Intro-Skip.html): "Requires Emby Server 4.7 or later and an Emby Premiere subscription". Detection runs per TV season and needs at least two episodes.
 
-This project's own behaviour is documented in [Getting started](getting-started.md), the [Multi-server guide](multi-server.md) and [HDR & Dolby Vision](guides.md#hdr--dolby-vision).
+This app's own behaviour is documented in [Getting started](getting-started.md), the [Multi-server guide](multi-server.md) and [HDR & Dolby Vision](guides.md#hdr--dolby-vision).
 
 [p1]: https://support.plex.tv/articles/201697383-why-is-plex-using-my-cpu/
 [p2]: https://support.plex.tv/articles/202197528-video-preview-thumbnails/

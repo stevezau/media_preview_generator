@@ -3954,3 +3954,17 @@ class TestFreshInstallNotice:
         assert notice and any("Jellyfin or Emby next to Plex" in note for note in notice["notes"])
         # What's New already treats it as an upgrade; the card now agrees.
         assert sm.get("last_seen_version") == "0.0.0"
+
+
+def test_a_schedule_named_the_way_older_versions_did_still_counts_as_the_scanner_for_its_entry():
+    from media_preview_generator.upgrade import _has_recently_added_schedule
+
+    schedules = [
+        {
+            "name": "Recently Added Scanner — 3",
+            "config": {"job_type": "recently_added"},
+            "library_ids": ["9"],
+        }
+    ]
+
+    assert _has_recently_added_schedule(schedules, "3") is True

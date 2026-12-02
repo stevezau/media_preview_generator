@@ -163,7 +163,7 @@ def create_schedule():
             type(e).__name__,
             e,
         )
-        return jsonify({"error": "Failed to create schedule"}), 500
+        return jsonify({"error": "Couldn't create schedule"}), 500
 
 
 @api.route("/schedules/<schedule_id>", methods=["PUT"])
@@ -441,6 +441,6 @@ def update_quiet_hours():
         schedule_manager.apply_quiet_hours(qh)
     except Exception:
         logger.exception("Could not apply quiet-hours cron registration")
-        return jsonify({"error": "Could not apply quiet-hours schedule"}), 500
+        return jsonify({"error": "Could not apply the Pause schedule"}), 500
 
     return jsonify(_quiet_hours_payload(qh))

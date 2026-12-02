@@ -131,9 +131,8 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
             "in the template</li>"
             "</ul>"
             '<div class="small mt-2">This is the single most common '
-            "cause of this warning on pure-NVIDIA hosts and will "
-            "almost certainly fix it. After the restart those "
-            "thumbnails come out with the right colours.</div>"
+            "cause of this warning on NVIDIA-only hosts. After the "
+            "restart those previews come out with the right colors.</div>"
         )
     elif cause == "nvidia_graphics_libs_missing":
         # Case A1b (issue #419): graphics is asked for, CUDA works, but not one graphics file arrived — not the
@@ -158,7 +157,7 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
             "<li>It finds them: the host's NVIDIA container setup isn't passing them in. "
             "Mount them into the container yourself; "
             f'<a href="{NVIDIA_GRAPHICS_FILES_DOCS}" target="_blank" rel="noopener">this guide</a> '
-            "has the lines to add. It's also worth telling whoever provides your NVIDIA driver package.</li>"
+            "has the lines to add.</li>"
             "<li>It finds nothing: the host's NVIDIA driver was installed without its graphics "
             "part. Install the full driver.</li>"
             "</ul>"
@@ -272,7 +271,7 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
             f"Your GPU: {nvidia_name_esc}"
             "<br><br>"
             "All the usual NVIDIA container requirements are "
-            "satisfied &mdash; the <code>graphics</code> capability "
+            "satisfied: the <code>graphics</code> capability "
             "is set, the NVIDIA Vulkan ICD file is present at "
             f"<code>{html_escape.escape(diag['nvidia_icd_json_path'] or '(unknown)')}</code>, "
             "and <code>libnvidia-glvkspirv.so</code> is reachable. "
@@ -411,8 +410,8 @@ def _get_vulkan_info() -> dict:
                 "This is rare: please open a GitHub issue and include the diagnostic bundle from "
                 "Settings → Processing options → GPU device tuning ('Copy diagnostic bundle', or GET "
                 "/api/system/vulkan/debug). "
-                "Until then, Dolby Vision Profile 5 thumbnails have the wrong colours (no tone mapping); "
-                "all other thumbnails are unaffected.",
+                "Until then, Dolby Vision Profile 5 previews have the wrong colors (no tone mapping); "
+                "all other previews are unaffected.",
                 nvidia_name,
             )
         body = _nvidia_body_html(cause, diag, nvidia_name)
@@ -433,7 +432,7 @@ def _get_vulkan_info() -> dict:
             "step, but the container can't reach it because the "
             "<code>/dev/dri</code> render node isn't forwarded. NVIDIA's "
             "own rendering driver can't be used due to a separate "
-            "version-mismatch issue, so those thumbnails skip tone "
+            "version-mismatch issue, so those previews skip tone "
             "mapping."
             "<br><br>"
             '<span class="small">Fix: add this to '
@@ -445,9 +444,9 @@ def _get_vulkan_info() -> dict:
             "<code>devices: [&quot;/dev/dri:/dev/dri&quot;]</code> "
             "under the service</li>"
             "</ul>"
-            '<div class="small mt-2">After the restart, those thumbnails '
-            "come out with the right colours. Your NVIDIA card keeps handling "
-            "video decoding &mdash; the two paths are independent.</div>"
+            '<div class="small mt-2">After the restart, those previews '
+            "come out with the right colors. Your NVIDIA card keeps handling "
+            "video decoding either way.</div>"
         )
     elif has_mesa_vendor and not has_nvidia and not dri_mapped:
         # Intel/AMD only, no render node: straight mount fix.
@@ -468,8 +467,8 @@ def _get_vulkan_info() -> dict:
             "<code>devices: [&quot;/dev/dri:/dev/dri&quot;]</code> "
             "under the service</li>"
             "</ul>"
-            '<div class="small mt-2">After the restart, those thumbnails '
-            "come out with the right colours.</div>"
+            '<div class="small mt-2">After the restart, those previews '
+            "come out with the right colors.</div>"
         )
     elif has_mesa_vendor and dri_mapped:
         # Intel/AMD (with or without NVIDIA) already has /dev/dri but
@@ -489,7 +488,7 @@ def _get_vulkan_info() -> dict:
             '<ul class="small mb-0 mt-1">'
             "<li><strong>Your host's GPU drivers are missing or "
             "broken.</strong> Run <code>vainfo</code> on the host "
-            "(outside the container) &mdash; if it does not list your "
+            "(outside the container). If it does not list your "
             "GPU, install or fix the host's Mesa drivers.</li>"
             "<li><strong>Render node permissions don't match the "
             "container user.</strong> Run "
@@ -611,7 +610,7 @@ def get_vulkan_debug():
         "=== media_preview_generator Vulkan diagnostic bundle ===",
         "",
         "Use this block when reporting a GPU that can't use Vulkan (credits text read on the CPU, or Dolby Vision",
-        "Profile 5 thumbnails with the wrong colours).",
+        "Profile 5 previews with the wrong colors).",
         "It captures the app's view of your container's Vulkan state,",
         "plus the full VK_LOADER_DEBUG=all trace (if one was captured).",
         "",
@@ -619,7 +618,7 @@ def get_vulkan_debug():
         f"device:      {device_info.device}",
         f"is_software: {device_info.is_software}",
         "",
-        "--- Detected GPUs (from gpu_detection cache) ---",
+        "--- Detected GPUs (from the last GPU scan) ---",
         *gpu_lines,
         "",
         "--- Host ---",
@@ -649,7 +648,7 @@ def get_vulkan_debug():
     ]
     if env_overrides:
         bundle_lines.append(
-            "  (populated by the Strategy-2 VK_DRIVER_FILES retry; these"
+            "  (populated by the VK_DRIVER_FILES retry; these"
             " env vars are injected into the FFmpeg libplacebo subprocess)"
         )
         for k, v in env_overrides.items():
@@ -660,7 +659,7 @@ def get_vulkan_debug():
 
     bundle_lines.append("--- VK_LOADER_DEBUG=all capture ---")
     if debug_buffer:
-        bundle_lines.append(f"(last {len(debug_buffer)} bytes of ffmpeg stderr from the Strategy-3 diagnostic probe)")
+        bundle_lines.append(f"(last {len(debug_buffer)} bytes of ffmpeg stderr from the diagnostic probe)")
         bundle_lines.append("")
         bundle_lines.append(debug_buffer)
     else:

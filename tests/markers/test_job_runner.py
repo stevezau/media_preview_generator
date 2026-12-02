@@ -1809,7 +1809,7 @@ FILE_BUSY_ROW = _row(
 )
 PLEX_DB_BUSY_ROW = _row(
     "failed",
-    "Plex's database was busy (held by another program) for 121 s; trying again on the next run",
+    "Plex's database was busy (held by another program) for 121 s; trying again on the next job",
     sid="plex-1",
     reason_code="plex_db_busy",
 )
@@ -1996,7 +1996,7 @@ class TestLibraryRetry:
             [
                 _row(
                     "failed",
-                    "Plex's database was busy (held by another program) for 121 s; trying again on the next run",
+                    "Plex's database was busy (held by another program) for 121 s; trying again on the next job",
                 )
             ],
             [],
@@ -2300,7 +2300,7 @@ class TestLibraryRetry:
             logs = [c.args[1] for c in env.jm.add_log.call_args_list]
             assert (
                 "WARNING - 1 file(s) not in a server's library yet; retries are off, so Check servers checks them "
-                "again on its next run"
+                "again on its next job"
             ) in logs, logs
 
     @pytest.mark.parametrize("failing", ["server-lookup", "marking-gone"])
@@ -2898,7 +2898,7 @@ class TestVerifyReplacedFilesLater:
         self._run(verify_env, paths)
         assert verify_env.create.call_args.kwargs["file_paths"] == paths[:500]
         logs = [c.args[1] for c in env.jm.add_log.call_args_list]
-        assert "INFO - 1 more replaced file(s) aren't checked again later; the next run for them checks them" in logs
+        assert "INFO - 1 more replaced file(s) aren't checked again later; the next job for them checks them" in logs
 
     def test_a_cancelled_job_queues_no_verify(self, env, verify_env):
         verify_env.results.append(("/m/a.mkv", "markers_published", [self.WRITTEN_LATER]))

@@ -623,7 +623,7 @@ class EmbyApiClient(MediaServer):
 
         if not isinstance(data, list):
             logger.warning(
-                "{} server {!r} returned an unexpected library list: the response wasn't in the format we expected. "
+                "{} server {!r} returned an unexpected library list: the response wasn't in the expected format. "
                 "This usually means the server is misconfigured or running a version this app doesn't support. "
                 "Library scanning is paused for this server; other servers continue normally. "
                 "Check the server's version, then restart it and try again.",

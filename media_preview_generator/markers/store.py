@@ -361,7 +361,7 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
 # for a locked marker on the next run; `test_store.py` pins the two together so a save and a run never disagree.
 LOCKED_BY_USER = "locked by user"
 # The reason a just-unlocked type carries until the next detection run decides it again (`unlock_markers`).
-UNLOCKED_PENDING = "unlocked; the next run decides this type again"
+UNLOCKED_PENDING = "unlocked; the next job decides this type again"
 # The status older rules stored for a type they couldn't settle ("Needs review"). Nothing writes it any more,
 # but old databases still hold such rows: kept so they load, read as no evidence (``_status``) until the file is
 # decided again.

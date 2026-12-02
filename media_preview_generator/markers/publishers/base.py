@@ -237,7 +237,7 @@ class DatabaseBusyError(PublishError):
 
 # What a busy database's message promises when nothing retries the file sooner (the Inspector's publish, a check), and
 # what a job that queues the file's retry says instead.
-NEXT_RUN = "trying again on the next run"
+NEXT_RUN = "trying again on the next job"
 RETRY_SOON = "this job tries again in a few minutes"
 
 _waits = threading.local()

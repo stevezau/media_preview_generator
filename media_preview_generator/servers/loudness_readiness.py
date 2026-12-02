@@ -151,12 +151,12 @@ def loudness_readiness_section(
             if still_on:
                 where = ", ".join(lib.name for lib in still_on)
                 native_reason = (
-                    f"Plex also analyses loudness on its own schedule in {where}, repeating this app's work on the "
+                    f"Plex also analyzes loudness on its own schedule in {where}, repeating this app's work on the "
                     "Plex machine's CPU."
                 )
             else:
                 native_reason = (
-                    "Plex also analyses loudness on its own schedule, repeating this app's work on the Plex "
+                    "Plex also analyzes loudness on its own schedule, repeating this app's work on the Plex "
                     "machine's CPU."
                 )
             fix_name = "Turn off in this app's libraries" if has_other else "Set to Never"

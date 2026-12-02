@@ -309,7 +309,7 @@ def _announce_key(key: str, config_dir: str) -> None:
         "",
         f"    {key}",
         "",
-        "Paste it into the app's Add node dialog (Settings -> Nodes), or set NODE_KEY to a key of your own.",
+        "Paste it into Add node on the app's Nodes page, or set NODE_KEY to a key of your own.",
     ]
     width = max(len(line) for line in lines) + 2
     box = ["+" + "-" * width + "+", *(f"| {line.ljust(width - 2)} |" for line in lines), "+" + "-" * width + "+"]

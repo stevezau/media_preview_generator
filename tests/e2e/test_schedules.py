@@ -784,7 +784,7 @@ class TestBuiltinJobsCard:
         self._open(authed_page, app_url)
 
         headers = authed_page.locator("#section-schedules-builtin thead th")
-        expect(headers).to_have_text(["Name", "Library", "Schedule", "Priority", "Next Run", "Status", "Actions"])
+        expect(headers).to_have_text(["Name", "Library", "Schedule", "Priority", "Next run", "Status", "Actions"])
         health = authed_page.locator('tr[data-builtin-id="library_health"]')
         check = authed_page.locator('tr[data-builtin-id="check_servers"]')
         expect(health).to_contain_text("Daily at 03:00")

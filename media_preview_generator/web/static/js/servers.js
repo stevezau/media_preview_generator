@@ -74,7 +74,7 @@
         list.innerHTML = '<div class="srv-state text-muted"><div class="spinner-border" role="status"></div></div>';
         const r = await api('GET', '/api/servers');
         if (!r.ok) {
-            list.innerHTML = `<div class="srv-state"><div class="alert alert-danger mb-0">Couldn't load servers: ${r.status ? 'HTTP ' + r.status : 'the app did not answer'}. Reload the page to try again.</div></div>`;
+            list.innerHTML = `<div class="srv-state"><div class="alert alert-danger mb-0">Couldn't load servers: ${r.status ? 'HTTP ' + r.status : 'this app did not answer'}. Reload the page to try again.</div></div>`;
             return;
         }
         const servers = (r.data && r.data.servers) || [];

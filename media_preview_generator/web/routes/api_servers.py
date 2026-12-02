@@ -211,7 +211,7 @@ def _probe_for_identity(entry: dict) -> str | None:
     except Exception as exc:
         logger.info(
             "Could not auto-discover the server identity for {}: connection probe failed ({}: {}). "
-            "Webhooks for this server will rely on the vendor-type fallback. "
+            "Webhooks for this server will rely on matching by server type. "
             "Verify the URL + credentials on the Servers page if this matters for your setup.",
             cfg.name or cfg.id,
             type(exc).__name__,
@@ -1194,7 +1194,7 @@ def previews_readiness(server_id: str):
         return jsonify(
             {
                 "ok": False,
-                "error": f"vendor {cfg.type.value!r} does not support readiness probe yet",
+                "error": f"{cfg.type.value.capitalize()} servers don't support the readiness check",
             }
         ), 400
     except Exception as exc:
@@ -1398,7 +1398,7 @@ def set_vendor_extraction(server_id: str):
                 {
                     "error": (
                         "library_ids must be non-empty: omit the field entirely to apply server-wide. "
-                        "An empty list is rejected because it would silently widen scope to every library."
+                        "An empty list is rejected because it would widen scope to every library."
                     )
                 }
             ), 400
@@ -1410,7 +1410,9 @@ def set_vendor_extraction(server_id: str):
 
     live = _instantiate_for_probe(cfg)
     if live is None or not hasattr(live, "set_vendor_extraction"):
-        return jsonify({"error": f"vendor {cfg.type.value!r} doesn't support extraction toggle yet"}), 400
+        return jsonify(
+            {"error": f"{cfg.type.value.capitalize()} servers don't have a built-in preview setting to turn off"}
+        ), 400
 
     try:
         kwargs: dict[str, Any] = {"scan_extraction": request_body["scan_extraction"]}
@@ -1684,7 +1686,7 @@ def set_scheduled_trickplay(server_id: str):
 
     live = _instantiate_for_probe(cfg)
     if live is None or not hasattr(live, "set_scheduled_trickplay_triggers"):
-        return jsonify({"error": f"vendor {cfg.type.value!r} doesn't expose a scheduled trickplay task"}), 400
+        return jsonify({"error": f"{cfg.type.value.capitalize()} servers don't have a scheduled trickplay task"}), 400
 
     try:
         result = live.set_scheduled_trickplay_triggers(enabled=bool(payload["enabled"]))
@@ -1917,7 +1919,9 @@ def apply_server_health_fixes(server_id: str):
                             }
                         ), 400
             if not hasattr(live, "apply_flag_values"):
-                return jsonify({"error": f"vendor {cfg.type.value!r} doesn't support explicit flag values yet"}), 400
+                return jsonify(
+                    {"error": f"{cfg.type.value.capitalize()} servers don't support setting these values"}
+                ), 400
             results = live.apply_flag_values(normalised)
         else:
             results = live.apply_recommended_settings(flags=flags)

@@ -1072,7 +1072,7 @@ function maybeAutoOpenScheduleEdit() {
             setTimeout(() => showEditScheduleModal(editId), 200);
         } else {
             console.warn('editSchedule=' + editId + ' not found in schedules list');
-            showToast('Schedule not found', 'That schedule no longer exists.', 'warning');
+            showToast('Schedule not found', 'That schedule was deleted or never existed.', 'warning');
         }
 
         // Clean the query param from the URL so a refresh doesn't re-trigger.
@@ -1748,7 +1748,7 @@ const STATUS_META = {
     loudness_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'Plex already has loudness for every audio track, or the file has none' },
     loudness_no_owners:      { label: 'No server with Loudness on', cls: 'bg-secondary', tip: 'No Plex server with Loudness turned on has this file' },
     loudness_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
-    loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether it will try again.' },
+    loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
     loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for loudness.' },
 };
 
@@ -2486,7 +2486,7 @@ function updateJobQueue(force) {
                 <tr>
                     <td colspan="8" class="queue-empty">
                         <i class="bi bi-inbox" aria-hidden="true"></i>
-                        <div class="queue-empty-title">${jobFiltersActive() ? 'No jobs match these filters.' : 'Nothing queued'}</div>
+                        <div class="queue-empty-title">${jobFiltersActive() ? 'No jobs match these filters.' : 'Nothing pending'}</div>
                         <div class="queue-empty-sub">${jobFiltersActive() ? 'Change a filter or use Clear filters to see other jobs.' : 'Start a job, or open the All tab to see past jobs.'}</div>
                         ${jobFiltersActive() ? '' : '<button type="button" class="btn btn-primary dash-btn-primary queue-empty-action" onclick="showNewJobModal()"><i class="bi bi-play-fill me-2" aria-hidden="true"></i>Start new job</button>'}
                     </td>
@@ -2990,7 +2990,7 @@ function updateActiveJobs(runningJobs, force) {
                     ${statusBadge}${retryChip}${activePriBadge}
                 </div>
                 <div class="btn-group btn-group-sm icon-btn-group flex-shrink-0" role="group">
-                    <button class="btn btn-outline-info" onclick="showLogsModal('${jid}')" title="View Logs" aria-label="View logs">
+                    <button class="btn btn-outline-info" onclick="showLogsModal('${jid}')" title="View logs" aria-label="View logs">
                         <i class="bi bi-file-text"></i>
                     </button>${_markersPauseButton(job)}
                     <button class="btn btn-outline-danger" onclick="cancelJob('${jid}')" title="Cancel job" aria-label="Cancel job">

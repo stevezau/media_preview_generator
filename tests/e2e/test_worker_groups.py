@@ -214,7 +214,7 @@ def test_revision_conflict_preserves_draft_and_discard_reloads(
     group_api["state"]["groups"][0]["members"][0]["count"] = 5
     page.evaluate("WorkerGroups.load()")
     page.locator("#workerGroupApply").click()
-    expect(page.locator("#workerGroupMessage")).to_contain_text("draft is preserved")
+    expect(page.locator("#workerGroupMessage")).to_contain_text("Discard your draft to load the latest")
     expect(page.locator("#workerGroupName")).to_have_value("My draft")
     assert group_api["writes"][0][2]["revision"] == 7
     page.locator("#workerGroupCancel").click()
@@ -347,7 +347,7 @@ def test_quiet_hours_has_one_editor_and_schedules_links_to_it(authed_page: Page,
     expect(page.locator("#quietHoursSaveBtn")).to_have_count(1)
     # The rule sits behind the section's info icon (a template for its dialog), not as a visible line.
     assert (
-        "scheduled runs are not caught up"
+        "missed scheduled jobs are not caught up"
         in page.evaluate("document.getElementById('infoPauseRulesTpl').content.textContent").lower()
     )
     page.goto(app_url + "/automation?tab=schedules")
@@ -505,7 +505,7 @@ def test_api_failure_keeps_configuration_uneditable(authed_page: Page, app_url: 
     mock_settings_get(authed_page)
     mock_system_status(authed_page)
     authed_page.goto(app_url + "/settings")
-    expect(authed_page.locator("#workerGroupSettings")).to_contain_text("Could not load")
+    expect(authed_page.locator("#workerGroupSettings")).to_contain_text("Couldn't load worker groups")
     expect(authed_page.locator("#workerGroupAdd")).to_have_count(0)
 
 
@@ -545,7 +545,7 @@ def test_resume_processing_keeps_server_reported_quiet_hold(authed_page: Page, a
     group_api["state"].update(processing_paused=True, pause_reasons=["quiet_hours"])
     page.goto(app_url + "/")
     page.get_by_role("button", name="Resume all processing", exact=True).click()
-    expect(page.locator("#toastBody")).to_contain_text("global pause schedule is still active")
+    expect(page.locator("#toastBody")).to_contain_text("A pause schedule is still on")
     expect(page.get_by_role("button", name="Resume all processing", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Pause all processing, including current files", exact=True)).to_have_count(
         0
@@ -588,7 +588,7 @@ def test_preview_job_pause_is_independent_and_schedule_resume_remains_held(
     page.locator("#toastNotification .btn-close").click()
     expect(page.locator("#toastNotification")).to_be_hidden()
     row.get_by_role("button", name="Resume job", exact=True).click()
-    expect(page.locator("#toastBody")).to_contain_text("still paused by its schedule")
+    expect(page.locator("#toastBody")).to_contain_text("Its job schedule still holds it")
     assert calls == [app_url + "/api/jobs/preview-pause/pause", app_url + "/api/jobs/preview-pause/resume"]
 
 
@@ -716,7 +716,7 @@ def test_dashboard_edit_target_survives_reload_and_handles_deleted_group(
             page.reload()
         if group_id == "deleted-group":
             expect(page.locator("#workerGroupEditor")).to_be_hidden()
-            expect(page.locator("#workerGroupMessage")).to_contain_text("no longer exists")
+            expect(page.locator("#workerGroupMessage")).to_contain_text("That worker group doesn't exist")
         else:
             expected = next(group["name"] for group in group_api["state"]["groups"] if group["id"] == group_id)
             expect(page.locator("#workerGroupEditor")).to_be_visible()

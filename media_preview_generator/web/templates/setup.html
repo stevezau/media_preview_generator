@@ -655,7 +655,7 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('step3Next').disabled = true;
             if (chosenEjServerId) {
                 fetch(`/api/servers/${encodeURIComponent(chosenEjServerId)}`).then(response => {
-                    if (!response.ok) throw new Error('The server could not be loaded.');
+                    if (!response.ok) throw new Error("Couldn't load the server. Go back and pick it again.");
                     return response.json();
                 }).then(server => {
                     if (sequence !== navigationSequence) return;
@@ -675,7 +675,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     document.getElementById('step3Next').disabled = false;
                 }).catch(() => {
                     if (sequence !== navigationSequence) return;
-                    showSetupResumeMessage('Could not load the saved Plex paths. Go back and try again before continuing.', true);
+                    showSetupResumeMessage("Couldn't load the saved Plex paths. Go back and try again before continuing.", true);
                 });
             }
             // Re-run validation against the prefilled Plex config folder so

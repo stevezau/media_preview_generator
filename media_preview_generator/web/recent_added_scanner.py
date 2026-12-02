@@ -116,7 +116,7 @@ def _item_has_all_bifs(plex, item, plex_config_folder: str) -> bool:
         data = plex.query(f"{item_key}/tree")
     except Exception as exc:
         logger.debug(
-            "Recently Added: BIF check query failed for {}: {}",
+            "Recently added: BIF check query failed for {}: {}",
             item_key,
             exc,
         )
@@ -170,7 +170,7 @@ def _iter_window_items(section, libtype: str, cutoff: datetime):
         )
     except Exception as exc:
         logger.debug(
-            "Recently Added: addedAt filter failed on '{}' ({}); falling back to client-side filter",
+            "Recently added: addedAt filter failed on '{}' ({}); falling back to client-side filter",
             getattr(section, "title", "?"),
             exc,
         )
@@ -182,7 +182,7 @@ def _iter_window_items(section, libtype: str, cutoff: datetime):
             )
         except Exception as exc2:
             logger.warning(
-                "Recently Added scan: could not search the Plex library {!r} ({}: {}). "
+                "Recently added scan: could not search the Plex library {!r} ({}: {}). "
                 "This library is being skipped for this run: other libraries will still scan. "
                 "Verify the Plex server is reachable and the library hasn't been removed.",
                 getattr(section, "title", "?"),
@@ -278,7 +278,7 @@ def scan_recently_added(
         sections = retry_plex_call(plex.library.sections)
     except Exception as exc:
         logger.warning(
-            "Recently Added scan: could not list Plex libraries ({}: {}). "
+            "Recently added scan: could not list Plex libraries ({}: {}). "
             "This run is skipped: verify the Plex server is reachable and the token on the server's Connection tab is still valid.",
             type(exc).__name__,
             exc,
@@ -330,7 +330,7 @@ def scan_recently_added(
 
     if submitted:
         logger.info(
-            "Recently Added: submitted {} new path(s) across {} section(s), "
+            "Recently added: submitted {} new path(s) across {} section(s), "
             "skipped {} already-processed item(s) (lookback {:.2g}h)",
             submitted,
             scanned_sections,
@@ -346,7 +346,7 @@ def scan_recently_added(
         )
     elif skipped_already_processed:
         logger.info(
-            "Recently Added: {} item(s) in the last {:.2g}h already have "
+            "Recently added: {} item(s) in the last {:.2g}h already have "
             "previews: nothing to do ({} section(s) scanned)",
             skipped_already_processed,
             lookback,
@@ -359,7 +359,7 @@ def scan_recently_added(
         # default log level so operators can spot scan failures vs.
         # genuinely-quiet libraries.
         logger.info(
-            "Recently Added: no new items in last {:.2g}h ({} section(s) scanned)",
+            "Recently added: no new items in last {:.2g}h ({} section(s) scanned)",
             lookback,
             scanned_sections,
         )
@@ -380,7 +380,7 @@ def _build_plex_client(settings):
         from ..plex_client import plex_server
     except ImportError as exc:
         logger.warning(
-            "Recently Added scan: a required module is missing ({}). "
+            "Recently added scan: a required module is missing ({}). "
             "This usually means the image is incomplete: re-pull or rebuild the Docker image.",
             exc,
         )
@@ -390,7 +390,7 @@ def _build_plex_client(settings):
         config = load_config()
     except Exception as exc:
         logger.warning(
-            "Recently Added scan: could not load app settings ({}: {}). "
+            "Recently added scan: could not load app settings ({}: {}). "
             "This run is skipped: open the Settings page and confirm the configuration saves cleanly.",
             type(exc).__name__,
             exc,
@@ -410,7 +410,7 @@ def _build_plex_client(settings):
         return plex_server(config)
     except Exception as exc:
         logger.warning(
-            "Recently Added scan: could not connect to Plex ({}: {}). "
+            "Recently added scan: could not connect to Plex ({}: {}). "
             "This run is skipped: check the Plex URL and token on the server's Connection tab, and that the server is up.",
             type(exc).__name__,
             exc,

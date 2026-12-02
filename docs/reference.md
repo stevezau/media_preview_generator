@@ -1,6 +1,6 @@
 ---
 title: Configuration & API Reference
-heading: Configuration & API Reference
+heading: Configuration & API reference
 description: Every Media Preview Generator setting, environment variable, path mapping and REST API endpoint, with defaults,
   request and response examples.
 ---
@@ -12,32 +12,32 @@ Install and setup steps are in [Getting Started](getting-started.md). Task walkt
 
 ## Contents
 
-- [Configuration Priority](#configuration-priority)
-- [Media Servers](#media-servers)
+- [Configuration priority](#configuration-priority)
+- [Media servers](#media-servers)
 - [Processing options](#processing-options)
 - [Nodes](#nodes)
-- [Environment Variables](#environment-variables)
-- [Webhook Settings](#webhook-settings)
+- [Environment variables](#environment-variables)
+- [Webhook settings](#webhook-settings)
 - [Intro & Credits](#intro--credits)
 - [Plex loudness](#plex-loudness)
-- [Path Mappings](#path-mappings)
+- [Path mappings](#path-mappings)
 - [REST API](#rest-api)
-- [WebSocket Events](#websocket-events)
-- [Rate Limiting](#rate-limiting)
+- [WebSocket events](#websocket-events)
+- [Rate limiting](#rate-limiting)
 
 ---
 
-## Configuration Priority
+## Configuration priority
 
 `/config/settings.json` is the only source of configuration. On the first start, environment variables are copied into
 it as seed values. After that, change settings in the web UI (the setup wizard and the Settings page).
 
-The variables in [Infrastructure Variables](#infrastructure-variables) are not copied. They stay active on every
+The variables in [Infrastructure variables](#infrastructure-variables) are not copied. They stay active on every
 start.
 
 ---
 
-## Media Servers
+## Media servers
 
 Add servers on the **Servers** page or with the REST API below. Every Plex, Emby and Jellyfin server is one entry in the
 `media_servers` array of `settings.json`:
@@ -123,7 +123,7 @@ In **Servers → Edit → Exclude paths**, add paths or folders to skip for prev
 | Path prefix | Any file under this folder. `/mnt/media/archive` skips everything under it. |
 | Regex | The full local path against the pattern. `.*\.iso$` skips ISO files. |
 
-Excluded items aren't queued by whole-library jobs and are skipped for webhooks.
+Whole-library jobs and webhooks skip excluded items.
 
 ---
 
@@ -219,7 +219,7 @@ belong to worker groups. Each `gpu_config` entry has:
 ### Other processing settings
 
 These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`, `markers` and the webhook keys
-(see [Webhook Settings](#webhook-settings)). Other keys are ignored. The Plex connection keys (`plex_url`, `plex_token`,
+(see [Webhook settings](#webhook-settings)). Other keys are ignored. The Plex connection keys (`plex_url`, `plex_token`,
 `plex_name`, `plex_verify_ssl`, `plex_config_folder`, `media_path`, `plex_videos_path_mapping`,
 `plex_local_videos_path_mapping`, `path_mappings`) are written to the first Plex server.
 
@@ -278,7 +278,7 @@ Rules:
 - The added date is the server's catalog date (`addedAt` on Plex, `DateCreated` on Emby and Jellyfin), not the release
   date or the file's modification time.
 - Filters that apply to an item combine with AND. The latest seasons are chosen before the added-date filter and before
-  existing previews are checked. If the latest seasons have no matches, nothing is queued for that show.
+  existing previews are checked. If the latest seasons have no matches, no files are selected for that show.
 - Items missing the metadata an active filter needs are excluded. The job log gives the excluded counts.
 - Changing the library selection in the UI clears filters for media types no longer selected. **Clear** removes all
   filters.
@@ -312,9 +312,9 @@ badge with the reason.
 
 ---
 
-## Environment Variables
+## Environment variables
 
-### Infrastructure Variables (always active) <a id="infrastructure-variables"></a>
+### Infrastructure variables (always active) <a id="infrastructure-variables"></a>
 
 These are not copied to settings.json and stay in effect:
 
@@ -411,7 +411,7 @@ On the first start these variables are copied into settings.json. After that, se
 - `PLEX_URL`, `PLEX_TOKEN`, `PLEX_CONFIG_FOLDER`, `PLEX_VERIFY_SSL`, `PLEX_TIMEOUT`
 - `PLEX_BIF_FRAME_INTERVAL` / `THUMBNAIL_INTERVAL`, `THUMBNAIL_QUALITY`, `TONEMAP_ALGORITHM`, `CPU_THREADS`
 - `MEDIA_PATH`, `TMP_FOLDER`, `LOG_LEVEL`
-- `PLEX_VIDEOS_PATH_MAPPING`, `PLEX_LOCAL_VIDEOS_PATH_MAPPING` (see [Path Mappings](#path-mappings))
+- `PLEX_VIDEOS_PATH_MAPPING`, `PLEX_LOCAL_VIDEOS_PATH_MAPPING` (see [Path mappings](#path-mappings))
 - `GPU_SELECTION`, `GPU_THREADS`, `FFMPEG_THREADS`, `PLEX_LIBRARIES` seed the saved GPU list, worker groups, per-GPU
   `ffmpeg_threads` and the library selection. They log a warning at startup.
 
@@ -420,7 +420,7 @@ On the first start these variables are copied into settings.json. After that, se
 
 ---
 
-## Webhook Settings
+## Webhook settings
 
 Settings for automatic previews when media is imported or added. Manage them on the **Automation** page (Triggers tab).
 The setup steps are in [Webhook Integration](guides.md#webhook-integration).
@@ -439,7 +439,7 @@ Its public URL is stored in that server's `output.webhook_public_url` and set by
 
 Webhook processing respects each server's enabled libraries. Paths outside them are ignored.
 
-A Recently added scan is a schedule type, not a setting. Create one on the Automation page (Schedules tab) with **Files →
+A Recently added scan is a schedule type. Create one on the Automation page (Schedules tab) with **Files →
 Recently added** (see [Schedules endpoints](#schedules-endpoints)).
 
 > [!IMPORTANT]
@@ -447,7 +447,7 @@ Recently added** (see [Schedules endpoints](#schedules-endpoints)).
 > detect an in-place file upgrade, because Plex keeps the same item when Sonarr or Radarr replaces a file. Use the Sonarr
 > and Radarr webhooks (they fire on `On Upgrade`) for that.
 
-The old `/webhooks` and `/schedules` URLs redirect to the Automation page.
+`/webhooks` and `/schedules` redirect to the Automation page.
 
 ---
 
@@ -496,7 +496,7 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
   how far before the end a movie's credits may start.
 - Changing the window decides files again.
 
-An old `publish_when` key in a saved or posted `markers` block is ignored.
+A `publish_when` key in a saved or posted `markers` block is ignored.
 
 How the sources are weighed against each other is in the [Intro & Credits guide](guides.md#intro--credits). To refresh
 answers after an update, run **Find markers** again.
@@ -527,9 +527,9 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 | `library_ids` | array of strings or `null` | `null` | `null` = every library except sports libraries (matched by the whole word "sport" or "sports" in the name). An explicit list is used as given. |
 | `plex` | object | | Plex servers only. |
 | `emby` | object | | Emby servers only. |
-| `emby.on_emby_redetect` | `"restore"` or `"keep_emby"` | `"restore"` | **When Emby has its own markers.** `restore` ("Use this app's markers") has the Media Preview Bridge for Emby plugin replace them. `keep_emby` ("Keep Emby's") keeps Emby's markers of a type and shows ours only for the other types. |
+| `emby.on_emby_redetect` | `"restore"` or `"keep_emby"` | `"restore"` | **When Emby has its own markers.** `restore` ("Use this app's markers") has the Media Preview Bridge for Emby plugin replace them. `keep_emby` ("Keep Emby's") keeps Emby's markers of a type and shows this app's markers only for the other types. |
 | `plex.db_write_confirmed_at` | ISO-8601 timestamp or `null` | `null` | Set when you accept the one-time "Send intro & credits markers to Plex?" confirmation. Clearing it while `enabled` stays `true` is refused (`400`). Send `enabled: false` in the same `PUT` to revoke. |
-| `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** `restore` ("Use this app's markers") writes ours over Plex's. `keep_plex` ("Keep Plex's") keeps Plex's markers of a type until you switch back to `restore` or Plex has none of that type. |
+| `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** `restore` ("Use this app's markers") writes this app's markers over Plex's. `keep_plex` ("Keep Plex's") keeps Plex's markers of a type until you switch back to `restore` or Plex has none of that type. |
 | `plex.agent` | object | `{"enabled": false, "node_id": null}` | **Edit → Connection → Plex database.** The [Plex database node](#plex-marker-agent) that opens this Plex's database, for a Plex on another machine or on Windows. Address and key are on the node's record in [`nodes`](#nodes). |
 | `plex.agent.enabled` | bool | `false` | `false`: this app opens Plex's database. `true`: the node named by `node_id` does, for Intro & Credits, chapter thumbnails, loudness and Library Health counts. Needs `node_id` (`400`: "Choose the node that opens this Plex server's database before turning it on"). The database write confirmation still applies. |
 | `plex.agent.node_id` | string or `null` | `null` | The `id` of a node in `nodes`. A newly chosen node must be on the Nodes page and, once it has answered, have its Plex database role on (`400` otherwise). Kept while `enabled` is `false`. |
@@ -541,7 +541,7 @@ Notes on the two re-detect settings:
   marker, and the row says "Replaced Plex's own marker…" or "Replaced Emby's own marker…".
 - With `keep_plex`, markers on an item this app has no record of (a first publish, a reset marker store, a re-added
   server) count as Plex's and are kept. A type whose Plex markers can't be right for the file (they start or end after the
-  file does, or have no length) is never kept: ours are written.
+  file does, or have no length) is never kept: this app's markers are written.
 - Plex markers made for an earlier file at the same path are replaced when the file gives an answer and kept when it
   gives none. The row says, for example, "Replaced Plex's intro: it was detected for an earlier file".
 - Row messages for kept markers: "Keeping Plex's credits", "1 marker(s); keeping Plex's credits",
@@ -582,14 +582,14 @@ Intro & Credits jobs have `kind` `intro_credits` and share the queue, priorities
 | `retry_attempt` | int | Present on a retry job: which retry (from 1). |
 | `verify` | bool | Present on a verify job: the delayed check of files published after they were replaced. |
 | `reconcile` | bool | Present on a Check servers job. |
-| `retry_not_before` | ISO-8601 timestamp | On a job queued to wait (a retry or verify job): when it is due. It survives a restart. |
+| `retry_not_before` | ISO-8601 timestamp | On a Pending retry or verify job: when it is due. It survives a restart. |
 | `paused_by_schedule` | bool | Set when a schedule's stop time paused the job. That schedule's next start, or **Run now**, resumes it. |
 
 Retries cover files not yet on disk, not yet in a server's library, or on a Plex whose Plex Pass check didn't answer.
 They use `webhook_retry_count` and `webhook_retry_delay`, with at most 500 files per retry job. A job that publishes to
 replaced files also queues one verify job ("Verify: …"), unless `webhook_retry_count` is `0`. Only jobs for files a sender gave (webhooks and retries) queue one, not manual, Inspector or library jobs. A job that finishes with a
 failed read-back of a server warns `Couldn't check what N file(s) show on <server>`. A job where an online source's daily
-budget ran out warns once per source and queues no retry for it. The next run asks that source again.
+budget ran out warns once per source and queues no retry for it. The next job asks that source again.
 
 **Check servers** (`reconcile: true`, `source: "reconcile"`, named "Intro & Credits · Check servers") is created by
 `POST /api/markers/reconcile` and by a built-in daily job (04:30 by default) while Intro & Credits is on anywhere. It
@@ -612,7 +612,7 @@ Per-file outcomes, shown in the job's Files panel and progress breakdown:
 | `markers_waiting` | Waiting | A server hasn't indexed the file yet, or Plex didn't answer its Plex Pass check. |
 | `markers_none` | No markers found | No source found an intro or credits for this file, or nothing confirmed one. The server row's message gives the reason. |
 | `markers_no_owners` | No server with Intro & Credits on | No enabled server with Intro & Credits on holds this file. |
-| `skipped_file_not_found` | Not Found | The file isn't on disk. |
+| `skipped_file_not_found` | Not found | The file isn't on disk. |
 | `markers_skipped` | Skipped | Every server that owns this file can't take markers right now (see the [capability states](guides.md#troubleshooting-intro--credits)), or the file is a trailer or other extra (reason "Extras aren't checked for markers"). |
 | `failed` | Failed | Processing failed. |
 
@@ -657,9 +657,9 @@ All need the access token or a signed-in session. From a browser, `POST` and `DE
 | POST | `/api/markers/item/markers` | Save your own markers for one file, lock them and publish to every owning server. |
 | DELETE | `/api/markers/item/markers` | Unlock one or more marker types of one file. |
 | GET | `/api/markers/season` | Inspector Season view data for one episode's season. |
-| POST | `/api/markers/season/publish` | Queue an Intro & Credits job for the episodes of one episode's season. |
+| POST | `/api/markers/season/publish` | Start an Intro & Credits job for the episodes of one episode's season. |
 | GET | `/api/markers/sources/local` | Whether season audio matching and on-screen credit text can run in this container. |
-| POST | `/api/markers/reconcile` | Queue Intro & Credits · Check servers. |
+| POST | `/api/markers/reconcile` | Start Intro & Credits · Check servers. |
 
 The Edit tab's Install and Update buttons for Jellyfin and Emby call `POST /api/servers/{id}/install-plugin` (see
 [Servers endpoints](#multi-media-server-endpoints)).
@@ -721,11 +721,11 @@ item with several versions, asked for without `version_file`, opens the first ve
 | `evidence` | Rows, each with a `label`: a chapter's title, season audio's `"10/10"`, or `""`. |
 | `servers` | One row per owning server (below). |
 
-Each `servers` row has `current` (markers as read live), `published` (markers that are ours), `plan`, `plan_reason`,
+Each `servers` row has `current` (markers as read live), `published` (markers this app wrote), `plan`, `plan_reason`,
 `version_count` and, for a server whose state can't be read, `error` (the response still succeeds).
 
 - `plan` is `will_add`, `will_replace`, `will_remove`, `up_to_date`, `waiting`, `keeps_plex` (Plex's own detection replaced
-  ours and `on_plex_redetect` is `keep_plex`), `keeps_emby` (the same for Emby), `not_enabled`, `nothing_to_publish` or
+  this app's markers and `on_plex_redetect` is `keep_plex`), `keeps_emby` (the same for Emby), `not_enabled`, `nothing_to_publish` or
   `unknown`.
 - `plan_reason` names the types the server keeps, for example "Keeping Plex's credits". On Emby it can also say "Emby skips
   to the end of the file" when decided credits end before the file does.
@@ -744,7 +744,7 @@ isn't on this disk, `404` carries `{"error": "This version's file isn't on this 
 **Request:** `{"path"}`.
 
 **Response:** `202` with `{"job_id"}`: a HIGH-priority, forced, single-file job. When the file already has a re-detect
-queued or running, that job's id is returned instead. `400` when the path isn't a file inside a server library. `503` when
+pending or running, that job's id is returned instead. `400` when the path isn't a file inside a server library. `503` when
 the config directory isn't writable.
 
 #### POST /api/markers/item/markers
@@ -853,7 +853,7 @@ Reads this app's own marker data only. No server is contacted.
 Each episode has `path`, `name`, `episode` (`"E01"`), `known`, `duration_ms`, `intro` and `credits`
 (`{status, reason, marker, proposed}` as in `GET /api/markers/item`), `evidence` chips (`[{source, label}]`; only season
 audio has a `label`, for example `"10/10"`; markers already on servers are left out) and `servers` dots
-(`{server_id: {state, message}}`). `state` is `ok` (last publish wrote our markers), `none`, `waiting`, `failed`, `skipped`
+(`{server_id: {state, message}}`). `state` is `ok` (last publish wrote this app's markers), `none`, `waiting`, `failed`, `skipped`
 or `off` (Intro & Credits is off there, or this episode's library isn't selected or is excluded).
 
 `400` `{"error": "Path is not a file inside any server library"}` (also for a missing `path`) or
@@ -865,7 +865,7 @@ or `off` (Intro & Credits is off there, or this episode's library isn't selected
 
 **Response:** `202` with `{"job_id"}`: a NORMAL-priority, not forced job named `Intro & Credits: <show> · Season N` (or
 `· Specials`) for exactly the episodes `GET /api/markers/season` lists for that path. Decided episodes are sent to every
-server that doesn't show them yet. Undecided ones are checked again. While a Publish of the same episodes is queued or
+server that doesn't show them yet. Undecided ones are checked again. While a Publish of the same episodes is pending or
 running, its id is returned instead. For example `{"path": "/tv/Show/S01E02.mkv"}` in a flat `Show` folder that also holds
 `S02E01.mkv` queues "Intro & Credits: Show · Season 1" for `S01E01.mkv` and `S01E02.mkv` only.
 
@@ -893,7 +893,7 @@ for example `{"season_audio": {"available": true, "ffmpeg": "/usr/lib/jellyfin-f
 **Response:**
 
 - `202` `{"job_id": "…", "already_queued": false}` for a new Check servers job, or `{"job_id": "…", "already_queued": true}`
-  with the job already queued or running (plus `"paused": true` when that job is paused).
+  with the job already pending or running (plus `"paused": true` when that job is paused).
 - `200` `{"job_id": null, "reason": "Intro & Credits is off on every server"}`.
 - `400` `{"error": "The request body must be JSON"}`, `{"error": "The request body must be a JSON object"}` or
   `{"error": "priority must be 1, 2, 3, high, normal or low"}`.
@@ -943,7 +943,7 @@ File outcomes:
 
 ---
 
-## Path Mappings
+## Path mappings
 
 > [!IMPORTANT]
 > Add path mappings when your media server sees files at a different path than this container does. Without them the app
@@ -1255,9 +1255,9 @@ All use the normal session or access token authentication and are also available
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/worker-groups` | Saved groups, optimistic `revision`, app `timezone`, `limits`, detected `hardware`, `nodes` (each added node's id, name, state and reason, with its GPUs and CPU cores, for the device picker; never its address or key), current `capacity`, `warnings` and Pause all state. |
+| GET | `/api/worker-groups` | Saved groups, `revision`, app `timezone`, `limits`, detected `hardware`, `nodes` (each added node's id, name, state and reason, with its GPUs and CPU cores, for the device picker; never its address or key), current `capacity`, `warnings` and Pause all state. |
 | PUT | `/api/worker-groups` | Replace the complete group list with `{"groups":[...],"revision":N}`. `400` for an invalid configuration. `409` when another change advanced the revision: reload and reconcile before resubmitting. |
-| POST | `/api/worker-groups/{id}/scale` | Atomic saved adjustment: exactly `{"delta":1}`, `{"delta":-1}` or `{"enabled":true/false}`. `delta` works on single-member groups. On a group with several members it returns `409` (use the member route). `404` for an unknown group, `400` for an invalid action or capacity limit. |
+| POST | `/api/worker-groups/{id}/scale` | Change a saved count: exactly `{"delta":1}`, `{"delta":-1}` or `{"enabled":true/false}`. `delta` works on single-member groups. On a group with several members it returns `409` (use the member route). `404` for an unknown group, `400` for an invalid action or capacity limit. |
 | POST | `/api/worker-groups/{id}/members/{member_id}/scale` | Add or remove one worker on one device: exactly `{"delta":1}` or `{"delta":-1}`. `404` for an unknown group or member, `409` when the group is disabled, `400` outside 1-64 workers or past a capacity limit. |
 
 A group sent without `members` but with `resource`, `device`, `count` and `job_types` is read as one member. When `members` is also sent, a group-level field that disagrees with the only member is refused with `400`.
@@ -1346,13 +1346,13 @@ Worker availability never clears these holds.
 | GET | `/api/jobs` | List jobs (filtered, paged). |
 | POST | `/api/jobs` | Create a library job. |
 | GET | `/api/jobs/{id}` | Job details. `404` for an unknown id. |
-| GET | `/api/jobs/{id}/attempts` | Retry chain history for a chain-head job. |
+| GET | `/api/jobs/{id}/attempts` | Attempts of a retrying job. |
 | GET | `/api/jobs/{id}/file-list` | The job's first files, for its row on the Jobs page (`?limit=`, default 10, max 50): `{"files": [{"title", "name", "path"}], "total": N}`. The files it was given come first, then the files it has run. `404` for an unknown id. |
 | POST | `/api/jobs/{id}/cancel` | Cancel the job. |
 | POST | `/api/jobs/{id}/pause` | Pause this pending or running job, for all job kinds. Returns the job. `409` for a finished job, `404` for an unknown id. Doesn't change Pause all. |
 | POST | `/api/jobs/{id}/resume` | Remove this job's own pause. Returns the job plus `processing_paused`. A pause schedule can keep `paused` true. `409` for a finished job, `404` for an unknown id. |
 | POST | `/api/jobs/{id}/priority` | Change the priority. Body `{"priority": "high"\|"normal"\|"low"}` or `1`\|`2`\|`3`. Returns the job. An unrecognised value becomes Normal. |
-| POST | `/api/jobs/{id}/retry-now` | Skip the countdown to the next retry attempt of a retry-chain job. Returns `{"fired": true, "job_id", "retry_job_id"}`. `404` for an unknown job, `400` when the job isn't a retry-chain head, `409` when no retry is waiting. |
+| POST | `/api/jobs/{id}/retry-now` | Skip the countdown to the next retry attempt of a job that is retrying. Returns `{"fired": true, "job_id", "retry_job_id"}`. `404` for an unknown job, `400` when the job isn't retrying, `409` when no retry is waiting. |
 | DELETE | `/api/jobs/{id}` | Delete a finished job. `404` for an unknown or running job. |
 
 Priority `1` is high, `2` normal, `3` low. Jobs wait by priority, then by creation time. A job's `priority` field holds the
@@ -1373,7 +1373,7 @@ Optional query parameters:
 | `library_server_id` and `library_id` | An exact server and library pair. Send both or neither. |
 | `include_retry_attempts` | `1` includes the hidden per-attempt retry jobs. |
 
-- `active` is unfinished pending or running jobs, including paused jobs and retry heads. The Dashboard starts here.
+- `active` is unfinished pending or running jobs, including paused jobs and jobs that are retrying. The Dashboard starts here.
 - `paused` is pending or running jobs with their own pause, whatever Pause all says.
 - `chapter_warnings` is visible finished preview jobs whose saved publisher summaries report failed, waiting or incomplete
   chapters.
@@ -1465,9 +1465,9 @@ movie-year filters affect only movies and season filters only episodes. Added-da
 
 #### GET /api/jobs/{id}/attempts
 
-For the head job of a retry chain. Returns `{"chain_id", "attempts": [...], "max_attempts"}`. The first attempt is the
+For a job that is retrying. Returns `{"chain_id", "attempts": [...], "max_attempts"}`. The first attempt is the
 original job (`retry_attempt: 0`, `is_originating: true`), followed by each retry job in order. `404` when the job has no
-retry chain.
+retries.
 
 ### Schedules endpoints
 
@@ -1552,7 +1552,7 @@ kind listed runs each time the schedule starts. An unknown kind or an empty list
 `config.job_type` says which files the kinds run on:
 
 - `"full_library"` (default): the whole library.
-  - Each kind is queued as its own job in the schedule's libraries (`library_ids`). A kind that fails to start doesn't stop
+  - Each kind starts as its own job in the schedule's libraries (`library_ids`). A kind that fails to start doesn't stop
     the others.
   - Previews processes the items missing previews.
   - The config accepts the [media filters](#per-job-media-filters), which apply to every kind.
@@ -1565,8 +1565,8 @@ kind listed runs each time the schedule starts. An unknown kind or an empty list
 - `"recently_added"`: one Recently added scan instead. Needs `config.lookback_hours` (float, clamped to 0.25-720).
   - It scans items added within the lookback window (Plex `addedAt`, Emby and Jellyfin `DateCreated`), counted back from
     when the job was created. A job that waited for a slot, or restarted, still covers that window.
-  - Previews are generated only when `"previews"` is in `job_kinds`. The other kinds are queued as follow-ups for the files
-    found. With Previews off, the scan only lists the files and queues the follow-ups. Nothing found, nothing queued.
+  - Previews are generated only when `"previews"` is in `job_kinds`. The other kinds run as follow-up jobs for the files
+    found. With Previews off, the scan only lists the files and creates the follow-up jobs. Nothing found, nothing created.
   - The scan is one preview job with a Files-panel row per file, with the usual retry for files a server hasn't indexed
     yet.
   - When `library_id` is `null`, it scans the libraries selected in Settings (or every supported library when none are
@@ -1574,7 +1574,7 @@ kind listed runs each time the schedule starts. An unknown kind or an empty list
   - Works for Plex, Emby and Jellyfin.
 
 When a schedule starts (or `POST /api/schedules/{id}/run` is called), it first resumes every job its stop time paused
-and that its kinds still cover (a Recently added schedule always covers its scan job), and queues nothing that time. A
+and that its kinds still cover (a Recently added schedule always covers its scan job), and creates no jobs that time. A
 stop time pauses the schedule's jobs even when a job is already paused by hand. A resume by hand removes only the pause
 by hand. Deleting a schedule leaves its paused jobs paused and logs a warning naming each. So does a `PUT` that changes
 the kinds or `job_type` so that a start no longer resumes a job its stop time paused.
@@ -1593,7 +1593,7 @@ start and stop times.
 | GET | `/api/system/config` | Yes | Current configuration. |
 | GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `?server_id=` limits it to one server. `?url=&token=` lists a Plex server that isn't saved yet (setup wizard). |
 
-### Multi-Media-Server endpoints
+### Multi-media-server endpoints
 
 Per-server details are in [Multi-server](multi-server.md).
 
@@ -1618,7 +1618,7 @@ Per-server details are in [Multi-server](multi-server.md).
 | GET | `/api/servers/{id}/previews-readiness` | Readiness payload for every server type (below). Drives the Setup Health card. See the [Setup Health guide](guides/previews-readiness.md). |
 | POST | `/api/servers/{id}/install-plugin` | Jellyfin and Emby (`400` for Plex). Jellyfin: adds the Media Preview Bridge manifest URL to Jellyfin's plugin repositories, queues the package install and restarts Jellyfin. Returns `{ok, steps: [{step, ok, detail}], error}`. Emby: installs Media Preview Bridge for Emby from Emby's plugin catalog and restarts Emby. When the catalog doesn't list it, answers `ok: false, manual: true` (install the DLL by hand). Returns `{ok, steps, error, manual}`. |
 | POST | `/api/servers/{id}/uninstall-plugin` | Jellyfin only (`400` otherwise). Removes the Media Preview Bridge plugin (`404` from Jellyfin counts as already gone) and restarts Jellyfin. The repository URL stays. Same response shape as `/install-plugin`. |
-| POST | `/api/servers/{id}/plex-library-markers` | Plex only. Setup Health's **Turn on** for a library whose own *Intro markers* or *Credits markers* setting is off (Plex then hides every marker of that type there, ours included). Body `{"library_id": "2", "prefs": ["enableIntroMarkerGeneration", "enableCreditsMarkerGeneration"]}` (one or both). Sets them on for that library only. `400` for any other pref, a library outside the server's Intro & Credits selection, or a non-Plex server. Returns `{ok, library_id, prefs}` or `{ok: false, error}`. |
+| POST | `/api/servers/{id}/plex-library-markers` | Plex only. Setup Health's **Turn on** for a library whose own *Intro markers* or *Credits markers* setting is off (Plex then hides every marker of that type there, this app's included). Body `{"library_id": "2", "prefs": ["enableIntroMarkerGeneration", "enableCreditsMarkerGeneration"]}` (one or both). Sets them on for that library only. `400` for any other pref, a library outside the server's Intro & Credits selection, or a non-Plex server. Returns `{ok, library_id, prefs}` or `{ok: false, error}`. |
 | POST | `/api/servers/{id}/plex-marker-detection` | Plex only. Setup Health's **Set server-wide to Never**. Body `{"types": ["intro", "credits"]}` (one or both). Stops Plex's own detection for those types without hiding any marker. `400` for any other type, a non-Plex server, or a server with Intro & Credits off. Returns `{ok, types}` or `{ok: false, error}`. |
 | POST | `/api/servers/{id}/plex-scheduled-jobs` | Plex only. Setup Health's fix that sets Plex's scheduled jobs so new previews show without waiting for its maintenance window. The values come from Plex's current settings, not the request. Body `{}`. Returns `{ok, error}`. `409` when no Plex job is waiting on a maintenance window. `404` for an unknown server, `400` for a non-Plex server. |
 | POST | `/api/servers/{id}/plex-loudness-analysis` | Plex only. The recommended **Set to Never** fix, with a confirmation dialog in Setup Health. Body `{}`. Affects Plex's native analysis in every library, including music. Existing measurements are kept. Needs the loudness switch on, eligible selected video libraries, CPU loudness hours outside the pause schedule and a fresh successful writer-readiness check. `409` when the server is disabled, the selection is empty, no eligible CPU hours exist or the writer is unavailable. `400` for a non-Plex server or loudness off. `404` for an unknown server. Check `ok` in the response even on `200`, because Plex can refuse the update. |
@@ -1706,7 +1706,7 @@ the marker store), `in_library`, `known` (the marker store has it), `title` (fro
 | `previews` | One row per server holding the file. See below. |
 | `preview` | The row the frames are drawn from (the first BIF that is there, else trickplay). Its `interval_ms` is checked against the file's length: a BIF header that leaves the interval out, or differs from length ÷ frames by more than a quarter, gets length ÷ frames. |
 | `versions` | `[{path, label, current}]` when the server keeps several versions of the item on this disk. |
-| `job` | The queued or running job for this file (`id`, `kind`, `status`, `name`, `percent`), or `null`. |
+| `job` | The pending or running job for this file (`id`, `kind`, `status`, `name`, `percent`), or `null`. |
 | `loudness` | Per-server Plex audio measurements, read without starting analysis or changing metadata. See below. |
 
 Each `previews` row has `server_id`, `server_name`, `server_type`, `kind` (`bif` or `trickplay`), `path` (Plex's bundle BIF,
@@ -1746,8 +1746,8 @@ token or the `webhook_secret`, sent as an `X-Auth-Token` header, an `Authorizati
 Basic auth, or a `?token=` query parameter (for senders that can't set headers). They never need a CSRF token.
 
 Use `POST /api/webhooks/incoming` as the single URL for every server. It detects the sender (Plex, Emby, Jellyfin, Sonarr,
-Radarr, templated path). Use `POST /api/webhooks/server/{server_id}` when two servers share a path. The per-vendor URLs
-below keep working. See [Webhook configuration](multi-server.md#webhook-configuration-per-vendor) for each server type.
+Radarr, templated path). Use `POST /api/webhooks/server/{server_id}` when two servers share a path. The URLs for each server type
+below also work. See [Webhook configuration](multi-server.md#webhook-configuration-per-vendor) for each server type.
 
 #### Webhook delay parameter
 
@@ -1761,7 +1761,7 @@ Examples: `/api/webhooks/radarr?delay=30`, `/api/webhooks/incoming?token=YOUR_TO
 | Routes | How the wait works |
 |---|---|
 | `/radarr`, `/sonarr`, `/sportarr`, `/custom`, `/plex` | Each new file resets the batch's deadline, using that request's delay. The latest request sets the timer. A batch can wait at most the greater of 600 seconds and the longest delay accepted into it, counted from its first file. Late arrivals can get less than the full delay. Arrivals after the limit open a new batch. Ignored duplicates don't reset the deadline. |
-| `/incoming`, `/server/{server_id}` | Each resolved file version keeps its own job and deadline. The wait starts when the job is queued, after any server lookup needed to resolve the payload. Later arrivals don't reset other jobs' deadlines. Duplicate suppression still applies. |
+| `/incoming`, `/server/{server_id}` | Each resolved file version keeps its own job and deadline. The wait starts when the job is created, after any server lookup needed to resolve the payload. Later arrivals don't reset other jobs' deadlines. Duplicate suppression still applies. |
 
 Pending webhook deadlines survive a restart. Processing still honors Pause all and worker availability. **Fire now** skips
 the remaining wait. Automatic retries use their own retry backoff, and **Reprocess** starts without the batching delay.
@@ -1979,13 +1979,13 @@ Errors return a JSON object with an `error` message. Some add fields such as `re
 | `401` | Missing or invalid token: `{"error": "Authentication required"}`. |
 | `404` | Unknown job, schedule, server or other resource. |
 | `409` | The request conflicts with the current state, for example a stale worker-group `revision`. |
-| `429` | Rate limit hit (see [Rate Limiting](#rate-limiting)). |
+| `429` | Rate limit hit (see [Rate limiting](#rate-limiting)). |
 | `500` | Internal error. The app log has the details. |
 | `503` | The config folder isn't writable. |
 
 ---
 
-## WebSocket Events
+## WebSocket events
 
 The Dashboard uses Flask-SocketIO for live updates. The client connects to the `/jobs` namespace and must be signed in.
 
@@ -2059,13 +2059,13 @@ marked "No token needed".
 |---|---|---|
 | POST | `/api/jobs/manual` | **Process a file or folder.** `{"file_paths": ["/a.mkv", "/tv/Show"], "force_regenerate": false, "priority": 2, "server_id": "..."}`. Folders are expanded to the video files inside. Bypasses library scanning. Paths must be inside `MEDIA_ROOT`. `201` with the job. |
 | GET | `/api/media/search` | Backs the Process a file or folder search. `?q=` (at least 2 characters), optional `?server_id=` to scope to one server. Searches every enabled server and returns `{results: [{kind: "show"\|"movie"\|"episode", title, year, paths: [local container paths], child_count, servers: [{id, name, type}]}]}`. Shows resolve to their folders. The same item from several servers is merged into one row (union of paths and servers). |
-| POST | `/api/jobs/{id}/reprocess` | Run a finished job again with the same config: `201` with the new job (an Intro & Credits job keeps its schedule). `409` while it is pending or running. A Check servers job is queued like `POST /api/markers/reconcile` and answers the same way (`202` `{"job_id", "already_queued"}`). A Re-run turns Pause all off. The pause schedule still applies. |
+| POST | `/api/jobs/{id}/reprocess` | Run a finished job again with the same config: `201` with the new job (an Intro & Credits job keeps its schedule). `409` while it is pending or running. A Check servers job is queued like `POST /api/markers/reconcile` and answers the same way (`202` `{"job_id", "already_queued"}`). **Re-run job** turns Pause all off. The pause schedule still applies. |
 | POST | `/api/jobs/{id}/fire-webhook-now` | Skip the initial wait on a pending webhook job (source-specific batches and `/incoming` and `/server/{server_id}` jobs). `202` when dispatched, `404` when no pending webhook timer exists for the job. |
 | POST | `/api/jobs/chapter-warnings/dismiss` | Hide the Dashboard's chapter-issue banner for every job that raises it now. Jobs with chapter issues that finish later raise it again. Returns `{"dismissed": n}`, the number of jobs marked. |
 | GET | `/api/jobs/{id}/logs` | Paginated log stream: `?offset=&limit=` (limit at most 5000), or `?last=N` for the tail. |
 | GET | `/api/jobs/{id}/files` | Per-file outcomes, paginated with `?page=&per_page=` (`per_page` at most 500), with optional `?outcome=` and `?search=` filters. `?view=requested` lists the complete selected paths instead of recorded outcomes (search and pagination work). Requested paths don't mean processing completed. The outcome list holds at most 5000 rows. Past that, a `truncated` marker row appears and `progress.outcome` keeps the totals. |
 | POST | `/api/jobs/cancel-bulk` | Cancel several pending, paused or running jobs. Body `{"job_ids": ["..."]}` (1 to 500 ids, otherwise `400`). Finished and unknown jobs are skipped. Returns `{"cancelled": [ids], "skipped": [{"id": "...", "reason": "not_found" \| "not_active (<status>)"}]}`. |
-| POST | `/api/jobs/clear` | Delete finished jobs. Optional body `{"statuses": ["completed", "failed", "cancelled"]}` (default: all three), or `{"job_ids": ["..."]}` to delete only those jobs (not both). With `job_ids`, only finished jobs are removed. Others come back in `skipped`. Returns `{"success": true, "cleared": N}`. The `job_ids` form also returns `removed` (ids deleted, including finished retry rows of a cleared chain head) and `skipped` (`[{"id": "...", "reason": "not_found" \| "not_finished (<status>)" \| "retry_in_progress"}]`). |
+| POST | `/api/jobs/clear` | Delete finished jobs. Optional body `{"statuses": ["completed", "failed", "cancelled"]}` (default: all three), or `{"job_ids": ["..."]}` to delete only those jobs (not both). With `job_ids`, only finished jobs are removed. Others come back in `skipped`. Returns `{"success": true, "cleared": N}`. The `job_ids` form also returns `removed` (ids deleted, including finished retry rows of a cleared job) and `skipped` (`[{"id": "...", "reason": "not_found" \| "not_finished (<status>)" \| "retry_in_progress"}]`). |
 | GET | `/api/jobs/stats` | Counts of visible jobs: `total`, `pending`, `running`, `completed`, `failed`, `cancelled`. Retry attempts aren't counted separately. |
 | GET | `/api/jobs/workers` | Current worker snapshot: type, state, current item, `group_id`, `group_name`, `group_resource`, `retiring`, and for a node's worker `node` (`{"id", "name"}`), `node_state` and `node_cause` (why an offline node is offline, for example `restarting` or `rate_limited`). `node` is `null` for this app's own workers. Busy workers include their `job_id` and `current_file`. `job_kind` and `paused` reflect that job's current state. Idle workers have no job or file. Pause all is separate. |
 | POST | `/api/workers/add` and `/api/workers/remove` | Scale by type: `{"worker_type":"CPU"\|"GPU","count":N,"group_id":"..."}`. Changes a saved group. Leave out `group_id` only when exactly one group matches the resource. An ambiguous selection returns `409`. Busy workers that are removed finish their current file. |
@@ -2101,7 +2101,7 @@ The Library Health page (`/library-health`) uses these routes.
 | GET | `/api/settings/backups` | List the backups of each config file (`settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`). |
 | POST | `/api/settings/backups/restore` | Restore a backup of one config file. Body `{"file": "settings.json", "backup": "<filename from the list>"}`. Without `backup` the newest is restored. The current file is backed up first. A backup that can't be read, or one a newer version saved, is refused with `409` and nothing changes. |
 
-### Servers (beyond [Multi-Media-Server endpoints](#multi-media-server-endpoints))
+### Servers (beyond [Multi-media-server endpoints](#multi-media-server-endpoints))
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -2153,7 +2153,7 @@ The Library Health page (`/library-health`) uses these routes.
 
 ---
 
-## Rate Limiting
+## Rate limiting
 
 Only these endpoints are limited, per client address:
 

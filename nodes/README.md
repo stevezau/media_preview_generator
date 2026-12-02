@@ -84,7 +84,7 @@ Run it beside Plex, with Plex's config folder mounted.
 - Plex in Docker, or on Linux, Unraid or a NAS: use the container in [`plex-db/`](plex-db/).
 - Plex installed on Windows: use the Windows program in [`windows/`](windows/).
 
-It only has to be new enough, not match the app's version. The app says when it needs an update.
+Its version doesn't have to match the app's. The app says when it needs an update.
 
 Then add it in the app: **Settings → Nodes → Add node**, with its address and key. After that, choose it for your
 Plex server under **Servers → your Plex → Edit → Connection → Plex database**.

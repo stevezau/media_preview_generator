@@ -2797,7 +2797,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
     }
     BOTH_REASON = (
         'Plex\'s "Intro markers" and "Credits markers" are off for this library, and Plex then hides every skip '
-        "marker in it, ours included."
+        "marker in it, this app's included."
     )
     BOTH_NOTE = (
         "Don't want Plex detecting intros itself? Set Plex's server-wide \"Generate intro video markers\" and "
@@ -2862,14 +2862,14 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
                 "1",
                 {"type": "movie", "intro": None, "credits": False},
                 'Plex\'s "Credits markers" is off for this library, and Plex then hides every credits marker in it, '
-                "ours included.",
+                "this app's included.",
                 [CREDITS],
             ),
             (
                 "2",
                 {"type": "show", "intro": False, "credits": True},
                 'Plex\'s "Intro markers" is off for this library, and Plex then hides every intro marker in it, '
-                "ours included.",
+                "this app's included.",
                 [INTRO],
             ),
         ],

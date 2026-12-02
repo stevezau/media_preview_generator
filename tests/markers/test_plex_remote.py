@@ -277,7 +277,7 @@ class TestCodec:
             (PublishError("no state"), PublishError, None),
             # The agent's write gave up on Plex's busy database: the app's job retries it minutes later.
             (
-                DatabaseBusyError("Plex's database was busy (held by another program) for 121 s; trying again on the next run",
+                DatabaseBusyError("Plex's database was busy (held by another program) for 121 s; trying again on the next job",
                                   state=Capability.UNREACHABLE),
                 DatabaseBusyError,
                 Capability.UNREACHABLE,

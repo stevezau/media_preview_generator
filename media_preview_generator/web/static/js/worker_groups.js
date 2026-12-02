@@ -589,7 +589,7 @@
 
     const CAPABILITIES = [
         ['previews', 'film', 'Previews', 'previews'],
-        ['intro_credits', 'skip-forward', 'Intro & credits', 'intro'],
+        ['intro_credits', 'skip-forward', 'Intro & Credits', 'intro'],
         ['loudness', 'soundwave', 'Plex loudness', 'loud'],
     ];
 
@@ -1016,7 +1016,7 @@
                     <button type="button" data-step="1" aria-label="One more worker" ${member.count >= limit ? 'disabled' : ''}><i class="bi bi-plus" aria-hidden="true"></i></button></div></div>
                 <button type="button" class="rm" data-remove-member aria-label="Remove ${escapeHtml(label)} from this group" title="Remove device"><i class="bi bi-trash" aria-hidden="true"></i></button>
             </div>
-            <div class="mrow-jobs"><span class="lbl">Jobs${infoIcon('jobs', 'Task types this device may run. A type that no device allows waits in the queue.')}</span>${jobChips(member)}</div>
+            <div class="mrow-jobs"><span class="lbl">Jobs${infoIcon('jobs', 'Task types this device may run. Files of a type that no device allows stay Pending.')}</span>${jobChips(member)}</div>
             <div class="msgs" data-msgs>${messageMarkup(issues)}</div>
         </div>`;
     }
@@ -1250,7 +1250,7 @@
                         const focusLinked = () => requestAnimationFrame(() => requestAnimationFrame(() => focusEditor(id)));
                         if (document.readyState === 'complete') focusLinked();
                         else window.addEventListener('load', focusLinked, { once: true });
-                    } else message('That worker group no longer exists. Choose a group below or add one.', true);
+                    } else message('That worker group doesn\'t exist. Choose a group below or add one.', true);
                 }
             } catch (error) {
                 if (!snapshot) {

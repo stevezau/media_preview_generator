@@ -482,7 +482,7 @@ class TestAnotherJobsRunOfTheFile:
     """A worker whose file another job's worker is running (the file run lock): how long it waits and how it gives the
     file back. The holder is a real worker run whose detector blocks until the test lets it go."""
 
-    NEXT_RUN_ROW = "Another Intro & Credits job is running this file; trying again on the next run"
+    NEXT_RUN_ROW = "Another Intro & Credits job is running this file; trying again on the next job"
     RETRY_ROW = "Another Intro & Credits job is running this file; this job tries again in a few minutes"
 
     @pytest.fixture

@@ -124,7 +124,7 @@ function updateScheduleTeaser() {
         block =
             '<div class="dash-sched is-empty">' +
             '<span class="dash-sched-ico"><i class="bi bi-clock-history" aria-hidden="true"></i></span>' +
-            '<div class="dash-sched-text"><div class="dash-sched-label">Next schedule</div><div class="dash-sched-name">No upcoming runs</div></div>' +
+            '<div class="dash-sched-text"><div class="dash-sched-label">Next schedule</div><div class="dash-sched-name">No upcoming jobs</div></div>' +
             '<a href="/automation#schedules" class="ibtn" aria-label="Manage schedules" title="Manage schedules"><i class="bi bi-sliders" aria-hidden="true"></i></a>' +
             '</div>';
     }

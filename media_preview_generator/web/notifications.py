@@ -331,8 +331,8 @@ def _build_deprecated_image_notification() -> dict[str, Any] | None:
 
     body = (
         f"<p class='mb-1'>You're running the Docker image "
-        f"<code>{DEPRECATED_IMAGE_NAME}</code>. It no longer receives updates and has moved to "
-        f"<code>{CANONICAL_IMAGE_NAME}</code>.</p>"
+        f"<code>{DEPRECATED_IMAGE_NAME}</code>. It gets no updates. Use "
+        f"<code>{CANONICAL_IMAGE_NAME}</code> instead.</p>"
         f"<p class='mb-0'>Change the <code>image:</code> line in your compose file to "
         f"<code>{CANONICAL_IMAGE_NAME}</code>, then run "
         f"<code>docker compose pull &amp;&amp; docker compose up -d</code>. Your volumes and settings stay "
@@ -341,7 +341,7 @@ def _build_deprecated_image_notification() -> dict[str, Any] | None:
     return {
         "id": DEPRECATED_IMAGE_ID,
         "severity": "warning",
-        "title": "Your Docker image is no longer updated",
+        "title": "Your Docker image gets no updates",
         "body_html": body,
         "dismissable": True,
         "source": "image_deprecation",

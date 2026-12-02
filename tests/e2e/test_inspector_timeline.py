@@ -116,7 +116,7 @@ class TestCheckedFilm:
         assert jellyfin.get_attribute("aria-label") == "Jellyfin: This app · Credits 2:09:25 → end"
         assert jellyfin.get_attribute("title") == "Jellyfin: This app · Credits 2:09:25 → end"
         # The legend stays.
-        expect(authed_page.locator("#inspTimeline .insp-legend-item")).to_have_text(["ours", "a server's own"])
+        expect(authed_page.locator("#inspTimeline .insp-legend-item")).to_have_text(["this app", "a server's own"])
         # Opened on our credits: the strip's centre is the credits' start, with its flag and Plex's beside it.
         expect(authed_page.locator("#inspNow")).to_have_text("2:09:26")
         expect(authed_page.locator("#inspFrameText")).to_have_text("thumbnail 3,884 of 4,089 · one every 2 s")
@@ -270,7 +270,7 @@ class TestCheckedFilm:
         # How to move around the strip is the ⓘ's detail (the app-wide ⓘ rule keeps the hover to what it is).
         icon.click()
         expect(authed_page.locator("#globalInfoBody")).to_have_text(
-            "Scroll or drag the strip, or click or drag along the bar above it to jump. Click a frame to see it large.",
+            "Drag the bar or the strip to jump. Click a thumbnail to enlarge it.",
             timeout=5000,
         )
 
@@ -403,7 +403,7 @@ class TestNotChecked:
         expect(card.locator(".insp-card-heading")).to_have_text("Not checked yet")
         expect(card.locator(".insp-notchecked-text")).to_have_text(
             "Plex shows 2 credits markers of its own today, drawn in grey on the timeline. Checking the film decides "
-            "ours. With “Keep Plex's markers” on, Plex keeps its own either way."
+            "this app's markers. With “Keep Plex's markers” on, Plex keeps its own either way."
         )
         expect(authed_page.locator("#inspEvidence")).to_have_count(0)
         expect(authed_page.locator("#inspServersPill")).to_have_text("Not checked yet")
@@ -616,7 +616,7 @@ class TestLengthUnknown:
         expect(times.nth(0)).to_have_text("Frame 1")
         expect(times.nth(1)).to_have_text("Frame 2")
         first = authed_page.locator("#inspStrip .insp-tl-frame[data-index='0']")
-        expect(first.get_by_role("button", name="See frame 1 large")).to_be_visible()
+        expect(first.get_by_role("button", name="Enlarge thumbnail 1")).to_be_visible()
         expect(first.locator("img")).to_have_attribute("src", re.compile(r"^/api/bif/trickplay/frame\?.*&index=0&"))
         # No times, so nothing that needs one: no rows, edge lines, jump chips or time axis, and no Adjust.
         expect(authed_page.locator("#inspStrip .insp-lane")).to_have_count(0)

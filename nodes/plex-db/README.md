@@ -210,7 +210,7 @@ update them one at a time. Update the node first: a newer node still speaks the 
 An optional field added to a request doesn't change the protocol: an older node ignores it and behaves as before.
 The node supports the file limits carried by a write (`limits`, the file's duration). With them
 "Keep Plex's" drops a Plex marker that can't be right for the file, such as credits that start after it ends, and
-writes ours.
+writes the app's own.
 
 Item reads include `stale_types` (the types whose markers Plex made for
 an earlier file at the path, from `taggings.created_at`, `media_parts.updated_at` and the parts' `pv:` records) and

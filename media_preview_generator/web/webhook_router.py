@@ -192,7 +192,7 @@ def _match_registry_server(
             # or use the per-server fallback URL ``/api/webhooks/server/<id>``.
             logger.warning(
                 "Two or more configured {} servers share the same server identity ({!r}, {} matches). "
-                "This app can't tell which one this webhook came from, so it is dropped. Either re-install one "
+                "This app can't tell which one this webhook came from, so it ignored it. Either re-install one "
                 "server so it has a fresh identity, or point each server at its own URL '/api/webhooks/server/<server_id>' "
                 "(found on the Servers page).",
                 kind,
@@ -415,7 +415,7 @@ def webhook_incoming():
     if kind == "unknown":
         # Body parsed but didn't match any vendor signature — caller error.
         logger.warning(
-            "Webhook from {} (Content-Type={}) parsed OK but didn't match any known vendor shape "
+            "Webhook from {} (Content-Type={}) parsed OK but didn't match any known server type "
             '(Plex / Emby / Jellyfin / Sonarr / Radarr / generic \'{{"path": "..."}}\'). '
             "If you're using a custom integration, post a JSON body with a top-level 'path' field.",
             request.remote_addr,
@@ -625,21 +625,21 @@ def _create_webhook_job(
             "status": "ignored_duplicate",
             "kind": kind,
             "canonical_path": canonical_path,
-            "message": "Already queued: a recent webhook for this file started a job.",
+            "message": "Skipped: a recent webhook for this file already started a job.",
         }
     if not job_id:
         return {
             "status": "ignored",
             "kind": kind,
             "canonical_path": canonical_path,
-            "message": "Nothing queued: no feature is on for this file's library, or no library holds it.",
+            "message": "No job created: no feature is on for this file's library, or no library holds it.",
         }
     return {
         "status": "queued",
         "kind": kind,
         "canonical_path": canonical_path,
         "job_id": job_id,
-        "message": f"Job {job_id[:8]} queued for {canonical_path}",
+        "message": f"Job {job_id[:8]} created for {canonical_path}",
     }
 
 

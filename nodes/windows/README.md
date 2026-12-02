@@ -108,7 +108,7 @@ Stop Plex, then in PowerShell:
 from its own record, also when you installed with `-PlexConfigDir`. What it restores and what it leaves alone is in
 [Undoing it](../../docs/plex-loudness-normalization.md#undoing-it).
 
-## Why it starts at logon or with a task, not as a Windows service
+## Why it runs as your user
 
 The node has to run as the same Windows user as Plex, because Plex's database files belong to that user. The standard Plex install runs at that user's logon, so by default the node does too. A per-user logon entry needs no administrator rights and can't reach anything that user can't.
 

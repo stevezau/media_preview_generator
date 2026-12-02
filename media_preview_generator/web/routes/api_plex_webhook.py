@@ -351,7 +351,7 @@ def plex_webhook_unregister():
         except pwh.PlexWebhookError as exc:
             logger.warning(
                 "Could not remove the Plex webhook registration on plex.tv ({}). "
-                "Plex may keep firing webhooks at us until you remove the entry manually at "
+                "Plex may keep sending webhooks to this app until you remove the entry manually at "
                 "https://app.plex.tv/desktop#!/account → Webhooks. "
                 "Check your Plex token is still valid for this server.",
                 exc,

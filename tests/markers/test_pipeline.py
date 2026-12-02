@@ -4071,7 +4071,7 @@ class TestReadBackVerify:
                 set(),
                 True,
                 ServerStatus.WRITTEN,
-                "Cleared our markers from this server; keeping Plex's credits",
+                "Cleared this app's markers from this server; keeping Plex's credits",
             ),
             ({T.INTRO, T.CREDITS}, set(), False, ServerStatus.UP_TO_DATE, "Keeping Plex's intro and credits"),
             (
@@ -4079,7 +4079,7 @@ class TestReadBackVerify:
                 set(),
                 True,
                 ServerStatus.WRITTEN,
-                "Cleared our markers from this server; keeping Plex's intro and credits",
+                "Cleared this app's markers from this server; keeping Plex's intro and credits",
             ),
             (set(), {T.INTRO, T.CREDITS}, True, ServerStatus.WRITTEN, "2 marker(s)"),
         ],
@@ -4192,7 +4192,7 @@ class TestReadBackVerify:
         _run(_ctx(store, reg), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         off = {"sources": [{"id": "theintrodb", "enabled": True}], "detect": {"intro": False, "credits": False}}
         cleared, _ = _run(_ctx(store, reg, settings_raw=off), media, {"plex-1": plex})
-        assert cleared.publisher_rows[0]["message"] == "Cleared our markers from this server"
+        assert cleared.publisher_rows[0]["message"] == "Cleared this app's markers from this server"
         again, _ = _run(_ctx(store, reg, settings_raw=off), media, {"plex-1": plex})
         assert again.publisher_rows[0]["status"] == ServerStatus.UP_TO_DATE.value
         plex.shows.assert_not_called()  # the item record holds nothing of ours to look for

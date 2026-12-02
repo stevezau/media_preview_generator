@@ -81,7 +81,7 @@ class TestQuickActions:
         tile = authed_page.locator("#quickRunNextSchedule")
         expect(tile).to_contain_text("Run Nightly scan now")
         tile.click()
-        expect(authed_page.locator(".toast", has_text="queued")).to_be_visible()
+        expect(authed_page.locator(".toast", has_text="Its job will appear on the Dashboard.")).to_be_visible()
         assert runs == [("POST", "schedules/soon/run")]
 
     def test_run_next_schedule_failure_shows_an_error_toast(self, authed_page: Page, app_url: str) -> None:

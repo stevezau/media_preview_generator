@@ -516,7 +516,7 @@ class EmbyServer(EmbyApiClient):
         except Exception as exc:
             logger.warning(
                 "Could not load Emby library settings for health check on {!r}: {}. "
-                "The health-check panel will report 'unknown' until the server is reachable again.",
+                "Setup Health will report 'unknown' until the server is reachable again.",
                 self.name,
                 exc,
             )

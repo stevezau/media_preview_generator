@@ -1297,8 +1297,8 @@ class ScheduleManager:
             if not is_retired_check_servers_config(sched.get("config")):
                 continue
             logger.warning(
-                "Deleted schedule {!r} ({}): Check servers is automatic now and runs daily whenever Intro & Credits is "
-                "on, so it no longer needs a schedule.",
+                "Deleted schedule {!r} ({}): Check servers runs daily on its own whenever Intro & Credits is "
+                "on, so it needs no schedule.",
                 sched.get("name") or sched_id,
                 sched_id,
             )

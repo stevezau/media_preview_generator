@@ -2165,7 +2165,7 @@ def _process_canonical_path_previews(
         generation_lock = cache.generation_lock(canonical_path)
         while not generation_lock.acquire(timeout=0.5):
             if cancel_check and cancel_check():
-                raise CancellationError("Cancelled while waiting for another run on the same file")
+                raise CancellationError("Cancelled while waiting for another job on the same file")
 
     try:
         if generation_lock is not None and not regenerate:
@@ -2189,7 +2189,7 @@ def _process_canonical_path_previews(
                 )
 
         if not cache_hit and use_frame_cache and not regenerate and len(publishers) > 1:
-            _phase("Looking for sibling BIF to reuse…")
+            _phase("Looking for another server's preview to reuse…")
             # Cross-server BIF reuse: if another publisher (typically
             # Plex) already has a fresh BIF for this canonical_path,
             # unpack it into the frame cache instead of re-running
@@ -2228,7 +2228,7 @@ def _process_canonical_path_previews(
                     source_fingerprint=source_fingerprint,
                 )
                 slot_emptied = False
-                _phase("Reusing sibling BIF")
+                _phase("Reusing another server's preview")
                 logger.info(
                     "Reusing frames from an existing preview file for {} ({} frames, no FFmpeg)",
                     canonical_path,
@@ -2254,11 +2254,12 @@ def _process_canonical_path_previews(
             # server.name (line ~685). Here we identify the source config view.
             _server_tag = getattr(config, "server_display_name", None) or "shared"
             logger.info(
-                "{}: starting FFmpeg on {} ({}) using {}",
+                "{}: starting FFmpeg on {} ({}) using {} (frames in {})",
                 canonical_path,
                 gpu or "the CPU",
                 _server_tag,
                 gpu_device_path or "no device",
+                tmp_path,
             )
             # A remote worker's frames come from its node; everything around them stays here.
             extract = remote_ops.generate_images if executor.current_placement() else generate_images
@@ -2451,7 +2452,7 @@ def _process_canonical_path_previews(
             # server got the BIF and which didn't?" can scan the log
             # by canonical_path. ``output`` makes the destination
             # explicit on the same line — no need to cross-reference
-            # the preceding "Generated BIF file:" line.
+            # the preceding "Wrote preview file" line.
             log_fn = logger.info if outcome.status in _PUBLISHED_LIKE_STATUSES else logger.warning
             if outcome.status in (
                 PublisherStatus.SKIPPED_OUTPUT_EXISTS,

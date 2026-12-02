@@ -164,7 +164,7 @@ class TestSchema:
             validate_worker_groups([group("g", member("a", "gpu", None, node="storage"))], nodes=NODES)
 
     def test_loudness_on_a_node_gpu_is_refused_and_on_a_node_cpu_is_allowed(self):
-        with pytest.raises(ValueError, match=r"storage · cuda:0\): Plex loudness requires CPU"):
+        with pytest.raises(ValueError, match=r"storage · cuda:0\): loudness analysis on Plex needs CPU"):
             validate_worker_groups(
                 [group("g", member("a", "gpu", "cuda:0", kinds=["loudness"], node="storage"))], nodes=NODES
             )

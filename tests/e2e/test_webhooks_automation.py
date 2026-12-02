@@ -29,7 +29,7 @@ class TestAutomationCopy:
         authed_page.wait_for_load_state("domcontentloaded")
         # New trimmed copy.
         expect(authed_page.locator("#section-webhooks-overview")).to_contain_text(
-            "Webhooks generate previews automatically"
+            "Webhooks start jobs automatically when new media lands"
         )
 
 

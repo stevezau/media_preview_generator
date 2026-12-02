@@ -1424,7 +1424,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # server. Per-server outcome counters in ``outcome``
                     # carry the precise breakdown \u2014 this row is the
                     # job-level summary line.
-                    generic_detail = "file may not be scanned yet, or path mappings in Settings may need adjusting"
+                    generic_detail = "file may not be scanned yet, or the server's path mappings (Edit server, Path mappings tab) may need adjusting"
                     # Legacy fallback: when ``path_hint_map`` isn't
                     # populated (older payloads, single-path callers
                     # that didn't bother building a map), fall back to
@@ -2165,7 +2165,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
         except Exception as e:
             logger.exception(
                 "Job {} failed with an unexpected error. "
-                "The job is marked failed in the Jobs page; you can re-run it from there once the cause "
+                "The job is marked failed on the Dashboard; you can re-run it from there once the cause "
                 "is fixed. The full traceback is included above; if the cause isn't obvious, please open "
                 "a GitHub issue with these lines.",
                 job_id,

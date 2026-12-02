@@ -214,7 +214,7 @@ def api_login():
         start_signed_in_session()
         return jsonify({"success": True})
 
-    return jsonify({"success": False, "error": "Invalid token"}), 401
+    return jsonify({"success": False, "error": "Invalid access token"}), 401
 
 
 @api.route("/auth/logout", methods=["POST"])
@@ -257,9 +257,9 @@ def api_set_token():
             {
                 "success": False,
                 "error": (
-                    "The token is currently set by the WEB_AUTH_TOKEN environment variable. "
+                    "The access token is currently set by the WEB_AUTH_TOKEN environment variable. "
                     "Remove that variable from your docker-compose / docker run command and restart "
-                    "the container before setting a custom token from the UI."
+                    "the container before setting a custom access token from the UI."
                 ),
             }
         ), 409
@@ -269,9 +269,9 @@ def api_set_token():
     confirm_token = str(data.get("confirm_token") or "").strip()
 
     if not new_token:
-        return jsonify({"success": False, "error": "Token is required."}), 400
+        return jsonify({"success": False, "error": "Access token is required."}), 400
     if new_token != confirm_token:
-        return jsonify({"success": False, "error": "Tokens do not match."}), 400
+        return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
     result = set_auth_token(new_token)
     if not result.get("success"):
@@ -542,7 +542,7 @@ def get_jobs() -> Any:
             "The traceback above identifies the cause; if it persists, please open a GitHub issue "
             "with these lines."
         )
-        return jsonify({"error": "Failed to retrieve jobs", "jobs": []}), 500
+        return jsonify({"error": "Couldn't load jobs", "jobs": []}), 500
 
 
 @api.route("/jobs/<job_id>")
@@ -1360,7 +1360,7 @@ def retry_now(job_id):
     # countdown until then, so stop the countdown on the head now.
     job_manager.update_progress(job_id, current_item="Retrying now", retry_eta=None)
 
-    job_manager.add_log(job_id, "INFO - Retry forced by operator (Retry now)")
+    job_manager.add_log(job_id, "INFO - Retry started by you (Retry now)")
     return jsonify({"fired": True, "job_id": job_id, "retry_job_id": pending_child.id})
 
 
@@ -1411,7 +1411,7 @@ def fire_webhook_now(job_id):
         # cancel. Return 404 so the frontend re-fetches.
         return jsonify({"error": "Batch already fired"}), 404
 
-    job_manager.add_log(job_id, "INFO - Webhook batch fired by operator (Fire now)")
+    job_manager.add_log(job_id, "INFO - Webhook batch started by you (Fire now)")
     return jsonify({"fired": True, "job_id": job_id, "debounce_key": debounce_key}), 202
 
 
@@ -1993,7 +1993,7 @@ def get_worker_statuses():
             "actual job processing is unaffected. "
             "The traceback above identifies the cause."
         )
-        return jsonify({"error": "Failed to retrieve worker statuses", "workers": []}), 500
+        return jsonify({"error": "Couldn't load worker statuses", "workers": []}), 500
 
 
 def _get_dispatcher_worker_statuses():
@@ -2366,4 +2366,4 @@ def get_job_stats():
             "running jobs are unaffected. "
             "The traceback above identifies the cause."
         )
-        return jsonify({"error": "Failed to retrieve job statistics"}), 500
+        return jsonify({"error": "Couldn't load job statistics"}), 500

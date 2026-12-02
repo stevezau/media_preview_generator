@@ -7,7 +7,7 @@ Lets [Media Preview Generator](https://github.com/stevezau/media_preview_generat
 Needs Jellyfin 10.11 or 12.0.
 
 1. In Jellyfin, go to Dashboard → Plugins → Repositories and click **+**. Add `https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json`.
-2. Go to Catalogue and install **Media Preview Bridge**.
+2. Go to Catalog and install **Media Preview Bridge**.
 3. Restart Jellyfin.
 
 ## Why it exists
@@ -81,9 +81,9 @@ Set these on each library whose trickplay comes from this plugin. Setup Health i
 ## Compatibility
 
 - Jellyfin 10.11.x: build `10.11.x.y`, .NET 9, compiled against `Jellyfin.Controller` 10.11.0.
-- Jellyfin 12.0.x: build `12.0.x.y`, .NET 10, compiled against `Jellyfin.Controller` 12.0.0. Jellyfin 12 added a required method to segment providers, so the 10.11 build can't serve markers there.
+- Jellyfin 12.0.x: build `12.0.x.y`, .NET 10, compiled against `Jellyfin.Controller` 12.0.0. Jellyfin 12 segment providers need a method the 10.11 build lacks, so the 10.11 build can't serve markers there.
 
-The catalogue lists both builds with their `targetAbi`, and Jellyfin installs the one that matches the server. The plugin has no settings page.
+The catalog lists both builds with their `targetAbi`, and Jellyfin installs the one that matches the server. The plugin has no settings page.
 
 To build it yourself, see [CONTRIBUTING.md](../CONTRIBUTING.md#building-the-jellyfin-plugin-locally). `<jellyfin-config>` is wherever Jellyfin stores its config:
 

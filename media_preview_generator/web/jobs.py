@@ -249,8 +249,8 @@ def _synthesize_retry_chain_log_lines(job: "Job") -> list[str]:
 
     lines = [
         f"[{started_ts}] INFO - Retry-chain summary row for '{basename}'.",
-        f"[{started_ts}] INFO - Each attempt below is a real Job with its own log "
-        "(open it from the Jobs panel for line-by-line dispatch output).",
+        f"[{started_ts}] INFO - Each attempt below is its own job with its own log "
+        "(open it from the Dashboard for line-by-line dispatch output).",
         f"[{started_ts}] INFO - Source path: {canonical}",
         f"[{started_ts}] INFO - Chain status: {status_text}",
         f"[{started_ts}] INFO - Attempt: {attempt} of {max_attempts}",
@@ -259,10 +259,10 @@ def _synthesize_retry_chain_log_lines(job: "Job") -> list[str]:
 
     child_ids = list(cfg.get("child_job_ids") or [])
     if child_ids:
-        lines.append(f"[{started_ts}] INFO - Per-attempt Job IDs (newest last): " + ", ".join(child_ids))
+        lines.append(f"[{started_ts}] INFO - Per-attempt job IDs (newest last): " + ", ".join(child_ids))
     else:
         lines.append(
-            f"[{started_ts}] INFO - No per-attempt Jobs recorded yet: the first firing will spawn one and link it here."
+            f"[{started_ts}] INFO - No per-attempt jobs recorded yet: the first firing will spawn one and link it here."
         )
 
     if job.progress and job.progress.retry_eta:
@@ -912,7 +912,7 @@ class JobManager:
             logger.warning(
                 "Could not create the job-logs directory at {} ({}: {}). "
                 "Jobs will still run, but per-job log lines won't be saved to disk: "
-                "they'll only show in the live Job Detail page while the job is running. "
+                "they'll only show in Job details while the job is running. "
                 "Check the config directory is writable (Docker: confirm volume mount permissions and PUID/PGID).",
                 self._job_logs_dir,
                 type(e).__name__,
@@ -1045,7 +1045,7 @@ class JobManager:
                 logger.warning(
                     "Job {} was still running when the app last shut down: marking it as failed. "
                     "If auto-requeue-on-restart is enabled (Settings → Processing options → Restart recovery), it will be revived shortly; "
-                    "otherwise re-run it from the Jobs page when you're ready.",
+                    "otherwise re-run it from the Dashboard when you're ready.",
                     job.id,
                 )
                 job.status = JobStatus.FAILED
@@ -1081,8 +1081,7 @@ class JobManager:
         # show them on first boot of the new code.
         if legacy_retry_ids and self._storage is not None:
             logger.info(
-                "Dropping {} legacy retry-<hash> Job row(s) from previous schema "
-                "(chain rewrite: chain is now the originating dispatch's UUID).",
+                "Dropping {} stale retry job row(s) saved in an old format. Nothing else is affected.",
                 len(legacy_retry_ids),
             )
             for legacy_id in legacy_retry_ids:

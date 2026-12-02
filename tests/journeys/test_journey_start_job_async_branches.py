@@ -2455,7 +2455,7 @@ class TestFilesNotFoundBesideSuccesses:
             finished = jm.get_job(job.id)
 
         assert finished.status is JobStatus.FAILED
-        assert finished.error == "6 of 6 items skipped (file not found locally) — check path mapping configuration"
+        assert finished.error == "6 of 6 items skipped (file not found locally): check path mapping configuration"
 
 
 @pytest.mark.parametrize(
@@ -3160,7 +3160,7 @@ class TestAFileThatFailedIsAFailureNotAFileNoServerFound:
         )
         assert rows and all(r["outcome"] == "unresolved_vendor" for r in rows), rows
         assert rows[-1]["reason"].startswith(
-            f"Not found on any configured media server — Webhook sent '{path}' but no configured library matches it."
+            f"Not found on any configured media server: Webhook sent '{path}' but no configured library matches it."
         )
         assert "Add the webhook's path root (e.g. '/downloads')" in rows[-1]["reason"]
         assert retries[0].config["retry_reason"]["unresolved"] == 1
