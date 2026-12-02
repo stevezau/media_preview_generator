@@ -566,11 +566,9 @@ def _credits_text_lines() -> list[str]:
 
 
 @api.route("/system/vulkan")
+@setup_or_auth_required
 def get_vulkan():
-    """Return container Vulkan device info and warn if misconfigured for DV5.
-
-    No authentication required — Vulkan device info is not sensitive.
-    """
+    """Return container Vulkan device info and warn if misconfigured for DV5."""
     return jsonify(_get_vulkan_info())
 
 
