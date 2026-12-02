@@ -76,6 +76,17 @@ _share_werkzeug_url_builders()
 
 
 @pytest.fixture(autouse=True)
+def _plex_folders_are_linux_plex(monkeypatch):
+    """The fixtures build Linux Plex folders, Preferences.xml beside the database. On a Mac, read them as that rather
+    than as a Linux Plex shared into macOS, which the publisher refuses (``plex_db._linux_plex_on_a_mac``).
+    tests/nodes/test_plex_db_macos.py switches it back on where it tests the Mac's own Plex."""
+    if sys.platform == "darwin":
+        from media_preview_generator.markers.publishers import plex_db
+
+        monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", False)
+
+
+@pytest.fixture(autouse=True)
 def _reset_gpu_fallback_history():
     """Keep process-wide GPU failure streaks inside the test that produces them.
 

@@ -35,5 +35,11 @@ echo "==> Generating hdr10_tiny.mkv"
     -x265-params "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,50):max-cll=1000,400" \
     "$FIXTURES_DIR/hdr10_tiny.mkv"
 
+# A 2-minute black clip (about 4 KB) for a real Plex to scan as an episode: nodes/standalone/real_plex_proof.py writes an
+# intro marker into it through the Plex database node.
+echo "==> Generating black_120s.mkv"
+"$FFMPEG" -v error -y -f lavfi -i color=black:s=64x36:r=1 -t 120 -c:v libx264 -preset veryslow -crf 51 \
+    -pix_fmt yuv420p "$FIXTURES_DIR/black_120s.mkv"
+
 echo "==> Done"
 ls -lh "$FIXTURES_DIR"/*.mkv

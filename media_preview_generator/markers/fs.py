@@ -3,10 +3,17 @@ whether a file is gone from disk."""
 
 from __future__ import annotations
 
+import ctypes
 import os
 import stat
+import sys
 from collections.abc import Iterable, Mapping
 from typing import NamedTuple
+
+# macOS has no /proc/self/mountinfo: there statfs(2) names the mount and its type (``_statfs_mount``), unless a test
+# passes a mount table of its own.
+_DARWIN = sys.platform == "darwin"
+PROC_MOUNTINFO = "/proc/self/mountinfo"
 
 # Docker Desktop shares (fakeowner, grpcfuse, virtiofs) and WSL 9p are network-backed even when they look local.
 NETWORK_FS_TYPES: frozenset[str] = frozenset(
@@ -33,6 +40,9 @@ NETWORK_FS_TYPES: frozenset[str] = frozenset(
         "fuse.s3fs",
         "lustre",
         "fuse.juicefs",
+        # macOS names for an AFP share and a WebDAV mount (its SMB and NFS shares are smbfs and nfs).
+        "afpfs",
+        "webdav",
         # Not a mountinfo type (those never hold a space): what the Windows Plex database node reports for a mapped
         # drive or UNC path (``nodes.server.winplatform.DRIVE_LABELS``).
         "network drive",
@@ -57,6 +67,9 @@ LOCAL_FS_TYPES: frozenset[str] = frozenset(
         "tmpfs",
         "fuse.shfs",
         "fuse.mergerfs",
+        # macOS: a Mac's own disks, internal or external.
+        "apfs",
+        "hfs",
     }
 )
 
@@ -106,7 +119,55 @@ def _visible_mounts(mounts: list[_Mount]) -> list[_Mount]:
     return [m for m in mounts if m.mount_id not in covered and reachable(m)]
 
 
+class _StatFs(ctypes.Structure):
+    """macOS ``struct statfs``, the 64-bit inode layout (``<sys/mount.h>``): 2168 bytes."""
+
+    _fields_ = [
+        ("f_bsize", ctypes.c_uint32),
+        ("f_iosize", ctypes.c_int32),
+        ("f_blocks", ctypes.c_uint64),
+        ("f_bfree", ctypes.c_uint64),
+        ("f_bavail", ctypes.c_uint64),
+        ("f_files", ctypes.c_uint64),
+        ("f_ffree", ctypes.c_uint64),
+        ("f_fsid", ctypes.c_int32 * 2),
+        ("f_owner", ctypes.c_uint32),
+        ("f_type", ctypes.c_uint32),
+        ("f_flags", ctypes.c_uint32),
+        ("f_fssubtype", ctypes.c_uint32),
+        ("f_fstypename", ctypes.c_char * 16),
+        ("f_mntonname", ctypes.c_char * 1024),
+        ("f_mntfromname", ctypes.c_char * 1024),
+        ("f_flags_ext", ctypes.c_uint32),
+        ("f_reserved", ctypes.c_uint32 * 7),
+    ]
+
+
+def _statfs(path: str) -> _StatFs | None:
+    """statfs(2) of ``path`` on macOS; None when it fails."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    # Apple silicon has only the 64-bit inode layout, as plain statfs; an Intel Mac's Python keeps it under this name.
+    call = getattr(libc, "statfs$INODE64", None) or libc.statfs
+    call.argtypes = [ctypes.c_char_p, ctypes.POINTER(_StatFs)]
+    call.restype = ctypes.c_int
+    buf = _StatFs()
+    if call(os.fsencode(path), ctypes.byref(buf)) != 0:
+        return None
+    return buf
+
+
+def _statfs_mount(path: str) -> _Mount | None:
+    buf = _statfs(path)
+    if buf is None:
+        return None
+    fs_type = os.fsdecode(buf.f_fstypename) or None
+    # statfs doesn't say which folder of its filesystem a mount shows: root stays "" (mount_root answers None).
+    return _Mount("", "", os.path.normpath(os.fsdecode(buf.f_mntonname)), fs_type, "")
+
+
 def _mount_holding(path: str, mountinfo_path: str) -> _Mount | None:
+    if _DARWIN and mountinfo_path == PROC_MOUNTINFO:
+        return _statfs_mount(path)
     try:
         # surrogateescape: mount points are bytes; a non-UTF-8 name must still match os.fsdecode()'d paths.
         with open(mountinfo_path, encoding="utf-8", errors="surrogateescape") as fh:
@@ -123,12 +184,12 @@ def _mount_holding(path: str, mountinfo_path: str) -> _Mount | None:
     return best
 
 
-def mount_of(path: str, *, mountinfo_path: str = "/proc/self/mountinfo") -> tuple[str, str | None] | None:
+def mount_of(path: str, *, mountinfo_path: str = PROC_MOUNTINFO) -> tuple[str, str | None] | None:
     """Return ``(mount point, filesystem type)`` of the visible mount holding ``path``, or None.
 
     Args:
         path: Absolute path to look up.
-        mountinfo_path: The mountinfo file to read (tests pass their own).
+        mountinfo_path: The mountinfo file to read (tests pass their own). On macOS the default asks statfs instead.
 
     Returns:
         The longest visible mount point that contains ``path`` and its type; None when mountinfo can't be read or
@@ -138,7 +199,7 @@ def mount_of(path: str, *, mountinfo_path: str = "/proc/self/mountinfo") -> tupl
     return (found.mount_point, found.fs_type) if found else None
 
 
-def mount_root(path: str, *, mountinfo_path: str = "/proc/self/mountinfo") -> str | None:
+def mount_root(path: str, *, mountinfo_path: str = PROC_MOUNTINFO) -> str | None:
     """Return the folder of its own filesystem that the visible mount holding ``path`` shows, or None.
 
     ``/`` for a whole disk; for a bind mount or a container volume, the folder it was taken from, as that filesystem
@@ -146,21 +207,22 @@ def mount_root(path: str, *, mountinfo_path: str = "/proc/self/mountinfo") -> st
 
     Args:
         path: Absolute path to look up.
-        mountinfo_path: The mountinfo file to read (tests pass their own).
+        mountinfo_path: The mountinfo file to read (tests pass their own). On macOS the default asks statfs instead.
 
     Returns:
-        The mount's root; None when mountinfo can't be read or holds no mount containing ``path``.
+        The mount's root; None when mountinfo can't be read or holds no mount containing ``path``, and on macOS,
+        whose statfs doesn't say.
     """
     found = _mount_holding(path, mountinfo_path)
-    return found.root if found else None
+    return (found.root or None) if found else None
 
 
-def filesystem_type(path: str, *, mountinfo_path: str = "/proc/self/mountinfo") -> str | None:
+def filesystem_type(path: str, *, mountinfo_path: str = PROC_MOUNTINFO) -> str | None:
     """Return the filesystem type of the visible mount holding ``path``, or None.
 
     Args:
         path: Absolute path to look up.
-        mountinfo_path: The mountinfo file to read (tests pass their own).
+        mountinfo_path: The mountinfo file to read (tests pass their own). On macOS the default asks statfs instead.
 
     Returns:
         The type of the longest visible mount point that contains ``path``; None when mountinfo can't be read.

@@ -1,0 +1,271 @@
+name: macOS node
+
+# The Plex database role on macOS: its tests on a real Mac (statfs, the BSD lock layout), and the PyInstaller build
+# started, called, installed as a launchd agent and removed.
+on:
+  pull_request:
+    paths:
+      - "nodes/**"
+      - "media_preview_generator/nodes/**"
+      - "media_preview_generator/markers/publishers/plex_*.py"
+      - "media_preview_generator/markers/fs.py"
+      - "media_preview_generator/loudness/**"
+      - "media_preview_generator/library_health/plex_rows.py"
+      - "tests/nodes/**"
+      - ".github/workflows/macos-node.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-node-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Plex database tests on macOS
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install the app with dev extras
+        run: pip install -e ".[dev]"
+      - name: Run the Plex database tests
+        run: |
+          set -euo pipefail
+          files=()
+          # Files that a later change removes drop out instead of failing the run.
+          for f in \
+            tests/nodes/test_plex_db_macos.py \
+            tests/markers/test_plex_db_publisher.py \
+            tests/markers/test_plex_db_lock.py \
+            tests/markers/test_fs.py \
+            tests/nodes/test_plex_db_role.py \
+            tests/test_plex_chapters.py \
+            tests/nodes/test_plex_db_loudness.py \
+            tests/nodes/test_plex_db_library_health.py \
+            tests/nodes/test_node_identity.py \
+            tests/markers/test_plex_remote.py; do
+            [[ -f "$f" ]] && files+=("$f")
+          done
+          python -m pytest --no-cov -n 2 -q -rfEs -p no:cacheprovider "${files[@]}"
+
+  build:
+    name: Build, smoke-test and install the macOS node
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # setuptools-scm works the app version out from the tags
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        id: python
+        with:
+          python-version: "3.12"
+      - name: Build
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: nodes/macos/build.sh
+      - name: Self-test the build (everything the role imports is in it)
+        run: |
+          set -euo pipefail
+          dist/PlexDbNode/PlexDbNode --self-test
+          # The loudness undo is in the build too: with no undo record it says so and changes nothing.
+          empty="$RUNNER_TEMP/undo-check"
+          said="$(dist/PlexDbNode/PlexDbNode --undo-loudness --config-dir "$empty" --plex-config-dir "$empty" 2>&1)" && code=0 || code=$?
+          if [[ "$code" != 1 || "$said" != *"No loudness undo record"* ]]; then
+            echo "::error::--undo-loudness: $said"
+            exit 1
+          fi
+          echo "ok   --undo-loudness runs in the build"
+      - name: Smoke-test the build (the lock proof through the BSD flock layout)
+        run: |
+          set -euo pipefail
+          python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode 2>&1 | tee smoke.out
+          # macOS's poll() flags sockets with POLLPRI; the node serves with select() there so this never shows.
+          if grep -q "unhandled incoming priority event" smoke.out; then
+            echo "::error::waitress warns about priority events on every request"; exit 1
+          fi
+          echo "ok   no waitress priority-event warnings"
+      - name: Package the download
+        run: |
+          set -euo pipefail
+          package="dist/PlexDbNode-macos"
+          rm -rf "$package"
+          mkdir -p "$package"
+          cp -R dist/PlexDbNode "$package/PlexDbNode"
+          cp nodes/macos/install.sh nodes/macos/uninstall.sh nodes/macos/README.md "$package/"
+          tar -C dist -czf dist/PlexDbNode-macos.tar.gz PlexDbNode-macos
+      - name: Install from a quarantined download, call it, reinstall, uninstall
+        run: |
+          set -euo pipefail
+          key="$(openssl rand -hex 24)"
+          echo "::add-mask::$key"
+          node_dir="$HOME/Library/Application Support/MediaPreviewGenerator/node"
+          install_dir="$HOME/Library/Application Support/MediaPreviewGenerator/PlexDbNode"
+          agent="$HOME/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist"
+          # Plex's own preferences and default folder, as Plex for macOS leaves them.
+          plex="$HOME/Library/Application Support/Plex Media Server"
+          mkdir -p "$plex"
+          defaults write com.plexapp.plexmediaserver ProcessedMachineIdentifier ci-mac-machine
+          # cfprefsd writes the file in its own time; the node reads the file, so flush it now.
+          killall cfprefsd 2>/dev/null || true
+          plutil -extract ProcessedMachineIdentifier raw "$HOME/Library/Preferences/com.plexapp.plexmediaserver.plist"
+          # Whether Gatekeeper is on here: the quarantine check below only proves something when it is.
+          spctl --status || true
+          # Unpacked as a browser download is: quarantined.
+          work="$RUNNER_TEMP/download"
+          mkdir -p "$work"
+          tar -C "$work" -xzf dist/PlexDbNode-macos.tar.gz
+          xattr -r -w com.apple.quarantine "0083;00000000;Safari;" "$work/PlexDbNode-macos"
+
+          NODE_KEY="$key" "$work/PlexDbNode-macos/install.sh" --port 9495 | tee install.out
+          grep -q "Key:     $key" install.out || { echo "::error::install.sh didn't print the NODE_KEY it kept"; exit 1; }
+          [[ -f "$agent" ]] || { echo "::error::install.sh left no launchd agent"; exit 1; }
+          launchctl print "gui/$(id -u)/dev.mediapreviewgenerator.plexdbnode" >/dev/null
+          echo "ok   install.sh loaded the launchd agent"
+          if xattr -r "$install_dir" | grep -q com.apple.quarantine; then
+            echo "::error::install.sh left the quarantine flag on the program"; exit 1
+          fi
+          echo "ok   the quarantine flag is gone"
+          info="$(curl -fsS http://127.0.0.1:9495/v1/info -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1")"
+          [[ "$(jq -r .plex_db.config_dir <<<"$info")" == "$plex" ]] || { echo "::error::serves $(jq -r .plex_db.config_dir <<<"$info")"; exit 1; }
+          [[ "$(jq -r .plex_db.machine_identifier <<<"$info")" == "ci-mac-machine" ]] || { echo "::error::Plex's id: $(jq -r .plex_db.machine_identifier <<<"$info")"; exit 1; }
+          echo "ok   the node finds Plex's default folder and reads its id from Plex's preferences"
+          grep -q "$key" "$agent" && { echo "::error::the key is in the agent plist"; exit 1; }
+          echo "ok   the key is in node.json only"
+
+          # Again without NODE_KEY, as an update: the key stays.
+          "$work/PlexDbNode-macos/install.sh" --port 9495 | tee reinstall.out
+          grep -q "Key:     $key" reinstall.out || { echo "::error::reinstalling changed the key"; exit 1; }
+          curl -fsS http://127.0.0.1:9495/v1/ping -H "Authorization: Bearer $key" | jq -e .ok >/dev/null
+          echo "ok   reinstalling keeps the key"
+
+          # A crash: launchd starts it again.
+          pkill -9 -f "^$install_dir/PlexDbNode( |$)"
+          for _ in $(seq 1 90); do
+            curl -fsS --max-time 2 http://127.0.0.1:9495/v1/health >/dev/null 2>&1 && break
+            sleep 0.5
+          done
+          curl -fsS http://127.0.0.1:9495/v1/health >/dev/null || { echo "::error::launchd didn't restart the node"; exit 1; }
+          echo "ok   launchd restarts the node after a crash"
+
+          echo "{}" > "$node_dir/loudness-writes.jsonl"
+          "$install_dir/uninstall.sh" --remove-data
+          [[ ! -e "$agent" ]] || { echo "::error::uninstall.sh left the agent"; exit 1; }
+          [[ ! -e "$install_dir" ]] || { echo "::error::uninstall.sh left the program"; exit 1; }
+          if curl -fsS --max-time 2 http://127.0.0.1:9495/v1/health >/dev/null 2>&1; then
+            echo "::error::uninstall.sh left the node running"; exit 1
+          fi
+          [[ ! -e "$node_dir/node.json" ]] || { echo "::error::--remove-data left the key"; exit 1; }
+          [[ -e "$node_dir/loudness-writes.jsonl" ]] || { echo "::error::--remove-data deleted the undo record"; exit 1; }
+          echo "ok   uninstall.sh removed the node and kept the undo record"
+          "$work/PlexDbNode-macos/uninstall.sh" --remove-undo-record
+          [[ ! -e "$node_dir/loudness-writes.jsonl" ]] || { echo "::error::--remove-undo-record left it"; exit 1; }
+          echo "ok   --remove-undo-record deleted the undo record"
+      - name: Upload the build
+        uses: actions/upload-artifact@v7
+        with:
+          name: PlexDbNode-macos
+          path: dist/PlexDbNode-macos.tar.gz
+          retention-days: 7
+
+  real-plex:
+    # The node against Plex Media Server for macOS itself: Plex's own SQLite holding its database open (the lock proof
+    # with the SQLite Plex ships, not Python's), Plex's server id from its own preferences, a marker written while Plex
+    # runs and read back with Plex's SQLite, then all of it again with Plex's data moved to another disk.
+    name: The macOS node against a real Plex
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      PORT: "9497"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install the app (the proof drives the node with the app's own client)
+        run: pip install -e .
+      - name: Download the node
+        uses: actions/download-artifact@v8
+        with:
+          name: PlexDbNode-macos
+          path: dist
+      - name: Download Plex Media Server for macOS
+        run: |
+          set -euo pipefail
+          url="$(curl -fsSL https://plex.tv/api/downloads/5.json | jq -r '.computer.MacOS.releases[0].url')"
+          echo "Plex: $url"
+          curl -fsSL -o "$RUNNER_TEMP/pms.zip" "$url"
+          # Where Plex's installer puts it.
+          ditto -x -k "$RUNNER_TEMP/pms.zip" /Applications
+          app="/Applications/Plex Media Server.app"
+          [[ -d "$app" ]] || { echo "::error::no Plex Media Server.app in the download"; exit 1; }
+          echo "PMS_APP=$app" >> "$GITHUB_ENV"
+          echo "PLEX_SQLITE=$app/Contents/MacOS/Plex SQLite" >> "$GITHUB_ENV"
+          tar -C "$RUNNER_TEMP" -xzf dist/PlexDbNode-macos.tar.gz
+          echo "NODE_PACKAGE=$RUNNER_TEMP/PlexDbNode-macos" >> "$GITHUB_ENV"
+          key="$(openssl rand -hex 24)"
+          echo "::add-mask::$key"
+          echo "NODE_KEY=$key" >> "$GITHUB_ENV"
+      - name: Plex's default folder, with the node installed beside it
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source nodes/macos/ci_plex.sh
+          data="$HOME/Library/Application Support/Plex Media Server"
+          first_start "$data"
+          "$NODE_PACKAGE/install.sh" --port "$PORT"
+          mkdir -p "$RUNNER_TEMP/tv/Proof Show/Season 01"
+          cp tests/fixtures/media/black_120s.mkv "$RUNNER_TEMP/tv/Proof Show/Season 01/Proof Show - S01E01.mkv"
+          python nodes/standalone/real_plex_proof.py --node "http://127.0.0.1:$PORT" --media-dir "$RUNNER_TEMP/tv" \
+            --plex-sqlite "$PLEX_SQLITE" --plex-db "$data/$DB_RELATIVE" --plex-token-file "$data/.LocalAdminToken"
+      - name: Plex's data moved to another disk behind a symlink, the node following it
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          source nodes/macos/ci_plex.sh
+          stop_plex
+          hdiutil create -size 300m -fs APFS -volname PlexData "$RUNNER_TEMP/plexdata.dmg" >/dev/null
+          hdiutil attach "$RUNNER_TEMP/plexdata.dmg" >/dev/null
+          # Plex for macOS has no setting for its data folder: a moved one is a symlink from the default place.
+          # A fresh folder there, so the proof makes its library again.
+          data="$HOME/Library/Application Support/Plex Media Server"
+          rm -rf "$data"
+          mkdir "/Volumes/PlexData/Plex Media Server"
+          ln -s "/Volumes/PlexData/Plex Media Server" "$data"
+          first_start "$data"
+          [[ -f "/Volumes/PlexData/Plex Media Server/$DB_RELATIVE" ]] || { echo "::error::Plex didn't follow the symlink"; exit 1; }
+          "$NODE_PACKAGE/install.sh" --port "$PORT"
+          mkdir -p "/Volumes/PlexData/tv/Proof Show/Season 01"
+          cp tests/fixtures/media/black_120s.mkv "/Volumes/PlexData/tv/Proof Show/Season 01/Proof Show - S01E01.mkv"
+          python nodes/standalone/real_plex_proof.py --node "http://127.0.0.1:$PORT" --media-dir /Volumes/PlexData/tv \
+            --plex-sqlite "$PLEX_SQLITE" --plex-db "$data/$DB_RELATIVE" --plex-token-file "$data/.LocalAdminToken"
+      - name: What Plex for macOS left (preferences and data folder)
+        if: always()
+        run: |
+          defaults read com.plexapp.plexmediaserver 2>&1 | sed -E 's/(Token|token)[^;]*/\1 = ****/' | head -40 || true
+          ls -la "$HOME/Library/Application Support/Plex Media Server" /Volumes/PlexData/"Plex Media Server" 2>&1 || true
+          tail -40 "$HOME/Library/Logs/Plex Media Server/Plex Media Server.log" 2>&1 || true
+          find "$HOME/Library/Application Support/Plex Media Server/Crash Reports" "$HOME/Library/Logs/DiagnosticReports" \
+            -type f -newer "$GITHUB_WORKSPACE/pyproject.toml" 2>/dev/null | head -5 | while read -r report; do
+            echo "--- $report"; head -c 3000 "$report"; echo
+          done
+          tail -50 "$HOME/Library/Application Support/MediaPreviewGenerator/node/logs/node.log" 2>/dev/null || true
+      - name: Uninstall the node
+        if: always()
+        run: |
+          "$HOME/Library/Application Support/MediaPreviewGenerator/PlexDbNode/uninstall.sh" --remove-data \
+            --remove-undo-record || true

@@ -1,0 +1,2 @@
+# What the macOS Plex database node runs on, and what builds it: the same libraries and versions as the Windows node.
+-r ../windows/requirements-windows.txt

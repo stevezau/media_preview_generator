@@ -54,7 +54,7 @@ HIDDEN = [
 ]
 
 a = Analysis(
-    [os.path.join(HERE, "plex_db_node.py")],
+    [os.path.join(HERE, "..", "standalone", "plex_db_node.py")],
     pathex=[],
     binaries=[],
     datas=[],

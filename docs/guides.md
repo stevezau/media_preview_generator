@@ -601,7 +601,7 @@ write to your servers. A node runs the heavy step it is handed and sends the res
 
 - A **worker node** lends its GPU or CPU for video previews, Intro & Credits detection and loudness. It must be able to
   read your media. It never gets a server token and writes nothing outside its own temp folder.
-- A **Plex database node** runs where Plex runs (Linux or Windows) and opens Plex's database for Intro & Credits, chapter
+- A **Plex database node** runs where Plex runs (Linux, Windows or macOS) and opens Plex's database for Intro & Credits, chapter
   thumbnails, loudness and Library Health counts.
 
 ### Running a worker node
@@ -666,7 +666,8 @@ and run `docker compose pull && docker compose up -d`. Keep its `/config` volume
 your container has no `/config` volume, add `-v plex-db-node-config:/config` (or the compose file's `volumes:` line), or it
 writes no loudness. On Windows, download `PlexDbNode-windows.zip` from the newest
 [Plex database node release](https://github.com/stevezau/media_preview_generator/releases) and run its `install.ps1` again
-with the options you installed with (`-Port`, `-PlexConfigDir`). The key stays.
+with the options you installed with (`-Port`, `-PlexConfigDir`). On macOS, download `PlexDbNode-macos.tar.gz` from the
+same release and run its `install.sh` again with your options. The key stays.
 
 ### Removing a node
 
@@ -675,20 +676,25 @@ removed until you take it out of them. The node keeps running after that. Stop a
 down` in its folder, or `docker rm -f media-preview-node`) and, if you won't add it again, its `/config` folder.
 
 A Plex database node keeps the undo record of its loudness writes in `/config` (`loudness-writes.jsonl`; on Windows, in
-`%LOCALAPPDATA%\MediaPreviewGenerator\node`). Keep it, or [undo](plex-loudness-normalization.md#undoing-it) those writes
-first. On Windows, remove the node with its `uninstall.ps1`, which keeps the record.
+`%LOCALAPPDATA%\MediaPreviewGenerator\node`; on macOS, in `~/Library/Application Support/MediaPreviewGenerator/node`).
+Keep it, or [undo](plex-loudness-normalization.md#undoing-it) those writes first. On Windows, remove the node with its
+`uninstall.ps1`, and on macOS with its `uninstall.sh`. Both keep the record.
 
 ### Plex on another machine
 
 Run a Plex database node beside Plex: the
 [Linux image](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md) or the
-[Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md). Add it under
+[Windows build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) or the
+[macOS build](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md). Add it under
 **Settings → Nodes**, then pick it in **Servers → your Plex → Edit → Connection → Plex database**. An existing Plex database node that
 uses `AGENT_TOKEN` keeps working and shows on the Nodes page.
 
 Plex on Windows with this app in Docker Desktop on the same PC needs the Windows node too. Its address is
 `http://host.docker.internal:9494`. If Plex runs as a service or starts before anyone signs in, install the Windows node
 with `-AtStartup` so it starts at boot too. Plex's Windows user must be an administrator.
+
+Plex on a Mac with this app in Docker Desktop on the same Mac needs the macOS node too, at the same address. It starts
+when Plex's user logs in, as Plex for macOS does.
 
 ### One node with both roles
 

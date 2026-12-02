@@ -296,6 +296,8 @@ Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). 
 
 Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
 
+**Plex installed on the Mac (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Mac folder, run a [Plex database node for macOS](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README.md) beside Plex and add it as `http://host.docker.internal:9494`. It needs a Mac with Apple silicon. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
+
 ### Worker configuration
 
 A **worker** is one slot that processes one file at a time. More workers process more files at once and load the CPU or GPU more.
