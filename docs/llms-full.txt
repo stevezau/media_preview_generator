@@ -3644,6 +3644,7 @@ These are not copied to settings.json and stay in effect:
 | `AUTH_PROXY_SECRET` | none | Required with `AUTH_METHOD=proxy`: a random string of at least 32 characters that only your proxy sends. |
 | `AUTH_PROXY_SECRET_HEADER` | `X-MPG-Proxy-Secret` | Header your proxy puts `AUTH_PROXY_SECRET` in. |
 | `AUTH_PROXY_USER_HEADER` | `Remote-User` | Header your proxy's sign-in (Tinyauth, Authelia, Authentik) puts the user name in. |
+| `AUTH_PROXY_LOGOUT_URL` | none | Your proxy's sign-out page, for example `https://auth.example.com/logout`. With `AUTH_METHOD=proxy` or `external`, **Sign out** opens it after ending this app's session. |
 | `FLASK_SECRET_KEY` | Auto-generated | The session signing key. Saved to `/config/flask_secret.key` when not set. Set it only to keep a fixed key across rebuilds. |
 | `LOG_FORMAT` | `pretty` | Log output format. `json` writes one JSON object per line, for log shippers such as Loki or Datadog. |
 | `PLEX_DATA_ROOT` | `/` | Limits where Plex config folders can be validated. Set it to, for example, `/plex` to refuse anything outside that folder. |
@@ -3693,7 +3694,8 @@ proxies set one request header the same way. If your sign-in sends the user name
 - The app refuses to start when `AUTH_PROXY_SECRET` is missing or shorter than 32 characters.
 - Webhooks, the CSRF token and the access token for scripts work as with built-in sign-in (see
   [Authentication](https://mediapreviewgenerator.dev/reference/#authentication)).
-- **Sign out** only ends this app's session. Sign out at your proxy to leave.
+- **Sign out** ends this app's session, but the proxy signs you straight back in. Set `AUTH_PROXY_LOGOUT_URL` to your
+  proxy's sign-out page so **Sign out** opens it. Without it, sign out at your proxy.
 
 ### External authentication (AUTH_METHOD=external)
 
@@ -3710,6 +3712,7 @@ environment:
 - Browser requests that change data still need the CSRF token, and scripts send the access token (see
   [Authentication](https://mediapreviewgenerator.dev/reference/#authentication)).
 - The setup wizard still runs on first start.
+- **Sign out** opens `AUTH_PROXY_LOGOUT_URL` when it is set. Without it, sign out at your proxy or VPN.
 - Removing the variable, or setting it to `internal`, turns built-in sign-in back on at once.
 
 > [!CAUTION]

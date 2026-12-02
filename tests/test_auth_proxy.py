@@ -3,6 +3,8 @@
 import json
 import os
 import re
+import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -39,6 +41,7 @@ def proxy_env(monkeypatch):
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("AUTH_PROXY_SECRET_HEADER", raising=False)
     monkeypatch.delenv("AUTH_PROXY_USER_HEADER", raising=False)
+    monkeypatch.delenv("AUTH_PROXY_LOGOUT_URL", raising=False)
     return env
 
 
@@ -107,6 +110,50 @@ class TestStartupRefusal:
         log = "\n".join(str(m) for m in messages)
         assert "AUTH_METHOD=proxy" in log
         assert SECRET not in log
+
+
+class TestLogoutUrlCheck:
+    @pytest.mark.parametrize("method", ["proxy", "external"])
+    def test_an_address_without_a_scheme_is_refused(self, monkeypatch, method):
+        monkeypatch.setenv("AUTH_METHOD", method)
+        monkeypatch.setenv("AUTH_PROXY_SECRET", SECRET)
+        monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "auth.example.com/logout")
+        with pytest.raises(ProxyAuthConfigError, match="AUTH_PROXY_LOGOUT_URL"):
+            validate_proxy_auth_config()
+
+    @pytest.mark.parametrize("url", ["https://auth.example.com/logout", "/outpost.goauthentik.io/sign_out"])
+    def test_full_and_same_host_addresses_are_accepted(self, monkeypatch, url):
+        monkeypatch.setenv("AUTH_METHOD", "proxy")
+        monkeypatch.setenv("AUTH_PROXY_SECRET", SECRET)
+        monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", url)
+        validate_proxy_auth_config()
+
+    def test_built_in_sign_in_ignores_it(self, monkeypatch):
+        # Sign out never opens it there, so a typo must not stop the app.
+        monkeypatch.setenv("AUTH_METHOD", "internal")
+        monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "auth.example.com/logout")
+        validate_proxy_auth_config()
+
+
+class TestStartupErrorLine:
+    def test_gunicorn_entry_logs_one_line_and_exits_with_the_boot_error_code(self, tmp_path):
+        env = {
+            **os.environ,
+            "CONFIG_DIR": str(tmp_path),
+            "AUTH_METHOD": "proxy",
+            "AUTH_PROXY_SECRET": "short12345a",
+        }
+        result = subprocess.run(
+            [sys.executable, "-c", "import media_preview_generator.web.wsgi"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        assert result.returncode == 3, result.stderr
+        assert "Couldn't start: AUTH_PROXY_SECRET is 11 characters" in result.stderr
+        assert "Traceback" not in result.stderr
 
 
 class TestWhoIsSignedIn:
@@ -206,6 +253,67 @@ class TestSignOutPage:
     def test_proxy_signed_in_user_is_told_to_sign_out_at_the_proxy(self, proxy_app):
         text = proxy_app.test_client().get("/logout", headers=PROXY_HEADERS).get_data(as_text=True)
         assert "Sign-in is handled by your proxy or VPN" in text
+
+    def test_proxy_signed_in_confirm_page_says_it_opens_the_proxy_page(self, proxy_app, monkeypatch):
+        monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
+        text = proxy_app.test_client().get("/logout", headers=PROXY_HEADERS).get_data(as_text=True)
+        assert "Sign out also opens its sign-out page" in text
+
+    def test_proxy_sign_out_opens_the_logout_url(self, proxy_app, monkeypatch):
+        monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
+        client = proxy_app.test_client()
+        with client.session_transaction() as sess:
+            sess["authenticated"] = True
+
+        resp = client.post("/logout", data={"csrf_token": _page_token(client, PROXY_HEADERS)}, headers=PROXY_HEADERS)
+
+        assert resp.status_code == 302
+        assert resp.headers["Location"] == "https://auth.example.com/logout"
+        with client.session_transaction() as sess:
+            assert not sess.get("authenticated")
+
+    def test_proxy_sign_out_without_a_logout_url_says_to_sign_out_at_the_proxy(self, proxy_app):
+        # Redirecting to /login would bounce straight back to the Dashboard: the proxy still signs the browser in.
+        client = proxy_app.test_client()
+        with client.session_transaction() as sess:
+            sess["authenticated"] = True
+
+        resp = client.post("/logout", data={"csrf_token": _page_token(client, PROXY_HEADERS)}, headers=PROXY_HEADERS)
+
+        assert resp.status_code == 200
+        assert "Sign out at your proxy" in resp.get_data(as_text=True)
+        with client.session_transaction() as sess:
+            assert not sess.get("authenticated")
+
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            pytest.param({"Remote-User": "alice"}, id="user-header-without-secret"),
+            pytest.param({"X-MPG-Proxy-Secret": "wrong" * 10, "Remote-User": "alice"}, id="wrong-secret"),
+        ],
+    )
+    def test_forged_proxy_headers_do_not_reach_the_logout_url(self, proxy_app, monkeypatch, headers):
+        monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
+        client = proxy_app.test_client()
+        with client.session_transaction() as sess:
+            sess["authenticated"] = True
+
+        resp = client.post("/logout", data={"csrf_token": _page_token(client, {})}, headers=headers)
+
+        assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
+
+    def test_token_session_sign_out_goes_to_login_even_with_a_logout_url(self, proxy_app, monkeypatch):
+        # Someone on port 8080 signed in with the token: the proxy is not involved, so its sign-out page is not either.
+        monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
+        client = proxy_app.test_client()
+        with client.session_transaction() as sess:
+            sess["authenticated"] = True
+
+        resp = client.post("/logout", data={"csrf_token": _page_token(client, {})})
+
+        assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
+        with client.session_transaction() as sess:
+            assert not sess.get("authenticated")
 
     def test_token_signed_in_user_gets_the_normal_page(self, proxy_app):
         client = proxy_app.test_client()
