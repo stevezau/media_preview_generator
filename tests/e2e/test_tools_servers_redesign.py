@@ -92,7 +92,7 @@ class TestServersCards:
 
         empty = authed_page.locator("#serverList .srv-empty")
         expect(empty).to_contain_text("No servers yet")
-        expect(empty.get_by_role("button", name="Add Server")).to_be_visible()
+        expect(empty.get_by_role("button", name="Add server")).to_be_visible()
 
 
 STATUS_PILLS = {
@@ -145,7 +145,7 @@ class TestWebhookActivity:
         authed_page.locator('#historyOutcomeTabs [data-value="triggered"]').click()
         expect(authed_page.locator("#historyStatus")).to_have_value("triggered")
         expect(authed_page.locator("#historyBody tr.wh-row")).to_have_count(2)
-        expect(authed_page.locator("#historyFilterCount")).to_have_text("2 of 4 received events")
+        expect(authed_page.locator("#historyFilterCount")).to_have_text("2 of 4 webhooks")
         expect(authed_page.locator("#historyReset")).to_be_visible()
 
     def test_titles_start_at_same_x_when_only_some_rows_expand(self, authed_page: Page, app_url: str) -> None:
@@ -165,7 +165,7 @@ class TestWebhookActivity:
         authed_page.goto(f"{app_url}/webhook-activity")
 
         expect(authed_page.locator("#historyBody tr.faded")).to_have_count(1)
-        expect(authed_page.locator("#historyBody tr.faded")).to_contain_text("Queued")
+        expect(authed_page.locator("#historyBody tr.faded")).to_contain_text("Pending")
 
     def test_file_toggle_expands_when_title_line_clicked(self, authed_page: Page, app_url: str) -> None:
         _history(authed_page, ["triggered"], files=True)
@@ -215,7 +215,7 @@ class TestLogsPage:
         authed_page.route("**/api/logs/history**", lambda route: _fulfill_json(route, {"error": "x"}, status=503))
         authed_page.goto(f"{app_url}/logs")
 
-        expect(authed_page.locator("#logFeedback")).to_contain_text("could not be loaded")
+        expect(authed_page.locator("#logFeedback")).to_contain_text("Couldn't load log history")
         expect(authed_page.locator("#logFeedbackRetry")).to_be_visible()
 
     def test_view_menu_holds_view_source_wrap_and_group_controls(self, authed_page: Page, app_url: str) -> None:

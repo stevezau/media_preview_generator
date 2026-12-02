@@ -51,8 +51,7 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
     /// <inheritdoc />
     public override string Description =>
-        "Shows trickplay previews and Skip Intro / Skip Credits markers made by Media Preview Generator, " +
-        "without Jellyfin reading the file again.";
+        "Shows trickplay previews and Skip Intro and Skip Credits markers made by Media Preview Generator.";
 
     /// <inheritdoc />
     public IEnumerable<PluginPageInfo> GetPages()

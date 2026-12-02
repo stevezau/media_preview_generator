@@ -4,9 +4,7 @@ A small container you run **next to Plex**. It lets Media Preview Generator writ
 runs on a different machine: Intro & Credits markers, chapter thumbnails (1.1.0 and newer), loudness measurements and
 Library Health's database counts (1.2.0 and newer).
 
-This is the container that used to be called the **Plex marker agent**. The image, key (`AGENT_TOKEN` still works),
-port and address in the app are unchanged. An existing install keeps working with this app, and a 1.2.0 node keeps
-working with an older app.
+The image and container are named `plex-marker-agent`. `AGENT_TOKEN` still works as the key.
 
 Plex on Windows without Docker: use the [Windows node](../windows/README.md) instead.
 
@@ -17,8 +15,8 @@ Plex's database itself.
 
 Plex has no API for markers, so the app writes them straight into Plex's library database. SQLite's file locking only
 works between processes on one machine. Over NFS, SMB or a Docker Desktop share it isn't safe, and the app refuses
-("Plex's database is on a network share... Plex stays read-only"). So something has to do the write on the Plex
-machine. That is this node. It is the only supported way to write markers or loudness to a Plex on another machine.
+("Plex's database is on a network share... Plex stays read-only"). This node does the write on the Plex machine. It is
+the only supported way to write markers or loudness to a Plex on another machine.
 
 ## What you need
 
@@ -62,7 +60,7 @@ docker run -d --name plex-marker-agent --restart unless-stopped \
   -v plex-db-node-config:/config \
   -p 9494:9494 \
   --security-opt no-new-privileges:true --cap-drop ALL \
-  ghcr.io/stevezau/plex-marker-agent:1.2.0
+  ghcr.io/stevezau/plex-marker-agent:1.2.1
 ```
 
 ## Add it in the app
@@ -88,14 +86,12 @@ Processing tab and need neither marker consent nor Plex Pass.
 | `AGENT_BIND` | The host address Compose publishes on (default `0.0.0.0`, all interfaces). Set it to the one LAN address the app reaches this machine on if the host has several. |
 | `PUID` / `PGID` | The user that owns Plex's database, the same values Plex's own container runs as (default `1000`). Compose runs the node as them (`user:`). With `docker run`, use `--user <uid>:<gid>`. The node is non-root and can't write the database as anyone else. |
 
-Keep three things in mind:
+Three rules:
 
-- **Same machine as Plex, same path.** The node proves Plex has the database open through the file it sees. A copy, a
+- Run it on the same machine as Plex, with the same path. The node proves Plex has the database open through the file it sees. A copy, a
   snapshot or a different mount of the same folder is refused.
-- **One container per Plex**, with one worker inside it. Two writers would break the "one writer at a time" rule the
-  app relies on.
-- **The key is all that stands between a caller and Plex's database.** Keep the port on your LAN. Don't publish it to the
-  internet.
+- Run one container per Plex, with one worker inside it. The app relies on one writer at a time.
+- The key is all that stands between a caller and Plex's database. Keep the port on your LAN and don't publish it to the internet.
 
 ## Update
 
@@ -105,10 +101,10 @@ Keep three things in mind:
 The `/config` volume stays. The node only has to be new enough for the app, not match its version. The app says when
 it needs an update. Update the node before the app: a newer node still speaks the older app's protocol.
 
-**Updating from before nodes?** The old compose file or `docker run` had no `/config` volume. Add
-`-v plex-db-node-config:/config` (or the compose file's `volumes:` line), or loudness reports "Mount a volume at
-/config". To move from the old Plex marker agent, replace the old compose file with this one and run
-`docker compose up -d`: the service, container name, image and settings are the same.
+If loudness reports "Mount a volume at /config", your compose file or `docker run` has no `/config` volume. Add
+`-v plex-db-node-config:/config` (or the compose file's `volumes:` line).
+
+Upgrading from the Plex marker agent: replace the old compose file with this one and run `docker compose up -d`. The service, container name, image and settings stay the same, and an old `.env` with `AGENT_TOKEN` keeps working.
 
 ## Remove
 
@@ -124,14 +120,14 @@ command in this container).
 
 It writes one file: `Plug-in Support/Databases/com.plexapp.plugins.library.db` inside the Plex config folder you mount.
 
-- **Markers:** the marker rows of one item at a time (`taggings` on Plex's marker tag, and `pv:intros` / `pv:credits`
+- Markers: the marker rows of one item at a time (`taggings` on Plex's marker tag, and `pv:intros` / `pv:credits`
   in that item's `media_parts.extra_data`).
-- **Chapter thumbnails:** only `taggings.thumb_url` on existing chapter rows, after checking every JPEG in the derived
+- Chapter thumbnails: only `taggings.thumb_url` on existing chapter rows, after checking every JPEG in the derived
   media bundle. It never creates chapters or changes marker data.
-- **Loudness:** `ln:*` fields on audio streams' `media_streams.extra_data`, and an "analysed" mark in
+- Loudness: `ln:*` fields on audio streams' `media_streams.extra_data`, and an "analysed" mark in
   `metadata_items.extra_data`. It checks inside the write's transaction that the streams are still the ones the app
   measured.
-- **Library Health:** fixed, read-only counting queries.
+- Library Health: fixed, read-only counting queries.
 
 It also reads `Preferences.xml` in that folder, for one string: Plex's machine identifier. The app compares it with the
 identifier its Plex reports, so a node set up beside the wrong Plex is refused before anything is written.
@@ -156,9 +152,9 @@ It refuses exactly what the app's own writer refuses, because it runs that write
 
 | What you see | What it means |
 |---|---|
-| **Can't reach it** | The node isn't running, or the address or port is wrong. Markers wait; nothing is lost. |
-| **Key refused** | The keys don't match. Paste the node's key (its `NODE_KEY` or `AGENT_TOKEN`, or the one it printed in `docker logs`) into the app's node. |
-| **Update needed** | The app and the node are different versions. The message says which side to update. |
+| Can't reach it | The node isn't running, or the address or port is wrong. Markers wait; nothing is lost. |
+| Key refused | The keys don't match. Paste the node's key (its `NODE_KEY` or `AGENT_TOKEN`, or the one it printed in `docker logs`) into the app's node. |
+| Update needed | The app and the node are different versions. The message says which side to update. |
 | "is next to a different Plex server" | The address points at the node of another Plex. Both sides compare Plex's machine identifier, so markers never go into the wrong database. |
 | "Plex's database is on a network share" | The node's mount is a network share. It has to be a local disk on the Plex machine. |
 | "Plex doesn't have its database open through this folder right now" | Plex is stopped, or the node has a different path to the file than Plex does. |
@@ -175,14 +171,13 @@ docker build -f nodes/plex-db/Dockerfile -t plex-marker-agent:dev .
 ```
 
 The image carries no ffmpeg, no GPU drivers and Pillow for validating chapter JPEGs: the app's wheel is installed with
-`--no-deps`, and `requirements.txt` holds the handful of libraries it really needs — each line copied from the app's
+`--no-deps`, and `requirements.txt` holds the few libraries it needs, each line copied from the app's
 `pyproject.toml`, with a test that fails if one drifts.
 
 `requirements.txt` is the hand-written input; `requirements.lock.txt` is what the image actually installs. It pins
 the whole closure (the transitive libraries too) at one version each with `--generate-hashes`, and the Dockerfile
-installs it with `--require-hashes`, so two builds of one tag are the same image rather than whatever PyPI happened
-to serve that day. The base image is pinned by digest for the same reason. Regenerate the lock after editing
-`requirements.txt` — from the repository root:
+installs it with `--require-hashes`, so two builds of one tag are the same image. The base image is pinned by digest for the same reason. Regenerate the lock after editing
+`requirements.txt`, from the repository root:
 
 ```bash
 docker run --rm -v "$PWD/nodes/plex-db:/w" -w /w python:3.12-slim-bookworm \
@@ -196,15 +191,11 @@ so a new module-scope import on the role's path (`nodes/server/`, `markers/publi
 a release. Releases are cut by pushing a `marker-agent-v<version>` tag, which runs
 `.github/workflows/marker-agent.yml`.
 
-**For maintainers:** the published image is still `ghcr.io/stevezau/plex-marker-agent` and the release tags are still
-`marker-agent-v*`, so Watchtower and pinned compose files keep finding it. Renaming either (to a `plex-db-node`
-image, say) is a release-time decision: it strands every existing install on its last tag unless the old name keeps
-being published alongside.
+The published image is `ghcr.io/stevezau/plex-marker-agent` and the release tags are `marker-agent-v*`. Renaming either strands every existing install on its last tag unless the old name keeps being published too.
 
 ## Versions
 
-The node has its own version (`AGENT_VERSION`, the image tag) and implements one or more numbered **protocols** —
-the shape of the requests and answers. The app sends the protocol it speaks on every request and reads the node's
+The node has its own version (`AGENT_VERSION`, the image tag) and implements one or more numbered protocols, the shape of the requests and answers. The app sends the protocol it speaks on every request and reads the node's
 version and protocols off every answer, so a mismatch is caught on the first call, in either direction:
 
 - the node is older than the app's `MIN_AGENT_VERSION` → refused, naming both versions and saying to update the
@@ -219,7 +210,7 @@ update them one at a time. Update the node first: a newer node still speaks the 
 An optional field added to a request doesn't change the protocol: an older node ignores it and behaves as before.
 The node supports the file limits carried by a write (`limits`, the file's duration). With them
 "Keep Plex's" drops a Plex marker that can't be right for the file, such as credits that start after it ends, and
-writes ours.
+writes the app's own.
 
 Item reads include `stale_types` (the types whose markers Plex made for
 an earlier file at the path, from `taggings.created_at`, `media_parts.updated_at` and the parts' `pv:` records) and
@@ -257,13 +248,13 @@ into its Plex what was meant for that node's.
 | `POST /v1/loudness/{file_checks,check,streams,snapshot,write,mark}` | Loudness (capability `loudness_v1`): the database's checks, a file's audio streams, an item's snapshot before analysis, one stream's write, the item's mark. Every one but `file_checks` carries the identity the app read from Plex (`machine_identifier`, `pms_version`), which must match `Preferences.xml` and a tested Plex version. | `result.report` / `result.streams`, `result.in_plex` / `result.snapshot` / `result.written` / `result.marked` |
 | `POST /v1/library-health/rows` | Library Health's fixed counting queries for the named sections (capability `library_health_v1`). | `result.rows` |
 
-Status codes: `200` a result, `400` a body the node can't read, `401` no key or the wrong key (and nothing else —
+Status codes: `200` a result, `400` a body the node can't read, `401` no key or the wrong key (and nothing else, so
 an unauthenticated caller learns nothing about this Plex), `409` a refusal the app re-raises as its own error (a
 network filesystem, an unknown schema, a missing marker tag row, Plex busy), a protocol it doesn't speak, or
 `wrong_node`, `413` (plain text) a body over 512 KB, `429` `rate_limited` with `Retry-After`: too many wrong keys
 came from that address, so the key isn't checked until then.
 
-The payload shapes live in `media_preview_generator/markers/publishers/plex_remote.py` — one codec, used by both
+The payload shapes live in `media_preview_generator/markers/publishers/plex_remote.py`. One codec serves both
 sides, so they can't disagree about a field.
 
 ### Optional capabilities
@@ -276,7 +267,7 @@ can't answer, and nothing is written.
 ### Chapter capability
 
 `chapters_v1` advertises fixed authenticated `/v1/chapters/check`, `/read`, and `/register` operations.
-Chapter writes are verified on Plex Media Server **1.43.4.x and 1.43.5.x**, with matching database schema.
+Chapter writes are verified on Plex Media Server **1.43.4.x, 1.43.5.x and 1.43.6.x**, with matching database schema.
 Other versions are refused until verified. Readiness does not require any chapter or marker rows to exist.
 
 Each request requires a positive match between the connected Plex identity and this folder's

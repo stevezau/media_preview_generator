@@ -34,6 +34,7 @@ from .plex_db import (
     LocalPlexDb,
     beside_another_plex,
     is_tested_pms_version,
+    node_needed_for_pms,
     node_wording,
     plex_db_path,
     plex_machine_identifier,
@@ -332,7 +333,7 @@ class LocalChapters:
         media = self.folder / "Media"
         if media.is_symlink() and not media.is_dir():
             raise ChapterError(
-                "Plex's Media link target is missing or inaccessible. Mount its target on the chapter writer.",
+                "Plex's Media link target is missing or inaccessible. Mount its target on the machine that writes chapters (the Plex database node).",
                 state=Capability.MISCONFIGURED,
             )
         return media.resolve()
@@ -668,10 +669,6 @@ def _context(server: Any, server_config: Any = None, *, reuse_recent: bool = Fal
     return backend, machine, version, plex
 
 
-# Helpers older than this refuse Plex 1.43.5 with a bare "only verified" message; say which update fixes it instead.
-_AGENT_FOR_PMS_1_43_5 = "1.1.2"
-
-
 def _server_name(server: Any, server_config: Any = None) -> str:
     config = server_config if server_config is not None else server._server_config
     return str(getattr(config, "name", "") or "")
@@ -700,9 +697,10 @@ def _remote(
             f"{_running(client)}; chapter thumbnails need version 1.1.0 or newer. Update the node.",
             state=Capability.PLUGIN_OUTDATED,
         )
-    if version.startswith("1.43.5.") and agent_older_than(client.version, _AGENT_FOR_PMS_1_43_5):
+    release, node_version = node_needed_for_pms(version)
+    if node_version and agent_older_than(client.version, node_version):
         raise ChapterError(
-            f"{_running(client)}; chapter thumbnails for Plex 1.43.5 need version {_AGENT_FOR_PMS_1_43_5} or newer. "
+            f"{_running(client)}; chapter thumbnails for Plex {release} need version {node_version} or newer. "
             "Update the node.",
             state=Capability.PLUGIN_OUTDATED,
         )

@@ -48,7 +48,7 @@ class TestWholeSeason:
             "8 have an intro · 8 have credits · 9 not on every server yet"
         )
         expect(season.locator(".insp-season-head > div:not(.insp-axis)")).to_have_text(
-            ["EP", "INTRO", "CREDITS", "FROM", "SERVERS"]
+            ["Ep", "Intro", "Credits", "From", "Servers"]
         )
         # One scale for the whole season, to the longest episode; a tick that would touch the end label is left out.
         expect(season.locator(".insp-season-head .insp-axis span:visible")).to_have_text(
@@ -60,11 +60,11 @@ class TestWholeSeason:
         expect(rows).to_have_count(10)
         expect(rows.nth(0)).to_have_class("insp-season-row is-current")
         expect(rows.nth(0).locator(".insp-season-ep")).to_have_text("E01")
-        expect(rows.nth(0).locator(".insp-season-time")).to_have_text(["2:45 – 2:59", "24:59 → end"])
+        expect(rows.nth(0).locator(".insp-season-time")).to_have_text(["2:45-2:59", "24:59 → end"])
         expect(rows.nth(1).locator(".insp-mini-chip.is-locked")).to_have_text("Locked by you")
         expect(rows.nth(3).locator(".insp-season-time")).to_have_text(["—", "24:53 → end"])
         expect(rows.nth(6).locator(".insp-season-chips")).to_have_text("Not checked yet")
-        expect(rows.nth(9).locator(".insp-season-time")).to_have_text(["3:03 – 3:17", "—"])
+        expect(rows.nth(9).locator(".insp-season-time")).to_have_text(["3:03-3:17", "—"])
         expect(rows.nth(9).locator(".insp-season-time").nth(1)).to_have_attribute(
             "title", "Sources disagree: chapters, credits_text"
         )
@@ -110,14 +110,14 @@ class TestWholeSeason:
         publish = authed_page.locator("#inspPublishSeason")
         expect(publish).to_have_text("Publish 9 to 2 servers")
         expect(publish.locator("xpath=following-sibling::button[contains(@class,'info-icon')]")).to_have_attribute(
-            "aria-label", re.compile(r"^Runs Intro & Credits for this season as a job")
+            "aria-label", re.compile(r"^Sends decided episodes to every server")
         )
 
         with authed_page.expect_response(lambda r: r.url.endswith("/api/markers/season/publish")):
             publish.click()
         assert api.season_publishes == [{"path": fx.EPISODE}]
-        expect(authed_page.locator("#toastBody")).to_contain_text("Queued")
-        expect(authed_page.locator("#inspJobBanner")).to_contain_text("Queued for this file: Intro & Credits job")
+        expect(authed_page.locator("#toastBody")).to_contain_text("Pending")
+        expect(authed_page.locator("#inspJobBanner")).to_contain_text("Pending for this file: Intro & Credits job")
 
     @pytest.mark.parametrize(("ready", "on"), [(0, True), (9, False)])
     def test_publish_is_off_with_nothing_ready_or_no_server_on(
@@ -156,9 +156,9 @@ class TestLock:
         lock.click()
         confirm = authed_page.locator("#inspLockConfirmRow")
         expect(confirm.locator(".insp-confirm-title")).to_have_text(
-            "Lock these times? Intro 2:45 – 2:59 · Credits 24:59 → end"
+            "Lock these times? Intro 2:45-2:59 · Credits 24:59 → end"
         )
-        expect(confirm).to_contain_text("they go to Plex and Jellyfin now")
+        expect(confirm).to_contain_text("They go to Plex and Jellyfin now")
         fx.screenshot(authed_page, "20-lock-confirm")
 
         with authed_page.expect_response(
@@ -174,7 +174,7 @@ class TestLock:
                 ],
             }
         ]
-        expect(authed_page.locator("#toastBody")).to_contain_text("These times stay until you go back to automatic.")
+        expect(authed_page.locator("#toastBody")).to_contain_text("has them now.")
 
     def test_leave_them_sends_nothing(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
@@ -225,7 +225,7 @@ class TestLock:
         confirm = authed_page.locator("#inspUnlockConfirmRow")
         expect(confirm.locator(".insp-confirm-title")).to_have_text("Back to automatic?")
         expect(confirm.locator(".insp-small")).to_have_text(
-            "Your times stay on your servers for now; the next check decides again and may move them."
+            "Your times stay on your servers until the next check decides again and may move them."
         )
         fx.screenshot(authed_page, "21-unlock-confirm")
 
@@ -258,5 +258,5 @@ def fx_lock_tip() -> str:
 
 def fx_unlock_tip() -> str:
     return (
-        "Let later checks set these times again. What your servers show now stays until the next Intro & Credits job."
+        "Let later checks set these times again. Your servers keep what they show until the next Intro & Credits job."
     )

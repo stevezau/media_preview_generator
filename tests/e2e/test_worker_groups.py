@@ -183,9 +183,11 @@ def test_invalid_inputs_and_gpu_capability_never_write(authed_page: Page, app_ur
     page.locator('[data-edit="cpu-night"]').click()
     page.locator('[data-member="m-cpu"] [data-count]').fill("0")
     page.locator("#workerGroupApply").click()
-    expect(page.locator("#workerGroupMessage")).to_have_text("CPU: enter 1–64 workers. Remove the device to use zero.")
+    expect(page.locator("#workerGroupMessage")).to_have_text(
+        "CPU: enter 1 to 64 workers. Remove the device to use zero."
+    )
     expect(page.locator("#workerGroupEditorError")).to_have_text(
-        "CPU: enter 1–64 workers. Remove the device to use zero."
+        "CPU: enter 1 to 64 workers. Remove the device to use zero."
     )
     page.locator('[data-member="m-cpu"] [data-count]').fill("2")
     page.locator("#wgEnd0").fill("23:00")
@@ -195,7 +197,7 @@ def test_invalid_inputs_and_gpu_capability_never_write(authed_page: Page, app_ur
     loudness = page.locator('[data-member="m-cpu"] [data-kind="loudness"]')
     expect(loudness).to_be_disabled()
     expect(loudness).to_have_attribute("aria-pressed", "false")
-    expect(page.locator('[data-member="m-cpu"]')).to_contain_text("Loudness removed — it runs on CPU only.")
+    expect(page.locator('[data-member="m-cpu"]')).to_contain_text("Loudness removed: it runs on CPU only.")
     page.locator("#workerGroupApply").click()
     expect(page.locator("#workerGroupMessage")).to_have_text("NVIDIA card: choose at least one job type.")
     assert not group_api["writes"]
@@ -212,7 +214,7 @@ def test_revision_conflict_preserves_draft_and_discard_reloads(
     group_api["state"]["groups"][0]["members"][0]["count"] = 5
     page.evaluate("WorkerGroups.load()")
     page.locator("#workerGroupApply").click()
-    expect(page.locator("#workerGroupMessage")).to_contain_text("draft is preserved")
+    expect(page.locator("#workerGroupMessage")).to_contain_text("Discard your draft to load the latest")
     expect(page.locator("#workerGroupName")).to_have_value("My draft")
     assert group_api["writes"][0][2]["revision"] == 7
     page.locator("#workerGroupCancel").click()
@@ -345,7 +347,7 @@ def test_quiet_hours_has_one_editor_and_schedules_links_to_it(authed_page: Page,
     expect(page.locator("#quietHoursSaveBtn")).to_have_count(1)
     # The rule sits behind the section's info icon (a template for its dialog), not as a visible line.
     assert (
-        "scheduled runs are not caught up"
+        "missed scheduled jobs are not caught up"
         in page.evaluate("document.getElementById('infoPauseRulesTpl').content.textContent").lower()
     )
     page.goto(app_url + "/automation?tab=schedules")
@@ -358,7 +360,7 @@ def test_quiet_hours_has_one_editor_and_schedules_links_to_it(authed_page: Page,
 @pytest.mark.parametrize(
     ("state", "enabled", "expected"),
     [
-        ("active", True, "Mon 23:00–07:00 next day"),
+        ("active", True, "Mon 23:00 to 07:00 next day"),
         ("off_hours", True, "Outside hours"),
         ("draining", True, "Outside hours"),
         ("hardware_unavailable", True, "Hardware unavailable"),
@@ -377,7 +379,7 @@ def test_worker_wait_states_remain_distinct(
     authed_page.goto(app_url + "/")
     row = authed_page.locator('[data-group-id="cpu-night"]')
     # The group's hours ride in the clock icon's label; only exceptional states get words in the header.
-    expect(row.get_by_role("img", name="Mon 23:00–07:00 next day")).to_be_visible()
+    expect(row.get_by_role("img", name="Mon 23:00 to 07:00 next day")).to_be_visible()
     if state != "active":
         expect(row).to_contain_text(expected)
     if state in ("off_hours", "draining"):
@@ -451,7 +453,7 @@ def test_global_pause_and_removed_draining_group_remain_visible(
         {"id": "removed", "name": "Old audio", "resource": "cpu", "busy": 0, "finishing": 1}
     )
     authed_page.goto(app_url + "/")
-    expect(authed_page.locator("#workerGroupHold")).to_contain_text("manual pause and global pause schedule")
+    expect(authed_page.locator("#workerGroupHold")).to_contain_text("Pause all and the pause schedule")
     expect(authed_page.locator("#workerGroupHold")).to_contain_text(
         "Resume processing and wait for the pause schedule to end."
     )
@@ -503,7 +505,7 @@ def test_api_failure_keeps_configuration_uneditable(authed_page: Page, app_url: 
     mock_settings_get(authed_page)
     mock_system_status(authed_page)
     authed_page.goto(app_url + "/settings")
-    expect(authed_page.locator("#workerGroupSettings")).to_contain_text("Could not load")
+    expect(authed_page.locator("#workerGroupSettings")).to_contain_text("Couldn't load worker groups")
     expect(authed_page.locator("#workerGroupAdd")).to_have_count(0)
 
 
@@ -543,7 +545,7 @@ def test_resume_processing_keeps_server_reported_quiet_hold(authed_page: Page, a
     group_api["state"].update(processing_paused=True, pause_reasons=["quiet_hours"])
     page.goto(app_url + "/")
     page.get_by_role("button", name="Resume all processing", exact=True).click()
-    expect(page.locator("#toastBody")).to_contain_text("global pause schedule is still active")
+    expect(page.locator("#toastBody")).to_contain_text("A pause schedule is still on")
     expect(page.get_by_role("button", name="Resume all processing", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Pause all processing, including current files", exact=True)).to_have_count(
         0
@@ -586,7 +588,7 @@ def test_preview_job_pause_is_independent_and_schedule_resume_remains_held(
     page.locator("#toastNotification .btn-close").click()
     expect(page.locator("#toastNotification")).to_be_hidden()
     row.get_by_role("button", name="Resume job", exact=True).click()
-    expect(page.locator("#toastBody")).to_contain_text("still paused by its schedule")
+    expect(page.locator("#toastBody")).to_contain_text("Its job schedule still holds it")
     assert calls == [app_url + "/api/jobs/preview-pause/pause", app_url + "/api/jobs/preview-pause/resume"]
 
 
@@ -678,10 +680,10 @@ def test_paused_idle_groups_show_one_hold_and_no_redundant_zero_activity(
     authed_page.goto(app_url + "/")
     expect(authed_page.locator("#workerGroupHold")).to_be_visible()
     expect(authed_page.locator("#workerGroupHold")).to_have_text(
-        "Processing paused: manual pause. Resume processing to use available groups."
+        "Processing paused: Pause all. Resume processing to use available groups."
     )
     expect(authed_page.locator("#workerGroupDashboard .worker-group-counts")).to_have_count(0)
-    expect(authed_page.locator("#workerGroupDashboard")).not_to_contain_text("Globally paused")
+    expect(authed_page.locator("#workerGroupDashboard")).not_to_contain_text("Paused by Pause all")
     gpu = authed_page.locator('[data-group-id="gpu-video"]')
     expect(gpu.locator("xpath=..").locator(".devname .nm")).to_have_text("NVIDIA card")
     expect(gpu.locator('[data-group-indicator="configured"]')).to_have_attribute(
@@ -714,7 +716,7 @@ def test_dashboard_edit_target_survives_reload_and_handles_deleted_group(
             page.reload()
         if group_id == "deleted-group":
             expect(page.locator("#workerGroupEditor")).to_be_hidden()
-            expect(page.locator("#workerGroupMessage")).to_contain_text("no longer exists")
+            expect(page.locator("#workerGroupMessage")).to_contain_text("That worker group doesn't exist")
         else:
             expected = next(group["name"] for group in group_api["state"]["groups"] if group["id"] == group_id)
             expect(page.locator("#workerGroupEditor")).to_be_visible()
@@ -886,7 +888,7 @@ def test_week_graph_has_one_lane_per_member_coloured_by_device(
     legend = authed_page.locator("#workerWeekLegend")
     expect(legend).to_contain_text("CPU")
     expect(legend).to_contain_text("NVIDIA card")
-    expect(legend).to_contain_text("Global pause")
+    expect(legend).to_contain_text("Pause schedule")
 
 
 def test_editor_at_390px_has_no_horizontal_scroll_and_44px_targets(

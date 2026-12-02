@@ -69,14 +69,10 @@ LOCAL_DB_TOOLTIP_AGENT = (
     "Markers go straight into Plex's database, so the Plex database node must run on the Plex machine with that "
     "machine's own copy of Plex's config folder."
 )
-LOCAL_DB_TODO = (
-    "<p><strong>What to do:</strong> run this app on the Plex machine, or add a Plex database node beside "
-    "Plex. Everything else about this server keeps working either way.</p>"
-)
+LOCAL_DB_TODO = "<p>Run this app on the Plex machine, or add a Plex database node beside Plex. Everything else about this server keeps working.</p>"
 LOCAL_DB_TODO_AGENT = (
-    "<p><strong>What to do:</strong> the Plex database node already does this write for you, so this app can "
-    "stay where it is. Run the node on the Plex machine with Plex's config folder on one of that machine's own "
-    "disks (in Docker, mount it from one). Everything else about this server keeps working either way.</p>"
+    "<p>The Plex database node does this write, so this app can stay where it is. Run the node on the Plex "
+    "machine with Plex's config folder on one of that machine's own disks (in Docker, mount it from one). Everything else about this server keeps working.</p>"
 )
 
 # Any other refusal by the capability check (the database not found or not writable, a layout this app doesn't know,
@@ -85,10 +81,8 @@ DB_REFUSED_LABEL = "Plex's database can't take markers"
 DB_REFUSED_REASON = "Markers aren't written until this is fixed. The Intro & Credits tab says why."
 DB_REFUSED_TOOLTIP = "Markers go straight into Plex's database. This is what the check found when it tried it."
 DB_REFUSED_EXPLANATION = (
-    "<p><strong>What it checks:</strong> that Plex's library database can be found and written, and that this app "
-    "knows its layout.</p>"
-    "<p><strong>Why it matters:</strong> while the check refuses it, every Intro &amp; Credits file is skipped with "
-    "this message and nothing reaches Plex.</p>"
+    "<p>Every Intro &amp; Credits file is skipped, and nothing reaches Plex, until its library database can be "
+    "found and written and this app knows its layout.</p>"
 )
 
 AGENT_LABEL_OK = "The Plex database node is connected"
@@ -149,14 +143,10 @@ AGENT_WRONG_PLEX = (
     "Check which node this server uses in Edit → Connection: markers would have gone into the wrong database.",
 )
 AGENT_EXPLANATION = (
-    "<p><strong>What it checks:</strong> whether the Plex database node running beside Plex answers this app.</p>"
-    "<p><strong>Why it matters:</strong> Plex has no API for intro and credits markers, so they are written "
-    "into its database — which only works from the machine that database is on. When Plex is on another "
-    "machine, the Plex database node is the only way in, and while it isn't answering no marker reaches this "
-    "server at "
-    "all.</p>"
-    "<p><strong>Nothing is lost:</strong> markers stay in this app. The next Intro &amp; Credits run sends "
-    "them as soon as the node answers again.</p>"
+    "<p>Plex has no API for intro and credits markers, so they are written into its database, which only works "
+    "from the machine that database is on. When Plex is on another machine, the Plex database node is the only way "
+    "in. While it isn't answering, no marker reaches this server. The next Intro &amp; Credits job sends them "
+    "once it answers.</p>"
 )
 
 # Plex's names for its settings: each library's own (Edit library → Advanced) and the server-wide ones (Settings →
@@ -166,30 +156,27 @@ SERVER_SETTING_NAMES = {"intro": "Generate intro video markers", "credits": "Gen
 _DETECTING = {"intro": "intros", "credits": "credits"}
 
 # A library whose own "Intro markers" / "Credits markers" setting is off: Plex serves no marker of that type there.
-HIDDEN_LABEL = "{library} — skip buttons are hidden"
+HIDDEN_LABEL = "{library}: skip buttons are hidden"
 HIDDEN_LABEL_OK = "Plex shows skip buttons in your Intro & Credits libraries"
 HIDDEN_REASON_BOTH = (
     'Plex\'s "Intro markers" and "Credits markers" are off for this library, and Plex then hides every skip marker in '
-    "it, ours included."
+    "it, this app's included."
 )
 HIDDEN_REASON_ONE = (
-    'Plex\'s "{setting}" is off for this library, and Plex then hides every {kind} marker in it, ours included.'
+    "Plex's \"{setting}\" is off for this library, and Plex then hides every {kind} marker in it, this app's included."
 )
 HIDDEN_TOOLTIP = (
-    "While a library's own Intro markers or Credits markers setting is off, Plex hides every skip marker of that type "
-    "in it, ours included."
+    "While a library's own Intro markers or Credits markers setting is off, Plex shows no skip buttons there."
 )
 HIDDEN_TURN_ON = "Turn on"
 HIDDEN_EXPLANATION = (
-    "<p><strong>What it checks:</strong> each Intro &amp; Credits library's own <em>Intro markers</em> and "
-    "<em>Credits markers</em> settings in Plex (Edit library → Advanced). Only TV libraries have the intro one.</p>"
-    "<p><strong>Why it matters:</strong> while one is off, Plex leaves every marker of that type out of what it serves "
-    "for the library — its own and ours — so no viewer sees Skip Intro or Skip Credits there, even though the markers "
-    "are in Plex's database.</p>"
-    "<p><strong>Turn on:</strong> switches that library's setting back on, only for the types listed.</p>"
-    "<p><strong>If you turned it off to stop Plex detecting:</strong> set Plex's server-wide <em>Generate intro video "
-    "markers</em> / <em>Generate credits video markers</em> (Plex settings → Library) to Never instead. That stops "
-    "Plex's own detection in every library and keeps skip buttons working.</p>"
+    "<p>While a library's own <em>Intro markers</em> or <em>Credits markers</em> setting is off (Plex: Edit library "
+    "→ Advanced), Plex serves no marker of that type there, so nobody sees Skip Intro or Skip Credits, even though "
+    "the markers are in Plex's database. Only TV libraries have the intro setting. <strong>Turn on</strong> switches "
+    "the setting back on for the types listed.</p>"
+    "<p>If you turned it off to stop Plex detecting, set Plex's server-wide <em>Generate intro video markers</em> "
+    "and <em>Generate credits video markers</em> (Plex settings → Library) to Never instead. That stops Plex's own "
+    "detection in every library and keeps skip buttons working.</p>"
 )
 # The note under the last hidden library: the server-wide switch that does what turning a library's setting off was for.
 NEVER_NOTE_BOTH = (
@@ -215,18 +202,15 @@ DETECTION_TOOLTIP = (
     "Plex finds markers itself only in libraries where its server setting and the library's own setting are both on."
 )
 DETECTION_EXPLANATION = (
-    "<p><strong>What it checks:</strong> whether Plex's own intro and credits detection reaches the libraries Intro "
-    "&amp; Credits goes to: Plex's server-wide <em>Generate intro video markers</em> / <em>Generate credits video "
-    "markers</em> (Plex settings → Library). Only TV libraries have intro detection.</p>"
-    "<p><strong>Why it matters:</strong> when Plex analyses a file again it replaces every marker on it with its "
-    "own, including ours. Nothing is lost for long — the next Intro &amp; Credits run notices and puts ours back — "
-    "but the file shows Plex's times until it does.</p>"
-    "<p><strong>Set server-wide to Never:</strong> stops Plex's own detection in every library, and every library "
-    "keeps its skip buttons. Don't turn a library's own <em>Intro markers</em> / <em>Credits markers</em> setting "
-    "off instead: Plex then hides every skip marker in that library, ours included.</p>"
-    "<p><strong>If you'd rather keep Plex's:</strong> choose \"Keep Plex's\" under \"When Plex has its own "
-    "markers\" in the Intro &amp; Credits tab. Plex's detection is then welcome, and this row has nothing to warn "
-    "about.</p>"
+    "<p>When Plex analyzes a file again, its own detection replaces every marker on it, this app's included. The next "
+    "Intro &amp; Credits job puts this app's back, but the file shows Plex's times until then. This check looks at Plex's "
+    "server-wide <em>Generate intro video markers</em> and <em>Generate credits video markers</em> settings (Plex "
+    "settings → Library). Only TV libraries have intro detection.</p>"
+    "<p><strong>Set server-wide to Never</strong> stops Plex's detection in every library and keeps skip buttons "
+    "working. Don't turn a library's own <em>Intro markers</em> or <em>Credits markers</em> setting off instead, "
+    "because Plex then shows no skip buttons in that library.</p>"
+    '<p>To keep Plex\'s markers, choose "Keep Plex\'s" under "When Plex has its own markers" in the Intro '
+    "&amp; Credits tab. This row then has nothing to warn about.</p>"
 )
 
 PLUGIN_MISSING_REASON = "Without it, nothing can send markers to this server."
@@ -236,12 +220,12 @@ JELLYFIN_PLUGIN_TOOLTIP = (
 EMBY_PLUGIN_LABEL = "Media Preview Bridge for Emby plugin"
 EMBY_PLUGIN_TOOLTIP = "Emby takes intro and credits markers only through this plugin."
 EMBY_MANUAL_REASON = (
-    "This Emby's plugin catalogue doesn't list it. Install it by hand — the guide is in the Intro & Credits tab."
+    "This Emby's plugin catalog doesn't list it. Install it by hand. The guide is in the Intro & Credits tab."
 )
 # The Edit tab makes no claim about the catalogue it couldn't read (``markers_server_tab.js``), and neither
 # does this row: it offers no button either way, but it doesn't say Emby hasn't got the plugin listed.
 EMBY_CATALOG_UNREAD_REASON = (
-    "Couldn't read this Emby's plugin catalogue. Install it by hand — the guide is in the Intro & Credits tab."
+    "Couldn't read this Emby's plugin catalog. Install it by hand. The guide is in the Intro & Credits tab."
 )
 
 OUTDATED_LABEL = "The plugin is too old for intro and credits markers"
@@ -503,7 +487,7 @@ def _row(
     """One check in the envelope ``MediaServer.previews_readiness`` documents.
 
     ``fix_label`` names the fix button when "Apply recommended" wouldn't say what it does. ``bulk=False`` keeps the
-    fix out of "Fix critical" / "Fix all": it is applied only from its own button, after its own confirmation.
+    fix out of "Fix must-fix items" / "Fix all": it is applied only from its own button, after its own confirmation.
     """
     check: dict[str, Any] = {
         "id": check_id,
@@ -559,10 +543,9 @@ def off_section() -> dict[str, Any]:
         ok=True,
         tooltip=OFF_TOOLTIP,
         explanation=(
-            "<p><strong>What this means:</strong> this server isn't being sent intro and credits markers, so "
-            "none of the Intro &amp; Credits checks apply to it.</p>"
-            "<p><strong>Turn it on:</strong> the Intro &amp; Credits tab of this dialog. The checks for this "
-            "server — Plex Pass, the plugin, where Plex's database lives — appear here as soon as you do.</p>"
+            "<p>This server isn't sent intro and credits markers, so none of the Intro &amp; Credits checks apply. "
+            "Turn it on in the Intro &amp; Credits tab of this dialog and the checks for this server "
+            "(Plex Pass, the plugin, where Plex's database lives) appear here.</p>"
         ),
         reason=OFF_REASON,
     )
@@ -648,12 +631,9 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
                 ok=has_pass,
                 tooltip=PASS_TOOLTIP,
                 explanation=(
-                    "<p><strong>What it checks:</strong> whether this Plex server has an active Plex Pass.</p>"
-                    "<p><strong>Why it matters:</strong> a server without Plex Pass serves no intro or credits "
-                    "markers at all — not ours, not its own — so no viewer ever sees a Skip Intro or Skip "
-                    "Credits button. This app writes nothing to it until the server has a Pass.</p>"
-                    "<p><strong>Viewers need one too:</strong> a Plex Pass on the server isn't enough on its "
-                    "own — the account watching needs Plex Pass or to be in your Plex Home.</p>"
+                    "<p>A Plex server without Plex Pass serves no intro or credits markers, this app's or its own, "
+                    "so nobody sees Skip Intro or Skip Credits. This app writes nothing to it until the server "
+                    "has a Pass. The account watching also needs Plex Pass, or to be in your Plex Home.</p>"
                 ),
                 current="active" if has_pass else "not active",
                 recommended="active",
@@ -671,15 +651,10 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
                 ok=tag_row,
                 tooltip=TAG_ROW_TOOLTIP,
                 explanation=(
-                    "<p><strong>What it checks:</strong> whether Plex's database already has the one row every "
-                    "intro and credits marker hangs off.</p>"
-                    "<p><strong>Why this app won't create it:</strong> Plex only serves markers attached to the "
-                    "row it made itself; a row created by anything else is ignored until Plex restarts, and "
-                    "Plex then makes its own anyway.</p>"
-                    "<p><strong>How to get one:</strong> let Plex find one marker by itself — turn its own "
-                    "intro detection on for a library, play a file, and check again. Afterwards you can set "
-                    "Plex's server-wide detection back to Never; leave the library's own setting on, or Plex "
-                    "hides every skip marker in it.</p>"
+                    "<p>Plex only serves markers attached to a marker list it made itself, and this app never "
+                    "creates one. To get one, turn on Plex's own intro detection for a library, play a file, "
+                    "and check again. Afterwards you can set Plex's server-wide detection back to Never. "
+                    "Leave the library's own setting on, or Plex hides every skip marker in it.</p>"
                 ),
                 current="present" if tag_row else "missing",
                 recommended="present",
@@ -705,12 +680,9 @@ def plex_section(facts: MarkerFacts) -> dict[str, Any] | None:
                 ok=local_db,
                 tooltip=tooltip,
                 explanation=(
-                    "<p><strong>What it checks:</strong> that the Plex library database being written is the "
-                    "same file the running Plex has open.</p>"
-                    "<p><strong>Why it matters:</strong> Plex has no API for writing intro and credits markers, "
-                    "so they go into the database itself. SQLite only allows that from the machine the file is "
-                    "on — over a network share the write would corrupt it, so it is refused and Plex is left "
-                    "read-only.</p>"
+                    "<p>Plex has no API for intro and credits markers, so they are written into its database. "
+                    "That is only safe from the machine the database file is on. Over a network share the "
+                    "write could corrupt it, so it is refused and Plex's database is left alone.</p>"
                     f"{what_to_do}"
                 ),
                 current=here if local_db else "another machine",
@@ -764,7 +736,7 @@ def _turn_on_action(library_name: str, library_id: str, types: tuple[str, ...]) 
             # The confirm modal renders this as HTML, so the library's name is escaped.
             "body": (
                 f"Turns Plex's {settings} back on in {html.escape(library_name)} only (Edit library → Advanced), so "
-                "Plex serves the skip markers there again, ours included."
+                "Plex serves the skip markers there again, this app's included."
             ),
         },
     }
@@ -782,7 +754,7 @@ def _never_action(types: tuple[str, ...]) -> dict[str, Any]:
             "phrase": "",
             "body": (
                 f"Sets Plex's server-wide {settings} to Never (Plex settings → Library). Plex stops detecting {what} "
-                "itself in every library, and every library keeps its skip buttons, ours included."
+                "itself in every library, and every library keeps its skip buttons, this app's included."
             ),
         },
     }
@@ -934,7 +906,7 @@ def _install_action(vendor: str, *, update: bool) -> dict[str, Any]:
     """
     server = "Jellyfin" if vendor == "jellyfin" else "Emby"
     what = "Updates" if update else "Installs"
-    catalogue = "our plugin repository" if vendor == "jellyfin" else f"{server}'s plugin catalogue"
+    catalogue = "this app's plugin repository" if vendor == "jellyfin" else f"{server}'s plugin catalog"
     return {
         "action": "update_plugin" if update else "install_plugin",
         "args": {},
@@ -973,13 +945,9 @@ def outdated_plugin_check(facts: MarkerFacts, *, vendor: str, offer_update: bool
         ok=False,
         tooltip=OUTDATED_TOOLTIP,
         explanation=(
-            "<p><strong>What it checks:</strong> whether the installed Media Preview Bridge build answers the "
-            "markers feature.</p>"
-            "<p><strong>Why it matters:</strong> intro and credits markers are newer than this build. Preview "
-            "thumbnails keep working exactly as they do now; markers this app decides simply wait until the "
-            "plugin can take them.</p>"
-            "<p><strong>What to do:</strong> update the plugin to the newest build. Nothing already published "
-            "is lost.</p>"
+            "<p>The installed Media Preview Bridge build is older than intro and credits markers. Previews keep "
+            "working and nothing already published is lost. Markers wait until the plugin is updated to the "
+            "newest build.</p>"
         ),
         current=facts.plugin_version or _UNKNOWN_STATE,
         recommended=NEWEST,
@@ -1031,14 +999,10 @@ def emby_plugin_section(facts: MarkerFacts, *, catalog_listed: bool | None = Non
             ok=installed,
             tooltip=EMBY_PLUGIN_TOOLTIP,
             explanation=(
-                "<p><strong>What it is:</strong> Media Preview Bridge for Emby, the small plugin this app "
-                "publishes. Emby has no API for writing intro and credits markers, so the plugin is the only "
-                "way they can reach it.</p>"
-                "<p><strong>Without it:</strong> preview thumbnails still work — they don't go through the "
-                "plugin. Only intro and credits markers wait.</p>"
-                "<p><strong>Installing:</strong> from Emby's own plugin catalogue when it lists the plugin; "
-                "otherwise the Intro &amp; Credits tab links the guide for copying the file in by hand. Either "
-                "way Emby restarts once.</p>"
+                "<p>Media Preview Bridge for Emby is the plugin that carries intro and credits markers to Emby, "
+                "which has no API for them. Previews work without it. Install it from Emby's plugin catalog "
+                "when Emby lists it. Otherwise the Intro &amp; Credits tab links a guide for copying the file in "
+                "by hand. Emby restarts once either way.</p>"
             ),
             current=(facts.plugin_version or "installed") if installed else "not installed",
             recommended="installed",

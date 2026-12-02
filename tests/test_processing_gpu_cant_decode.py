@@ -322,7 +322,7 @@ class TestAGpuThatCantStartTheDecode:
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "hwaccel"
-        assert _warned(outcome, "another GPU or the CPU takes it", "check the GPU driver"), outcome.warnings
+        assert _warned(outcome, "Another GPU or the CPU takes it", "check the GPU driver"), outcome.warnings
 
 
 # A real NVIDIA GPU (Quadro P5000) on an H.264 High 10 file: NVDEC has no decoder for that profile, the driver is fine.
@@ -1059,7 +1059,7 @@ class TestGreyscaleH264OnNvdecGoesToTheCpu:
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
         assert outcome.calls == [], "the GPU run would publish stripes"
-        assert any(line.startswith("INFO|") and "greyscale H.264" in line for line in records), records
+        assert any(line.startswith("INFO|") and "grayscale H.264" in line for line in records), records
         assert not outcome.warnings, outcome.warnings
 
     @pytest.mark.parametrize(
@@ -1127,7 +1127,7 @@ class TestThumbnailsTheGpuDecodedWithoutColour:
 
         assert_handed_to_cpu(outcome)
         assert outcome.result.kind == "codec"
-        assert any(line.startswith("INFO|") and "without its colours" in line for line in records), records
+        assert any(line.startswith("INFO|") and "without its colors" in line for line in records), records
         assert not [line for line in records if line.startswith(("WARNING|", "ERROR|"))], records
 
     @pytest.mark.parametrize(

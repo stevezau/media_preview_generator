@@ -113,9 +113,9 @@
         const barHeight = height || Math.max(lanes.length, 1) * (laneHeight + 1) - 1;
         const rows = DAYS.map((name, day) => {
             const lane = lanes.map((item, index) => item.segments.filter(segment => segment.day === day).map(segment =>
-                `<i class="wkg-seg" style="--c:${item.color};left:${percent(segment.from)};width:${percent(segment.to - segment.from)};top:${height ? 0 : index * (laneHeight + 1)}px;height:${height || laneHeight}px" title="${escape(`${item.label} · ${name} ${clock(segment.from)}–${clock(segment.to)}`)}"></i>`).join('')).join('');
+                `<i class="wkg-seg" style="--c:${item.color};left:${percent(segment.from)};width:${percent(segment.to - segment.from)};top:${height ? 0 : index * (laneHeight + 1)}px;height:${height || laneHeight}px" title="${escape(`${item.label} · ${name} ${clock(segment.from)} to ${clock(segment.to)}`)}"></i>`).join('')).join('');
             const paused = pause.filter(segment => segment.day === day).map(segment =>
-                `<i class="wkg-seg wkg-pause" style="left:${percent(segment.from)};width:${percent(segment.to - segment.from)}" title="${escape(`Paused ${name} ${clock(segment.from)}–${clock(segment.to)}`)}"></i>`).join('');
+                `<i class="wkg-seg wkg-pause" style="left:${percent(segment.from)};width:${percent(segment.to - segment.from)}" title="${escape(`Paused ${name} ${clock(segment.from)} to ${clock(segment.to)}`)}"></i>`).join('');
             const marker = day === current.day ? `<i class="wkg-now" style="left:${percent(current.minute)}"></i>` : '';
             return `<div class="wkg-row${day === current.day ? ' is-today' : ''}"><span class="wkg-day">${name}</span><div class="wkg-bar" style="height:${barHeight}px">${lane}${paused}${marker}</div></div>`;
         }).join('');

@@ -4,7 +4,7 @@
 
 ## Changes
 
-<!-- Bullet list of the user-visible behaviour changes (or "Internal refactor, no behaviour change"). -->
+<!-- Bullet list of the changes users will notice, or "Internal refactor, no behaviour change". -->
 
 -
 
@@ -14,6 +14,7 @@
 
 - [ ] `ruff check .` passes
 - [ ] `ruff format --check .` passes
+- [ ] `mypy` passes
 - [ ] `pytest` passes
 - [ ] Manually exercised the feature / bugfix in the web UI
 - [ ] Docker build succeeds locally (`docker build -t media-preview-generator:dev .`)

@@ -93,7 +93,7 @@ class TestServerReadinessGlyph:
         assert "pill" in glyph_class and "warn" in glyph_class, (
             f"expected recommended pill (pill warn), got class={glyph_class!r}"
         )
-        expect(glyph).to_contain_text("to fix")
+        expect(glyph).to_contain_text("recommended")
 
     def test_glyph_is_hidden_when_readiness_all_ok(self, authed_page: Page, app_url: str) -> None:
         """A healthy server shows no readiness pill (the green status dot already says so); the element stays in
@@ -110,5 +110,5 @@ class TestServerReadinessGlyph:
         expect(glyph).to_have_attribute("data-state", "ok", timeout=3000)
         expect(glyph).to_be_hidden()
         title = glyph.get_attribute("title") or ""
-        assert "setup healthy" in title.lower(), f"expected healthy tooltip, got {title!r}"
+        assert "setup is healthy" in title.lower(), f"expected healthy tooltip, got {title!r}"
         expect(authed_page.locator(".srv-dot.ok").first).to_have_attribute("aria-label", "Connected")

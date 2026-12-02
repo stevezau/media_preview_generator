@@ -73,9 +73,12 @@ class TestReadme:
         # makes shields.io pick the newest matching tag by date instead, and that was an emby-plugin tag.
         assert "filter" not in parse_qs(urlsplit(_shields()["release"]).query)
 
-    def test_hero_is_the_players_image_with_a_disclosing_caption(self) -> None:
+    def test_hero_is_the_players_image_credited_under_its_licence(self) -> None:
+        # CC BY 3.0 requires the credit wherever Tears of Steel frames are shown.
         assert "docs/images/players-3up.webp" in README
-        assert re.search(r"<sub>[^<]*test servers[^<]*</sub>", README)
+        assert re.search(
+            r"<sub>Tears of Steel, \(CC\) Blender Foundation \| mango\.blender\.org,[^<]*CC BY 3\.0[^<]*</sub>", README
+        )
 
     def test_no_horizontal_rules_between_sections(self) -> None:
         assert "\n---\n" not in README

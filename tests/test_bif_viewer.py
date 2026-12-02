@@ -543,7 +543,7 @@ class TestBifSearchEndpoint:
         """Search fails gracefully when Plex is not configured."""
         resp = client.get("/api/bif/search?q=test+movie", headers=_api_headers())
         assert resp.status_code == 400
-        assert "Plex not configured" in resp.get_json().get("error", "")
+        assert "Plex isn't set up yet" in resp.get_json().get("error", "")
 
 
 class TestMultiServerBifSearch:

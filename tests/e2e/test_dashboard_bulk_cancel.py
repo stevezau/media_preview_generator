@@ -91,7 +91,7 @@ def test_cancel_selected_shows_neutral_toast_when_some_are_skipped(authed_page: 
     page.locator("#cancelSelectedButton").click()
     accept_app_confirm(page)
 
-    expect(page.locator(".toast", has_text="1 could not be cancelled (already finished or removed)")).to_be_visible()
+    expect(page.locator(".toast", has_text="1 couldn't be cancelled (already finished or removed)")).to_be_visible()
 
 
 def test_delete_finished_acts_only_on_ticked_rows_and_clear_dropdown_hides(authed_page: Page, app_url: str) -> None:

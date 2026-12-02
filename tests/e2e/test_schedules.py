@@ -111,7 +111,7 @@ def _tick_library(page: Page, server_id: str) -> None:
 def _open_new_schedule(page: Page, app_url: str) -> None:
     page.goto(f"{app_url}/automation#schedules")
     page.wait_for_load_state("domcontentloaded")
-    page.locator('button:has-text("Add Schedule")').first.click()
+    page.locator('button:has-text("Add schedule")').first.click()
     expect(page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
 
 
@@ -145,8 +145,8 @@ class TestScheduleNonPlex:
 
         authed_page.goto(f"{app_url}/automation#schedules")
         authed_page.wait_for_load_state("domcontentloaded")
-        # Click "Add Schedule" — opens the modal.
-        authed_page.locator('button:has-text("Add Schedule")').first.click()
+        # Click "Add schedule" — opens the modal.
+        authed_page.locator('button:has-text("Add schedule")').first.click()
         expect(authed_page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
 
         # Fill the form: name + Recently added + the Jellyfin library (the server is inferred from it).
@@ -203,7 +203,7 @@ class TestScheduleNonPlex:
 
         authed_page.goto(f"{app_url}/automation#schedules")
         authed_page.wait_for_load_state("domcontentloaded")
-        authed_page.locator('button:has-text("Add Schedule")').first.click()
+        authed_page.locator('button:has-text("Add schedule")').first.click()
         expect(authed_page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
 
         authed_page.locator("#scheduleName").fill("Nightly Emby")
@@ -671,7 +671,7 @@ class TestScheduleListAndEditRoundTrip:
         authed_page.locator("#newScheduleModal .btn-close").click()
         expect(authed_page.locator("#newScheduleModal")).to_be_hidden(timeout=3000)
 
-        authed_page.locator('button:has-text("Add Schedule")').first.click()
+        authed_page.locator('button:has-text("Add schedule")').first.click()
         expect(authed_page.locator("#newScheduleForm")).to_be_visible(timeout=2000)
 
         expect(authed_page.locator("#scheduleKindPreviews")).to_be_checked()
@@ -784,7 +784,7 @@ class TestBuiltinJobsCard:
         self._open(authed_page, app_url)
 
         headers = authed_page.locator("#section-schedules-builtin thead th")
-        expect(headers).to_have_text(["Name", "Library", "Schedule", "Priority", "Next Run", "Status", "Actions"])
+        expect(headers).to_have_text(["Name", "Library", "Schedule", "Priority", "Next run", "Status", "Actions"])
         health = authed_page.locator('tr[data-builtin-id="library_health"]')
         check = authed_page.locator('tr[data-builtin-id="check_servers"]')
         expect(health).to_contain_text("Daily at 03:00")

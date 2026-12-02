@@ -38,6 +38,7 @@ from .base import (
     ServerType,
     WebhookEvent,
 )
+from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
 if TYPE_CHECKING:
     import xml.etree.ElementTree as ET
@@ -63,6 +64,11 @@ SERVER_MARKER_DETECTION_PREFS: dict[str, str] = {
 # request after a short pause usually works.
 _ANALYZE_ATTEMPTS = 2
 _ANALYZE_RETRY_DELAY_S = 2.0
+
+# Libraries are listed one page at a time so a full scan never holds the whole library in memory: one call
+# for a 121k-episode library peaked at ~2 GB per job, and the worker never handed that memory back to the
+# system (prod 2026-12-02: 16.7 GB held after ten nightly runs).
+_LIST_ITEMS_PAGE_SIZE = 1000
 
 # A bulk scan reads every part's bundle hash from Plex's database at once instead of asking /tree once per file: Plex
 # answers those one at a time (70-150 ms each under a scan's load, against 0.4 s to read a 117k-file library, sflix
@@ -121,6 +127,34 @@ def _pref_bool(value: Any) -> bool | None:
     if text in ("0", "false"):
         return False
     return None
+
+
+def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dict[str, Any]) -> Iterator[Any]:
+    """Yield a library section's items, asking Plex for one page at a time.
+
+    Each page is dropped before the next is fetched, so a full listing never holds the whole library.
+
+    Args:
+        section: The plexapi library section to list.
+        retry: ``retry_plex_call``, applied to each page request.
+        search_kwargs: Extra ``section.search()`` arguments (sort, libtype).
+
+    Yields:
+        plexapi items in the order Plex returns them.
+    """
+    start = 0
+    while True:
+        page = retry(
+            section.search,
+            container_start=start,
+            container_size=_LIST_ITEMS_PAGE_SIZE,
+            maxresults=_LIST_ITEMS_PAGE_SIZE,
+            **search_kwargs,
+        )
+        yield from page
+        if len(page) < _LIST_ITEMS_PAGE_SIZE:
+            return
+        start += len(page)
 
 
 def _plex_item_id(m: Any) -> str:
@@ -326,9 +360,8 @@ class PlexServer(MediaServer):
         transport errors; failures are reported via ``ok=False``.
         """
         if not self._has_credentials():
-            return ConnectionResult(ok=False, message="Plex URL and token are required")
+            return ConnectionResult(ok=False, message="The Plex URL and token are required.")
         url = (self._config.plex_url or "").rstrip("/")
-        timeout = int(getattr(self._config, "plex_timeout", 10) or 10)
 
         try:
             response = self._plex_http("get", "/")
@@ -343,25 +376,22 @@ class PlexServer(MediaServer):
         except requests.exceptions.SSLError as e:
             return ConnectionResult(
                 ok=False,
-                message=(
-                    f"SSL certificate verification failed: {e}. "
-                    "If you're using a self-signed certificate, disable Verify SSL."
-                ),
+                message=ssl_failed_message(e),
             )
         except requests.exceptions.Timeout:
             return ConnectionResult(
                 ok=False,
-                message=f"Connection to {url} timed out after {timeout}s",
+                message=timed_out_message("Plex", url, int(getattr(self._config, "plex_timeout", 10) or 10)),
             )
         except requests.exceptions.ConnectionError as e:
             return ConnectionResult(
                 ok=False,
-                message=f"Could not connect to Plex at {url}: {e}",
+                message=unreachable_message("Plex", url, e),
             )
         except requests.exceptions.HTTPError as e:
             status = e.response.status_code if e.response is not None else None
             if status == 401:
-                msg = "Plex rejected the authentication token (401)"
+                msg = "Plex rejected the token (401)"
             elif status == 403:
                 msg = "Access denied by Plex server (403)"
             elif status == 404:
@@ -370,7 +400,7 @@ class PlexServer(MediaServer):
                 msg = f"Plex returned HTTP {status}"
             return ConnectionResult(ok=False, message=msg)
         except (ValueError, requests.RequestException) as e:
-            return ConnectionResult(ok=False, message=f"Connection test failed: {e}")
+            return ConnectionResult(ok=False, message=f"Couldn't test the connection: {e}")
 
     def list_libraries(self) -> list[Library]:
         """Enumerate libraries from Plex, applying the user's enabled-list filter.
@@ -395,8 +425,8 @@ class PlexServer(MediaServer):
         except Exception as exc:
             logger.warning(
                 "Could not list libraries on Plex server {!r} after retries: {}. "
-                "Plex may be offline, restarting, or the token may have expired — "
-                "test the connection in Settings → Media Servers.",
+                "Plex may be offline, restarting, or the token may have expired: "
+                "test the connection on the Servers page.",
                 self.name,
                 exc,
             )
@@ -609,7 +639,7 @@ class PlexServer(MediaServer):
         try:
             sections = retry_plex_call(self._connect().library.sections)
         except Exception as exc:
-            logger.debug("Vendor-extraction status probe failed for {!r}: {}", self.name, exc)
+            logger.debug("Plex preview-generation status probe failed for {!r}: {}", self.name, exc)
             return {
                 "extracting_count": 0,
                 "stopped_count": 0,
@@ -708,31 +738,25 @@ class PlexServer(MediaServer):
             "FSEventLibraryUpdatesEnabled",
             "Scan my library automatically",
             True,
-            # Recommended (not critical): this app has its own scan-nudge
-            # mechanism (SKIPPED_NOT_IN_LIBRARY) and webhook listeners, so
-            # external scan drivers like autopulse/Tdarr are legitimate
-            # alternatives. The opinion still surfaces — but as amber
-            # advice, not a red "Must fix" banner.
             "recommended",
-            "Without this, Plex doesn't react to filesystem events at all — your only signals "
-            "for new files are this app's scan-nudges and the periodic timer. Most missed-file "
-            "complaints come from this being off.",
+            "With this off, Plex doesn't notice new files by itself. It only learns about them when this app "
+            "asks it to scan or the periodic scan runs.",
         ),
         (
             "FSEventLibraryPartialScanEnabled",
             "Run a partial scan when changes are detected",
             True,
             "recommended",
-            "When on, Plex only re-scans the directory that changed. Off = a full library scan "
-            "every time a file is added — many minutes of work for a single new episode.",
+            "With this off, every new file triggers a scan of the whole library, which can take many minutes "
+            "for one new episode.",
         ),
         (
             "ScheduledLibraryUpdatesEnabled",
             "Scan my library periodically (safety net)",
             True,
             "recommended",
-            "Belt-and-braces in case a filesystem event is missed (network mounts and "
-            "container-restart edge cases). Keep on; Plex's default interval is fine.",
+            "Catches files that Plex missed on network mounts or after a container restart. Plex's default "
+            "interval is fine.",
         ),
     )
 
@@ -752,7 +776,7 @@ class PlexServer(MediaServer):
         except Exception as exc:
             logger.warning(
                 "Could not load Plex preferences for health check on {!r}: {}. "
-                "The health-check panel will report 'unavailable' until Plex is reachable.",
+                "Setup Health will report 'unavailable' until Plex is reachable.",
                 self.name,
                 exc,
             )
@@ -792,7 +816,7 @@ class PlexServer(MediaServer):
         :class:`HealthCheckIssue` row keys.
         """
         if not self._has_credentials():
-            return {"_global": "Plex URL and token required"}
+            return {"_global": "Enter the Plex URL and token."}
 
         # Re-read current values so the apply path doesn't blindly POST
         # to flags that were already correct (Plex returns 200 either
@@ -832,90 +856,64 @@ class PlexServer(MediaServer):
 
         return results
 
-    # Per-flag UX metadata. All Plex pref toggles are non-destructive
-    # (no data is deleted by flipping them) so confirm.kind is always
-    # "button" and the body explains what enabling/disabling does.
+    # Turning these on or off deletes nothing, so every confirm is a plain button.
     _PLEX_FLAG_METADATA: dict[str, dict[str, Any]] = {
         "FSEventLibraryUpdatesEnabled": {
             "check_id": "fsevent_updates",
             "docs_anchor": "fsevent-updates",
-            "tooltip": "Plex's real-time filesystem watcher",
+            "tooltip": "Plex watches your library folders for changes",
             "explanation": (
-                "<p><strong>What it does:</strong> when on, Plex subscribes to filesystem "
-                "events (inotify on Linux, FSEvents on macOS) and notices added / removed / "
-                "renamed files in your library folders in real time.</p>"
-                "<p><strong>Why we recommend on:</strong> most 'why didn't Plex pick up the "
-                "file?' complaints trace back here. With this off, Plex only learns about new "
-                "files when (a) this app's scan-nudges fire after a preview publish, or (b) "
-                "the periodic timer (ScheduledLibraryUpdatesEnabled, below) runs. Both are "
-                "best-effort; real-time eventing is the reliable path.</p>"
-                "<p><strong>What happens if you disable it:</strong> Plex stops watching for "
-                "file events. New Sonarr/Radarr imports become invisible to Plex until the "
-                "periodic scan runs or something external nudges a scan. Non-destructive and "
-                "reversible.</p>"
+                "<p>Plex watches your library folders and notices added, removed and renamed files as they "
+                "happen.</p>"
+                "<p>Turn this on. With it off, Plex only learns about new files when this app asks it to scan "
+                "or the periodic scan runs, so new Sonarr and Radarr imports can stay invisible for a long "
+                "time.</p>"
             ),
             "enable_body": (
-                "Plex will watch library folders for filesystem changes and pick up new "
-                "files in real time. This is the recommended state and eliminates most "
-                "'Plex didn't notice the file' issues."
+                "Plex will watch library folders and pick up new files as they arrive. This fixes most "
+                "cases of Plex not noticing a file."
             ),
             "disable_body": (
-                "Plex will stop watching the filesystem for new files. Adding files "
-                "externally (Sonarr/Radarr, rsync, etc.) won't show up in Plex until the "
-                "periodic scan runs or this app nudges Plex manually. Non-destructive and "
-                "reversible."
+                "Plex will stop watching library folders. Files added by Sonarr, Radarr or rsync won't show "
+                "up in Plex until the periodic scan runs or this app asks Plex to scan. You can turn it back "
+                "on."
             ),
         },
         "FSEventLibraryPartialScanEnabled": {
             "check_id": "fsevent_partial",
             "docs_anchor": "fsevent-partial",
-            "tooltip": "Partial scan on filesystem change",
+            "tooltip": "Scan only the folder that changed",
             "explanation": (
-                "<p><strong>What it does:</strong> when a filesystem event fires (new file, "
-                "move, etc.), Plex only re-scans the specific directory that changed instead "
-                "of re-scanning the entire library.</p>"
-                "<p><strong>Why we recommend on:</strong> a full library scan for a 100k-item "
-                "Plex install can take many minutes — and with FSEvents enabled, you'd trigger "
-                "a full scan every single time a file changes. Partial scan limits the work to "
-                "the one directory that actually changed, typically finishing in seconds.</p>"
-                "<p><strong>What happens if you disable it:</strong> every filesystem event "
-                "triggers a full library scan. For small libraries this is fine; for large ones "
-                "it's painful and can queue scans faster than they complete. Reversible.</p>"
+                "<p>When Plex sees a change, it scans only the folder that changed instead of the whole "
+                "library.</p>"
+                "<p>Turn this on. A full scan of a large library takes many minutes, and with it off every "
+                "new file triggers one.</p>"
             ),
             "enable_body": (
-                "Plex will only re-scan the directory that changed when a filesystem event "
-                "fires. Recommended — saves minutes per event on large libraries."
+                "Plex will scan only the folder that changed. This saves minutes per file on large libraries."
             ),
             "disable_body": (
-                "Every filesystem event will trigger a FULL library scan. On large libraries "
-                "this can be many minutes per added file, and scans may queue faster than "
-                "they complete. Reversible, but rarely desirable."
+                "Every change will trigger a full library scan. On large libraries this takes many minutes "
+                "per added file, and scans can pile up. You can turn it back on."
             ),
         },
         "ScheduledLibraryUpdatesEnabled": {
             "check_id": "scheduled_scan",
             "docs_anchor": "scheduled-scan",
-            "tooltip": "Periodic library scan safety net",
+            "tooltip": "Periodic library scan as a safety net",
             "explanation": (
-                "<p><strong>What it does:</strong> Plex runs a scheduled library scan at a "
-                "fixed interval regardless of filesystem events.</p>"
-                "<p><strong>Why we recommend on:</strong> a belt-and-braces safety net for "
-                "cases where FSEvents can miss changes — network mounts (SMB/NFS don't always "
-                "propagate inotify), container restarts, or Plex bugs. Even with real-time "
-                "events enabled, the scheduled scan catches anything that slipped through.</p>"
-                "<p><strong>What happens if you disable it:</strong> Plex only picks up files "
-                "via real-time events (if on) or manual scans. On a network-mount setup where "
-                "FSEvents are unreliable, files can sit invisible for hours. Reversible.</p>"
+                "<p>Plex scans your libraries at a fixed interval, whether or not it saw any changes.</p>"
+                "<p>Turn this on. Network mounts (SMB, NFS) don't always report file changes, and a "
+                "container restart can lose events. The periodic scan catches whatever was missed.</p>"
             ),
             "enable_body": (
-                "Plex will run a scheduled library scan at its configured interval as a "
-                "safety net, catching anything missed by the real-time watcher. Recommended, "
-                "especially for network-mount setups."
+                "Plex will scan your libraries at its usual interval and catch anything the folder watcher "
+                "missed. Most useful on network mounts."
             ),
             "disable_body": (
-                "Plex will stop running scheduled library scans. File pickup depends entirely "
-                "on real-time filesystem events (if enabled) or manual scans. On network-mount "
-                "setups this can leave files invisible for hours. Reversible."
+                "Plex will stop scanning on a schedule. New files are found only through the folder watcher "
+                "or a manual scan. On network mounts, files can stay invisible for hours. You can turn it "
+                "back on."
             ),
         },
     }
@@ -966,7 +964,7 @@ class PlexServer(MediaServer):
             return {}
 
         if not self._has_credentials():
-            return {"_global": "Plex URL and token required"}
+            return {"_global": "Enter the Plex URL and token."}
 
         results: dict[str, str] = {}
         for target in targets:
@@ -1045,20 +1043,14 @@ class PlexServer(MediaServer):
                         "id": "reachable",
                         "label": "Plex reachable",
                         "docs_anchor": "connection",
-                        "tooltip": "Server is reachable and returned its machine identifier",
+                        "tooltip": "This app can reach Plex and Plex accepted the token",
                         "explanation": (
-                            "<p><strong>What it checks:</strong> this app sent a GET to the "
-                            "Plex root URL and received back the server's "
-                            "<code>machineIdentifier</code>, confirming authenticated connectivity.</p>"
-                            "<p><strong>Why it matters:</strong> the connection gates every "
-                            "other check (server prefs, vendor extraction, path lookups). If "
-                            "Plex isn't reachable, the rest of the readiness card can't "
-                            "meaningfully report state.</p>"
-                            "<p><strong>Common causes when it fails:</strong> wrong URL "
-                            "(e.g. <code>localhost</code> from inside this container — use the "
-                            "host's IP), expired / invalid Plex token, SSL cert verification "
-                            "failing on a self-signed cert, or Plex not running. Read-only "
-                            "check — fix the URL/token in the General tab.</p>"
+                            "<p>This app asked Plex for its identity and got an answer. Every other check on "
+                            "this card depends on it.</p>"
+                            "<p>If it fails, check the URL (<code>localhost</code> inside this container is "
+                            "the container itself, so use the host's IP), that the Plex token is still "
+                            "valid, that Plex is running, and that Verify SSL is off for a self-signed "
+                            "certificate. Fix them in Edit server, Connection tab.</p>"
                         ),
                         "ok": connection_result.ok,
                         "severity": "critical",
@@ -1084,16 +1076,10 @@ class PlexServer(MediaServer):
                         "id": "server_version",
                         "label": f"Plex {connection_result.version}" if connection_result.version else "Plex version",
                         "docs_anchor": "version",
-                        "tooltip": "Informational — any recent Plex release works",
+                        "tooltip": "Any recent Plex release works",
                         "explanation": (
-                            "<p><strong>What it reports:</strong> Plex Media Server's "
-                            "self-reported version from the root endpoint.</p>"
-                            "<p><strong>Why it's informational:</strong> BIF bundle previews "
-                            "(how this app publishes to Plex) have been supported for years — "
-                            "no minimum-version gate matters for normal operation.</p>"
-                            "<p><strong>When it would matter:</strong> if a future Plex release "
-                            "ever changes the bundle path layout or BIF format, this row will "
-                            "surface the version and recommend an action. Read-only.</p>"
+                            "<p>The version Plex reports. Any recent release works with this app, so there "
+                            "is nothing to set.</p>"
                         ),
                         "ok": True,
                         "severity": "info",
@@ -1232,24 +1218,16 @@ class PlexServer(MediaServer):
                         "id": "config_folder_writable",
                         "label": "Plex config folder is writable",
                         "docs_anchor": "plex-config-folder",
-                        "tooltip": "Writable path where BIF bundles land",
+                        "tooltip": "The folder where this app saves previews for Plex",
                         "explanation": (
-                            "<p><strong>What it checks:</strong> the <em>Plex config folder</em> "
-                            "configured in the General tab exists on this container's filesystem "
-                            "AND is writable by the user this app runs as.</p>"
-                            "<p><strong>Why it matters:</strong> BIF bundles (the preview files "
-                            "Plex reads) land under <code>&lt;config&gt;/Media/localhost/...</code>. "
-                            "If the folder is missing, read-only, or mis-mounted, every publish "
-                            "fails silently — this app generates the previews but can't write "
-                            "them to disk.</p>"
-                            "<p><strong>How we probe:</strong> <code>os.access(folder, W_OK)</code> "
-                            "only — pure read-only check; we never create, modify, or delete "
-                            "anything under your Plex config folder.</p>"
-                            "<p><strong>Common causes when it fails:</strong> Docker mount typed "
-                            "as <code>:ro</code> instead of read-write, wrong host path, "
-                            "PUID/PGID mismatch between this container and Plex's (Plex owns the "
-                            "folder and this app's user doesn't have write access). Read-only "
-                            "check here — fix via the Docker compose file or General tab.</p>"
+                            "<p>This app saves previews under <code>&lt;config&gt;/Media/localhost/...</code> "
+                            "in the Plex config folder. The check tests that the folder exists in this "
+                            "container and that this app can write to it. It changes nothing in the "
+                            "folder.</p>"
+                            "<p>If it fails, previews are made but can't be saved. Check that the folder is "
+                            "mounted read-write (not <code>:ro</code>), that the host path is right, and "
+                            "that PUID and PGID match the user that owns the folder. Fix the path in Edit "
+                            "server, Connection tab, and the mount in your Docker compose file.</p>"
                         ),
                         "ok": folder_ok,
                         "severity": "critical" if not folder_ok else "info",
@@ -1275,7 +1253,7 @@ class PlexServer(MediaServer):
         try:
             extraction_status = self.get_vendor_extraction_status()
         except Exception as exc:
-            logger.debug("Vendor-extraction status probe failed for {!r}: {}", self.name, exc)
+            logger.debug("Plex preview-generation status probe failed for {!r}: {}", self.name, exc)
             extraction_status = {
                 "extracting_count": 0,
                 "stopped_count": 0,
@@ -1287,18 +1265,12 @@ class PlexServer(MediaServer):
             vendor_probe_reason = f"Could not read library extraction state: {exc}"
 
         vendor_explanation = (
-            "<p><strong>What this controls:</strong> Plex's per-library "
-            "<code>enableBIFGeneration</code> flag. When on, Plex generates its own "
-            "BIF previews during library analysis — the same job this app does.</p>"
-            "<p><strong>Why we recommend off:</strong> this app writes BIFs directly into "
-            "Plex's bundle directory. If Plex is also generating its own, you end up with "
-            "two processes doing the same work — this app's output lands first, Plex's "
-            "subsequent pass overwrites it with a lower-quality or differently-spaced "
-            "version, undoing everything you just generated.</p>"
-            "<p><strong>Custom-agent libraries</strong> (XBMCnfoMovieImporter and similar) "
-            "can't be toggled via the Plex API — Plex's section-edit endpoint rejects the "
-            "change. Those rows are surfaced as a separate footnote and you have to disable "
-            "BIF generation manually in Plex's web UI for them.</p>"
+            "<p>When this is on, Plex makes its own previews while it analyzes a library. This app makes the "
+            "same previews.</p>"
+            "<p>Turn it off. If both write previews, Plex's pass can overwrite this app's with a "
+            "lower-quality or differently-spaced version.</p>"
+            "<p>Libraries that use a custom agent (XBMCnfoMovieImporter and similar) can't be changed from "
+            'here. Turn off "Generate video preview thumbnails" for them in Plex.</p>'
         )
 
         vendor_checks: list[dict[str, Any]] = []
@@ -1314,9 +1286,9 @@ class PlexServer(MediaServer):
             vendor_checks.append(
                 {
                     "id": "vendor_extraction_state",
-                    "label": "Plex's own BIF generation",
+                    "label": "Plex's own previews",
                     "docs_anchor": "vendor-extraction",
-                    "tooltip": "Stop Plex generating its own BIF previews",
+                    "tooltip": "Stop Plex making its own previews",
                     "explanation": vendor_explanation,
                     "ok": False,
                     "severity": "recommended",
@@ -1340,9 +1312,9 @@ class PlexServer(MediaServer):
                 vendor_checks.append(
                     {
                         "id": f"vendor_extraction:{section_key}" if section_key else "vendor_extraction_state",
-                        "label": f"{section_name} — Plex's BIF generation",
+                        "label": f"{section_name}: Plex's own previews",
                         "docs_anchor": "vendor-extraction",
-                        "tooltip": "Stop Plex generating its own BIF previews on this library",
+                        "tooltip": "Stop Plex making its own previews on this library",
                         "explanation": vendor_explanation,
                         "ok": not extracting,
                         # Recommended (not info) so the section bubbles up amber
@@ -1363,10 +1335,8 @@ class PlexServer(MediaServer):
                                     # The frontend renders this body with innerHTML,
                                     # so server-supplied names must be escaped.
                                     "body": (
-                                        f"Stops Plex generating its own BIF previews on "
-                                        f"{escaped_name}. Recommended when this app owns "
-                                        "preview generation. Non-destructive — existing "
-                                        "bundles stay on disk."
+                                        f"Stops Plex making its own previews on {escaped_name}. "
+                                        "Existing previews are kept."
                                     ),
                                 },
                             },
@@ -1379,11 +1349,9 @@ class PlexServer(MediaServer):
                                     "kind": "button",
                                     "phrase": "",
                                     "body": (
-                                        f"Re-enables Plex's own BIF generation on "
-                                        f"{escaped_name}. Plex will generate its own "
-                                        "previews in parallel to this app — whichever "
-                                        "writes last wins, so app-published previews may "
-                                        "get overwritten."
+                                        f"Lets Plex make its own previews on {escaped_name} again. "
+                                        "Whichever writes last wins, so this app's previews can be "
+                                        "overwritten."
                                     ),
                                 },
                             },
@@ -1415,9 +1383,9 @@ class PlexServer(MediaServer):
                         # the frontend stamps on actionless rows
                         # carries the "this is a manual fix" signal, so
                         # no "(manual)" suffix is needed in the label.
-                        "label": f"{section_name} — Plex's BIF generation",
+                        "label": f"{section_name}: Plex's own previews",
                         "docs_anchor": "vendor-extraction",
-                        "tooltip": "Custom-agent library — toggle in Plex web UI",
+                        "tooltip": "Custom-agent library: change it in Plex",
                         "explanation": vendor_explanation,
                         # ok=False so the row surfaces in the Recommended
                         # bucket; severity=recommended so it doesn't gate
@@ -1441,10 +1409,9 @@ class PlexServer(MediaServer):
                         # user doesn't need to know that to take
                         # action.
                         "reason": (
-                            f"In Plex web UI: Libraries → {section_name} → Edit → Advanced "
-                            f'→ untick "Generate video preview thumbnails". '
-                            f"(Plex's API rejects this toggle for custom-agent libraries, "
-                            f"so it has to be done in the web UI.)"
+                            f"In Plex, open {section_name}, then Edit, Advanced, and untick "
+                            f'"Generate video preview thumbnails". Plex only allows this change in its own '
+                            f"web app for custom-agent libraries."
                         ),
                         "meta": {"library_id": section_key, "library_name": section_name},
                     }
@@ -1456,7 +1423,7 @@ class PlexServer(MediaServer):
                 vendor_checks.append(
                     {
                         "id": "vendor_extraction_state",
-                        "label": "Plex's own BIF generation",
+                        "label": "Plex's own previews",
                         "docs_anchor": "vendor-extraction",
                         "tooltip": "No libraries to audit yet",
                         "explanation": vendor_explanation,
@@ -1487,7 +1454,7 @@ class PlexServer(MediaServer):
         sections.append(
             {
                 "id": "vendor_extraction",
-                "title": "Vendor-side preview generation",
+                "title": "Plex's own preview generation",
                 "docs_anchor": "vendor-extraction",
                 "ok": vendor_section_ok,
                 "severity": vendor_section_severity,
@@ -1517,32 +1484,22 @@ class PlexServer(MediaServer):
                         "id": "path_mappings_valid",
                         "label": f"{len(mapping_rows)} path mapping{'s' if len(mapping_rows) != 1 else ''} configured",
                         "docs_anchor": "path-mappings",
-                        "tooltip": "Configured mappings must point at paths that exist",
+                        "tooltip": "Each mapping must point at a folder that exists in this container",
                         "explanation": (
-                            "<p><strong>What it checks:</strong> for every configured path "
-                            "mapping (Plex server path → container-local path), the local "
-                            "prefix actually exists as a directory on this container.</p>"
-                            "<p><strong>Why it matters:</strong> path mappings translate between "
-                            "the paths Plex reports (e.g. <code>/data/Movies</code> on Plex's "
-                            "container) and the paths this app can read (e.g. "
-                            "<code>/mnt/media</code> inside ours). A broken local prefix means "
-                            "the translation silently no-ops — Plex tells us a file is at "
-                            "<code>/data/Movies/X.mkv</code>, we look at the missing "
-                            "<code>/mnt/media/Movies/X.mkv</code> that doesn't resolve, and the "
-                            "preview never gets generated.</p>"
-                            "<p><strong>Common causes when it fails:</strong> Docker volume "
-                            "removed or renamed, typo in the mapping, host filesystem "
-                            "unmounted. Read-only check — fix via the Path mappings tab in "
-                            "this modal.</p>"
+                            "<p>A path mapping turns the paths Plex reports (for example "
+                            "<code>/data/Movies</code>) into the paths this app can read (for example "
+                            "<code>/mnt/media/Movies</code>). The check tests that the local folder of each "
+                            "mapping exists in this container.</p>"
+                            "<p>If it fails, this app can't find the file Plex names and makes no preview "
+                            "for it. Check for a removed or renamed Docker volume, a typo in the mapping, or "
+                            "an unmounted disk. Fix the mapping in Edit server, Path mappings tab.</p>"
                         ),
                         "ok": mappings_ok,
                         "severity": "recommended" if not mappings_ok else "info",
                         "current": len(mapping_rows) - len(broken),
                         "recommended": len(mapping_rows),
                         "actions": {},
-                        "reason": (
-                            f"{len(broken)} local_prefix path(s) missing on this container: " + ", ".join(broken)
-                        )
+                        "reason": (f"{len(broken)} mapping folder(s) missing in this container: " + ", ".join(broken))
                         if broken
                         else None,
                         "meta": {"broken": broken},
@@ -1608,8 +1565,8 @@ class PlexServer(MediaServer):
         )
         if target is None:
             logger.warning(
-                "Plex library with id {} no longer exists on the server — it may have been "
-                "deleted or renamed. Open Settings → Media Servers, click 'Refresh libraries' "
+                "Plex library with id {} no longer exists on the server: it may have been "
+                "deleted or renamed. Open the Servers page, click 'Refresh libraries' "
                 "on this Plex entry, and re-tick the libraries you want to process.",
                 library_id,
             )
@@ -1620,92 +1577,52 @@ class PlexServer(MediaServer):
             search_kwargs["sort"] = "addedAt:desc"
         elif sort_by == "oldest":
             search_kwargs["sort"] = "addedAt:asc"
+        if target.METADATA_TYPE == "episode":
+            search_kwargs["libtype"] = "episode"
+        elif target.METADATA_TYPE != "movie":
+            logger.info(
+                "Skipping Plex library {} (unsupported METADATA_TYPE={})",
+                target.title,
+                target.METADATA_TYPE,
+            )
+            return
+        kind = target.METADATA_TYPE
+        logger.info(
+            "Plex library {!r}: listing {}s from the server, {} at a time (this can take a while for large libraries)…",
+            target.title,
+            kind,
+            _LIST_ITEMS_PAGE_SIZE,
+        )
+        listed = 0
         try:
-            # ``plexapi.LibrarySection.search()`` handles HTTP pagination
-            # internally (default container_size=100) and returns the
-            # full list once it finishes — so unlike Emby/Jellyfin we
-            # can't log per-page progress without forking the search
-            # call. Bracket it with two INFO lines so the per-job log
-            # has something between the existing "Querying library …"
-            # banner and the first item dispatch, instead of a silent
-            # gap on a large library.
-            if target.METADATA_TYPE == "episode":
-                logger.info(
-                    "Plex library {!r}: requesting full episode list from server "
-                    "(plexapi paginates internally; this can take a while for large libraries)…",
-                    target.title,
-                )
-                results = retry_plex_call(target.search, libtype="episode", **search_kwargs)
-                logger.info(
-                    "Plex library {!r}: received {} episode(s) from server, starting to yield items.",
-                    target.title,
-                    len(results),
-                )
-                for m in results:
-                    locations = _extract_item_locations(m)
-                    if not locations:
-                        continue
-                    # #268: one MediaItem per version. A Plex item can have
-                    # several versions (1080p + 4K), each a distinct file in
-                    # ``locations``. Emitting one item per file gives every
-                    # version its own BIF; the shared ``bundle_metadata`` holds
-                    # all (hash, file) pairs and PlexBundleAdapter selects each
-                    # version's bundle hash by matching the per-item path.
-                    bundle_md = _extract_plex_bundle_metadata(m)
-                    item_id = _plex_item_id(m)
-                    title = _build_episode_title(m)
-                    for location in locations:
-                        yield MediaItem(
-                            id=item_id,
-                            library_id=str(target.key),
-                            title=title,
-                            remote_path=str(location),
-                            bundle_metadata=bundle_md,
-                            added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
-                            media_type=target.METADATA_TYPE,
-                            series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
-                            season_number=metadata_integer(getattr(m, "parentIndex", None)),
-                            year=metadata_integer(getattr(m, "year", None), minimum=1),
-                        )
-            elif target.METADATA_TYPE == "movie":
-                logger.info(
-                    "Plex library {!r}: requesting full movie list from server "
-                    "(plexapi paginates internally; this can take a while for large libraries)…",
-                    target.title,
-                )
-                results = retry_plex_call(target.search, **search_kwargs)
-                logger.info(
-                    "Plex library {!r}: received {} movie(s) from server, starting to yield items.",
-                    target.title,
-                    len(results),
-                )
-                for m in results:
-                    locations = _extract_item_locations(m)
-                    if not locations:
-                        continue
-                    # #268: one MediaItem per version (see episode branch above).
-                    bundle_md = _extract_plex_bundle_metadata(m)
-                    item_id = _plex_item_id(m)
-                    title = str(getattr(m, "title", "") or "")
-                    for location in locations:
-                        yield MediaItem(
-                            id=item_id,
-                            library_id=str(target.key),
-                            title=title,
-                            remote_path=str(location),
-                            bundle_metadata=bundle_md,
-                            added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
-                            media_type=target.METADATA_TYPE,
-                            series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
-                            season_number=metadata_integer(getattr(m, "parentIndex", None)),
-                            year=metadata_integer(getattr(m, "year", None), minimum=1),
-                        )
-            else:
-                logger.info(
-                    "Skipping Plex library {} (unsupported METADATA_TYPE={})",
-                    target.title,
-                    target.METADATA_TYPE,
-                )
+            for m in _search_in_pages(target, retry_plex_call, search_kwargs):
+                listed += 1
+                locations = _extract_item_locations(m)
+                if not locations:
+                    continue
+                # #268: one MediaItem per version. A Plex item can have
+                # several versions (1080p + 4K), each a distinct file in
+                # ``locations``. Emitting one item per file gives every
+                # version its own BIF; the shared ``bundle_metadata`` holds
+                # all (hash, file) pairs and PlexBundleAdapter selects each
+                # version's bundle hash by matching the per-item path.
+                bundle_md = _extract_plex_bundle_metadata(m)
+                item_id = _plex_item_id(m)
+                title = _build_episode_title(m) if kind == "episode" else str(getattr(m, "title", "") or "")
+                for location in locations:
+                    yield MediaItem(
+                        id=item_id,
+                        library_id=str(target.key),
+                        title=title,
+                        remote_path=str(location),
+                        bundle_metadata=bundle_md,
+                        added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
+                        media_type=kind,
+                        series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
+                        season_number=metadata_integer(getattr(m, "parentIndex", None)),
+                        year=metadata_integer(getattr(m, "year", None), minimum=1),
+                    )
+            logger.info("Plex library {!r}: received {} {}(s) from the server.", target.title, listed, kind)
         except Exception as exc:
             logger.warning(
                 "Could not list items in Plex library {!r}: {}. "
@@ -2238,7 +2155,7 @@ class PlexServer(MediaServer):
                 return True
         logger.warning(
             "{} isn't showing the previews for {} after two re-read requests. "
-            "Library health lists it, and its Review & fix asks again.",
+            "Library Health lists it, and its Review & fix asks again.",
             self.name,
             canonical_path,
         )

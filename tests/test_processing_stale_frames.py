@@ -181,7 +181,7 @@ def test_generate_images_warns_when_thumbnails_do_not_span_the_movie(
 
     assert image_count == 50
     assert "out of sync" in loguru_caplog.text
-    assert "please report it" in loguru_caplog.text
+    assert "Please report it" in loguru_caplog.text
     assert "115 min" in loguru_caplog.text  # the real runtime is surfaced
     _mock_end_probe.assert_called_once_with(str(tmp_path / "movie.mkv"), pytest.approx(6900.43))
 

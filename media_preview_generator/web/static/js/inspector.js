@@ -72,14 +72,14 @@
     const SAME_EDGE_MS = 2000;
 
     const TIPS = {
-        regenerate: 'Makes this file\'s preview again for every server that has it, replacing the one there now. Runs as a job on the Dashboard.',
-        redetect: 'Looks this file up again and asks every source afresh. Runs as a job on the Dashboard.',
+        regenerate: 'Rebuilds this file\'s preview on every server that has it and replaces the one there now. Runs as a Dashboard job.',
+        redetect: 'Looks this file up again and asks every source afresh. Runs as a Dashboard job.',
         adjust: 'Move the intro and credits one second at a time on the video\'s frames. Saving sends them to your servers and keeps them.',
         lock: 'Keep these times exactly as they are. Later checks won\'t change them, and your servers get them now.',
-        unlockHeader: 'Let later checks set these times again. What your servers show now stays until the next Intro & Credits job.',
-        scope: 'Intros usually sit at the same spot in every episode, so an odd one stands out side by side. Click an episode to open it.',
-        publish: 'Runs Intro & Credits for this season as a job: decided episodes go to every server that doesn\'t show them yet, the rest are checked again.',
-        versions: 'The server keeps these files under one item. Each has its own preview; Plex shows one set of markers for all of them.',
+        unlockHeader: 'Let later checks set these times again. Your servers keep what they show until the next Intro & Credits job.',
+        scope: 'Click an episode to open it.',
+        publish: 'Sends decided episodes to every server that doesn\'t show them yet and checks the rest again. Runs as a Dashboard job.',
+        versions: 'The server keeps these files under one item. Each has its own preview. Plex shows one set of markers for all of them.',
     };
 
     const state = {
@@ -249,7 +249,7 @@
     }
 
     function rangeText(seg, duration) {
-        return toEnd(seg, duration) ? `${clock(seg.start_ms)} → end` : `${clock(seg.start_ms)} – ${clock(segmentEnd(seg, duration))}`;
+        return toEnd(seg, duration) ? `${clock(seg.start_ms)} → end` : `${clock(seg.start_ms)}-${clock(segmentEnd(seg, duration))}`;
     }
 
     function pct(ms, duration) {
@@ -439,7 +439,7 @@
             return;
         }
         const head = el('div', 'insp-row insp-row-head');
-        head.append(el('div'), el('div', '', 'TITLE'), el('div', 'insp-cell-preview', 'PREVIEW'), el('div', 'insp-cell-markers', 'INTRO & CREDITS'), el('div'));
+        head.append(el('div'), el('div', '', 'Title'), el('div', 'insp-cell-preview', 'Preview'), el('div', 'insp-cell-markers', 'Intro & Credits'), el('div'));
         const nodes = [head];
         state.results.forEach(function (r, index) {
             const row = el('button', 'insp-row' + (state.openShow === index ? ' is-open' : ''));
@@ -912,8 +912,7 @@
             parts.push(goneCard());
         } else if (!state.file.in_library || state.file.exists === null) {
             parts.push(messageCard('Not in any library',
-                'No server has a library that holds this path, so the Inspector has nothing to compare and nothing here '
-                + 'is sent anywhere. Check the path, or the libraries on the Servers page.', 'muted'));
+                'No server has a library for this path. Check the path, or the libraries on the Servers page.', 'muted'));
         } else {
             if (state.confirmLock && lockableTypes().length) parts.push(lockConfirmRow());
             if (state.confirmUnlock && lockedTypes().length) parts.push(unlockConfirmRow());
@@ -1022,7 +1021,8 @@
             try { copied = document.execCommand('copy'); } catch (e) { copied = false; }
             area.remove();
         }
-        toast('File path', copied ? 'Copied to the clipboard.' : 'Couldn\'t copy it: select the path and copy it by hand.', copied ? 'success' : 'warning');
+        if (copied) toast('File path', 'Copied to the clipboard.', 'success');
+        else showFailure('copy the file path', 'Select the path and copy it by hand.');
     }
 
     function actionButton(iconName, text, className, handler, tip, id) {
@@ -1039,10 +1039,10 @@
         list.push(actionButton('arrow-clockwise', 'Regenerate preview', 'btn insp-btn', regenerate, TIPS.regenerate, 'inspRegenerate'));
         const analysed = !!(state.item && state.item.known && state.item.duration_ms);
         if (!isChecked()) {
-            list.push(actionButton('', 'Check intro & credits now', 'btn insp-btn-primary', redetect, TIPS.redetect, 'inspRedetect'));
+            list.push(actionButton('', 'Check Intro & Credits now', 'btn insp-btn-primary', redetect, TIPS.redetect, 'inspRedetect'));
             return list;
         }
-        list.push(actionButton('search', 'Re-detect intro & credits', 'btn insp-btn', redetect, TIPS.redetect, 'inspRedetect'));
+        list.push(actionButton('search', 'Re-detect Intro & Credits', 'btn insp-btn', redetect, TIPS.redetect, 'inspRedetect'));
         if (state.scope === 'season') return list;
         if (analysed && lockedTypes().length) {
             const b = actionButton('unlock', 'Back to automatic', 'btn insp-btn', askUnlock, TIPS.unlockHeader, 'inspUnlock');
@@ -1100,12 +1100,12 @@
         render();
         try {
             const answer = await saveMarkers(markers, path);
-            toast('Locked', `These times stay until you go back to automatic. ${savedMessage(answer)}`, 'success');
+            toast('Locked', savedMessage(answer), 'success');
             if (state.path !== path) return;
             state.locking = false;
             await loadFile();
         } catch (e) {
-            toast('Lock', `Couldn't lock these times: ${e.message}`, 'danger');
+            showFailure('lock these times', e);
             if (state.path !== path) return;
             state.locking = false;
             render();
@@ -1133,7 +1133,7 @@
         yes.id = 'inspLockConfirm';
         const no = button('Leave them as they are', 'btn insp-btn', function () { state.confirmLock = false; render(); });
         return confirmBar('inspLockConfirmRow', `Lock these times? ${listed}`,
-            `Later checks won't change them, and they go to ${to} now, the same way Save sends them.`, [no, yes]);
+            `Later checks won't change them. They go to ${to} now.`, [no, yes]);
     }
 
     function unlockConfirmRow() {
@@ -1141,7 +1141,7 @@
         yes.id = 'inspUnlockConfirm';
         const no = button('Keep them locked', 'btn insp-btn', function () { state.confirmUnlock = false; render(); });
         return confirmBar('inspUnlockConfirmRow', 'Back to automatic?',
-            'Your times stay on your servers for now; the next check decides again and may move them.', [no, yes]);
+            'Your times stay on your servers until the next check decides again and may move them.', [no, yes]);
     }
 
     function loadingCard() {
@@ -1185,8 +1185,8 @@
     function goneCard() {
         const known = state.file && state.file.known;
         const card = messageCard('Gone from disk',
-            'This file isn\'t on disk any more: it was probably replaced or deleted. '
-            + (known ? 'Intro & Credits still has what it found for it at this path. ' : '')
+            'This file isn\'t on disk. '
+            + (known ? 'Intro & Credits still has what it found at this path. ' : '')
             + 'Search for the title to find the file it has now.', 'warn');
         card.id = 'inspGone';
         const back = button('Search for it', 'btn insp-btn mt-3', function () {
@@ -1234,7 +1234,7 @@
         box.appendChild(running ? el('span', 'spinner-border spinner-border-sm insp-banner-icon') : icon('hourglass-split'));
         const what = job.kind === JOB_KIND_PREVIEWS ? 'Preview' : (JOB_KIND_LABELS[job.kind] || 'Processing');
         const pctText = running && job.percent ? ` · ${Math.round(job.percent)}%` : '';
-        box.appendChild(el('span', 'insp-banner-text', `${running ? 'Working on this file' : 'Queued for this file'}: ${what} job “${job.name || job.id}”${pctText}`));
+        box.appendChild(el('span', 'insp-banner-text', `${running ? 'Working on this file' : 'Pending for this file'}: ${what} job “${job.name || job.id}”${pctText}`));
         const link = el('a', 'insp-banner-link', 'Open on the Dashboard');
         link.href = '/?job=' + encodeURIComponent(job.id);
         box.appendChild(link);
@@ -1286,7 +1286,7 @@
             else if (s.plan === 'will_replace') add('shows other times; the next job replaces them', 'show other times; the next job replaces them', name);
             else if (s.plan === 'will_remove') add('loses the markers this app sent, on the next job', 'lose the markers this app sent, on the next job', name);
             else if (s.plan === 'keeps_plex' || s.plan === 'keeps_emby') add('keeps its own markers', 'keep their own markers', name);
-            else if (s.plan === 'not_enabled') add('has Intro & Credits turned off', 'have Intro & Credits turned off', name);
+            else if (s.plan === 'not_enabled') add('has Intro & Credits off', 'have Intro & Credits off', name);
         });
         return order.map(function (one) {
             const group = groups[one];
@@ -1295,18 +1295,18 @@
     }
 
     function serversStat() {
-        const label = 'ON YOUR SERVERS';
+        const label = 'On your servers';
         const list = servers();
-        if (!state.item) return stat('servers', label, 'Couldn\'t read', 'What your servers show couldn\'t be read just now', 'warn');
+        if (!state.item) return stat('servers', label, 'Couldn\'t read', 'Couldn\'t read what your servers show', 'warn');
         if (!list.length) return stat('servers', label, 'No server', 'No server has this file in a library', 'muted');
         if (!isChecked()) {
             const own = list.filter(function (s) { return (s.current || []).some(function (m) { return !m.ours; }); });
             const rest = list.filter(function (s) { return own.indexOf(s) === -1; }).map(serverName);
-            const later = rest.length ? `${joinWith(rest, 'and')} ${rest.length === 1 ? 'gets' : 'get'} ours once this ${fileWord()} is checked`
-                : `Checking this ${fileWord()} decides ours`;
+            const later = rest.length ? `${joinWith(rest, 'and')} ${rest.length === 1 ? 'gets' : 'get'} this app's markers once this ${fileWord()} is checked`
+                : `Checking this ${fileWord()} decides this app's markers`;
             if (own.length === 1) return stat('servers', label, `${serverName(own[0])}'s own only`, later);
-            if (own.length > 1) return stat('servers', label, 'Their own only', later);
-            return stat('servers', label, 'Nothing shown yet', `Your servers get ours once this ${fileWord()} is checked`, 'muted');
+            if (own.length > 1) return stat('servers', label, 'Their own markers only', later);
+            return stat('servers', label, 'Nothing shown yet', `Your servers get this app's markers once this ${fileWord()} is checked`, 'muted');
         }
         if (!decidedTypes().length) {
             return stat('servers', label, 'Nothing to send yet', 'Nothing was decided for this file', 'muted');
@@ -1332,7 +1332,7 @@
             return tile;
         }
         const ours = list.filter(function (s) { return s.plan === 'up_to_date'; }).length;
-        return stat('servers', label, `${ours} of ${list.length} show${ours === 1 ? 's' : ''} ours`, sentences);
+        return stat('servers', label, `${ours} of ${list.length} ${ours === 1 ? 'shows' : 'show'} this app's markers`, sentences);
     }
 
     function timeSpan(type, ms) {
@@ -1340,9 +1340,9 @@
     }
 
     function foundStat() {
-        const label = 'WE FOUND';
-        if (!state.item) return stat('found', label, 'Couldn\'t read', state.itemError || 'Intro & Credits couldn\'t be read for this file', 'warn');
-        if (!isChecked()) return stat('found', label, 'Not checked yet', `Check this ${fileWord()} to decide ours`, 'muted');
+        const label = 'Found by this app';
+        if (!state.item) return stat('found', label, 'Couldn\'t read', state.itemError || 'Couldn\'t read Intro & Credits for this file', 'warn');
+        if (!isChecked()) return stat('found', label, 'Not checked yet', `Check this ${fileWord()} first`, 'muted');
         const types = decidedTypes();
         if (!types.length) {
             return stat('found', label, 'Nothing found', 'No intro or credits were found. Adjust adds them by hand.', 'muted');
@@ -1355,7 +1355,7 @@
             line.dataset.type = t;
             line.append(`${TYPE_LABELS[t]} `, timeSpan(t, m.start_ms));
             if (toEnd(m, dur)) line.append(' → end');
-            else line.append(' – ', timeSpan(t, segmentEnd(m, dur)));
+            else line.append('-', timeSpan(t, segmentEnd(m, dur)));
             lines.appendChild(line);
         });
         const locked = lockedTypes();
@@ -1388,7 +1388,7 @@
     }
 
     function previewStat() {
-        const label = 'PREVIEW';
+        const label = 'Preview';
         const p = preview();
         const dur = duration();
         if (!p) return stat('preview', label, 'No preview yet', 'Regenerate preview to make one', 'warn');
@@ -1404,8 +1404,8 @@
     }
 
     function checkedStat() {
-        const label = 'INTRO & CREDITS CHECKED';
-        if (!state.item) return stat('checked', label, 'Unknown', 'Intro & Credits couldn\'t be read', 'muted');
+        const label = 'Intro & Credits checked';
+        if (!state.item) return stat('checked', label, 'Unknown', 'Couldn\'t read Intro & Credits', 'muted');
         if (!isChecked()) {
             const own = servers().filter(function (s) { return (s.current || []).some(function (m) { return !m.ours; }); }).map(serverName);
             return stat('checked', label, 'Never', own.length
@@ -1475,7 +1475,7 @@
         if (!duration() && !lengthUnknown()) {
             const head = el('div', 'insp-tl-head');
             head.appendChild(cardTitle('insp-card-title', 'Timeline', 'bar-chart-steps'));
-            card.append(head, el('div', 'insp-empty-strip', 'This file\'s length isn\'t known yet, so there is no timeline. Checking its intro & credits reads it.'));
+            card.append(head, el('div', 'insp-empty-strip', 'This file\'s length isn\'t known yet, so there is no timeline. Checking Intro & Credits reads it.'));
             return card;
         }
         const key = timelineKey();
@@ -1490,7 +1490,7 @@
     }
 
     function foundLane(dur) {
-        const lane = { key: 'found', name: 'We found', dot: 'ours', strong: true, bands: [], note: null };
+        const lane = { key: 'found', name: 'Found by this app', dot: 'ours', strong: true, bands: [], note: null };
         if (!state.item) {
             lane.dot = 'bad';
             lane.note = { text: 'Couldn\'t read Intro & Credits for this file', cls: 'is-bad' };
@@ -1503,7 +1503,7 @@
             lane.bands = decidedTypes().map(function (t) {
                 const m = decided(t);
                 const text = `${TYPE_LABELS[t]} ${rangeText(m, dur)}`;
-                return { start: m.start_ms, end: segmentEnd(m, dur), text: text, aria: `We found: ${text}`, cls: `is-ours is-${tone(t)}`, key: t };
+                return { start: m.start_ms, end: segmentEnd(m, dur), text: text, aria: `Found by this app: ${text}`, cls: `is-ours is-${tone(t)}`, key: t };
             });
         }
         return lane;
@@ -1514,7 +1514,7 @@
         const lane = { key: s.server_id, serverId: s.server_id, name: name, dot: serverDot(s), strong: false, bands: [], note: null };
         const current = Array.isArray(s.current) ? s.current : null;
         if (s.error || current === null) {
-            lane.note = { text: 'Couldn\'t read what it shows now', cls: 'is-bad' };
+            lane.note = { text: 'Couldn\'t read what this server shows', cls: 'is-bad' };
             return lane;
         }
         if (!current.length) {
@@ -1523,7 +1523,7 @@
         }
         lane.bands = sortedCurrent(s).map(function (m, i) {
             // Whose marker it is, on the band itself: the tint and the grey alone need the legend.
-            const whose = m.ours ? 'Ours' : `${name}'s own`;
+            const whose = m.ours ? 'This app' : `${name}'s own`;
             const text = `${whose} · ${TYPE_LABELS[m.type] || m.type} ${rangeText(m, dur)}${m.stale ? ' (made for an earlier file)' : ''}`;
             return {
                 start: m.start_ms,
@@ -1613,11 +1613,11 @@
     }
 
     // The hover says what the strip is; how to move around it is the ⓘ's detail.
-    const TIMELINE_HOW_TO = '<p>Scroll or drag the strip, or click or drag along the bar above it to jump. Click a frame to see it large.</p>';
+    const TIMELINE_HOW_TO = '<p>Drag the bar or the strip to jump. Click a thumbnail to enlarge it.</p>';
 
     function timelineTip(step, numbered) {
-        if (numbered) return 'Every preview frame in order, by number.';
-        const head = preview() ? `Every preview frame in order, one every ${seconds(step)}.` : 'This file has no preview yet, so each tile is a place a frame will go.';
+        if (numbered) return 'Every thumbnail in the preview, in order, by number.';
+        const head = preview() ? `Every thumbnail in the preview, in order, one every ${seconds(step)}.` : 'This file has no preview yet, so each tile is a place a thumbnail will go.';
         const rows = state.bifOnly ? '' : ' Each row below shows what that server gives viewers.';
         return `${head}${rows}`;
     }
@@ -1666,7 +1666,7 @@
         // Head: title, range, legend, jump chips.
         const head = el('div', 'insp-tl-head');
         const titleRow = el('div', 'insp-tl-title');
-        const range = numbered ? `${frames.toLocaleString()} frames` : `0:00 – ${clock(dur)}`;
+        const range = numbered ? `${frames.toLocaleString()} frames` : `0:00-${clock(dur)}`;
         titleRow.append(cardTitle('insp-card-title', 'Timeline', 'bar-chart-steps'), el('div', 'insp-tl-range insp-mono', range), infoIcon(timelineTip(step, numbered), TIMELINE_HOW_TO));
         if (!plain) {
             const legend = el('div', 'insp-legend');
@@ -1674,7 +1674,7 @@
             const tones = lanes[0].bands.map(function (b) { return b.cls.indexOf('is-intro') !== -1 ? 'intro' : 'credits'; })
                 .filter(function (v, i, all) { return all.indexOf(v) === i; });
             (tones.length ? tones : ['credits']).forEach(function (t) { oursKey.appendChild(el('span', 'insp-swatch is-' + t)); });
-            oursKey.append('ours');
+            oursKey.append('this app');
             const ownKey = el('span', 'insp-legend-item');
             ownKey.append(el('span', 'insp-swatch is-own'), 'a server\'s own');
             legend.append(oursKey, ownKey);
@@ -1802,7 +1802,7 @@
         fwd.appendChild(icon('chevron-right'));
         fwd.setAttribute('aria-label', `Forward ${STEP_FRAMES} frames`);
         fwd.title = `Forward ${STEP_FRAMES} frames`;
-        nav.append(el('span', 'insp-readout-hint', frames ? 'Click a frame to see it large' : ''), back, fwd);
+        nav.append(el('span', 'insp-readout-hint', frames ? 'Click a thumbnail to enlarge it' : ''), back, fwd);
         readout.append(now, nav);
         readRow.appendChild(readout);
         node.appendChild(readRow);
@@ -1825,7 +1825,7 @@
         const scroller = el('div', 'insp-strip');
         scroller.id = 'inspStrip';
         scroller.tabIndex = 0;
-        scroller.setAttribute('aria-label', 'Preview frames, in order');
+        scroller.setAttribute('aria-label', 'Preview thumbnails, in order');
         const content = el('div', 'insp-strip-content');
         content.style.height = `${height}px`;
         const inner = el('div', 'insp-strip-inner');
@@ -1949,7 +1949,7 @@
             if (i < frames) {
                 const b = el('button', 'insp-tl-img');
                 b.type = 'button';
-                b.setAttribute('aria-label', `See frame ${numbered ? i + 1 : clock(t)} large`);
+                b.setAttribute('aria-label', `Enlarge thumbnail ${numbered ? i + 1 : clock(t)}`);
                 const img = el('img');
                 img.alt = '';
                 img.draggable = false;
@@ -2010,8 +2010,8 @@
             bubble.textContent = frameLabel(idx);
             const every = numbered ? '' : ` · one every ${seconds(step)}`;
             frameText.textContent = idx < frames
-                ? `preview frame ${(idx + 1).toLocaleString()} of ${frames.toLocaleString()}${every}`
-                : 'no preview frame here';
+                ? `thumbnail ${(idx + 1).toLocaleString()} of ${frames.toLocaleString()}${every}`
+                : 'no thumbnail here';
             const tg = numbered ? ['', ''] : tagAt(t);
             tag.textContent = tg[0];
             tag.className = 'insp-readout-tag ' + tg[1];
@@ -2223,9 +2223,9 @@
         const numbered = lengthUnknown();
         const img = $('inspBigImg');
         img.src = frameUrl(big);
-        img.alt = numbered ? `Preview frame ${big + 1}` : `Preview frame at ${clock(t)}`;
+        img.alt = numbered ? `Preview thumbnail ${big + 1}` : `Preview thumbnail at ${clock(t)}`;
         $('inspBigTime').textContent = frameLabel(big);
-        $('inspBigText').textContent = `preview frame ${(big + 1).toLocaleString()} of ${Number(p.frame_count).toLocaleString()}`;
+        $('inspBigText').textContent = `thumbnail ${(big + 1).toLocaleString()} of ${Number(p.frame_count).toLocaleString()}`;
         const tg = numbered ? ['', ''] : tagAt(t);
         const tag = $('inspBigTag');
         tag.textContent = tg[0];
@@ -2247,7 +2247,7 @@
         season_audio_previous: 'Previous season', credits_text: 'Credit text', user: 'Your marker',
     };
     const DOT_WORDS = {
-        ok: 'shows our markers', waiting: 'waiting', failed: 'failed', skipped: 'skipped', none: 'nothing sent yet',
+        ok: 'shows this app\'s markers', waiting: 'waiting', failed: 'failed', skipped: 'skipped', none: 'nothing sent yet',
         off: 'Intro & Credits is off',
     };
     // Matches markers.audio.season.MAX_GROUP_EPISODES: a folder with more episodes is capped to the nearest this many.
@@ -2394,7 +2394,7 @@
         const card = el('div', 'insp-card insp-season-card');
         card.id = 'inspSeason';
         if (state.seasonError) {
-            card.append(el('div', 'insp-message-title', 'Couldn\'t load this season'), el('div', 'insp-small', state.seasonError));
+            card.append(el('div', 'insp-message-title', 'Couldn\'t read this season'), el('div', 'insp-small', state.seasonError));
             return card;
         }
         const payload = state.season;
@@ -2421,7 +2421,7 @@
             legend.appendChild(item);
         });
         acts.appendChild(legend);
-        const publish = button(state.publishing ? 'Queueing…' : `Publish ${counts.ready || 0} to ${on} server${on === 1 ? '' : 's'}`,
+        const publish = button(state.publishing ? 'Publishing…' : `Publish ${counts.ready || 0} to ${on} server${on === 1 ? '' : 's'}`,
             'btn insp-btn is-strong', publishSeason);
         publish.id = 'inspPublishSeason';
         publish.disabled = state.publishing || !counts.ready || !on;
@@ -2432,8 +2432,8 @@
         const scale = Math.max.apply(null, [0].concat(episodes.map(function (e) { return e.duration_ms || 0; })));
         const grid = el('div', 'insp-season');
         const top = el('div', 'insp-season-row insp-season-head');
-        top.append(el('div', '', 'EP'), scale ? axis(scale, 'insp-axis insp-season-axis') : el('div', '', 'INTRO & CREDITS'),
-            el('div', '', 'INTRO'), el('div', '', 'CREDITS'), el('div', '', 'FROM'), el('div', '', 'SERVERS'));
+        top.append(el('div', '', 'Ep'), scale ? axis(scale, 'insp-axis insp-season-axis') : el('div', '', 'Intro & Credits'),
+            el('div', '', 'Intro'), el('div', '', 'Credits'), el('div', '', 'From'), el('div', '', 'Servers'));
         grid.appendChild(top);
         episodes.forEach(function (ep) {
             const row = el('button', 'insp-season-row' + (ep.path === state.path ? ' is-current' : ''));
@@ -2447,7 +2447,7 @@
             grid.appendChild(row);
         });
         card.appendChild(grid);
-        card.appendChild(el('div', 'insp-small mt-2', 'Each episode is drawn to one scale. Dots: green = the server shows our markers, amber = waiting, red = failed, grey = off, skipped or nothing sent yet. Choose an episode to open it.'));
+        card.appendChild(el('div', 'insp-small mt-2', 'Dots: green = the server shows this app\'s markers, amber = waiting, red = failed, grey = off, skipped or nothing sent yet. Choose an episode to open it.'));
         return card;
     }
 
@@ -2457,12 +2457,12 @@
         render();
         try {
             const data = await sendJson('POST', '/api/markers/season/publish', { path: path });
-            toast('Publish season', 'Queued — see the Dashboard', 'success');
+            toast('Publish season', 'Pending on the Dashboard.', 'success');
             if (state.path === path) {
                 state.job = { id: data.job_id, kind: MARKERS_JOB, status: 'pending', name: 'Publish season', percent: 0 };
             }
         } catch (e) {
-            toast('Publish season', `Couldn't queue it: ${e.message}`, 'danger');
+            showFailure('publish the season', e);
         }
         state.publishing = false;
         if (state.path === path) render();
@@ -2693,7 +2693,7 @@
             const ms = parseClock(input.value);
             if (ms === null) {
                 input.classList.add('is-invalid');
-                input.title = 'That isn\'t a time. Try 1:23 or 0:14.';
+                input.title = 'Use m:ss, like 1:23.';
                 return;
             }
             if (ms !== value) setEdge(type, edge, ms);
@@ -2755,7 +2755,7 @@
         const text = el('div');
         const title = el('div', 'insp-adjust-note-title');
         title.append(dot(tone(type)), `${TYPE_LABELS[type]} · not found`);
-        text.append(title, el('div', 'insp-small', `Nothing was found for the ${TYPE_WORDS[type]}. Add one and move its edges to where it really is.`));
+        text.append(title, el('div', 'insp-small', `No ${TYPE_WORDS[type]} was found. Add one and move its edges to where it is.`));
         const b = button(`Add ${TYPE_WORDS[type]}`, 'btn insp-btn', function () {
             const dur = duration();
             // Round starting times, never something a source would answer, so they can't be read as a finding
@@ -2776,7 +2776,7 @@
         const text = el('div');
         const title = el('div', 'insp-adjust-note-title');
         title.append(dot(tone(type)), `${TYPE_LABELS[type]} · ${rangeText(decided(type), duration())}`);
-        text.append(title, el('div', 'insp-small', `No server with Intro & Credits on for this file shows ${TYPE_PLURALS[type]}, so there is nothing to send it to and it can't be adjusted here.`));
+        text.append(title, el('div', 'insp-small', `No server with Intro & Credits on for this file shows ${TYPE_PLURALS[type]}. Nothing to adjust.`));
         row.appendChild(text);
         return row;
     }
@@ -2852,7 +2852,7 @@
         const later = rows.filter(function (r) { return r.result === 'waiting' || r.result === 'failed'; }).map(function (r) { return r.server_name; });
         const parts = [];
         if (took.length) parts.push(`${joinWith(took, 'and')} ${took.length === 1 ? 'has' : 'have'} them now.`);
-        if (later.length) parts.push(`Your times are saved; ${joinWith(later, 'and')} ${later.length === 1 ? 'gets' : 'get'} them on the next job.`);
+        if (later.length) parts.push(`Your times are saved. ${capitalise(joinWith(later, 'and'))} ${later.length === 1 ? 'gets' : 'get'} them on the next job.`);
         rows.forEach(function (r) {
             const vendor = VENDOR_NAMES[String(r.server_type || '').toLowerCase()] || r.server_type;
             if ((r.replaced_own || []).length) {
@@ -2884,11 +2884,11 @@
             await loadFile();
         } catch (e) {
             if (state.adjust !== adj) {
-                toast('Adjust', `Couldn't save: ${e.message}`, 'danger');
+                showFailure('save these times', e);
                 return;
             }
             adj.saving = false;
-            adj.error = `Couldn't save: ${e.message}`;
+            adj.error = `Couldn't save these times: ${e.message}`;
             render();
         }
     }
@@ -2902,7 +2902,7 @@
             state.confirmUnlock = false;
             await loadFile();
         } catch (e) {
-            toast('Back to automatic', `Couldn't do it: ${e.message}`, 'danger');
+            showFailure('go back to automatic', e);
         }
     }
 
@@ -2918,7 +2918,7 @@
         const label = TYPE_LABELS[row.type] || row.type;
         if (row.source === 'chapters' && row.label) return `“${row.label}” chapter at ${clock(row.start_ms)}`;
         if (TO_END_TYPES.indexOf(row.type) !== -1) return `${label} at ${clock(row.start_ms)}`;
-        return `${label} ${clock(row.start_ms)} – ${clock(segmentEnd(row, dur))}`;
+        return `${label} ${clock(row.start_ms)}-${clock(segmentEnd(row, dur))}`;
     }
 
     function evidenceNote(row, dur) {
@@ -3045,11 +3045,11 @@
         } else if (servers().every(function (s) { return Array.isArray(s.current); })) {
             parts.push('No server shows intro or credits markers for this file yet.');
         }
-        parts.push(`Checking the ${fileWord()} decides ours.`);
+        parts.push(`Checking the ${fileWord()} decides this app's markers.`);
         keep.forEach(function (s) {
             const vendor = VENDOR_NAMES[s.server_type] || serverName(s);
             const others = servers().filter(function (o) { return o !== s && o.markers_enabled; }).map(serverName);
-            parts.push(`With “Keep ${vendor}'s markers” on, ${serverName(s)} keeps its own either way${others.length ? `; ${joinWith(others, 'and')} ${others.length === 1 ? 'gets' : 'get'} ours` : ''}.`);
+            parts.push(`With “Keep ${vendor}'s markers” on, ${serverName(s)} keeps its own either way${others.length ? `; ${joinWith(others, 'and')} ${others.length === 1 ? 'gets' : 'get'} this app's markers` : ''}.`);
         });
         return parts.join(' ');
     }
@@ -3057,32 +3057,32 @@
     function notCheckedCard() {
         const card = el('div', 'insp-card insp-notchecked');
         card.id = 'inspNotChecked';
-        const b = button('Check intro & credits now', 'btn insp-btn-primary align-self-start', redetect);
+        const b = button('Check Intro & Credits now', 'btn insp-btn-primary align-self-start', redetect);
         b.id = 'inspCheckNow';
         if (state.busy) b.disabled = true;
-        card.append(cardTitle('insp-card-heading', 'Not checked by Intro & Credits yet', 'search-heart'), el('div', 'insp-notchecked-text', notCheckedText()), b);
+        card.append(cardTitle('insp-card-heading', 'Not checked yet', 'search-heart'), el('div', 'insp-notchecked-text', notCheckedText()), b);
         return card;
     }
 
     function itemErrorCard() {
         const card = el('div', 'insp-card');
         card.id = 'inspItemError';
-        card.append(cardTitle('insp-card-heading', 'Intro & Credits couldn\'t be read for this file', 'exclamation-triangle'), el('div', 'insp-small insp-item-error', state.itemError));
+        card.append(cardTitle('insp-card-heading', 'Couldn\'t read Intro & Credits for this file', 'exclamation-triangle'), el('div', 'insp-small insp-item-error', state.itemError));
         return card;
     }
 
     // ----------------------------------------------------------------- servers
 
     const PLAN_WORDS = {
-        up_to_date: 'Intro & credits up to date',
-        will_add: 'Intro & credits: adds them on the next job',
-        will_replace: 'Intro & credits: the next job replaces what it shows',
-        will_remove: 'Intro & credits: the next job removes the ones this app sent',
-        keeps_plex: 'Intro & credits: keeps Plex\'s own',
-        keeps_emby: 'Intro & credits: keeps Emby\'s own',
-        not_enabled: 'Intro & Credits is off here',
-        nothing_to_publish: 'Intro & credits: nothing to send yet',
-        unknown: 'Intro & credits: couldn\'t read what it shows',
+        up_to_date: 'Intro & Credits up to date',
+        will_add: 'Intro & Credits: the next job adds them',
+        will_replace: 'Intro & Credits: the next job replaces what it shows',
+        will_remove: 'Intro & Credits: the next job removes the ones this app sent',
+        keeps_plex: 'Intro & Credits: keeps Plex\'s own',
+        keeps_emby: 'Intro & Credits: keeps Emby\'s own',
+        not_enabled: 'Intro & Credits is off',
+        nothing_to_publish: 'Intro & Credits: nothing to send yet',
+        unknown: 'Couldn\'t read what this server shows',
     };
 
     function previewLine(p) {
@@ -3090,11 +3090,11 @@
         if (p.error) return `Preview: ${p.error}`;
         if (!p.path) return `No preview yet${p.note ? ' · ' + p.note : ''}`;
         if (!p.exists) return 'No preview yet';
-        if (p.kind === 'trickplay') return `Preview in place · trickplay tiles${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' frames' : ''}`;
+        if (p.kind === 'trickplay') return `Preview in place · trickplay${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' frames' : ''}`;
         return `Preview in place${p.frame_count ? ' · ' + Number(p.frame_count).toLocaleString() + ' frames' : ''}`;
     }
 
-    // What a server shows viewers now, one phrase per kind: "Ours · intro 2:45 – 2:59 and credits 24:59 → end".
+    // What a server shows viewers now, one phrase per kind: "This app · intro 2:45-2:59 and credits 24:59 → end".
     function markerPhrase(ms, dur) {
         const byType = [];
         ms.forEach(function (m) {
@@ -3107,14 +3107,14 @@
 
     function showsLine(s) {
         const dur = duration();
-        if (s.error || !Array.isArray(s.current)) return { dot: 'bad', text: 'Couldn\'t read what it shows now', cls: 'is-bad' };
+        if (s.error || !Array.isArray(s.current)) return { dot: 'bad', text: 'Couldn\'t read what this server shows', cls: 'is-bad' };
         const sorted = sortedCurrent(s);
         if (!sorted.length) return { dot: s.plan === 'will_add' ? 'wait' : 'none', text: emptyText(s), cls: 'is-muted' };
         const ours = sorted.filter(function (m) { return m.ours; });
         const own = sorted.filter(function (m) { return !m.ours; });
         const parts = [];
-        if (ours.length) parts.push(`Ours · ${markerPhrase(ours, dur)}`);
-        if (own.length) parts.push(`${ours.length ? 'its' : 'Its'} own · ${markerPhrase(own, dur)}`);
+        if (ours.length) parts.push(`This app · ${markerPhrase(ours, dur)}`);
+        if (own.length) parts.push(`${serverName(s)}'s own · ${markerPhrase(own, dur)}`);
         return { dot: own.length ? 'own' : 'ours', text: parts.join(' · '), cls: '' };
     }
 
@@ -3204,7 +3204,7 @@
         card.append(heading, el('p', 'insp-loudness-note',
             'Measurements reported by Plex for this file’s audio tracks.'));
         const labels = {
-            available: 'Available in Plex', not_analysed: 'Not analysed', partial: 'Partial measurements',
+            available: 'Available in Plex', not_analysed: 'Not analyzed', partial: 'Partial measurements',
             unavailable: 'Couldn’t read loudness', unsupported: 'Unsupported',
         };
         const fields = [
@@ -3272,9 +3272,9 @@
             if (state.path === path) {
                 state.job = { id: job.id, kind: job.kind || 'previews', status: job.status || 'pending', name: job.library_name || 'Regenerate preview', percent: 0 };
             }
-            toast('Regenerate preview', 'Queued. The preview is rebuilt as a job on the Dashboard.', 'success');
+            toast('Regenerate preview', 'Pending. The preview is rebuilt as a Dashboard job.', 'success');
         } catch (e) {
-            toast('Regenerate preview', `Couldn't queue it: ${e.message}`, 'danger');
+            showFailure('regenerate the preview', e);
         }
         state.busy = '';
         render();
@@ -3289,9 +3289,9 @@
             if (state.path === path) {
                 state.job = { id: data.job_id, kind: MARKERS_JOB, status: 'pending', name: 'Intro & Credits', percent: 0 };
             }
-            toast('Intro & credits', 'Queued. This page updates when the job finishes.', 'success');
+            toast('Intro & Credits', 'Pending. This page updates when the job finishes.', 'success');
         } catch (e) {
-            toast('Intro & credits', `Couldn't queue it: ${e.message}`, 'danger');
+            showFailure('check Intro & Credits', e);
         }
         state.busy = '';
         render();
@@ -3316,7 +3316,7 @@
         const tracked = state.job && state.job.id === job.id;
         if (!tracked && !jobTouches(job)) {
             // Large selections stay on the server. Refresh membership once when
-            // queued/started and once when ended, never on per-file updates.
+            // pending/started and once when ended, never on per-file updates.
             if (job.config?.file_paths_ref && (ended || eventName === 'job_created' || eventName === 'job_started')) {
                 const key = [state.path, job.id, job.config.file_paths_ref, ended].join('\n');
                 if (compactJobRefreshes.has(key)) return;

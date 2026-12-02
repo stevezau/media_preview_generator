@@ -4,6 +4,7 @@ import urllib3
 from flask import jsonify, request
 from loguru import logger
 
+from ...servers.connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 from ..auth import setup_or_auth_required
 from . import api
 from ._helpers import _param_to_bool, resolve_plex_credentials
@@ -60,7 +61,7 @@ def create_plex_pin():
             type(e).__name__,
             e,
         )
-        return jsonify({"error": "Failed to create PIN"}), 500
+        return jsonify({"error": "Couldn't start Plex sign-in"}), 500
 
 
 @api.route("/plex/auth/pin/<int:pin_id>")
@@ -114,7 +115,7 @@ def check_plex_pin(pin_id: int):
             type(e).__name__,
             e,
         )
-        return jsonify({"error": "Failed to check PIN"}), 500
+        return jsonify({"error": "Couldn't check Plex sign-in"}), 500
 
 
 @api.route("/plex/servers")
@@ -130,7 +131,7 @@ def get_plex_servers():
 
     token = request.headers.get("X-Plex-Token") or settings.plex_token
     if not token:
-        return jsonify({"error": "No Plex token available", "servers": []}), 401
+        return jsonify({"error": "No Plex token. Sign in to Plex first.", "servers": []}), 401
 
     headers = {
         **PLEX_HEADERS,
@@ -205,7 +206,7 @@ def get_plex_servers():
             type(e).__name__,
             e,
         )
-        return jsonify({"error": "Failed to get servers", "servers": []}), 500
+        return jsonify({"error": "Couldn't load Plex servers", "servers": []}), 500
 
 
 @api.route("/plex/libraries", methods=["GET", "POST"])
@@ -227,7 +228,7 @@ def get_plex_libraries():
     verify_ssl = _param_to_bool(params.get("verify_ssl"), settings.plex_verify_ssl)
 
     if not plex_url or not plex_token:
-        return jsonify({"error": "Plex URL and token required", "libraries": []}), 400
+        return jsonify({"error": "Enter the Plex URL and token.", "libraries": []}), 400
 
     try:
         libraries = _fetch_libraries_via_http(
@@ -244,24 +245,19 @@ def get_plex_libraries():
         # recover. Mirrors the test_plex_connection branch above.
         logger.error(
             "Plex libraries: SSL certificate verification failed for {} ({}: {}). "
-            "Likely a self-signed cert (normal for raw-IP Plex URLs). "
-            "User can disable 'Verify SSL' in the wizard / settings to proceed.",
+            "Likely a self-signed certificate, which is common with raw-IP Plex URLs. "
+            "Turn off 'Verify SSL certificate' in the wizard or in Edit server, Connection tab, to proceed.",
             plex_url,
             type(e).__name__,
             e,
         )
         return jsonify(
             {
-                "error": (
-                    f"SSL certificate verification failed for {plex_url}. "
-                    "Plex serves a self-signed cert on direct-IP HTTPS URLs — "
-                    "either use http:// instead, or uncheck 'Verify SSL'."
-                ),
+                "error": ssl_failed_message(e),
                 "libraries": [],
             }
         ), 502
-    except requests.ConnectionError:
-        detail = f"Could not connect to Plex at {plex_url}"
+    except requests.ConnectionError as e:
         logger.error(
             "Plex libraries: could not connect to Plex at {} (network unreachable / refused). "
             "The Settings page library picker will fail until this is fixed. "
@@ -270,21 +266,20 @@ def get_plex_libraries():
         )
         return jsonify(
             {
-                "error": f"{detail}. Check the server URL and ensure Plex is running and reachable from this host.",
+                "error": unreachable_message("Plex", plex_url, e),
                 "libraries": [],
             }
         ), 502
     except requests.Timeout:
-        detail = f"Connection to Plex at {plex_url} timed out"
         logger.error(
             "Plex libraries: connection to Plex at {} timed out after the request limit. "
             "The Settings page library picker will fail until Plex responds. "
-            "Plex may be overloaded, restarting, or unreachable from this app — try again in a minute.",
+            "Plex may be overloaded, restarting, or unreachable from this app: try again in a minute.",
             plex_url,
         )
         return jsonify(
             {
-                "error": f"{detail}. The server may be overloaded or unreachable.",
+                "error": timed_out_message("Plex", plex_url),
                 "libraries": [],
             }
         ), 504
@@ -300,7 +295,7 @@ def get_plex_libraries():
             detail = f"Plex returned HTTP {status}"
             hint = "Check Plex server logs for details."
         logger.error(
-            "Plex libraries: Plex returned HTTP {} — {}. The library picker will fail until this is resolved. {}",
+            "Plex libraries: Plex returned HTTP {}: {}. The library picker will fail until this is resolved. {}",
             status,
             detail,
             hint,
@@ -310,11 +305,11 @@ def get_plex_libraries():
         logger.error(
             "Plex libraries: request to Plex failed ({}: {}). "
             "The Settings page library picker will fail until this is fixed. "
-            "Verify the Plex URL/token in Settings and that Plex is reachable from this app.",
+            "Verify the Plex URL/token in Edit server, Connection tab, and that Plex is reachable from this app.",
             type(e).__name__,
             e,
         )
-        return jsonify({"error": f"Failed to get libraries: {e}", "libraries": []}), 500
+        return jsonify({"error": f"Couldn't load libraries: {e}", "libraries": []}), 500
 
 
 @api.route("/plex/test", methods=["POST"])
@@ -332,7 +327,7 @@ def test_plex_connection():
     verify_ssl = _param_to_bool(data.get("verify_ssl"), settings.plex_verify_ssl)
 
     if not plex_url or not plex_token:
-        return jsonify({"success": False, "error": "URL and token required"}), 400
+        return jsonify({"success": False, "error": "Enter the Plex URL and token."}), 400
 
     try:
         if not verify_ssl:
@@ -358,8 +353,8 @@ def test_plex_connection():
     except requests.exceptions.SSLError as e:
         logger.error(
             "Plex connection test: SSL certificate verification failed for {} ({}: {}). "
-            "If you're using a self-signed certificate or an internal CA, uncheck 'Verify SSL' "
-            "in Settings → Plex; otherwise check that Plex's certificate is valid and trusted.",
+            "If you're using a self-signed certificate or an internal CA, turn off 'Verify SSL certificate' "
+            "in Edit server, Connection tab; otherwise check that Plex's certificate is valid and trusted.",
             plex_url,
             type(e).__name__,
             e,
@@ -368,18 +363,14 @@ def test_plex_connection():
             {
                 "success": False,
                 "server_name": None,
-                "error": (
-                    f"SSL certificate verification failed: {e}. "
-                    "If you're using a self-signed certificate or an internal CA, "
-                    "uncheck 'Verify SSL'."
-                ),
+                "error": ssl_failed_message(e),
             }
         )
     except requests.exceptions.Timeout:
         logger.error(
             "Plex connection test: timed out contacting {} after 10 seconds. "
-            "The Test Connection button will report failure. "
-            "Plex may be unreachable, overloaded, or behind a firewall — "
+            "The Test connection button will report failure. "
+            "Plex may be unreachable, overloaded, or behind a firewall: "
             "verify the URL and try opening it in a browser from inside the container's network.",
             plex_url,
         )
@@ -387,15 +378,13 @@ def test_plex_connection():
             {
                 "success": False,
                 "server_name": None,
-                "error": (
-                    f"Connection to {plex_url} timed out after 10s. The server may be unreachable or overloaded."
-                ),
+                "error": timed_out_message("Plex", plex_url, 10),
             }
         )
     except requests.exceptions.ConnectionError as e:
         logger.error(
             "Plex connection test: could not connect to {} ({}: {}). "
-            "The Test Connection button will report failure. "
+            "The Test connection button will report failure. "
             "Check the URL is correct and that Plex is running and reachable from this app's container/host.",
             plex_url,
             type(e).__name__,
@@ -405,10 +394,7 @@ def test_plex_connection():
             {
                 "success": False,
                 "server_name": None,
-                "error": (
-                    f"Could not connect to Plex at {plex_url}. "
-                    "Check the URL and that the server is running and reachable from this host."
-                ),
+                "error": unreachable_message("Plex", plex_url, e),
             }
         )
     except requests.exceptions.HTTPError as e:
@@ -422,7 +408,7 @@ def test_plex_connection():
         else:
             detail = f"Plex returned HTTP {status}."
         logger.error(
-            "Plex connection test: Plex at {} returned HTTP {}. The Test Connection button will report failure. {}",
+            "Plex connection test: Plex at {} returned HTTP {}. The Test connection button will report failure. {}",
             plex_url,
             status,
             detail,
@@ -447,7 +433,7 @@ def test_plex_connection():
     except requests.RequestException as e:
         logger.error(
             "Plex connection test: request to {} failed ({}: {}). "
-            "The Test Connection button will report failure. "
+            "The Test connection button will report failure. "
             "Verify the URL is correct and Plex is reachable from this app.",
             plex_url,
             type(e).__name__,
@@ -457,14 +443,14 @@ def test_plex_connection():
             {
                 "success": False,
                 "server_name": None,
-                "error": f"Connection test failed: {e}",
+                "error": f"Couldn't test the connection: {e}",
             }
         )
     except ValueError as e:
         logger.error(
             "Plex connection test: {} responded but didn't return valid Plex data ({}: {}). "
-            "The Test Connection button will report failure. "
-            "The URL may not be pointing at a Plex server — check the URL ends at the Plex root, "
+            "The Test connection button will report failure. "
+            "The URL may not be pointing at a Plex server: check the URL ends at the Plex root, "
             "e.g. http://plex:32400 (no trailing path).",
             plex_url,
             type(e).__name__,

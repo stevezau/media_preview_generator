@@ -852,7 +852,7 @@ class TestGpuDetection:
 
     @staticmethod
     def _rescan_lands_when_the_lock_is_taken():
-        """Clear the GPU cache right after the settings lock is taken, as a "Re-scan GPUs" landing then would."""
+        """Clear the GPU cache right after the settings lock is taken, as a "Rescan GPUs" landing then would."""
         from media_preview_generator.web.routes import _helpers
 
         real_locked = SettingsManager.locked
@@ -927,7 +927,7 @@ class TestGpuDetection:
 
 
 class TestGpuListSurvivesARescan:
-    """A "Re-scan GPUs" clearing the cache right after a route's warm-up must not blank that route's GPU list.
+    """A "Rescan GPUs" clearing the cache right after a route's warm-up must not blank that route's GPU list.
 
     Each route warms the cache with ``_ensure_gpu_cache()`` and must use the list it returns: reading the cache
     again afterwards finds it empty while the re-scan runs.
@@ -1019,7 +1019,7 @@ class TestGpuListSurvivesARescan:
             resp = app.test_client().get("/api/system/vulkan")
 
         assert resp.status_code == 200
-        assert "<strong>Your GPU:</strong> Fake GPU" in resp.get_json()["warning"]
+        assert "Your GPU: Fake GPU" in resp.get_json()["warning"]
 
     def test_vulkan_debug_bundle_lists_the_detected_gpu(self, app, software_vulkan):
         with self._rescan_lands_after_the_warm_up("api_vulkan"):

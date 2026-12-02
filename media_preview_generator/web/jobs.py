@@ -249,8 +249,8 @@ def _synthesize_retry_chain_log_lines(job: "Job") -> list[str]:
 
     lines = [
         f"[{started_ts}] INFO - Retry-chain summary row for '{basename}'.",
-        f"[{started_ts}] INFO - Each attempt below is a real Job with its own log "
-        "(open it from the Jobs panel for line-by-line dispatch output).",
+        f"[{started_ts}] INFO - Each attempt below is its own job with its own log "
+        "(open it from the Dashboard for line-by-line dispatch output).",
         f"[{started_ts}] INFO - Source path: {canonical}",
         f"[{started_ts}] INFO - Chain status: {status_text}",
         f"[{started_ts}] INFO - Attempt: {attempt} of {max_attempts}",
@@ -259,11 +259,10 @@ def _synthesize_retry_chain_log_lines(job: "Job") -> list[str]:
 
     child_ids = list(cfg.get("child_job_ids") or [])
     if child_ids:
-        lines.append(f"[{started_ts}] INFO - Per-attempt Job IDs (newest last): " + ", ".join(child_ids))
+        lines.append(f"[{started_ts}] INFO - Per-attempt job IDs (newest last): " + ", ".join(child_ids))
     else:
         lines.append(
-            f"[{started_ts}] INFO - No per-attempt Jobs recorded yet — the first firing "
-            "will spawn one and link it here."
+            f"[{started_ts}] INFO - No per-attempt jobs recorded yet: the first firing will spawn one and link it here."
         )
 
     if job.progress and job.progress.retry_eta:
@@ -319,7 +318,7 @@ def incoming_job_priority() -> int:
     defaults to :data:`PRIORITY_HIGH` (issue #285) so a freshly imported
     episode overtakes a running full-library regeneration instead of
     queueing behind its remaining ~100k items. Users who prefer the old
-    behaviour set it to Normal under Settings → Processing Options →
+    behaviour set it to Normal under Settings → Processing →
     Job Execution → Incoming job priority.
 
     Returns:
@@ -400,7 +399,10 @@ class WorkerStatus:
     status: str = "idle"  # "idle", "processing"
     job_id: str | None = None
     job_kind: str | None = None
+    # paused: the job's schedule stop froze this worker's FFmpeg (SIGSTOP). A job paused by hand only stops new files
+    # being picked, so its running file keeps going: job_paused without paused (#452).
     paused: bool = False
+    job_paused: bool = False
     current_file: str = ""
     current_title: str = ""
     library_name: str = ""
@@ -909,8 +911,8 @@ class JobManager:
         except OSError as e:
             logger.warning(
                 "Could not create the job-logs directory at {} ({}: {}). "
-                "Jobs will still run, but per-job log lines won't be saved to disk — "
-                "they'll only show in the live Job Detail page while the job is running. "
+                "Jobs will still run, but per-job log lines won't be saved to disk: "
+                "they'll only show in Job details while the job is running. "
                 "Check the config directory is writable (Docker: confirm volume mount permissions and PUID/PGID).",
                 self._job_logs_dir,
                 type(e).__name__,
@@ -950,7 +952,7 @@ class JobManager:
             stored_jobs = self._storage.all_jobs()
         except sqlite3.Error as e:
             logger.error(
-                "Could not read jobs from {} ({}: {}). Starting this session with an empty jobs list — "
+                "Could not read jobs from {} ({}: {}). Starting this session with an empty jobs list: "
                 "your history is still on disk and should reappear on the next clean start.",
                 self.jobs_db_path,
                 type(e).__name__,
@@ -1030,7 +1032,7 @@ class JobManager:
             if job.config.get("is_retry_attempt") and job.status in (JobStatus.PENDING, JobStatus.RUNNING):
                 job.status = JobStatus.FAILED
                 job.error = (
-                    "Attempt interrupted by container restart — a fresh attempt will run from the chain's next firing."
+                    "Attempt interrupted by container restart: a fresh attempt will run from the chain's next firing."
                 )
                 job.completed_at = datetime.now(UTC).isoformat()
                 needs_resave.append(job)
@@ -1041,9 +1043,9 @@ class JobManager:
             # restart/crash). Same policy as the legacy JSON loader had.
             if job.status == JobStatus.RUNNING:
                 logger.warning(
-                    "Job {} was still running when the app last shut down — marking it as failed. "
-                    "If auto-requeue-on-restart is enabled (Settings → Jobs), it will be revived shortly; "
-                    "otherwise re-run it from the Jobs page when you're ready.",
+                    "Job {} was still running when the app last shut down: marking it as failed. "
+                    "If auto-requeue-on-restart is enabled (Settings → Processing options → Restart recovery), it will be revived shortly; "
+                    "otherwise re-run it from the Dashboard when you're ready.",
                     job.id,
                 )
                 job.status = JobStatus.FAILED
@@ -1063,7 +1065,7 @@ class JobManager:
             )
         if self._interrupted_retry_chains:
             logger.info(
-                "Found {} retry-chain Job(s) interrupted by restart — keeping PENDING; "
+                "Found {} retry-chain Job(s) interrupted by restart: keeping PENDING; "
                 "the boot reconciler will check each for a living retry child.",
                 len(self._interrupted_retry_chains),
             )
@@ -1079,8 +1081,7 @@ class JobManager:
         # show them on first boot of the new code.
         if legacy_retry_ids and self._storage is not None:
             logger.info(
-                "Dropping {} legacy retry-<hash> Job row(s) from previous schema "
-                "(chain rewrite: chain is now the originating dispatch's UUID).",
+                "Dropping {} stale retry job row(s) saved in an old format. Nothing else is affected.",
                 len(legacy_retry_ids),
             )
             for legacy_id in legacy_retry_ids:
@@ -1636,7 +1637,7 @@ class JobManager:
                     ref_time = max(ref_time, activity)
                 held = processing_paused or bool(job_pause_reasons(job))
                 if ref_time < cutoff and not held and not (job.config or {}).get("resource_wait"):
-                    logger.debug("Skipping revive of job {} — too old (ref={})", job.id[:8], ref_str)
+                    logger.debug("Skipping revive of job {}: too old (ref={})", job.id[:8], ref_str)
                     not_revived.append(job)
                     continue
             except (ValueError, AttributeError):
@@ -1773,7 +1774,7 @@ class JobManager:
                 failed.append(job)
         for job in failed:
             self.add_log(job.id, "WARNING - Interrupted by a restart and not resumed")
-            logger.info("Marked interrupted job {} ({}) failed — it was not resumed", job.id[:8], job.library_name)
+            logger.info("Marked interrupted job {} ({}) failed: it was not resumed", job.id[:8], job.library_name)
         return failed
 
     def interrupted_retry_chains(self) -> list[Job]:
@@ -1880,7 +1881,7 @@ class JobManager:
           * ``"scheduled"``       → status=PENDING, retry_eta + retry_wait_total set,
                                     completed_at cleared, error cleared
           * ``"queued_for_slot"`` → status=PENDING, current_item shows
-                                    "Queued — waiting to start (X of 3 jobs starting up)";
+                                    "Queued: waiting to start (X of 3 jobs starting up)";
                                     fired by JobGate's on_wait callback while a retry
                                     callback is blocked waiting for a start-up slot.
                                     Takes the ``wait_active`` kwarg.
@@ -2030,7 +2031,7 @@ class JobManager:
                 job.completed_at = None
                 job.error = None
                 # Clear the worker's last-firing status text so a stale
-                # "Queued — waiting to start" or per-file progress
+                # "Queued: waiting to start" or per-file progress
                 # line from a prior firing doesn't linger on the row
                 # while it's actually counting down to the next retry.
                 # The Queue/countdown surface (retry_eta + retry_wait_total
@@ -2747,7 +2748,7 @@ class JobManager:
             blockers = [jid for jid in (job_id, *child_ids) if jid in self._running_job_ids]
             if blockers:
                 logger.warning(
-                    "Refusing to delete job {} — running descendants: {}",
+                    "Refusing to delete job {}: running descendants: {}",
                     job_id,
                     ", ".join(b[:8] for b in blockers),
                 )
@@ -3111,10 +3112,9 @@ class JobManager:
                         "file": "",
                         "outcome": marker_key,
                         "reason": (
-                            f"per-outcome file-results cap reached for {bucket!r} "
-                            f"({self._FILE_RESULTS_PER_OUTCOME_CAP} entries) — later items "
-                            "with this outcome processed normally but not listed here. "
-                            "Aggregate counts in the job summary remain accurate."
+                            f"Only the first {self._FILE_RESULTS_PER_OUTCOME_CAP} files with the outcome "
+                            f"{bucket!r} are listed. All files were processed, and the job summary "
+                            "counts are complete."
                         ),
                         "worker": "",
                         "ts": log_clock(),
@@ -3318,12 +3318,15 @@ class JobManager:
             for status in self._worker_statuses.values():
                 job = self._jobs.get(status.job_id) if status.job_id else None
                 # Resolve live pause ownership here, including between progress callbacks.
+                reasons = job_pause_reasons(job) if job else set()
                 aged_out = status.fallback_until is not None and time.time() >= status.fallback_until
                 statuses.append(
                     replace(
                         status,
                         job_kind=job.kind if job else None,
-                        paused=bool(job_pause_reasons(job)) if job else False,
+                        # Mirrors job_freeze_check; the dashboard adds Pause all and quiet hours itself.
+                        paused="schedule" in reasons,
+                        job_paused=bool(reasons),
                         fallback_active=status.fallback_active and not aged_out,
                         fallback_title="" if aged_out else status.fallback_title,
                     )

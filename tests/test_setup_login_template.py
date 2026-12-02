@@ -45,7 +45,7 @@ class TestLoginPage:
 
         button = re.search(r'<button[^>]*id="tokenReveal"[^>]*>', html).group(0)
         assert 'type="button"' in button
-        assert 'aria-label="Show token"' in button
+        assert 'aria-label="Show access token"' in button
         assert 'aria-pressed="false"' in button
 
     def test_help_is_collapsed_by_default(self, app):

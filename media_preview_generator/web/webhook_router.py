@@ -48,7 +48,14 @@ from ..servers import (
 from ..servers.ownership import apply_path_mappings
 from .routes._helpers import _param_to_bool
 from .settings_manager import get_settings_manager
-from .webhooks import _authenticate_webhook, _validate_webhook_delay, create_vendor_webhook_job, webhooks_bp
+from .webhooks import (
+    _add_history_entry,
+    _authenticate_webhook,
+    _validate_webhook_delay,
+    create_vendor_webhook_job,
+    record_server_contact,
+    webhooks_bp,
+)
 
 
 def _build_registry_from_settings() -> ServerRegistry:
@@ -117,7 +124,7 @@ def _classify_payload(req) -> tuple[str, dict[str, Any] | None, str]:
     if "path" in data:
         return "path", data, ""
 
-    return "unknown", data, "no recognised vendor signature in payload"
+    return "unknown", data, "payload matches no known server type"
 
 
 def _server_id_from_payload(kind: str, payload: dict[str, Any]) -> str | None:
@@ -185,9 +192,8 @@ def _match_registry_server(
             # or use the per-server fallback URL ``/api/webhooks/server/<id>``.
             logger.warning(
                 "Two or more configured {} servers share the same server identity ({!r}, {} matches). "
-                "We can't tell which one this webhook came from, so it's being dropped to avoid the "
-                "wrong server getting credit. Fix: either re-install one server so it has a fresh "
-                "identity, or point each server at its own URL '/api/webhooks/server/<server_id>' "
+                "This app can't tell which one this webhook came from, so it ignored it. Either re-install one "
+                "server so it has a fresh identity, or point each server at its own URL '/api/webhooks/server/<server_id>' "
                 "(found on the Servers page).",
                 kind,
                 server_id_hint,
@@ -338,6 +344,19 @@ def _resolve_to_canonical_paths(
     return [], f"unsupported webhook kind: {kind}"
 
 
+# Test pings: Sonarr/Radarr send eventType "Test"; Emby's webhook Test button sends Event "system.webhooktest".
+_TEST_EVENTS = frozenset({"test", "system.webhooktest"})
+
+
+def _event_name(payload: dict[str, Any]) -> str:
+    """The event a webhook payload announces, whichever vendor's field carries it (empty when none does)."""
+    for key in ("Event", "NotificationType", "event", "eventType"):
+        value = payload.get(key)
+        if value:
+            return str(value)
+    return ""
+
+
 def _webhooks_disabled_response(kind: str) -> tuple[Response, int] | None:
     """Honour the "Enable webhook processing" master switch, which covers every incoming webhook.
 
@@ -386,7 +405,7 @@ def webhook_incoming():
     if payload is None:
         logger.warning(
             "Webhook from {} rejected: {}. "
-            "The body couldn't be parsed — make sure the source is sending JSON (Content-Type: application/json). "
+            "The body couldn't be parsed: make sure the source is sending JSON (Content-Type: application/json). "
             "Plex sends multipart/form-data with a 'payload' field; that's also accepted.",
             request.remote_addr,
             parse_error or "unrecognised payload",
@@ -396,7 +415,7 @@ def webhook_incoming():
     if kind == "unknown":
         # Body parsed but didn't match any vendor signature — caller error.
         logger.warning(
-            "Webhook from {} (Content-Type={}) parsed OK but didn't match any known vendor shape "
+            "Webhook from {} (Content-Type={}) parsed OK but didn't match any known server type "
             '(Plex / Emby / Jellyfin / Sonarr / Radarr / generic \'{{"path": "..."}}\'). '
             "If you're using a custom integration, post a JSON body with a top-level 'path' field.",
             request.remote_addr,
@@ -422,7 +441,7 @@ def webhook_incoming():
 
     if not resolved:
         logger.info(
-            "Webhook router: ignoring {} payload from {} — {}",
+            "Webhook router: ignoring {} payload from {}: {}",
             kind,
             request.remote_addr,
             error,
@@ -460,10 +479,17 @@ def webhook_per_server(server_id: str):
     """
     kind, payload, parse_error = _classify_payload(request)
     if payload is None:
+        record_server_contact(server_id, "rejected", f"the request couldn't be read: {parse_error}")
         return jsonify({"status": "ignored", "reason": parse_error or "unrecognised"}), 400
+
+    event = _event_name(payload)
+    is_test = event.lower() in _TEST_EVENTS
+    # Any request that gets here proves the server reaches us; the detail says when it was then ignored.
+    contact = "test ping" if is_test else event or "webhook"
 
     disabled = _webhooks_disabled_response(kind)
     if disabled is not None:
+        record_server_contact(server_id, "accepted", f"{contact}, ignored: webhook processing is turned off")
         return disabled
 
     registry = _build_registry_from_settings()
@@ -476,13 +502,19 @@ def webhook_per_server(server_id: str):
         # and stops retrying. 404 would imply "fix your config"; the user's
         # config is fine, they just paused this server.
         logger.info(
-            "Webhook router: ignoring per-server payload for {!r} ({}) — server is disabled. "
+            "Webhook router: ignoring per-server payload for {!r} ({}): server is disabled. "
             "Re-enable on the Servers page if you want webhooks to flow.",
             server_cfg.name,
             server_id,
         )
+        record_server_contact(server_id, "accepted", f"{contact}, ignored: this server is turned off")
         return jsonify({"status": "ignored", "reason": "server is disabled"}), 202
-    if str(payload.get("eventType", "")).lower() == "test":
+    record_server_contact(server_id, "accepted", contact)
+    if is_test:
+        server_type = server_cfg.type.value
+        _add_history_entry(
+            server_type, "Test", "", "test", server_id=server_id, server_name=server_cfg.name, server_type=server_type
+        )
         return jsonify({"status": "ignored", "kind": kind, "reason": "Test event"}), 202
 
     resolved, error = _resolve_to_canonical_paths(
@@ -593,21 +625,21 @@ def _create_webhook_job(
             "status": "ignored_duplicate",
             "kind": kind,
             "canonical_path": canonical_path,
-            "message": "Recent duplicate webhook for this file — the original Job is the authoritative one.",
+            "message": "Skipped: a recent webhook for this file already started a job.",
         }
     if not job_id:
         return {
             "status": "ignored",
             "kind": kind,
             "canonical_path": canonical_path,
-            "message": "Nothing queued: no feature is on for this file's library, or no library holds it.",
+            "message": "No job created: no feature is on for this file's library, or no library holds it.",
         }
     return {
         "status": "queued",
         "kind": kind,
         "canonical_path": canonical_path,
         "job_id": job_id,
-        "message": f"Job {job_id[:8]} queued for {canonical_path}",
+        "message": f"Job {job_id[:8]} created for {canonical_path}",
     }
 
 

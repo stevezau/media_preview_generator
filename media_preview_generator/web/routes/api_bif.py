@@ -13,7 +13,7 @@ from loguru import logger
 from ...config import resolve_frame_interval
 from ..auth import api_token_required
 from . import api
-from ._helpers import limiter
+from ._helpers import PLEX_NOT_CONFIGURED, SERVER_CLIENT_FAILED, SERVER_NOT_FOUND, limiter
 
 _MAX_SEARCH_RESULTS = 15
 
@@ -497,7 +497,7 @@ def bif_search() -> Any:
     verify_ssl = settings.plex_verify_ssl
 
     if not plex_url or not plex_token:
-        return jsonify({"error": "Plex not configured", "results": []}), 400
+        return jsonify({"error": PLEX_NOT_CONFIGURED, "results": []}), 400
 
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -521,12 +521,12 @@ def bif_search() -> Any:
     except req.RequestException as e:
         logger.error(
             "BIF Viewer: Plex search request failed ({}: {}). "
-            "The viewer's search box can't return results until this is resolved — "
-            "verify the Plex URL and token in Settings, and that Plex is reachable from this app.",
+            "The viewer's search box can't return results until this is resolved: "
+            "verify the Plex URL and token in Edit server, Connection tab, and that Plex is reachable from this app.",
             type(e).__name__,
             e,
         )
-        return jsonify({"error": f"Plex search failed: {e}", "results": []}), 502
+        return jsonify({"error": f"Couldn't search Plex: {e}", "results": []}), 502
 
     results: list[dict] = []
     seen_keys: set[str] = set()
@@ -599,7 +599,7 @@ def bif_info():
     try:
         meta = read_bif_metadata(resolved)
     except (ValueError, OSError) as e:
-        return jsonify({"error": f"Failed to read BIF: {e}"}), 400
+        return jsonify({"error": f"Couldn't read BIF: {e}"}), 400
 
     sizes = meta.frame_sizes
     avg_size = sum(sizes) / len(sizes) if sizes else 0
@@ -770,13 +770,13 @@ def bif_servers_search(server_id: str):
 
     target = next((s for s in raw_servers if isinstance(s, dict) and s.get("id") == server_id), None)
     if target is None:
-        return jsonify({"error": f"server {server_id!r} not found", "results": []}), 404
+        return jsonify({"error": SERVER_NOT_FOUND, "results": []}), 404
 
     registry = ServerRegistry.from_settings(raw_servers)
     server = registry.get(server_id)
     server_cfg = registry.get_config(server_id)
     if server is None or server_cfg is None:
-        return jsonify({"error": "server not instantiable", "results": []}), 500
+        return jsonify({"error": SERVER_CLIENT_FAILED, "results": []}), 500
 
     results: list[dict] = []
     try:
@@ -845,8 +845,8 @@ def bif_servers_search(server_id: str):
         logger.warning(
             "BIF Viewer: search on media server {!r} failed ({}: {}). "
             "Searches against other configured servers still work. "
-            "Verify the server's URL, credentials, and reachability under Settings → Media Servers; "
-            "use 'Test Connection' to confirm it's healthy.",
+            "Verify the server's URL, credentials, and reachability on the Servers page; "
+            "use 'Test connection' to confirm it's healthy.",
             server_id,
             type(exc).__name__,
             exc,
@@ -939,7 +939,7 @@ def _resolve_previews_for_item(item, server_cfg) -> list[dict]:
                 preview_kind="bif",
                 preview_path="",
                 preview_exists=False,
-                note="Plex hasn't analyzed this item yet — no bundle hash returned.",
+                note="Plex hasn't analyzed this item yet: no bundle hash returned.",
             )
             return [row]
 
@@ -1050,12 +1050,12 @@ def trickplay_info():
     raw_servers = settings.get("media_servers") or []
     target = next((s for s in raw_servers if isinstance(s, dict) and s.get("id") == server_id), None)
     if target is None:
-        return jsonify({"error": "server not found"}), 404
+        return jsonify({"error": SERVER_NOT_FOUND}), 404
 
     registry = ServerRegistry.from_settings(raw_servers)
     server_cfg = registry.get_config(server_id)
     if server_cfg is None:
-        return jsonify({"error": "server config missing"}), 500
+        return jsonify({"error": SERVER_CLIENT_FAILED}), 500
     allowed_roots = _allowed_roots_for_server(server_cfg)
     resolved = _validate_path_under_any_server(path, allowed_roots)
     if resolved is None:
@@ -1128,7 +1128,7 @@ def trickplay_frame():
     registry = ServerRegistry.from_settings(raw_servers)
     server_cfg = registry.get_config(server_id)
     if server_cfg is None:
-        return jsonify({"error": "server not found"}), 404
+        return jsonify({"error": SERVER_NOT_FOUND}), 404
 
     allowed_roots = _allowed_roots_for_server(server_cfg)
     sheets_dir_n = os.path.normpath(sheets_dir)

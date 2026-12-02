@@ -217,7 +217,7 @@ class FrameCache:
             now = time.time()
             if now - entry.cached_at > self._ttl_seconds:
                 logger.info(
-                    "Frame cache miss: TTL expired for {} (age {:.0f}s, ttl {}s) — will re-extract",
+                    "Frame cache miss: expired for {} (age {:.0f}s, limit {}s). Extracting again.",
                     canonical_path,
                     now - entry.cached_at,
                     self._ttl_seconds,
@@ -531,7 +531,7 @@ def get_frame_cache(
         if base_dir is not None and str(base_dir) != str(_singleton._base_dir):
             raise RuntimeError(
                 f"FrameCache singleton already initialised with base_dir={_singleton._base_dir!r}; "
-                f"cannot reconfigure with base_dir={base_dir!r} — call reset_frame_cache() first"
+                f"cannot reconfigure with base_dir={base_dir!r}; call reset_frame_cache() first"
             )
 
         # Live-update TTL + disk cap so user-visible settings changes take

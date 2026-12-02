@@ -45,8 +45,6 @@ html {
 .automation-sidebar .sidebar-group {
     font-size: 11px;
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
     color: var(--faint);
     padding: 10px 12px 6px;
     cursor: pointer;

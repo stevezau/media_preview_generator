@@ -1,4 +1,4 @@
-// Plex-only automation surfaces (Plex Direct webhook + Recently Added Scanner)
+// Plex-only automation surfaces (Plex Direct webhook + Recently added scan)
 // for the Servers > Edit Plex modal. Functions are id-based and null-safe so
 // the same code can run on both /servers (modal-driven) and /automation (legacy
 // shim during migration). DOM wiring runs once at DOMContentLoaded; loaders are
@@ -55,7 +55,7 @@ async function loadPlexWebhookStatus() {
     } catch (e) {
         console.error('Failed to load Plex webhook status:', e);
         badge.className = 'badge badge-status bg-secondary';
-        badge.textContent = 'Unknown';
+        badge.textContent = "Couldn't check";
     }
 }
 
@@ -99,7 +99,7 @@ function applyPlexWebhookStatus(data) {
 
     if (data.error && data.error_reason !== 'plex_pass_required') {
         badge.className = 'badge badge-status bg-warning text-dark';
-        badge.textContent = 'Error';
+        badge.textContent = 'Check failed';
         if (errBox) {
             errBox.textContent = data.error;
             errBox.classList.remove('d-none');
@@ -131,7 +131,7 @@ function resetPlexWebhookUrl() {
         : '/api/webhooks/incoming';
     input.value = origin + path;
     if (typeof showToast === 'function') {
-        showToast('Reset', 'URL reset to ' + origin + path, 'info');
+        showToast('URL reset', origin + path, 'info');
     }
 }
 
@@ -145,10 +145,10 @@ async function registerPlexWebhook() {
     try {
         const body = _serverIdBody({ public_url: url });
         await apiPost('/api/settings/plex_webhook/register', body);
-        showToast('Success', 'Plex webhook registered.', 'success');
+        showToast('Plex webhook registered', '', 'success');
     } catch (e) {
-        const msg = (e && e.message) ? e.message : 'Failed to register Plex webhook';
-        showToast('Error', msg, 'danger');
+        const msg = (e && e.message) ? e.message : '';
+        showFailure('register the Plex webhook', msg);
         const errBox = document.getElementById('plexWebhookError');
         if (errBox) {
             errBox.textContent = msg;
@@ -168,9 +168,9 @@ async function unregisterPlexWebhook() {
     btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Removing…';
     try {
         await apiPost('/api/settings/plex_webhook/unregister', _serverIdBody({}));
-        showToast('Removed', 'Plex webhook removed from your account.', 'success');
+        showToast('Plex webhook removed', 'It is removed from your Plex account.', 'success');
     } catch (e) {
-        showToast('Error', (e && e.message) || 'Failed to remove webhook', 'danger');
+        showFailure('remove the Plex webhook', e);
     } finally {
         btn.disabled = false;
         btn.innerHTML = '<i class="bi bi-x-circle me-1"></i>Remove from Plex';
@@ -179,7 +179,7 @@ async function unregisterPlexWebhook() {
 }
 
 async function loadRecentlyAddedScanners() {
-    // The server-edit modal now surfaces a summary line + a deep-link
+    // The server-edit modal surfaces a summary line + a deep-link
     // to the Schedules page; the full per-scanner list/edit UI lives
     // on /automation. We render a one-line summary into
     // #recentlyAddedScannerSummary and keep the status badge accurate.
@@ -200,22 +200,22 @@ async function loadRecentlyAddedScanners() {
         if (recentlyAddedScanners.length === 0) {
             if (scanBtn) scanBtn.classList.add('d-none');
             badge.className = 'badge badge-status bg-secondary';
-            badge.textContent = 'No scanners';
+            badge.textContent = 'No schedule';
             summary.innerHTML =
                 '<i class="bi bi-info-circle me-1"></i>' +
-                'No Recently Added scanner configured for this server yet. ' +
-                'Click <strong>Configure on Schedules page</strong> below to add one.';
+                'No Recently added scan is set up for this server yet. ' +
+                'Click <strong>Edit schedules</strong> below to add one.';
         } else {
             const anyEnabled = recentlyAddedScanners.some(function(s) { return s.enabled !== false; });
             if (anyEnabled) {
                 badge.className = 'badge badge-status bg-success';
                 badge.textContent = recentlyAddedScanners.length === 1
-                    ? '1 scanner active'
-                    : recentlyAddedScanners.length + ' scanners active';
+                    ? '1 schedule active'
+                    : recentlyAddedScanners.length + ' schedules active';
                 if (scanBtn) scanBtn.classList.remove('d-none');
             } else {
                 badge.className = 'badge badge-status bg-secondary';
-                badge.textContent = 'All disabled';
+                badge.textContent = 'All off';
                 if (scanBtn) scanBtn.classList.add('d-none');
             }
 
@@ -224,10 +224,10 @@ async function loadRecentlyAddedScanners() {
                     ? _formatScannerInterval(s.trigger_value)
                     : (s.trigger_value ? 'cron: ' + s.trigger_value : '');
                 const lookback = _formatScannerLookback((s.config || {}).lookback_hours);
-                const library = s.library_name || 'All Libraries';
+                const library = s.library_name || 'All libraries';
                 const tail = (lookback ? ' · ' + lookback : '');
                 return '<li>' + escapeHtml(s.name) +
-                    ' <span class="text-muted">— ' +
+                    ' <span class="text-muted">' +
                     escapeHtml(library) + ' · ' + escapeHtml(interval) + escapeHtml(tail) +
                     '</span></li>';
             }).join('');
@@ -235,9 +235,9 @@ async function loadRecentlyAddedScanners() {
         }
     } catch (e) {
         console.error('Failed to load scanner schedules:', e);
-        summary.innerHTML = '<span class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>Failed to load scanners: ' + escapeHtml(e.message || 'unknown error') + '</span>';
+        summary.innerHTML = '<span class="text-danger"><i class="bi bi-exclamation-triangle me-1"></i>' + escapeHtml("Couldn't load the schedules" + (e.message ? ': ' + e.message : '.')) + '</span>';
         badge.className = 'badge badge-status bg-warning text-dark';
-        badge.textContent = 'Error';
+        badge.textContent = 'Check failed';
     }
 }
 
@@ -255,10 +255,10 @@ async function scanAllRecentlyAddedNow() {
         });
         await Promise.all(runs);
         result.className = 'small mt-2 text-success';
-        result.innerHTML = '<i class="bi bi-check-circle me-1"></i>Triggered ' + recentlyAddedScanners.length + ' scanner run(s). Watch the Activity Log on the Automation page.';
+        result.innerHTML = '<i class="bi bi-check-circle me-1"></i>Started ' + recentlyAddedScanners.length + (recentlyAddedScanners.length === 1 ? ' scan' : ' scans') + '. Progress shows on the Dashboard.';
     } catch (e) {
         result.className = 'small mt-2 text-danger';
-        result.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>' + escapeHtml((e && e.message) || 'Scan failed');
+        result.innerHTML = '<i class="bi bi-exclamation-triangle me-1"></i>' + escapeHtml("Couldn't start the scan" + (e && e.message ? ': ' + e.message : '.'));
     } finally {
         btn.disabled = false;
         btn.innerHTML = '<i class="bi bi-play-circle me-1"></i>Scan all now';

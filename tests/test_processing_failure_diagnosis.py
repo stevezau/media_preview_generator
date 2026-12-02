@@ -438,7 +438,7 @@ class TestVideoNoDeviceCanDecode:
         assert [(f["exit_code"], f["worker_type"]) for f in outcome.failures] == [
             (NO_DECODER_EXIT, "GPU" if gpu else "CPU")
         ]
-        assert outcome.failures[0]["reason"] == f"FFmpeg exit {NO_DECODER_EXIT} (no_decoder) — {summary}"
+        assert outcome.failures[0]["reason"] == f"FFmpeg exit {NO_DECODER_EXIT} (no_decoder): {summary}"
         # One failure line in the app log; the job log goes on with only FFmpeg's own lines about the video.
         errors = [line for line in outcome.app_log if line.startswith(("ERROR|", "WARNING|"))]
         assert len(errors) == 1 and errors[0].startswith("ERROR|"), outcome.app_log

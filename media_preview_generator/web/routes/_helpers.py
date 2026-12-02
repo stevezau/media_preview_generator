@@ -11,6 +11,13 @@ from flask_limiter import Limiter
 from flask_limiter.util import get_remote_address
 from loguru import logger
 
+# One wording per failure, reused by every route that can hit it.
+SERVER_NOT_FOUND = "Server not found. Check the Servers page."
+SERVER_CLIENT_FAILED = "Couldn't connect to the server. Check its URL and credentials in Edit server, Connection tab."
+PLEX_NOT_CONFIGURED = "Plex isn't set up yet. Add its URL and token on the Servers page."
+PATH_OUTSIDE_MEDIA_ROOT = "That path is outside the media folder."
+PATH_NOT_IN_LIBRARY = "That path isn't a file in any server library."
+
 # Safe root directories for user-provided paths. All user-supplied
 # paths must resolve within these directories before any filesystem
 # operations are performed. Defaults to "/" (no restriction beyond
@@ -147,9 +154,9 @@ def _detect_and_cache_gpus() -> list[dict]:
     except Exception as e:
         logger.warning(
             "GPU detection failed ({}: {}). "
-            "The app will fall back to CPU-only processing — jobs will still run, just slower. "
+            "The app will fall back to CPU-only processing: jobs will still run, just slower. "
             "If you have a GPU, check it's visible inside the container "
-            "(Docker: --runtime=nvidia / --device /dev/dri:/dev/dri) and use Settings → Re-scan GPUs.",
+            "(Docker: --runtime=nvidia / --device /dev/dri:/dev/dri) and use Rescan GPUs under Settings → Processing options → GPU device tuning.",
             type(e).__name__,
             e,
         )

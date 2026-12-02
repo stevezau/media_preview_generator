@@ -31,7 +31,7 @@ from ..processing.generator import (
     gpu_fallback_advice,
 )
 from ..processing.types import ProcessableItem
-from ..utils import format_display_title, redact_secrets, redacted_traceback
+from ..utils import JOB_CONTINUES, format_display_title, redact_secrets, redacted_traceback
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
     EMPTY_NODE_HARDWARE,
@@ -617,7 +617,7 @@ class Worker:
             # "Picked up" rather than "started" — this fires when the worker
             # thread RECEIVES the assignment, before any ownership check, cache
             # check, or FFmpeg invocation. The actual encoding-start log lives
-            # at multi_server.py:980 ("FFmpeg start: server=... gpu=..."); this
+            # in multi_server.py ("<path>: starting FFmpeg on ..."); this
             # one only signals the worker is now responsible for the item.
             ctx_logger.info("{} picked up: {}", self.display_name, display_name)
 
@@ -847,8 +847,7 @@ class Worker:
                         except Exception as fallback_exc:
                             ctx_logger.exception(
                                 "{} also couldn't process {} on CPU after the GPU attempt failed. "
-                                "Marking this file as failed; other items keep processing. "
-                                "The full traceback is included above.",
+                                "The file is marked failed. " + JOB_CONTINUES + " The traceback is above.",
                                 self.display_name,
                                 display_name,
                             )
@@ -859,8 +858,7 @@ class Worker:
                     # CPU worker received codec error — unexpected, treat as failure.
                     ctx_logger.error(
                         "CPU worker {} couldn't decode {}: {}. The file may be corrupt or use a codec "
-                        "FFmpeg doesn't support. Marking this file as failed; other items keep "
-                        "processing.",
+                        "FFmpeg doesn't support. The file is marked failed. " + JOB_CONTINUES,
                         self.display_name,
                         display_name,
                         e,
@@ -872,9 +870,9 @@ class Worker:
                 self._give_back(exc, display_name)
             except Exception as exc:
                 ctx_logger.exception(
-                    "{} failed to generate a preview for {}. "
-                    "Marking this file as failed; other items keep processing. "
-                    "The full traceback is included above.",
+                    "{} failed to generate a preview for {}. The file is marked failed. "
+                    + JOB_CONTINUES
+                    + " The traceback is above.",
                     self.display_name,
                     display_name,
                 )
@@ -1078,7 +1076,7 @@ class Worker:
             # with its token: masked, and the traceback kept out of the job's own log.
             def _failed(message: str, exc: Exception) -> ItemOutcome:
                 text = redact_secrets(message)
-                logger.error("{} failed on {}; other items keep processing: {}", self.display_name, display_name, text)
+                logger.error("{} failed on {}: {}. {}", self.display_name, display_name, text, JOB_CONTINUES)
                 logger.bind(**{JOB_LOG_SKIP: True}).error(
                     "Traceback of {} on {}:\n{}", self.display_name, display_name, redacted_traceback(exc)
                 )
@@ -1256,9 +1254,8 @@ class Worker:
             self.current_thread.join(timeout=60)
             if self.current_thread.is_alive():
                 logger.warning(
-                    "{} is still busy after waiting 60 seconds for it to stop. "
-                    "Continuing shutdown anyway — its FFmpeg process may keep running for a few more seconds "
-                    "before the OS reaps it. If you see leftover ffmpeg processes after restart, kill them manually.",
+                    "{} is still busy 60 s after stop. Shutting down anyway. Its FFmpeg may run a few more seconds. "
+                    "If ffmpeg processes remain after a restart, kill them.",
                     self.display_name,
                 )
 
@@ -1353,8 +1350,7 @@ class WorkerPool:
     def log_created(self) -> None:
         """Log that this pool was just made, with its size once its worker groups are applied."""
         logger.info(
-            "Created fresh worker pool — {} (subsequent jobs reuse this pool, you'll see 'reusing shared worker pool' "
-            "instead)",
+            "Started the worker pool: {}.",
             self.size_summary(),
         )
 

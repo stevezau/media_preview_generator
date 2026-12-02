@@ -53,7 +53,7 @@ class TestStates:
 
         expect(authed_page.locator("#inspTiles [data-tile='preview'] .insp-stat-title")).to_have_text("No preview yet")
         expect(authed_page.locator("#inspStrip .insp-tl-none").first).to_have_text("No preview")
-        expect(authed_page.locator("#inspFrameText")).to_have_text("no preview frame here")
+        expect(authed_page.locator("#inspFrameText")).to_have_text("no thumbnail here")
         expect(authed_page.locator("#inspServers .insp-server[data-server-id='plex-1']")).to_contain_text(
             "No preview yet"
         )
@@ -66,7 +66,7 @@ class TestStates:
         fx.install(authed_page)
         _open(authed_page, app_url, "/elsewhere/Home Video.mkv")
         card = authed_page.locator("[data-state='Not in any library']")
-        expect(card).to_contain_text("No server has a library that holds this path")
+        expect(card).to_contain_text("No server has a library for this path")
         expect(authed_page.locator("#inspRegenerate")).to_have_count(0)
         expect(authed_page.locator("#inspTiles")).to_have_count(0)
         fx.screenshot(authed_page, "17-not-in-library")
@@ -74,11 +74,13 @@ class TestStates:
     def test_gone_from_disk(self, authed_page: Page, app_url: str) -> None:
         file, _item = fx.checked_episode()
         file.update(exists=False, previews=[], preview=None)
-        api = fx.install(authed_page, _api_with(file, (400, {"error": "Path is not a file inside any server library"})))
+        api = fx.install(
+            authed_page, _api_with(file, (400, {"error": "That path isn't a file in any server library."}))
+        )
         _open(authed_page, app_url, fx.EPISODE)
         gone = authed_page.locator("#inspGone")
         expect(gone).to_contain_text("Gone from disk")
-        expect(gone).to_contain_text("Intro & Credits still has what it found for it at this path.")
+        expect(gone).to_contain_text("Intro & Credits still has what it found at this path.")
         fx.screenshot(authed_page, "18-gone")
         gone.get_by_role("button", name="Search for it").click()
         expect(authed_page.locator("#inspQuery")).to_have_value("Blood Legacy")
@@ -100,7 +102,7 @@ class TestStates:
             "Plex has both. Jellyfin couldn't be read just now."
         )
         expect(authed_page.locator("#inspStrip .insp-lane[data-server-id='jf-1']")).to_have_text(
-            "Couldn't read what it shows now"
+            "Couldn't read what this server shows"
         )
         jf = authed_page.locator("#inspServers .insp-server[data-server-id='jf-1']")
         expect(jf).to_contain_text("Couldn't read this server's Intro & Credits state (ConnectionError)")
@@ -161,7 +163,7 @@ class TestActions:
         with authed_page.expect_response(lambda r: r.url.endswith("/api/jobs/manual")):
             authed_page.locator("#inspRegenerate").click()
         assert api.manual_jobs == [{"file_paths": [fx.EPISODE], "force_regenerate": True, "priority": 1}]
-        expect(authed_page.locator("#inspJobBanner")).to_contain_text("Queued for this file: Preview job")
+        expect(authed_page.locator("#inspJobBanner")).to_contain_text("Pending for this file: Preview job")
 
     def test_redetect_queues_this_file_and_shows_it(self, authed_page: Page, app_url: str) -> None:
         api = fx.install(authed_page)
@@ -169,4 +171,4 @@ class TestActions:
         with authed_page.expect_response(lambda r: r.url.endswith("/api/markers/item/redetect")):
             authed_page.locator("#inspRedetect").click()
         assert api.redetects == [{"path": fx.FILM}]
-        expect(authed_page.locator("#inspJobBanner")).to_contain_text("Queued for this file: Intro & Credits job")
+        expect(authed_page.locator("#inspJobBanner")).to_contain_text("Pending for this file: Intro & Credits job")

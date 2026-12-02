@@ -209,11 +209,11 @@
             case 'error': {
                 const msg = state.lastError
                     ? state.lastError.message || String(state.lastError)
-                    : 'unknown error';
+                    : "The app didn't answer. Check the Logs page.";
                 ind.className = 'autosave-indicator error small';
                 ind.innerHTML =
-                    '<a href="#" class="text-danger text-decoration-none" data-autosave-retry="1">' +
-                    '<i class="bi bi-exclamation-triangle me-1"></i>Not saved — Retry' +
+                    '<a href="#" class="text-danger text-decoration-none" data-autosave-retry="1" title="' + msg.replace(/"/g, '&quot;').replace(/</g, '&lt;') + '">' +
+                    '<i class="bi bi-exclamation-triangle me-1"></i>Not saved. Retry' +
                     '</a>';
                 // Attach retry handler
                 const link = ind.querySelector('[data-autosave-retry]');

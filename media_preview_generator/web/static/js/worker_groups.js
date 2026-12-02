@@ -1,7 +1,7 @@
 /* Worker group settings editor and read-only dashboard activity. Runtime counts come from the server. */
 (function () {
     'use strict';
-    const JOBS = { previews: 'Video previews', intro_credits: 'Intro & Credits', loudness: 'Plex loudness' };
+    const JOBS = { previews: 'Previews', intro_credits: 'Intro & Credits', loudness: 'Plex loudness' };
     const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const clone = value => JSON.parse(JSON.stringify(value));
     let snapshot = null;
@@ -51,7 +51,7 @@
         });
         const data = await response.json().catch(() => ({}));
         if (!response.ok) {
-            const error = new Error(data.error || data.message || (method === 'GET' ? 'Worker groups could not be loaded.' : 'Worker settings could not be saved.'));
+            const error = new Error(data.error || data.message || (method === 'GET' ? "Couldn't load worker groups." : "Couldn't save worker settings."));
             error.conflict = response.status === 409;
             throw error;
         }
@@ -195,7 +195,7 @@
         if (group.availability.mode === 'always') return 'Always available';
         return group.availability.windows.map(window => {
             const days = window.days.length === 7 ? 'Daily' : window.days.map(day => DAYS[day]).join(', ');
-            return `${days} ${window.start}–${window.end}${window.end < window.start ? ' next day' : ''}`;
+            return `${days} ${window.start} to ${window.end}${window.end < window.start ? ' next day' : ''}`;
         }).join('; ');
     }
 
@@ -226,8 +226,8 @@
             disabled: 'Disabled', outside_hours: 'Outside hours', scheduled: 'Outside hours',
             hardware_unavailable: 'Hardware unavailable', unavailable: 'Hardware unavailable', node_unavailable: 'Node unavailable',
             active: 'Within group hours', off_hours: 'Outside hours', draining: 'Finishing current files',
-            available: 'Available', open: 'Available', busy: 'Workers busy', paused: 'Globally paused',
-            quiet_hours: 'Global pause schedule active',
+            available: 'Available', open: 'Available', busy: 'Workers busy', paused: 'Paused by Pause all',
+            quiet_hours: 'Pause schedule active',
         };
         const nextOpening = group.enabled && group.availability.mode === 'scheduled'
             && ['off_hours', 'outside_hours', 'scheduled', 'draining'].includes(row.state)
@@ -250,7 +250,7 @@
 
     const STATE_TONES = {
         'Available': 'ok', 'Within group hours': 'ok', 'Workers busy': 'run', 'Finishing current files': 'run',
-        'Globally paused': 'warn', 'Global pause schedule active': 'warn', 'Hardware unavailable': 'bad', 'Node unavailable': 'bad',
+        'Paused by Pause all': 'warn', 'Pause schedule active': 'warn', 'Hardware unavailable': 'bad', 'Node unavailable': 'bad',
     };
     const PRESETS = { all: [0, 1, 2, 3, 4, 5, 6], weekdays: [0, 1, 2, 3, 4], weekends: [5, 6] };
     // Same device, same colour in every group, strip and legend (week_graph.js owns the palette).
@@ -326,7 +326,7 @@
             devices.set(`${member.node || ''}|${member.resource === 'cpu' ? 'cpu' : member.device}`, member);
         }
         legend.innerHTML = [...devices.values()].map(member => `<span><i class="swatch" style="--c:${deviceColor(member)}"></i>${escapeHtml(deviceTitle(member))}</span>`).join('')
-            + '<span><i class="swatch swatch-pause"></i>Global pause</span><span><i class="swatch swatch-now"></i>Now</span>';
+            + '<span><i class="swatch swatch-pause"></i>Pause schedule</span><span><i class="swatch swatch-now"></i>Now</span>';
         document.querySelectorAll('#workerWeekTz, [data-week-tz]').forEach(node => { node.innerHTML = `<i class="bi bi-globe2" aria-hidden="true"></i> ${escapeHtml(timezoneLabel())}`; });
     }
 
@@ -589,7 +589,7 @@
 
     const CAPABILITIES = [
         ['previews', 'film', 'Previews', 'previews'],
-        ['intro_credits', 'skip-forward', 'Intro & credits', 'intro'],
+        ['intro_credits', 'skip-forward', 'Intro & Credits', 'intro'],
         ['loudness', 'soundwave', 'Plex loudness', 'loud'],
     ];
 
@@ -635,7 +635,7 @@
             message(data.warning || '', !!data.warning);
         } catch (error) {
             message(error.message, true);
-            if (typeof showToast === 'function') showToast('Error', error.message, 'danger');
+            if (typeof showToast === 'function') showFailure('save worker groups', error);
             await load(true);
         } finally {
             saving = false;
@@ -708,9 +708,9 @@
         ensureDashboard();
         const hold = document.getElementById('workerGroupHold');
         hold.hidden = !snapshot.processing_paused;
-        const owners = (snapshot.pause_reasons || []).map(reason => reason === 'quiet_hours' ? 'global pause schedule' : 'manual pause');
-        const resumeHint = owners.includes('global pause schedule')
-            ? owners.includes('manual pause') ? 'Resume processing and wait for the pause schedule to end.' : 'Processing resumes when the pause schedule ends.'
+        const owners = (snapshot.pause_reasons || []).map(reason => reason === 'quiet_hours' ? 'the pause schedule' : 'Pause all');
+        const resumeHint = owners.includes('the pause schedule')
+            ? owners.includes('Pause all') ? 'Resume processing and wait for the pause schedule to end.' : 'Processing resumes when the pause schedule ends.'
             : 'Resume processing to use available groups.';
         hold.textContent = 'Processing paused' + (owners.length ? ': ' + owners.join(' and ') : '') + '. ' + resumeHint;
         const present = new Set();
@@ -819,13 +819,13 @@
         if (!document.getElementById('workerGroupRows')) {
             mount.innerHTML = `
             <div class="wg-toolbar"><div id="workerGroupCapacity" class="wg-capacity"></div><div class="wg-toolbar-actions"><button type="button" class="btn btn-sm btn-outline-secondary" id="workerGroupAddCpu"><i class="bi bi-soundwave" aria-hidden="true"></i> <span class="lbl-long">Add CPU group for loudness</span><span class="lbl-short">CPU</span></button><button type="button" class="btn btn-sm btn-primary" id="workerGroupAdd"><i class="bi bi-plus-lg" aria-hidden="true"></i> Add group</button></div></div>
-            <div class="week-card"><div class="week-head"><strong>Week at a glance</strong><button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="One lane per device in each enabled group, coloured while it may start new files. Same device, same colour. Hatched red is a global pause. Updates as you edit." aria-label="About week at a glance"><i class="bi bi-info-circle"></i></button><span class="week-tz" id="workerWeekTz"></span></div><div id="workerWeekGraph"></div><div class="week-legend" id="workerWeekLegend"></div></div>
+            <div class="week-card"><div class="week-head"><strong>Week at a glance</strong><button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Each lane is a device. Colour shows when it can start new files. Red hatching is the pause schedule." aria-label="About week at a glance"><i class="bi bi-info-circle"></i></button><span class="week-tz" id="workerWeekTz"></span></div><div id="workerWeekGraph"></div><div class="week-legend" id="workerWeekLegend"></div></div>
             <h3 class="settings-subheading"><i class="bi bi-collection" aria-hidden="true"></i>Worker groups<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="A group is a name, an on/off switch and hours. It holds devices; each device has its own workers and jobs." aria-label="About worker groups"><i class="bi bi-info-circle"></i></button></h3>
             <div id="workerGroupRows" class="wg-list"></div><div id="workerGroupWarnings" class="alert alert-warning py-2 mt-3" hidden></div>
             <div id="workerGroupEditor" class="worker-group-editor" hidden></div>
             <div class="apply-bar" id="workerGroupApplyRow" hidden><button type="button" class="btn btn-primary btn-sm" id="workerGroupApply">Apply group changes</button><button type="button" class="btn btn-outline-secondary btn-sm" id="workerGroupCancel">Discard changes</button><span class="apply-note"><span class="dot"></span> Unsaved group changes</span></div>
             <div id="workerGroupMessage" role="status" aria-live="polite"></div>
-            <div class="hint-line"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Current files finish when a group closes or is reduced.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How group changes apply" data-explain-title="How group changes apply" data-explain-html="Current files finish when a group closes or is reduced. GPU jobs may still use CPU stages or fallback. Chapter thumbnails are part of Video previews. Devices shared by several groups add their worker counts. The weekly peak is limited to 64 CPU and 64 GPU workers." aria-label="About this note"><i class="bi bi-info-circle"></i></button></span></div>`;
+            <div class="hint-line"><i class="bi bi-info-circle" aria-hidden="true"></i><span>Current files finish when a group closes or is reduced.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How group changes apply" data-explain-title="How group changes apply" data-explain-html="GPU jobs may still use CPU stages or fallback. Chapter thumbnails are part of Previews. Devices shared by several groups add their worker counts. The weekly peak is limited to 64 CPU and 64 GPU workers." aria-label="About this note"><i class="bi bi-info-circle"></i></button></span></div>`;
             window._initBootstrapTooltips?.(mount);
         }
         const capacity = snapshot.capacity || {};
@@ -854,7 +854,7 @@
         document.getElementById('workerGroupAdd').onclick = () => add(false);
         document.getElementById('workerGroupAddCpu').onclick = () => add(true);
         document.getElementById('workerGroupApply').onclick = () => save().catch(() => {});
-        document.getElementById('workerGroupCancel').onclick = async () => { draft = null; dirty = false; editing = null; renderEditor(); await load(true); message('Unsaved group changes discarded. Latest groups loaded.'); };
+        document.getElementById('workerGroupCancel').onclick = async () => { draft = null; dirty = false; editing = null; renderEditor(); await load(true); message('Changes discarded. Latest groups loaded.'); };
     }
 
     function ensureDraft() { if (!draft) draft = clone(snapshot.groups); }
@@ -930,7 +930,7 @@
             ],
         }];
         if (!member.node && member.resource === 'gpu' && !gpus.some(gpu => gpu.device === member.device)) {
-            sections[0].options.push({ value: member.device, label: `${member.device} — not detected`, resource: 'gpu', device: member.device, node: null });
+            sections[0].options.push({ value: member.device, label: `${member.device} (not detected)`, resource: 'gpu', device: member.device, node: null });
         }
         // A Plex database node has no CPU or GPU to lend, so it isn't offered.
         for (const node of nodesList().filter(runsWorkers)) {
@@ -949,7 +949,7 @@
         if (member.node && !sections.some(section => section.options.some(option => option.value === selected))) {
             // The member's device is no longer reported (node removed, GPU gone): keep it selectable so nothing silently changes.
             const known = sections.find(section => section.node === member.node);
-            const option = { value: selected, label: `${nodeName(member)} · ${deviceName(member)} — ${nodeIssue(member) || 'not found'}`, resource: member.resource, device: member.device, node: member.node };
+            const option = { value: selected, label: `${nodeName(member)} · ${deviceName(member)} (${nodeIssue(member) || 'not found'})`, resource: member.resource, device: member.device, node: member.node };
             if (known) known.options.push(option);
             else sections.push({ label: `${nodeName(member)} · ${nodeFor(member) ? "Doesn't run workers" : 'Removed'}`, node: member.node, options: [option] });
         }
@@ -978,11 +978,11 @@
     function memberIssues(group, member) {
         const name = (member.node ? nodeName(member) + ' · ' : '') + shortDeviceName(member);
         const issues = [];
-        if (!Number.isInteger(member.count) || member.count < 1 || member.count > memberLimit(member)) issues.push(['err', `${name}: enter 1–${memberLimit(member)} workers. Remove the device to use zero.`]);
+        if (!Number.isInteger(member.count) || member.count < 1 || member.count > memberLimit(member)) issues.push(['err', `${name}: enter 1 to ${memberLimit(member)} workers. Remove the device to use zero.`]);
         if (!member.job_types.length) issues.push(['err', `${name}: choose at least one job type.`]);
         if (group.members.findIndex(other => deviceKeyOf(other) === deviceKeyOf(member)) !== group.members.indexOf(member)) issues.push(['err', `${name} is already in this group.`]);
         if (member.resource === 'gpu' && member.job_types.includes('loudness')) issues.push(['err', `${name}: loudness runs on CPU only.`]);
-        if (deviceMissing(member)) issues.push(['warn', `Not detected — its jobs wait${othersKeepWorking(group, member)}.`]);
+        if (deviceMissing(member)) issues.push(['warn', `Not detected. Its jobs wait${othersKeepWorking(group, member)}.`]);
         const issue = nodeIssue(member);
         if (issue) issues.push(['warn', `${nodeName(member)}: ${issue} · 0 workers now. Its jobs wait for the node${othersKeepWorking(group, member)}.`]);
         if (memberNotes.has(member.id)) issues.push(['note', memberNotes.get(member.id)]);
@@ -1016,7 +1016,7 @@
                     <button type="button" data-step="1" aria-label="One more worker" ${member.count >= limit ? 'disabled' : ''}><i class="bi bi-plus" aria-hidden="true"></i></button></div></div>
                 <button type="button" class="rm" data-remove-member aria-label="Remove ${escapeHtml(label)} from this group" title="Remove device"><i class="bi bi-trash" aria-hidden="true"></i></button>
             </div>
-            <div class="mrow-jobs"><span class="lbl">Jobs${infoIcon('jobs', 'Task types this device may run. A type that no device allows waits in the queue.')}</span>${jobChips(member)}</div>
+            <div class="mrow-jobs"><span class="lbl">Jobs${infoIcon('jobs', 'Task types this device may run. Files of a type that no device allows stay Pending.')}</span>${jobChips(member)}</div>
             <div class="msgs" data-msgs>${messageMarkup(issues)}</div>
         </div>`;
     }
@@ -1042,8 +1042,8 @@
                 <p class="msg err" id="workerGroupLastDevice" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span>A group needs at least one device. Remove the group instead.</span></p>
                 <div class="add-device"><button type="button" class="btn btn-sm btn-outline-secondary" id="workerGroupAddDevice" ${free ? '' : 'disabled'}><i class="bi bi-plus-lg" aria-hidden="true"></i> Add device</button><span id="workerGroupAddDeviceInfo" ${free ? 'hidden' : ''}>${infoIcon('why Add device is unavailable', addLimit ? `A group holds up to ${maxMembers()} devices` : 'Every detected device is already in this group')}</span></div>
             </div>
-            <div class="setting-row"><div class="sr-label"><label class="sr-title" for="workerGroupAvailability">Availability</label>${infoIcon('Availability', 'Group hours only stop new files from starting; current work finishes. A global pause stops everything.')}<div class="sr-hint">When this group may start new files.</div></div><div class="sr-control"><select class="form-select" id="workerGroupAvailability"><option value="always">Always available</option><option value="scheduled" ${group.availability.mode === 'scheduled' ? 'selected' : ''}>Weekly hours</option></select></div></div>
-            <div id="workerGroupWindows" ${group.availability.mode === 'always' ? 'hidden' : ''}>${group.availability.windows.map((window, index) => windowEditorSettings(window, index)).join('')}<button type="button" id="workerGroupAddWindow" class="btn btn-sm btn-outline-secondary mt-2"><i class="bi bi-plus-lg" aria-hidden="true"></i> Add time window</button><p class="form-text tz-note"><i class="bi bi-globe2" aria-hidden="true"></i><span>${escapeHtml(timezoneLabel())}. Days select when the window starts.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Overnight windows belong to the day they start." data-explain-title="Time windows" data-explain-html="Days select when the window starts: Mon 23:00–07:00 ends Tuesday. Overlapping windows in this group count once." aria-label="About time windows"><i class="bi bi-info-circle"></i></button></span></p><div class="week-card week-card-inline"><div class="week-head"><strong>This group’s week</strong></div><div id="workerGroupPreview"></div></div></div>
+            <div class="setting-row"><div class="sr-label"><label class="sr-title" for="workerGroupAvailability">Availability</label>${infoIcon('Availability', 'Group hours only stop new files from starting. Current work finishes. Pause all and the pause schedule stop everything.')}<div class="sr-hint">When this group may start new files.</div></div><div class="sr-control"><select class="form-select" id="workerGroupAvailability"><option value="always">Always available</option><option value="scheduled" ${group.availability.mode === 'scheduled' ? 'selected' : ''}>Weekly hours</option></select></div></div>
+            <div id="workerGroupWindows" ${group.availability.mode === 'always' ? 'hidden' : ''}>${group.availability.windows.map((window, index) => windowEditorSettings(window, index)).join('')}<button type="button" id="workerGroupAddWindow" class="btn btn-sm btn-outline-secondary mt-2"><i class="bi bi-plus-lg" aria-hidden="true"></i> Add time window</button><p class="form-text tz-note"><i class="bi bi-globe2" aria-hidden="true"></i><span>${escapeHtml(timezoneLabel())}. Days select when the window starts.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Overnight windows belong to the day they start." data-explain-title="Time windows" data-explain-html="Days select when the window starts: Mon 23:00 to 07:00 ends Tuesday. Overlapping windows in this group count once." aria-label="About time windows"><i class="bi bi-info-circle"></i></button></span></p><div class="week-card week-card-inline"><div class="week-head"><strong>This group’s week</strong></div><div id="workerGroupPreview"></div></div></div>
             <div class="ed-actions"><button type="button" class="btn btn-primary btn-sm" id="workerGroupEditorApply" ${saving || !dirty ? 'disabled' : ''}>Apply group changes</button><span class="ed-note">Saves all group edits. Closing keeps your draft.</span><span class="flex-fill"></span><button type="button" class="btn btn-sm btn-outline-secondary" id="workerGroupDuplicate"><i class="bi bi-copy" aria-hidden="true"></i> Duplicate group</button><button type="button" class="btn btn-sm btn-outline-danger" id="workerGroupRemove"><i class="bi bi-trash" aria-hidden="true"></i> Remove group</button></div>`;
     }
 
@@ -1124,7 +1124,7 @@
             memberNotes.delete(member.id);
             if (member.resource === 'gpu' && member.job_types.includes('loudness')) {
                 member.job_types = member.job_types.filter(kind => kind !== 'loudness');
-                memberNotes.set(member.id, 'Loudness removed — it runs on CPU only.');
+                memberNotes.set(member.id, 'Loudness removed: it runs on CPU only.');
                 loudnessRemoved.add(member.id);
             }
             // A CPU that was a GPU a moment ago (the next free device, or a switch that took loudness away) takes the
@@ -1216,9 +1216,9 @@
         try {
             snapshot = await request('PUT', '', { groups: draft, revision: snapshot.revision });
             draft = null; dirty = false; editing = null; renderSettings(); renderEditor(); renderDashboard();
-            message(snapshot.warning || 'Worker groups saved. Current files finish; new assignments use these settings.', !!snapshot.warning);
+            message(snapshot.warning || 'Worker groups saved.', !!snapshot.warning);
         } catch (error) {
-            const text = error.conflict ? 'Worker groups changed elsewhere. Your draft is preserved. Discard it and reload the latest groups before editing again.' : error.message;
+            const text = error.conflict ? 'Groups changed elsewhere. Discard your draft to load the latest.' : error.message;
             // After the reload: a successful load clears error messages.
             if (error.conflict) { await load(true); }
             message(text, true);
@@ -1250,11 +1250,11 @@
                         const focusLinked = () => requestAnimationFrame(() => requestAnimationFrame(() => focusEditor(id)));
                         if (document.readyState === 'complete') focusLinked();
                         else window.addEventListener('load', focusLinked, { once: true });
-                    } else message('That worker group no longer exists. Choose a group below or add one.', true);
+                    } else message('That worker group doesn\'t exist. Choose a group below or add one.', true);
                 }
             } catch (error) {
                 if (!snapshot) {
-                    if (settings()) settings().innerHTML = '<p class="text-danger small">Could not load worker groups. Reload the page to try again.</p>';
+                    if (settings()) settings().innerHTML = "<p class=\"text-danger small\">Couldn't load worker groups. Reload the page to try again.</p>";
                     if (dashboard()) ensureDashboard();
                 }
                 message(error.message, true);

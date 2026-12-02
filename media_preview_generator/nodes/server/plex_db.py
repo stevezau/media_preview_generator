@@ -72,7 +72,7 @@ from .identity import wrong_key_limit
 
 # This build's version. The app refuses an agent older than its ``plex_remote.MIN_AGENT_VERSION`` and says both
 # numbers, so an image left behind on the Plex host is a message, never a wrong write.
-AGENT_VERSION = "1.2.0"
+AGENT_VERSION = "1.2.1"
 # The wire contracts this build implements. Add to it (never replace) while older apps are still in the wild.
 PROTOCOLS = [plex_remote.AGENT_PROTOCOL, plex_remote.AGENT_PROTOCOL_NODE_UID]
 # Optional operations beyond markers. The app asks for one (``AgentClient.require``) before sending its requests, so
@@ -820,7 +820,7 @@ def register_plex_db(
                     loudness, args["item_id"], deadline=deadline, expected=args["expected"], skipped=args["skipped"]
                 )
                 logger.info(
-                    "loudness: item {}: {}", args["item_id"], "marked analysed" if result["marked"] else "not marked"
+                    "loudness: item {}: {}", args["item_id"], "marked analyzed" if result["marked"] else "not marked"
                 )
         except PublishError as exc:
             return _refused(exc)

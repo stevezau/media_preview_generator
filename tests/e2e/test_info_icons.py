@@ -78,13 +78,15 @@ class TestInfoIconRule:
         icon = authed_page.locator('label[for="incomingJobPriority"] .info-icon')
         expect(icon).to_have_attribute(
             "data-bs-original-title",
-            "Priority for jobs started when new media lands: webhooks and Recently Added sweeps. Click for more.",
+            "Priority for jobs started when new media lands: webhooks and Recently added scans. Click for more.",
         )
         icon.click()
         modal = authed_page.locator("#globalInfoModal")
         expect(modal).to_be_visible(timeout=5000)
         expect(authed_page.locator("#globalInfoTitle")).to_have_text("Incoming job priority")
-        expect(authed_page.locator("#globalInfoBody")).to_contain_text("High lets a new episode jump ahead")
+        expect(authed_page.locator("#globalInfoBody")).to_contain_text(
+            "High lets a new episode go ahead of a running full-library job"
+        )
 
     def test_the_loudness_nice_level_icon_explains_the_levels(self, authed_page: Page, app_url: str) -> None:
         _open(authed_page, app_url, "/settings")
@@ -96,12 +98,12 @@ class TestInfoIconRule:
         )
         icon.click()
         expect(authed_page.locator("#globalInfoModal")).to_be_visible(timeout=5000)
-        expect(authed_page.locator("#globalInfoTitle")).to_have_text("Loudness analysis nice level")
+        expect(authed_page.locator("#globalInfoTitle")).to_have_text("Loudness analysis priority")
         expect(authed_page.locator("#globalInfoBody")).to_contain_text("about 10%")
 
     def test_a_hover_only_icon_opens_nothing(self, authed_page: Page, app_url: str) -> None:
         _open(authed_page, app_url, "/settings")
-        icon = authed_page.locator('label[for="logLevel"] .info-icon')
+        icon = authed_page.locator('label[for="frameReuseEnabled"] .info-icon')
         expect(icon).not_to_have_class("info-icon-more")
         icon.click()
         authed_page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
@@ -111,5 +113,5 @@ class TestInfoIconRule:
         _open(authed_page, app_url, "/settings")
         panel = authed_page.locator("#gpuConfigList")
         expect(panel.get_by_label("FFmpeg threads per worker").first).to_be_visible()
-        expect(panel).to_contain_text("CPU threads each GPU worker may use. 0 = no limit.")
+        expect(panel).to_contain_text("Caps CPU threads per GPU worker. 0 = no cap.")
         expect(panel.locator(".gpu-workers, .gpu-enable-toggle")).to_have_count(0)

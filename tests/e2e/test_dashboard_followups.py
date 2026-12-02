@@ -81,7 +81,7 @@ class TestQuickActions:
         tile = authed_page.locator("#quickRunNextSchedule")
         expect(tile).to_contain_text("Run Nightly scan now")
         tile.click()
-        expect(authed_page.locator(".toast", has_text="queued")).to_be_visible()
+        expect(authed_page.locator(".toast", has_text="Its job will appear on the Dashboard.")).to_be_visible()
         assert runs == [("POST", "schedules/soon/run")]
 
     def test_run_next_schedule_failure_shows_an_error_toast(self, authed_page: Page, app_url: str) -> None:
@@ -229,7 +229,7 @@ class TestWorkerGroupHeaderStaysInItsColumn:
 
 @pytest.mark.e2e
 class TestQueuedProgressText:
-    WAIT_SLOT = "Queued — waiting to start (3 of 3 jobs starting up)"
+    WAIT_SLOT = "Queued: waiting to start (3 of 3 jobs starting up)"
 
     def _open(self, page: Page, app_url: str, message: str, *, wait_reason: str | None = None) -> None:
         mock_dashboard_defaults(page)
@@ -250,7 +250,8 @@ class TestQueuedProgressText:
         ("message", "short"),
         [
             (WAIT_SLOT, "Waiting to start"),
-            ("Queued — waiting for GPU memory", "waiting for GPU memory"),
+            ("Queued: waiting for GPU memory", "waiting for GPU memory"),
+            ("Queued \u2014 waiting for GPU memory", "waiting for GPU memory"),
             ("Waiting for the Plex scan", "Waiting for the Plex scan"),
         ],
     )
@@ -264,7 +265,7 @@ class TestQueuedProgressText:
         expect(line).to_have_attribute("title", message)
         expect(line).to_have_attribute("aria-label", message)
         if not short.startswith("Queued"):
-            expect(cell).not_to_contain_text("Queued")
+            expect(cell).not_to_contain_text("Pending")
         style = line.evaluate(
             "e => { const s = getComputedStyle(e); return [s.whiteSpace, s.textOverflow, s.overflow]; }"
         )
@@ -279,7 +280,7 @@ class TestQueuedProgressText:
     def test_plain_queued_label_stays_when_no_reason_exists(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, "")
         cell = authed_page.locator(".job-row .queue-progress-cell")
-        expect(cell).to_contain_text("Queued")
+        expect(cell).to_contain_text("Pending")
         expect(cell.locator(".queue-phase-line")).to_have_count(0)
 
     def test_resource_wait_reason_takes_priority_over_current_item(self, authed_page: Page, app_url: str) -> None:

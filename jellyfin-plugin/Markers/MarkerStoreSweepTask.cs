@@ -89,7 +89,7 @@ public sealed class MarkerStoreSweepTask : IScheduledTask
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 // Type name only, no paths; the next run tries again.
-                _logger.LogWarning("Media Preview Bridge: couldn't remove the stored markers of {ItemId} ({Error})", ids[i], ex.GetType().Name);
+                _logger.LogWarning("Media Preview Bridge: couldn't remove the stored markers of {ItemId} ({Error})", ids[i], ex.Message);
             }
 
             progress.Report(100.0 * (i + 1) / ids.Count);

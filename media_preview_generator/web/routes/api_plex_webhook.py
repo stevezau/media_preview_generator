@@ -186,7 +186,7 @@ def plex_webhook_status() -> Any:
 
     if not token:
         has_pass = None
-        error = "Plex token not configured"
+        error = "This server has no Plex token."
         error_reason = "missing_token"
     else:
         try:
@@ -246,7 +246,7 @@ def plex_webhook_register():
             jsonify(
                 {
                     "success": False,
-                    "error": "Plex token not configured for this server. Re-authenticate from the Edit modal.",
+                    "error": "This server has no Plex token. Sign in to Plex again in Edit server, Connection tab.",
                     "reason": "missing_token",
                 }
             ),
@@ -351,7 +351,7 @@ def plex_webhook_unregister():
         except pwh.PlexWebhookError as exc:
             logger.warning(
                 "Could not remove the Plex webhook registration on plex.tv ({}). "
-                "Plex may keep firing webhooks at us until you remove the entry manually at "
+                "Plex may keep sending webhooks to this app until you remove the entry manually at "
                 "https://app.plex.tv/desktop#!/account → Webhooks. "
                 "Check your Plex token is still valid for this server.",
                 exc,

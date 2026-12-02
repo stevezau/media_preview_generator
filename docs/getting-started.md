@@ -1,15 +1,13 @@
 ---
 title: Getting Started
 heading: Getting Started
-description: Install Media Preview Generator with Docker or Docker Compose, then set up NVIDIA, Intel or AMD GPU acceleration,
-  Unraid, volume mounts and networking.
+description: Install Media Preview Generator with Docker or Docker Compose, then set up GPU access, volume mounts and networking.
 ---
 
 <section class="setup-path" aria-labelledby="setup-path-title">
   <div class="setup-path__head">
-    <p class="eyebrow">Start with your setup</p>
-    <h2 id="setup-path-title">Choose the instructions that apply</h2>
-    <p>These choices point to the existing instructions below. They do not change or generate a container command.</p>
+    <h2 id="setup-path-title">Pick your setup</h2>
+    <p>Pick your host, GPU and server to jump to the matching steps.</p>
   </div>
   <div class="setup-path__choices">
     <label>Container host
@@ -49,28 +47,22 @@ description: Install Media Preview Generator with Docker or Docker Compose, then
 
 <nav class="breadcrumbs" aria-label="Breadcrumb"><a href="README.md">Docs</a> <span aria-hidden="true">/</span> Getting Started</nav>
 
-Generate preview thumbnails for **Plex, Emby, Jellyfin**, or any combination of them.
-
-> [!IMPORTANT]
-> This page is the source of truth for installation and first-time setup.
-> For operations and troubleshooting, use [Guides & Troubleshooting](guides.md).
-> For exact settings and API contracts, use [Configuration & API Reference](reference.md).
+Install the app with Docker, connect your servers and choose your GPU. For jobs and troubleshooting, see [Guides & Troubleshooting](guides.md). For every setting and API endpoint, see the [Configuration & API Reference](reference.md).
 
 <details class="page-toc" id="contents">
 <summary>On this page</summary>
 <div markdown="1">
 
 - [Prerequisites](#prerequisites)
-- [Quick Start (Docker)](#quick-start-docker)
+- [Volume mounts](#volume-mounts)
+- [Quick start (Docker)](#quick-start-docker)
 - [Recommended media-server settings](#recommended-media-server-settings)
-- [Volume Mounts](#volume-mounts)
-- [Authentication Token](#authentication-token)
+- [Access token](#authentication-token)
 - [Docker Compose](#docker-compose)
-- [GPU Acceleration](#gpu-acceleration)
+- [GPU acceleration](#gpu-acceleration)
 - [Unraid](#unraid)
 - [Networking](#networking)
-- [Common Operations](#common-operations)
-- [Next Steps](#next-steps)
+- [Common operations](#common-operations)
 
 </div>
 </details>
@@ -79,266 +71,193 @@ Generate preview thumbnails for **Plex, Emby, Jellyfin**, or any combination of 
 
 ## Prerequisites
 
-1. **At least one media server** reachable from this container — any of:
-   - **Plex Media Server** — sign in with your Plex account in the Setup Wizard, or enter a server URL + token if you can't reach plex.tv
-   - **Emby Server** — server URL + username and password, or an API key
-   - **Jellyfin Server** — use **Quick Connect** (a code you enter in Jellyfin, no password to type), or a username and password, or an API key
-2. Docker installed on your server
-
-The container can run on the same machine as your media server or on another one. If the best GPU is in a different machine, run the app anywhere and add that machine as a [worker node](remote-nodes.md).
-
-You can configure several servers, even a mix of vendors. One FFmpeg pass publishes to every server that owns the file.
+1. Docker on the machine that will run the app. The app runs only in Docker and is used through its web UI. There is no command line.
+2. A Plex, Emby or Jellyfin server this container can reach over the network. You can add more than one, in any mix.
 
 ---
 
-## Quick Start (Docker)
+## Volume mounts
 
-### Step 1: Run the Container
+The container reads your media, and writes previews to the places below.
+
+| Container path | Holds | Mode | Needed |
+|----------------|-------|------|--------|
+| `/media` | Your media files. FFmpeg reads the videos here. | `ro` for Plex. `rw` for Emby, and for Jellyfin in its default layout. | Always |
+| `/plex` | Plex's config folder, where Plex keeps its previews | `rw` | When you add a Plex server |
+| `/config` | This app's settings, schedules and job history | `rw` | Always |
+
+Which servers need the media mounted `:rw`:
+
+- **Plex:** no. Previews go into `/plex`.
+- **Emby:** yes. The preview file is written next to each video (for example `<video>-320-10.bif`).
+- **Jellyfin, default layout:** yes. Tiles are written next to each video (`<video>.trickplay/`).
+- **Jellyfin, off-media mode:** no. Tiles go into Jellyfin's config folder instead, which needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write here. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
+
+With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and in the logs. These files are not retried, so fix the mount and run the job again with **Regenerate all**. Other servers that have the same file are not affected. No setup check warns about this in advance. A Jellyfin-only or Emby-only setup doesn't need `/plex`.
+
+---
+
+## Quick start (Docker)
+
+### Step 1: Run the container
 
 ```bash
 docker run -d \
   --name media-preview-generator \
   --restart unless-stopped \
   -p 8080:8080 \
-  --device /dev/dri:/dev/dri \
   -e PUID=1000 \
   -e PGID=1000 \
   -v /path/to/media:/media:ro \
   -v /path/to/plex/config:/plex:rw \
   -v /path/to/app/config:/config:rw \
-  -v /etc/localtime:/etc/localtime:ro \
   stevezzau/media_preview_generator:latest
 ```
 
-Replace `/path/to/media`, `/path/to/plex/config`, and `/path/to/app/config` with your actual paths.
+Replace the three paths with your own. For Emby or Jellyfin, change the media mount to `:rw`. Leave out the `/plex` line if you have no Plex server. No environment variables are needed. Servers, libraries, workers and path mappings are set up in the wizard, **Servers** and **Settings**. Environment variables you can set are in the [reference](reference.md).
 
-> [!IMPORTANT]
-> This command is for Plex, which only writes into `/plex`, so the media can stay `:ro`. **Using Emby, or Jellyfin?** Change the media mount to `:rw`, because those previews are written next to each video. (Jellyfin's off-media mode is the exception.) See [Volume Mounts](#volume-mounts).
+On Linux, also add:
 
-> [!NOTE]
-> No environment variables are required for first-time setup. Server connections (Plex / Emby / Jellyfin), libraries, workers, and path mappings are all configured in the Setup Wizard, **Servers** and **Settings**. Environment variables are optional overrides (see [Reference](reference.md)).
+- `-v /etc/localtime:/etc/localtime:ro`, so logs and schedules use your local time. If your host has no `/etc/localtime` (some NAS devices), use `-e TZ=America/New_York` with your [timezone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) instead.
+- `--device /dev/dri:/dev/dri` to use an Intel or AMD GPU. Other GPUs are in [GPU acceleration](#gpu-acceleration).
 
-> [!TIP]
-> **Timezone:** The `/etc/localtime` mount makes log timestamps and scheduled jobs use your local time. If your host doesn't have this file (e.g. some NAS devices), use `-e TZ=America/New_York` instead (replace with your [timezone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones)).
+### Step 2: Get your access token
 
-### Step 2: Get Your Access Token
-
-Find your token using the [Authentication Token](#authentication-token) section below.
-
-### Step 3: Complete the Setup Wizard
-
-1. Open `http://YOUR_SERVER_IP:8080`
-2. Enter the authentication token
-3. Follow the wizard. Its steps are **Server type**, **Connect**, **Paths**, **Options** and **Security**:
-   - **Step 1 — Choose your media server**: click **Plex**, **Emby** or **Jellyfin**.
-     - **Plex** → **Sign in with Plex**, then **Next**. If plex.tv is blocked, open **Can't reach plex.tv? Enter server details manually**, enter the URL and token, and click **Verify connection**.
-     - **Emby** → enter the server URL, then choose **Username + Password** or **API Key**. Click **Test connection**, then **Save server**.
-     - **Jellyfin** → enter the server URL, then choose **Quick Connect**, **Username + Password** or **API Key**. With Quick Connect, click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu. Then click **Test connection** and **Save server**.
-     - **Skip for now** ends the wizard and takes you to **Servers**, where you can add servers later.
-   - **Step 2 — Connect your server** *(Plex only)*: pick the Plex server, then tick the libraries to monitor. Tick none to monitor all. Emby and Jellyfin skip this step. Their libraries come in when you save the server, and you manage them later in **Servers → Edit → Libraries**.
-   - **Step 3 — Where are your files?**: for Plex, confirm the **Plex Media Server data folder** (usually `/plex` in this container). Use **Check a real file** to confirm this container can read a media file at the path your server reports. Under **Advanced**, add path mappings and exclude paths if you need them.
-   - **Step 4 — Processing options**: **GPU device tuning** lists detected GPUs (**Re-scan GPUs** re-detects them). Below it, set up your worker groups, then the **Thumbnails** interval and quality. These are shared by every configured server.
-   - **Step 5 — Set your access token**: choose a new token (at least 8 characters, different from the current one), then click **Complete Setup**. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
-
-You can add more servers, any vendor and any number of each, at any time with **Servers → Add Server**. A file present on multiple servers is generated once and published to each in its native format. To go through the wizard again, use **Tools → Run setup again**.
-
----
-
-## Recommended media-server settings
-
-This app's main job is **video preview thumbnails**, the small frames you
-see when you drag the scrub bar. Plex stores them as **BIF bundles**, Emby
-reads a **BIF sidecar** next to the media file, and Jellyfin reads a folder of
-JPG tile sheets called **trickplay** next to the media file. The app writes
-the right format for each. Optional CPU generation of [Plex chapter thumbnails](guides.md#plex-chapter-thumbnails)
-is also available for Plex **1.43.4.x or 1.43.5.x**, off by default. It can
-also send **Skip Intro / Skip Credits markers** to your servers, off until you
-turn it on per server (see the [Intro & Credits guide](guides.md#intro--credits)).
-
-**Turn off built-in preview generation on each server you configure** so this
-tool isn't competing with a redundant CPU job:
-
-- **Plex** — **Settings → Library → Generate video preview thumbnails → Never**.
-- **Emby** — Emby can make its own thumbnails during library scans. Turn
-  off its scan-time thumbnail extraction and chapter-image extraction on
-  each library (`ExtractTrickplayImagesDuringLibraryScan` and
-  `ExtractChapterImagesDuringLibraryScan`). The Setup
-  Health tab recommends this and turns them off when you click
-  **Disable**; the app never changes them on its own.
-- **Jellyfin** — keep **"Trickplay image extraction"** *enabled* on each
-  library (Jellyfin only reads this app's published tiles when that flag is
-  on). What to do with **"Extract trickplay images during library scan"**
-  depends on the Media Preview Bridge plugin:
-  - **Plugin installed:** turn it off. The plugin registers new tiles
-    directly, so Jellyfin's own extraction is wasted CPU.
-  - **No plugin:** keep it **on**. Without the plugin, this flag is what
-    lets Jellyfin pick up the tiles on its next library scan. Off means new
-    previews wait for Jellyfin's daily trickplay task (3 AM by default).
-
-The **Setup Health** tab (**Servers → Edit**) checks all of
-these and can toggle them for you.
-
-> [!TIP]
-> **After setup, you probably want one or both of:**
-> - [Radarr/Sonarr webhooks](guides.md#webhook-integration) — auto-process new imports.
-> - A daily cron schedule (`0 2 * * *`) on the **Automation** page — catches anything the webhooks miss.
-
----
-
-## Volume Mounts
-
-| Container Path | Purpose | Mode | Required when… |
-|----------------|---------|------|----------------|
-| `/media` | Your media files. FFmpeg reads the videos from here. | `ro` if only Plex is configured. `rw` if Emby is configured, or Jellyfin in its default layout. | Always. |
-| `/plex` | Plex application data (where Plex stores BIF bundles) | `rw` | **Plex is configured** — BIFs land inside Plex's config at `Media/localhost/<hash>/.../index-sd.bif`. Omit this mount entirely if you don't configure any Plex server. |
-| `/config` | This app's settings, schedules, and job history | `rw` | Always |
-
-**Which servers need the media mounted read-write:**
-
-- **Plex:** no. Previews go into `/plex`. Nothing is written next to the video, so `:ro` is fine.
-- **Emby:** yes. The BIF is written next to each video (for example `<video>-320-10.bif`).
-- **Jellyfin, default layout:** yes. Tiles are written next to each video (`<video>.trickplay/`).
-- **Jellyfin, off-media mode:** no. Tiles go into Jellyfin's data folder instead. This needs the Media Preview Bridge plugin and Jellyfin's config folder mounted read-write in this container. See [off-media mode](guides/previews-readiness.md#jellyfin-config-folder).
-
-With a `:ro` media mount, Emby and default-layout Jellyfin can't save anything. Each file fails for that server with "Could not write preview file: … Read-only file system" in the job's per-server result and the logs. Those files aren't retried. Other servers on the same file are unaffected. No setup check warns about this in advance.
-
-> [!NOTE]
-> **Jellyfin and Emby don't need Plex's config mount.** Emby BIFs and
-> default-layout Jellyfin tiles are written next to each media file under
-> `/media`, and the scan-nudge is sent over HTTP. So a Jellyfin-only or
-> Emby-only setup needs `/media` (read-write) + `/config`. Jellyfin's
-> off-media mode needs Jellyfin's config folder (read-write) as well. A mixed
-> setup needs whichever mount(s) each configured server requires.
-
----
-
-## Authentication Token
-
-Use this section whenever documentation asks for your authentication token.
-
-On first start the app makes a random token and saves it in `auth.json`, in the folder you mounted as
-`/config`. The logs show only its last 4 characters, so read it from that file:
+On first start the app creates a random access token and saves it in `auth.json` in the folder you mounted as `/config`. The logs show only its last 4 characters, so read it from the file:
 
 ```bash
 docker exec media-preview-generator cat /config/auth.json
 ```
 
-You can also set a fixed token for predictable logins:
+To choose your own token instead, set `WEB_AUTH_TOKEN` on the container. See [Access token](#authentication-token).
 
-```bash
-WEB_AUTH_TOKEN=your-password
-```
+### Step 3: Complete the setup wizard
+
+1. Open `http://YOUR_SERVER_IP:8080` and enter the access token.
+2. Follow the wizard. Its steps are **Server type**, **Connect**, **Paths**, **Options** and **Security**:
+   - **Server type:** click **Plex**, **Emby** or **Jellyfin**.
+     - **Plex:** click **Sign in with Plex**, then **Next**. If plex.tv is blocked, open **Can't reach plex.tv? Enter server details manually**, enter the URL and token, and click **Test connection**.
+     - **Emby:** enter the server URL, then choose **Username + Password** or **API Key**. Click **Test connection**, then **Save server**.
+     - **Jellyfin:** enter the server URL, then choose **Quick Connect**, **Username + Password** or **API Key**. For Quick Connect, a Jellyfin admin must first turn it on under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu. Then click **Test connection** and **Save server**.
+     - **Skip for now** ends the wizard and takes you to **Servers**, where you can add servers later.
+   - **Connect** (Plex only): pick the Plex server, then tick the libraries to monitor. Tick none to monitor all. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
+   - **Paths:** for Plex, confirm the Plex config folder (usually `/plex` in this container). **Check a real file** confirms this container can read a media file at the path your server reports. Under **Advanced**, add path mappings and excluded paths if you need them.
+   - **Options:** **GPU device tuning** lists detected GPUs (**Rescan GPUs** detects them again). Below it, set up your worker groups, then the preview interval and quality under **Thumbnails**. These apply to every server.
+   - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
+
+Add more servers at any time with **Servers → Add server**. To go through the wizard again, use **Tools → Run setup again**.
+
+---
+
+## Recommended media-server settings
+
+Each server reads previews in its own format: Plex a BIF bundle in its config folder, Emby a BIF file next to the video, and Jellyfin trickplay tiles. The app writes the right one for each.
+
+Turn off each server's own preview generation, so it doesn't repeat the work on its CPU:
+
+- **Plex:** **Settings → Library → Generate video preview thumbnails → Never**.
+- **Emby:** turn off its scan-time thumbnail extraction and chapter-image extraction on each library. The **Setup Health** tab recommends this and turns them off when you click **Disable**. The app never changes them on its own.
+- **Jellyfin:** keep **Trickplay image extraction** on for each library. Jellyfin reads this app's tiles only when it is on. For **Extract trickplay images during library scan**, turn it off if the Media Preview Bridge plugin is installed. Without the plugin, keep it on. Otherwise new previews wait for Jellyfin's daily trickplay task (3 AM by default).
+
+The **Setup Health** tab (**Servers → Edit**) checks all of these and can change them for you. See [Setup Health](guides/previews-readiness.md).
+
+Next, add [Sonarr and Radarr webhooks](guides.md#webhook-integration) to process new imports, and a daily schedule such as `0 2 * * *` on the **Automation** page to catch anything the webhooks miss.
+
+---
+
+## Access token<a id="authentication-token"></a>
+
+The access token signs you in to this app. Read it with the command in [Step 2](#step-2-get-your-access-token). Set `WEB_AUTH_TOKEN=your-token` on the container to fix the token yourself.
 
 ---
 
 ## Docker Compose
 
-See [docker-compose.example.yml](https://github.com/stevezau/media_preview_generator/blob/dev/docker-compose.example.yml) for ready-to-use configurations:
+[docker-compose.example.yml](https://github.com/stevezau/media_preview_generator/blob/dev/docker-compose.example.yml) has three configurations:
 
-| Configuration | Use Case |
-|---------------|----------|
-| **GPU** | Single service covering Intel, AMD, and NVIDIA with inline comments |
-| **CPU-Only** | Minimal service; disable all GPUs in Settings after first run |
-| **Unraid** | Intel iGPU default with NVIDIA alternative, Unraid paths and permissions |
+| Configuration | Use |
+|---------------|-----|
+| **GPU** | One service for Intel, AMD and NVIDIA, with comments |
+| **CPU-Only** | A minimal service. Turn off all GPUs in Settings after the first run. |
+| **Unraid** | Intel iGPU by default, with an NVIDIA alternative and Unraid paths |
 
-Copy the file, uncomment the section for your hardware, and adjust volume paths.
+Copy the file, uncomment the section for your hardware and adjust the volume paths.
 
 > [!WARNING]
-> **Don't set `init: true`.** This container manages its own processes internally; `init: true` conflicts with that and prevents the container from starting.
+> Don't set `init: true`. The container will not start.
 
 ---
 
-## GPU Acceleration
+## GPU acceleration
 
-Hardware-accelerated video processing for faster thumbnail generation. To use a GPU in another machine, add it as a [worker node](remote-nodes.md). To check what's detected on your system, open the web UI (`http://YOUR_IP:8080`) and go to **Settings → Processing options → GPU device tuning**. Detected GPUs are listed there with device IDs, names, and types. The setup wizard shows the same list in step 4.
+To use a GPU in another machine, add it as a [worker node](remote-nodes.md). To see what the app detected, open **Settings → Processing options → GPU device tuning**. It lists each GPU with its device ID, name and type. The wizard shows the same list in its **Options** step.
 
 ### Supported GPUs
 
-| GPU Type | Platform | Acceleration | Docker Support |
-|----------|----------|--------------|----------------|
+| GPU | Platform | Acceleration | Docker needs |
+|-----|----------|--------------|--------------|
 | **NVIDIA** | Linux | CUDA/NVENC | NVIDIA Container Toolkit |
 | **AMD** | Linux | VAAPI | Device passthrough |
 | **Intel** | Linux | VAAPI/QuickSync | Device passthrough |
-| **NVIDIA** | Windows | CUDA/NVENC | Docker Desktop (WSL2 backend) + `--gpus all` |
-| **AMD/Intel** | Windows | — | Not available — CPU only |
-| **Apple Silicon / Intel** | macOS | — | Not available — CPU only |
-
-> [!NOTE]
-> **NVIDIA on Windows works under Docker.** The NVIDIA Windows driver exposes CUDA and NVDEC into WSL2, so Docker Desktop using the WSL2 backend accelerates much like Linux does. Follow the [NVIDIA GPU](#nvidia-gpu) steps below — you do not need to install anything inside WSL. Treat it as best-effort: GPU detection under WSL2 is less reliable than on a native Linux host.
-
-> [!NOTE]
-> **AMD/Intel on Windows and all GPUs on macOS cannot be accelerated under Docker.** Docker Desktop runs a Linux VM, and D3D11VA (Windows AMD/Intel) and VideoToolbox (macOS) are host-OS frameworks that the VM cannot reach. Those setups process on CPU — add CPU workers in **Settings → Workers** to compensate. If you need GPU acceleration, run the container on a Linux host. Apple Silicon users still benefit from the native ARM64 image (no Rosetta overhead).
+| **NVIDIA** | Windows | CUDA/NVENC | Docker Desktop (WSL2 backend) and `--gpus all` |
+| **AMD/Intel** | Windows | None | CPU only |
+| **Apple Silicon / Intel** | macOS | None | CPU only |
 
 ### Intel iGPU (QuickSync)
 
-Most common setup, especially on Unraid.
+Add the device to the Step 1 command:
 
 ```bash
-docker run -d \
-  --device /dev/dri:/dev/dri \
-  -e PUID=1000 \
-  -e PGID=1000 \
-  stevezzau/media_preview_generator:latest
+  --device /dev/dri:/dev/dri
 ```
 
-Verify the device exists:
+Check that the device exists on the host:
 
 ```bash
 ls -la /dev/dri
 # Should show: card0, renderD128
 ```
 
-The container auto-detects GPU device groups at startup and adds the
-internal user to them. If you still see permission errors, check that you are
-passing the entire `/dev/dri` directory (not a single sub-device):
+The container finds the GPU's device groups at startup and adds its user to them. If you still see permission errors, pass the whole `/dev/dri` directory:
 
 ```bash
-# Correct — pass the whole directory
+# Correct
 --device /dev/dri:/dev/dri
 
-# Wrong — single device may prevent group auto-detection for other nodes
+# Wrong: a single device can stop other devices being found
 --device /dev/dri/renderD128:/dev/dri/renderD128
 ```
 
-To debug, find the device group on the host:
+To find the device's group on the host:
 
 ```bash
 stat -c '%g' /dev/dri/renderD128
-# Common groups: 'video' (44), 'render' (105) — varies by distro
+# Common groups: 'video' (44), 'render' (105), depending on the distro
 ```
 
 ### NVIDIA GPU
 
-Prerequisites (Linux hosts):
+On Linux, install the NVIDIA drivers and the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html). On Windows, skip the toolkit. See [Windows](#windows).
 
-1. Install NVIDIA drivers
-2. Install [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html)
-
-> [!NOTE]
-> **On Windows, skip step 2.** Docker Desktop provides the toolkit itself — you only need the NVIDIA Windows driver and the WSL2 backend. See [Windows](#windows) below. The `docker run` command itself is identical.
+Add these to the Step 1 command:
 
 ```bash
-docker run -d \
   --gpus all \
   -e NVIDIA_VISIBLE_DEVICES=all \
   -e NVIDIA_DRIVER_CAPABILITIES=all \
-  stevezzau/media_preview_generator:latest
 ```
 
-> [!TIP]
-> **Why `NVIDIA_DRIVER_CAPABILITIES=all`?** Dolby Vision Profile 5 videos need the NVIDIA Vulkan driver to be tone-mapped; the `all` value is what makes that driver available inside the container. Without it, the app skips tone mapping for those files and their thumbnails come out with a green and purple tint. (The older `compute,video,utility` setting is fine for everything except Dolby Vision Profile 5.) If the dashboard still warns that those thumbnails will have the wrong colours, it says what is missing; see [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md#the-one-setup-step-nvidia-and-dolby-vision-profile-5).
+Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. Without it, Dolby Vision Profile 5 thumbnails come out green and purple. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md#the-one-setup-step-nvidia-and-dolby-vision-profile-5).
 
-> [!WARNING]
-> **Passing `/dev/nvidia*` as devices isn't enough.** Without `--gpus all` or the NVIDIA runtime (`runtime: nvidia` in compose), the container gets the GPU but not the driver, so the GPU isn't detected and the log warns that the NVIDIA driver isn't in the container.
+Use `--gpus all` or the NVIDIA runtime (`runtime: nvidia` in Compose). Passing `/dev/nvidia*` as devices gives the container the GPU but not the driver, so the GPU isn't detected and the log warns that the NVIDIA driver isn't in the container.
 
-> [!TIP]
-> **Multi-GPU?** Hosts with two or more NVIDIA cards are detected automatically — each card appears as a separate row in **Settings → Processing options → GPU device tuning** with its own **FFmpeg threads per worker** setting. You choose which card each worker group uses in **Settings → Workers**.
+With two or more NVIDIA cards, each card appears as its own row in **Settings → Processing options → GPU device tuning**. Choose which card each worker group uses in **Settings → Workers**.
 
-Docker Compose:
+In Docker Compose:
 
 ```yaml
 services:
-  plex-previews:
+  media-preview-generator:
     image: stevezzau/media_preview_generator:latest
     deploy:
       resources:
@@ -351,53 +270,37 @@ services:
 
 ### AMD GPU
 
+Use the same device line as Intel:
+
 ```bash
-docker run -d \
-  --device /dev/dri:/dev/dri \
-  -e PUID=1000 \
-  -e PGID=1000 \
-  stevezzau/media_preview_generator:latest
+  --device /dev/dri:/dev/dri
 ```
 
-AMD requires proper VAAPI drivers on the host system. GPU device groups
-are auto-detected at container startup.
+The host needs its VAAPI drivers (Mesa). The container finds the GPU's device groups at startup.
 
 ### Windows
 
-**NVIDIA:** works under Docker. Requirements:
+**NVIDIA** works under Docker. You need:
 
-1. Docker Desktop using the **WSL2 backend** (Settings → General → *Use the WSL 2 based engine*) — GPU support is WSL2-only, it does not work with the Hyper-V backend.
-2. A current NVIDIA Windows driver with WSL2 GPU paravirtualization support. This is what provides CUDA and NVDEC inside WSL2.
-3. An up-to-date WSL2 kernel — run `wsl --update`.
+1. Docker Desktop with the **WSL2 backend** (**Settings → General → Use the WSL 2 based engine**). The Hyper-V backend has no GPU support.
+2. A current NVIDIA Windows driver with WSL2 GPU support.
+3. An up-to-date WSL2 kernel. Run `wsl --update`.
 
-Then use the same `docker run` command as Linux, including `--gpus all`; see [NVIDIA GPU](#nvidia-gpu) above. There is nothing to install inside WSL itself, and the NVIDIA Container Toolkit step is **not** needed — Docker Desktop wires that up for you.
+Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). Don't add `--device /dev/dri:/dev/dri` on Windows. Under WSL2 it isn't a real GPU. Check **Settings → Processing options → GPU device tuning**: your card should be listed with CUDA acceleration. WSL2 GPU detection is less reliable than on a Linux host. If GPU jobs misbehave, run the container on a Linux host.
 
-Omit `--device /dev/dri:/dev/dri` on Windows. Under WSL2 that node is a WSLg/d3d12 stub rather than a real GPU, and passing it through can register a phantom device or muddy vendor detection.
+**AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](remote-nodes.md) on a Linux machine with the GPU.
 
-Verify by opening the web UI and checking **Settings → Processing options → GPU device tuning**; your card should be listed with CUDA acceleration.
-
-> [!NOTE]
-> Treat WSL2 as best-effort. GPU vendor detection via `lspci` is unreliable inside WSL2, so the app leans on `nvidia-smi` instead and logs a note saying so. If GPU jobs misbehave, run the container on a Linux host.
-
-**Plex installed on Windows (not in Docker):** previews work as they are. Intro & Credits, chapter thumbnails,
-loudness and Library Health's full counts use Plex's database, which Docker Desktop's mount of a Windows folder can't
-open safely. Run the [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md)
-beside Plex and add it as `http://host.docker.internal:9494` (see
-[Plex on another machine](guides.md#plex-on-another-machine)).
-
-**AMD and Intel:** not accelerated under Docker. These rely on D3D11VA, a Windows-only framework that Docker Desktop's Linux VM cannot reach, so processing falls back to CPU. Add CPU workers in **Settings → Workers** to compensate. Or run a [worker node](remote-nodes.md) on a Linux machine with the GPU.
+**Plex installed on Windows (not in Docker):** previews work as they are. For Intro & Credits, chapter thumbnails, loudness and the full Library Health counts, which read Plex's database that Docker Desktop can't open safely from a Windows folder, run a [Plex database node for Windows](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md) beside Plex and add it as `http://host.docker.internal:9494`. See [Plex database node](remote-nodes.md#set-up-a-plex-database-node).
 
 ### macOS
 
-Not accelerated under Docker, on either Apple Silicon or Intel. VideoToolbox is a macOS framework and Docker Desktop's Linux VM has no access to it, so processing uses CPU. Add CPU workers in **Settings → Workers** to compensate, or run the container on a Linux host for GPU acceleration.
+Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run the container on a Linux host to use a GPU. Apple Silicon Macs run the native ARM64 image, which is faster than an emulated x86 image.
 
-Apple Silicon Macs still benefit from the native ARM64 image: it runs without Rosetta emulation, so CPU processing is faster than with an emulated x86 image.
+### Worker configuration
 
-### Worker Configuration
+A **worker** is one slot that processes one file at a time. More workers process more files at once and load the CPU or GPU more.
 
-A **worker** is a parallel slot that processes one file at a time. More workers means more files at once, but higher CPU/GPU load.
-
-Workers are set up in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and up to 8 devices. Each device is the CPU or a specific GPU, with a worker count from 1 to 32 and the job types it runs (previews, intro & credits, and loudness on the CPU only). For CPU-only mode, use CPU devices only.
+Set up workers in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and up to 8 devices. Each device is the CPU or a GPU, with a worker count from 1 to 32 and the job types it runs (previews, Intro & Credits, and loudness on the CPU only). For CPU-only, use CPU devices only.
 
 **Settings → Processing options → GPU device tuning** sets **FFmpeg threads per worker** for each GPU: how many CPU threads each GPU worker may use. The default is 2, and 0 means no cap.
 
@@ -407,21 +310,9 @@ Start with a few workers and raise the count while you watch system load. Device
 
 ## Unraid
 
-Two install paths: the Community Applications template (easiest) or a manual `docker run` command (more control).
+Install the template from **Community Applications** (search for `media-preview-generator`), or use the `docker run` command below. The template's main fields are **Media Path** (`/media`), **Plex Data Path** (`/plex`), **Config Path** (`/config`), **PUID** (`99`) and **PGID** (`100`). Then open `http://YOUR_UNRAID_IP:8080`, sign in with the token from `auth.json` in the app's config folder (or set `WEB_AUTH_TOKEN`), and complete the [setup wizard](#step-3-complete-the-setup-wizard).
 
-**Easiest:** search for `media-preview-generator` in **Community Applications** and install the template.
-
-**Quick start (either path):**
-
-1. Run the container (CA template or `docker run` below).
-2. Open the Web UI at `http://YOUR_UNRAID_IP:8080`.
-3. Sign in with the token from `auth.json` in the app's config folder (`/mnt/user/appdata/media-preview-generator` in the example below), or set `WEB_AUTH_TOKEN` on the container.
-4. Complete the Setup Wizard — connect a server and review the options.
-
-> [!TIP]
-> The setup wizard guides you through Plex sign-in, Emby login or API key, or Jellyfin Quick Connect — no need to copy tokens by hand for any of the supported vendors.
-
-### Manual Docker Run — Intel iGPU (Most Common)
+### Manual docker run (Intel iGPU)
 
 ```bash
 docker run -d \
@@ -430,7 +321,7 @@ docker run -d \
   -p 8080:8080 \
   -l net.unraid.docker.webui="http://[IP]:[PORT:8080]/" \
   --device /dev/dri:/dev/dri \
-  -e WEB_AUTH_TOKEN=my-secret-password \
+  -e WEB_AUTH_TOKEN=my-secret-token \
   -e PUID=99 \
   -e PGID=100 \
   -v /mnt/user/data/plex:/data/plex:ro \
@@ -440,195 +331,76 @@ docker run -d \
   stevezzau/media_preview_generator:latest
 ```
 
-| Setting | Value | Description |
-|---------|-------|-------------|
-| `-l net.unraid.docker.webui` | Web UI label | Adds a Web UI button in Unraid |
-| `--device /dev/dri` | GPU passthrough | Intel VAAPI/QuickSync |
-| `WEB_AUTH_TOKEN` | `my-secret-password` | **Your login password** (set your own!) |
-| `PUID/PGID` | `99/100` | Unraid `nobody:users` account |
-| `/data/plex` | Media path | Same as Plex container = no path mapping |
-| `/config` | App config | Settings persist here |
+- `-l net.unraid.docker.webui` adds a Web UI button in Unraid.
+- `WEB_AUTH_TOKEN` is your access token. Set your own.
+- `PUID=99` and `PGID=100` are Unraid's `nobody:users` account.
+- `/data/plex` is the same path Plex uses for media, so no path mapping is needed.
+- For Emby, or Jellyfin in its default layout, change `:ro` on the media mount to `:rw`.
 
-### Intel iGPU with Custom Network (br0/br1)
+**NVIDIA:** install the Nvidia-Driver plugin from Community Applications. Replace `--device /dev/dri:/dev/dri` with `--runtime=nvidia`, and add `-e NVIDIA_VISIBLE_DEVICES=all` and `-e NVIDIA_DRIVER_CAPABILITIES=all`. Use `--runtime=nvidia`, not `--gpus all`. If you see `docker: Error response from daemon: AMD CDI spec not found`, you used `--gpus all`.
 
-If you use a custom Docker network with fixed IPs (common on Unraid):
+**Custom network with a fixed IP (br0, br1):** add `--network=br0 --ip=192.168.1.50` and leave out `-p 8080:8080`. The web UI is then at `http://192.168.1.50:8080`.
 
-```bash
-docker run -d \
-  --name media-preview-generator \
-  --restart unless-stopped \
-  --network=br0 \
-  --ip=192.168.1.50 \
-  --device /dev/dri:/dev/dri \
-  -e WEB_AUTH_TOKEN=my-secret-password \
-  -e PUID=99 \
-  -e PGID=100 \
-  -v /mnt/user/data/plex:/data/plex:ro \
-  -v "/mnt/cache/appdata/plex/Library/Application Support/Plex Media Server":/plex:rw \
-  -v /mnt/user/appdata/media-preview-generator:/config:rw \
-  -v /etc/localtime:/etc/localtime:ro \
-  stevezzau/media_preview_generator:latest
-```
-
-> [!NOTE]
-> When using `--network` with a fixed IP, you don't need `-p 8080:8080` — access the web UI directly at `http://192.168.1.50:8080`
-
-### NVIDIA GPU on Unraid
-
-Requires: Nvidia-Driver plugin from Community Applications.
+If previews fail to save into the Plex config folder, make it writable for PUID 99 and PGID 100:
 
 ```bash
-docker run -d \
-  --name media-preview-generator \
-  --restart unless-stopped \
-  --runtime=nvidia \
-  -p 8080:8080 \
-  -e NVIDIA_VISIBLE_DEVICES=all \
-  -e NVIDIA_DRIVER_CAPABILITIES=all \
-  -e WEB_AUTH_TOKEN=my-secret-password \
-  -e PUID=99 \
-  -e PGID=100 \
-  -v /mnt/user/data/plex:/data/plex:ro \
-  -v "/mnt/cache/appdata/plex/Library/Application Support/Plex Media Server":/plex:rw \
-  -v /mnt/user/appdata/media-preview-generator:/config:rw \
-  -v /etc/localtime:/etc/localtime:ro \
-  stevezzau/media_preview_generator:latest
+chown -R 99:100 "/mnt/cache/appdata/plex/Library/Application Support/Plex Media Server/Media/"
+chmod -R 775 "/mnt/cache/appdata/plex/Library/Application Support/Plex Media Server/Media/"
 ```
 
-> [!WARNING]
-> On Unraid, use `--runtime=nvidia` — **not** `--gpus all`. If you see
-> `docker: Error response from daemon: AMD CDI spec not found`, that's
-> Docker trying to resolve `--gpus all` through the Container Device
-> Interface (CDI). Unraid doesn't ship CDI specs, so the daemon falls
-> through to whatever spec it finds. Switching to `--runtime=nvidia`
-> bypasses CDI and uses the Nvidia-Driver plugin directly.
+### Path mapping for Plex
 
-### Important Unraid Notes
-
-**PUID/PGID Values** — Unraid uses `nobody:users` by default:
-
-| Variable | Value | Description |
-|----------|-------|-------------|
-| `PUID` | `99` | `nobody` user |
-| `PGID` | `100` | `users` group |
-
-**Emby or Jellyfin on Unraid** — the commands above are for Plex. For Emby, or Jellyfin in its default layout, change `/data/plex:ro` to `/data/plex:rw`, because those previews are written next to each video. See [Volume Mounts](#volume-mounts).
-
-**Network Considerations** — When completing the Setup Wizard, make sure each media server you pick is reachable from the container (not `localhost` from Unraid's perspective). Plex servers appear in a dropdown after sign-in; Emby and Jellyfin are connected by URL.
-
-**Check Intel GPU Exists:**
-
-```bash
-ls -la /dev/dri
-# Should show: card0, renderD128
-```
-
-### Path Mapping for Plex
-
-Path mapping is only needed when this container mounts media to a **different path** than Plex uses.
-
-**No Mapping Needed (Recommended)** — mount media to the same container path as Plex:
+You need a path mapping only when this container mounts media at a different path from Plex. Mounting media at the same container path as Plex needs none:
 
 ```
 Plex:           /mnt/user/data/plex → /data/plex
-This container: /mnt/user/data/plex → /data/plex  ← Same path!
+This container: /mnt/user/data/plex → /data/plex
 ```
 
-**With Path Mapping** — if you prefer mounting to `/media`:
+If you mount it at `/media` instead:
 
 ```
 Plex:           /mnt/user/data/plex → /data/plex
-This container: /mnt/user/data/plex → /media      ← Different path
+This container: /mnt/user/data/plex → /media
 ```
 
-Add the mapping in the wizard (step 3, **Advanced**) or later in **Servers → Edit → Path mappings**:
+Add the mapping in the wizard (**Paths**, **Advanced**) or later in **Servers → Edit → Path mappings**:
 
-- **Path on the server**: `/data/plex`
-- **Path in this app**: `/media`
+- **Path on the server:** `/data/plex`
+- **Path in this app:** `/media`
 
-See [Path Mappings](reference.md#path-mappings) for more examples.
+See [Path mappings](reference.md#path-mappings) for more examples.
 
-### TRaSH Guide Folder Structure
-
-For users following [TRaSH Guides](https://trash-guides.info/):
-
-1. **Configure Plex Container** — add a second container path:
-   - Container path: `/server/media/plex/`
-   - Host path: `/mnt/user/media/plex/`
-
-2. **Update Plex Libraries** — use the new mapping:
-   - Format: `//server/media/plex/<media-folder>`
-   - Example: `//server/media/plex/tv`
-
-3. **Set Permissions:**
-   ```bash
-   # Make the Plex Media folder writable by the Unraid 'users' group (PGID=100)
-   # so this app's container (running as PUID=99 / PGID=100) can write previews into it.
-   chown -R 99:100 /mnt/cache/appdata/plex/Library/Application\ Support/Plex\ Media\ Server/Media/
-   chmod -R 775   /mnt/cache/appdata/plex/Library/Application\ Support/Plex\ Media\ Server/Media/
-   ```
-   (Older guides recommended `chmod 777` — that works but grants world-writable access; `chown` + `775` is the safer equivalent.)
+If you follow the TRaSH Guides, give the Plex container a second path (container path `/server/media/plex/`, host path `/mnt/user/media/plex/`), then point each Plex library at `/server/media/plex/<media-folder>`, for example `/server/media/plex/tv`. Mount the same host path in this container at the same container path and no mapping is needed.
 
 ---
 
 ## Networking
 
 > [!IMPORTANT]
-> **Use a routable IP address for your media servers, not `localhost`.** The
-> container can't reach `localhost` on your Docker host. If you set a server
-> URL manually, use something like `http://192.168.1.100:32400` (Plex),
-> `http://192.168.1.100:8096` (Emby/Jellyfin), etc. The Setup Wizard picks
-> routable URLs for you when it can.
-
-### Quick Decision Tree
+> Use a routable IP address for your media servers, not `localhost`. The container can't reach `localhost` on your Docker host. If you enter a server URL by hand, use something like `http://192.168.1.100:32400` (Plex) or `http://192.168.1.100:8096` (Emby or Jellyfin). The wizard picks routable URLs for you when it can.
 
 ```
 Where is the media server?
 │
 ├── Same Docker host as this app?
 │   ├── Server uses host network      → Use --network host
-│   ├── Server uses bridge (default)  → Use same network or server IP:port
-│   └── Server uses custom (br1, macvlan) → Use same custom network
+│   ├── Server uses bridge (default)  → Use the same network, or the server's IP and port
+│   └── Server uses custom (br1, macvlan) → Use the same custom network
 │
 └── Different machine?
-    └── Use bridge network with the server's IP address
+    └── Use a bridge network with the server's IP address
 ```
 
-If Plex runs on another machine and you want Intro & Credits markers, chapter thumbnails or loudness, also run a [Plex database node](remote-nodes.md) beside it.
+This applies to Plex (port 32400), Emby (port 8096) and Jellyfin (port 8096). With several servers, make sure the container can reach each one. The Servers page shows a red status dot on any server card the app can't reach.
 
-The same logic applies whether the target is Plex (port 32400), Emby (port
-8096), or Jellyfin (port 8096). If you run more than one server, check each
-is reachable from the container independently — the Servers page shows a red
-status dot on any server card the app can't reach.
-
-### Custom Network Example (Unraid)
-
-```bash
-docker run -d \
-  --name media-preview-generator \
-  --restart unless-stopped \
-  --network=br1 \
-  --ip=192.168.1.51 \
-  -l net.unraid.docker.webui="http://[IP]:[PORT:8080]/" \
-  --device /dev/dri:/dev/dri \
-  -e WEB_AUTH_TOKEN=your-password \
-  -e PUID=99 \
-  -e PGID=100 \
-  -v /mnt/user/data/plex:/data/plex:ro \
-  -v "/mnt/cache/appdata/plex/Library/Application Support/Plex Media Server":/plex:rw \
-  -v /mnt/user/appdata/media-preview-generator:/config:rw \
-  -v /etc/localtime:/etc/localtime:ro \
-  stevezzau/media_preview_generator:latest
-```
-
-> [!NOTE]
-> Use Unraid's PUID=99, PGID=100 (nobody:users).
+If Plex runs on another machine and you want Intro & Credits, chapter thumbnails or loudness, run a [Plex database node](remote-nodes.md) beside it.
 
 ---
 
-## Common Operations
+## Common operations
 
-### View Logs
+### View logs
 
 ```bash
 docker logs media-preview-generator          # All logs
@@ -644,32 +416,24 @@ docker rm media-preview-generator
 # Re-run your docker run command
 ```
 
-Your `/config/settings.json` persists between upgrades, so server connections, worker groups, and schedules come back automatically after re-running the container.
+`/config/settings.json` is kept, so server connections, worker groups and schedules come back when you re-run the container.
 
-### Image Tags
+### Image tags
 
 | Tag | Source | Use for |
 |---|---|---|
-| `:latest` | Latest GitHub release | **Recommended.** Stable. |
-| `:X.Y.Z` (version) | A specific release (e.g. `:3.7.5`) | Pinning to a known-good version |
-| `:dev` | Every push to `dev` | Bleeding edge — may break |
+| `:latest` | The latest GitHub release | Most people |
+| `:5.x.y` | One specific release | Pinning a version |
+| `:dev` | Every push to `dev` | Testing new changes. May break. |
 
-See the [releases page](https://github.com/stevezau/media_preview_generator/releases) for version history and per-release notes.
-
-The web UI's version banner behaves accordingly: `:latest` / pinned versions
-compare against the latest GitHub release; `:dev` compares the baked commit
-SHA against the `dev` branch HEAD on GitHub.
+See the [releases page](https://github.com/stevezau/media_preview_generator/releases) for versions and release notes. The web UI's version banner compares `:latest` and pinned tags with the latest release, and `:dev` with the newest `dev` commit.
 
 ---
 
-## Next Steps
+## Related docs
 
-- Run and monitor jobs from the [Web Interface Guide](guides.md#web-interface)
-- Configure webhooks in [Webhook Integration](guides.md#webhook-integration)
-- Review all tunables in [Configuration & API Reference](reference.md)
-
-## Related Docs
-
+- [Web interface guide](guides.md#web-interface)
+- [Webhook integration](guides.md#webhook-integration)
 - [Guides & Troubleshooting](guides.md)
 - [Configuration & API Reference](reference.md)
 - [FAQ](faq.md)

@@ -14,8 +14,6 @@ from typing import Any
 
 from loguru import logger
 
-from ..utils import is_docker_environment
-
 
 class ConfigValidationError(Exception):
     """Raised when configuration validation fails.
@@ -56,35 +54,22 @@ def _validate_plex_config(
     """
     # Check basic required parameters first
     if not plex_url:
-        if is_docker_environment():
-            missing_params.append("PLEX_URL is required (set PLEX_URL environment variable)")
-        else:
-            missing_params.append("PLEX_URL is required (configure via web UI or set PLEX_URL environment variable)")
+        missing_params.append("The Plex URL is required. Enter it on the Servers page, Connection tab.")
     elif not plex_url.startswith(("http://", "https://")):
-        validation_errors.append(f"PLEX_URL must start with http:// or https:// (got: {plex_url})")
+        validation_errors.append(f"The Plex URL must start with http:// or https:// (it is {plex_url}).")
 
     if not plex_token:
-        if is_docker_environment():
-            missing_params.append("PLEX_TOKEN is required (set PLEX_TOKEN environment variable)")
-        else:
-            missing_params.append(
-                "PLEX_TOKEN is required (configure via web UI or set PLEX_TOKEN environment variable)"
-            )
+        missing_params.append("The Plex token is required. Enter it on the Servers page, Connection tab.")
 
     # Check PLEX_CONFIG_FOLDER
     if not plex_config_folder or plex_config_folder == "/path_to/plex/Library/Application Support/Plex Media Server":
-        if is_docker_environment():
-            missing_params.append("PLEX_CONFIG_FOLDER is required (set PLEX_CONFIG_FOLDER environment variable)")
-        else:
-            missing_params.append(
-                "PLEX_CONFIG_FOLDER is required (configure via web UI or set PLEX_CONFIG_FOLDER environment variable)"
-            )
+        missing_params.append("The Plex config folder is required. Enter it on the Servers page, Connection tab.")
     else:
         # Path is provided, validate it
         if not os.path.exists(plex_config_folder):
             # Enhanced debugging for path issues
             debug_info = []
-            debug_info.append(f"PLEX_CONFIG_FOLDER ({plex_config_folder}) does not exist")
+            debug_info.append(f"The Plex config folder ({plex_config_folder}) does not exist")
 
             # Walk back to find existing parent directories
             current_path = plex_config_folder
@@ -93,9 +78,7 @@ def _validate_plex_config(
                 parent_path = os.path.dirname(current_path)
                 if os.path.exists(parent_path):
                     if not found_existing:
-                        debug_info.append(
-                            f"Checked folder path and found that up to this directory exists: {parent_path}"
-                        )
+                        debug_info.append(f"The path exists up to this folder: {parent_path}")
                         found_existing = True
                     try:
                         contents = os.listdir(parent_path)
@@ -115,7 +98,7 @@ def _validate_plex_config(
                 current_path = parent_path
 
             if not found_existing:
-                debug_info.append("Checked folder path but no parent directories exist")
+                debug_info.append("None of its parent folders exist")
 
             # Show current working directory and environment
             debug_info.append(f"Current working directory: {os.getcwd()}")
@@ -136,20 +119,15 @@ def _validate_plex_config(
 
                 if len(found_essential) < len(essential_folders):  # Need all essential folders
                     debug_info = []
-                    debug_info.append(
-                        "PLEX_CONFIG_FOLDER exists but does not appear to be a valid Plex Media Server directory"
-                    )
-                    debug_info.append("Are you sure you mapped the right Plex folder?")
-                    debug_info.append("Expected: Essential Plex folders (Media)")
+                    debug_info.append("The Plex config folder exists but does not look like a Plex Media Server folder")
+                    debug_info.append("Check that you mounted the right Plex folder.")
+                    debug_info.append("Expected a Media folder inside it")
                     debug_info.append(f"Found: {sorted(found_folders)}")
                     debug_info.append(f"Missing: {sorted([f for f in essential_folders if f not in found_folders])}")
-                    debug_info.append("💡 Tip: Point to the main Plex directory:")
                     debug_info.append(
-                        "   Linux: /var/lib/plexmediaserver/Library/Application Support/Plex Media Server"
+                        "Point it at the folder that contains Media, for example "
+                        "/config/plex/Library/Application Support/Plex Media Server"
                     )
-                    debug_info.append("   Docker: /config/plex/Library/Application Support/Plex Media Server")
-                    debug_info.append("   Windows: C:\\Users\\[Username]\\AppData\\Local\\Plex Media Server")
-                    debug_info.append("   macOS: ~/Library/Application Support/Plex Media Server")
                     validation_errors.append("\n".join(debug_info))
                 else:
                     # Config folder looks good, now check Media/localhost
@@ -157,10 +135,10 @@ def _validate_plex_config(
                     localhost_path = os.path.join(media_path, "localhost")
 
                     if not os.path.exists(media_path):
-                        validation_errors.append(f"PLEX_CONFIG_FOLDER/Media directory does not exist: {media_path}")
+                        validation_errors.append(f"The Plex config folder has no Media folder: {media_path}")
                     elif not os.path.exists(localhost_path):
                         validation_errors.append(
-                            f"PLEX_CONFIG_FOLDER/Media/localhost directory does not exist: {localhost_path}"
+                            f"The Plex config folder has no Media/localhost folder: {localhost_path}"
                         )
                     else:
                         # localhost folder exists, validate it contains Plex database structure
@@ -203,17 +181,16 @@ def _validate_plex_config(
                                 # installs (the validator runs on every load_config
                                 # regardless of which servers the job targets).
                                 logger.warning(
-                                    "PLEX_CONFIG_FOLDER/Media/localhost is empty at {}. "
-                                    "If you actually have a Plex install you've been using, that's "
-                                    "suspicious — verify the path. If this is a fresh Plex (or you "
-                                    "intend to scan Emby/Jellyfin libraries only), this is harmless: "
-                                    "the bundle adapter will create dirs on demand.",
+                                    "Media/localhost is empty in the Plex config folder at {}. "
+                                    "If this Plex has been in use, check the path. If it is a new Plex, or "
+                                    "you only use Emby or Jellyfin, nothing is wrong: this app creates the "
+                                    "folders it needs.",
                                     localhost_path,
                                 )
                         except PermissionError:
-                            validation_errors.append(f"Permission denied reading localhost folder: {localhost_path}")
+                            validation_errors.append(f"Permission denied reading {localhost_path}")
             except PermissionError:
-                validation_errors.append(f"Permission denied reading PLEX_CONFIG_FOLDER: {plex_config_folder}")
+                validation_errors.append(f"Permission denied reading the Plex config folder: {plex_config_folder}")
 
 
 def _validate_processing_config(
@@ -235,18 +212,18 @@ def _validate_processing_config(
     """
     if plex_bif_frame_interval < 1 or plex_bif_frame_interval > 60:
         validation_errors.append(
-            f"PLEX_BIF_FRAME_INTERVAL must be between 1-60 seconds (got: {plex_bif_frame_interval})"
+            f"The preview interval must be between 1 and 60 seconds (it is {plex_bif_frame_interval})."
         )
 
     if thumbnail_quality < 1 or thumbnail_quality > 10:
-        validation_errors.append(f"THUMBNAIL_QUALITY must be between 1-10 (got: {thumbnail_quality})")
+        validation_errors.append(f"The thumbnail quality must be between 1 and 10 (it is {thumbnail_quality}).")
 
     if plex_timeout < 10 or plex_timeout > 3600:
-        validation_errors.append(f"PLEX_TIMEOUT must be between 10-3600 seconds (got: {plex_timeout})")
+        validation_errors.append(f"The Plex timeout must be between 10 and 3600 seconds (it is {plex_timeout}).")
 
     if tonemap_algorithm not in VALID_TONEMAP_ALGORITHMS:
         validation_errors.append(
-            f"TONEMAP_ALGORITHM must be one of {', '.join(VALID_TONEMAP_ALGORITHMS)} (got: {tonemap_algorithm})"
+            f"The tone mapping algorithm must be one of {', '.join(VALID_TONEMAP_ALGORITHMS)} (it is {tonemap_algorithm})."
         )
 
 
@@ -271,18 +248,18 @@ def _validate_thread_config(
 
     """
     if gpu_threads < 0 or gpu_threads > MAX_GPU_THREADS:
-        validation_errors.append(f"gpu_threads must be between 0-{MAX_GPU_THREADS} (got: {gpu_threads})")
+        validation_errors.append(f"GPU workers must be between 0 and {MAX_GPU_THREADS} (it is {gpu_threads}).")
 
     if cpu_threads < 0 or cpu_threads > MAX_CPU_THREADS:
-        validation_errors.append(f"cpu_threads must be between 0-{MAX_CPU_THREADS} (got: {cpu_threads})")
+        validation_errors.append(f"CPU workers must be between 0 and {MAX_CPU_THREADS} (it is {cpu_threads}).")
 
     if ffmpeg_threads < 0 or ffmpeg_threads > 32:
-        validation_errors.append(f"ffmpeg_threads must be between 0-32 (got: {ffmpeg_threads})")
+        validation_errors.append(f"FFmpeg threads must be between 0 and 32 (it is {ffmpeg_threads}).")
 
     if cpu_threads == 0 and gpu_threads == 0:
         return (
             True,
-            "Both cpu_threads and gpu_threads are 0.",
+            "CPU workers and GPU workers are both 0.",
         )
 
     return False, ""
@@ -397,7 +374,7 @@ def validate_processing_thread_totals(ui_settings: dict[str, Any]) -> tuple[bool
     if cpu_t == 0 and gpu_t == 0 and not node_worker_total(ui_settings):
         return (
             False,
-            "No workers configured — jobs will remain pending until GPU or CPU workers are added.",
+            "No workers configured: jobs will remain pending until GPU or CPU workers are added.",
         )
     return True, ""
 
@@ -423,13 +400,13 @@ def _validate_paths(tmp_folder: str, validation_errors: list) -> tuple[bool, boo
             tmp_folder_created_by_us = True
             logger.debug("Created TMP_FOLDER: {}", tmp_folder)
         except OSError as e:
-            validation_errors.append(f"Failed to create TMP_FOLDER ({tmp_folder}): {e}")
+            validation_errors.append(f"Couldn't create the temp folder ({tmp_folder}): {e}")
             return tmp_folder_created_by_us, False
 
     # Validate tmp_folder is writable
     if os.path.exists(tmp_folder) and not os.access(tmp_folder, os.W_OK):
-        validation_errors.append(f"TMP_FOLDER ({tmp_folder}) is not writable")
-        validation_errors.append(f"Please fix permissions: chmod 755 {tmp_folder}")
+        validation_errors.append(f"The temp folder ({tmp_folder}) is not writable.")
+        validation_errors.append("Make it writable by the user set in PUID and PGID.")
 
     # Check available disk space in tmp_folder
     if os.path.exists(tmp_folder):
@@ -437,7 +414,7 @@ def _validate_paths(tmp_folder: str, validation_errors: list) -> tuple[bool, boo
             statvfs = os.statvfs(tmp_folder)
             free_space_gb = (statvfs.f_frsize * statvfs.f_bavail) / (1024**3)
             if free_space_gb < 1:  # Less than 1GB
-                validation_errors.append(f"TMP_FOLDER has less than 1GB free space ({free_space_gb:.1f}GB available)")
+                validation_errors.append(f"The temp folder has less than 1 GB free ({free_space_gb:.1f} GB available).")
         except (OSError, AttributeError):
             # AttributeError: os.statvfs doesn't exist on Windows
             # OSError: Cannot access the folder for other reasons

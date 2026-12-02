@@ -229,11 +229,12 @@ def build_output(site: Path) -> str:
 
 @pytest.fixture(scope="session")
 def pages(site: Path) -> dict[str, Head]:
-    # 404.html is served with a 404 status and has no canonical URL.
+    # 404.html is served with a 404 status and has no canonical URL. A redirect stub (jekyll-redirect-from)
+    # is a meta refresh to the page that replaced it, so it has no title or description of its own.
     return {
         path.relative_to(site).as_posix(): parse_head(path)
         for path in sorted(site.rglob("*.html"))
-        if path.name != "404.html"
+        if path.name != "404.html" and 'http-equiv="refresh"' not in path.read_text(encoding="utf-8")
     }
 
 
@@ -617,15 +618,6 @@ class TestLanding:
         for url in urls:
             assert _exists(site, url.lstrip("/")), url
             assert f'class="card__more" href="{baseurl}{url}"' in home, url
-
-    def test_stats_come_from_the_data_file(self, site: Path) -> None:
-        stats = yaml.safe_load((DOCS_DIR / "_data" / "stats.yml").read_text(encoding="utf-8"))
-        home = (site / "index.html").read_text(encoding="utf-8")
-        assert home.count('<li class="stat">') == len(stats)
-        # The modifier is what lays three stats out as one row; a stale count falls back to four columns.
-        assert f'class="stats stats--{len(stats)}"' in home
-        labels = re.findall(r'<p class="stat__label">(.*?)</p>', home)
-        assert [html.unescape(label) for label in labels] == [stat["label"] for stat in stats]
 
     def test_only_the_nearly_square_tour_captures_are_narrowed(self, site: Path) -> None:
         tour = yaml.safe_load((DOCS_DIR / "_data" / "tour.yml").read_text(encoding="utf-8"))

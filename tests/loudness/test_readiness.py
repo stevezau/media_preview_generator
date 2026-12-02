@@ -170,7 +170,7 @@ def test_music_library_gets_a_per_library_fix_for_only_the_libraries_still_on():
         *_plex_state({"1": {"enableLoudnessAnalysis": False}, "2": {"enableLoudnessAnalysis": True}}, True)
     )
     assert row["ok"] is False and section["ok"] is False
-    assert row["label"] == "Plex also analyses loudness"
+    assert row["label"] == "Plex also analyzes loudness"
     assert "TV" in row["reason"] and "Filmer" not in row["reason"]
     assert row["current"] == "As a scheduled task; on in TV"
     assert row["recommended"] == "Off in Filmer, TV"

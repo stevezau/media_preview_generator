@@ -1257,7 +1257,7 @@ class TextDetectorPool:
         if log_sync:
             logger.info(
                 "Credits on {}: this Intel GPU runs without GuC, so its credit work waits for each step to finish."
-                " A little slower; without it, Intel GPUs like this one read text wrong (#403).",
+                " A little slower; without it, Intel GPUs like this one read text wrong.",
                 key,
             )
         return HelperSpec(key, "webgpu", pci_bus_id, not known, env)

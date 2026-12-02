@@ -560,7 +560,7 @@ def check_servers_listing(
         listed = held | set(retried)
         asked_again = files_to_ask_servers_again(registry=registry, store=store, limit=max_files - len(listed), now=now)
     logger.info(
-        "Check servers: {} published item(s) changed on servers ({} file(s) this run); {} file(s) with a locked marker "
+        "Check servers: {} published item(s) changed on servers ({} file(s) this job); {} file(s) with a locked marker "
         "a server never received; {} file(s) of items whose last publish failed; {} decided file(s) to ask servers "
         "again for their own markers",
         len(drifts),
@@ -652,7 +652,7 @@ def run_markers_reconcile(*, priority: int = PRIORITY_LOW, parent_schedule_id: s
     with _queue_lock:
         existing = unfinished_reconcile_job()
         if existing is not None:
-            logger.info("Check servers is already queued as job {}", existing.id[:8])
+            logger.info("Check servers is already pending as job {}", existing.id[:8])
             return ReconcileQueued(existing.id, False)
         job = create_intro_credits_job(
             library_name=RECONCILE_JOB_NAME,

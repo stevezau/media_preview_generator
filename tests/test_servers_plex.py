@@ -2797,7 +2797,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
     }
     BOTH_REASON = (
         'Plex\'s "Intro markers" and "Credits markers" are off for this library, and Plex then hides every skip '
-        "marker in it, ours included."
+        "marker in it, this app's included."
     )
     BOTH_NOTE = (
         "Don't want Plex detecting intros itself? Set Plex's server-wide \"Generate intro video markers\" and "
@@ -2827,13 +2827,13 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
 
         [row] = self._hidden(payload)
         assert row["id"] == "markers_plex_library_markers_2"
-        assert row["label"] == "TV Shows — skip buttons are hidden"
+        assert row["label"] == "TV Shows: skip buttons are hidden"
         assert (row["severity"], row["ok"]) == ("critical", False)
         assert row["reason"] == self.BOTH_REASON
         assert (row["current"], row["recommended"]) == ("off", "on")
         assert (row["fix_action"], row["fix_label"]) == ("enable", "Turn on")
         assert list(row["actions"]) == ["enable"], "Turn on is the only fix: nothing turns a library's markers off"
-        assert "bulk" not in row, "Turn on is in Fix critical / Fix all"
+        assert "bulk" not in row, "Turn on is in Fix must-fix items / Fix all"
         action = row["actions"]["enable"]
         assert action["action"] == "turn_on_plex_library_markers"
         assert action["args"] == {"library_id": "2", "prefs": [self.INTRO, self.CREDITS]}
@@ -2862,14 +2862,14 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
                 "1",
                 {"type": "movie", "intro": None, "credits": False},
                 'Plex\'s "Credits markers" is off for this library, and Plex then hides every credits marker in it, '
-                "ours included.",
+                "this app's included.",
                 [CREDITS],
             ),
             (
                 "2",
                 {"type": "show", "intro": False, "credits": True},
                 'Plex\'s "Intro markers" is off for this library, and Plex then hides every intro marker in it, '
-                "ours included.",
+                "this app's included.",
                 [INTRO],
             ),
         ],
@@ -2905,8 +2905,8 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
         rows = self._hidden(self._payload(self._server_with_libraries(library_ids=["1", "2"]), both_off))
 
         assert [row["label"] for row in rows] == [
-            "Movies — skip buttons are hidden",
-            "TV Shows — skip buttons are hidden",
+            "Movies: skip buttons are hidden",
+            "TV Shows: skip buttons are hidden",
         ]
         assert "note" not in rows[0]
         assert rows[1]["note"]["action"]["args"] == {"types": ["intro", "credits"]}
@@ -2926,7 +2926,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
 
         [row] = self._hidden(self._payload(server, tv_off, detection=detection))
 
-        assert row["label"] == "TV Shows — skip buttons are hidden"
+        assert row["label"] == "TV Shows: skip buttons are hidden"
         assert "note" not in row
 
     def test_every_library_showing_its_markers_is_one_passing_row(self):
@@ -2968,7 +2968,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
         )
 
         assert calls == [["1", "2", "3"]]
-        assert [row["label"] for row in self._hidden(payload)] == ["TV Shows — skip buttons are hidden"]
+        assert [row["label"] for row in self._hidden(payload)] == ["TV Shows: skip buttons are hidden"]
 
     def test_the_confirm_body_escapes_the_library_name(self):
         """``_openConfirmModal`` renders the body as HTML."""
@@ -2979,7 +2979,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
 
         body = row["actions"]["enable"]["confirm"]["body"]
         assert "&lt;b&gt;TV&lt;/b&gt;" in body and "<b>" not in body
-        assert row["label"] == "<b>TV</b> — skip buttons are hidden", "the page escapes the label itself"
+        assert row["label"] == "<b>TV</b>: skip buttons are hidden", "the page escapes the label itself"
 
 
 class TestPlexDetectionRow(_MarkerReadinessHarness):
@@ -3284,7 +3284,7 @@ class TestPlexMarkerAgentReadiness(_MarkerReadinessHarness):
             "Run the Plex database node on the Plex machine, with Plex's config folder on a local disk."
         )
         assert "run this app on the same machine as Plex" not in row["reason"]
-        assert "the Plex database node already does this write for you" in row["explanation"]
+        assert "The Plex database node does this write" in row["explanation"]
         # Every piece of the row's copy switches together — a tooltip still saying "this app must run on the
         # Plex machine" would contradict the label right next to it.
         assert row["tooltip"] == (
@@ -3317,3 +3317,95 @@ class TestPlexMarkerAgentReadiness(_MarkerReadinessHarness):
         assert row["ok"] is True
         assert (row["current"], row["recommended"]) == ("the node's machine", "the node's machine")
         assert row["fix_where"] == "agent"
+
+
+class TestListItemsPaging:
+    """A whole library is never held in memory: Plex is asked one page at a time.
+
+    A 121k-episode library listed in one call peaked at ~2 GB per job (three jobs per
+    nightly run), and the freed memory stayed with the worker for good.
+    """
+
+    @staticmethod
+    def _wrapper_with_section(mock_config, metadata_type: str, names: list[str]):
+        from types import SimpleNamespace
+
+        wrapper = PlexServer(mock_config)
+        section = MagicMock()
+        section.key = 2
+        section.title = "Library"
+        section.METADATA_TYPE = metadata_type
+        all_items = [
+            SimpleNamespace(
+                ratingKey=i,
+                title=name,
+                grandparentTitle="Show",
+                seasonEpisode="s01e01",
+                locations=[f"/data/{name}.mkv"],
+            )
+            for i, name in enumerate(names, start=1)
+        ]
+
+        def search(*, container_start, container_size, maxresults, **kwargs):
+            return all_items[container_start : container_start + min(container_size, maxresults)]
+
+        section.search.side_effect = search
+        plex = MagicMock()
+        plex.library.sections.return_value = [section]
+        wrapper._plex = plex
+        return wrapper, section
+
+    @pytest.mark.parametrize(
+        ("metadata_type", "expected_libtype"),
+        [("episode", {"libtype": "episode"}), ("movie", {})],
+    )
+    def test_requests_one_page_at_a_time_when_listing_a_library(
+        self, mock_config, monkeypatch, metadata_type, expected_libtype
+    ):
+        monkeypatch.setattr("media_preview_generator.servers.plex._LIST_ITEMS_PAGE_SIZE", 2)
+        wrapper, section = self._wrapper_with_section(mock_config, metadata_type, ["a", "b", "c", "d", "e"])
+
+        items = list(wrapper.list_items("2", sort_by="newest"))
+
+        assert [i.remote_path for i in items] == [f"/data/{n}.mkv" for n in "abcde"]
+        calls = [c.kwargs for c in section.search.call_args_list]
+        assert calls == [
+            {"container_start": s, "container_size": 2, "maxresults": 2, "sort": "addedAt:desc", **expected_libtype}
+            for s in (0, 2, 4)
+        ]
+
+    def test_asks_for_one_more_page_when_the_last_page_is_full(self, mock_config, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.servers.plex._LIST_ITEMS_PAGE_SIZE", 2)
+        wrapper, section = self._wrapper_with_section(mock_config, "episode", ["a", "b", "c", "d"])
+
+        items = list(wrapper.list_items("2"))
+
+        assert len(items) == 4
+        assert [c.kwargs["container_start"] for c in section.search.call_args_list] == [0, 2, 4]
+
+    def test_hands_on_items_before_fetching_the_next_page(self, mock_config, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.servers.plex._LIST_ITEMS_PAGE_SIZE", 2)
+        wrapper, section = self._wrapper_with_section(mock_config, "episode", ["a", "b", "c", "d", "e"])
+
+        stream = wrapper.list_items("2")
+        first = next(stream)
+
+        assert first.remote_path == "/data/a.mkv"
+        assert section.search.call_count == 1
+
+    def test_keeps_items_already_listed_when_a_later_page_fails(self, mock_config, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.servers.plex._LIST_ITEMS_PAGE_SIZE", 2)
+        monkeypatch.setattr("media_preview_generator.plex_client.time.sleep", lambda *_: None)
+        wrapper, section = self._wrapper_with_section(mock_config, "episode", ["a", "b", "c"])
+        first_page = section.search.side_effect
+
+        def search(**kwargs):
+            if kwargs["container_start"] > 0:
+                raise requests.exceptions.ConnectionError("Plex went away")
+            return first_page(**kwargs)
+
+        section.search.side_effect = search
+
+        items = list(wrapper.list_items("2"))
+
+        assert [i.remote_path for i in items] == ["/data/a.mkv", "/data/b.mkv"]

@@ -4,7 +4,7 @@ heading: Credits
 description: The open films in this site's screenshots and preview thumbnails, their licences and authors, and the work this site builds on.
 ---
 
-The player screenshots on this site were taken on test servers holding films released under Creative Commons licences. Thank you to the people who made them.
+The screenshots on this site show these films, used under their Creative Commons licences.
 
 ## Films
 
@@ -21,7 +21,7 @@ Changes made: frames were extracted and scaled down to make preview thumbnails, 
 
 ## Dashboard screenshots
 
-- **Spring** (2019), directed by Andy Goralczyk. (CC) Blender Foundation \| Blender Studio, studio.blender.org. Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Source](https://studio.blender.org/films/spring/). Its title appears in the dashboard screenshots; no frames are used.
+- **Spring** (2019), directed by Andy Goralczyk. (CC) Blender Foundation \| Blender Studio, studio.blender.org. Licence: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Source](https://studio.blender.org/films/spring/). Its title appears in the Dashboard screenshots; no frames are used.
 
 ## Everything else
 

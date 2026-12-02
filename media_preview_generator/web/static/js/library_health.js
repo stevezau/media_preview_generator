@@ -1,4 +1,4 @@
-/* Library health: what's done and what's left in each library, per server.
+/* Library Health: what's done and what's left in each library, per server.
  * Draws GET /api/library-health, polls it (2 s while a check runs, 60 s otherwise, paused while the tab is hidden)
  * and starts the existing job endpoints from the to-do file list. Depends on app.js: escapeHtml, showToast,
  * _initBootstrapTooltips, _disposeBootstrapTooltips. */
@@ -13,12 +13,12 @@
 
     const FEATURES = ['previews', 'chapters', 'loudness', 'intro', 'credits'];
     const FEATURE_LABEL = { previews: 'Previews', chapters: 'Chapters', loudness: 'Loudness', intro: 'Intro', credits: 'Credits' };
-    const JOB_LABEL = { previews: 'preview', chapters: 'chapter thumbnail', loudness: 'loudness', intro: 'intro & credits', credits: 'intro & credits' };
+    const JOB_LABEL = { previews: 'preview', chapters: 'chapter thumbnail', loudness: 'loudness', intro: 'Intro & Credits', credits: 'Intro & Credits' };
     const HEADER_TIP = {
         previews: 'A preview counts as made when its file is in the server\'s preview folder for that video.',
-        chapters: 'Counts chapter thumbnails Plex shows, made by this app or by Plex itself. Striped: files with no chapters in the video, so there is nothing to make, and files that can\'t get thumbnails (for example a chapter that starts after the video ends).',
-        loudness: 'Counts loudness measured by this app or by Plex itself. Files with no audio aren\'t counted. Files where Plex\'s own loudness data is incomplete need Plex\'s own analysis; a loudness job here leaves them alone, so they stay on the to-do list.',
-        intro: 'Counts intros from the server\'s own detection and from this app. Some shows have no intro, so "to do" means nobody has looked yet, not that it is missing. Striped: looked, and there is no intro.',
+        chapters: 'Counts chapter thumbnails Plex shows, whether made by this app or by Plex. Striped: no chapters in the video, or a chapter that can\'t get a thumbnail (for example one that starts after the video ends).',
+        loudness: 'Counts loudness measured by this app or by Plex. Files with no audio aren\'t counted. Files with incomplete Plex loudness data need Plex\'s own analysis. A loudness job here leaves them alone, so they stay to do.',
+        intro: 'Counts intros from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there is no intro.',
         credits: 'Counts credits from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there are no credits.',
     };
     const DONE_TEXT = { previews: 'All made', chapters: 'All made', loudness: 'All measured', intro: 'All checked', credits: 'All checked' };
@@ -117,7 +117,7 @@
             const next = new Date(data.next_nightly_at);
             if (!isNaN(next)) {
                 html += `<span class="lh-when">Checks every night at ${escapeHtml(clock(next))}`
-                    + tip('Runs automatically every night. Change the time in Automation → Schedules → Built-in jobs.') + '</span>';
+                    + tip('Change the time in Automation → Schedules → Built-in jobs.') + '</span>';
             }
         }
         setHtml('lhSide', html);
@@ -172,7 +172,7 @@
             const split = entry.rows.map(function (row) { return `${escapeHtml(row.name)} ${n(row.count)}`; }).join(' · ');
             return `<div class="lh-attn" role="status">
                 <div><b>${n(total)} previews are made but Plex isn't showing them</b>${owner}
-                <span class="lh-attn-detail">The preview files are on disk, but Plex hasn't re-read those videos since, so it doesn't know about them. ${split}.</span></div>
+                <span class="lh-attn-detail">Plex needs to re-read these videos to show them. ${split}.</span></div>
                 <button type="button" class="btn btn-sm btn-outline-warning" data-action="fix" data-server="${escapeHtml(entry.server.server_id)}"${busy ? ' disabled' : ''}>Review &amp; fix</button>
             </div>`;
         }).join('');
@@ -191,7 +191,7 @@
 
     function renderCell(server, lib, feature) {
         const cell = lib.cells && lib.cells[feature];
-        if (!cell) return '<span class="lh-na">–</span>';
+        if (!cell) return '<span class="lh-na">—</span>';
         const reason = escapeHtml(cell.reason || '');
         if (cell.state === 'off') {
             return `<span class="lh-chip lh-chip-muted">${reason || 'Off for this library'}</span> <a class="lh-link" href="/servers">Change in Servers</a>`;
@@ -209,7 +209,7 @@
         }
 
         const total = cell.total || 0;
-        if (!total) return '<span class="lh-na">–</span>';
+        if (!total) return '<span class="lh-na">—</span>';
         const donePct = total ? (cell.done / total) * 100 : 0;
         const nonePct = total ? ((cell.nothing_found + (cell.cant_do || 0)) / total) * 100 : 0;
         const head = cell.todo > 0
@@ -236,7 +236,7 @@
             ? cellButton(server, lib, feature, `${n(cell.not_showing)} not showing in Plex`, true, 'lh-warn-note')
             : '';
         const waiting = feature === 'previews' && server.type === 'plex' && cell.waiting > 0
-            ? `<span class="lh-note" title="Plex runs some of its jobs as a scheduled task, so the app asks Plex to show these during Plex's maintenance window. Nothing to fix."><i class="bi bi-moon-stars"></i> ${n(cell.waiting)} show in Plex after its maintenance window</span>`
+            ? `<span class="lh-note" title="Plex shows these during its maintenance window. Nothing to fix."><i class="bi bi-moon-stars"></i> ${n(cell.waiting)} show in Plex after its maintenance window</span>`
             : '';
         return `${head}${bar}${noteHtml}${waiting}${warn}`;
     }
@@ -263,7 +263,7 @@
         return features.map(function (f) {
             if (merge && f === 'credits') return '';
             const span = merge && f === 'intro' ? ' colspan="2"' : '';
-            const label = merge && f === 'intro' ? 'Intro &amp; credits' : FEATURE_LABEL[f];
+            const label = merge && f === 'intro' ? 'Intro &amp; Credits' : FEATURE_LABEL[f];
             return `<td data-label="${label}"${span}><div class="lh-cell">${renderCell(server, lib, f)}</div></td>`;
         }).join('');
     }
@@ -338,8 +338,8 @@
             openPendingFix();
             setHtml('lhPollNote', '');
         } catch (err) {
-            console.error('Library health refresh failed', err);
-            setHtml('lhPollNote', '<p class="lh-note mb-0" role="status">Couldn\'t refresh — retrying.</p>');
+            console.error('Library Health refresh failed', err);
+            setHtml('lhPollNote', '<p class="lh-note mb-0" role="status">Couldn\'t refresh. Retrying.</p>');
         } finally {
             state.inFlight = false;
         }
@@ -360,7 +360,7 @@
         try {
             await request('POST', '/api/library-health/check');
         } catch (err) {
-            toast('Error', err.message, 'danger');
+            showFailure('start the check', err);
         }
         refresh();
     }
@@ -369,7 +369,7 @@
         try {
             await request('POST', '/api/library-health/cancel');
         } catch (err) {
-            toast('Error', err.message, 'danger');
+            showFailure('cancel the check', err);
         }
         refresh();
     }
@@ -385,9 +385,9 @@
         const rows = notShowingByLibrary(server);
         const total = rows.reduce(function (sum, row) { return sum + row.count; }, 0);
         $('lhFixTitle').textContent = `Ask Plex to show ${n(total)} previews`;
-        $('lhFixBody').innerHTML = `<p>These previews are already made. Plex only starts showing a preview after it re-reads the video, and it hasn't re-read these. This asks Plex to re-read each one. No previews are made again. Plex will also start any of its jobs set to "As a scheduled task" (like intro detection or loudness) on these files now. A re-read clears chapter thumbnails, so if those are on, a preview job adds them back afterwards.</p>
+        $('lhFixBody').innerHTML = `<p>These previews are already made. Plex shows a preview only after it re-reads the video. This asks Plex to re-read each one. No previews are made again. Plex will also start any of its jobs set to "As a scheduled task" (like intro detection or loudness) on these files now. A re-read clears chapter thumbnails, so if those are on, a preview job adds them back afterwards.</p>
             <dl class="lh-kv">${rows.map(function (row) { return `<dt>${escapeHtml(row.name)}</dt><dd>${n(row.count)}</dd>`; }).join('')}</dl>
-            <p class="mb-0">Plex re-reads one video at a time and can take a few seconds each, so thousands take hours. It runs in the background; you can cancel it on this page.</p>`;
+            <p class="mb-0">Plex re-reads one video at a time, a few seconds each, so thousands take hours. It runs in the background. Cancel it on this page.</p>`;
         const start = $('lhFixStart');
         start.dataset.server = serverId;
         start.disabled = false;
@@ -415,7 +415,7 @@
             refresh();
         } catch (err) {
             start.disabled = false;
-            toast('Error', err.message, 'danger');
+            showFailure('start the re-read', err);
         }
     }
 
@@ -456,7 +456,7 @@
             $('lhFilesCount').textContent = `${n(res.total)} ${res.total === 1 ? 'file' : 'files'}`;
             $('lhFilesMore').hidden = f.shown >= res.total;
         } catch (err) {
-            if (seq === state.filesSeq) toast('Error', err.message, 'danger');
+            if (seq === state.filesSeq) showFailure('read the file list', err);
         }
     }
 
@@ -495,7 +495,7 @@
         $('lhFilesList').innerHTML = '';
         $('lhFilesMore').hidden = true;
         $('lhFilesNote').textContent = notShowing
-            ? 'These previews are already made, but Plex is not showing them yet. Use "Review & fix" on the page to ask Plex to re-read them.'
+            ? 'Plex is not showing these previews yet. Use Review & fix on the page to ask Plex to re-read them.'
             : 'The list comes from the last check. The job skips files that are already done.';
         resetFilesFooter();
         modalFor('lhFilesModal').show();
@@ -507,7 +507,7 @@
         const what = jobTarget(f) === 'library' ? f.libraryName : `${n(f.todo)} files in ${f.libraryName}`;
         const markers = f.feature === 'intro' || f.feature === 'credits';
         $('lhFilesConfirmText').textContent = markers
-            ? `Find intros & credits for ${what}?`
+            ? `Start an Intro & Credits job for ${what}?`
             : `Start a ${JOB_LABEL[f.feature]} job for ${what}?`;
         $('lhFilesConfirmText').hidden = false;
         $('lhFilesBack').hidden = false;
@@ -545,7 +545,7 @@
             if (!byLibrary && !paths.length) {
                 start.disabled = false;
                 resetFilesFooter();
-                toast('Nothing to start', 'Nothing left to do here — run Check now.', 'warning');
+                toast('Nothing to start', 'Nothing left to do. Run Check now to refresh.', 'warning');
                 refresh();
                 return;
             }
@@ -563,7 +563,7 @@
             toast('Job started', 'See the Dashboard for progress.', 'success');
         } catch (err) {
             start.disabled = false;
-            toast('Error', err.message, 'danger');
+            showFailure('start the job', err);
         }
     }
 

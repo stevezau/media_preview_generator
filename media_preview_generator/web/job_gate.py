@@ -7,7 +7,7 @@ decide how much runs at once.
 
 The gate sits between ``job_runner._start_job_async``'s daemon-thread spawn and the work that enumerates files.
 Jobs that can't acquire stay in ``JobStatus.PENDING`` with a visible
-``current_item="Queued — waiting to start (X of 3 jobs starting up)"`` until a peer has submitted its files.
+``current_item="Queued: waiting to start (X of 3 jobs starting up)"`` until a peer has submitted its files.
 
 Design choices:
 
@@ -61,7 +61,7 @@ def format_wait_message(active: int) -> str:
     Returns:
         The message explaining the wait.
     """
-    return f"Queued — waiting to start ({active} of {STARTUP_SLOTS} jobs starting up)"
+    return f"Queued: waiting to start ({active} of {STARTUP_SLOTS} jobs starting up)"
 
 
 def release_slot(slot: dict, gate: JobGate) -> None:

@@ -1136,7 +1136,7 @@ class TestLoadConfig:
         assert config is not None
         assert config.gpu_threads == 0
         assert config.cpu_threads == 0
-        assert ("jobs will remain pending" in loguru_caplog.text) is warned
+        assert ("Jobs stay pending" in loguru_caplog.text) is warned
 
     @pytest.mark.parametrize("over", [0, 1], ids=["at-maximum", "one-above"])
     @patch("shutil.which")
@@ -2264,7 +2264,7 @@ class TestDockerHelp:
         """Ensure Docker help prints required guidance lines."""
         show_docker_help()
         logged_lines = [call.args[0] for call in mock_info.call_args_list]
-        assert any("Docker Environment Detected" in line for line in logged_lines)
+        assert any("Docker environment detected" in line for line in logged_lines)
         assert any("One-time seed environment variables" in line for line in logged_lines)
         assert any("Infrastructure environment variables" in line for line in logged_lines)
 
@@ -2331,14 +2331,14 @@ class TestWorkerGroupPeakWithinLoadConfigLimits:
 
         assert errors == []
 
-    @pytest.mark.parametrize(("cpu", "gpu", "fragment"), [(65, 0, "cpu_threads"), (0, 65, "gpu_threads")])
+    @pytest.mark.parametrize(("cpu", "gpu", "fragment"), [(65, 0, "CPU workers"), (0, 65, "GPU workers")])
     def test_rejects_above_the_group_maximum(self, cpu, gpu, fragment):
         from media_preview_generator.config.validation import _validate_thread_config
 
         errors: list[str] = []
         _validate_thread_config(gpu, cpu, 2, errors)
 
-        assert any(fragment in e and "0-64" in e for e in errors)
+        assert any(fragment in e and "between 0 and 64" in e for e in errors)
 
 
 class TestNfdPathMapping:

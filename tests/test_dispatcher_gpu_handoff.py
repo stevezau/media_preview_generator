@@ -276,7 +276,7 @@ class TestWaitMessage:
         tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
 
         assert dispatcher._node_wait(tracker) == (
-            "Waiting for another GPU — Quadro M1200 can't decode Dune Part Two (2024).mkv"
+            "Waiting for another GPU: Quadro M1200 can't decode Dune Part Two (2024).mkv"
         )
         pool.workers[1].allowed_job_types = frozenset({"previews"})
         assert dispatcher._node_wait(tracker) == ""
@@ -642,7 +642,7 @@ class TestClaimCost:
             tracker.item_queue.append(item)
             tracker.gpus_refused[item.canonical_path] = {f"gpu:{QUADRO}": "Quadro M1200"}
 
-        assert dispatcher._node_wait(tracker) == "Waiting for another GPU — Quadro M1200 can't decode 3 files"
+        assert dispatcher._node_wait(tracker) == "Waiting for another GPU: Quadro M1200 can't decode 3 files"
 
     def test_the_job_card_counts_waiting_files_while_others_run(self):
         pool = _pool("quadro", "intel")

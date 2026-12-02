@@ -106,7 +106,7 @@ def test_new_selection_wins_over_late_old_queue_response(held_queue, selection: 
 def test_failed_queue_read_releases_refresh_for_retry(held_queue) -> None:
     page, held = held_queue
     _fulfill_json(held[0], {"error": "Temporarily unavailable"}, status=503)
-    expect(page.locator("#jobQueue")).to_contain_text("Could not load the job queue")
+    expect(page.locator("#jobQueue")).to_contain_text("Couldn't load the job queue. Try again.")
     _emit(page, "connect", {})
     _wait_for_reads(page, held, 2)
     _answer(held[1], "recovered")

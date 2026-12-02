@@ -1169,13 +1169,19 @@ class TestTheAgentBlock:
         assert plex_db_role.agent_block()["capabilities"] == plex_db_role.CAPABILITIES
         assert plex_db_role.agent_block()["protocols"] == [1, 2]
 
-    def test_the_version_is_the_one_the_apps_update_messages_name(self):
+    def test_no_version_the_apps_update_messages_name_is_newer_than_this_build(self):
         from media_preview_generator.library_health.plex import LIBRARY_HEALTH_AGENT_VERSION
         from media_preview_generator.loudness.guard import LOUDNESS_AGENT_VERSION
 
-        # The app names these versions in "update the helper" messages; a build that ships the capabilities under
-        # another number would send people to the wrong image.
-        assert plex_db_role.AGENT_VERSION == LOUDNESS_AGENT_VERSION == LIBRARY_HEALTH_AGENT_VERSION
+        # The app names these versions in "update the helper" messages, so each must be a build that exists: the
+        # build that first shipped the feature, never newer than this one.
+        from media_preview_generator.markers.publishers.plex_db import NODE_FOR_PMS
+
+        named = [LOUDNESS_AGENT_VERSION, LIBRARY_HEALTH_AGENT_VERSION, *NODE_FOR_PMS.values()]
+        assert all(not plex_remote.agent_older_than(plex_db_role.AGENT_VERSION, v) for v in named)
+        assert (
+            plex_db_role.AGENT_VERSION in NODE_FOR_PMS.values() or plex_db_role.AGENT_VERSION == LOUDNESS_AGENT_VERSION
+        )
 
 
 class TestTheInfoBlock:

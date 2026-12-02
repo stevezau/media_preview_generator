@@ -35,6 +35,8 @@ from ..jobs import (
 from . import api
 from ._helpers import (
     MEDIA_ROOT,
+    PATH_OUTSIDE_MEDIA_ROOT,
+    SERVER_NOT_FOUND,
     _ensure_gpu_cache,
     _param_to_bool,
     _safe_resolve_within,
@@ -212,7 +214,7 @@ def api_login():
         start_signed_in_session()
         return jsonify({"success": True})
 
-    return jsonify({"success": False, "error": "Invalid token"}), 401
+    return jsonify({"success": False, "error": "Invalid access token"}), 401
 
 
 @api.route("/auth/logout", methods=["POST"])
@@ -255,9 +257,9 @@ def api_set_token():
             {
                 "success": False,
                 "error": (
-                    "The token is currently set by the WEB_AUTH_TOKEN environment variable. "
+                    "The access token is currently set by the WEB_AUTH_TOKEN environment variable. "
                     "Remove that variable from your docker-compose / docker run command and restart "
-                    "the container before setting a custom token from the UI."
+                    "the container before setting a custom access token from the UI."
                 ),
             }
         ), 409
@@ -267,9 +269,9 @@ def api_set_token():
     confirm_token = str(data.get("confirm_token") or "").strip()
 
     if not new_token:
-        return jsonify({"success": False, "error": "Token is required."}), 400
+        return jsonify({"success": False, "error": "Access token is required."}), 400
     if new_token != confirm_token:
-        return jsonify({"success": False, "error": "Tokens do not match."}), 400
+        return jsonify({"success": False, "error": "Access tokens do not match."}), 400
 
     result = set_auth_token(new_token)
     if not result.get("success"):
@@ -536,11 +538,11 @@ def get_jobs() -> Any:
     except Exception:
         logger.exception(
             "Could not load the jobs list for the dashboard. "
-            "The Jobs page will show empty until this is resolved — running jobs are unaffected. "
+            "The Jobs page will show empty until this is resolved: running jobs are unaffected. "
             "The traceback above identifies the cause; if it persists, please open a GitHub issue "
             "with these lines."
         )
-        return jsonify({"error": "Failed to retrieve jobs", "jobs": []}), 500
+        return jsonify({"error": "Couldn't load jobs", "jobs": []}), 500
 
 
 @api.route("/jobs/<job_id>")
@@ -809,7 +811,7 @@ def _config_unwritable_response():
     if health["writable"]:
         return None
     logger.error(
-        "Refusing to start a job — {} {}",
+        "Refusing to start a job: {} {}",
         health["detail"],
         health["hint"],
     )
@@ -873,7 +875,7 @@ def create_job() -> Any:
                 ids.append(library_id)
         for sid in ids_by_server:
             if not _resolve_server_context(sid)[0]:
-                return jsonify({"error": f"unknown server {sid!r}"}), 400
+                return jsonify({"error": SERVER_NOT_FOUND}), 400
         if len(ids_by_server) == 1:
             ((server_id, ids),) = ids_by_server.items()
             job = _create_scan_job(data, raw_config, [], server_id, ids, data.get("library_name", ""))
@@ -1002,7 +1004,7 @@ def create_manual_job() -> Any:
             continue
         resolved = _safe_resolve_within(path_str, MEDIA_ROOT)
         if resolved is None:
-            return jsonify({"error": f"Path is outside allowed media root: {path_str}"}), 400
+            return jsonify({"error": f"{PATH_OUTSIDE_MEDIA_ROOT} ({path_str})"}), 400
         resolved_paths.append(resolved)
 
     if not resolved_paths:
@@ -1140,7 +1142,7 @@ def media_search() -> Any:
         except Exception as exc:
             logger.warning(
                 "Media search on server {!r} failed ({}: {}). Other servers still return results; "
-                "verify this server's URL/credentials under Settings → Media Servers.",
+                "verify this server's URL/credentials on the Servers page.",
                 cfg.name,
                 type(exc).__name__,
                 exc,
@@ -1341,10 +1343,7 @@ def retry_now(job_id):
             jsonify(
                 {
                     "error": "No pending retry to fire",
-                    "hint": (
-                        "The chain may be terminal, cancelled, or currently mid-firing. "
-                        "Refresh the modal to see the latest state."
-                    ),
+                    "hint": ("This retry already ran, was cancelled, or is running now. Refresh to see its state."),
                 }
             ),
             409,
@@ -1361,7 +1360,7 @@ def retry_now(job_id):
     # countdown until then, so stop the countdown on the head now.
     job_manager.update_progress(job_id, current_item="Retrying now", retry_eta=None)
 
-    job_manager.add_log(job_id, "INFO - Retry forced by operator (Retry now)")
+    job_manager.add_log(job_id, "INFO - Retry started by you (Retry now)")
     return jsonify({"fired": True, "job_id": job_id, "retry_job_id": pending_child.id})
 
 
@@ -1399,8 +1398,8 @@ def fire_webhook_now(job_id):
                 {
                     "error": "No pending webhook batch to fire",
                     "hint": (
-                        "The batch may have already fired or the container restarted since the "
-                        "webhook arrived. Refresh the dashboard to see the latest state."
+                        "The batch may have already started, or the app restarted after the "
+                        "webhook arrived. Refresh the Dashboard to see its state."
                     ),
                 }
             ),
@@ -1412,7 +1411,7 @@ def fire_webhook_now(job_id):
         # cancel. Return 404 so the frontend re-fetches.
         return jsonify({"error": "Batch already fired"}), 404
 
-    job_manager.add_log(job_id, "INFO - Webhook batch fired by operator (Fire now)")
+    job_manager.add_log(job_id, "INFO - Webhook batch started by you (Fire now)")
     return jsonify({"fired": True, "job_id": job_id, "debounce_key": debounce_key}), 202
 
 
@@ -1990,11 +1989,11 @@ def get_worker_statuses():
     except Exception:
         logger.exception(
             "Could not load the worker statuses for the dashboard. "
-            "The 'Workers' panel will be empty until this is resolved — "
+            "The 'Workers' panel will be empty until this is resolved: "
             "actual job processing is unaffected. "
             "The traceback above identifies the cause."
         )
-        return jsonify({"error": "Failed to retrieve worker statuses", "workers": []}), 500
+        return jsonify({"error": "Couldn't load worker statuses", "workers": []}), 500
 
 
 def _get_dispatcher_worker_statuses():
@@ -2303,7 +2302,7 @@ def _clear_pause_all_for_rerun() -> bool:
         return False
     sm.processing_paused = False
     get_job_manager().emit_processing_paused_changed(sm.processing_paused)
-    logger.info("Manual processing pause cleared — user requested reprocess")
+    logger.info("Manual processing pause cleared: user requested reprocess")
     resume_running_and_drain_pending()
     return True
 
@@ -2363,8 +2362,8 @@ def get_job_stats():
     except Exception:
         logger.exception(
             "Could not compute job statistics for the dashboard. "
-            "The stat counters will show empty until this is resolved — "
+            "The stat counters will show empty until this is resolved: "
             "running jobs are unaffected. "
             "The traceback above identifies the cause."
         )
-        return jsonify({"error": "Failed to retrieve job statistics"}), 500
+        return jsonify({"error": "Couldn't load job statistics"}), 500

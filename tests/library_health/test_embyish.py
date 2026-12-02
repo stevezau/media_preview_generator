@@ -203,7 +203,7 @@ def test_items_without_path_or_excluded_are_skipped():
 def test_episode_title():
     raw = _item(1, SeriesName="Show", ParentIndexNumber=2, IndexNumber=3, Name="Pilot")
     result = _run(_cfg(markers={"enabled": False}), _Server([raw]))
-    assert result.todo[0].title == "Show – S02E03 – Pilot"
+    assert result.todo[0].title == "Show S02E03: Pilot"
 
 
 def test_listing_failure_gives_error_cells_for_that_library(monkeypatch):

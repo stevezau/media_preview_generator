@@ -82,7 +82,9 @@ def load_server_loudness(cfg: ServerConfig) -> ServerLoudnessSettings:
         if cfg.id not in _warned:
             _warned.add(cfg.id)
             logger.warning(
-                "Ignoring invalid loudness settings for server {!r} ({}); loudness is off there", cfg.name, err
+                "Ignoring invalid loudness settings for server {!r} ({}). Loudness analysis is off there.",
+                cfg.name,
+                err,
             )
         block = default_server_loudness()
     ids = block["library_ids"]

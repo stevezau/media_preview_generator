@@ -82,7 +82,7 @@ function Invoke-Elevated([string]$Command, [string]$LogFile) {
     }
     if ($process.ExitCode) {
         $why = if (Test-Path -LiteralPath $LogFile) { (Get-Content -Raw -LiteralPath $LogFile).Trim() } else { "" }
-        throw "The administrator step failed (exit $($process.ExitCode)). $why"
+        throw "The administrator step failed (exit $($process.ExitCode)). $why Run this again from a normal PowerShell window."
     }
 }
 
@@ -99,7 +99,7 @@ function Wait-TaskStopped {
         Start-Sleep -Milliseconds 500
     }
     # Its files would stay locked, and only Task Scheduler can stop it from here.
-    throw "The node's boot task didn't stop within 10 seconds, so nothing was changed. Run this again."
+    throw "The node's start-at-boot task didn't stop within 10 seconds, so nothing was changed. Run this again."
 }
 
 function Get-OwnNode {
@@ -115,7 +115,7 @@ if (-not $Source) {
         (Join-Path $PSScriptRoot "..\..\dist\PlexDbNode")
     )
     $Source = $candidates | Where-Object { Test-Path (Join-Path $_ "PlexDbNode.exe") } | Select-Object -First 1
-    if (-not $Source) { throw "No built PlexDbNode folder found; run build.ps1 first or pass -Source." }
+    if (-not $Source) { throw "Couldn't find the PlexDbNode folder. Run this script from the unzipped download, or pass -Source." }
 }
 $Source = (Resolve-Path $Source).Path
 # Windows lets only an administrator register a task that starts at boot with no stored password, and only for their
@@ -275,17 +275,17 @@ if ($BootTask) {
 }
 "  Address: http://${address}:$Port"
 if ($key) { "  Key:     $key" } else { "  Key:     see $(Join-Path $NodeDir 'node.json')" }
-"Paste both into the app: Settings -> Nodes -> Add node."
+"Paste both into the app: Settings > Nodes > Add node."
 if ($failure) {
     Write-Warning "The administrator step didn't run: $failure"
     if ($AtStartup -and -not $KeptTask) {
         Write-Warning "The node starts at logon instead of at boot. Run this again to retry."
     }
     if ($KeptTask -and -not $AtStartup) {
-        Write-Warning "It still starts at boot: its boot task is still there. Run this again to switch to logon."
+        Write-Warning "It still starts at boot: its start-at-boot task is still there. Run this again to switch to logon."
     }
     if ($HadTask -and -not $KeptTask -and -not $AtStartup) {
-        Write-Warning "Its boot task may still be there. Run this again to retry."
+        Write-Warning "Its start-at-boot task may still be there. Run this again to retry."
     }
     if ($AddFirewallRule -and -not (Test-FirewallRule)) { Write-Warning "No firewall rule was added." }
     exit 1

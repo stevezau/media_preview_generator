@@ -106,7 +106,7 @@ def _open(page: Page, native_server):
         page.locator('#editServerModal [data-bs-target="#edit-tab-health"]').click()
     expect(page.locator("#edit-tab-health")).to_have_css("opacity", "1")
     body = page.locator("#editReadinessBody")
-    expect(body).to_contain_text("Plex also analyses loudness")
+    expect(body).to_contain_text("Plex also analyzes loudness")
     body.locator("details").evaluate_all("els => els.forEach(el => { el.open = true; })")
     return body
 
@@ -115,13 +115,13 @@ def _open(page: Page, native_server):
 def test_native_schedule_is_recommended_off(page: Page, native_server, mode, description):
     native_server.mode = mode
     body = _open(page, native_server)
-    row = body.locator("details[data-tier='recommended'] .rd-row", has_text="Plex also analyses loudness").first
+    row = body.locator("details[data-tier='recommended'] .rd-row", has_text="Plex also analyzes loudness").first
     expect(row).to_contain_text(description)
     expect(row).to_contain_text("Recommended")
     expect(row).to_contain_text("repeating this app's work")
     expect(row).not_to_contain_text("override")
     expect(row.get_by_role("button", name="Set to Never", exact=True)).to_be_visible()
-    expect(page.locator("#editReadinessBadge")).to_have_text("recommendations")
+    expect(page.locator("#editReadinessBadge")).to_have_text("Recommended")
     assert native_server.puts == []
 
 
@@ -152,7 +152,7 @@ def test_writer_becoming_unready_after_dialog_open_reports_failure_without_put(p
     body.get_by_role("button", name="Set to Never", exact=True).click()
     (native_server.db.folder / "Preferences.xml").unlink()
     page.locator("#readinessConfirmSubmit").click()
-    error = page.locator(".toast", has_text="Action failed")
+    error = page.locator(".toast", has_text="Couldn't apply the change")
     expect(error).to_be_visible()
     expect(error).to_contain_text("Cannot prove")
     expect(body.get_by_role("button", name="Set to Never", exact=True)).to_be_enabled()
@@ -222,5 +222,5 @@ def test_cpu_capacity_removed_after_confirmation_open_is_rechecked(page: Page, n
     body.get_by_role("button", name="Set to Never", exact=True).click()
     get_settings_manager().update_worker_groups([])
     page.locator("#readinessConfirmSubmit").click()
-    expect(page.locator(".toast", has_text="Action failed")).to_contain_text("CPU")
+    expect(page.locator(".toast", has_text="Couldn't apply the change")).to_contain_text("CPU")
     assert native_server.puts == [] and native_server.mode == "scheduled"

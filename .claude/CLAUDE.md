@@ -137,6 +137,11 @@ media_preview_generator/
 - **Docker awareness**: Check `utils.is_docker_environment()` for container-specific behavior.
 - **Lab servers for proofs**: see `docs/design/lab-servers.md` (stop, never remove).
 
+## Writing
+
+Every word a user reads (README, docs site, app UI, API and job-log text, release notes) follows
+`.claude/rules/writing.md`, including its glossary. `python scripts/check_prose.py` runs in CI.
+
 ## Security
 
 - Never log Plex tokens. Tokens come via `PLEX_TOKEN` env var.

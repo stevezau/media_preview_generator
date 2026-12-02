@@ -283,7 +283,7 @@ class JellyfinMarkerPublisher(MarkerPublisher):
             state = self._server.get_bridge_marker_state(item_id)
             if state is not None and state.get("stale"):
                 return PublishError(
-                    "Jellyfin sees a different file size for this item than the analysed file; markers stored but "
+                    "Jellyfin sees a different file size for this item than the analyzed file; markers stored but "
                     "not shown"
                 )
             if state is not None:

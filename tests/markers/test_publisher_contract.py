@@ -810,7 +810,7 @@ def test_a_publish_waits_out_another_program_holding_plex_s_database_past_the_ol
 
 @pytest.mark.parametrize(
     ("retried", "then"),
-    [(True, "this job tries again in a few minutes"), (False, "trying again on the next run")],
+    [(True, "this job tries again in a few minutes"), (False, "trying again on the next job")],
     ids=["job-retries-it", "no-retry-follows"],
 )
 def test_a_publish_plex_s_busy_database_refuses_fails_with_the_cause_and_its_retry_writes_it(

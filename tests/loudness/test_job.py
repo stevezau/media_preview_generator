@@ -104,7 +104,7 @@ def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, me
     assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, "Extras aren't analysed for loudness")
     assert [(row["server_id"], row["status"]) for row in outcome.publisher_rows] == [("plex1", job.SKIPPED)]
     # The job log names each file as it happens: a skipped extra wrote no line at all.
-    write_line.assert_called_once_with(f"{job.display_name(str(local))}: extras aren't analysed for loudness")
+    write_line.assert_called_once_with(f"{job.display_name(str(local))}: extras aren't analyzed for loudness")
     assert job.SKIPPED in job.OUTCOME_KEYS
     # Neither a success nor a failure: a job of nothing else completes without an error or a warning.
     assert job._completion({job.SKIPPED: 2}, []) == (0, None)
@@ -191,7 +191,7 @@ def test_an_extras_refusal_from_a_plex_database_node_keeps_its_type():
     from media_preview_generator.loudness.plex_db import PLEX_TYPE_EXTRA, NotAnalysedError
     from media_preview_generator.markers.publishers import plex_remote
 
-    sent = NotAnalysedError("trailers and other extras aren't analysed", plex_type=PLEX_TYPE_EXTRA)
+    sent = NotAnalysedError("trailers and other extras aren't analyzed", plex_type=PLEX_TYPE_EXTRA)
     error = plex_remote.error_from_json(plex_remote.error_to_json(sent))
     assert type(error) is NotAnalysedError and (error.plex_type, str(error)) == (PLEX_TYPE_EXTRA, str(sent))
 
@@ -200,7 +200,7 @@ def test_every_outcome_a_job_records_is_in_the_references_table():
     # A script keyed on docs/reference.md's "File outcomes" table needs a meaning for every value a job can record.
     reference = Path(job.__file__).resolve().parents[2] / "docs" / "reference.md"
     text = reference.read_text(encoding="utf-8")
-    table = text.split("loudness worker is free. File outcomes:", 1)[1].split("### Plex loudness Endpoints", 1)[0]
+    table = text.split("File outcomes:", 1)[1].split("### Plex loudness endpoints", 1)[0]
     assert [key for key in job.OUTCOME_KEYS if f"| `{key}` |" not in table] == []
 
 
@@ -292,7 +292,7 @@ def test_worker_analyses_each_stream_once_and_writes_it(ctx, db, media):  # noqa
     assert [c.kwargs["codec"] for c in run.call_args_list] == ["aac", "aac"]  # picks the decoder settings
     assert outcome.outcome_key == job.WRITTEN
     row = outcome.publisher_rows[0]
-    assert row["status"] == job.WRITTEN and row["message"] == "2 stream(s), item marked analysed"
+    assert row["status"] == job.WRITTEN and row["message"] == "2 stream(s), item marked analyzed"
     assert all(json.loads(v)["ln:loudness"] == "-23.23" for v in _streams(db).values())
     # Done now: the next check never reaches a worker.
     assert job.check_item(_item(media), ctx=ctx).outcome_key == job.UP_TO_DATE
@@ -468,7 +468,7 @@ def test_a_file_analysed_but_its_item_unmarked_is_marked_without_analysing_again
     run.assert_not_called()
     assert outcome.outcome_key == job.UP_TO_DATE
     assert outcome.publisher_rows[0]["status"] == job.UP_TO_DATE
-    assert outcome.publisher_rows[0]["message"] == "Existing loudness reused; item marked analysed"
+    assert outcome.publisher_rows[0]["message"] == "Existing loudness reused; item marked analyzed"
     assert job.check_item(_item(media), ctx=ctx).outcome_key == job.UP_TO_DATE
 
 

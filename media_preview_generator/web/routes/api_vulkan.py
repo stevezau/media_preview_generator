@@ -101,7 +101,7 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
             current_caps,
         )
         body = (
-            f"<strong>Your GPU:</strong> {nvidia_name_esc}"
+            f"Your GPU: {nvidia_name_esc}"
             "<br><br>"
             "Your NVIDIA card is working for video decoding, but "
             "the container was started <strong>without the "
@@ -117,23 +117,22 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
             f"<code>NVIDIA_DRIVER_CAPABILITIES={html_escape.escape(current_caps)}</code>"
             "</div>"
             "<br>"
-            '<span class="small"><strong>Fix</strong> — change '
+            '<span class="small">Fix: change '
             "<code>NVIDIA_DRIVER_CAPABILITIES</code> to "
             "<code>all</code> and restart the container:</span>"
             '<ul class="small mb-0 mt-1">'
-            "<li><strong>Docker run:</strong> add "
+            "<li>Docker run: add "
             "<code>-e NVIDIA_DRIVER_CAPABILITIES=all</code></li>"
-            "<li><strong>Docker Compose:</strong> under "
+            "<li>Docker Compose: under "
             "<code>environment:</code>, add "
             "<code>- NVIDIA_DRIVER_CAPABILITIES=all</code></li>"
-            "<li><strong>Unraid:</strong> set "
+            "<li>Unraid: set "
             "<em>NVIDIA Driver Capabilities</em> to <code>all</code> "
             "in the template</li>"
             "</ul>"
             '<div class="small mt-2">This is the single most common '
-            "cause of this warning on pure-NVIDIA hosts and will "
-            "almost certainly fix it. After the restart those "
-            "thumbnails come out with the right colours.</div>"
+            "cause of this warning on NVIDIA-only hosts. After the "
+            "restart those previews come out with the right colors.</div>"
         )
     elif cause == "nvidia_graphics_libs_missing":
         # Case A1b (issue #419): graphics is asked for, CUDA works, but not one graphics file arrived — not the
@@ -144,22 +143,22 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
             nvidia_name,
         )
         body = (
-            f"<strong>Your GPU:</strong> {nvidia_name_esc}"
+            f"Your GPU: {nvidia_name_esc}"
             "<br><br>"
             "<code>NVIDIA_DRIVER_CAPABILITIES</code> asks for graphics and CUDA works, but none of NVIDIA's "
             "graphics driver files (<code>libGLX_nvidia.so</code>, <code>libEGL_nvidia.so</code>, "
             "<code>libnvidia-glvkspirv.so</code>) reached the container, so there is no NVIDIA Vulkan "
             "driver to use."
             "<br><br>"
-            '<span class="small"><strong>Fix:</strong> look for those files on the host (not in this '
+            '<span class="small">Fix: look for those files on the host (not in this '
             "container):</span>"
             "<div class=\"small mt-1\"><code>find / -xdev -name 'libGLX_nvidia.so*' 2&gt;/dev/null</code></div>"
             '<ul class="small mb-0 mt-1">'
-            "<li><strong>It finds them:</strong> the host's NVIDIA container setup isn't passing them in. "
+            "<li>It finds them: the host's NVIDIA container setup isn't passing them in. "
             "Mount them into the container yourself; "
             f'<a href="{NVIDIA_GRAPHICS_FILES_DOCS}" target="_blank" rel="noopener">this guide</a> '
-            "has the lines to add. It's also worth telling whoever provides your NVIDIA driver package.</li>"
-            "<li><strong>It finds nothing:</strong> the host's NVIDIA driver was installed without its graphics "
+            "has the lines to add.</li>"
+            "<li>It finds nothing: the host's NVIDIA driver was installed without its graphics "
             "part. Install the full driver.</li>"
             "</ul>"
         )
@@ -174,14 +173,14 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
         )
         regression = (
             "a known regression on NVIDIA driver versions "
-            "<strong>570.x – 579.x</strong> where the ICD is not "
+            "570.x to 579.x where the ICD is not "
             "injected into containers "
             '(<a href="https://github.com/NVIDIA/nvidia-container-toolkit/issues/1041" '
             'target="_blank" rel="noopener">'
             "nvidia-container-toolkit#1041</a>). "
-            "<strong>Fix:</strong> upgrade your host NVIDIA driver "
-            "to <strong>580 or newer</strong>, or downgrade to "
-            "<strong>550</strong>."
+            "Fix: upgrade your host NVIDIA driver "
+            "to 580 or newer, or downgrade to "
+            "550."
         )
         cdi = (
             "your NVIDIA runtime is using the CDI mode and its CDI "
@@ -195,9 +194,9 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
         )
         if driver_version and not _in_icd_regression_range(driver_version):
             causes = (
-                f'<span class="small"><strong>Likely cause:</strong> {cdi}</span>'
+                f'<span class="small">Likely cause: {cdi}</span>'
                 f'<div class="small mt-2">Detected host NVIDIA driver: '
-                f"<code>{html_escape.escape(driver_version)}</code> (not one of the 570.x–579.x versions "
+                f"<code>{html_escape.escape(driver_version)}</code> (not one of the 570.x to 579.x versions "
                 "that leave the file out).</div>"
             )
         else:
@@ -209,12 +208,12 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
                     "regression.</div>"
                 )
             causes = (
-                f'<span class="small"><strong>Most likely cause:</strong> {regression}</span>'
-                f'<br><br><span class="small"><strong>Less likely cause:</strong> if {cdi}</span>'
+                f'<span class="small">Most likely cause: {regression}</span>'
+                f'<br><br><span class="small">Less likely cause: if {cdi}</span>'
                 f"{driver_line}"
             )
         body = (
-            f"<strong>Your GPU:</strong> {nvidia_name_esc}"
+            f"Your GPU: {nvidia_name_esc}"
             "<br><br>"
             "<code>NVIDIA_DRIVER_CAPABILITIES</code> looks correct, "
             "but the NVIDIA Vulkan ICD file "
@@ -233,17 +232,17 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
             nvidia_name,
         )
         body = (
-            f"<strong>Your GPU:</strong> {nvidia_name_esc}"
+            f"Your GPU: {nvidia_name_esc}"
             "<br><br>"
             "Your NVIDIA Vulkan driver file is present (found at "
             f"<code>{html_escape.escape(diag['nvidia_icd_json_path'])}</code>) "
-            "but a required supporting library — "
-            "<code>libnvidia-glvkspirv.so</code> — is not. The ICD "
+            "but a required supporting library, "
+            "<code>libnvidia-glvkspirv.so</code>, is not. The ICD "
             "loads and then immediately fails to resolve its own "
             "dependencies, so the loader discards it and falls back "
             "to software rendering."
             "<br><br>"
-            '<span class="small"><strong>Root cause:</strong> a '
+            '<span class="small">Root cause: a '
             "known NVIDIA Container Toolkit bug where the CDI "
             "manifest only lists the ICD JSON, not the library it "
             "depends on "
@@ -251,14 +250,14 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
             'target="_blank" rel="noopener">'
             "nvidia-container-toolkit#1559</a>).</span>"
             "<br><br>"
-            '<span class="small"><strong>Fix:</strong></span>'
+            '<span class="small">Fix:</span>'
             '<ul class="small mb-0 mt-1">'
-            "<li><strong>Quick fix:</strong> switch your NVIDIA "
+            "<li>Quick fix: switch your NVIDIA "
             "runtime to legacy mode by editing "
             "<code>/etc/nvidia-container-runtime/config.toml</code> "
             'on the host and setting <code>mode = "legacy"</code>, '
             "then restart the container.</li>"
-            "<li><strong>Or:</strong> regenerate the CDI manifest "
+            "<li>Or: regenerate the CDI manifest "
             "with <code>sudo nvidia-ctk cdi generate --output=/etc/cdi/nvidia.yaml</code> "
             "after upgrading to a toolkit version that includes the "
             "fix.</li>"
@@ -269,10 +268,10 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
         # loader still rejected the ICD. This is the "please file
         # an issue with diagnostics" path.
         body = (
-            f"<strong>Your GPU:</strong> {nvidia_name_esc}"
+            f"Your GPU: {nvidia_name_esc}"
             "<br><br>"
             "All the usual NVIDIA container requirements are "
-            "satisfied &mdash; the <code>graphics</code> capability "
+            "satisfied: the <code>graphics</code> capability "
             "is set, the NVIDIA Vulkan ICD file is present at "
             f"<code>{html_escape.escape(diag['nvidia_icd_json_path'] or '(unknown)')}</code>, "
             "and <code>libnvidia-glvkspirv.so</code> is reachable. "
@@ -341,7 +340,7 @@ def _get_vulkan_info() -> dict:
         logger.warning(
             "Dolby Vision warning: could not list detected GPUs while building the diagnostic message "
             "({}: {}). The warning will still be shown but won't include your GPU model name. "
-            "This is cosmetic only — your GPU detection itself isn't affected.",
+            "This is cosmetic only: your GPU detection itself isn't affected.",
             type(exc).__name__,
             exc,
         )
@@ -377,21 +376,20 @@ def _get_vulkan_info() -> dict:
     )
 
     header = (
-        "When this app creates thumbnails for <strong>Dolby Vision "
-        "Profile 5</strong> content, it uses the GPU to tone map them "
-        "(convert the HDR picture to normal colours and brightness). Your container "
+        "Dolby Vision Profile 5 previews need the GPU to tone map them "
+        "(convert the HDR picture to normal colors and brightness). Your container "
         "does not have a working hardware Vulkan driver for this step, so "
-        "those thumbnails are made without tone mapping and come out "
-        "with the <strong>wrong colours</strong>, a green and purple tint."
+        "those previews are made without tone mapping and come out "
+        "with a green and purple tint."
         "<br><br>"
         "All other content (standard video, HDR10, Dolby Vision Profile "
         "7 and 8) is not affected."
         "<br><br>"
     )
     footer = (
-        '<div class="small text-muted mt-2">You can safely dismiss this '
+        '<div class="small text-muted mt-2">You can dismiss this '
         "warning if you have no Dolby Vision Profile 5 content, or if tinted "
-        "thumbnails on those titles don't bother you.</div>"
+        "previews on those titles don't bother you.</div>"
     )
 
     # Pure-NVIDIA takes precedence over dri_mapped: mounting /dev/dri on
@@ -409,11 +407,11 @@ def _get_vulkan_info() -> dict:
             logger.warning(
                 "Dolby Vision Profile 5 warning: your NVIDIA driver looks correctly installed in this "
                 "container ({!r}, all toolkit checks pass), but the Vulkan loader still rejected it. "
-                "This is rare — please open a GitHub issue and include the diagnostic bundle from "
-                "Settings → Processing Options → GPU device tuning ('Copy diagnostic bundle', or GET "
+                "This is rare: please open a GitHub issue and include the diagnostic bundle from "
+                "Settings → Processing options → GPU device tuning ('Copy diagnostic bundle', or GET "
                 "/api/system/vulkan/debug). "
-                "Until then, Dolby Vision Profile 5 thumbnails have the wrong colours (no tone mapping); "
-                "all other thumbnails are unaffected.",
+                "Until then, Dolby Vision Profile 5 previews have the wrong colors (no tone mapping); "
+                "all other previews are unaffected.",
                 nvidia_name,
             )
         body = _nvidia_body_html(cause, diag, nvidia_name)
@@ -426,7 +424,7 @@ def _get_vulkan_info() -> dict:
             mesa_name,
         )
         body = (
-            f"<strong>Your GPUs:</strong> "
+            f"Your GPUs: "
             f"{html_escape.escape(nvidia_name)} and "
             f"{html_escape.escape(mesa_name)}"
             "<br><br>"
@@ -434,43 +432,43 @@ def _get_vulkan_info() -> dict:
             "step, but the container can't reach it because the "
             "<code>/dev/dri</code> render node isn't forwarded. NVIDIA's "
             "own rendering driver can't be used due to a separate "
-            "version-mismatch issue, so those thumbnails skip tone "
+            "version-mismatch issue, so those previews skip tone "
             "mapping."
             "<br><br>"
-            '<span class="small"><strong>Fix</strong> — add this to '
+            '<span class="small">Fix: add this to '
             "your Docker configuration and restart the container:</span>"
             '<ul class="small mb-0 mt-1">'
-            "<li><strong>Docker run:</strong> add "
+            "<li>Docker run: add "
             "<code>--device /dev/dri:/dev/dri</code></li>"
-            "<li><strong>Docker Compose:</strong> add "
+            "<li>Docker Compose: add "
             "<code>devices: [&quot;/dev/dri:/dev/dri&quot;]</code> "
             "under the service</li>"
             "</ul>"
-            '<div class="small mt-2">After the restart, those thumbnails '
-            "come out with the right colours. Your NVIDIA card keeps handling "
-            "video decoding &mdash; the two paths are independent.</div>"
+            '<div class="small mt-2">After the restart, those previews '
+            "come out with the right colors. Your NVIDIA card keeps handling "
+            "video decoding either way.</div>"
         )
     elif has_mesa_vendor and not has_nvidia and not dri_mapped:
         # Intel/AMD only, no render node: straight mount fix.
         logger.debug("Vulkan warning: selected Case C (Mesa only, /dev/dri not mapped) for {!r}", mesa_name)
         body = (
-            f"<strong>Your GPU:</strong> {html_escape.escape(mesa_name)}"
+            f"Your GPU: {html_escape.escape(mesa_name)}"
             "<br><br>"
             "Your GPU can handle the rendering step, but the container "
             "can't reach it because the <code>/dev/dri</code> render "
             "node isn't forwarded."
             "<br><br>"
-            '<span class="small"><strong>Fix</strong> — add this to '
+            '<span class="small">Fix: add this to '
             "your Docker configuration and restart the container:</span>"
             '<ul class="small mb-0 mt-1">'
-            "<li><strong>Docker run:</strong> add "
+            "<li>Docker run: add "
             "<code>--device /dev/dri:/dev/dri</code></li>"
-            "<li><strong>Docker Compose:</strong> add "
+            "<li>Docker Compose: add "
             "<code>devices: [&quot;/dev/dri:/dev/dri&quot;]</code> "
             "under the service</li>"
             "</ul>"
-            '<div class="small mt-2">After the restart, those thumbnails '
-            "come out with the right colours.</div>"
+            '<div class="small mt-2">After the restart, those previews '
+            "come out with the right colors.</div>"
         )
     elif has_mesa_vendor and dri_mapped:
         # Intel/AMD (with or without NVIDIA) already has /dev/dri but
@@ -482,7 +480,7 @@ def _get_vulkan_info() -> dict:
         )
         detected = all_names_escaped or "a GPU"
         body = (
-            f"<strong>Your GPUs:</strong> {detected}"
+            f"Your GPUs: {detected}"
             "<br><br>"
             "The <code>/dev/dri</code> render node is already forwarded "
             "to the container, but the GPU rendering check still "
@@ -490,7 +488,7 @@ def _get_vulkan_info() -> dict:
             '<ul class="small mb-0 mt-1">'
             "<li><strong>Your host's GPU drivers are missing or "
             "broken.</strong> Run <code>vainfo</code> on the host "
-            "(outside the container) &mdash; if it does not list your "
+            "(outside the container). If it does not list your "
             "GPU, install or fix the host's Mesa drivers.</li>"
             "<li><strong>Render node permissions don't match the "
             "container user.</strong> Run "
@@ -506,7 +504,7 @@ def _get_vulkan_info() -> dict:
         body = (
             f"{html_escape.escape(NVIDIA_DRIVER_MISSING_WHY)}"
             "<br><br>"
-            '<span class="small"><strong>Fix:</strong> '
+            '<span class="small">Fix: '
             f"{html_escape.escape(NVIDIA_DRIVER_MISSING_FIX)}</span>"
         )
     else:
@@ -520,9 +518,9 @@ def _get_vulkan_info() -> dict:
             "drivers installed, and that the GPU is forwarded to the "
             "container:"
             '<ul class="small mb-0 mt-1">'
-            "<li><strong>Intel or AMD:</strong> "
+            "<li>Intel or AMD: "
             "<code>--device /dev/dri:/dev/dri</code></li>"
-            "<li><strong>NVIDIA:</strong> "
+            "<li>NVIDIA: "
             "<code>--runtime=nvidia --gpus all</code></li>"
             "</ul>"
         )
@@ -568,11 +566,9 @@ def _credits_text_lines() -> list[str]:
 
 
 @api.route("/system/vulkan")
+@setup_or_auth_required
 def get_vulkan():
-    """Return container Vulkan device info and warn if misconfigured for DV5.
-
-    No authentication required — Vulkan device info is not sensitive.
-    """
+    """Return container Vulkan device info and warn if misconfigured for DV5."""
     return jsonify(_get_vulkan_info())
 
 
@@ -612,7 +608,7 @@ def get_vulkan_debug():
         "=== media_preview_generator Vulkan diagnostic bundle ===",
         "",
         "Use this block when reporting a GPU that can't use Vulkan (credits text read on the CPU, or Dolby Vision",
-        "Profile 5 thumbnails with the wrong colours).",
+        "Profile 5 previews with the wrong colors).",
         "It captures the app's view of your container's Vulkan state,",
         "plus the full VK_LOADER_DEBUG=all trace (if one was captured).",
         "",
@@ -620,7 +616,7 @@ def get_vulkan_debug():
         f"device:      {device_info.device}",
         f"is_software: {device_info.is_software}",
         "",
-        "--- Detected GPUs (from gpu_detection cache) ---",
+        "--- Detected GPUs (from the last GPU scan) ---",
         *gpu_lines,
         "",
         "--- Host ---",
@@ -650,23 +646,23 @@ def get_vulkan_debug():
     ]
     if env_overrides:
         bundle_lines.append(
-            "  (populated by the Strategy-2 VK_DRIVER_FILES retry; these"
+            "  (populated by the VK_DRIVER_FILES retry; these"
             " env vars are injected into the FFmpeg libplacebo subprocess)"
         )
         for k, v in env_overrides.items():
             bundle_lines.append(f"  {k}={v}")
     else:
-        bundle_lines.append("  (none — the default probe found a working Vulkan device, or the retry did not succeed)")
+        bundle_lines.append("  (none: the default probe found a working Vulkan device, or the retry did not succeed)")
     bundle_lines.append("")
 
     bundle_lines.append("--- VK_LOADER_DEBUG=all capture ---")
     if debug_buffer:
-        bundle_lines.append(f"(last {len(debug_buffer)} bytes of ffmpeg stderr from the Strategy-3 diagnostic probe)")
+        bundle_lines.append(f"(last {len(debug_buffer)} bytes of ffmpeg stderr from the diagnostic probe)")
         bundle_lines.append("")
         bundle_lines.append(debug_buffer)
     else:
         bundle_lines.append(
-            "(empty — no diagnostic probe was run; Vulkan either worked"
+            "(empty: no diagnostic probe was run; Vulkan either worked"
             " on the default or retry strategy, or Vulkan is unavailable"
             " in this FFmpeg build)"
         )

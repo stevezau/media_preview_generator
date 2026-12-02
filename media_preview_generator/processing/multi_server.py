@@ -72,6 +72,7 @@ from ..servers.plex_scheduled_jobs import (
     window_open,
     window_text,
 )
+from ..utils import JOB_CONTINUES
 from . import plex_held_rereads
 from .frame_cache import get_frame_cache
 from .generator import (
@@ -252,10 +253,9 @@ def _adapter_for_server(
         plex_config_folder = str(output.get("plex_config_folder") or "")
         if not plex_config_folder:
             logger.warning(
-                "Cannot publish Plex previews for server {!r}: its Plex config folder is not set. "
-                "Open Settings → Media Servers, edit this server, and set the Plex config folder "
-                "(the directory containing 'Media/localhost/...'). Other configured servers continue "
-                "working normally.",
+                "Can't write Plex previews for server {!r}: its Plex config folder isn't set. "
+                "Set it on the server's Connection tab (the folder that holds 'Media/localhost'). "
+                "Other servers are not affected.",
                 server_config.name,
             )
             return None
@@ -279,9 +279,8 @@ def _adapter_for_server(
         )
 
     logger.warning(
-        "Server {!r} is configured for an unknown preview format ({!r}); skipping it. "
-        "Edit this server in Settings → Media Servers and choose a supported format "
-        "(plex_bundle, emby_sidecar, jellyfin_trickplay). Other servers continue working.",
+        "Server {!r} has an unsupported preview format ({!r}), so it is skipped. "
+        "Edit the server on the Servers page to fix it.",
         server_config.name,
         adapter_name,
     )
@@ -424,7 +423,7 @@ def cleanup_orphaned_outputs(
             try:
                 if os.path.exists(old_path):
                     logger.debug(
-                        "Cleanup: skipping deleted_path {!r} — still exists on disk "
+                        "Cleanup: skipping deleted_path {!r} because it still exists on disk "
                         "(in-place upgrade, not a true deletion).",
                         old_path,
                     )
@@ -440,8 +439,8 @@ def cleanup_orphaned_outputs(
             # to the same file).
             if candidate_basename == Path(canonical_path).stem:
                 logger.debug(
-                    "Cleanup: skipping deleted_path {!r} — basename matches the "
-                    "canonical path's basename (in-place upgrade).",
+                    "Cleanup: skipping deleted_path {!r} because its name matches the "
+                    "canonical path's name (in-place upgrade).",
                     old_path,
                 )
                 continue
@@ -495,7 +494,7 @@ def cleanup_orphaned_outputs(
         # Skip the sweep so we never wipe sidecars whose source disk
         # just isn't visible right now.
         logger.debug(
-            "Cleanup: skipping sweep of {} (no media files visible — possible mount issue)",
+            "Cleanup: skipping sweep of {} (no media files visible, possibly a mount problem)",
             media_dir,
         )
         return removed
@@ -646,7 +645,7 @@ def _resolve_publishers(
         # tomorrow) and could otherwise revive a disabled server here.
         if not cfg.enabled:
             logger.debug(
-                "Publisher candidate {!r} ({}) is disabled — skipping (hint was provided but ignored)",
+                "Publisher candidate {!r} ({}) is disabled. Skipping it, although a hint named it.",
                 cfg.name,
                 sid,
             )
@@ -656,8 +655,8 @@ def _resolve_publishers(
         # exclude_paths setting, just scoped to one server.
         if cfg.exclude_paths and is_path_excluded(canonical_path, cfg.exclude_paths):
             logger.info(
-                "Skipping {} on {!r} ({}) — matches that server's exclude_paths rules. "
-                "Other configured servers may still publish this file.",
+                "Skipping {} on {!r} ({}): it matches that server's exclude paths. "
+                "Other servers may still get this file.",
                 canonical_path,
                 cfg.name,
                 cfg.id,
@@ -712,7 +711,7 @@ def _resolve_item_id_for(server: MediaServer, canonical_path: str, hint: str | N
         # INFO: expected right after an import, on every lookup of every attempt, until the server's scan indexes the
         # file. The retry chain re-attempts; the line that ends a chain is the one that warns.
         logger.info(
-            "'{}' not found on {} ({:.1f}s) — indexing may be delayed",
+            "'{}' not found on {} ({:.1f}s). Indexing may be delayed.",
             basename,
             server.name,
             elapsed,
@@ -939,7 +938,7 @@ def _try_reuse_existing_bif(
                         f"it has a frame every {bif_metadata.header_interval_ms} ms, but the current setting is "
                         f"every {frame_interval_ms} ms"
                     )
-                logger.info("BIF reuse: skipping {} (server={}) — {}.", candidate_str, server.name, why)
+                logger.info("BIF reuse: skipping {} (server={}): {}.", candidate_str, server.name, why)
                 continue
             try:
                 os.makedirs(out_dir, exist_ok=True)
@@ -982,21 +981,20 @@ def _missing_on_disk_message(canonical_path: str, sibling_candidates: list[str])
     base = (
         f"Source video file is missing on disk: {canonical_path}. "
         "Either it is still being copied (a new download can be announced before its copy finishes), or "
-        "it was deleted or moved and the media server still lists it — the server drops it after its own "
+        "it was deleted or moved and the server still lists it. The server drops it after its own "
         "library scan (Plex: once its trash is emptied)."
     )
     if sibling_candidates:
         base += (
-            f" Also checked {len(sibling_candidates)} sibling mount(s) — none held the file: "
-            f"{', '.join(sibling_candidates)}. If the file is clearly present on the host, the "
-            "media volume may not be mounted inside this container (stale bind-mount / unmounted NFS)."
+            f" Also checked {len(sibling_candidates)} sibling mount(s), and none held the file: "
+            f"{', '.join(sibling_candidates)}. If the file is on the host, the "
+            "media volume may not be mounted inside this container (stale bind-mount or unmounted NFS)."
         )
     else:
         base += (
             " If the file is supposed to be there, check that the media volume is mounted inside "
-            "this container and the path mapping under Settings → Media Servers."
+            "this container and the server's Path mappings tab."
         )
-    base += " The rest of the queue is unaffected."
     return base
 
 
@@ -1300,9 +1298,9 @@ def _summarise_results(results: list[PublisherResult], status: MultiServerStatus
         # hasn't completed the deeper media analysis pass that produces the
         # bundle hash we need to write the BIF to. Reword so the diagnosis
         # points at the right thing.
-        return f"Waiting for {n} {word} to scan / analyse the file"
+        return f"Waiting for {n} {word} to scan and analyze the file"
     if status is MultiServerStatus.SKIPPED_FILE_NOT_FOUND:
-        return "Source file missing on disk — will retry"
+        return "Source file missing on disk. It will be retried."
     if status is MultiServerStatus.FAILED:
         return f"Failed on {n} {word}"
     if status is MultiServerStatus.NO_FRAMES:
@@ -1371,8 +1369,7 @@ def _log_held_refresh(server: PlexServer, canonical_path: str, library_id: str |
     if not jobs:
         return False
     logger.info(
-        "{}: Plex runs {} as a scheduled task, so the app asks Plex to show this preview during its maintenance "
-        "window ({})",
+        "{}: Plex runs {} as a scheduled task, so it shows this preview during Plex's maintenance window ({}).",
         os.path.basename(canonical_path),
         job_names(jobs),
         window_text(settings),
@@ -1486,9 +1483,9 @@ def _publish_one(
             adapter_name=adapter.name,
             status=PublisherStatus.SKIPPED_NOT_IN_LIBRARY,
             message=(
-                f"This file isn't in {server.name}'s library yet — nudged a scan and will "
-                f"retry. If it never appears, the file probably lives outside every library "
-                f"root configured on {server.name}."
+                f"This file isn't in {server.name}'s library yet. A scan was requested and it will "
+                f"be retried. If it never appears, the file is probably outside every library "
+                f"folder of {server.name}."
             ),
             frame_source=frame_source,
         )
@@ -1510,9 +1507,9 @@ def _publish_one(
         )
     except (TypeError, ValueError, OSError, RuntimeError, requests.RequestException) as exc:
         logger.warning(
-            "Could not work out where to save previews for media server {!r}: {}. "
-            "This usually means the server is unreachable or its API rejected our request — "
-            "check the server's status, network connectivity, and credentials in Settings → Media Servers.",
+            "Couldn't work out where to save previews for server {!r}: {}. "
+            "The server may be unreachable or may have rejected this app's request. "
+            "Check that it is running and the URL and credentials on its Connection tab.",
             server.name,
             exc,
         )
@@ -1570,7 +1567,7 @@ def _publish_one(
                 output_paths=output_paths,
                 message=(
                     f"Output already on disk for {server.name}, but the server hasn't indexed "
-                    f"this file yet — will retry to register the trickplay row."
+                    f"this file yet. Will retry to register the trickplay row."
                 ),
                 frame_source="output_existed",
             )
@@ -1618,8 +1615,8 @@ def _publish_one(
             # Plex keeps each preview's frame layout in memory and never re-reads a rewritten file; only a restart
             # clears it (proven on Plex 1.43, #414).
             logger.warning(
-                "Replaced the existing previews for {} on {}. If anyone viewed this video's previews since Plex "
-                "last started, Plex shows broken preview images for it until Plex is restarted.",
+                "Replaced the previews of {} on {}. If someone played this video's previews since Plex "
+                "last started, Plex shows broken preview images for it until Plex restarts.",
                 bundle.canonical_path,
                 server.name,
             )
@@ -1753,9 +1750,9 @@ def _process_canonical_path_previews(
     breadcrumb_level = "DEBUG" if check_only else "INFO"
     logger.log(
         breadcrumb_level,
-        "Dispatch: path={} regenerate={}",
+        "Dispatching {}{}",
         canonical_path,
-        regenerate,
+        " (regenerating)" if regenerate else "",
     )
 
     publishers = _resolve_publishers(
@@ -1763,6 +1760,8 @@ def _process_canonical_path_previews(
         registry,
         item_id_by_server=item_id_by_server,
     )
+    # A job pinned to one server still borrows another server's fresh preview of the same file (#441).
+    reuse_sources = publishers
     if server_id_filter:
         # Job/webhook is pinned to a specific server — drop all other publishers
         # so we only publish previews for that server. Avoids the same-named-
@@ -1771,10 +1770,10 @@ def _process_canonical_path_previews(
         publishers = [p for p in publishers if _pin_includes(server_id_filter, p[0].id)]
         if before and not publishers:
             logger.info(
-                "Dispatch pinned to server(s) {} but no library with Previews on there holds {} — skipping. "
-                "(Other servers own this file but the job/webhook is scoped to the pinned server(s) only.)",
-                _pin_label(server_id_filter),
+                "{} skipped: this job is limited to {}, which have no Previews library holding it. "
+                "Other servers have it, but this job doesn't cover them.",
                 canonical_path,
+                _pin_label(server_id_filter),
             )
             return MultiServerResult(
                 canonical_path=canonical_path,
@@ -1783,8 +1782,7 @@ def _process_canonical_path_previews(
             )
     if not publishers:
         logger.info(
-            "No owners: no configured server's enabled libraries cover {} — "
-            "skipping (this is permanent until you add/enable a library)",
+            "{} isn't in any enabled library, so it is skipped. Enable its library on the server to include it.",
             canonical_path,
         )
         return MultiServerResult(
@@ -1811,9 +1809,8 @@ def _process_canonical_path_previews(
         # video file, and no retry will turn a folder into one.
         if os.path.isdir(canonical_path):
             logger.warning(
-                "Path is a folder, not a video file: {}. It contains no recognised video files "
-                "(.mkv/.mp4/.avi/.m4v/.ts/.wmv/.mov/.flv/.webm). Point manual generation at a "
-                "video file, or at a folder that actually holds episodes/movies.",
+                "{} is a folder with no video files (looked for .mkv, .mp4, .avi, .m4v, .ts, .wmv, .mov, .flv, "
+                ".webm). Pick a video file, or a folder that holds videos.",
                 canonical_path,
             )
             return MultiServerResult(
@@ -1838,9 +1835,8 @@ def _process_canonical_path_previews(
         rebound_path, sibling_candidates = _probe_sibling_mounts(canonical_path, registry)
         if rebound_path:
             logger.info(
-                "Source missing at canonical path {} — found at sibling mount {}. "
-                "This usually means Plex's indexed path is stale (file moved between disks "
-                "after import); we're using the live disk location instead.",
+                "{} wasn't at its Plex path, but was found at {}. Plex's path is probably stale (the file moved "
+                "between disks after import). Using the path where it is.",
                 canonical_path,
                 rebound_path,
             )
@@ -1871,7 +1867,7 @@ def _process_canonical_path_previews(
                 publishers = [p for p in publishers if _pin_includes(server_id_filter, p[0].id)]
                 if before and not publishers:
                     logger.info(
-                        "After sibling-mount rebind, pinned server(s) {} no longer own {} — skipping.",
+                        "After finding the file on another mount, the pinned server(s) {} no longer own {}. Skipping it.",
                         _pin_label(server_id_filter),
                         canonical_path,
                     )
@@ -1882,7 +1878,7 @@ def _process_canonical_path_previews(
                     )
             if not publishers:
                 logger.info(
-                    "After sibling-mount rebind, no enabled library covers {} on any server — skipping.",
+                    "After finding the file on another mount, no enabled library covers {} on any server. Skipping it.",
                     canonical_path,
                 )
                 return MultiServerResult(
@@ -1989,7 +1985,7 @@ def _process_canonical_path_previews(
                 # Says which server is behind and why, so a job re-making many previews can be explained (#444).
                 logger.log(
                     breadcrumb_level,
-                    "Needs a new preview: {} — {}",
+                    "Needs a new preview: {}. {}",
                     canonical_path,
                     (
                         f"{server.name} has a preview from before this file changed (its size or modified time differs)"
@@ -2005,7 +2001,7 @@ def _process_canonical_path_previews(
                 return _source_changed_result()
             # DEBUG: the job's "Processing complete: … already existed" line counts these.
             logger.debug(
-                "All publishers' outputs already fresh for {} — skipping FFmpeg",
+                "All previews for {} are already current. Skipping FFmpeg.",
                 canonical_path,
             )
             results: list[PublisherResult] = []
@@ -2040,7 +2036,7 @@ def _process_canonical_path_previews(
                             output_paths=paths,
                             message=(
                                 f"Output already on disk for {server.name}, but the server hasn't indexed "
-                                f"this file yet — will retry to register the trickplay row."
+                                f"this file yet. Will retry to register the trickplay row."
                             ),
                             frame_source="output_existed",
                             plex_refresh_requested=refresh_requested,
@@ -2171,7 +2167,7 @@ def _process_canonical_path_previews(
         generation_lock = cache.generation_lock(canonical_path)
         while not generation_lock.acquire(timeout=0.5):
             if cancel_check and cancel_check():
-                raise CancellationError("Cancelled while waiting for another run on the same file")
+                raise CancellationError("Cancelled while waiting for another job on the same file")
 
     try:
         if generation_lock is not None and not regenerate:
@@ -2189,13 +2185,13 @@ def _process_canonical_path_previews(
                 cache_hit = True
                 _phase("Reusing cached frames")
                 logger.info(
-                    "Frames: REUSED from cache for {} ({} frames, no FFmpeg)",
+                    "Reusing cached frames for {} ({} frames, no FFmpeg)",
                     canonical_path,
                     frame_count,
                 )
 
-        if not cache_hit and use_frame_cache and not regenerate and len(publishers) > 1:
-            _phase("Looking for sibling BIF to reuse…")
+        if not cache_hit and use_frame_cache and not regenerate and len(reuse_sources) > 1:
+            _phase("Looking for another server's preview to reuse…")
             # Cross-server BIF reuse: if another publisher (typically
             # Plex) already has a fresh BIF for this canonical_path,
             # unpack it into the frame cache instead of re-running
@@ -2205,15 +2201,15 @@ def _process_canonical_path_previews(
             # for staleness so a re-encoded source file still triggers a
             # genuine re-extract.
             #
-            # Gated on len(publishers) > 1 because with a single owning
-            # publisher the all_fresh short-circuit above has already
-            # taken the "reuse the BIF" path; reaching here with one
-            # publisher means *its* BIF is stale, so unpacking it would
-            # serve frames from the previous source-file revision.
+            # Gated on more than one owning server because with a single
+            # one the all_fresh short-circuit above has already taken the
+            # "reuse the BIF" path; reaching here with one means *its* BIF
+            # is stale, so unpacking it would serve frames from the
+            # previous source-file revision.
             unpack_dest = str(cache.frame_dir_for(canonical_path))
             slot_emptied = True
             recovered = _try_reuse_existing_bif(
-                publishers,
+                reuse_sources,
                 canonical_path,
                 unpack_dest,
                 _probe_bundle,
@@ -2234,9 +2230,9 @@ def _process_canonical_path_previews(
                     source_fingerprint=source_fingerprint,
                 )
                 slot_emptied = False
-                _phase("Reusing sibling BIF")
+                _phase("Reusing another server's preview")
                 logger.info(
-                    "Frames: REUSED from existing BIF for {} ({} frames, no FFmpeg)",
+                    "Reusing frames from an existing preview file for {} ({} frames, no FFmpeg)",
                     canonical_path,
                     frame_count,
                 )
@@ -2251,7 +2247,7 @@ def _process_canonical_path_previews(
                 cleanup_path = tmp_path  # only ad-hoc tmps get auto-cleaned
             os.makedirs(tmp_path, exist_ok=True)
             _phase("Extracting frames with FFmpeg…")
-            logger.info("Frames: EXTRACTING (cache miss) for {}", canonical_path)
+            logger.info("Extracting frames for {}", canonical_path)
 
         if not cache_hit:
             # K2: include server context. The dispatcher routes one canonical
@@ -2260,11 +2256,11 @@ def _process_canonical_path_previews(
             # server.name (line ~685). Here we identify the source config view.
             _server_tag = getattr(config, "server_display_name", None) or "shared"
             logger.info(
-                "FFmpeg start: server={} path={} gpu={} device={} tmp={}",
-                _server_tag,
+                "{}: starting FFmpeg on {} ({}) using {} (frames in {})",
                 canonical_path,
-                gpu or "CPU",
-                gpu_device_path or "-",
+                gpu or "the CPU",
+                _server_tag,
+                gpu_device_path or "no device",
                 tmp_path,
             )
             # A remote worker's frames come from its node; everything around them stays here.
@@ -2303,7 +2299,7 @@ def _process_canonical_path_previews(
                 # NOT a frame-extraction failure — don't log the scary "corrupt
                 # video file" traceback or mark it FAILED here. Re-raise so the
                 # worker's CancellationError handler records it cleanly.
-                logger.info("Frame extraction cancelled for {} — stopping this file.", canonical_path)
+                logger.info("Frame extraction cancelled for {}. Stopping this file.", canonical_path)
                 raise
             except (executor.NodeUnavailableError, executor.FileNotVisibleError):
                 raise  # not this file's failure: the worker gives it back to the queue
@@ -2327,10 +2323,11 @@ def _process_canonical_path_previews(
                     return _source_missing_result(canonical_path, registry, [] if moved_to else sibling_candidates)
                 logger.exception(
                     "Could not extract preview frames from {} ({}: {}). "
-                    "This file will be marked failed and skipped — the rest of the queue keeps running. "
-                    "Common causes: corrupt video file, unsupported codec, or a crash inside FFmpeg's "
-                    "hardware acceleration. The traceback above shows the exact failure; if it keeps "
-                    "happening on the same file try toggling hardware acceleration off in Settings → Processing Options → GPU device tuning.",
+                    "The file is marked failed. It may be damaged, use an unsupported codec, or hit a crash in "
+                    "FFmpeg's hardware acceleration. "
+                    + JOB_CONTINUES
+                    + " The traceback above shows the failure. If it keeps "
+                    "happening on the same file, turn hardware acceleration off in Settings → Processing options → GPU device tuning.",
                     canonical_path,
                     type(exc).__name__,
                     exc,
@@ -2371,15 +2368,13 @@ def _process_canonical_path_previews(
             # via record_file_result so the user can self-triage without
             # tailing the log.
             ms_message = (
-                "FFmpeg produced 0 frames — file may be corrupt, codec not "
-                "supported by FFmpeg, or video stream is empty. Try playing "
-                "it in a media player to confirm it's intact."
+                "FFmpeg produced 0 frames. The file may be damaged, use a codec "
+                "this FFmpeg can't read, or have an empty video stream. Try playing "
+                "it in a media player."
             )
             per_file_logger.info(
-                "FFmpeg ran but produced no preview frames for {}. "
-                "Most likely the file is corrupt, the codec is not supported by your FFmpeg build, "
-                "or the video stream is zero-length. Try playing the file in a media player to "
-                "confirm it's intact. Other files in the queue keep processing; this one is skipped.",
+                "FFmpeg ran but produced no preview frames for {}. The file may be damaged, use a codec "
+                "this FFmpeg can't read, or have an empty video stream. It is skipped.",
                 canonical_path,
             )
             record_failure((Feature.PREVIEWS,), canonical_path, ms_message)
@@ -2459,7 +2454,7 @@ def _process_canonical_path_previews(
             # server got the BIF and which didn't?" can scan the log
             # by canonical_path. ``output`` makes the destination
             # explicit on the same line — no need to cross-reference
-            # the preceding "Generated BIF file:" line.
+            # the preceding "Wrote preview file" line.
             log_fn = logger.info if outcome.status in _PUBLISHED_LIKE_STATUSES else logger.warning
             if outcome.status in (
                 PublisherStatus.SKIPPED_OUTPUT_EXISTS,
@@ -2527,7 +2522,7 @@ def _process_canonical_path_previews(
         # zero so the common case stays terse.
         if pending_registration_count:
             logger.info(
-                "Dispatch complete: path={} status={} published={} pending_registration={} skipped={} failed={} frames={}",
+                "Dispatch complete: {}: {} (published {}, waiting for server to index {}, skipped {}, failed {}, {} frames)",
                 canonical_path,
                 status.value,
                 published_count,
@@ -2538,7 +2533,7 @@ def _process_canonical_path_previews(
             )
         else:
             logger.info(
-                "Dispatch complete: path={} status={} published={} skipped={} failed={} frames={}",
+                "Dispatch complete: {}: {} (published {}, skipped {}, failed {}, {} frames)",
                 canonical_path,
                 status.value,
                 published_count,
@@ -2893,18 +2888,18 @@ def process_canonical_path(
                 if outcome.status in {"waiting", "pending"}
                 else PublisherStatus.PUBLISHED_CHAPTERS_FAILED
             )
-            publisher.message = f"Scrubber ready; chapters {outcome.status}: {outcome.message}"
+            publisher.message = f"Preview ready; chapters {outcome.status}: {outcome.message}"
             incomplete = True
         elif publisher_changed and publisher.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS:
             publisher.status = PublisherStatus.PUBLISHED
-            publisher.message = "Scrubber ready; chapter thumbnails ready"
+            publisher.message = "Preview ready; chapter thumbnails ready"
     if changed:
         result.status = MultiServerStatus.PUBLISHED
     if incomplete:
-        result.message = "Scrubber previews ready; chapter work incomplete"
+        result.message = "Previews ready; chapter work incomplete"
     elif changed and scrubbers_existed:
         # Counted as generated, so say the scrubber previews were reused rather than regenerated (#436).
-        result.message = "Chapter thumbnails updated; scrubber previews already existed"
+        result.message = "Chapter thumbnails updated; previews already existed"
     elif changed:
         result.message = "Enabled preview outputs ready"
     return result

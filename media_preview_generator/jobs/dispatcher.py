@@ -419,7 +419,7 @@ class JobTracker:
         Returns:
             E.g. "Waiting for a free worker", "Checking existing previews… 3/10", "Looking up markers… 3/10",
             "3/10 completed", "1 file waiting for another GPU · 3/10 completed" or, while every file left waits for a
-            node that is away, "Waiting for a node — nuc: node offline".
+            node that is away, "Waiting for a node: nuc: node offline".
         """
         if completed is None:
             completed = self.completed
@@ -1173,7 +1173,7 @@ class JobDispatcher:
                 success = worker.last_task_succeeded()
                 outcome = "success" if success else "failed"
                 logger.debug(
-                    "Dispatcher: {} completed {} ({}) — no active tracker for job_id={}",
+                    "Dispatcher: {} completed {} ({}), no active tracker for job_id={}",
                     worker.display_name,
                     title,
                     outcome,
@@ -1282,7 +1282,7 @@ class JobDispatcher:
         try:
             with logging_for_job(tracker.job_id):
                 if failure is None:
-                    logger.info("{} goes back in the queue for another try ({})", title, requeue.message)
+                    logger.info("{} goes back in the queue: {}", title, requeue.message)
                 else:
                     logger.warning("{} failed: {}", title, failure)
         except Exception as exc:  # a log line must never strand the file
@@ -1642,7 +1642,7 @@ class JobDispatcher:
         """
         reason = f"{worker.display_name} couldn't start on this file ({type(exc).__name__}: {exc})"
         logger.error(
-            "Dispatch: {} couldn't start {!r} (job {}): {}: {}; counting it as failed",
+            "{} couldn't start on {!r} (job {}): {}: {}. Counted as failed.",
             worker.display_name,
             item.canonical_path,
             tracker.job_id[:8],
@@ -2040,7 +2040,7 @@ class JobDispatcher:
             tracker: The job.
 
         Returns:
-            ``capacity_wait_message``'s wording for each distinct wait, or "Waiting for another GPU — …", joined by
+            ``capacity_wait_message``'s wording for each distinct wait, or "Waiting for another GPU: …", joined by
             "; ", or "".
         """
         from .group_runtime import capacity_wait_message
@@ -2074,13 +2074,13 @@ class JobDispatcher:
                 if len(items) == 1
                 else f"{len(items)} files"
             )
-            messages.append(f"Waiting for another GPU — {' and '.join(name for _r, name in gpus)} can't decode {what}")
+            messages.append(f"Waiting for another GPU: {' and '.join(name for _r, name in gpus)} can't decode {what}")
         for excluded_ids, dropped_on in dict.fromkeys(waits):
             if dropped_on is not None and not checked_ready_since_drop(dropped_on):
                 note_waiting_for_nodes({dropped_on})
                 nodes = getattr(self.worker_pool, "_node_hardware", None)
                 name = nodes.node_name(dropped_on) if isinstance(nodes, NodeHardware) else dropped_on
-                messages.append(f"Waiting for a node — {name}: checking it again")
+                messages.append(f"Waiting for a node: {name}: checking it again")
                 continue
             if not excluded_ids:
                 return ""

@@ -569,7 +569,7 @@ def test_existing_bif_chapter_backfill_does_not_extract_or_pack_bif(
         assert result.publishers[0].artifacts["chapters"]["updated"] is True
         assert result.publishers[0].artifacts["bif"]["status"] == "skipped_output_exists"
         # Counted as generated, so the file's reason says the scrubber was reused (#436).
-        assert result.message == "Chapter thumbnails updated; scrubber previews already existed"
+        assert result.message == "Chapter thumbnails updated; previews already existed"
         assert progress[-1] == {"stage": "complete", "processed": 2, "total": 2, "ready": 2, "failed": 0}
     assert progress[0]["stage"] == "preparing"
 

@@ -6,8 +6,8 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: What problem does this solve?
-      description: Describe the user pain first — why is the current behaviour not good enough?
+      label: What can't you do today?
+      description: "Describe the problem first: what is slow, confusing or missing?"
     validations:
       required: true
 
@@ -23,4 +23,4 @@ body:
     id: alternatives
     attributes:
       label: Alternatives considered
-      description: Other approaches you thought about and why you didn't pick them.
+      description: Other approaches you thought about, and why you didn't pick them.

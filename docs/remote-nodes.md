@@ -4,10 +4,10 @@ heading: Use another machine's GPU, or reach Plex on another machine
 description: Lend the app another machine's GPU with a worker node, or run a Plex database node beside Plex on Linux or Windows for markers and loudness.
 ---
 
-A **node** is another machine that helps the app. The app keeps the queue, the schedules, your server tokens and
+A **node** is another machine that runs part of the app's work. The app keeps the queue, the schedules, your server tokens and
 every write to your servers. A node runs the heavy step it is handed and sends the result back.
 
-![The Nodes page with two nodes, both Ready: gpu-box, a Linux worker with an NVIDIA GPU, and plex-windows, a Plex database node on Windows](images/nodes.webp)
+![The Nodes page with two Ready nodes: gpu-box, a Linux worker node, and plex-windows, a Plex database node](images/nodes.webp)
 
 ## Do you need one?
 
@@ -23,9 +23,9 @@ If the app runs on the same machine as the GPU and Plex, you don't need a node.
 
 ## Two kinds of node
 
-- **Worker node:** lends its GPU or CPU for previews, Intro & Credits detection and loudness. Run it on any machine
+- A **worker node** lends its GPU or CPU for previews, Intro & Credits detection and loudness. Run it on any machine
   that can read your media. It never gets a server token and writes nothing outside its own temp folder.
-- **Plex database node:** runs on the machine Plex runs on and opens Plex's database there. It runs in Docker or
+- A **Plex database node** runs on the machine Plex runs on and opens Plex's database there. It runs in Docker or
   natively on Windows.
 
 One container on the Plex machine can be both.
@@ -43,14 +43,14 @@ One container on the Plex machine can be both.
      stevezzau/media_preview_generator:latest
    ```
 
-   For NVIDIA, use `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` instead of `--device /dev/dri:/dev/dri`. The node
-   prints its key once in `docker logs`.
-2. In the app, open **Settings → Nodes → Add node**. Enter a name, its address (`http://gpu-box:9494`) and its key,
+   For NVIDIA, use `--gpus all -e NVIDIA_DRIVER_CAPABILITIES=all` instead of `--device /dev/dri:/dev/dri`.
+2. Copy the node's key from `docker logs media-preview-node`. It is printed once.
+3. In the app, open **Settings → Nodes → Add node**. Enter a name, its address (`http://gpu-box:9494`) and its key,
    then click **Connect**.
-3. Click **Next: where it sees your media**. Map each library's folder to the folder the node sees, click **Test
+4. Click **Next: where it sees your media**. Map each library's folder to the folder the node sees, click **Test
    access** (it checks real files from each library), then click **Save**. You can change the mappings later on the
    node's **Media** tab.
-4. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
+5. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
    name.
 
 Update every worker node to the same tag whenever you update the app. Until then it says **Update needed** and gets
@@ -58,7 +58,7 @@ no work.
 
 ## Set up a Plex database node
 
-- **Plex in Docker, or on Linux, unRAID or a NAS:** run the `ghcr.io/stevezau/plex-marker-agent` image beside Plex
+- **Plex in Docker, or on Linux, Unraid or a NAS:** run the `ghcr.io/stevezau/plex-marker-agent` image beside Plex
   with Plex's config folder mounted. The [compose file and settings](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/plex-db/README.md)
   name the current tag.
 - **Plex installed on Windows:** download `PlexDbNode-windows.zip` from the newest **Plex database node** release on
@@ -69,7 +69,6 @@ no work.
   `http://host.docker.internal:9494`. See the [Windows node's README](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/windows/README.md).
 
 Then add it under **Settings → Nodes**, and pick it in **Servers → your Plex → Edit → Connection → Plex database**.
-A Plex marker agent from before nodes moves to the Nodes page on upgrade and keeps working.
 
 ## More detail
 

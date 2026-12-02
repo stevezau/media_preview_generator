@@ -279,10 +279,10 @@ class TestWorker:
         misleading: users read it as "encoding has begun" when in fact
         the worker hadn't done any work yet (the abe52ab7 user report —
         "GPU Worker 1 started: ..." followed milliseconds later by
-        "No owners: ...").
+        "<path> isn't in any enabled library, so it is skipped").
 
         "Started" is reserved for the actual ffmpeg-encoding-starts log
-        line at multi_server.py:980 ("FFmpeg start: server=... gpu=...").
+        line in multi_server.py ("<path>: starting FFmpeg on ...").
         A regression here would re-introduce the user-confusion bug
         without any other test catching it.
         """

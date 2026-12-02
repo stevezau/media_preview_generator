@@ -2,8 +2,8 @@
     {
         "guid": "c2cb9bf9-7c5d-4f1a-9a07-2d6f5e5b0001",
         "name": "Media Preview Bridge",
-        "overview": "Adds Media Preview Generator's trickplay previews and Skip Intro / Skip Credits markers to Jellyfin.",
-        "description": "Companion plugin for Media Preview Generator (https://mediapreviewgenerator.dev). The app makes trickplay thumbnails and finds intros and credits; this plugin hands them to Jellyfin, so scrubbing previews and the Skip Intro and Skip Credits buttons work without Jellyfin reading the file again. Install it only if you use Media Preview Generator.",
+        "overview": "Adds Media Preview Generator's trickplay previews and Skip Intro and Skip Credits markers to Jellyfin.",
+        "description": "Companion plugin for Media Preview Generator (https://mediapreviewgenerator.dev). The app makes trickplay thumbnails and finds intros and credits; this plugin hands them to Jellyfin so the previews and the Skip Intro and Skip Credits buttons work. Install it only if you use Media Preview Generator.",
         "owner": "stevezau",
         "category": "Media Tools",
         "imageUrl": "https://raw.githubusercontent.com/stevezau/media_preview_generator/dev/jellyfin-plugin/thumb.png",

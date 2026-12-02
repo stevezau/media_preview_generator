@@ -330,7 +330,7 @@ class TestAlreadyDoneFilesLogAtDebug:
     file came from here, which dominated the INFO log. The checking stage's breadcrumbs and
     the "already fresh" line are DEBUG; a worker's dispatch (a file being generated) keeps its INFO breadcrumbs."""
 
-    _LINES = ("Dispatch: path=", "Owners resolved:", "All publishers' outputs already fresh")
+    _LINES = ("Dispatching", "Owners resolved:", "All previews for")
 
     def _levels(self, mock_config_for_processing, tmp_path, *, check_only):
         from loguru import logger
@@ -363,9 +363,9 @@ class TestAlreadyDoneFilesLogAtDebug:
     def test_worker_dispatch_keeps_its_info_breadcrumbs(self, mock_config_for_processing, tmp_path):
         levels = self._levels(mock_config_for_processing, tmp_path, check_only=False)
         assert levels == {
-            "Dispatch: path=": ["INFO"],
+            "Dispatching": ["INFO"],
             "Owners resolved:": ["INFO"],
-            "All publishers' outputs already fresh": ["DEBUG"],
+            "All previews for": ["DEBUG"],
         }
 
 

@@ -155,7 +155,7 @@ class TestSetupWizardStep5:
         assert page.locator("#useCustomToken").count() == 0
 
     def test_step5_has_finish_button(self, page: Page, app_url: str, auth_token: str):
-        """Verify Step 5 has the Complete Setup button."""
+        """Verify Step 5 has the Finish setup button."""
         # Setup page is accessible without login and avoids auth/session state
         # leakage from prior E2E tests.
         page.goto(f"{app_url}/setup")

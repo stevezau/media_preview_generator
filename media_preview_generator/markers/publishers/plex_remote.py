@@ -822,7 +822,7 @@ NO_NODE_REFUSAL = NodeRefusal(
 # Waits: the job's next run opens the database through the server's new choice.
 REPOINTED_REFUSAL = NodeRefusal(
     "This server's Plex database node was changed in Edit → Connection after this job started, so this job sends "
-    "nothing more through the old one. The next run uses the new choice.",
+    "nothing more through the old one. The next job uses the new choice.",
     Capability.AGENT_UNAVAILABLE,
     AGENT_UNREACHABLE,
     waits=True,
@@ -1594,8 +1594,19 @@ class RemotePlexDb(PlexDatabase):
                 be used.
         """
         from ...loudness.plex_db import LOUDNESS_CAPABILITY
+        from .plex_db import node_needed_for_pms
 
         self._client.require(LOUDNESS_CAPABILITY, feature="loudness analysis", needs=needs)
+        release, node_version = node_needed_for_pms(body.get("pms_version"))
+        if node_version:
+            if not self._client.version:
+                self._client.ping(timeout=5)
+            if agent_older_than(self._client.version, node_version):
+                raise AgentError(
+                    f"The Plex database node {self._client.describe()} is version {self._client.version}; loudness "
+                    f"analysis for Plex {release} needs version {node_version} or newer. Update the node.",
+                    state=Capability.PLUGIN_OUTDATED,
+                )
         remaining = self._remaining(deadline)
         result = self._client.post(
             f"/v1/loudness/{operation}",

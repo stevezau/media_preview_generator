@@ -465,7 +465,7 @@ class TestFormatWaitMessage:
     def test_message_names_the_start_up_slots(self):
         from media_preview_generator.web.job_gate import format_wait_message
 
-        assert format_wait_message(3) == "Queued — waiting to start (3 of 3 jobs starting up)"
+        assert format_wait_message(3) == "Queued: waiting to start (3 of 3 jobs starting up)"
 
 
 class TestIncomingJobPriority:

@@ -1,4 +1,4 @@
-<!-- New Job Modal. The job type colours the header tile, the selected card and the footer chip (data-kind). -->
+<!-- Start new job modal. The job type colours the header tile, the selected card and the footer chip (data-kind). -->
 <div class="modal fade ov-modal" id="newJobModal" tabindex="-1" aria-labelledby="newJobTitle" data-kind="previews">
     <div class="modal-dialog modal-dialog-scrollable">
         <div class="modal-content">
@@ -10,12 +10,12 @@
             <div class="modal-body">
                 <form id="newJobForm">
                     {% with prefix='job' %}{% include '_job_kind_cards.html' %}{% endwith %}
-                    {% with prefix='job', libraries_tip='Which libraries this job processes, for this run only.' %}{% include '_job_libraries.html' %}{% endwith %}
+                    {% with prefix='job', libraries_tip='Which libraries this job processes.' %}{% include '_job_libraries.html' %}{% endwith %}
                     <section class="ov-sec" id="jobOptionsGroup">
                         <div class="ov-sec-h"><span class="ov-n" aria-hidden="true"></span>Options</div>
                         <div class="ov-fld" id="jobProcessingModeGroup">
-                            <div class="ov-lbl" id="jobProcessingModeLabel">Processing Mode
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Missing only skips files that already have a preview. Regenerate all redoes every file, e.g. after changing thumbnail quality." data-explain-title="Processing Mode" data-explain-template="infoJobProcessingModeTpl" aria-label="Missing only skips files that already have a preview. Regenerate all redoes every file, e.g. after changing thumbnail quality."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                            <div class="ov-lbl" id="jobProcessingModeLabel">Processing mode
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Missing only skips files that already have a preview. Regenerate all redoes every file." data-explain-title="Processing mode" data-explain-template="infoJobProcessingModeTpl" aria-label="Missing only skips files that already have a preview. Regenerate all redoes every file."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                             </div>
                             <div class="ov-seg" role="radiogroup" aria-labelledby="jobProcessingModeLabel">
                                 <span class="ov-seg-opt"><input type="radio" name="jobProcessingMode" id="jobMissingOnly" value="missing" checked><label for="jobMissingOnly"><i class="bi bi-funnel" aria-hidden="true"></i>Missing only</label></span>
@@ -25,10 +25,10 @@
                         </div>
                         <div class="ov-fld" id="jobMarkersForceGroup" hidden>
                             <label class="ov-switch" for="jobMarkersForce">
-                                <input type="checkbox" id="jobMarkersForce"><span class="ov-track" aria-hidden="true"></span>Re-check files already done
-                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Looks every file up and detects it again, even files already checked. Leave it off to skip files that are already done." aria-label="Looks every file up and detects it again, even files already checked. Leave it off to skip files that are already done."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
+                                <input type="checkbox" id="jobMarkersForce"><span class="ov-track" aria-hidden="true"></span>Check files again
+                                <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Detects every file again, including files already checked." aria-label="Detects every file again, including files already checked."><i class="bi bi-info-circle" aria-hidden="true"></i></button>
                             </label>
-                            <div class="ov-hint">Off skips files that were already checked.</div>
+                            <div class="ov-hint">Off skips files already checked.</div>
                         </div>
                         {% with prefix='job' %}{% include '_job_options.html' %}{% endwith %}
                     </section>

@@ -104,8 +104,8 @@ class TestThumbnailIntervalNotice:
         # Plain-English signals we explicitly want present.
         assert "snapshot" in text_lc
         assert "fast" in text_lc and "slow" in text_lc
-        # Reassurance phrasing that lower intervals are a fine choice.
-        assert "both choices are fine" in text_lc or "tradeoff" in text_lc
+        # It names the files that slow down.
+        assert "streaming" in text_lc
         # Jargon that must NOT appear in this user-facing copy.
         forbidden = ["keyframe", "GOP", "skip_frame", "fps filter", "BIF", "Plex"]
         for term in forbidden:

@@ -57,22 +57,19 @@ def _get_timezone_info() -> dict:
 
 
 @api.route("/system/timezone")
+@setup_or_auth_required
 def get_timezone():
-    """Return container timezone info and warn if misconfigured.
-
-    No authentication required — timezone is not sensitive.
-    """
+    """Return container timezone info and warn if misconfigured."""
     return jsonify(_get_timezone_info())
 
 
 @api.route("/system/notifications")
+@setup_or_auth_required
 def list_notifications():
     """Return active system notifications for the bell-icon dropdown.
 
     Filters out notifications the user has permanently dismissed (stored
     in ``settings.json``) and those dismissed for this process session.
-    No authentication required — notifications contain environment
-    diagnostics, not secrets.
     """
     from ..notifications import build_active_notifications
     from ..settings_manager import get_settings_manager
@@ -82,7 +79,7 @@ def list_notifications():
     except Exception as exc:
         logger.warning(
             "Notifications: could not read the list of notifications you've previously dismissed "
-            "({}: {}). For now, every active notification will be shown — including any you'd "
+            "({}: {}). For now, every active notification will be shown: including any you'd "
             "previously hidden. They'll hide again automatically once the settings file becomes "
             "readable. Check the recent log lines for any settings-load errors.",
             type(exc).__name__,
@@ -198,7 +195,7 @@ def dismiss_notification_permanent(notification_id: str):
             notification_id,
         )
         return (
-            jsonify({"ok": False, "error": "Failed to persist dismissal"}),
+            jsonify({"ok": False, "error": "Couldn't save the dismissal"}),
             500,
         )
     return jsonify({"ok": True, "id": notification_id, "persisted": True})
@@ -224,7 +221,7 @@ def reset_dismissed_notifications():
             "Your dismissals are unchanged and the previously-hidden notifications will remain hidden. "
             "Check the config directory is writable (Docker: confirm volume mount permissions and PUID/PGID)."
         )
-        return jsonify({"ok": False, "error": "Failed to reset"}), 500
+        return jsonify({"ok": False, "error": "Couldn't reset dismissed notifications"}), 500
     reset_session()
     return jsonify({"ok": True})
 
@@ -245,11 +242,11 @@ def rescan_gpus():
     except Exception:
         logger.exception(
             "GPU re-scan failed. "
-            "The GPU list shown in Settings won't refresh — the previous list is still in effect. "
+            "The GPU list shown in Settings won't refresh: the previous list is still in effect. "
             "The traceback above identifies the cause; if your GPU isn't visible to the container, "
             "verify the device is forwarded (Docker: --runtime=nvidia or --device /dev/dri:/dev/dri)."
         )
-        return jsonify({"error": "GPU scan failed"}), 500
+        return jsonify({"error": "Couldn't scan GPUs"}), 500
 
 
 @api.route("/system/status")
@@ -278,11 +275,11 @@ def get_system_status():
     except Exception:
         logger.exception(
             "Could not load the system status panel for the dashboard. "
-            "GPU info and running-job summary won't load until this is resolved — "
+            "GPU info and running-job summary won't load until this is resolved: "
             "actual job processing is unaffected. "
             "The traceback above identifies the cause."
         )
-        return jsonify({"error": "Failed to retrieve system status"}), 500
+        return jsonify({"error": "Couldn't load system status"}), 500
 
 
 def _current_media_mount_issues() -> list[dict[str, str]]:
@@ -501,7 +498,7 @@ def get_config():
                     "plex_token": "****" if settings.plex_token else "",
                     "plex_config_folder": settings.plex_config_folder or "",
                     "plex_verify_ssl": settings.plex_verify_ssl,
-                    "config_error": "Configuration incomplete. Complete the setup wizard.",
+                    "config_error": "Configuration incomplete. Finish the Setup Wizard.",
                     "gpu_config": settings.gpu_config,
                     "gpu_threads": settings.gpu_threads,
                     "cpu_threads": settings.cpu_threads,
@@ -529,7 +526,7 @@ def get_config():
         }
         if config.gpu_threads == 0 and config.cpu_threads == 0 and not node_worker_total(settings.get_all()):
             resp["config_warning"] = (
-                "No workers configured — jobs will remain pending until GPU or CPU workers are added."
+                "No workers configured: jobs will remain pending until GPU or CPU workers are added."
             )
         return jsonify(resp)
     except Exception:
@@ -538,7 +535,7 @@ def get_config():
             "The /api/system/config endpoint will return an error until this is resolved. "
             "The traceback above identifies the cause; verify settings.json is readable and valid JSON."
         )
-        return jsonify({"error": "Failed to retrieve configuration"}), 500
+        return jsonify({"error": "Couldn't load configuration"}), 500
 
 
 _version_cache: dict = {"result": None, "fetched_at": 0.0}
@@ -748,7 +745,7 @@ def get_log_history() -> Any:
     # otherwise silently filter every entry — confusing for a user who
     # typo'd the URL. Reject with 400 so the bug is visible.
     if before and not _re.match(r"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}", before):
-        return jsonify({"error": f"Invalid 'before' cursor: {before!r} — expected ISO 8601 timestamp"}), 400
+        return jsonify({"error": f"Invalid 'before' cursor: {before!r}: expected ISO 8601 timestamp"}), 400
 
     if min_level not in LEVEL_ORDER:
         min_level = ""

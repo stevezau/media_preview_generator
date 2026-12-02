@@ -177,3 +177,22 @@ class TestPlexTokenOnlyGoesToStoredUrl:
         for call in get.call_args_list:
             assert "SECRET-STORED" not in json.dumps(call.kwargs.get("headers", {}))
             assert "attacker.example" not in str(call.args)
+
+
+SYSTEM_DIAGNOSTICS = ["/api/system/notifications", "/api/system/timezone", "/api/system/vulkan"]
+
+
+@pytest.mark.parametrize("path", SYSTEM_DIAGNOSTICS)
+def test_system_diagnostics_need_the_access_token_once_setup_is_done(make_client, path):
+    """GPU, driver and notice details stay private to signed-in users on the network."""
+    client = make_client({"setup_complete": True})
+    with patch("media_preview_generator.web.routes.api_vulkan._get_vulkan_info", return_value={}):
+        assert client.get(path).status_code == 401
+        assert client.get(path, headers=AUTH).status_code == 200
+
+
+@pytest.mark.parametrize("path", SYSTEM_DIAGNOSTICS)
+def test_system_diagnostics_answer_the_setup_wizard_before_setup_is_done(make_client, path):
+    client = make_client({"setup_complete": False})
+    with patch("media_preview_generator.web.routes.api_vulkan._get_vulkan_info", return_value={}):
+        assert client.get(path).status_code == 200

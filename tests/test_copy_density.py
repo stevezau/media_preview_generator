@@ -34,7 +34,7 @@ def test_webhook_secret_detail_lives_in_info_template_when_hint_is_short() -> No
 
     assert detail, "Webhook Secret ⓘ detail template is missing"
     body = " ".join(html.unescape(TAGS.sub("", detail.group(1))).split())
-    assert "Leave empty to use the main API token instead." in body
+    assert "Leave empty to use the access token instead." in body
     assert "re-registers any Plex Direct webhook" in body
 
 

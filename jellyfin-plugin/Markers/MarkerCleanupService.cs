@@ -59,7 +59,7 @@ public sealed class MarkerCleanupService : IHostedService
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Never let a store problem interrupt Jellyfin's own removal; the type name only, no paths.
-            _logger.LogWarning("Media Preview Bridge: couldn't remove the stored markers of deleted item {ItemId} ({Error})", video.Id, ex.GetType().Name);
+            _logger.LogWarning("Media Preview Bridge: couldn't remove the stored markers of deleted item {ItemId} ({Error})", video.Id, ex.Message);
         }
     }
 }

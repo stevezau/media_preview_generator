@@ -64,8 +64,8 @@ class TestServersPage:
         assert response.status_code == 200
         body = response.get_data(as_text=True)
         # Key landmarks of the rendered page.
-        assert "Media Servers" in body
-        assert "Add Server" in body
+        assert "Servers</h1>" in body
+        assert "Add server" in body
         # The webhook URL placeholder is now the per-server pinned form
         # (multi-server-safe). Either landmark proves the Webhook & Scanner
         # tab rendered.

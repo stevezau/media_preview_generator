@@ -213,7 +213,7 @@ class TestPageRoutes:
         resp = authed_client.get("/library-health")
         assert resp.status_code == 200
         body = resp.data
-        assert b"Library health" in body
+        assert b"Library Health" in body
         assert b'id="lhApp"' in body, "page missing the container the JS renders into"
         assert b"js/library_health.js" in body
 
@@ -245,7 +245,7 @@ class TestPageRoutes:
         assert resp.status_code == 200
         body = resp.data
         assert b'id="historyTable"' not in body, "history table must no longer be inline on Automation"
-        assert b"/webhook-activity" in body, "Automation must link to the Webhook Activity page"
+        assert b"/webhook-activity" in body, "Automation must link to the Webhook activity page"
 
     def test_servers_page_accepts_add_query_param(self, authed_client):
         """Setup wizard step 1's vendor picker redirects to
@@ -2540,7 +2540,8 @@ class TestJobConfigPathMappings:
         assert seen[0]["job_id"] == other_job.id
         assert seen[0]["job_kind"] == "loudness"
         assert seen[0]["current_file"] == "/media/AV1 Clip 3.mkv"
-        assert seen[0]["paused"] is True
+        assert seen[0]["job_paused"] is True
+        assert seen[0]["paused"] is False
 
     def test_start_job_does_NOT_accept_path_mappings_override(self, client, tmp_path):
         """``path_mappings`` is a Settings-level concept, not a per-job override.
@@ -2751,7 +2752,7 @@ class TestJobConfigPathMappings:
                 time.sleep(0.05)
 
         assert state["status"] == "failed", state
-        assert "aborted" in (state.get("error") or "").lower()
+        assert "stopped before it processed any file" in (state.get("error") or "").lower()
 
     def test_start_job_selected_libraries_ids_map_to_id_scope(self, client, tmp_path):
         """selected_libraries values that are IDs should populate plex_library_ids."""
@@ -3353,7 +3354,7 @@ class TestPathValidation:
         # Pin error reason — bare valid=False would fail for ANY reason
         # and the test would pass even if the route rejected for the
         # wrong cause (e.g. a coincidental sandbox failure).
-        assert any("Plex Data Path is required" in e for e in data["errors"]), data["errors"]
+        assert any("Plex config folder is required" in e for e in data["errors"]), data["errors"]
 
     def test_validate_paths_requires_auth_after_setup(self, client):
         """When setup is complete, validate_paths requires authentication."""
@@ -4207,7 +4208,7 @@ class TestValidatePathsBranches:
         assert data["valid"] is False
         # Pin the exact production string — substring "Media" was so loose
         # that any unrelated error mentioning "Media" passed.
-        assert any('missing "Media" subfolder' in e for e in data["errors"]), data["errors"]
+        assert any("no Media folder inside it" in e for e in data["errors"]), data["errors"]
 
     def test_validate_paths_missing_localhost(self, client, tmp_path, monkeypatch):
         """Plex directory has Media but missing localhost subfolder."""
@@ -4225,7 +4226,7 @@ class TestValidatePathsBranches:
         data = resp.get_json()
         assert data["valid"] is False
         # Pin the exact production string — same critique as above.
-        assert any('missing "Media/localhost" subfolder' in e for e in data["errors"]), data["errors"]
+        assert any("no Media/localhost folder inside it" in e for e in data["errors"]), data["errors"]
 
     def test_validate_paths_incomplete_structure_warns(self, client, tmp_path, monkeypatch):
         """Plex directory with few hash dirs warns."""
@@ -4290,7 +4291,7 @@ class TestValidatePathsBranches:
         # users can fix it — and so a regression that flips to a different
         # validation path (e.g. "Folder not found") is caught.
         joined_errors = " ".join(data["errors"])
-        assert "must be within the configured root" in joined_errors, joined_errors
+        assert "must be inside" in joined_errors, joined_errors
         # Defence-in-depth: the raw "..//..//etc" token from the user
         # input should NOT round-trip into the response body — that
         # would let an attacker plant arbitrary text in a UI surface.
@@ -4331,7 +4332,7 @@ class TestValidatePathsBranches:
         assert resp.status_code == 200
         data = resp.get_json()
         assert data["valid"] is False
-        assert any("Invalid Plex Data Path" in e for e in data["errors"])
+        assert any("Invalid Plex config folder" in e for e in data["errors"])
 
 
 # ---------------------------------------------------------------------------
@@ -4847,7 +4848,7 @@ class TestPlexTestConnection:
         # Pin reason — bare 400 collides with any other 400 path.
         body = resp.get_json()
         assert body["success"] is False
-        assert "URL and token required" in body["error"]
+        assert "Enter the Plex URL and token." in body["error"]
 
     @patch("requests.get")
     def test_plex_test_connection_failure(self, mock_get, client):
@@ -4867,7 +4868,7 @@ class TestPlexTestConnection:
         assert resp.status_code == 200
         body = resp.get_json()
         assert body["success"] is False
-        assert "Could not connect" in body["error"]
+        assert "Couldn't connect" in body["error"]
         assert "http://plex:32400" in body["error"]
 
     @patch("requests.get")
@@ -5109,7 +5110,7 @@ class TestPlexLibrariesAPI:
         assert resp.status_code == 400
         # Pin reason — bare 400 collides with shape errors / sandbox failures.
         body = resp.get_json()
-        assert "Plex URL and token required" in body["error"]
+        assert "Enter the Plex URL and token." in body["error"]
         assert body["libraries"] == []
 
     @patch("requests.get")
@@ -5975,7 +5976,7 @@ class TestBifSearchPhases:
         assert resp.status_code == 400
         # Pin reason — bare 400 collides with the short-query path.
         body = resp.get_json()
-        assert "Plex not configured" in body["error"]
+        assert "Plex isn't set up yet" in body["error"]
         assert body["results"] == []
 
     @patch("requests.get")
@@ -5993,7 +5994,7 @@ class TestBifSearchPhases:
         # body (defence-in-depth: the route formats the exception into
         # the error message and we want to be sure no auth secret leaks).
         body = resp.get_json()
-        assert "Plex search failed" in body["error"]
+        assert "Couldn't search Plex" in body["error"]
         assert body["results"] == []
         raw = resp.data
         assert b"test-plex-token" not in raw, "Plex token leaked in 502 response body"
@@ -6444,7 +6445,7 @@ class TestValidatePlexConfigFolder:
         assert body["exists"] is True
         assert body["valid_plex_structure"] is True
         assert body["shard_count"] == 16
-        assert "16/16" in body["detail"]
+        assert "16 of 16" in body["detail"]
 
     def test_missing_media_folder_reports_clear_error(self, client, tmp_path, monkeypatch):
         not_plex = tmp_path / "random"
@@ -6463,8 +6464,8 @@ class TestValidatePlexConfigFolder:
         assert body["valid_plex_structure"] is False
         # Pin the exact production wording — substring "Media" was so
         # permissive that any error mentioning the word "media" passed.
-        assert 'Missing "Media" subfolder' in body["error"], body["error"]
-        assert "does not look like a Plex config folder" in body["error"], body["error"]
+        assert "No Media folder inside it" in body["error"], body["error"]
+        assert "Is this the Plex config folder?" in body["error"], body["error"]
 
     def test_outside_root_existing_folder_suggests_docker_bind(self, client, tmp_path, monkeypatch):
         """When the typed path is a real folder but outside PLEX_DATA_ROOT,
@@ -6561,7 +6562,7 @@ class TestValidateJellyfinConfigFolder:
         body = self._post(client, str(media)).get_json()
         assert body["exists"] is True
         assert body["valid_jellyfin_structure"] is False
-        assert "doesn't look like Jellyfin's config dir" in body["error"]
+        assert "doesn't look like Jellyfin's config folder" in body["error"]
 
     def test_empty_path_is_neutral(self, client):
         body = self._post(client, "").get_json()
@@ -6585,7 +6586,7 @@ class TestValidateJellyfinConfigFolder:
         assert body["exists"] is True
         assert body["valid_jellyfin_structure"] is True
         assert body["writable"] is False
-        assert "not writable" in body["error"].lower()
+        assert "can't write to that folder" in body["error"].lower()
 
 
 # ---------------------------------------------------------------------------
@@ -8086,7 +8087,9 @@ class TestQueueDiscoveryContracts:
         rows = client.get("/api/jobs/workers", headers=_api_headers()).get_json()["workers"]
         by_id = {row["job_id"]: row for row in rows}
         assert by_id[preview.id]["job_kind"] == "previews" and not by_id[preview.id]["paused"]
-        assert by_id[audio.id]["job_kind"] == "loudness" and by_id[audio.id]["paused"]
+        # A pause by hand lets the running file finish (#452): the job is paused, the worker isn't frozen.
+        assert by_id[audio.id]["job_kind"] == "loudness" and by_id[audio.id]["job_paused"]
+        assert not by_id[audio.id]["paused"]
         assert by_id[audio.id]["current_file"] == "/media/audio.mkv"
         manager.request_pause(audio.id, by_schedule=True)
         manager.request_resume(audio.id)

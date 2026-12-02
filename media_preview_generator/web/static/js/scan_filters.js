@@ -113,7 +113,7 @@ window.MediaScanFilters = (() => {
         if (active.years) {
             const from = field(el, 'movie_year_from').value;
             const to = field(el, 'movie_year_to').value;
-            parts.push(from && to ? `Movies: ${from}–${to}`
+            parts.push(from && to ? `Movies: ${from} to ${to}`
                 : from ? `Movies: ${from} onwards` : to ? `Movies: through ${to}` : 'Movies: choose release years');
         }
         el.querySelector('[data-filter-summary]').textContent = parts.join(' · ') || 'All selected media';

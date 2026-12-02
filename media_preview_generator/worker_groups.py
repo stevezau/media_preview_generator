@@ -294,7 +294,7 @@ def _clean_member(
     ):
         raise ValueError(f"{name}: choose a GPU device")
     if resource == "cpu" and device not in (None, ""):
-        raise ValueError(f"{name}: a CPU member cannot select a GPU device")
+        raise ValueError(f"{name}: a CPU device cannot have a GPU selected")
     node = _clean_node(raw, name, nodes)
     label = "CPU" if resource == "cpu" else device
     if node:
@@ -311,7 +311,7 @@ def _clean_member(
     if not isinstance(kinds, list) or not kinds or any(k not in JOB_KINDS for k in kinds):
         raise ValueError(f"{name} ({label}): select at least one supported job type")
     if resource == "gpu" and JOB_KIND_LOUDNESS in kinds:
-        raise ValueError(f"{name} ({label}): Plex loudness requires CPU workers")
+        raise ValueError(f"{name} ({label}): loudness analysis on Plex needs CPU workers")
     member = {
         "id": member_id,
         "resource": resource,

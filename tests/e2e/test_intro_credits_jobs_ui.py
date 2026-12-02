@@ -280,7 +280,7 @@ def test_loudness_retry_row_explains_automatic_retry_without_preview_instruction
     chip = row.locator(".markers-chain-retry-chip")
     if active:
         expect(chip).to_have_text("Retry 1/3")
-        assert "Automatically checks loudness again" in _tooltip(chip)
+        assert "Checks loudness again when Plex or the file is available" in _tooltip(chip)
         expect(row.locator('[aria-label="Retry now"]')).to_be_visible()
     else:
         expect(chip).to_have_count(0)
@@ -362,12 +362,11 @@ class TestStartJobModalIntroCredits:
         expect(page.locator("#jobPriority")).to_have_value("3")
         tip = page.locator("#jobKindMarkersInfo.info-icon")
         assert (tip.get_attribute("data-bs-original-title") or tip.get_attribute("title")) == (
-            "Finds Skip Intro and Skip Credits markers for the chosen libraries and sends them to your servers. "
-            "Click for more."
+            "Finds Intro & Credits markers for the chosen libraries and sends them to your servers. Click for more."
         )
         detail = page.locator("#infoJobKindMarkersTpl").evaluate("tpl => tpl.content.textContent")
         assert (
-            "Runs at low priority by default (change it under Priority below) on worker groups that allow Intro & Credits."
+            "Runs at Low priority by default (change it under Priority) on worker groups that allow Intro & Credits."
             in (" ".join(detail.split()))
         )
 
@@ -469,11 +468,11 @@ class TestStartJobModalIntroCredits:
     @pytest.mark.parametrize(
         ("answer", "toast"),
         [
-            ({"job_id": "rc-1", "already_queued": False}, "Intro & Credits · Check servers has been queued"),
-            ({"job_id": "rc-0", "already_queued": True}, "A Check servers job is already queued"),
+            ({"job_id": "rc-1", "already_queued": False}, "Started the Check servers job."),
+            ({"job_id": "rc-0", "already_queued": True}, "A Check servers job is already pending."),
             (
                 {"job_id": "rc-0", "already_queued": True, "paused": True},
-                "A Check servers job is paused. Resume or cancel it on the dashboard.",
+                "A Check servers job is paused. Resume or cancel it on the Dashboard.",
             ),
         ],
         ids=["queued", "already-queued", "paused"],
@@ -562,7 +561,7 @@ class TestQueueRows:
         assert _row_ids(page) == [other["id"], preview["id"], follower["id"]]
         row = page.locator(f"#job-row-{follower['id']}")
         expect(row.locator(".job-follow-arrow")).to_be_visible()
-        assert _tooltip(row.locator(".job-follow-arrow")) == "Companion of job e64567e1"
+        assert _tooltip(row.locator(".job-follow-arrow")) == "Follows job e64567e1"
         expect(row).not_to_contain_text("follows")
         expect(row.locator(".job-kind-badge")).to_have_text("Intro & Credits")
         expect(page.locator(f"#job-row-{preview['id']} .job-kind-badge")).to_have_text("Previews")
@@ -668,7 +667,7 @@ class TestQueueRows:
         expect(gone).to_have_text("Gone from disk × 2")
         expect(gone).to_have_class(re.compile(r"\bjob-result-muted\b"))
         assert gone.get_attribute("title") == (
-            "Confirmed deleted or replaced before this job reached it. Any replacement is processed by its own job."
+            "Deleted or replaced before this job reached it. Any replacement is processed by its own job."
         )
 
     def test_follow_up_whose_preview_job_is_not_listed_renders_in_place(self, dashboard) -> None:
@@ -798,8 +797,8 @@ class TestQueueRows:
         expect(row.locator('button[aria-label="Retry now"]')).to_have_count(1)
         expect(row.locator(".job-follows")).to_have_count(0)
         arrow = row.locator(".job-follow-arrow")
-        assert _tooltip(arrow) == "Companion of job e64567e1"
-        assert arrow.get_attribute("aria-label") == "Companion of job e64567e1"
+        assert _tooltip(arrow) == "Follows job e64567e1"
+        assert arrow.get_attribute("aria-label") == "Follows job e64567e1"
 
     def test_a_follow_up_whose_retries_ended_has_no_retry_chip(self, dashboard) -> None:
         preview = _preview_job()
@@ -1043,12 +1042,12 @@ class TestRowFilesAndLibraries:
         expect(row).not_to_contain_text("version_rerun")
         info = row.locator(".job-rerun-info")
         assert _tooltip(info) == (
-            "After an update, files whose intro or credits were found by an older version are checked again, "
+            "After an app update, files whose intro or credits came from an older version are checked again, "
             "100 at a time, at low priority."
         )
         info.hover()
         expect(page.locator(".tooltip")).to_have_text(
-            "After an update, files whose intro or credits were found by an older version are checked again, "
+            "After an app update, files whose intro or credits came from an older version are checked again, "
             "100 at a time, at low priority.",
             timeout=3000,
         )
@@ -1061,7 +1060,7 @@ class TestRowFilesAndLibraries:
         expect(arrow).to_be_visible(timeout=5000)
 
         arrow.hover()
-        expect(page.locator(".tooltip")).to_have_text("Companion of job e64567e1", timeout=3000)
+        expect(page.locator(".tooltip")).to_have_text("Follows job e64567e1", timeout=3000)
 
 
 # What markers/source_counts.py stores on a job: files per marker type and source group.
@@ -1096,9 +1095,9 @@ class TestDecidedByCounts:
 
         icon = detail.locator(".marker-sources .info-icon")
         tip = icon.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
-        assert tip == "How many files each source decided in this job. Click for more."
+        assert tip == "Files each source decided in this job. Click for more."
         icon.hover()
-        expect(detail.page.locator(".tooltip")).to_contain_text("How many files each source decided", timeout=3000)
+        expect(detail.page.locator(".tooltip")).to_contain_text("Files each source decided", timeout=3000)
         icon.click()
         expect(detail.page.locator("#globalInfoBody")).to_contain_text(
             "Markers that need review, and files that failed or weren't checked, aren't counted.", timeout=5000
@@ -1283,11 +1282,11 @@ class TestFilesPanel:
         expect(rows).to_have_count(2)
         first, second = rows.nth(0), rows.nth(1)
         expect(first.locator("td").nth(1)).to_have_text("Waiting")
-        expect(first).to_contain_text("Home Plex: Not in the server's library yet — will retry")
+        expect(first).to_contain_text("Home Plex: Not in the server's library yet. Will retry")
         expect(first).to_contain_text("intro 0:11–0:37 (chapters)")
         plex_pill = first.locator("td").nth(2).locator(".badge", has_text="Home Plex")
         expect(plex_pill).to_contain_text("Waiting")
-        assert "Not in the server's library yet — will retry" in (plex_pill.get_attribute("title") or "")
+        assert "Not in the server's library yet. Will retry" in (plex_pill.get_attribute("title") or "")
         expect(first.locator("td").nth(2).locator(".badge", has_text="Home Jellyfin")).to_contain_text(
             "Markers written"
         )
@@ -1340,9 +1339,9 @@ class TestFilesPanel:
         expect(notes.nth(1)).to_have_class(re.compile(r"\btext-danger-emphasis\b"))
         expect(row).not_to_contain_text("Home Jellyfin: 2 marker(s)")
         plex_pill = row.locator("td").nth(2).locator(".badge", has_text="Home Plex")
-        assert plex_pill.get_attribute("title") == "Home Plex — 1 marker(s); keeping Plex's credits"
+        assert plex_pill.get_attribute("title") == "Home Plex: 1 marker(s); keeping Plex's credits"
         jellyfin_pill = row.locator("td").nth(2).locator(".badge", has_text="Home Jellyfin")
-        assert jellyfin_pill.get_attribute("title") == "Home Jellyfin — Markers written"
+        assert jellyfin_pill.get_attribute("title") == "Home Jellyfin: Markers written"
 
     def test_a_quote_in_a_file_name_or_reason_stays_inside_its_title(self, dashboard) -> None:
         # A media file's name is outside this app's control; '"' used to close the title attribute early.
@@ -1401,7 +1400,7 @@ class TestFilesPanel:
 
         pill = page.locator("#fileResultsBody tr").first.locator("td").nth(2).locator(".badge")
         expect(pill).to_have_text("Home Plex")
-        assert pill.get_attribute("title") == "Home Plex — Generated"
+        assert pill.get_attribute("title") == "Home Plex: Generated"
         expect(page.locator("#fileResultsBody .markers-server-note")).to_have_count(0)
         expect(page.locator("#logsModalHeader")).not_to_contain_text("Intro & Credits")
         expect(page.locator("#logsModalHeader .job-kind-badge")).to_have_text("Previews")
@@ -1474,7 +1473,7 @@ class TestFilesPanel:
         expect(notes).to_have_count(len(cases))
         for index, (status, label, message, _publisher_status, _retryable) in enumerate(cases):
             note = notes.nth(index)
-            expect(note).to_contain_text(f"Home Plex: Scrubber: Ready; Chapters: {label}")
+            expect(note).to_contain_text(f"Home Plex: Previews: Ready; Chapter thumbnails: {label}")
             if message:
                 expect(note).to_contain_text(message)
             if status == "failed":
@@ -1484,7 +1483,7 @@ class TestFilesPanel:
         rows = page.locator("#fileResultsBody tr")
         waiting_pill = rows.nth(1).locator("td").nth(2).locator(".badge")
         expect(waiting_pill).to_have_attribute(
-            "title", "Home Plex — Waiting for Plex: Plex has not analyzed the source chapters yet"
+            "title", "Home Plex: Waiting for Plex: Plex has not analyzed the source chapters yet"
         )
         expect(page.locator("#fileResultsBody")).not_to_contain_text(
             re.compile(r"pending|queued|scheduled|auto-retrying", re.I)
@@ -1516,7 +1515,7 @@ class TestFilesPanel:
             re.compile(r"Chapters pending|Waiting for Plex|auto-retrying|retry scheduled", re.I)
         )
         incomplete = row.locator(".job-result-item", has_text="Chapters incomplete")
-        expect(incomplete).to_have_attribute("title", re.compile("open Files for each file’s status and reason"))
+        expect(incomplete).to_have_attribute("title", re.compile("Open Files for the reason"))
         expect(row.locator(".job-result-item", has_text="Chapters failed")).to_have_class(
             re.compile(r"\bjob-result-error\b")
         )
@@ -1539,18 +1538,18 @@ class TestFilesPanel:
         page.locator(f"#job-files-toggle-{preview['id']}").click()
         details = page.locator(f"#job-detail-{preview['id']}")
         for text in [
-            "Scrubber already existed × 2388",
+            "Preview already existed × 2388",
             "Chapters updated × 9",
             "Chapters already existed × 487",
             "No chapters × 1892",
         ]:
             expect(details).to_contain_text(text)
         expect(details.locator(".job-result-item", has_text="Chapters updated")).to_have_attribute(
-            "title", "Chapter images were generated or their Plex references were repaired for these files."
+            "title", "Chapter thumbnails were created or fixed for these files."
         )
         self._open_files(page, preview, [])
         modal = page.locator("#logsModal")
-        expect(modal).to_contain_text("Scrubber already existed × 2388")
+        expect(modal).to_contain_text("Preview already existed × 2388")
         expect(modal).to_contain_text("Chapters updated × 9")
         expect(modal).to_contain_text("Chapters already existed × 487")
         modal.locator(".modal-content").screenshot(
@@ -1594,16 +1593,16 @@ class TestFilesPanel:
         page.set_viewport_size(viewport)
         page.locator(f"#job-files-toggle-{preview['id']}").click()
         details = page.locator(f"#job-detail-{preview['id']}")
-        expect(details).to_contain_text("Scrubber already existed × 2388")
+        expect(details).to_contain_text("Preview already existed × 2388")
         expect(details).to_contain_text("Previews updated × 9")
         expect(details).not_to_contain_text("Chapters")
         expect(details.locator(".job-result-item", has_text="Previews updated")).to_have_attribute(
             "title",
-            "This run completed publication for these files. Older results do not record which preview output changed.",
+            "These files were published. Older results don't say what changed.",
         )
         self._open_files(page, preview, [])
         modal = page.locator("#logsModal")
-        expect(modal).to_contain_text("Scrubber already existed × 2388")
+        expect(modal).to_contain_text("Preview already existed × 2388")
         expect(modal).to_contain_text("Previews updated × 9")
         expect(modal).not_to_contain_text("Chapters")
         modal.locator(".modal-content").screenshot(
@@ -1619,8 +1618,8 @@ class TestFilesPanel:
         page = dashboard([preview])
         page.locator(f"#job-files-toggle-{preview['id']}").click()
         details = page.locator(f"#job-detail-{preview['id']}")
-        expect(details).to_contain_text("Scrubber generated × 2")
-        expect(details).to_contain_text("Scrubber already existed × 3")
+        expect(details).to_contain_text("Preview generated × 2")
+        expect(details).to_contain_text("Preview already existed × 3")
         expect(details).to_contain_text("Previews updated × 2")
         expect(details).not_to_contain_text("Chapters")
 
@@ -1665,7 +1664,7 @@ class TestPerJobPause:
         tooltip = row.locator(".status-dot").get_attribute("data-bs-original-title") or row.locator(
             ".status-dot"
         ).get_attribute("title")
-        assert "Resume clears its manual pause; other pause settings still apply" in (tooltip or "")
+        assert "Resume it to continue. A pause schedule or Pause all can still hold it." in (tooltip or "")
 
     def test_resume_posts_to_the_job_resume_endpoint(self, dashboard) -> None:
         job = _running(_markers_job(config={"kind": "intro_credits", "source": "manual", "file_paths": []}), True)

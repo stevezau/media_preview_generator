@@ -282,7 +282,7 @@ namespace MediaPreviewBridge.Emby.Api
         {
             _log.ErrorException("Media Preview Bridge: " + what + " for item " + id, ex);
             if (Request?.Response != null) Request.Response.StatusCode = 500;
-            return new MarkersResponse { Id = id, Found = true, Error = what + " (" + ex.GetType().Name + ")" };
+            return new MarkersResponse { Id = id, Found = true, Error = what + "; see the Emby log for details" };
         }
 
         private BaseItem Find(string id) =>

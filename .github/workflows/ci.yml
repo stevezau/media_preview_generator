@@ -22,14 +22,11 @@ on:
       - 'LICENSE'
       - 'unraid-templates/**'
       - 'docker-compose.example.yml'
+  # No paths-ignore on PRs: the dev ruleset requires `test` and `lint`, and a docs-only PR
+  # that skips this workflow never reports them, so it can't merge. `unit` also builds the
+  # docs site (tests/test_docs_site.py), so docs changes need it anyway.
   pull_request:
     branches: [main, dev]
-    paths-ignore:
-      - 'docs/**'
-      - '*.md'
-      - 'LICENSE'
-      - 'unraid-templates/**'
-      - 'docker-compose.example.yml'
   workflow_dispatch:
 
 env:
@@ -74,6 +71,9 @@ jobs:
 
       - name: Ruff format check
         run: ruff format --check .
+
+      - name: Prose check (dashes and padding words in text users read)
+        run: python scripts/check_prose.py
 
       - name: Install actionlint
         uses: ./.github/actions/install-actionlint
@@ -268,11 +268,11 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      - name: Install FFmpeg + mediainfo + Playwright Chromium runtime libs (cached)
-        # Chromium's runtime libs (libnss3, libgtk, etc.) are installed here through the apt
-        # cache so warm runs skip apt entirely; the playwright install below omits `--with-deps`.
-        # Bump `version:` if any of these need to refresh.
-        uses: awalsh128/cache-apt-pkgs-action@v1
+      - name: Install FFmpeg + mediainfo + Playwright Chromium runtime libs
+        # Chromium's runtime libs (libnss3, libgtk, etc.) are installed here, so the playwright install
+        # below omits `--with-deps`.
+        timeout-minutes: 5
+        uses: ./.github/actions/apt-install
         with:
           packages: >-
             ffmpeg
@@ -302,16 +302,6 @@ jobs:
             libxkbcommon0
             libxrandr2
             xvfb
-          version: 4
-          # A cache hit without post-install scripts leaves ffmpeg's libblas.so.3 /
-          # liblapack.so.3 invisible to the dynamic linker.
-          execute_install_scripts: true
-
-      - name: Refresh dynamic linker cache for restored libs
-        # The apt cache action skips the libc-bin trigger that rebuilds /etc/ld.so.cache, so on a cache
-        # HIT ffmpeg can't find libblas.so.3 / liblapack.so.3 even though
-        # the files are on disk.
-        run: sudo ldconfig
 
       - name: Install dependencies
         run: pip install -e ".[test]"
@@ -394,7 +384,8 @@ jobs:
     # Plex needs PLEX_CLAIM (4-min validity from https://plex.tv/claim)
     # via the workflow_dispatch input or a long-lived secret. Without
     # it the Plex tests are skipped; Emby + Jellyfin still run.
-    runs-on: ubuntu-latest
+    # 24.04 (noble): the image's base, and the only Ubuntu the noble jellyfin-ffmpeg8 below installs on.
+    runs-on: ubuntu-24.04
     needs: [lint, test]
     if: |
       github.event_name == 'workflow_dispatch' ||

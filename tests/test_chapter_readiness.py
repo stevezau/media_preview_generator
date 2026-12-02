@@ -34,10 +34,10 @@ def test_disabled_chapters_do_not_probe_database_or_helper(output):
         ("never", True, "Plex's own chapter generation is off"),
         ("scheduled", False, "Plex also generates chapter thumbnails"),
         ("asap", False, "Plex also generates chapter thumbnails"),
-        (None, False, "Could not check Plex's chapter setting"),
-        ("new-value", False, "Could not check Plex's chapter setting"),
-        (False, False, "Could not check Plex's chapter setting"),
-        ({}, False, "Could not check Plex's chapter setting"),
+        (None, False, "Couldn't check Plex's chapter setting"),
+        ("new-value", False, "Couldn't check Plex's chapter setting"),
+        (False, False, "Couldn't check Plex's chapter setting"),
+        ({}, False, "Couldn't check Plex's chapter setting"),
     ],
 )
 def test_native_setting_is_independent_of_writer_readiness(mode, expected_ok, expected_label):
@@ -81,4 +81,4 @@ def test_unavailable_writer_probe_is_not_healthy():
 
     assert section["ok"] is False
     assert all(check["ok"] is False for check in section["checks"])
-    assert "Could not check chapter registration" in section["checks"][0]["reason"]
+    assert "Couldn't check chapter thumbnails" in section["checks"][0]["reason"]

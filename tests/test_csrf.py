@@ -35,7 +35,7 @@ WEBHOOK_RAN = {
     "webhooks_bp.sportarr_webhook": (200, "configured successfully"),
     "webhooks_bp.custom_webhook": (200, "configured successfully"),
     "webhooks_bp.plex_webhook": (200, "endpoint reachable"),
-    "webhooks_bp.webhook_incoming": (400, "no recognised vendor signature"),
+    "webhooks_bp.webhook_incoming": (400, "payload matches no known server type"),
     "webhooks_bp.webhook_per_server": (404, "not configured"),
 }
 
@@ -336,7 +336,7 @@ class TestLogout:
 
         assert resp.status_code == 200
         assert "Sign out?" in resp.get_data(as_text=True)
-        assert "You'll need your token to sign in again." in resp.get_data(as_text=True)
+        assert "You'll need your access token to sign in again." in resp.get_data(as_text=True)
         with signed_in.session_transaction() as sess:
             assert sess.get("authenticated") is True
 
@@ -408,7 +408,7 @@ class TestExternalAuth:
         text = external_app.test_client().get("/logout").get_data(as_text=True)
 
         assert "Sign-in is handled by your proxy or VPN" in text
-        assert "You'll need your token" not in text
+        assert "You'll need your access token" not in text
 
     def test_browser_request_still_needs_the_page_token(self, external_app):
         # The proxy's own sign-in cookie rides along on a forged request just like ours would.

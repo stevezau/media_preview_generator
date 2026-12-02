@@ -79,7 +79,7 @@ class TestSetupNotComplete:
 
         response = client.get("/api/plex/servers")
         # In the no-plex-token-configured fixture state, the endpoint returns
-        # 401 from its OWN body check (api_plex.py: "No Plex token available")
+        # 401 from its OWN body check (api_plex.py: "No Plex token. Sign in to Plex first.")
         # — not from @setup_or_auth_required. Wrapping in `if status_code == 401`
         # let the test pass even if the auth decorator fired its own 401, which
         # is the exact bug class this test is supposed to guard. Pin to 401

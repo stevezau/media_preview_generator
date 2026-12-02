@@ -318,22 +318,21 @@ class JellyfinTrickplayAdapter(OutputAdapter):
             target = "media folder"
             read_only_fix = (
                 "Jellyfin's default layout stores trickplay beside the video, so mount the media "
-                "folder read-write (remove :ro from the Docker volume) — or turn on 'Store trickplay "
+                "folder read-write (remove :ro from the Docker volume). Or turn on 'Store trickplay "
                 "off the media drive' for this server to write into Jellyfin's data folder instead."
             )
-            denied_fix = "WRITE access to the folder containing this media file"
+            denied_fix = "write access to the folder containing this media file"
         else:
             target = "Jellyfin config folder"
             read_only_fix = (
                 "Off-media trickplay is written into Jellyfin's data folder, so mount the Jellyfin "
                 "config folder read-write (remove :ro from the Docker volume)."
             )
-            denied_fix = "WRITE access to the Jellyfin config folder (off-media trickplay is written there)"
+            denied_fix = "write access to the Jellyfin config folder (off-media trickplay is written there)"
 
         if exc.errno == errno.EROFS:
             logger.error(
-                "Cannot create Jellyfin trickplay staging folder at {}: the {} is mounted read-only. {} "
-                "Original error: {}",
+                "Can't create the Jellyfin trickplay folder at {}: the {} is mounted read-only. {} Error: {}",
                 folder,
                 target,
                 read_only_fix,
@@ -341,11 +340,10 @@ class JellyfinTrickplayAdapter(OutputAdapter):
             )
         elif exc.errno in (errno.EACCES, errno.EPERM):
             logger.error(
-                "Cannot create Jellyfin trickplay staging folder at {}: permission denied. "
-                "The container or process running this tool needs {}. "
-                "If running in Docker, make sure that volume is mounted read-write "
-                "(not :ro) and the PUID/PGID env vars match the file owner. "
-                "Original error: {}",
+                "Can't create the Jellyfin trickplay folder at {}: permission denied. "
+                "This app needs {}. In Docker, mount that volume read-write (not :ro) "
+                "and check that PUID and PGID match the folder's owner. "
+                "Error: {}",
                 folder,
                 denied_fix,
                 exc,
@@ -438,11 +436,8 @@ class JellyfinTrickplayAdapter(OutputAdapter):
                 os.rename(staging_dir, final_dir)
         except OSError as exc:
             logger.warning(
-                "Atomic rename of Jellyfin trickplay dir failed at {} ({}: {}). "
-                "Falling back to in-place write — Jellyfin may briefly see a "
-                "partial tile set mid-write on this filesystem. Race is still "
-                "bounded (sheet count is known in advance) but atomic adoption "
-                "is not guaranteed here.",
+                "Couldn't swap in the new Jellyfin trickplay folder in one step at {} ({}: {}). "
+                "Writing it in place instead. Jellyfin may briefly see a partial set.",
                 final_dir,
                 type(exc).__name__,
                 exc,

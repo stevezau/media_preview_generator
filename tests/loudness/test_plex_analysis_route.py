@@ -78,7 +78,7 @@ def test_sets_only_the_loudness_pref_to_never(client, seed, conn, library_ids, r
 @pytest.mark.parametrize(
     ("server", "url", "status", "error"),
     [
-        (JELLYFIN, URL, 400, "Plex's marker settings are Plex settings"),
+        (JELLYFIN, URL, 400, "This server isn't Plex. Marker settings only apply to Plex."),
         ({**_loudness_plex(), "enabled": False}, URL, 409, "is disabled"),
         (_loudness_plex(enabled=False), URL, 400, "Loudness is off for this server"),
         (_loudness_plex(), "/api/servers/nope/plex-loudness-analysis", 404, "not found"),
@@ -105,7 +105,7 @@ def test_no_actual_chosen_library_refuses_without_probing_or_writing(client, see
     assert response.status_code == 409
     assert response.get_json() == {
         "ok": False,
-        "error": "Choose at least one movie or TV library for this app's loudness analysis first",
+        "error": "Choose at least one movie or TV library for loudness analysis first.",
     }
     ready_writer.assert_not_called()
     conn.query.assert_not_called()
@@ -143,7 +143,7 @@ def test_probe_failure_refuses_without_leaking_connection_details(client, seed, 
     assert response.status_code == 409
     assert response.get_json() == {
         "ok": False,
-        "error": "Could not check loudness analysis. Check the Plex connection and try Setup Health again.",
+        "error": "Couldn't check loudness analysis. Check the Plex connection, then check Setup Health again.",
     }
     conn.query.assert_not_called()
 

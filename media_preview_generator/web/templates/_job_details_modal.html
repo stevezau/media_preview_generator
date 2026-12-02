@@ -6,7 +6,7 @@
                 <span class="ov-tile" aria-hidden="true"><i class="bi bi-file-text"></i></span>
                 <!-- Dynamic title, status, Job ID and metadata chips. -->
                 <div class="modal-title flex-grow-1" id="logsModalHeader">
-                    <h5 class="mb-0">Job Details</h5>
+                    <h5 class="mb-0">Job details</h5>
                 </div>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
@@ -23,7 +23,7 @@
                      dominated the modal. This single row keeps the
                      chain context compact and scannable. -->
                 <div id="attemptsDropdownWrap" class="d-none mb-3 attempts-bar"
-                     role="region" aria-label="Retry attempts timeline">
+                     role="region" aria-label="Retry attempts">
                     <div class="d-flex align-items-center gap-2 flex-wrap">
                         <span class="small text-muted text-nowrap me-1">
                             <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Attempts
@@ -73,7 +73,7 @@
                         <div class="ov-tbar">
                             <div class="input-group input-group-sm ov-tbar-search">
                                 <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
-                                <input type="text" class="form-control" id="logsSearchInput" aria-label="Filter logs" placeholder="Filter logs..." oninput="filterLogs()">
+                                <input type="text" class="form-control" id="logsSearchInput" aria-label="Filter logs" placeholder="Filter logs" oninput="filterLogs()">
                                 <button class="btn btn-outline-secondary" type="button" onclick="clearLogSearch()" title="Clear search" aria-label="Clear log search">
                                     <i class="bi bi-x" aria-hidden="true"></i>
                                 </button>
@@ -109,7 +109,7 @@
                             <div id="logsContent" class="bg-body-tertiary text-body p-3 rounded log-viewer"
                                  role="log" aria-live="polite" aria-atomic="false"
                                  aria-label="Job log output"
-                                 style="max-height: 500px; overflow-y: auto; font-size: 0.85rem;">No logs available</div>
+                                 style="max-height: 500px; overflow-y: auto; font-size: 0.85rem;">This job has not logged anything yet.</div>
                             <div class="position-absolute d-flex flex-column gap-1" style="right: 1.2rem; bottom: 0.7rem; z-index: 2;">
                                 <button class="btn btn-sm btn-outline-secondary opacity-75 log-nav-btn" onclick="scrollLogsTo('top')" title="Scroll to top" aria-label="Scroll logs to top">
                                     <i class="bi bi-chevron-double-up" aria-hidden="true"></i>
@@ -136,7 +136,7 @@
                                     <option value="generated" data-kind="previews">Generated</option>
                                     <option value="skipped_bif_exists" data-kind="previews">Already existed</option>
                                     <option value="skipped_not_indexed" data-kind="previews">Not indexed</option>
-                                    <option value="no_media_parts" data-kind="previews">No server owner</option>
+                                    <option value="no_media_parts" data-kind="previews">No server has the file</option>
                                 </optgroup>
                                 <optgroup label="Intro &amp; Credits" data-kind="intro_credits">
                                     <option value="markers_published" data-kind="intro_credits">Markers written</option>
@@ -162,7 +162,7 @@
                             </select>
                             <div class="input-group input-group-sm" style="max-width: 350px;">
                                 <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
-                                <input type="text" class="form-control" id="fileResultsSearch" aria-label="Search files" placeholder="Search files..." oninput="filterFileResults()">
+                                <input type="text" class="form-control" id="fileResultsSearch" aria-label="Search files" placeholder="Search files" oninput="filterFileResults()">
                                 <button class="btn btn-outline-secondary" type="button" onclick="clearFileSearch()" title="Clear search" aria-label="Clear file search">
                                     <i class="bi bi-x" aria-hidden="true"></i>
                                 </button>
@@ -173,7 +173,7 @@
                                 <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh
                             </button>
                         </div>
-                        <p id="requestedPathsNote" class="small text-body-secondary" hidden>Requested paths may be files or folders. They are separate from recorded outcomes; this list does not confirm that a path exists or has been processed.</p>
+                        <p id="requestedPathsNote" class="small text-body-secondary" hidden>The files or folders you asked for. Recorded outcomes are in the other view.</p>
                         <div class="table-responsive" style="max-height: 500px; overflow-y: auto;">
                             <table class="table table-sm table-hover mb-0" id="fileResultsTable">
                                 <thead class="sticky-top">
@@ -193,7 +193,7 @@
                                     </tr>
                                 </thead>
                                 <tbody id="fileResultsBody">
-                                    <tr><td colspan="5" class="text-muted text-center">No file results available</td></tr>
+                                    <tr><td colspan="5" class="text-muted text-center">No files recorded for this job yet.</td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -226,8 +226,8 @@
                      before the operator reads the tooltip. -->
                 <button type="button" class="btn btn-warning d-none"
                         id="opActionRetryNow" onclick="onOperatorRetryNow()"
-                        title="Fire the next pending retry attempt immediately (skip the back-off)"
-                        aria-label="Retry the chain now">
+                        title="Run the next pending retry now instead of waiting"
+                        aria-label="Retry now">
                     <i class="bi bi-lightning-charge-fill me-1" aria-hidden="true"></i>Retry now
                 </button>
                 <button type="button" class="btn btn-outline-warning d-none"
@@ -237,9 +237,9 @@
                 </button>
                 <button type="button" class="btn btn-outline-danger d-none"
                         id="opActionCancelChain" onclick="onOperatorCancelChain()"
-                        title="Cancel this retry chain — pending retry timer is dropped and any in-flight attempts get a cancellation signal"
-                        aria-label="Cancel this retry chain">
-                    <i class="bi bi-x-octagon me-1" aria-hidden="true"></i>Cancel chain
+                        title="Cancels this job's remaining retries and stops any running attempt"
+                        aria-label="Stop retrying">
+                    <i class="bi bi-x-octagon me-1" aria-hidden="true"></i>Stop retrying
                 </button>
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Close</button>
             </div>
