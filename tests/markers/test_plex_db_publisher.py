@@ -5,7 +5,6 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-import re
 import sqlite3
 import subprocess
 import sys
@@ -2638,19 +2637,6 @@ class TestUnknownPrevious:
         assert (_rows(db, "SELECT * FROM taggings"), _rows(db, "SELECT extra_data FROM media_parts")) == before
 
 
-class _FastClock:
-    """Stands in for ``time`` in plex_db: ``monotonic`` runs ``factor`` times faster, so waits end sooner."""
-
-    def __init__(self, factor: int) -> None:
-        self._factor = factor
-
-    def monotonic(self) -> float:
-        return time.monotonic() * self._factor
-
-    def __getattr__(self, name: str):
-        return getattr(time, name)
-
-
 class TestLockTimeouts:
     def _paused_writer(self, tmp_path, monkeypatch):
         folder = tmp_path / "Plex Media Server"
@@ -2832,7 +2818,8 @@ class TestLockTimeouts:
     def test_a_busy_stretch_is_counted_from_its_start_across_writes(self, tmp_path, monkeypatch):
         # The second write starts waiting right after the first gave up: Plex has been busy since the first began.
         monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", 1.0)
-        monkeypatch.setattr(plex_db, "time", _FastClock(4))  # the "1 s" of the messages passes in 0.25 s
+        # Real time: the messages round to whole seconds, and a fast clock let a slow runner's sleep overshoot change
+        # them (macOS CI read 2 s for the first write).
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder)
@@ -2846,15 +2833,10 @@ class TestLockTimeouts:
                 messages.append(str(ei.value))
         finally:
             locker.execute("ROLLBACK")
-        assert messages[0] == (
-            "Plex's database was busy (held by another program) for 1 s; trying again on the next job"
-        )
-        # Counted from the first write's start: 2 s, not 1 s again. A slow runner's sleeps overshoot the 4x clock by
-        # up to half a second of it (macOS CI read 3 s).
-        assert re.fullmatch(
-            r"Plex's database was busy \(held by another program\) for [23] s; trying again on the next job",
-            messages[1],
-        )
+        assert messages == [
+            "Plex's database was busy (held by another program) for 1 s; trying again on the next job",
+            "Plex's database was busy (held by another program) for 2 s; trying again on the next job",
+        ]
         _write_one(pub, [INTRO])  # Plex let go: the stretch is over
         locker.execute("BEGIN IMMEDIATE")
         try:

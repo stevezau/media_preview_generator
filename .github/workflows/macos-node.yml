@@ -231,7 +231,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/tv/Proof Show/Season 01"
           cp tests/fixtures/media/black_120s.mkv "$RUNNER_TEMP/tv/Proof Show/Season 01/Proof Show - S01E01.mkv"
           python nodes/standalone/real_plex_proof.py --node "http://127.0.0.1:$PORT" --media-dir "$RUNNER_TEMP/tv" \
-            --plex-sqlite "$PLEX_SQLITE" --plex-db "$data/$DB_RELATIVE"
+            --plex-sqlite "$PLEX_SQLITE" --plex-db "$data/$DB_RELATIVE" --plex-token-file "$data/.LocalAdminToken"
       - name: Plex's data moved to another disk (LocalAppDataPath), the node following it
         run: |
           set -euo pipefail
@@ -248,7 +248,7 @@ jobs:
           mkdir -p "/Volumes/PlexData/tv/Proof Show/Season 01"
           cp tests/fixtures/media/black_120s.mkv "/Volumes/PlexData/tv/Proof Show/Season 01/Proof Show - S01E01.mkv"
           python nodes/standalone/real_plex_proof.py --node "http://127.0.0.1:$PORT" --media-dir /Volumes/PlexData/tv \
-            --plex-sqlite "$PLEX_SQLITE" --plex-db "$data/$DB_RELATIVE"
+            --plex-sqlite "$PLEX_SQLITE" --plex-db "$data/$DB_RELATIVE" --plex-token-file "$data/.LocalAdminToken"
       - name: What Plex for macOS left (preferences and data folder)
         if: always()
         run: |

@@ -1,13 +1,14 @@
 """Prove a Plex database node against a real, running Plex Media Server (``macos-node.yml``).
 
-With Plex running and unclaimed on this machine (it answers local requests without a token), this makes a TV library on
+With Plex running and unclaimed on this machine, this makes a TV library on
 ``--media-dir`` (one episode: ``<show>/Season 01/<show> - S01E01.mkv``; Plex serves intro markers on episodes only),
 waits for Plex to scan it, then drives the node the way the app does
 (``RemotePlexDb``): the file and database checks must pass with Plex holding its database open, the node must read
 Plex's own server id, and an intro marker the node writes, then removes, must show in Plex's database as read by Plex's
 own SQLite (``--plex-sqlite``), which must find the database intact each time, with Plex still answering. A claimed
 Plex with Plex Pass also serves the marker from its API, which is checked then; an unclaimed one serves no markers.
-Needs the app's package installed, and Plex's marker tag (``tags`` row of type 12), which Plex makes the first time its
+Plex for macOS answers local requests only with the token it leaves in its folder (``--plex-token-file``,
+``.LocalAdminToken``); Plex for Linux answers them without one. Needs the app's package installed, and Plex's marker tag (``tags`` row of type 12), which Plex makes the first time its
 own intro or credits detection runs.
 
 Usage:
@@ -33,6 +34,9 @@ from media_preview_generator.markers.publishers.plex_db import WriteRequest
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 
 INTRO = Marker(MarkerType.INTRO, 5_000, 35_000, ("proof",))
+# Every request to Plex; main() adds the token when there is one.
+PLEX_SESSION = requests.Session()
+PLEX_SESSION.headers["Accept"] = "application/xml"
 
 
 def _check(condition: bool, what: str) -> None:
@@ -42,7 +46,7 @@ def _check(condition: bool, what: str) -> None:
 
 
 def _plex(plex: str, path: str, *, method: str = "GET") -> ET.Element:
-    response = requests.request(method, f"{plex}{path}", headers={"Accept": "application/xml"}, timeout=30)
+    response = PLEX_SESSION.request(method, f"{plex}{path}", timeout=30)
     response.raise_for_status()
     return ET.fromstring(response.content or b"<MediaContainer/>")  # nosec B314 - Plex's own answer
 
@@ -125,7 +129,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--media-dir", required=True)
     parser.add_argument("--plex-sqlite", required=True, help="Plex's own SQLite tool")
     parser.add_argument("--plex-db", required=True, help="Plex's library database")
+    parser.add_argument("--plex-token-file", help="a file holding a token for Plex's API (Plex for macOS needs one)")
     args = parser.parse_args(argv)
+    if args.plex_token_file:
+        with open(args.plex_token_file, encoding="utf-8") as fh:
+            PLEX_SESSION.headers["X-Plex-Token"] = fh.read().strip()
 
     def identity() -> tuple[str, bool] | None:
         answer = _plex(args.plex, "/identity")
