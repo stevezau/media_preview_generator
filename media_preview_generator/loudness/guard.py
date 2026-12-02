@@ -19,16 +19,16 @@ from ..markers.publishers.base import Capability, CapabilityReport, DatabaseBusy
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,
     PLEX_BUSY_PREFIX,
-    TESTED_PMS_LABEL,
     WAIT_SLICE_S,
     LocalPlexDb,
     beside_another_plex,
     decode_extra_data,
-    is_tested_pms_version,
+    is_supported_pms_version,
     node_wording,
     plex_busy_error,
     plex_db_path,
     plex_machine_identifier,
+    pms_version_refusal,
     publish_error_from_sqlite,
 )
 from .analyze import ANALYSIS_VERSION
@@ -71,7 +71,7 @@ class LoudnessPlexDb(LocalPlexDb):
 
     It runs in the app for a Plex on this machine, and on Plex's machine for a Plex database node, which is handed
     the identity the app just read from Plex's API: either way Plex's own preferences beside the database
-    (``plex_machine_identifier``) must name the same server, and the server must be a tested Plex version.
+    (``plex_machine_identifier``) must name the same server, and the server must be Plex ``MIN_PMS_LABEL`` or newer.
     """
 
     def __init__(
@@ -116,11 +116,8 @@ class LoudnessPlexDb(LocalPlexDb):
             raise PublishError(
                 "Cannot prove this database belongs to the connected Plex server", state=Capability.MISCONFIGURED
             )
-        if not is_tested_pms_version(version):
-            raise PublishError(
-                f"Loudness writes have only been verified with Plex {TESTED_PMS_LABEL}",
-                state=Capability.UNSUPPORTED_SCHEMA,
-            )
+        if not is_supported_pms_version(version):
+            raise PublishError(pms_version_refusal("Loudness analysis", version), state=Capability.UNSUPPORTED_SCHEMA)
         self.machine_identifier = machine
         self._identity_proven_at = time.monotonic()
 
@@ -193,22 +190,38 @@ def _verify_streams(server: Any, streams: list[AudioStream]) -> None:
                     and audio.get("index") == str(stream.index)
                     and audio.get("streamType") == "2"
                 ]
+                track = f"audio track {stream.index}"
                 if len(matches) != 1:
-                    raise ValueError("Plex has not exposed the expected audio stream")
+                    raise ValueError(f"Plex doesn't list {track} yet")
                 audio = matches[0]
                 fields = decode_extra_data(stream.extra_data)[0]
                 if (
-                    audio.get("canNormalizeLoudness") != "1"
-                    or audio.get("loudnessAnalysisVersion") != ANALYSIS_VERSION
+                    audio.get("loudnessAnalysisVersion") != ANALYSIS_VERSION
                     or fields.get("ln:loudnessAnalysisVersion") != ANALYSIS_VERSION
                 ):
-                    raise ValueError("Plex has not enabled the expected normalization")
+                    raise ValueError(f"Plex shows another loudness analysis version for {track}")
+                # Plex can't level a silent track (-inf loudness), so it reports canNormalizeLoudness="0" for one.
+                silent = fields.get("ln:loudness") == "-inf"
+                if audio.get("canNormalizeLoudness") not in (("0", "1") if silent else ("1",)):
+                    raise ValueError(f"Plex hasn't turned on loudness for {track}")
                 for key in ("loudness", "peak", "lra", "threshold", "gainOffset"):
-                    if float(audio.get(key)) != float(fields[f"ln:{key}"]):
-                        raise ValueError("Plex has not exposed the expected measurement")
+                    shown, written = audio.get(key), fields.get(f"ln:{key}")
+                    try:
+                        same = shown is not None and written is not None and float(shown) == float(written)
+                    except ValueError:
+                        same = False
+                    if not same:
+                        raise ValueError(f"Plex shows a different {key} for {track}")
+        except ValueError as exc:
+            raise PublishError(
+                f"Couldn't confirm the loudness in Plex: {exc}. It is checked again on the next job.",
+                state=Capability.UNREACHABLE,
+            ) from exc
         except Exception as exc:
             raise PublishError(
-                "Loudness analysis awaits verification through Plex's API", state=Capability.UNREACHABLE
+                f"Couldn't confirm the loudness in Plex: Plex didn't answer ({type(exc).__name__}). "
+                "It is checked again on the next job.",
+                state=Capability.UNREACHABLE,
             ) from exc
 
 

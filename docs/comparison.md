@@ -57,7 +57,7 @@ The mounts depend on the server: the Plex config folder read-write for Plex, and
 - HDR or Dolby Vision thumbnails look wrong: see [HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md).
 - Windows with an AMD or Intel GPU, or any Mac: Docker can't reach those GPUs, so this app runs on the CPU there. The built-in is simpler unless you run the container on a Linux host ([Getting started](getting-started.md#windows)).
 - No Docker, or you can't give a container write access to where previews are stored: use the built-in. For Jellyfin, [off-media mode](guides/previews-readiness.md#jellyfin-config-folder) needs write access to Jellyfin's config folder instead of the media.
-- You need Plex chapter thumbnails: they are optional, off by default, made on the CPU and support Plex 1.43.4.x, 1.43.5.x or 1.43.6.x. See the [requirements and limits](guides.md#plex-chapter-thumbnails).
+- You need Plex chapter thumbnails: they are optional, off by default, made on the CPU and support Plex 1.43.4 or newer. See the [requirements and limits](guides.md#plex-chapter-thumbnails).
 - You need a single BIF for a Roku app or one file: a small tool such as [bifgen](https://github.com/entrez/bifgen) is enough.
 
 > [!NOTE]
