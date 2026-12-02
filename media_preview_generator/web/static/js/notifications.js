@@ -21,6 +21,8 @@ function loadNotifications() {
 
     fetch('/api/system/notifications')
         .then(function (r) {
+            // Signed out (the Sign out page still has the bell): nothing to show.
+            if (r.status === 401) return null;
             if (!r.ok) throw new Error('This app answered with an error (HTTP ' + r.status + ').');
             // Before setup is finished the API answers with the setup page (a redirect to HTML): nothing to show.
             var type = r.headers.get('content-type') || '';

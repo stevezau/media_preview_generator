@@ -1006,9 +1006,6 @@ Every endpoint needs the access token, except these, which answer without one:
 | `GET /api/auth/status` | Whether this session is signed in, and the sign-in method. |
 | `POST /api/auth/login` | Sign in with `{"token": "..."}`. Limited to 10 per minute. |
 | `POST /api/auth/logout` | End this browser's session. |
-| `GET /api/system/notifications` | The notification list. |
-| `GET /api/system/timezone` | The container timezone and where it came from. |
-| `GET /api/system/vulkan` | The Vulkan probe result. |
 
 Webhook receivers (`/api/webhooks/...`) need the webhook secret or the access token instead (see
 [Webhook endpoints](#webhook-endpoints)). Until the setup wizard is finished, the setup, settings, Plex sign-in, server,
@@ -2134,16 +2131,16 @@ The Library Health page (`/library-health`) uses these routes.
 
 | Method | Endpoint | Description |
 |---|---|---|
-| GET | `/api/system/timezone` | Container timezone and its source (the `TZ` variable or `/etc/localtime`). No token needed. |
+| GET | `/api/system/timezone` | Container timezone and its source (the `TZ` variable or `/etc/localtime`). |
 | GET | `/api/system/media-servers` | Health of every server: connection and library counts. |
-| GET | `/api/system/vulkan` | Vulkan probe result: device, driver version, ICD files loaded. No token needed. |
+| GET | `/api/system/vulkan` | Vulkan probe result: device, driver version, ICD files loaded. |
 | GET | `/api/system/vulkan/debug` | Plain-text diagnostic bundle to attach to GitHub issues (Dolby Vision Profile 5 troubleshooting). |
 | GET | `/api/system/config-health` | Whether the config folder is writable, plus advisories and unhealthy media mounts (used by the Dashboard banner). |
 | POST | `/api/system/config-health/dismiss` | Dismiss one non-fatal config-health advisory for good. |
 | POST | `/api/system/rescan-gpus` | Probe all GPUs again (refreshes the `gpu_config` candidate list). |
 | GET | `/api/system/version` | App version, commit SHA and build date. |
 | GET | `/api/system/browse` | Folder picker: lists sub-folders of `?path=` (default `/`). `?include_files=1` also returns video files (each entry has `is_dir`). `?show_hidden=1` includes dot entries. System folders (`/proc`, `/sys`, and so on) are denied. |
-| GET | `/api/system/notifications` | The notification list (health checks, deprecations, warnings). No token needed. |
+| GET | `/api/system/notifications` | The notification list (health checks, deprecations, warnings). |
 | POST | `/api/system/notifications/{id}/dismiss` | Dismiss until the next restart. `400` for an id the app doesn't show. |
 | POST | `/api/system/notifications/{id}/dismiss-permanent` | Dismiss for good (stored in settings). `400` for an unknown id, and for `media_mount_unhealthy` (a media folder that looks empty or unmounted) and `gpu_keeps_failing_<device>` (a GPU whose last 5 files ran on the CPU), which can only be dismissed until the next restart. A dismissed **Settings migrated** notice comes back after the next upgrade that changes the settings format. |
 | POST | `/api/system/notifications/reset-dismissed` | Clear all permanent dismissals. |

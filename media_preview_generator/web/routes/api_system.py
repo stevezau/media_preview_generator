@@ -57,22 +57,19 @@ def _get_timezone_info() -> dict:
 
 
 @api.route("/system/timezone")
+@setup_or_auth_required
 def get_timezone():
-    """Return container timezone info and warn if misconfigured.
-
-    No authentication required — timezone is not sensitive.
-    """
+    """Return container timezone info and warn if misconfigured."""
     return jsonify(_get_timezone_info())
 
 
 @api.route("/system/notifications")
+@setup_or_auth_required
 def list_notifications():
     """Return active system notifications for the bell-icon dropdown.
 
     Filters out notifications the user has permanently dismissed (stored
     in ``settings.json``) and those dismissed for this process session.
-    No authentication required — notifications contain environment
-    diagnostics, not secrets.
     """
     from ..notifications import build_active_notifications
     from ..settings_manager import get_settings_manager
