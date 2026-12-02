@@ -305,6 +305,13 @@ class TestSecFetchSite:
 
 
 class TestLogout:
+    def test_built_in_sign_in_ignores_the_proxy_logout_url(self, signed_in, monkeypatch):
+        monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
+
+        resp = signed_in.post("/logout", data={"csrf_token": _page_token(signed_in, "/")})
+
+        assert resp.status_code == 302 and resp.headers["Location"].endswith("/login")
+
     def test_the_nav_button_signs_out(self, signed_in):
         resp = signed_in.post("/logout", data={"csrf_token": _page_token(signed_in, "/")})
 
@@ -409,6 +416,29 @@ class TestExternalAuth:
 
         assert "Sign-in is handled by your proxy or VPN" in text
         assert "You'll need your access token" not in text
+
+    def test_sign_out_opens_the_logout_url(self, external_app, monkeypatch):
+        monkeypatch.setenv("AUTH_PROXY_LOGOUT_URL", "https://auth.example.com/logout")
+        client = external_app.test_client()
+
+        with client.session_transaction() as sess:
+            sess["authenticated"] = True
+
+        resp = client.post("/logout", data={"csrf_token": _page_token(client)})
+
+        assert resp.status_code == 302
+        assert resp.headers["Location"] == "https://auth.example.com/logout"
+        with client.session_transaction() as sess:
+            assert not sess.get("authenticated")
+
+    def test_sign_out_without_a_logout_url_says_to_sign_out_at_the_proxy(self, external_app, monkeypatch):
+        monkeypatch.delenv("AUTH_PROXY_LOGOUT_URL", raising=False)
+        client = external_app.test_client()
+
+        resp = client.post("/logout", data={"csrf_token": _page_token(client)})
+
+        assert resp.status_code == 200
+        assert "Sign out at your proxy" in resp.get_data(as_text=True)
 
     def test_browser_request_still_needs_the_page_token(self, external_app):
         # The proxy's own sign-in cookie rides along on a forged request just like ours would.

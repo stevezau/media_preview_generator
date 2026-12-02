@@ -7,10 +7,10 @@ from loguru import logger
 
 from ...config import MAX_CPU_THREADS
 from ..auth import (
-    is_auth_external,
     is_authenticated,
     login_required,
-    proxy_user,
+    proxy_logout_url,
+    signed_in_by_proxy,
     start_signed_in_session,
     validate_token,
 )
@@ -52,13 +52,24 @@ def logout():
 
     A GET only asks: any page could make the browser fetch /logout (an ``<img>`` on another app on this host would do),
     so a GET that signed out would let it sign the user out.
+
+    When the proxy or VPN signs the user in, clearing the session alone signs nobody out: the POST opens the proxy's
+    sign-out page (AUTH_PROXY_LOGOUT_URL) when one is set, or says to sign out there.
     """
     if request.method == "POST":
+        by_proxy = signed_in_by_proxy()
         session.clear()
-        return redirect(url_for("main.login"))
+        if not by_proxy:
+            return redirect(url_for("main.login"))
+        if proxy_logout_url():
+            return redirect(proxy_logout_url())
+        # The proxy still signs this browser in, so /login would bounce straight back to the Dashboard.
+        return render_template("logout.html", signed_in_by_proxy=True, signed_out=True)
     if not is_authenticated():
         return redirect(url_for("main.login"))
-    return render_template("logout.html", signed_in_by_proxy=is_auth_external() or proxy_user() is not None)
+    return render_template(
+        "logout.html", signed_in_by_proxy=signed_in_by_proxy(), opens_proxy_logout=bool(proxy_logout_url())
+    )
 
 
 @main.route("/settings")
