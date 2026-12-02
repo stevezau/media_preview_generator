@@ -387,7 +387,8 @@ jobs:
     # Plex needs PLEX_CLAIM (4-min validity from https://plex.tv/claim)
     # via the workflow_dispatch input or a long-lived secret. Without
     # it the Plex tests are skipped; Emby + Jellyfin still run.
-    runs-on: ubuntu-latest
+    # 24.04 (noble): the image's base, and the only Ubuntu the noble jellyfin-ffmpeg8 below installs on.
+    runs-on: ubuntu-24.04
     needs: [lint, test]
     if: |
       github.event_name == 'workflow_dispatch' ||
