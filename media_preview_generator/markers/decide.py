@@ -24,7 +24,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 3
+DECIDE_RULES_VERSION = 4
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -193,6 +193,8 @@ class DecisionContext:
         frame_rate: The file's video frame rate, None when unknown. On a 25 fps or film-rate file an IntroDB or
             TheIntroDB answer timed on a release at the other speed is read on this file's clock
             (:func:`_on_file_clock`).
+        credits_scan_window_ms: An episode's credit text tail (0 for anything else). A credit text start inside it
+            that an online start agrees with is kept even before the last 25 % (:func:`_confirmed_early_credits`).
     """
 
     duration_ms: int
@@ -204,6 +206,7 @@ class DecisionContext:
     movie_credits_max_from_end_ms: int = MOVIE_CREDITS_MAX_FROM_END_MS
     credits_window_ms: int = 0
     frame_rate: float | None = None
+    credits_scan_window_ms: int = 0
 
 
 @dataclass(frozen=True)
@@ -1265,6 +1268,34 @@ def _without_another_releases_intro(sane: list[Candidate], ctx: DecisionContext)
     return [c for c in sane if not on_another_clock(c)]
 
 
+def _confirmed_early_credits(of_type: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
+    """Credit text and online starts that agree with each other inside the episode's tail but before the last 25 %.
+
+    An episode under 30 minutes reads a tail longer than its last quarter, so a roll can start where the position rule
+    refuses it: a short episode with a long roll, or a scene after the roll. Two independent readings of the same
+    start, the file's own frames and an online database, are kept there; nothing else is (a chapter, a server's marker,
+    an online answer alone). Each has to pass every other sanity check with only the window widened to the tail.
+
+    Args:
+        of_type: The credits candidates.
+        ctx: The file's context.
+
+    Returns:
+        The agreeing candidates the usual rule refuses; empty when the tail reaches no earlier than the window the
+        rules already keep.
+    """
+    if ctx.credits_scan_window_ms <= ctx.credits_window_ms:
+        return []
+    scan_ctx = replace(ctx, credits_window_ms=ctx.credits_scan_window_ms)
+    in_tail = [c for c in of_type if sanity_problem(c, scan_ctx) is None]
+    text = [c for c in in_tail if c.source is Source.CREDITS_TEXT]
+    online = [c for c in in_tail if c.source in _ONLINE_SOURCES]
+    agreeing = [(t, o) for t in text for o in online if _agree(t, o, ctx.duration_ms)]
+    # One of a pair may already be kept by the usual rule (an online start just inside the last quarter): only the
+    # early ones are added.
+    return [c for c in in_tail if sanity_problem(c, ctx) is not None and any(c is t or c is o for t, o in agreeing)]
+
+
 def _decide_type(
     mtype: MarkerType, of_type: list[Candidate], sane: list[Candidate], ctx: DecisionContext
 ) -> TypeDecision:
@@ -1504,6 +1535,7 @@ def decide(
     candidates = [c for c in candidates if not c.stale]
     out: dict[MarkerType, TypeDecision] = {}
     on_clock: dict[MarkerType, list[Candidate]] = {}
+    type_contexts: dict[MarkerType, DecisionContext] = {}
     for mtype in MarkerType:
         lock = locked.get(mtype)
         if isinstance(lock, Marker) and lock.type is mtype:
@@ -1512,11 +1544,17 @@ def decide(
             out[mtype] = TypeDecision(mtype, DecisionStatus.DISABLED, None, None, "detection off")
         else:
             of_type = [c for c in candidates if c.type is mtype]
+            type_ctx = ctx
             on_clock[mtype] = _without_another_releases_intro(_on_file_clock(of_type, ctx), ctx)
-            out[mtype] = _decide_type(mtype, of_type, on_clock[mtype], ctx)
+            if mtype is MarkerType.CREDITS and (early := _confirmed_early_credits(of_type, ctx)):
+                # Everything else was read on the file's clock under the usual position rule above.
+                type_ctx = replace(ctx, credits_window_ms=ctx.credits_scan_window_ms)
+                on_clock[mtype] = [*on_clock[mtype], *early]
+            type_contexts[mtype] = type_ctx
+            out[mtype] = _decide_type(mtype, of_type, on_clock[mtype], type_ctx)
 
     _apply_overlap_demotions(out)
     for mtype, decision in out.items():
         if decision.status is DecisionStatus.DECIDED and not _decided_marker(decision).locked:
-            out[mtype] = _shorten_to_server_markers(decision, on_clock[mtype], ctx)
+            out[mtype] = _shorten_to_server_markers(decision, on_clock[mtype], type_contexts[mtype])
     return out

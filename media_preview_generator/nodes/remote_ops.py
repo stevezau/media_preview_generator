@@ -506,6 +506,7 @@ def find_credits(
     progress_callback: Callable[..., None] | None = None,
     gpu_worker: bool = False,
     on_cpu: Callable[[str], None] | None = None,
+    online_starts_s: Sequence[float] = (),
 ) -> CreditsTextResult:
     """``markers.credits.detector.find_credits`` on the node, with the node's own text-detection pool.
 
@@ -522,7 +523,7 @@ def find_credits(
         phase=phase,
         fallback=on_cpu,
     )
-    params = {
+    params: dict[str, Any] = {
         "duration_ms": int(duration_ms),
         "is_episode": bool(is_episode),
         "tail_s": tail_s,
@@ -532,6 +533,8 @@ def find_credits(
         "read_text": bool(read_text),
         "progress": progress_callback is not None,
     }
+    if online_starts_s:
+        params["online_starts_s"] = [float(start_s) for start_s in online_starts_s]
     try:
         result = run_on_node(
             protocol.OP_CREDITS_FIND,

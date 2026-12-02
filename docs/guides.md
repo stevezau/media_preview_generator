@@ -1029,7 +1029,8 @@ How a file is decided:
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
   lone IntroDB, TheIntroDB or SkipDB answer never publishes.
 - Answers fail the sanity checks if an intro starts after 35% of the file or runs to its end, or credits start before the
-  last 25%.
+  last 25%. On an episode under 30 minutes, credit text and an online database that agree on a credits start may place
+  it anywhere in the part searched for credit text.
 - With **Keep Plex's** or **Keep Emby's** on, that server's own marker of a type stays unless it's impossible for the file
   (outside it, or under 3 seconds).
 - If nothing clears the bar, nothing is written for that type. The file's other marker type is still sent, and you can add
@@ -1050,9 +1051,12 @@ text is searched for, separately for **TV episodes** and **Movies**. Each is **A
 episode, the last 15 minutes of a movie or of a file that isn't recognised as an episode) or 5, 10, 15, 20 or 30 minutes.
 Automatic fits nearly every library. When credits are already rolling at the start of the window, the search reads back 2
 minutes at a time, only as far as a start could still be used: the last quarter of the file, and for a movie 15 minutes
-from the end (or your movie window, if that is longer). One decode stops after 10 minutes. A file that runs out of time is
-tried again the next day. Raise a window only if credits are being missed because they start earlier than it
-reaches. A longer window takes longer to decode for every file. Credits never start before the middle of the file. Changing
+from the end (or your movie window, if that is longer). When an episode's search finds no credit text but the online
+databases agree on a credits start inside it, the 2 minutes around that start are read again at 2 frames a second, once for
+each start they give. IntroDB and TheIntroDB times may come from a release that plays at the other speed (PAL against
+film), so on those files the same start adjusted to the file's speed is read too. One decode stops after 10 minutes. A file
+that runs out of time is tried again the next day. Raise a window only if credits are being missed because they start
+earlier than it reaches. A longer window takes longer to decode for every file. Credits never start before the middle of the file. Changing
 a window reads files again on the new window (files on Automatic are not read again). Locked markers are unaffected.
 
 **TheIntroDB.** This app uses TheIntroDB without the site's written permission, and its terms restrict server-side use. It's

@@ -23,11 +23,19 @@ import numpy as np
 from loguru import logger
 
 from ...shutdown import is_shutting_down
-from ..decide import chapter_hint, credits_chapter_start_ms, credits_limits_ms, earliest_credits_start_ms
+from ..decide import (
+    CREDITS_START_TOLERANCE_MS,
+    chapter_hint,
+    credits_chapter_start_ms,
+    credits_limits_ms,
+    earliest_credits_start_ms,
+    timed_on_any_release,
+)
 from ..freeze import Freeze
 from ..job_log import clock
 from ..models import Candidate, FileIdentity, MarkerType, Source
 from ..progress import WorkerProgress
+from ..speed import online_time_scale
 from . import cards, frames, rule_j
 from .textdet_helper import TextDetCancelledError, TextDetShuttingDownError, TextDetUnavailableError, get_textdet_pool
 
@@ -63,6 +71,9 @@ CREDITS_TEXT_VERSION = 9
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
 # answer is asked again.
 _WINDOW_VERSION_STEP = 1000
+# The online sources whose credits start an episode with no roll in its tail is read again at
+# (:func:`online_credits_starts_ms`).
+_ONLINE_SOURCES = frozenset({Source.INTRODB, Source.THEINTRODB, Source.SKIPDB})
 # Stored with every answer as what it was based on (``detector_runs``). An answer without it was read when the look-back
 # stopped after one step (:func:`credits_text_due`).
 LOOK_BACK_BASIS = "steps back to the earliest kept start"
@@ -78,6 +89,12 @@ LOOK_BACK_TIMEOUT_S = frames.DECODE_TIMEOUT_S
 # does the rest of the file after a 320x180 answer that ends in a scene (a roll invisible at 320x180 may follow it);
 # an answer that runs to the end of the file is never read again and stays exactly as it was.
 RETRY_SCALE = 2
+# An episode whose tail gave no roll is read again around the online sources' credits start
+# (:func:`_read_at_online_start`): from this long before it (30 s of story for rule J, the 10 s agreement tolerance,
+# 5 s of slack) to this long after it (enough of the roll for a run), at this many frames a second.
+ONLINE_READ_BEFORE_S = 45.0
+ONLINE_READ_AFTER_S = 80.0
+ONLINE_READ_FPS = 2
 # ... where a box more than this many pixels tall (in 320x180 pixels) is not the small text that reading is for, and
 # is dropped unless the 320x180 reading boxed it too (a keyframe's logo or title, text either way): small text makes
 # boxes 4-11 px tall there (2,054 of the 2,084 boxes only the larger frame found on 18 real rolls; 20 more are 12-15
@@ -99,6 +116,8 @@ READING_CARD_PHASE = "Reading the card the credits start on…"
 LANDS_ON_S = 2.0
 # Shown while the CPU reads again a tail the GPU read no frames from (and how the job log tells that reading apart).
 CPU_RECHECK_PHASE = "The GPU read no frames there; reading the credits on the CPU…"
+# Shown while an episode with no roll in its keyframes is read again around the online sources' credits start.
+ONLINE_READING_PHASE = "Reading the credits at the time online sources give…"
 # A file whose decode timed out isn't decoded again for this long unless it changes or the run is forced.
 TIMEOUT_RETRY = timedelta(days=1)
 _GIVES_UP = "credits_text_gives_up"
@@ -168,6 +187,7 @@ def find_credits(
     ffmpeg_threads: int | None = None,
     read_text: Callable[[np.ndarray], list[list[str]]] | None = None,
     progress_callback: WorkerProgress | None = None,
+    online_starts_s: Sequence[float] = (),
 ) -> CreditsTextResult:
     """Decode the tail, find the roll, refine its start and, when a scene follows it, its end.
 
@@ -226,6 +246,11 @@ def find_credits(
     time and, where its start is on black, the card step's: a 30 s decode and one read, and on prose cards two decodes
     of the rest of 90 s and a read per card, each decode with the decode limit.
 
+    An episode whose readings find no roll, given the online sources' credits start inside its tail, has its frames
+    read again around that start (:func:`_read_at_online_start`): two more readings of a 125 s window at 2 frames a
+    second, with their own steps back and refine windows. A second start (the same one on the file's clock) is read
+    the same way when the first holds no roll.
+
     Args:
         path: The media file (read only).
         duration_ms: Its duration.
@@ -248,6 +273,8 @@ def find_credits(
             a start on prose cards moves past them (:func:`_past_prose`). None reads no card.
         progress_callback: The worker row's progress callback; each decode reports its own percent, speed and ETA
             through it (``frames.run_decode``), starting over with the next decode.
+        online_starts_s: Where the online sources put the credits start (:func:`online_credits_starts_ms`), in the
+            order to read them; empty for none. Only an episode's, inside its tail, are read at.
 
     Returns:
         The start, the end, and the rows they came from, with the scale they were read at.
@@ -281,6 +308,16 @@ def find_credits(
     read = functools.partial(_read_credits, path, duration_ms=duration_ms, tail_start=tail_start, decode=decode,
                              thinning=thinning, earliest_start_s=earliest_start_s, show=show)  # fmt: skip
     found = _the_roll(path, read)
+    if found.start_s is None and is_episode:
+        for online_start_s in online_starts_s:
+            at_online_start = (
+                _read_at_online_start(path, online_start_s, duration_ms, decode, thinning, show)
+                if tail_start <= online_start_s
+                else None
+            )
+            if at_online_start is not None:
+                found = at_online_start
+                break
     if read_text is None or found.start_s is None:
         return found
     try:
@@ -296,11 +333,79 @@ def find_credits(
         return found
 
 
-def _the_roll(path: str, read: Callable[..., CreditsTextResult]) -> CreditsTextResult:
-    """:func:`find_credits`' two readings, 320x180 and then 640x360, and which one's answer is kept."""
+def _read_at_online_start(
+    path: str,
+    online_start_s: float,
+    duration_ms: int,
+    decode: dict[str, Any],
+    thinning: frames.KeyframeThinning,
+    show: Callable[[str], None],
+) -> CreditsTextResult | None:
+    """Read an episode's tail once more around the credits start the online sources give, at ``ONLINE_READ_FPS``.
+
+    Some rolls hold too few keyframes for a run (a short roll, a long GOP), so the keyframe reading finds nothing even
+    though the online sources and the frames agree on the start. Around that start the frames are read at 2 a second
+    with the same rule J, refine and card steps, from ``ONLINE_READ_BEFORE_S`` before it (the story a run needs) to
+    ``ONLINE_READ_AFTER_S`` after it (enough of the roll for a run). The answer counts only when it starts within the
+    decision's own agreement tolerance of the online start, so the decision reads it with the online answer it was
+    found at: the frames have to hold a roll there, the online answer says where to look. The 640x360 reading after an
+    answer's end (:func:`_the_roll`) isn't done: a later roll in the window is no start near the online one. An end is
+    only kept with a scene read after it inside the window (:func:`_read_credits`).
+
+    A GPU failure, a read that stalled or the app stopping is the file's, as in the keyframe reading; a GPU that read no
+    frames in the window adds nothing to the keyframe reading, which did read the file. A timeout, or a decode or text
+    detection that fails otherwise, keeps the "nothing found" the keyframe reading gave, as a failed 640x360 reading
+    does: the file is read at this online start once, and a decode that every frame of the window makes slower than
+    the keyframe reading isn't repeated each day.
+
+    Args:
+        path: The media file (read only).
+        online_start_s: One of the online sources' credits starts (:func:`online_credits_starts_ms`).
+        duration_ms: The file's duration.
+        decode: The keyframe reading's decode arguments.
+        thinning: The keyframe reading's thinning (unused at a fixed frame rate, passed through).
+        show: Shows the step on the worker row.
+
+    Returns:
+        The answer, or None when the frames there hold no roll starting near the online start.
+    """
+    window_start_s = max(0.0, online_start_s - ONLINE_READ_BEFORE_S)
+    window_end_s = min(duration_ms / 1000.0, online_start_s + ONLINE_READ_AFTER_S)
+    tolerance_s = CREDITS_START_TOLERANCE_MS / 1000.0
+    name = os.path.basename(path)
+    show(ONLINE_READING_PHASE)
+    read = functools.partial(_read_credits, path, duration_ms=duration_ms, tail_start=window_start_s, decode=decode,
+                             thinning=thinning, earliest_start_s=online_start_s - tolerance_s, show=show,
+                             sample_fps=ONLINE_READ_FPS, window_end_s=window_end_s)  # fmt: skip
+    try:
+        found = _the_roll(path, read, after_end=False)
+    except frames.GpuReadNothingError as exc:
+        logger.warning("No credits read in {} at the online start: the GPU read no frames there: {}", name, exc)
+        return None
+    except (frames.GpuDecodeError, frames.ReadStalledError, TextDetShuttingDownError):
+        raise
+    except (frames.FrameDecodeError, TextDetUnavailableError) as exc:
+        logger.warning('Stored "nothing found" for the credits of {}: reading them at the online start failed: {}',
+                       name, exc)  # fmt: skip
+        return None
+    if found.start_s is None or abs(found.start_s - online_start_s) > tolerance_s:
+        logger.info("No credits in {} at the online start {}", name, clock(int(online_start_s * 1000)))
+        return None
+    logger.info(
+        "Credits of {} found at {}, at the online start {}",
+        name,
+        clock(int(found.start_s * 1000)),
+        clock(int(online_start_s * 1000)),
+    )
+    return found
+
+
+def _the_roll(path: str, read: Callable[..., CreditsTextResult], *, after_end: bool = True) -> CreditsTextResult:
+    """:func:`find_credits`' two readings, 320x180 and then 640x360, and which one's answer is kept. Without
+    ``after_end`` a 320x180 answer is kept as it is, its end or not (the 640x360 reading looks for a roll after it)."""
     seen: list[rule_j.Row] = []
     found = read(scale=1, seen=(), decoded=seen)
-    if not found.key_rows or (found.start_s is not None and found.end_s is None):
+    if not found.key_rows or (found.start_s is not None and (found.end_s is None or not after_end)):
         return found
     after = {}
     if found.end_s is not None:
@@ -350,6 +455,8 @@ def _read_credits(
     scale: int,
     seen: Sequence[rule_j.Row],
     decoded: list[rule_j.Row] | None,
+    sample_fps: int | None = None,
+    window_end_s: float | None = None,
     from_s: float | None = None,
     rows_before: Sequence[rule_j.Row] = (),
 ) -> CreditsTextResult:
@@ -365,6 +472,9 @@ def _read_credits(
     which is read whole; the overlays and ``rule_j.text_all_through`` read the rows as decoded, as they do at 320x180.
     The larger reading's roll starts on dense text (``rule_j.start_on_dense_text``). ``decoded``, when given, collects
     every keyframe row this reading decodes, joined or not.
+
+    With ``sample_fps`` (:func:`_read_at_online_start`) the "keyframe" rows are every frame at that rate instead, none
+    of them past ``window_end_s``, and an end is looked for only when more than 30 s of those rows follow the roll.
     """
     decode = {**decode, "scale": scale}
     cancel_check = decode["cancel_check"]
@@ -389,10 +499,21 @@ def _read_credits(
 
     def keyframes(start_s: float, length_s: float | None, timeout_s: float | None = None) -> list[rule_j.Row]:
         limit = {} if timeout_s is None else {"timeout_s": timeout_s}
-        rows = decode_rows(
-            start_s=start_s, length_s=length_s, keyframes_only=True, fps=None, keep_every=thinning.keep_every,
-            drop_non_key=thinning.drop_non_key, **limit,
-        )  # fmt: skip
+        if sample_fps is None:
+            rows = decode_rows(
+                start_s=start_s, length_s=length_s, keyframes_only=True, fps=None,
+                keep_every=thinning.keep_every, drop_non_key=thinning.drop_non_key, **limit,
+            )  # fmt: skip
+        else:
+            if window_end_s is not None:
+                bounded = max(0.0, window_end_s - start_s)
+                length_s = bounded if length_s is None else min(length_s, bounded)
+            if length_s is not None and length_s <= 0.0:
+                return []
+            rows = decode_rows(
+                start_s=start_s, length_s=length_s, keyframes_only=False,
+                fps=sample_fps, keep_every=None, drop_non_key=False, **limit,
+            )  # fmt: skip
         if decoded is not None:
             decoded.extend(rows)
         return rows
@@ -490,7 +611,9 @@ def _read_credits(
         )
     duration_s = duration_ms / 1000.0
     last_keyframe = rule_j.coarse_end_s(rule_rows, coarse)
-    if not rule_j.keeps_a_scene_after(last_keyframe, duration_s):
+    # A reading that stops at ``window_end_s`` saw a scene after the roll only when one fits before it: past it the
+    # roll may go on to the end of the file.
+    if not rule_j.keeps_a_scene_after(last_keyframe, duration_s if window_end_s is None else window_end_s):
         return CreditsTextResult(start_s, None, tuple(key_rows), tuple(fine_rows), (), overlays, scale, run_rows)
     show(REFINING_END_PHASE)
     # From where the end's walk starts to where the latest credit keyframe's walk may reach: credits_end decides
@@ -903,6 +1026,7 @@ def detect_credits_text(
     pool = get_textdet_pool()
     name = os.path.basename(rec.canonical_path)
     ffmpeg = getattr(ctx.config, "ffmpeg_path", None) or "ffmpeg"
+    online_starts_ms = online_credits_starts_ms(rec, ctx)
 
     def read(device: str | None, device_path: str | None, threads: int | None) -> CreditsTextResult:
         common: dict[str, Any] = {
@@ -919,6 +1043,8 @@ def detect_credits_text(
             "ffmpeg_threads": threads,
             "progress_callback": progress_callback,
         }
+        if online_starts_ms:
+            common["online_starts_s"] = [start_ms / 1000.0 for start_ms in online_starts_ms]
         text_worker = gpu_worker or gpu is not None
         if current_placement() is not None:
             # A remote worker reads on its node, with the node's own text detection; its CPU notes come back here.
@@ -985,7 +1111,7 @@ def detect_credits_text(
         raise DetectorUnavailableError(str(exc), this_file=True) from exc
     if result.start_s is None:
         logger.debug("No credit roll in the end of {}", os.path.basename(rec.canonical_path))
-        return DetectorAnswer((), LOOK_BACK_BASIS)
+        return DetectorAnswer((), _nothing_found_basis(online_starts_ms))
     chapter_ms = credits_chapter_hint_ms(rec, ctx)
     origin = "" if chapter_ms is None else chapter_origin(result, chapter_ms)
     end_ms = None if result.end_s is None else int(round(result.end_s * 1000))
@@ -1023,6 +1149,15 @@ def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:
     return chapter_hint(chapter_ms, moves=True, to_ms=None if to_ms == int(round(start_s * 1000)) else to_ms)
 
 
+def _nothing_found_basis(online_starts_ms: Sequence[int]) -> str:
+    """What a "nothing found" is based on (``detector_runs``): the look-back, and the online credits starts the frames
+    were read at again (:func:`_read_at_online_start`), so a file the online sources give a start for later, or another
+    start, is read again (:func:`credits_text_due`)."""
+    if not online_starts_ms:
+        return LOOK_BACK_BASIS
+    return f"{LOOK_BACK_BASIS}; online credits start at {', '.join(f'{ms} ms' for ms in online_starts_ms)}"
+
+
 def _basis(chapter_ms: int | None) -> str:
     """What an answer is based on (``detector_runs``): the look-back, and the credits chapter it was read against."""
     return LOOK_BACK_BASIS if chapter_ms is None else f"{LOOK_BACK_BASIS}; credits chapter at {chapter_ms} ms"
@@ -1053,6 +1188,58 @@ def credits_chapter_hint_ms(rec: FileRecord, ctx: PipelineContext) -> int | None
         credits_window_ms=window_ms,
         movie_credits_max_from_end_ms=movie_cap_ms,
     )
+
+
+def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int, ...]:
+    """Where the online sources turned on put an episode's credits start, for reading its frames there when its tail
+    gave no roll (:func:`_read_at_online_start`), in the order to read them.
+
+    Their middle answer, when all of them agree within the decision's tolerance. When every one of them may be timed on
+    another release (``decide.timed_on_any_release``) and the file is 25 fps or film rate, that start on the file's own
+    clock follows it (``speed.online_time_scale``, by the frame rate stored when the file was probed): the decision
+    reads such an answer either way (``decide._on_file_clock``), and the two lie 4.3 % apart, over 50 s on a
+    22-minute episode. Empty for a movie, a file of unknown length, no online answer, online answers that disagree (a
+    guess between them could read a roll that is neither's); a start the decision refuses is left out: before the
+    tail, or on an episode under 15 minutes before its second half.
+
+    Args:
+        rec: The file.
+        ctx: The job's context.
+
+    Returns:
+        Milliseconds; empty for none.
+    """
+    if rec.season_key is None or not rec.duration_ms:
+        return ()
+    scale = online_time_scale(ctx.store.get_frame_rate(rec.id)[1])
+    # A start past the end of the file can still be one on the file's clock: credits timed on the longer film-rate
+    # release can start after a 25 fps file ends.
+    agreeing = [
+        c
+        for c in ctx.store.get_evidence(rec.id)
+        if c.type is MarkerType.CREDITS
+        and c.source in _ONLINE_SOURCES
+        and ctx.settings.source_enabled(c.source.value)
+        and 0 < c.start_ms
+        and (c.start_ms < rec.duration_ms or (scale is not None and timed_on_any_release(c)))
+    ]
+    starts = sorted(c.start_ms for c in agreeing)
+    if not starts or starts[-1] - starts[0] > CREDITS_START_TOLERANCE_MS:
+        return ()
+    start_ms = starts[len(starts) // 2]
+    candidates = [start_ms]
+    if scale is not None and all(timed_on_any_release(c) for c in agreeing):
+        candidates.append(int(round(start_ms * scale)))
+    tail_s = _tail_s(rec, ctx)
+    # Inside the tail (the frames are read there) and no earlier than the decision keeps even when credit text and an
+    # online start agree (``decide``'s ``credits_scan_window_ms``; the second half of an episode under 15 minutes).
+    earliest_ms = max(
+        frames.tail_start_s(rec.duration_ms, tail_s=tail_s) * 1000,
+        earliest_credits_start_ms(
+            rec.duration_ms, is_movie=False, credits_window_ms=int(tail_s * 1000), movie_credits_max_from_end_ms=0
+        ),
+    )
+    return tuple(ms for ms in candidates if earliest_ms <= ms < rec.duration_ms)
 
 
 def _tail_s(rec: FileRecord, ctx: PipelineContext) -> float:
@@ -1096,8 +1283,9 @@ def credits_answer_version(rec: FileRecord, ctx: PipelineContext) -> int:
 def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     """Whether a stored answer of this version is asked again anyway: a found start not read against the credits
     chapter the rules would decide from now (:func:`credits_chapter_hint_ms`; with chapters off or no such chapter, a
-    found start is never asked again), or a "nothing found" read when the look-back stopped after one step, on a file
-    where a step after the first can be read now.
+    found start is never asked again), a "nothing found" not yet read at the credits starts the online sources give the
+    episode now (:func:`online_credits_starts_ms`; read there once per start, whenever it arrives), or a "nothing found"
+    read when the look-back stopped after one step, on a file where a step after the first can be read now.
 
     A found start is otherwise the same answer: it had story before it within the one step, so the steps after it are
     never read. For "nothing found" nothing else can differ: where no step of 30 s or more fits between the first step
@@ -1123,7 +1311,12 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
         # for a chapter the rules don't choose now moves nothing (``decide._text_moves_chapter`` matches its start).
         chapter_ms = credits_chapter_hint_ms(rec, ctx)
         return chapter_ms is not None and run != _basis(chapter_ms)
-    if run == LOOK_BACK_BASIS or not stored or found:
+    if not stored or found:
+        return False
+    online_starts_ms = online_credits_starts_ms(rec, ctx)
+    if online_starts_ms and run != _nothing_found_basis(online_starts_ms):
+        return True
+    if run is not None and run.startswith(LOOK_BACK_BASIS):
         return False
     tail_start = frames.tail_start_s(rec.duration_ms, tail_s=_tail_s(rec, ctx))
     first_step_s = max(0.0, tail_start - rule_j.READ_BEFORE_TAIL_S)
