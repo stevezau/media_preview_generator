@@ -64,4 +64,4 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 
 - It runs only in Docker and is used through its web UI. There is no command line ([Getting started](getting-started.md#prerequisites)).
 - File and folder jobs and path-based webhooks can make previews before Plex scans a file, including while Plex is offline. Plex has to scan the file before it can serve the preview, so new files are retried ([generation without waiting for Plex](multi-server.md#plex-generation-without-waiting-for-plex), [retry queue](multi-server.md#slow-backoff-retry-queue)).
-- GPU acceleration applies to previews. Optional [chapter thumbnails](guides.md#plex-chapter-thumbnails) use the CPU, are off by default and support Plex 1.43.4.x or 1.43.5.x.
+- GPU acceleration applies to previews. Optional [chapter thumbnails](guides.md#plex-chapter-thumbnails) use the CPU, are off by default and support Plex 1.43.4.x, 1.43.5.x or 1.43.6.x.

@@ -65,6 +65,11 @@ SERVER_MARKER_DETECTION_PREFS: dict[str, str] = {
 _ANALYZE_ATTEMPTS = 2
 _ANALYZE_RETRY_DELAY_S = 2.0
 
+# Libraries are listed one page at a time so a full scan never holds the whole library in memory: one call
+# for a 121k-episode library peaked at ~2 GB per job, and the worker never handed that memory back to the
+# system (prod 2026-12-02: 16.7 GB held after ten nightly runs).
+_LIST_ITEMS_PAGE_SIZE = 1000
+
 # A bulk scan reads every part's bundle hash from Plex's database at once instead of asking /tree once per file: Plex
 # answers those one at a time (70-150 ms each under a scan's load, against 0.4 s to read a 117k-file library, sflix
 # 2026-10-15). The same read gives each part's preview flag to any job that skips an existing BIF. Read again once
@@ -122,6 +127,34 @@ def _pref_bool(value: Any) -> bool | None:
     if text in ("0", "false"):
         return False
     return None
+
+
+def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dict[str, Any]) -> Iterator[Any]:
+    """Yield a library section's items, asking Plex for one page at a time.
+
+    Each page is dropped before the next is fetched, so a full listing never holds the whole library.
+
+    Args:
+        section: The plexapi library section to list.
+        retry: ``retry_plex_call``, applied to each page request.
+        search_kwargs: Extra ``section.search()`` arguments (sort, libtype).
+
+    Yields:
+        plexapi items in the order Plex returns them.
+    """
+    start = 0
+    while True:
+        page = retry(
+            section.search,
+            container_start=start,
+            container_size=_LIST_ITEMS_PAGE_SIZE,
+            maxresults=_LIST_ITEMS_PAGE_SIZE,
+            **search_kwargs,
+        )
+        yield from page
+        if len(page) < _LIST_ITEMS_PAGE_SIZE:
+            return
+        start += len(page)
 
 
 def _plex_item_id(m: Any) -> str:
@@ -1544,92 +1577,52 @@ class PlexServer(MediaServer):
             search_kwargs["sort"] = "addedAt:desc"
         elif sort_by == "oldest":
             search_kwargs["sort"] = "addedAt:asc"
+        if target.METADATA_TYPE == "episode":
+            search_kwargs["libtype"] = "episode"
+        elif target.METADATA_TYPE != "movie":
+            logger.info(
+                "Skipping Plex library {} (unsupported METADATA_TYPE={})",
+                target.title,
+                target.METADATA_TYPE,
+            )
+            return
+        kind = target.METADATA_TYPE
+        logger.info(
+            "Plex library {!r}: listing {}s from the server, {} at a time (this can take a while for large libraries)…",
+            target.title,
+            kind,
+            _LIST_ITEMS_PAGE_SIZE,
+        )
+        listed = 0
         try:
-            # ``plexapi.LibrarySection.search()`` handles HTTP pagination
-            # internally (default container_size=100) and returns the
-            # full list once it finishes — so unlike Emby/Jellyfin we
-            # can't log per-page progress without forking the search
-            # call. Bracket it with two INFO lines so the per-job log
-            # has something between the existing "Querying library …"
-            # banner and the first item dispatch, instead of a silent
-            # gap on a large library.
-            if target.METADATA_TYPE == "episode":
-                logger.info(
-                    "Plex library {!r}: requesting full episode list from server "
-                    "(plexapi paginates internally; this can take a while for large libraries)…",
-                    target.title,
-                )
-                results = retry_plex_call(target.search, libtype="episode", **search_kwargs)
-                logger.info(
-                    "Plex library {!r}: received {} episode(s) from server, starting to yield items.",
-                    target.title,
-                    len(results),
-                )
-                for m in results:
-                    locations = _extract_item_locations(m)
-                    if not locations:
-                        continue
-                    # #268: one MediaItem per version. A Plex item can have
-                    # several versions (1080p + 4K), each a distinct file in
-                    # ``locations``. Emitting one item per file gives every
-                    # version its own BIF; the shared ``bundle_metadata`` holds
-                    # all (hash, file) pairs and PlexBundleAdapter selects each
-                    # version's bundle hash by matching the per-item path.
-                    bundle_md = _extract_plex_bundle_metadata(m)
-                    item_id = _plex_item_id(m)
-                    title = _build_episode_title(m)
-                    for location in locations:
-                        yield MediaItem(
-                            id=item_id,
-                            library_id=str(target.key),
-                            title=title,
-                            remote_path=str(location),
-                            bundle_metadata=bundle_md,
-                            added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
-                            media_type=target.METADATA_TYPE,
-                            series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
-                            season_number=metadata_integer(getattr(m, "parentIndex", None)),
-                            year=metadata_integer(getattr(m, "year", None), minimum=1),
-                        )
-            elif target.METADATA_TYPE == "movie":
-                logger.info(
-                    "Plex library {!r}: requesting full movie list from server "
-                    "(plexapi paginates internally; this can take a while for large libraries)…",
-                    target.title,
-                )
-                results = retry_plex_call(target.search, **search_kwargs)
-                logger.info(
-                    "Plex library {!r}: received {} movie(s) from server, starting to yield items.",
-                    target.title,
-                    len(results),
-                )
-                for m in results:
-                    locations = _extract_item_locations(m)
-                    if not locations:
-                        continue
-                    # #268: one MediaItem per version (see episode branch above).
-                    bundle_md = _extract_plex_bundle_metadata(m)
-                    item_id = _plex_item_id(m)
-                    title = str(getattr(m, "title", "") or "")
-                    for location in locations:
-                        yield MediaItem(
-                            id=item_id,
-                            library_id=str(target.key),
-                            title=title,
-                            remote_path=str(location),
-                            bundle_metadata=bundle_md,
-                            added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
-                            media_type=target.METADATA_TYPE,
-                            series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
-                            season_number=metadata_integer(getattr(m, "parentIndex", None)),
-                            year=metadata_integer(getattr(m, "year", None), minimum=1),
-                        )
-            else:
-                logger.info(
-                    "Skipping Plex library {} (unsupported METADATA_TYPE={})",
-                    target.title,
-                    target.METADATA_TYPE,
-                )
+            for m in _search_in_pages(target, retry_plex_call, search_kwargs):
+                listed += 1
+                locations = _extract_item_locations(m)
+                if not locations:
+                    continue
+                # #268: one MediaItem per version. A Plex item can have
+                # several versions (1080p + 4K), each a distinct file in
+                # ``locations``. Emitting one item per file gives every
+                # version its own BIF; the shared ``bundle_metadata`` holds
+                # all (hash, file) pairs and PlexBundleAdapter selects each
+                # version's bundle hash by matching the per-item path.
+                bundle_md = _extract_plex_bundle_metadata(m)
+                item_id = _plex_item_id(m)
+                title = _build_episode_title(m) if kind == "episode" else str(getattr(m, "title", "") or "")
+                for location in locations:
+                    yield MediaItem(
+                        id=item_id,
+                        library_id=str(target.key),
+                        title=title,
+                        remote_path=str(location),
+                        bundle_metadata=bundle_md,
+                        added_at=parse_added_at(getattr(m, "addedAt", None), naive_is_utc=False),
+                        media_type=kind,
+                        series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
+                        season_number=metadata_integer(getattr(m, "parentIndex", None)),
+                        year=metadata_integer(getattr(m, "year", None), minimum=1),
+                    )
+            logger.info("Plex library {!r}: received {} {}(s) from the server.", target.title, listed, kind)
         except Exception as exc:
             logger.warning(
                 "Could not list items in Plex library {!r}: {}. "

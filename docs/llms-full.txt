@@ -20,7 +20,7 @@ Every docs page in one fetch: https://mediapreviewgenerator.dev/llms-full.txt
 
 **What sets it apart: each new file is decoded once, on the GPU if there is one, and every server that holds it gets its own native output in the place it reads from (a Plex BIF in the Plex config folder, an Emby BIF next to the video, Jellyfin trickplay tiles).** The comparison page says when the built-ins are the better choice: https://mediapreviewgenerator.dev/comparison/
 
-Status: maintained, released as Docker images (linux/amd64, linux/arm64); releases at https://github.com/stevezau/media_preview_generator/releases. Optional Plex chapter thumbnails and Plex loudness analysis use CPU and currently support Plex 1.43.4.x or 1.43.5.x. The app does not transcode for playback.
+Status: maintained, released as Docker images (linux/amd64, linux/arm64); releases at https://github.com/stevezau/media_preview_generator/releases. Optional Plex chapter thumbnails and Plex loudness analysis use CPU and currently support Plex 1.43.4.x, 1.43.5.x or 1.43.6.x. The app does not transcode for playback.
 
 ## How it works
 
@@ -609,7 +609,7 @@ The mounts depend on the server: the Plex config folder read-write for Plex, and
 - HDR or Dolby Vision thumbnails look wrong: see [HDR and Dolby Vision thumbnails](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/).
 - Windows with an AMD or Intel GPU, or any Mac: Docker can't reach those GPUs, so this app runs on the CPU there. The built-in is simpler unless you run the container on a Linux host ([Getting started](https://mediapreviewgenerator.dev/getting-started/#windows)).
 - No Docker, or you can't give a container write access to where previews are stored: use the built-in. For Jellyfin, [off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) needs write access to Jellyfin's config folder instead of the media.
-- You need Plex chapter thumbnails: they are optional, off by default, made on the CPU and support Plex 1.43.4.x or 1.43.5.x. See the [requirements and limits](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails).
+- You need Plex chapter thumbnails: they are optional, off by default, made on the CPU and support Plex 1.43.4.x, 1.43.5.x or 1.43.6.x. See the [requirements and limits](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails).
 - You need a single BIF for a Roku app or one file: a small tool such as [bifgen](https://github.com/entrez/bifgen) is enough.
 
 > [!NOTE]
@@ -752,7 +752,7 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 
 - It runs only in Docker and is used through its web UI. There is no command line ([Getting started](https://mediapreviewgenerator.dev/getting-started/#prerequisites)).
 - File and folder jobs and path-based webhooks can make previews before Plex scans a file, including while Plex is offline. Plex has to scan the file before it can serve the preview, so new files are retried ([generation without waiting for Plex](https://mediapreviewgenerator.dev/multi-server/#plex-generation-without-waiting-for-plex), [retry queue](https://mediapreviewgenerator.dev/multi-server/#slow-backoff-retry-queue)).
-- GPU acceleration applies to previews. Optional [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) use the CPU, are off by default and support Plex 1.43.4.x or 1.43.5.x.
+- GPU acceleration applies to previews. Optional [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails) use the CPU, are off by default and support Plex 1.43.4.x, 1.43.5.x or 1.43.6.x.
 
 ---
 
@@ -1124,7 +1124,7 @@ Plex's **Normalize Loudness** needs each audio track analysed first. Plex does t
 
 ## Turning it on
 
-1. Run this app on the same machine as Plex with the Plex config folder mounted locally, or run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) (version 1.2.0 or newer) beside a Plex on another machine. Plex must be running and must be version 1.43.4.x or 1.43.5.x. A network-mounted database is refused.
+1. Run this app on the same machine as Plex with the Plex config folder mounted locally, or run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6) beside a Plex on another machine. Plex must be running and must be version 1.43.4.x, 1.43.5.x or 1.43.6.x. A network-mounted database is refused.
 2. Under **Servers → Edit → Processing → Loudness**, switch on **Analyse loudness for this server**. It is off by default for each Plex server.
 3. On the **Libraries** tab, choose movie and TV libraries in the **Loudness** column. Both start on. Music and other non-video libraries can't be selected.
 4. In **Settings → Workers**, enable a group with a CPU device that allows **Plex loudness**, with hours outside the **Pause schedule**. One worker runs one audio analysis at a time. GPU-only setups need CPU capacity added.
@@ -1588,7 +1588,7 @@ next scheduled scan picks them up. [Multi-server](https://mediapreviewgenerator.
 ### Plex chapter thumbnails
 
 Chapter thumbnails are optional images for the chapters Plex already knows about. They support Plex Media Server
-**1.43.4.x or 1.43.5.x**. The app never changes the video or Plex's chapter times.
+**1.43.4.x, 1.43.5.x or 1.43.6.x**. The app never changes the video or Plex's chapter times.
 
 1. Open **Servers → your Plex → Edit → Processing → Chapter thumbnails**, turn on **Generate chapter thumbnails**, and
    save. It is off by default. It lets this app write chapter images and update their references in Plex's database.
@@ -2522,7 +2522,7 @@ Without it that Plex stays read-only for markers. If the app and Plex share a ma
 
 For Intro & Credits, the node writes one item's marker rows into Plex's library database. A compatible node also supports
 [chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails), updating only existing chapter image references. A Plex database node on
-1.2.0 or newer also writes [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and runs Library Health's database counts. It refuses a
+1.2.0 or newer (1.2.1 or newer for Plex 1.43.6) also writes [loudness](https://mediapreviewgenerator.dev/plex-loudness-normalization/) and runs Library Health's database counts. It refuses a
 database that isn't on a local disk of its own machine, a database schema it doesn't know, and a Plex with no marker list
 yet, with the same messages a same-machine setup gives. While the node isn't answering, markers wait in this app and the next
 Intro & Credits job sends them. Setup Health shows a row for it (see [Setup Health](https://mediapreviewgenerator.dev/guides/previews-readiness/#intro-credits)).
@@ -2937,7 +2937,7 @@ To fix it, correct the URL or credential on the **Connection** tab of **Edit**, 
 
 ## Server version
 
-Jellyfin must be 10.10 or newer. Older versions don't read the tiles this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4.x or 1.43.5.x**.
+Jellyfin must be 10.10 or newer. Older versions don't read the tiles this app writes, so upgrade Jellyfin. Plex and Emby have no minimum for previews. Plex chapter thumbnails have their own version check and support Plex **1.43.4.x, 1.43.5.x or 1.43.6.x**.
 
 ---
 
@@ -3183,7 +3183,7 @@ Or install the app on the GPU machine and leave Plex, Emby or Jellyfin on the me
 - Emby previews: the container needs write access to the media, because the preview file is saved next to each video.
 - Jellyfin previews: the default is next to each video as well. [Off-media mode](https://mediapreviewgenerator.dev/guides/previews-readiness/#jellyfin-config-folder) needs a writable Jellyfin config mount and the Media Preview Bridge plugin, and then the media may stay read-only.
 - Plex Intro & Credits and chapter thumbnails: run a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) beside Plex.
-- Plex loudness: needs Plex 1.43.4.x or 1.43.5.x and database access, either local or through a Plex database node (version 1.2.0 or newer). A database on a network share is not supported. See [Plex loudness requirements](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
+- Plex loudness: needs Plex 1.43.4.x, 1.43.5.x or 1.43.6.x and database access, either local or through a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6). A database on a network share is not supported. See [Plex loudness requirements](https://mediapreviewgenerator.dev/plex-loudness-normalization/).
 
 Start with one file and compare the worker's activity with each server's result. A network share or a slow disk can limit speed even when the GPU is idle.
 
@@ -3419,7 +3419,7 @@ Add servers on the **Servers** page or with the REST API below. Every Plex, Emby
 Chapter thumbnails are set in **Servers → Edit → Processing → Chapter thumbnails**. They add chapter images to
 Previews jobs and update the chapter image references in Plex's database. They need a supported Plex database: the
 local one, or a Plex database node beside a Plex on another machine. Intro & Credits can stay off. Supported: Plex Media
-Server 1.43.4.x or 1.43.5.x. Setup is in the [chapter thumbnail guide](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails).
+Server 1.43.4.x, 1.43.5.x or 1.43.6.x. Setup is in the [chapter thumbnail guide](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails).
 
 `GET /api/settings` returns the top-level Plex fields (`plex_url`, `plex_token`, `plex_config_folder`,
 `selected_libraries`, `path_mappings`, `exclude_paths`) from the first Plex server. Write server settings through
@@ -4225,7 +4225,7 @@ Plex servers only. Set it up in **Servers → Edit → Processing → Loudness**
 
 | Key | Type | Notes |
 |---|---|---|
-| `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](https://mediapreviewgenerator.dev/reference/#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.0 or newer) beside a Plex on another machine. Setup Health checks readiness. |
+| `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](https://mediapreviewgenerator.dev/reference/#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6) beside a Plex on another machine. Setup Health checks readiness. |
 | `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects video libraries only. Music and other non-video types are refused. |
 
 ### Jobs
@@ -5552,7 +5552,7 @@ Yes, in Docker. There is an Unraid Community Applications template. On Windows (
 
 ### Does it make chapter thumbnails too?
 
-Yes, optionally, for Plex Media Server **1.43.4.x or 1.43.5.x**. It is off by default and uses the CPU, not the GPU. It needs one media version and one part per item. See [Plex chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails).
+Yes, optionally, for Plex Media Server **1.43.4.x, 1.43.5.x or 1.43.6.x**. It is off by default and uses the CPU, not the GPU. It needs one media version and one part per item. See [Plex chapter thumbnails](https://mediapreviewgenerator.dev/guides/#plex-chapter-thumbnails).
 
 ### Do I need a GPU to use Media Preview Generator?
 

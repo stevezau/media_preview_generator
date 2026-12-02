@@ -678,10 +678,10 @@
                                 <div class="sm-line">
                                     <div>
                                         <label class="sm-lab" for="editPlexChapterThumbnails">Generate chapter thumbnails
-                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Off by default. Needs Plex 1.43.4.x or 1.43.5.x." data-explain-title="Chapter thumbnails" data-explain-template="infoEditChaptersNoteTpl"><i class="bi bi-info-circle"></i></button>
+                                            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Off by default. Needs Plex 1.43.4.x, 1.43.5.x or 1.43.6.x." data-explain-title="Chapter thumbnails" data-explain-template="infoEditChaptersNoteTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditChaptersNoteTpl">
     <p>Off by default. Runs as part of preview jobs for the libraries chosen for previews. Writes chapter images into Plex's database. Plex may keep showing older cached images.</p>
-    <p>Needs Plex 1.43.4.x or 1.43.5.x and supported chapter data. For Plex on another machine, choose its Plex database node in the Connection tab.</p>
+    <p>Needs Plex 1.43.4.x, 1.43.5.x or 1.43.6.x and supported chapter data. For Plex on another machine, choose its Plex database node in the Connection tab.</p>
 </template>
                                         </label>
                                         <div class="sm-hint" id="editPlexChapterThumbnailsHelp">Pictures in Plex's chapter menu.</div>
@@ -755,7 +755,7 @@
                                         <label class="sm-lab" for="loudnessEnabled">Analyze loudness for this server</label>
                                         <div class="sm-hint">Measures each audio track so Plex can normalize loudness during playback. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Requirements." data-explain-title="Loudness requirements" data-explain-template="infoEditLoudnessReqTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditLoudnessReqTpl">
-    <p>Needs Plex 1.43.4.x or 1.43.5.x, with Plex's config folder mounted locally or a Plex database node (version 1.2.0 or newer) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex loudness, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
+    <p>Needs Plex 1.43.4.x, 1.43.5.x or 1.43.6.x, with Plex's config folder mounted locally or a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex loudness, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes loudness measurements to Plex's database. Intro &amp; Credits can stay off.</p>
 </template>
                                         </div>
                                     </div>
@@ -764,7 +764,7 @@
                                     </div>
                                 </div>
                                 <div class="sm-hint d-none" id="loudnessHelperHint">
-                                    <i class="bi bi-info-circle"></i> <span>Loudness is written through the Plex database node, which needs version 1.2.0 or newer.</span>
+                                    <i class="bi bi-info-circle"></i> <span>Loudness is written through the Plex database node, which needs version 1.2.0 or newer (1.2.1 or newer for Plex 1.43.6).</span>
                                 </div>
                                 <div class="sm-hint" id="loudnessLibrariesPointer">
                                     Once this is on, choose movie or TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Normalize Loudness playback" data-explain-template="infoEditLoudnessPlaybackTpl"><i class="bi bi-info-circle"></i></button>

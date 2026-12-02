@@ -113,7 +113,7 @@ The app finds intros and end credits from the file's chapters, online skip datab
 
 ### Plex loudness
 
-Loudness analysis measures audio tracks on CPU worker groups and stores the results in Plex. It is off until you [turn it on](docs/plex-loudness-normalization.md) for a Plex 1.43.4.x or 1.43.5.x server. It is independent of Intro & Credits.
+Loudness analysis measures audio tracks on CPU worker groups and stores the results in Plex. It is off until you [turn it on](docs/plex-loudness-normalization.md) for a Plex 1.43.4.x, 1.43.5.x or 1.43.6.x server. It is independent of Intro & Credits.
 
 ## Where it fits
 

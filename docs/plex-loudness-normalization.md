@@ -9,7 +9,7 @@ Plex's **Normalize Loudness** needs each audio track analysed first. Plex does t
 
 ## Turning it on
 
-1. Run this app on the same machine as Plex with the Plex config folder mounted locally, or run a [Plex database node](remote-nodes.md) (version 1.2.0 or newer) beside a Plex on another machine. Plex must be running and must be version 1.43.4.x or 1.43.5.x. A network-mounted database is refused.
+1. Run this app on the same machine as Plex with the Plex config folder mounted locally, or run a [Plex database node](remote-nodes.md) (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6) beside a Plex on another machine. Plex must be running and must be version 1.43.4.x, 1.43.5.x or 1.43.6.x. A network-mounted database is refused.
 2. Under **Servers → Edit → Processing → Loudness**, switch on **Analyse loudness for this server**. It is off by default for each Plex server.
 3. On the **Libraries** tab, choose movie and TV libraries in the **Loudness** column. Both start on. Music and other non-video libraries can't be selected.
 4. In **Settings → Workers**, enable a group with a CPU device that allows **Plex loudness**, with hours outside the **Pause schedule**. One worker runs one audio analysis at a time. GPU-only setups need CPU capacity added.

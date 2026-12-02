@@ -375,6 +375,24 @@ class TestAnOlderHelper:
         assert session.paths == ["/v1/ping"]
         assert _extra(folder, "media_streams", 11) == BEFORE
 
+    @pytest.mark.parametrize(("node_version", "refused"), [("1.2.0", True), ("1.2.1", False)])
+    def test_plex_1_43_6_names_the_node_update_it_needs(self, node, folder, monkeypatch, node_version, refused):
+        monkeypatch.setattr(plex_db_role, "AGENT_VERSION", node_version)
+        db, session = _remote(node, _plex(version="1.43.6.11212-fa660d0cd"))
+        if refused:
+            with pytest.raises(PublishError) as ei:
+                loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
+            assert ei.value.state is Capability.PLUGIN_OUTDATED
+            assert str(ei.value).endswith(
+                f"is version {node_version}; loudness analysis for Plex 1.43.6 needs version 1.2.1 or newer. "
+                "Update the node."
+            )
+            assert "/v1/loudness/write" not in session.paths
+            assert _extra(folder, "media_streams", 11) == BEFORE
+        else:
+            loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
+            assert "/v1/loudness/write" in session.paths
+
     def test_its_readiness_says_to_update_it(self, node, monkeypatch):
         monkeypatch.setattr(plex_db_role, "CAPABILITIES", [CHAPTER_CAPABILITY])
         db, _ = _remote(node)
