@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 
 from loguru import logger
@@ -225,6 +226,55 @@ def outputs_fresh_for_source(
     # journal feature; preserve the pre-journal skip-if-exists semantic
     # so upgrades don't force a regeneration storm.
     return not require_source_fingerprint
+
+
+def describe_source_change(output_paths: Sequence[Path], canonical_path: str) -> str | None:
+    """Say how the file differs from what the first readable ``.meta`` note recorded.
+
+    Args:
+        output_paths: Outputs whose notes to read.
+        canonical_path: The source file now on disk.
+
+    Returns:
+        For example ``"size 1,000 → 1,200 bytes, modified 2026-11-01 02:00:00 → 2026-11-27 03:10:00"``, or ``None``
+        when no note is readable, the source can't be read, or nothing differs.
+    """
+    try:
+        current = get_source_fingerprint(canonical_path)
+    except OSError:
+        return None
+    for output in output_paths:
+        data = _read_meta(_meta_path_for(output))
+        if data is None:
+            continue
+        recorded = data.get("source_fingerprint")
+        try:
+            if isinstance(recorded, list) and len(recorded) >= 5:
+                old_size, old_mtime_ns = int(recorded[2]), int(recorded[3])
+                new_mtime_ns = current[3]
+            else:
+                # Older notes kept whole seconds only.
+                old_size = int(data["source_size"])
+                old_mtime_ns = int(data["source_mtime"]) * 1_000_000_000
+                new_mtime_ns = current[3] // 1_000_000_000 * 1_000_000_000
+        except (KeyError, TypeError, ValueError):
+            continue
+        changes = []
+        if old_size != current[2]:
+            changes.append(f"size {old_size:,} → {current[2]:,} bytes")
+        if old_mtime_ns != new_mtime_ns:
+            old_text, new_text = (
+                datetime.fromtimestamp(ns / 1_000_000_000).strftime("%Y-%m-%d %H:%M:%S")
+                for ns in (old_mtime_ns, new_mtime_ns)
+            )
+            if old_text == new_text:
+                # A remount or copy that keeps a different sub-second precision moves only the fraction.
+                gap = abs(new_mtime_ns - old_mtime_ns) / 1_000_000_000
+                changes.append(f"modified time moved by {gap:.3f} seconds")
+            else:
+                changes.append(f"modified {old_text} → {new_text}")
+        return ", ".join(changes) or None
+    return None
 
 
 def _legacy_stamp(data: dict) -> tuple[int, int] | None:

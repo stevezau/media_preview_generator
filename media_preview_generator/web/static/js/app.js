@@ -2133,7 +2133,8 @@ function _renderPublishersBlock(job, options) {
         const chapters = !isMarkers && entry.chapter_counts && typeof entry.chapter_counts === 'object'
             ? entry.chapter_counts : null;
         const hasChapters = chapters && Object.values(chapters).some(function (n) { return Number.isInteger(n) && n > 0; });
-        const legacyPreviewUpdates = !isMarkers && !chapters && fs && fs.output_existed > 0
+        // Plex results saved before chapter counts existed; Emby and Jellyfin never record chapters.
+        const legacyPreviewUpdates = !isMarkers && stype === 'plex' && !chapters && fs && fs.output_existed > 0
             && Number.isInteger(counts.published) && counts.published > 0 ? counts.published : 0;
         const chapterStatuses = ['published_pending_chapters', 'published_chapters_failed'];
         const badgeSpecs = [];

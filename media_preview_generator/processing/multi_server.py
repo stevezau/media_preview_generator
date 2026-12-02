@@ -57,6 +57,7 @@ from ..output import BifBundle, EmbyBifAdapter, JellyfinTrickplayAdapter, PlexBu
 from ..output.base import OutputAdapter
 from ..output.journal import (
     clear_meta,
+    describe_source_change,
     outputs_fresh_for_source,
     outputs_have_content,
     write_meta,
@@ -1394,6 +1395,25 @@ def _outputs_fresh(
     return outputs_fresh_for_source(paths, canonical_path, require_source_fingerprint=require_source_fingerprint)
 
 
+def _needs_new_preview_reason(server_name: str, paths: list[Path], canonical_path: str) -> str:
+    """Say why ``server_name`` needs a new preview, naming what a user can check on disk (#444, #458).
+
+    Args:
+        server_name: The server's display name.
+        paths: The outputs that were checked; empty when the server gave none.
+        canonical_path: The source file.
+
+    Returns:
+        One sentence for the job log.
+    """
+    missing = [path for path in paths if not outputs_have_content([path])]
+    if missing or not paths:
+        where = f" (nothing at {missing[0]})" if missing else ""
+        return f"{server_name} has no preview for this file yet{where}"
+    change = describe_source_change(paths, canonical_path) or "its size or modified time differs"
+    return f"{server_name} has a preview from before this file changed ({change})"
+
+
 def _refresh_after_publish(
     server: MediaServer,
     item_id: str | None,
@@ -1987,11 +2007,7 @@ def _process_canonical_path_previews(
                     breadcrumb_level,
                     "Needs a new preview: {}. {}",
                     canonical_path,
-                    (
-                        f"{server.name} has a preview from before this file changed (its size or modified time differs)"
-                        if outputs_have_content(paths)
-                        else f"{server.name} has no preview for this file yet"
-                    ),
+                    _needs_new_preview_reason(server.name, paths, canonical_path),
                 )
                 all_fresh = False
                 break
