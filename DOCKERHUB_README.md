@@ -20,8 +20,7 @@ It runs in Docker and uses an NVIDIA, Intel or AMD GPU (NVIDIA only on Windows),
 
 ![Tears of Steel in the Plex, Jellyfin and Emby web players, each showing a preview thumbnail over the seek bar](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/players-3up.webp)
 
-_Plex, Jellyfin and Emby web players on test servers, each paused mid-scrub on the same film. The
-thumbnails were made by this app. Tears of Steel, (CC) Blender Foundation | mango.blender.org,
+_Tears of Steel, (CC) Blender Foundation | mango.blender.org,
 [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)._
 
 ## What it does
@@ -55,8 +54,6 @@ The GPU can be in another machine. Add it as a [worker node](https://mediaprevie
 | --- |
 | ![The Jobs queue with four rows: Tears of Steel running at 62%, Sintel pending with Retry 2/5 and Retry starting in 4 min, Big Buck Bunny completed, and Elephants Dream pending](https://raw.githubusercontent.com/stevezau/media_preview_generator/main/docs/images/tour-retry.webp) |
 
-_App screenshots come from a test setup with made-up servers; the job titles are open films._
-
 ## Features
 
 ### GPU first, CPU when needed
@@ -80,7 +77,7 @@ _App screenshots come from a test setup with made-up servers; the job titles are
 - Plex gets a BIF in Plex's config folder. Emby gets a BIF next to the video. Jellyfin gets trickplay tiles next to the video, or in Jellyfin's data folder with the Media Preview Bridge plugin.
 - Setup Health checks each server's settings and offers fixes one library at a time.
 - Filter manual or scheduled jobs by date added, keep the most recent X available TV seasons, or select a movie release-year range. Filters can be combined, and files with current previews are skipped. See the [library scan guide](https://mediapreviewgenerator.dev/guides/#choosing-media-for-a-library-scan).
-- HDR10, HLG and HDR10+ are tone-mapped to the right colours. Dolby Vision profiles 7 and 8 use their HDR10 layer. Profile 5 needs a GPU with a hardware Vulkan driver.
+- HDR10, HLG and HDR10+ are tone-mapped to the right colors. Dolby Vision profiles 7 and 8 use their HDR10 layer. Profile 5 needs a GPU with a hardware Vulkan driver.
 
 ### Skip Intro and Skip Credits
 

@@ -9,7 +9,7 @@ Run Media Preview Generator in Docker with your GPU passed through. It decodes e
 
 ![Emby's web player mid-scrub, showing a preview thumbnail this app made](images/player-emby.webp)
 
-*Emby's web player on a test server. Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
+*Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 
 ## Setup
 

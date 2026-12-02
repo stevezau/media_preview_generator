@@ -4,7 +4,7 @@ heading: Credits
 description: The open films in this site's screenshots and preview thumbnails, their licences and authors, and the work this site builds on.
 ---
 
-The player screenshots on this site were taken on test servers holding films released under Creative Commons licences. Thank you to the people who made them.
+The screenshots on this site show these films, used under their Creative Commons licences.
 
 ## Films
 
