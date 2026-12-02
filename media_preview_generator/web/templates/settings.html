@@ -86,10 +86,8 @@
 
                 <div class="setting-row">
                     <div class="sr-label">
-                        <label for="webhookRetryCount" class="sr-title">Retry count
-
-                        </label>
-                        <div class="sr-hint">Attempts before a job is marked failed. 0 disables retries.</div>
+                        <label for="webhookRetryCount" class="sr-title">Retry count</label>
+                        <div class="sr-hint">Tries again when a server hasn't indexed the file yet or a failure may clear. 0 = off.</div>
                     </div>
                     <div class="sr-control">
                         <input type="number" class="form-control has-stepper" id="webhookRetryCount" min="0" max="10" value="5">
@@ -312,7 +310,7 @@
                         <label for="frameReuseTtlMinutes" class="sr-title">Cache window
 
                         </label>
-                        <div class="sr-hint">Minutes before cached results are removed. Default 60.</div>
+                        <div class="sr-hint">Minutes cached results are kept. Longer reuses more but uses more disk. Default 60.</div>
                     </div>
                     <div class="sr-control">
                         <div class="input-group">
@@ -666,7 +664,7 @@
                         <label for="logLevel" class="sr-title">Log level
 
                         </label>
-                        <div class="sr-hint">INFO for daily use; DEBUG for bug reports.</div>
+                        <div class="sr-hint">INFO for daily use, DEBUG for bug reports. WARNING and above show only problems.</div>
                     </div>
                     <div class="sr-control sr-control-pair">
                         <select class="form-select" id="logLevel">

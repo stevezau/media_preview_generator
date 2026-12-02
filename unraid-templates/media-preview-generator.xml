@@ -63,7 +63,7 @@ GPU setup, NVIDIA:
     <Config Name="Plex Videos Path" Target="PLEX_VIDEOS_PATH_MAPPING" Default="" Mode="" Description="The media path as Plex sees it, if it differs from this container's path." Type="Variable" Display="advanced" Required="false" Mask="false"/>
 
     <!-- Processing Options (seed values; configure per-GPU in Web UI Settings after first run) -->
-    <Config Name="Frame Interval (seconds)" Target="PLEX_BIF_FRAME_INTERVAL" Default="5" Mode="" Description="Starting interval between thumbnails, in seconds. This template seeds 5; the app's own default is 10. It is copied into Settings on first start, so change it there later." Type="Variable" Display="advanced" Required="false" Mask="false">5</Config>
+    <Config Name="Frame Interval (seconds)" Target="PLEX_BIF_FRAME_INTERVAL" Default="10" Mode="" Description="Seconds between thumbnails. Copied into Settings on first start; change it there later." Type="Variable" Display="advanced" Required="false" Mask="false">10</Config>
     <Config Name="Thumbnail Quality" Target="THUMBNAIL_QUALITY" Default="4" Mode="" Description="Thumbnail quality from 1 to 10. Lower = better quality and larger files. 1 and 2 look the same. Default 4. Copied into Settings on first start." Type="Variable" Display="advanced" Required="false" Mask="false">4</Config>
     <Config Name="CPU Threads" Target="CPU_THREADS" Default="1" Mode="" Description="Number of CPU workers used as a fallback (default 1). Copied into Settings on first start. GPU workers are set under Settings > Workers." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
 
