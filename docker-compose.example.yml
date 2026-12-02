@@ -67,6 +67,7 @@ services:
       # in the X-MPG-Proxy-Secret header (see docs/reference.md).
       # - AUTH_METHOD=proxy
       # - AUTH_PROXY_SECRET=<output of: openssl rand -hex 32>
+      # - AUTH_PROXY_LOGOUT_URL=https://auth.example.com/logout   # optional: Sign out opens it
       # Or turn built-in auth off entirely when a VPN or proxy guards every route.
       # Webhook auth (Radarr/Sonarr) is not affected by either.
       # - AUTH_METHOD=external

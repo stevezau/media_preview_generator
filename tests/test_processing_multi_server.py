@@ -1311,6 +1311,7 @@ class TestCrossServerBifReuse:
         timestamp_step: int = 1,
         slot_leftovers: int = 0,
         stale_emby_sidecar: bool = False,
+        pin: str | None = None,
     ):
         """Plex already has an ``index-sd.bif`` made at ``plex_bif_interval_ms``; Emby at 5 s has no output yet.
 
@@ -1318,6 +1319,7 @@ class TestCrossServerBifReuse:
         ``truncate_plex_bif_to`` cuts the Plex BIF to that many bytes, as a partial write would.
         ``slot_leftovers`` frames sit in the file's frame-cache slot with no cache entry, named as FFmpeg writes them.
         ``stale_emby_sidecar`` puts an Emby preview beside the video, noted for the file before its modified time moved.
+        ``pin`` limits the job to that server, as a job Emby or Jellyfin started is.
 
         Returns:
             ``(result, emby_bif_path, generate_images_calls)``.
@@ -1402,6 +1404,7 @@ class TestCrossServerBifReuse:
                 registry=registry,
                 config=mock_config,
                 item_id_by_server={"plex-1": "123", "emby-1": "e1"},
+                server_id_filter=pin,
             )
         return result, media_file.parent / "Test (2024)-320-5.bif", calls
 
@@ -1418,6 +1421,26 @@ class TestCrossServerBifReuse:
         # The unpacked frames enter the cache stamped with the settings they were checked against.
         canonical_path = str(tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv")
         assert get_frame_cache().get(canonical_path, extraction_key=(5, 4, "hable")) is not None
+
+    def test_job_limited_to_emby_reuses_plex_bif(self, mock_config_for_processing, tmp_path):
+        """A job Emby started publishes to Emby only, but still borrows Plex's preview of the same file (#441)."""
+        result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
+            mock_config_for_processing, tmp_path, plex_bif_interval_ms=5000, pin="emby-1"
+        )
+
+        assert calls == [], "FFmpeg ran although Plex already had a preview of this file at the current interval"
+        assert [(p.server_id, p.frame_source) for p in result.publishers] == [("emby-1", "cache_hit")]
+        meta = read_bif_metadata(str(emby_bif))
+        assert (meta.frame_count, meta.frame_interval_ms) == (20, 5000)
+
+    def test_job_limited_to_emby_extracts_when_plex_bif_interval_differs(self, mock_config_for_processing, tmp_path):
+        """Borrowing for a single-server job keeps the interval check: a 10 s Plex BIF never feeds a 5 s Emby one."""
+        result, emby_bif, calls = self._dispatch_plex_bif_to_emby_at_5s(
+            mock_config_for_processing, tmp_path, plex_bif_interval_ms=10_000, pin="emby-1"
+        )
+
+        assert len(calls) == 1
+        assert [(p.server_id, p.frame_source) for p in result.publishers] == [("emby-1", "extracted")]
 
     def test_frames_left_in_the_slot_are_not_published_with_the_sibling_bif(self, mock_config_for_processing, tmp_path):
         """A cancelled extraction, or the previous run of the app, leaves frames in the slot with no cache entry. The
