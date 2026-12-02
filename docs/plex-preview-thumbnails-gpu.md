@@ -10,7 +10,7 @@ Try Plex's own settings first. If they are not enough, run Media Preview Generat
 
 ![Plex's web player mid-scrub, showing a preview thumbnail this app made](images/player-plex.webp)
 
-*Plex's web player on a test server. Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
+*Tears of Steel, (CC) Blender Foundation \| mango.blender.org, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).*
 
 ## Speed it up with Plex's own settings
 
