@@ -82,9 +82,19 @@ def test_unknown_or_different_api_identity_is_refused(guarded, machine):
 
 
 @pytest.mark.parametrize(
-    "version", ["1.43.4.10903-e5521bd8c", "1.43.5.11029-6bf8af3f0", "1.43.5.11029", "1.43.6.11212-fa660d0cd"]
+    "version",
+    [
+        "1.43.4.10903-e5521bd8c",
+        "1.43.5.11029-6bf8af3f0",
+        "1.43.5.11029",
+        "1.43.6.11212-fa660d0cd",
+        "1.43.7.1",
+        "1.43.50.1",
+        "1.44.0.1",
+        "2.0.0.1",
+    ],
 )
-def test_tested_versions_open(guarded, version, monkeypatch):
+def test_supported_versions_open(guarded, version, monkeypatch):
     db, _, server = guarded
     monkeypatch.setattr(db, "file_checks", MagicMock(return_value=CapabilityReport(Capability.READY, "Ready")))
     server._connect.return_value.query.return_value = {"machineIdentifier": "plex-a", "version": version}
@@ -93,28 +103,24 @@ def test_tested_versions_open(guarded, version, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "version",
+    ("version", "expected"),
     [
-        None,
-        "",
-        "1.43.3.12345",
-        "1.43.7.1",
-        "1.44.0.1",
-        "1.43.4",
-        "1.43.5",
-        "1.43.6",
-        "1.43.60.1",
-        "1.43.4.12345-unexpected!",
-        "11.43.5.1",
-        "1.43.50.1",
+        ("1.43.3.12345", "needs Plex 1.43.4 or newer"),
+        ("1.42.9.1", "needs Plex 1.43.4 or newer"),
+        ("0.99.0.1", "needs Plex 1.43.4 or newer"),
+        (None, "couldn't read Plex's version"),
+        ("", "couldn't read Plex's version"),
+        ("1.43.6", "couldn't read Plex's version"),
+        ("1.43.4.12345-unexpected!", "couldn't read Plex's version"),
+        ("1.43.4.invalid", "couldn't read Plex's version"),
     ],
 )
-def test_untested_versions_are_refused(guarded, version):
+def test_older_or_unreadable_versions_are_refused(guarded, version, expected):
     db, _, server = guarded
     server._connect.return_value.query.return_value = {"machineIdentifier": "plex-a", "version": version}
-    with pytest.raises(PublishError, match="only been verified"):
+    with pytest.raises(PublishError, match=expected):
         with db._database(read_only=False, deadline=1e12):
-            pytest.fail("Untested server was opened")
+            pytest.fail("Refused server was opened")
 
 
 @pytest.mark.parametrize(

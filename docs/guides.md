@@ -317,7 +317,7 @@ next scheduled scan picks them up. [Multi-server](multi-server.md#slow-backoff-r
 ### Plex chapter thumbnails
 
 Chapter thumbnails are optional images for the chapters Plex already knows about. They support Plex Media Server
-**1.43.4.x, 1.43.5.x or 1.43.6.x**. The app never changes the video or Plex's chapter times.
+**1.43.4 or newer**. The app never changes the video or Plex's chapter times.
 
 1. Open **Servers → your Plex → Edit → Processing → Chapter thumbnails**, turn on **Generate chapter thumbnails**, and
    save. It is off by default. It lets this app write chapter images and update their references in Plex's database.
@@ -1257,7 +1257,7 @@ Without it that Plex stays read-only for markers. If the app and Plex share a ma
 
 For Intro & Credits, the node writes one item's marker rows into Plex's library database. A compatible node also supports
 [chapter thumbnails](#plex-chapter-thumbnails), updating only existing chapter image references. A Plex database node on
-1.2.0 or newer (1.2.1 or newer for Plex 1.43.6) also writes [loudness](plex-loudness-normalization.md) and runs Library Health's database counts. It refuses a
+1.2.0 or newer (1.2.1 or newer for Plex 1.43.6 and later) also writes [loudness](plex-loudness-normalization.md) and runs Library Health's database counts. It refuses a
 database that isn't on a local disk of its own machine, a database schema it doesn't know, and a Plex with no marker list
 yet, with the same messages a same-machine setup gives. While the node isn't answering, markers wait in this app and the next
 Intro & Credits job sends them. Setup Health shows a row for it (see [Setup Health](guides/previews-readiness.md#intro-credits)).

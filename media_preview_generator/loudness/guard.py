@@ -19,16 +19,16 @@ from ..markers.publishers.base import Capability, CapabilityReport, DatabaseBusy
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,
     PLEX_BUSY_PREFIX,
-    TESTED_PMS_LABEL,
     WAIT_SLICE_S,
     LocalPlexDb,
     beside_another_plex,
     decode_extra_data,
-    is_tested_pms_version,
+    is_supported_pms_version,
     node_wording,
     plex_busy_error,
     plex_db_path,
     plex_machine_identifier,
+    pms_version_refusal,
     publish_error_from_sqlite,
 )
 from .analyze import ANALYSIS_VERSION
@@ -71,7 +71,7 @@ class LoudnessPlexDb(LocalPlexDb):
 
     It runs in the app for a Plex on this machine, and on Plex's machine for a Plex database node, which is handed
     the identity the app just read from Plex's API: either way Plex's own preferences beside the database
-    (``plex_machine_identifier``) must name the same server, and the server must be a tested Plex version.
+    (``plex_machine_identifier``) must name the same server, and the server must be Plex ``MIN_PMS_LABEL`` or newer.
     """
 
     def __init__(
@@ -116,11 +116,8 @@ class LoudnessPlexDb(LocalPlexDb):
             raise PublishError(
                 "Cannot prove this database belongs to the connected Plex server", state=Capability.MISCONFIGURED
             )
-        if not is_tested_pms_version(version):
-            raise PublishError(
-                f"Loudness writes have only been verified with Plex {TESTED_PMS_LABEL}",
-                state=Capability.UNSUPPORTED_SCHEMA,
-            )
+        if not is_supported_pms_version(version):
+            raise PublishError(pms_version_refusal("Loudness analysis", version), state=Capability.UNSUPPORTED_SCHEMA)
         self.machine_identifier = machine
         self._identity_proven_at = time.monotonic()
 

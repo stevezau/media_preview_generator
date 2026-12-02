@@ -17,7 +17,7 @@
 - title: Plex chapter thumbnails and loudness
   body: >-
     Chapter thumbnails fill Plex's chapter menu. Loudness analysis measures each file's audio so Plex
-    can even out volume. Both need Plex 1.43.4 to 1.43.6 and are off until you turn them on.
+    can even out volume. Both need Plex 1.43.4 or newer and are off until you turn them on.
   url: /plex-loudness-normalization/
   link: Turn on loudness analysis
   icon: <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12h2M7 8v8M11 5v14M15 9v6M19 11v2"/></svg>
