@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from ..markers.publishers.base import Capability, PublishError
 from ..markers.publishers.plex_db import (
+    NEWER_PLEX_HINT,
     LocalPlexDb,
     _same_extra_data,
     decode_extra_data,
@@ -171,12 +172,12 @@ def check_schema(conn: sqlite3.Connection) -> None:
         if missing := required - cols:
             raise PublishError(
                 f"Plex database looks different from the tested version (table {table} lacks {sorted(missing)}); "
-                "not writing loudness.",
+                f"not writing loudness. {NEWER_PLEX_HINT}",
                 state=Capability.UNSUPPORTED_SCHEMA,
             )
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name='media_streams'").fetchone():
         raise PublishError(
-            "Plex database has a trigger on media_streams, unlike the tested version; not writing loudness.",
+            f"Plex database has a trigger on media_streams, unlike the tested version; not writing loudness. {NEWER_PLEX_HINT}",
             state=Capability.UNSUPPORTED_SCHEMA,
         )
     for (sql,) in conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='metadata_items'"):
@@ -184,7 +185,7 @@ def check_schema(conn: sqlite3.Connection) -> None:
         if update and (update.group(1) is None or "extra_data" in update.group(1).lower()):
             raise PublishError(
                 "Plex database has a trigger on metadata_items' extra_data, unlike the tested version; not writing "
-                "loudness.",
+                f"loudness. {NEWER_PLEX_HINT}",
                 state=Capability.UNSUPPORTED_SCHEMA,
             )
 

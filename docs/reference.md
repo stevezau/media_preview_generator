@@ -104,7 +104,7 @@ Add servers on the **Servers** page or with the REST API below. Every Plex, Emby
 Chapter thumbnails are set in **Servers → Edit → Processing → Chapter thumbnails**. They add chapter images to
 Previews jobs and update the chapter image references in Plex's database. They need a supported Plex database: the
 local one, or a Plex database node beside a Plex on another machine. Intro & Credits can stay off. Supported: Plex Media
-Server 1.43.4.x, 1.43.5.x or 1.43.6.x. Setup is in the [chapter thumbnail guide](guides.md#plex-chapter-thumbnails).
+Server 1.43.4 or newer. Setup is in the [chapter thumbnail guide](guides.md#plex-chapter-thumbnails).
 
 `GET /api/settings` returns the top-level Plex fields (`plex_url`, `plex_token`, `plex_config_folder`,
 `selected_libraries`, `path_mappings`, `exclude_paths`) from the first Plex server. Write server settings through
@@ -913,7 +913,7 @@ Plex servers only. Set it up in **Servers → Edit → Processing → Loudness**
 
 | Key | Type | Notes |
 |---|---|---|
-| `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6) beside a Plex on another machine. Setup Health checks readiness. |
+| `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later) beside a Plex on another machine. Setup Health checks readiness. |
 | `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects video libraries only. Music and other non-video types are refused. |
 
 ### Jobs

@@ -29,15 +29,16 @@ from PIL import Image
 from ..settings import load_server
 from .base import Capability, CapabilityReport, PublishError
 from .plex_db import (
-    TESTED_PMS_LABEL,
-    TESTED_PMS_VERSIONS,
+    MIN_PMS_LABEL,
+    NEWER_PLEX_HINT,
     LocalPlexDb,
     beside_another_plex,
-    is_tested_pms_version,
+    is_supported_pms_version,
     node_needed_for_pms,
     node_wording,
     plex_db_path,
     plex_machine_identifier,
+    pms_version_refusal,
     publish_error_from_sqlite,
 )
 from .plex_remote import (
@@ -277,9 +278,9 @@ class LocalChapters:
                 code="unsupported",
                 state=Capability.MISCONFIGURED,
             )
-        if not is_tested_pms_version(version):
+        if not is_supported_pms_version(version):
             raise ChapterError(
-                f"Chapter registration has only been verified with Plex {TESTED_PMS_LABEL}",
+                pms_version_refusal("Chapter thumbnails", version),
                 code="unsupported",
                 state=Capability.UNSUPPORTED_SCHEMA,
             )
@@ -297,13 +298,15 @@ class LocalChapters:
             present = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}  # noqa: S608 -- fixed names
             if columns - present:
                 raise ChapterError(
-                    "Plex chapter database schema differs from the tested schema",
+                    "Plex chapter database schema differs from the tested schema. " + NEWER_PLEX_HINT,
                     code="unsupported",
                     state=Capability.UNSUPPORTED_SCHEMA,
                 )
         if conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name='taggings'").fetchone():
             raise ChapterError(
-                "Plex chapter table has unsupported triggers", code="unsupported", state=Capability.UNSUPPORTED_SCHEMA
+                "Plex chapter table has unsupported triggers. " + NEWER_PLEX_HINT,
+                code="unsupported",
+                state=Capability.UNSUPPORTED_SCHEMA,
             )
         if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
             raise ChapterError(
@@ -352,7 +355,7 @@ class LocalChapters:
         return CapabilityReport(
             Capability.READY,
             "Plex chapter registration is ready",
-            {"capability": CHAPTER_CAPABILITY, "supported_pms_versions": [f"{v}.x" for v in TESTED_PMS_VERSIONS]},
+            {"capability": CHAPTER_CAPABILITY, "min_pms_version": MIN_PMS_LABEL},
         )
 
     @staticmethod

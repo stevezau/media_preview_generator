@@ -404,14 +404,10 @@ def test_chapterless_is_distinct_from_unindexed_and_requires_no_marker_tag(backe
     [
         ("", VERSION),
         ("other", VERSION),
-        (MACHINE, "1.44.0.12"),
         (MACHINE, "1.43.3.123"),
-        (MACHINE, "1.43.7.1"),
-        (MACHINE, "1.43.50.1"),
-        (MACHINE, "11.43.5.1"),
+        (MACHINE, "1.42.9.1"),
         (MACHINE, "1.43.5"),
         (MACHINE, "1.43.6"),
-        (MACHINE, "1.43.60.1"),
         (MACHINE, "1.43.4.invalid"),
         (MACHINE, ""),
     ],
@@ -420,8 +416,11 @@ def test_unknown_identity_or_version_refuses_capability(backend, machine, versio
     assert not backend.capability(machine, version, deadline=time.monotonic() + 3).ready
 
 
-@pytest.mark.parametrize("version", ["1.43.4.10903-e5521bd8c", "1.43.5.11029-6bf8af3f0", "1.43.6.11212-fa660d0cd"])
-def test_tested_versions_are_ready(backend, version):
+@pytest.mark.parametrize(
+    "version",
+    ["1.43.4.10903-e5521bd8c", "1.43.5.11029-6bf8af3f0", "1.43.6.11212-fa660d0cd", "1.43.7.1", "1.44.0.12", "2.0.0.1"],
+)
+def test_supported_versions_are_ready(backend, version):
     assert backend.capability(MACHINE, version, deadline=time.monotonic() + 3).ready
 
 
@@ -577,6 +576,8 @@ class TestTheWriterNamesWhatItCantWriteBeforeWhichPlex:
         ("1.1.1", VERSION, False),
         ("1.2.0", "1.43.6.11212-fa660d0cd", True),
         ("1.2.1", "1.43.6.11212-fa660d0cd", False),
+        ("1.2.0", "1.44.0.12-abc", True),
+        ("1.2.1", "1.44.0.12-abc", False),
     ],
 )
 def test_remote_names_the_node_update_a_newer_plex_needs(agent_version, pms_version, refused):
@@ -597,7 +598,8 @@ def test_remote_names_the_node_update_a_newer_plex_needs(agent_version, pms_vers
             return {"capability": "chapters_v1"}
 
     if refused:
-        release, needed = ("1.43.6", "1.2.1") if pms_version.startswith("1.43.6.") else ("1.43.5", "1.1.2")
+        release = ".".join(pms_version.split(".")[:3])
+        needed = "1.1.2" if release == "1.43.5" else "1.2.1"
         with pytest.raises(ChapterError, match=f"for Plex {release} need version {needed} or newer") as caught:
             _remote(Client(), "check", MACHINE, pms_version)
         assert caught.value.state is Capability.PLUGIN_OUTDATED
