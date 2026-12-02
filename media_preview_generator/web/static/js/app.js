@@ -4543,6 +4543,12 @@ function showToast(title, message, type = 'info') {
     new bootstrap.Toast(toast, { autohide: type !== 'danger', delay: 5000 }).show();
 }
 
+// Every failure toast has one shape: the title names what failed ("Couldn't save the schedule"), the body says why.
+function showFailure(action, err) {
+    const reason = typeof err === 'string' ? err : (err && err.message) || '';
+    showToast(`Couldn't ${action}`, reason.trim() || "The app didn't answer. Check the Logs page.", 'danger');
+}
+
 // "What's New" changelog popup (runs on every page via base.html)
 async function checkWhatsNew() {
     try {

@@ -7,6 +7,8 @@ paths:
 
 # Documentation Updates
 
+How to write it: `.claude/rules/writing.md` (rules, glossary, release-note format).
+
 When modifying code, check if documentation needs updating.
 
 ## Trigger Conditions

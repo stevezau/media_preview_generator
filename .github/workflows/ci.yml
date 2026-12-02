@@ -75,6 +75,9 @@ jobs:
       - name: Ruff format check
         run: ruff format --check .
 
+      - name: Prose check (dashes and padding words in text users read)
+        run: python scripts/check_prose.py
+
       - name: Install actionlint
         uses: ./.github/actions/install-actionlint
 

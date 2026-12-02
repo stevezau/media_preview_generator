@@ -61,6 +61,9 @@ Write release notes for **end users**, not commit-speak:
 - **Description**: tight bullets grouped as **New** (from `feat:`) and
   **Fixes** (from `fix:`). Translate each into what a user notices. Drop
   pure-internal commits (`test:`, `chore:`, refactors) unless user-visible.
+- Follow `.claude/rules/writing.md` ("Release notes"): one line per change, issue link at the end, a **Before you
+  upgrade** section when the reader must act, no internal names, `@` mentions, measurements or dashes. The body is
+  shown in the app's "What's new" popup, so run `python scripts/check_prose.py` on a draft file before publishing.
 
 ### 3. Suggest the next version
 
