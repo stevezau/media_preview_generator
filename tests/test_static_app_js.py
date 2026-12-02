@@ -304,3 +304,16 @@ class TestRenderMarkdownBasicHandlesGitHubReleaseBodies:
             "The [text](url) link regex itself must not contain javascript: — keep the URL "
             "group constrained to https?:/mailto: only so a hand-crafted body can't smuggle one in."
         )
+
+
+def test_queue_reason_strips_both_queued_prefix_forms(app_js: str) -> None:
+    """Backend says "Queued: ..." now; jobs saved before the rename still carry the dash form."""
+    assert r"replace(/^\s*Queued\s*(?::|[—–-])\s*/i" in app_js.replace("—", r"—").replace("–", r"–")
+
+
+def test_backend_queued_messages_use_colon_form() -> None:
+    from media_preview_generator.web.job_gate import format_wait_message
+
+    assert format_wait_message(3).startswith("Queued: waiting to start")
+    group_runtime = (JS_DIR.parents[2] / "jobs" / "group_runtime.py").read_text()
+    assert 'f"Queued: waiting for {label} worker capacity"' in group_runtime

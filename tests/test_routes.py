@@ -213,7 +213,7 @@ class TestPageRoutes:
         resp = authed_client.get("/library-health")
         assert resp.status_code == 200
         body = resp.data
-        assert b"Library health" in body
+        assert b"Library Health" in body
         assert b'id="lhApp"' in body, "page missing the container the JS renders into"
         assert b"js/library_health.js" in body
 
@@ -245,7 +245,7 @@ class TestPageRoutes:
         assert resp.status_code == 200
         body = resp.data
         assert b'id="historyTable"' not in body, "history table must no longer be inline on Automation"
-        assert b"/webhook-activity" in body, "Automation must link to the Webhook Activity page"
+        assert b"/webhook-activity" in body, "Automation must link to the Webhook activity page"
 
     def test_servers_page_accepts_add_query_param(self, authed_client):
         """Setup wizard step 1's vendor picker redirects to

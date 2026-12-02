@@ -2880,18 +2880,18 @@ def process_canonical_path(
                 if outcome.status in {"waiting", "pending"}
                 else PublisherStatus.PUBLISHED_CHAPTERS_FAILED
             )
-            publisher.message = f"Scrubber ready; chapters {outcome.status}: {outcome.message}"
+            publisher.message = f"Preview ready; chapters {outcome.status}: {outcome.message}"
             incomplete = True
         elif publisher_changed and publisher.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS:
             publisher.status = PublisherStatus.PUBLISHED
-            publisher.message = "Scrubber ready; chapter thumbnails ready"
+            publisher.message = "Preview ready; chapter thumbnails ready"
     if changed:
         result.status = MultiServerStatus.PUBLISHED
     if incomplete:
-        result.message = "Scrubber previews ready; chapter work incomplete"
+        result.message = "Previews ready; chapter work incomplete"
     elif changed and scrubbers_existed:
         # Counted as generated, so say the scrubber previews were reused rather than regenerated (#436).
-        result.message = "Chapter thumbnails updated; scrubber previews already existed"
+        result.message = "Chapter thumbnails updated; previews already existed"
     elif changed:
         result.message = "Enabled preview outputs ready"
     return result

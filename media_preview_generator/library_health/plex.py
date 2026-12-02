@@ -174,11 +174,11 @@ def count_plex(
     else:
         unavailable, access = NEEDS_DATABASE, ACCESS_API_ONLY
         if refused:
-            logger.warning("Library health: the Plex database node for {} can't count: {}", cfg.name, refused)
+            logger.warning("Library Health: the Plex database node for {} can't count: {}", cfg.name, refused)
             unavailable = refused[:200]
         elif share:
             logger.warning(
-                "Library health: Plex's database on {} is on a network share ({}); counting previews through Plex's API",
+                "Library Health: Plex's database on {} is on a network share ({}); counting previews through Plex's API",
                 cfg.name,
                 share,
             )
@@ -519,7 +519,7 @@ def _count_from_db(
             machine_identifier=str(getattr(cfg, "server_identity", None) or ""),
         )
     except (PublishError, sqlite3.Error, ValueError) as exc:
-        logger.warning("Library health: could not read Plex's database on {}: {}", cfg.name, exc)
+        logger.warning("Library Health: could not read Plex's database on {}: {}", cfg.name, exc)
         return [_error_library(scope, str(exc)) for scope in scopes], []
 
     by_library = _build_parts(cfg, rows, scopes)
@@ -550,7 +550,7 @@ def _count_from_db(
                 unreadable=unreadable,
             )
         except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
-            logger.warning("Library health: could not count {} on {}: {}", scope.name, cfg.name, exc)
+            logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
             libraries.append(_error_library(scope, str(exc)))
             continue
         libraries.append(result)
@@ -615,7 +615,7 @@ def _count_from_api(
                 cells[Feature.PREVIEWS] = cell
                 todo.extend(library_todo)
             except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
-                logger.warning("Library health: could not count {} on {}: {}", scope.name, cfg.name, exc)
+                logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
                 cells[Feature.PREVIEWS] = Cell(CellState.ERROR, reason=str(exc)[:200])
         libraries.append(LibraryResult(scope.library_id, scope.name, scope.kind, total, cells))
     return libraries, todo

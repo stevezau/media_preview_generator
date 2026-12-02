@@ -603,7 +603,7 @@ def extract_chapter_frame(
     dv = is_dv_no_backward_compat(track.hdr_format, transfer)
     if dv:
         raise UnsupportedChapterFormatError(
-            "Chapter thumbnails do not yet support Dolby Vision without an HDR10/HLG base layer; scrubber previews are preserved."
+            "Chapter thumbnails do not yet support Dolby Vision without an HDR10/HLG base layer; previews are preserved."
         )
     hdr = is_hdr_transfer(transfer) or (track.hdr_format not in (None, "None", "") and not dv)
     local_config = copy.copy(config)
@@ -912,7 +912,7 @@ def publish_chapters(
         past_end = total - len(real_images)
         message = "Chapter thumbnails ready"
         if recovered:
-            message += f"; {recovered} recovered from lower-resolution scrubber previews"
+            message += f"; {recovered} recovered from lower-resolution previews"
         if past_end:
             message += (
                 f"; {past_end} chapter starts after the video ends and has no thumbnail"

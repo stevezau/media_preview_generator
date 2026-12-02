@@ -279,7 +279,7 @@ def get_library_sections(plex, config: Config, cancel_check=None, progress_callb
     ) as e:
         logger.error(
             "Can't list Plex libraries after several tries ({}). Check the server's Connection tab, "
-            "then click Test Connection.",
+            "then click Test connection.",
             e,
         )
         return

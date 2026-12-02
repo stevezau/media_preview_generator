@@ -184,7 +184,7 @@ def _chapter_completion_warning(
         parts.append("additional chapter thumbnails remain incomplete; run the library again after resolving the cause")
     if not parts:
         return None
-    return "Scrubber previews ready; " + "; ".join(parts) + ". See the Files panel for details."
+    return "Previews ready; " + "; ".join(parts) + ". See the Files panel for details."
 
 
 _FILE_COUNT_NAME = re.compile(r"\d+ files?$")
@@ -1077,7 +1077,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     if _is_force_fire_now_set(job_manager, job_id):
                         job_manager.add_log(
                             job_id,
-                            "INFO - Retry backoff skipped: operator forced fire-now",
+                            "INFO - Retry started now, as you asked",
                         )
                         break
                     if get_settings_manager().processing_paused:
@@ -1238,7 +1238,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                 exc,
                             )
                     job_manager.add_log(job_id, "INFO - Job started")
-                    # Clear the "Queued —" message the moment we enter
+                    # Clear the "Queued:" message the moment we enter
                     # so the UI shows the regular startup progress as
                     # soon as the slot is acquired.
                     if not parked_reference:

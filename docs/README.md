@@ -26,7 +26,7 @@ Pick the right doc for what you're trying to do.
 | GPU acceleration setup | [Getting Started — GPU Acceleration](getting-started.md#gpu-acceleration) |
 | Unraid configuration | [Getting Started — Unraid](getting-started.md#unraid) |
 | Radarr / Sonarr webhooks | [Guides — Webhook Integration](guides.md#webhook-integration) |
-| Plex direct webhook / Recently Added scanner | [Guides — Auto-trigger from Plex](guides.md#auto-trigger-from-plex-no-sonarrradarr) |
+| Plex direct webhook / Recently added scan | [Guides — Auto-trigger from Plex](guides.md#auto-trigger-from-plex-no-sonarrradarr) |
 | Configuration priority | [Reference — Configuration Priority](reference.md#configuration-priority) |
 | REST API endpoints | [Reference — REST API](reference.md#rest-api) |
 | Path mappings | [Reference — Path Mappings](reference.md#path-mappings) |

@@ -95,7 +95,7 @@ def count_embyish(
         except CheckCancelled:
             raise
         except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
-            logger.warning("Library health: could not count {} on {}: {}", scope.name, cfg.name, exc)
+            logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)
             libraries.append(LibraryResult(scope.library_id, scope.name, scope.kind, 0, _error_cells(scope, str(exc))))
             continue
         libraries.append(result)
@@ -162,7 +162,7 @@ def _fetch_page(
             if attempt >= _LIST_ITEMS_MAX_ATTEMPTS:
                 raise
             wait = _LIST_ITEMS_RETRY_BASE_WAIT_S * (2 ** (attempt - 1))
-            logger.info("Library health: /Items page failed ({}), retrying in {:.1f}s", type(exc).__name__, wait)
+            logger.info("Library Health: /Items page failed ({}), retrying in {:.1f}s", type(exc).__name__, wait)
             _wait(wait, cancel_check)
     raise AssertionError("unreachable")
 
@@ -281,7 +281,7 @@ def _check_sidecars(
             with os.scandir(folder) as listing:
                 present = {entry.name: entry for entry in listing}
         except OSError as exc:
-            logger.debug("Library health: could not list {}: {}", folder, exc)
+            logger.debug("Library Health: could not list {}: {}", folder, exc)
             continue
         for item, name in entries:
             entry = present.get(name)

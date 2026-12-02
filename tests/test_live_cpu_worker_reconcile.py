@@ -852,7 +852,7 @@ class TestGpuDetection:
 
     @staticmethod
     def _rescan_lands_when_the_lock_is_taken():
-        """Clear the GPU cache right after the settings lock is taken, as a "Re-scan GPUs" landing then would."""
+        """Clear the GPU cache right after the settings lock is taken, as a "Rescan GPUs" landing then would."""
         from media_preview_generator.web.routes import _helpers
 
         real_locked = SettingsManager.locked
@@ -927,7 +927,7 @@ class TestGpuDetection:
 
 
 class TestGpuListSurvivesARescan:
-    """A "Re-scan GPUs" clearing the cache right after a route's warm-up must not blank that route's GPU list.
+    """A "Rescan GPUs" clearing the cache right after a route's warm-up must not blank that route's GPU list.
 
     Each route warms the cache with ``_ensure_gpu_cache()`` and must use the list it returns: reading the cache
     again afterwards finds it empty while the re-scan runs.

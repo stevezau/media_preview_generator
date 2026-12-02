@@ -17,7 +17,7 @@ Current sources:
 - ``credits_on_cpu_<device>`` — one per GPU whose credit text self-test failed, so its credits are read on the CPU,
   sourced from ``markers.credits.textdet_helper``.
 - ``library_health_not_showing`` / ``library_health_check_failed`` — from the
-  last Library health check (stored results; nothing is re-counted here).
+  last Library Health check (stored results; nothing is re-counted here).
 
 Session-only dismissals live in ``_SESSION_DISMISSED`` (process memory,
 cleared on restart); permanent dismissals live in ``settings.json``.
@@ -537,7 +537,7 @@ def _not_showing_by_plex_server() -> dict[str, int]:
 def _build_library_health_not_showing_notification() -> dict[str, Any] | None:
     """Previews made on disk that Plex hasn't flagged, so it doesn't show them; links to Review & fix.
 
-    Hidden while Library health is already asking Plex to re-read them. The body names no libraries or files because
+    Hidden while Library Health is already asking Plex to re-read them. The body names no libraries or files because
     the notifications endpoint is readable before login.
     """
     from urllib.parse import quote
@@ -573,9 +573,9 @@ def _build_library_health_not_showing_notification() -> dict[str, Any] | None:
 
 
 def _build_library_health_check_failed_notification() -> dict[str, Any] | None:
-    """The latest Library health check failed, for the whole run or for a server.
+    """The latest Library Health check failed, for the whole run or for a server.
 
-    Session-only dismissal: the next check that works clears it anyway. The error text stays on the Library health
+    Session-only dismissal: the next check that works clears it anyway. The error text stays on the Library Health
     page, which needs login.
     """
     from ..library_health.runner import get_runner
@@ -591,9 +591,9 @@ def _build_library_health_check_failed_notification() -> dict[str, Any] | None:
     return {
         "id": LIBRARY_HEALTH_CHECK_FAILED_ID,
         "severity": "warning",
-        "title": "Library health check failed",
-        "body_html": "<p class='mb-0'>The last check couldn't finish. Library health shows why.</p>",
-        "action": {"label": "Open Library health", "href": "/library-health"},
+        "title": "Library Health check failed",
+        "body_html": "<p class='mb-0'>The last check couldn't finish. Library Health shows why.</p>",
+        "action": {"label": "Open Library Health", "href": "/library-health"},
         "dismissable": True,
         "permanent_dismissable": False,
         "source": "library_health",

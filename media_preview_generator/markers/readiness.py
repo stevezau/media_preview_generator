@@ -487,7 +487,7 @@ def _row(
     """One check in the envelope ``MediaServer.previews_readiness`` documents.
 
     ``fix_label`` names the fix button when "Apply recommended" wouldn't say what it does. ``bulk=False`` keeps the
-    fix out of "Fix critical" / "Fix all": it is applied only from its own button, after its own confirmation.
+    fix out of "Fix must-fix items" / "Fix all": it is applied only from its own button, after its own confirmation.
     """
     check: dict[str, Any] = {
         "id": check_id,

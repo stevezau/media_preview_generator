@@ -1,4 +1,4 @@
-/* Library health: what's done and what's left in each library, per server.
+/* Library Health: what's done and what's left in each library, per server.
  * Draws GET /api/library-health, polls it (2 s while a check runs, 60 s otherwise, paused while the tab is hidden)
  * and starts the existing job endpoints from the to-do file list. Depends on app.js: escapeHtml, showToast,
  * _initBootstrapTooltips, _disposeBootstrapTooltips. */
@@ -338,7 +338,7 @@
             openPendingFix();
             setHtml('lhPollNote', '');
         } catch (err) {
-            console.error('Library health refresh failed', err);
+            console.error('Library Health refresh failed', err);
             setHtml('lhPollNote', '<p class="lh-note mb-0" role="status">Couldn\'t refresh. Retrying.</p>');
         } finally {
             state.inFlight = false;

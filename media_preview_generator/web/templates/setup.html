@@ -304,10 +304,10 @@
                     <table class="table table-sm align-middle mb-2" id="setupPathMappingsTable">
                         <thead>
                             <tr>
-                                <th class="small fw-normal">Path on Media Server
+                                <th class="small fw-normal">Path on the server
                                     <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path your server shows for the file."><i class="bi bi-info-circle"></i></button>
                                 </th>
-                                <th class="small fw-normal">Local path on this app
+                                <th class="small fw-normal">Path in this app
                                     <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="The path of the same file inside this app's container (the volume mount target)."><i class="bi bi-info-circle"></i></button>
                                 </th>
                                 <th class="small fw-normal text-muted">Path on Apps (Sonarr, Radarr, Webhooks)
@@ -1130,12 +1130,12 @@ document.addEventListener('DOMContentLoaded', function() {
         tr.className = 'path-mapping-row';
         const webhookVal = Array.isArray(row.webhook_prefixes) ? row.webhook_prefixes.join('; ') : (row.webhook_prefixes || '');
         tr.innerHTML = `
-            <td data-label="Path on Media Server">
-                <input type="text" class="form-control form-control-sm path-mapping-plex" aria-label="Path on Media Server" placeholder="e.g. /data" value="${_esc(row.remote_prefix || row.plex_prefix)}">
+            <td data-label="Path on the server">
+                <input type="text" class="form-control form-control-sm path-mapping-plex" aria-label="Path on the server" placeholder="e.g. /data" value="${_esc(row.remote_prefix || row.plex_prefix)}">
             </td>
-            <td data-label="Local path on this app">
+            <td data-label="Path in this app">
                 <div class="input-group input-group-sm">
-                    <input type="text" class="form-control form-control-sm path-mapping-local" aria-label="Local path on this app" placeholder="e.g. /mnt/data" value="${_esc(row.local_prefix)}">
+                    <input type="text" class="form-control form-control-sm path-mapping-local" aria-label="Path in this app" placeholder="e.g. /mnt/data" value="${_esc(row.local_prefix)}">
                     <button type="button" class="btn btn-outline-secondary path-mapping-browse" title="Browse folders">
                         <i class="bi bi-folder2-open"></i>
                     </button>
@@ -1364,7 +1364,7 @@ document.addEventListener('DOMContentLoaded', function() {
     });
 
     // =========================================================================
-    // Step 4: Processing Options
+    // Step 4: Processing options
     // =========================================================================
 
     // Step 4 reuses the same per-GPU panel as /settings (one card per detected

@@ -241,7 +241,7 @@ Set the log level to DEBUG in **Settings**, then open a shell in the container i
 docker exec -it media-preview-generator /bin/bash
 ```
 
-Check detected GPUs in the web UI under **Settings** → **Processing Options** → **GPU device tuning**.
+Check detected GPUs in the web UI under **Settings** → **Processing options** → **GPU device tuning**.
 
 ## Pull requests
 

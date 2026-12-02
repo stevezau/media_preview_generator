@@ -26,7 +26,7 @@ For errors, see [Troubleshooting](guides.md#troubleshooting). For HDR and Dolby 
 
 ### Why are my Plex preview thumbnails taking so long?
 
-Plex makes them on the CPU during its scheduled maintenance window, and a large library can take days. A GPU with this app starts on each file as it arrives. [More: Why Plex previews are slow](plex-preview-thumbnails-slow.md)
+Plex makes them on the CPU during its scheduled maintenance window, and a large library can take days. A GPU with this app starts on each file as it arrives. [More: Plex previews on a GPU](plex-preview-thumbnails-gpu.md)
 
 ### Can I generate Plex preview thumbnails with a GPU?
 
@@ -108,7 +108,7 @@ From the file's chapters, online skip databases, the theme song a season's episo
 
 ### Will it overwrite Plex's or Emby's own markers?
 
-Only with **Use ours**, which is the default. Choose **Keep Plex's** or **Keep Emby's** in the server's Intro & Credits settings and it leaves them alone.
+Only with **Use this app's markers**, which is the default. Choose **Keep Plex's** or **Keep Emby's** in the server's Intro & Credits settings and it leaves them alone.
 
 ---
 
@@ -116,7 +116,7 @@ Only with **Use ours**, which is the default. Choose **Keep Plex's** or **Keep E
 
 ### How do I check which GPUs it found?<a id="how-do-i-know-which-gpus-are-detected"></a>
 
-Open **Settings → Processing options → GPU device tuning**. It lists each detected GPU with its name and device. **Re-scan GPUs** checks again. The Workers panel on the Dashboard shows which groups use them.
+Open **Settings → Processing options → GPU device tuning**. It lists each detected GPU with its name and device. **Rescan GPUs** checks again. The Workers panel on the Dashboard shows which groups use them.
 
 ### Can it use more than one GPU?<a id="can-i-use-multiple-gpus"></a>
 

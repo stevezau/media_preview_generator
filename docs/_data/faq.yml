@@ -6,7 +6,7 @@
     Plex makes them inside the server, on the CPU, one frame every 2 seconds by default, during its
     scheduled maintenance window and optionally when media is added. Plex's own help page says a
     large library can take days. You can space the frames out in Plex, or hand the job to a GPU with
-    this app, which starts on each file as it arrives. [More](/plex-preview-thumbnails-slow/)
+    this app, which starts on each file as it arrives. [More](/plex-preview-thumbnails-gpu/)
 - q: Can I generate Plex preview thumbnails with a GPU?
   a: >-
     Not with Plex itself: Plex documents no GPU option for this job. Media Preview Generator runs it

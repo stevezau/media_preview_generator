@@ -1,4 +1,4 @@
-"""E2E: Tools -> Library health renders a stored check, lists to-do files, and opens the Plex fix dialog."""
+"""E2E: Tools -> Library Health renders a stored check, lists to-do files, and opens the Plex fix dialog."""
 
 from __future__ import annotations
 

@@ -919,12 +919,12 @@ function _dedupeActivityCount(text, processed, total) {
 window._dedupeActivityCount = _dedupeActivityCount;
 
 // Pending rows already say "Pending" in the Status column, so the Progress cell shows only a short reason; the
-// backend text stays untouched and is carried in the title. Unknown reasons lose just the "Queued — " prefix.
+// backend text stays untouched and is carried in the title. Unknown reasons lose just the "Queued: " prefix, or the older dash form.
 const _QUEUE_REASON_SHORT = [
     [/^waiting to start\b/i, 'Waiting to start'],
 ];
 function _queueReasonShort(text) {
-    const stripped = String(text || '').replace(/^\s*Queued\s*[—–-]\s*/i, '').trim(); // prose-ok: matches backend text
+    const stripped = String(text || '').replace(/^\s*Queued\s*(?::|[—–-])\s*/i, '').trim(); // prose-ok: old jobs still carry the dash form
     const known = _QUEUE_REASON_SHORT.find(([pattern]) => pattern.test(stripped));
     return known ? known[1] : stripped;
 }
@@ -1667,7 +1667,7 @@ function _serverBadge(item) {
         scheduled_recently_added: { cls: 'bg-secondary', label: 'Scheduled scan' },
         theintrodb_recheck: { cls: 'bg-secondary',  label: 'TheIntroDB recheck' },
         version_rerun: { cls: 'bg-secondary',       label: 'App update' },
-        library_health: { cls: 'bg-secondary',      label: 'Library health', title: 'Started by the Library health check' },
+        library_health: { cls: 'bg-secondary',      label: 'Library Health', title: 'Started by the Library Health check' },
     };
     if (src && triggerPalette[src]) {
         const t = triggerPalette[src];

@@ -14,7 +14,7 @@ Install and setup steps are in [Getting Started](getting-started.md). Task walkt
 
 - [Configuration Priority](#configuration-priority)
 - [Media Servers](#media-servers)
-- [Processing Options](#processing-options)
+- [Processing options](#processing-options)
 - [Nodes](#nodes)
 - [Environment Variables](#environment-variables)
 - [Webhook Settings](#webhook-settings)
@@ -127,7 +127,7 @@ Excluded items aren't queued by whole-library jobs and are skipped for webhooks.
 
 ---
 
-## Processing Options
+## Processing options
 
 ### Worker groups (`worker_groups`)
 
@@ -523,9 +523,9 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 | `library_ids` | array of strings or `null` | `null` | `null` = every library except sports libraries (matched by the whole word "sport" or "sports" in the name). An explicit list is used as given. |
 | `plex` | object | | Plex servers only. |
 | `emby` | object | | Emby servers only. |
-| `emby.on_emby_redetect` | `"restore"` or `"keep_emby"` | `"restore"` | **When Emby has its own markers.** `restore` ("Use ours") has the Media Preview Bridge for Emby plugin replace them. `keep_emby` ("Keep Emby's") keeps Emby's markers of a type and shows ours only for the other types. |
+| `emby.on_emby_redetect` | `"restore"` or `"keep_emby"` | `"restore"` | **When Emby has its own markers.** `restore` ("Use this app's markers") has the Media Preview Bridge for Emby plugin replace them. `keep_emby` ("Keep Emby's") keeps Emby's markers of a type and shows ours only for the other types. |
 | `plex.db_write_confirmed_at` | ISO-8601 timestamp or `null` | `null` | Set when you accept the one-time "Send intro & credits markers to Plex?" confirmation. Clearing it while `enabled` stays `true` is refused (`400`). Send `enabled: false` in the same `PUT` to revoke. |
-| `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** `restore` ("Use ours") writes ours over Plex's. `keep_plex` ("Keep Plex's") keeps Plex's markers of a type until you switch back to `restore` or Plex has none of that type. |
+| `plex.on_plex_redetect` | `"restore"` or `"keep_plex"` | `"restore"` | **When Plex has its own markers.** `restore` ("Use this app's markers") writes ours over Plex's. `keep_plex` ("Keep Plex's") keeps Plex's markers of a type until you switch back to `restore` or Plex has none of that type. |
 | `plex.agent` | object | `{"enabled": false, "node_id": null}` | **Edit → Connection → Plex database.** The [Plex database node](#plex-marker-agent) that opens this Plex's database, for a Plex on another machine or on Windows. Address and key are on the node's record in [`nodes`](#nodes). |
 | `plex.agent.enabled` | bool | `false` | `false`: this app opens Plex's database. `true`: the node named by `node_id` does, for Intro & Credits, chapter thumbnails, loudness and Library Health counts. Needs `node_id` (`400`: "Choose the node that opens this Plex server's database before turning it on"). The database write confirmation still applies. |
 | `plex.agent.node_id` | string or `null` | `null` | The `id` of a node in `nodes`. A newly chosen node must be on the Nodes page and, once it has answered, have its Plex database role on (`400` otherwise). Kept while `enabled` is `false`. |
@@ -957,8 +957,8 @@ Open **Servers**, click **Edit** on the server and add rows on the **Path mappin
 
 | Field | API key | Meaning |
 |---|---|---|
-| Path on media server | `remote_prefix` | The folder path the media server reports for the file, for example `/data`. |
-| Local path on this app | `local_prefix` | The folder path this app uses for the same files, for example `/mnt/data`. |
+| Path on the server | `remote_prefix` | The folder path the media server reports for the file, for example `/data`. |
+| Path in this app | `local_prefix` | The folder path this app uses for the same files, for example `/mnt/data`. |
 | Path on Apps (Sonarr, Radarr, Webhooks) | `webhook_prefixes` | Only when Sonarr, Radarr or Tdarr use a different path than the media server (for example they use `/data` while Plex uses `/data_disk1`). Leave blank when they match. |
 
 Add one row per root (for example one per disk). **Apply to all servers** copies one server's list to the others.
@@ -966,12 +966,12 @@ Add one row per root (for example one per disk). **Apply to all servers** copies
 ### A server with several roots (for example mergerfs)
 
 When a server has several roots (`/data_disk1`, `/data_disk2`) but Sonarr and Radarr see one path (`/data`), add one row
-per server root, each with the same **Local path on this app** (`/data`). Enter `/data` in **Path on Apps** on one of the
+per server root, each with the same **Path in this app** (`/data`). Enter `/data` in **Path on Apps (Sonarr, Radarr, Webhooks)** on one of the
 rows so imports from Sonarr and Radarr still match.
 
 ### Examples
 
-| Situation | Path on media server | Local path on this app | Path on Apps |
+| Situation | Path on the server | Path in this app | Path on Apps |
 |-----------|----------------|------------------|--------------|
 | Different paths in Docker | `/data` | `/mnt/data` | blank |
 | Multiple disks, Sonarr sees one path | `/data_disk1` | `/data` | `/data` |

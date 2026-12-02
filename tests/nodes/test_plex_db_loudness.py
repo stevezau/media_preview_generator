@@ -290,7 +290,7 @@ class TestTheLoudnessJobThroughTheNode:
 
         assert [c.args[2] for c in run.call_args_list] == [1, 2]
         assert outcome.outcome_key == job.WRITTEN, outcome.publisher_rows
-        assert outcome.publisher_rows[0]["message"] == "2 stream(s), item marked analysed"
+        assert outcome.publisher_rows[0]["message"] == "2 stream(s), item marked analyzed"
         assert _extra(folder, "media_streams", 11) == PLEX_ANALYSED
         assert json.loads(_extra(folder, "metadata_items", 1))[loudness_db.VERSION_FIELD] == "0.02"
 

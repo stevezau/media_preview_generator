@@ -1,4 +1,4 @@
-/* Library health: one card per server, one row per library. Scoped to .lh and the two modals; colours come from the
+/* Library Health: one card per server, one row per library. Scoped to .lh and the two modals; colours come from the
  * app's shared tokens in style.css (--t-* per feature, --ok/--warn/--bad/--run, --line, --inset). */
 
 .lh {

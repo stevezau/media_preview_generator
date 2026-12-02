@@ -1,4 +1,4 @@
-"""Bell notifications from the last Library health check: previews Plex isn't showing, and a failed check."""
+"""Bell notifications from the last Library Health check: previews Plex isn't showing, and a failed check."""
 
 from __future__ import annotations
 

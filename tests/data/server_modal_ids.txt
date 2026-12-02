@@ -100,7 +100,7 @@
 79	P	processing	attached	#loudnessLibrariesPointer
 79	P	processing	attached	.loudness-libraries-link
 80	P	js	code	loudness-lib-toggle
-81	PEJ	js	code	Libraries to monitor
+81	PEJ	js	code	use these libraries
 82	PEJ	libraries	visible	#editRefreshLibrariesBtn
 83	PEJ	libraries	visible	#editLibraryTable
 83	PEJ	libraries	attached	#editLibraryList
@@ -110,7 +110,7 @@
 86	PEJ	js	code	markers-lib-col
 87	P	js	code	loudness-lib-cell
 87	P	js	code	loudness-lib-col
-88	PEJ	js	code	Worked example
+88	PEJ	js	code	Path on the server:
 89	PEJ	paths	visible	.pm-remote
 90	PEJ	paths	visible	.pm-local
 91	PEJ	paths	visible	.pm-browse
@@ -119,13 +119,13 @@
 94	PEJ	paths	visible	#editAddPathMapping
 95	PEJ	paths	visible	#editApplyPathMappingsAll
 96	PEJ	js	code	readPathMappingsFromForm
-97	PEJ	js	code	Skip preview generation for files matching these rules
+97	PEJ	js	code	Files matching these rules get no previews
 98	PEJ	excludes	visible	.ep-value
 99	PEJ	excludes	visible	.ep-type
 100	PEJ	excludes	visible	.ep-remove
 101	PEJ	excludes	visible	#editAddExcludePath
 102	PEJ	excludes	visible	#editApplyExcludePathsAll
-103	PEJ	js	code	Webhook jobs use the delay
+103	PEJ	js	code	Webhook jobs wait for the delay
 104	P	automation	attached	#editPlexWebhookServerCaption
 105	EJ	automation	visible	#editVendorWebhookCard
 105	EJ	automation	attached	#editVendorWebhookHeader
@@ -149,7 +149,6 @@
 117	P	automation	visible	#plexWebhookRegisterBtn
 118	P	automation	attached	#plexWebhookUnregisterBtn
 119	PEJ	automation	visible	#editRecentlyAddedCard
-119	PEJ	automation	visible	#editRecentlyAddedSafetyNetBadge
 120	PEJ	automation	visible	#recentlyAddedStatusBadge
 121	PEJ	automation	attached	#editRecentlyAddedBlurb
 121	PEJ	automation	attached	#recentlyAddedScannerSummary

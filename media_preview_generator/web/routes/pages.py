@@ -81,7 +81,7 @@ def webhook_activity_page():
     """Read-only webhook activity history.
 
     Relocated from the Automation page so Tools owns the diagnostic /
-    history surfaces (Logs, Preview Inspector, Webhook Activity) while
+    history surfaces (Logs, Preview Inspector, Webhook activity) while
     Automation stays focused on configuration (Triggers, Schedules,
     Quiet Hours). The Automation page links here.
     """
@@ -142,7 +142,7 @@ def inspector():
 @main.route("/library-health")
 @login_required
 def library_health():
-    """Library health: what's done and what's left in each library, per server, from the last check."""
+    """Library Health: what's done and what's left in each library, per server, from the last check."""
     return render_template("library_health.html")
 
 

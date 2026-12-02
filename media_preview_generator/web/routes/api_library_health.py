@@ -1,4 +1,4 @@
-"""Library health API: the cached check results, starting/cancelling a check, and the to-do file lists."""
+"""Library Health API: the cached check results, starting/cancelling a check, and the to-do file lists."""
 
 from __future__ import annotations
 

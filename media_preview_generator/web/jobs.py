@@ -1882,7 +1882,7 @@ class JobManager:
           * ``"scheduled"``       → status=PENDING, retry_eta + retry_wait_total set,
                                     completed_at cleared, error cleared
           * ``"queued_for_slot"`` → status=PENDING, current_item shows
-                                    "Queued — waiting to start (X of 3 jobs starting up)";
+                                    "Queued: waiting to start (X of 3 jobs starting up)";
                                     fired by JobGate's on_wait callback while a retry
                                     callback is blocked waiting for a start-up slot.
                                     Takes the ``wait_active`` kwarg.
@@ -2032,7 +2032,7 @@ class JobManager:
                 job.completed_at = None
                 job.error = None
                 # Clear the worker's last-firing status text so a stale
-                # "Queued — waiting to start" or per-file progress
+                # "Queued: waiting to start" or per-file progress
                 # line from a prior firing doesn't linger on the row
                 # while it's actually counting down to the next retry.
                 # The Queue/countdown surface (retry_eta + retry_wait_total

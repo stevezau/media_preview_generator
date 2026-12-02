@@ -229,7 +229,7 @@ class TestWorkerGroupHeaderStaysInItsColumn:
 
 @pytest.mark.e2e
 class TestQueuedProgressText:
-    WAIT_SLOT = "Queued — waiting to start (3 of 3 jobs starting up)"
+    WAIT_SLOT = "Queued: waiting to start (3 of 3 jobs starting up)"
 
     def _open(self, page: Page, app_url: str, message: str, *, wait_reason: str | None = None) -> None:
         mock_dashboard_defaults(page)
@@ -250,7 +250,8 @@ class TestQueuedProgressText:
         ("message", "short"),
         [
             (WAIT_SLOT, "Waiting to start"),
-            ("Queued — waiting for GPU memory", "waiting for GPU memory"),
+            ("Queued: waiting for GPU memory", "waiting for GPU memory"),
+            ("Queued \u2014 waiting for GPU memory", "waiting for GPU memory"),
             ("Waiting for the Plex scan", "Waiting for the Plex scan"),
         ],
     )

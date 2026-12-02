@@ -369,7 +369,7 @@ def test_plex_connection():
     except requests.exceptions.Timeout:
         logger.error(
             "Plex connection test: timed out contacting {} after 10 seconds. "
-            "The Test Connection button will report failure. "
+            "The Test connection button will report failure. "
             "Plex may be unreachable, overloaded, or behind a firewall: "
             "verify the URL and try opening it in a browser from inside the container's network.",
             plex_url,
@@ -384,7 +384,7 @@ def test_plex_connection():
     except requests.exceptions.ConnectionError as e:
         logger.error(
             "Plex connection test: could not connect to {} ({}: {}). "
-            "The Test Connection button will report failure. "
+            "The Test connection button will report failure. "
             "Check the URL is correct and that Plex is running and reachable from this app's container/host.",
             plex_url,
             type(e).__name__,
@@ -408,7 +408,7 @@ def test_plex_connection():
         else:
             detail = f"Plex returned HTTP {status}."
         logger.error(
-            "Plex connection test: Plex at {} returned HTTP {}. The Test Connection button will report failure. {}",
+            "Plex connection test: Plex at {} returned HTTP {}. The Test connection button will report failure. {}",
             plex_url,
             status,
             detail,
@@ -433,7 +433,7 @@ def test_plex_connection():
     except requests.RequestException as e:
         logger.error(
             "Plex connection test: request to {} failed ({}: {}). "
-            "The Test Connection button will report failure. "
+            "The Test connection button will report failure. "
             "Verify the URL is correct and Plex is reachable from this app.",
             plex_url,
             type(e).__name__,
@@ -449,7 +449,7 @@ def test_plex_connection():
     except ValueError as e:
         logger.error(
             "Plex connection test: {} responded but didn't return valid Plex data ({}: {}). "
-            "The Test Connection button will report failure. "
+            "The Test connection button will report failure. "
             "The URL may not be pointing at a Plex server: check the URL ends at the Plex root, "
             "e.g. http://plex:32400 (no trailing path).",
             plex_url,

@@ -73,7 +73,7 @@ TOOLS = {
     "page": "/inspector",
     "items": [
         ("Inspector", "/inspector", None),
-        ("Library health", "/library-health", None),
+        ("Library Health", "/library-health", None),
         ("Logs", "/logs", None),
         ("Webhook activity", "/webhook-activity", None),
         ("Run setup again", "/setup?rerun=1", None),

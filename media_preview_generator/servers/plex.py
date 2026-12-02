@@ -2162,7 +2162,7 @@ class PlexServer(MediaServer):
                 return True
         logger.warning(
             "{} isn't showing the previews for {} after two re-read requests. "
-            "Library health lists it, and its Review & fix asks again.",
+            "Library Health lists it, and its Review & fix asks again.",
             self.name,
             canonical_path,
         )

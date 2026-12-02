@@ -57,7 +57,7 @@ body:
     id: gpu
     attributes:
       label: GPU / acceleration
-      description: What the web UI shows under Settings → Processing Options → GPU device tuning. "None" is fine if you're on CPU only.
+      description: What the web UI shows under Settings → Processing options → GPU device tuning. "None" is fine if you're on CPU only.
       placeholder: "Intel Arc A770 (VAAPI) + NVIDIA RTX 3080 (CUDA)"
 
   - type: textarea

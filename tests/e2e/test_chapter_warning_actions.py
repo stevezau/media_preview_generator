@@ -25,7 +25,7 @@ def warning_page(authed_page, app_url):
     warning = _job(
         "chapter-warning",
         library_name="Synthetic chapter warning",
-        error="Scrubber ready; chapter thumbnails failed for 1 server item(s)",
+        error="Preview ready; chapter thumbnails failed for 1 server item(s)",
         publishers=[
             {
                 "server_id": "plex",

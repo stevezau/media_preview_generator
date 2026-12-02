@@ -895,7 +895,7 @@ def _migrate_to_v4(sm) -> list:
             logger.warning(
                 "Could not migrate your old 'Recently Added' scanner settings into the new schedules system: {}. "
                 "Your other settings are intact and the app will start normally; you'll just need to recreate the "
-                "scanner manually on the Automation page (Add schedule, Recently Added Scanner).",
+                "scanner manually on the Automation page (Add schedule, Recently added scan).",
                 exc,
             )
 

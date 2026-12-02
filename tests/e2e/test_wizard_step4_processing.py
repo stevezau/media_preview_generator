@@ -5,7 +5,7 @@ Regressions covered:
 * Per-GPU panel renders one card per detected GPU.
 * `+`/`−` stepper buttons mutate the input value and respect min/max.
 * Disabling a GPU greys out its workers/threads cells.
-* Re-scan GPUs button POSTs `/api/system/rescan-gpus`.
+* Rescan GPUs button POSTs `/api/system/rescan-gpus`.
 * Thumbnail Quality copy states the qscale direction (issue #286).
 """
 

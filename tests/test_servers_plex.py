@@ -2833,7 +2833,7 @@ class TestPlexLibraryMarkerSettings(_MarkerReadinessHarness):
         assert (row["current"], row["recommended"]) == ("off", "on")
         assert (row["fix_action"], row["fix_label"]) == ("enable", "Turn on")
         assert list(row["actions"]) == ["enable"], "Turn on is the only fix: nothing turns a library's markers off"
-        assert "bulk" not in row, "Turn on is in Fix critical / Fix all"
+        assert "bulk" not in row, "Turn on is in Fix must-fix items / Fix all"
         action = row["actions"]["enable"]
         assert action["action"] == "turn_on_plex_library_markers"
         assert action["args"] == {"library_id": "2", "prefs": [self.INTRO, self.CREDITS]}

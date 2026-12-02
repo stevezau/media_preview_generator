@@ -43,13 +43,13 @@ path.
 
 1. Start the container.
 2. Open `http://YOUR_SERVER_IP:8080`.
-3. Sign in with your access token. See [Authentication token](getting-started.md#authentication-token) for where to find it.
+3. Sign in with your access token. See [Access token](getting-started.md#authentication-token) for where to find it.
 
 The version you're running shows under the app's name in the top bar. A dot beside it means a newer version is out. Click
 the version for the release notes.
 
 The top bar has **Dashboard**, **Servers**, **Automation**, **Settings** and **Tools**. **Tools** opens the Inspector and
-also holds **Library health**, **Logs**, **Webhook activity** and **Run setup again**. On a phone, tap an entry in the
+also holds **Library Health**, **Logs**, **Webhook activity** and **Run setup again**. On a phone, tap an entry in the
 menu to list what's inside.
 
 ### Dashboard
@@ -99,9 +99,9 @@ All applicable filters must match. If season 10 is the latest but season 9 was a
 don't make those seasons eligible.
 
 The summary shows active restrictions. **Clear** restores all selected media. Switching to movie-only or TV-only libraries
-clears the other type's restrictions. **Missing only** is the default **Processing Mode**.
+clears the other type's restrictions. **Missing only** is the default **Processing mode**.
 
-**Processing Order** sets the job order, separately from these filters. Newest and oldest use the library-added date and
+**Processing order** sets the job order, separately from these filters. Newest and oldest use the library-added date and
 apply within each library. Random mixes the selected files. Parallel workers can start or finish out of order. It applies
 to Previews and Plex loudness. Intro & Credits always checks a season's episodes together.
 
@@ -161,7 +161,7 @@ To act on many jobs, tick their checkboxes (or the header checkbox for every sel
 cancelled jobs. A job waiting to retry is cancelled with its retries. Intro & Credits and loudness jobs started from the
 same request are indented beneath their originating job when both are on the current page.
 
-**View logs** opens **Job Details** with **Logs** and **Files** tabs. **Results by server** groups outcomes by server, with
+**View logs** opens **Job details** with **Logs** and **Files** tabs. **Results by server** groups outcomes by server, with
 file issues, detection sources and CPU fallback information when available. **Current activity** shows the current item
 when the job provides it. The **Files** tab lists **Recorded outcomes** and **Requested paths** (the whole selection, with
 search and pagination). A requested path may not be processed yet. An expanded row shows up to five requested paths, and
@@ -190,7 +190,7 @@ schedules on the **Automation** page, under **Schedules**. **Add Schedule** asks
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
 - **Schedule type**: **Specific Time**, **Interval** or **Cron Expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
-- **Job priority**, and for a whole library **Processing Order** (Previews and loudness) and the same media filters as
+- **Job priority**, and for a whole library **Processing order** (Previews and loudness) and the same media filters as
   **Start new job**.
 
 #### Built-in jobs
@@ -198,9 +198,9 @@ schedules on the **Automation** page, under **Schedules**. **Add Schedule** asks
 The app runs two daily jobs of its own. They have their own card below your schedules, with **Run now**, **Edit** and
 **Disable**. You can change their time or switch them off, but not delete them.
 
-- **Library health check** counts what every library still needs, by default at 03:00. Afterwards it starts a
+- **Library Health check** counts what every library still needs, by default at 03:00. Afterwards it starts a
   low-priority catch-up job for each Plex library with 500 files or fewer still to do. You can change its time, turn the
-  daily check off, and turn the catch-up jobs off. **Check now** on the Library health page works even when the daily
+  daily check off, and turn the catch-up jobs off. **Check now** on the Library Health page works even when the daily
   check is off.
 - **Check servers** puts back markers a server lost, by default at 04:30. It sits idle while Intro & Credits is off for
   every server, and waits while processing is paused. **Run now** works even when it is off. See
@@ -283,7 +283,7 @@ Three controls decide when work runs:
 A waiting job's row says why: no compatible workers, workers outside their hours, busy workers, or a full job limit. It
 keeps its ID and unfinished files and continues when capacity returns.
 
-### Pause schedule {#global-pause-schedule}
+### Pause schedule {#pause-schedule}
 
 **Settings → Pause schedule** pauses all processing, including files already running, during weekly windows. Turn on
 **Enable pause schedule**, then **Add window**. Each window has **Start days** (every day, weekdays, weekends or chosen days),
@@ -304,7 +304,7 @@ Manual and webhook jobs can still be created. A manual **Pause** stays until you
 
 A file is retried when the media server hasn't indexed it yet or a per-file failure is recoverable. A job and its retries
 stay one row in the list. While it retries, the row shows a **Retry N/M** chip and **Waiting to retry** with a countdown.
-**Retry now** (on the row, or in **Job Details**) skips the wait. In **Job Details**, **Attempts** lists each attempt, such
+**Retry now** (on the row, or in **Job details**) skips the wait. In **Job details**, **Attempts** lists each attempt, such
 as "1 original + 2 retries", so a retry count of 5 allows up to 6 attempts. Pick an attempt to read its log. **Files**
 combines the results of all attempts. When the retries run out, the job reports the files that were still missing, and the
 next scheduled scan picks them up. [Multi-server](multi-server.md#slow-backoff-retry-queue) has the full retry policy.
@@ -401,7 +401,7 @@ The **Automation** page has two tabs, switched from its side menu:
 - **Schedules**: recurring job starts and optional stops (cron, interval or specific time). See [Schedules](#schedules).
   Worker hours live in Settings.
 
-The Plex webhook and the Recently added scanner are set up under **Servers → Edit → Webhook & Scanner**.
+The Plex webhook and the Recently added scan are set up under **Servers → Edit → Webhook & Scanner**.
 
 ### Inspector
 
@@ -442,9 +442,9 @@ from the video. Only a file the app already knows is read. Frames are read on th
 tone-mapped like the previews. Dolby Vision Profile 5 frames aren't, so their colours look off. Nothing is written next to
 your media.
 
-### Library health
+### Library Health
 
-**Tools → Library health** shows, for every library on every server, how many files still need previews, chapter
+**Tools → Library Health** shows, for every library on every server, how many files still need previews, chapter
 thumbnails, loudness or Intro & Credits. There is one card per server and one row per library, with the columns
 **Previews**, **Chapters** (Plex with chapter thumbnails on), **Loudness**, **Intro** and **Credits**.
 
@@ -585,7 +585,7 @@ write to your servers. A node runs the heavy step it is handed and sends the res
 - A **worker node** lends its GPU or CPU for video previews, Intro & Credits detection and loudness. It must be able to
   read your media. It never gets a server token and writes nothing outside its own temp folder.
 - A **Plex database node** runs where Plex runs (Linux or Windows) and opens Plex's database for Intro & Credits, chapter
-  thumbnails, loudness and Library health counts.
+  thumbnails, loudness and Library Health counts.
 
 ### Running a worker node
 
@@ -920,7 +920,7 @@ Plex sends an event whenever a new item is added, and the app creates a job like
 **Register with Plex** adds your webhook secret (or access token) to the stored URL as `?token=…`. If you rotate the webhook
 secret, click **Re-register with Plex** so Plex picks up the new value. Saving a new secret re-registers it automatically.
 
-### Recently added scanner {#option-b--recently-added-scanner-universal}
+### Recently added scan {#option-b--recently-added-scanner-universal}
 
 A scheduled check for items Plex added within a look-back window. It needs no Plex Pass and no push notifications, but new
 items wait up to one polling interval.
@@ -941,7 +941,7 @@ Added** badge next to the schedule name in the Schedules table.
 
 ### Which option to pick
 
-| | Plex webhook | Recently added scanner |
+| | Plex webhook | Recently added scan |
 |---|---|---|
 | Latency | Instant | Up to your scan interval |
 | Plex Pass required | Yes | No |
@@ -1113,11 +1113,11 @@ file notices (see [Checking the servers still show them](#checking-the-servers-s
 
 | Setting | What happens |
 |---|---|
-| **Use ours** (default) | This app writes its markers again. |
-| **Keep Plex's** | Plex's markers of that type stay, and the file's row says so, for example **Keeping Plex's credits**. The choice is per type: Plex's intro can be kept while this app's credits are still written. No job touches Plex's markers of that type, not even a forced **Re-detect**, until you switch the server to **Use ours** or Plex no longer has markers of that type. |
+| **Use this app's markers** (default) | This app writes its markers again. |
+| **Keep Plex's** | Plex's markers of that type stay, and the file's row says so, for example **Keeping Plex's credits**. The choice is per type: Plex's intro can be kept while this app's credits are still written. No job touches Plex's markers of that type, not even a forced **Re-detect**, until you switch the server to **Use this app's markers** or Plex no longer has markers of that type. |
 
 With **Keep Plex's**, a file Plex already has its own markers of a type for isn't read again for that type. **Check servers**
-still watches that marker. Once Plex no longer has it, or the server is switched to **Use ours**, the file runs again. Markers
+still watches that marker. Once Plex no longer has it, or the server is switched to **Use this app's markers**, the file runs again. Markers
 that are simply gone are written again either way. **Keep Plex's** keeps only markers that can be right for the file. When
 every one of them starts or ends after the file does, or has no length, the file is read for that type and this app's markers
 are written. Plex's marker is also kept when it shows markers of a type this app has no record of writing on that item, unless
@@ -1160,7 +1160,7 @@ Without it that Plex stays read-only for markers. If the app and Plex share a ma
 
 For Intro & Credits, the node writes one item's marker rows into Plex's library database. A compatible node also supports
 [chapter thumbnails](#plex-chapter-thumbnails), updating only existing chapter image references. A node on the version in its
-compose file also writes [loudness](plex-loudness-normalization.md) and runs Library health's database counts. It refuses a
+compose file also writes [loudness](plex-loudness-normalization.md) and runs Library Health's database counts. It refuses a
 database that isn't on a local disk of its own machine, a database schema it doesn't know, and a Plex with no marker list
 yet, with the same messages a same-machine setup gives. While the node isn't answering, markers wait in this app and the next
 Intro & Credits job sends them. Setup Health shows a row for it (see [Setup Health](guides/previews-readiness.md#intro-credits)).
@@ -1191,7 +1191,7 @@ back. The API key or user this app uses for Emby needs administrator rights.
   end before the file does, the file's row and the Inspector's Emby card say **Emby skips to the end of the file**. Emby has
   no button for recaps or previews, so they aren't sent.
 - **When Emby has its own markers** works like Plex's setting. Emby can have intro and credits markers of its own, from its
-  intro detection (an Emby Premiere feature) or another plugin. **Use ours** (the default) replaces them. **Keep Emby's**
+  intro detection (an Emby Premiere feature) or another plugin. **Use this app's markers** (the default) replaces them. **Keep Emby's**
   leaves a type Emby already has and sends this app's only for the other types. The row says so, for example **1 marker(s);
   keeping Emby's intro**, and the Inspector shows **Keeps Emby's**.
 - Emby keeps each version of a video (a movie in two cuts, an episode with two releases) as its own item with its own
@@ -1346,7 +1346,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Waiting**: "Can't reach Plex to confirm Plex Pass" or "Not in this server's library yet" | The file is retried, up to your retry count. |
 | **Waiting**: "Emby doesn't show which of this item's versions is this file yet…" | Wait while Emby scans. Otherwise fix the server's path mappings. |
 | **Waiting**: "Another Intro & Credits job is running this file; this job tries again in a few minutes" | Two jobs have the same file. The retry runs it. |
-| **Up to date**: "Keeping Plex's intro" (or credits), "Keeping Emby's intro" | The server is set to **Keep Plex's** or **Keep Emby's** and shows its own markers of that type. Switch it to **Use ours** if you want this app's. The next job that checks the file writes them. |
+| **Up to date**: "Keeping Plex's intro" (or credits), "Keeping Emby's intro" | The server is set to **Keep Plex's** or **Keep Emby's** and shows its own markers of that type. Switch it to **Use this app's markers** if you want this app's. The next job that checks the file writes them. |
 | **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Unlock it to get the server's own back. |
 | Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, but Emby's Skip Credits always skips to the end. Nothing to fix. |
 | **Skipped**: "This server was removed", "This server is turned off on the Servers page", "Intro & Credits is off for this server", "This library isn't selected for Intro & Credits on this server" | A setting changed while the job ran. Turn it back on, then run the library or Re-detect the file. For a library, use **Configure → Libraries → Intro & Credits** column. |

@@ -499,7 +499,7 @@ class TestAnalyzeIsConfirmed:
         no_sleep.assert_called_once()
 
     def test_still_dark_after_the_retry_still_counts_as_analyzed(self, mock_config, no_sleep):
-        # Analyze finished either way, so chapters may register; Library health lists the file.
+        # Analyze finished either way, so chapters may register; Library Health lists the file.
         fake = _FakePlex({"5": _movie("/m/Film/Film.mkv")}, skipped={"5": 9})
 
         assert self._server(mock_config, fake).refresh_preview_metadata("/m/Film/Film.mkv", "5") is True

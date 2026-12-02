@@ -846,7 +846,7 @@ def bif_servers_search(server_id: str):
             "BIF Viewer: search on media server {!r} failed ({}: {}). "
             "Searches against other configured servers still work. "
             "Verify the server's URL, credentials, and reachability on the Servers page; "
-            "use 'Test Connection' to confirm it's healthy.",
+            "use 'Test connection' to confirm it's healthy.",
             server_id,
             type(exc).__name__,
             exc,

@@ -98,7 +98,7 @@
                         <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="About publishing to one server" data-explain-title="Publish to which server?" data-explain-template="infoWebhookServerScopeTpl"><i class="bi bi-info-circle"></i></button>
                     </label>
                     <select class="form-select form-select-sm" id="webhookServerScope">
-                        <option value="">All servers (every server that holds the file)</option>
+                        <option value="">All servers that have the file</option>
                     </select>
                     <template id="infoWebhookServerScopeTpl">
     <p>Pick a server to add <code>?server_id=&lt;id&gt;</code> to these URLs, so they publish to that server only.
@@ -405,7 +405,7 @@ async function _populateWebhookServerPicker() {
         var resp = await fetch('/api/servers');
         var data = await resp.json();
         var servers = (data.servers || []).filter(function(s) { return s.enabled !== false; });
-        sel.innerHTML = '<option value="">All servers (every server that holds the file)</option>';
+        sel.innerHTML = '<option value="">All servers that have the file</option>';
         servers.forEach(function(s) {
             var opt = document.createElement('option');
             opt.value = s.id;

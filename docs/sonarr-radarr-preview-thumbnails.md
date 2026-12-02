@@ -15,7 +15,7 @@ In Sonarr or Radarr, add a **Webhook** connection that points at Media Preview G
    - **Radarr:** On Import and On Upgrade.
    - **Sonarr:** On File Import and On File Upgrade.
 4. **Authentication:** leave **Username** empty and put your access token or webhook secret in **Password**. If the form has a Headers section, you can use an `X-Auth-Token` header instead.
-5. Click **Test**, then **Save**. The test shows up under **Tools → Webhook Activity**.
+5. Click **Test**, then **Save**. The test shows up under **Tools → Webhook activity**.
 
 Field-by-field steps: [Configure Radarr](guides.md#configure-radarr) and [Configure Sonarr](guides.md#configure-sonarr). To use a separate secret for webhooks, see [Webhook Secret](guides.md#webhook-secret).
 

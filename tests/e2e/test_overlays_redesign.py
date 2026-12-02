@@ -540,7 +540,7 @@ class TestNavbarMenus:
         expect(page.locator("#navSettingsMenu .dropdown-header")).to_have_text(["Processing", "System"])
         page.locator("#navToolsDropdown").hover()
         expect(page.locator("#navToolsMenu .dropdown-item b")).to_have_text(
-            ["Inspector", "Library health", "Logs", "Webhook activity", "Run setup again"]
+            ["Inspector", "Library Health", "Logs", "Webhook activity", "Run setup again"]
         )
         expect(page.locator('#navToolsMenu a[href="/setup?rerun=1"]')).to_be_visible()
 

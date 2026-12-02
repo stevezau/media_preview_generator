@@ -264,7 +264,7 @@ class TestStartupGate:
 
         Submits the first 2 jobs, waits for them to BOTH reach run_processing (so the slots are definitely taken),
         THEN submits the waiter. This avoids races where the waiter's config-load runs faster/slower than its peers
-        — by the time its acquire() is called, the slots are already gone and it enters the "Queued —" state
+        — by the time its acquire() is called, the slots are already gone and it enters the "Queued:" state
         deterministically.
         """
         from media_preview_generator.web.jobs import JobStatus, get_job_manager
@@ -291,7 +291,7 @@ class TestStartupGate:
             waiter_id = jm.create_job(library_name="Waiter", config={}).id
             _start_job_async(waiter_id, None)
 
-            expected = "Queued — waiting to start (2 of 2 jobs starting up)"
+            expected = "Queued: waiting to start (2 of 2 jobs starting up)"
             assert _wait_for(
                 lambda: jm.get_job(waiter_id).progress.current_item == expected,
                 timeout=10.0,
@@ -387,7 +387,7 @@ class TestStartupGate:
 
             # Let the waiters settle into the gate's heap.
             assert _wait_for(
-                lambda: all(jm.get_job(j.id).progress.current_item.startswith("Queued —") for j in (low, high, normal)),
+                lambda: all(jm.get_job(j.id).progress.current_item.startswith("Queued:") for j in (low, high, normal)),
                 timeout=3.0,
             )
 
@@ -464,19 +464,19 @@ class TestStartupGate:
             # the next submit, otherwise thread-start jitter can invert
             # the order).
             assert _wait_for(
-                lambda: (jm.get_job(first.id).progress.current_item or "").startswith("Queued —"),
+                lambda: (jm.get_job(first.id).progress.current_item or "").startswith("Queued:"),
                 timeout=5.0,
             )
             second = jm.create_job(library_name="Second waiter", config={}, priority=PRIORITY_NORMAL)
             _start_job_async(second.id, None)
             assert _wait_for(
-                lambda: (jm.get_job(second.id).progress.current_item or "").startswith("Queued —"),
+                lambda: (jm.get_job(second.id).progress.current_item or "").startswith("Queued:"),
                 timeout=5.0,
             )
             third = jm.create_job(library_name="Third waiter", config={}, priority=PRIORITY_NORMAL)
             _start_job_async(third.id, None)
             assert _wait_for(
-                lambda: (jm.get_job(third.id).progress.current_item or "").startswith("Queued —"),
+                lambda: (jm.get_job(third.id).progress.current_item or "").startswith("Queued:"),
                 timeout=5.0,
             )
 
@@ -537,7 +537,7 @@ class TestStartupGate:
             waiter = jm.create_job(library_name="Waiter", config={})
             _start_job_async(waiter.id, None)
             assert _wait_for(
-                lambda: jm.get_job(waiter.id).progress.current_item.startswith("Queued —"),
+                lambda: jm.get_job(waiter.id).progress.current_item.startswith("Queued:"),
                 timeout=3.0,
             )
 
@@ -675,8 +675,8 @@ class TestStartupGate:
             )
             queued = [j for j in ids if j not in blocker.entered()]
             queued_messages = [jm.get_job(j).progress.current_item for j in queued]
-            assert all(m.startswith("Queued —") for m in queued_messages), (
-                f"All 9 waiting flood jobs must show a 'Queued —' message; got {queued_messages!r}"
+            assert all(m.startswith("Queued:") for m in queued_messages), (
+                f"All 9 waiting flood jobs must show a 'Queued:' message; got {queued_messages!r}"
             )
 
             blocker.release_all()
@@ -744,7 +744,7 @@ class TestStartupGate:
             second = jm.create_job(library_name="Waiting", config={})
             _start_job_async(second.id, None)
             assert _wait_for(
-                lambda: (jm.get_job(second.id).progress.current_item or "").startswith("Queued —"), timeout=5.0
+                lambda: (jm.get_job(second.id).progress.current_item or "").startswith("Queued:"), timeout=5.0
             )
             assert second.id not in blocker.entered()
 

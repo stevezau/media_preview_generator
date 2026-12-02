@@ -737,7 +737,7 @@ def refresh_server_libraries(server_id: str):
             "Refresh Libraries: could not build a client for media server {!r} ({}: {}). "
             "Other servers still refresh normally. "
             "Verify the URL, type, and credentials on the Servers page; "
-            "use 'Test Connection' there to confirm the server is reachable.",
+            "use 'Test connection' there to confirm the server is reachable.",
             target_cfg.name or server_id,
             type(exc).__name__,
             exc,
@@ -754,7 +754,7 @@ def refresh_server_libraries(server_id: str):
             "({}: {}). The cached library list isn't being updated this time: the existing list "
             "stays in place, so jobs and the Servers page keep working. "
             "Verify the server is reachable and credentials haven't expired; "
-            "use 'Test Connection' on the Servers page to confirm.",
+            "use 'Test connection' on the Servers page to confirm.",
             target_cfg.name or server_id,
             type(exc).__name__,
             exc,
@@ -1006,8 +1006,8 @@ def test_server_connection():
         result = live.test_connection()
     except Exception as exc:
         logger.warning(
-            "Test Connection: unexpected error contacting media server at {} ({}: {}). "
-            "The Test Connection dialog will show this error message verbatim. "
+            "Test connection: unexpected error contacting media server at {} ({}: {}). "
+            "The Test connection dialog will show this error message verbatim. "
             "Check the URL and credentials, and that the server is reachable from this app's container.",
             cfg.url,
             type(exc).__name__,
@@ -1036,7 +1036,7 @@ def test_server_connection():
 def test_existing_server_connection(server_id: str):
     """Probe a saved server's connection on demand.
 
-    Drives the "Test Connection" button on the /servers page +
+    Drives the "Test connection" button on the /servers page +
     Edit Server modal so users can verify after credential changes
     without having to wait for the next webhook to surface a failure.
     Returns the same shape as :func:`test_server_connection`.
@@ -1053,7 +1053,7 @@ def test_existing_server_connection(server_id: str):
         result = live.test_connection()
     except Exception as exc:
         logger.warning(
-            "Test Connection: unexpected error contacting saved server {!r} ({}: {})",
+            "Test connection: unexpected error contacting saved server {!r} ({}: {})",
             cfg.name or cfg.id,
             type(exc).__name__,
             exc,

@@ -1,8 +1,8 @@
 """E2E: Plex jobs set to "As a scheduled task" hold new previews until Plex's maintenance window (#413).
 
 Covers the Setup Health row (built by the real backend builder so the test tracks the copy), the Servers card
-pill, the "waiting" note on Library health, and the Review & fix dialog sentence. Plex itself is mocked with
-``page.route``; Library health reads a seeded store.
+pill, the "waiting" note on Library Health, and the Review & fix dialog sentence. Plex itself is mocked with
+``page.route``; Library Health reads a seeded store.
 """
 
 from __future__ import annotations

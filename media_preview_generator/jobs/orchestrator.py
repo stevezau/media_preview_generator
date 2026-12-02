@@ -1310,7 +1310,7 @@ def _queue_intro_credits_follow_ups(
         if kinds is None or JOB_KIND_LOUDNESS in kinds:
             queued[JOB_KIND_LOUDNESS] = _queue_loudness_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE)
     except Exception:
-        logger.exception("Could not queue the Intro & Credits jobs for the files Recently Added scan {} listed", job_id)
+        logger.exception("Could not queue the Intro & Credits jobs for the files Recently added scan {} listed", job_id)
     return queued
 
 

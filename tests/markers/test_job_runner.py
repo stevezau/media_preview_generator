@@ -1377,7 +1377,7 @@ class TestRun:
         job_runner.run_intro_credits_job("j1")
         env.jm.update_progress.assert_any_call(
             "j1",
-            current_item="Queued — waiting to start (3 of 3 jobs starting up)",
+            current_item="Queued: waiting to start (3 of 3 jobs starting up)",
         )
         env.jm.cancel_job.assert_called_once_with("j1")
 
