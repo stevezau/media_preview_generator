@@ -247,6 +247,8 @@ def node_user() -> str:
     """
     if sys.platform == "win32":
         return "the Windows account running the node"
+    if sys.platform == "darwin":
+        return "the macOS user running the node"
     if os.environ.get("NODE_IMAGE_ROLES"):
         return "this container's user (`user:` in compose, `--user` with docker run)"
     return "this container's user (PUID/PGID)"
@@ -323,6 +325,43 @@ def _mark_announced(config_dir: str, stored: dict[str, Any]) -> None:
     except OSError as exc:
         # The key still works; it is only shown again at the next start.
         logger.warning("Couldn't note in {} that its key was shown ({}); it is shown again next start", path, exc)
+
+
+def store_key(config_dir: str, key: str) -> None:
+    """Keep ``key`` in node.json as this node's key from now on (an installer's ``NODE_KEY``), marked as shown.
+
+    Args:
+        config_dir: Where ``node.json`` lives.
+        key: The key, checked like ``NODE_KEY``.
+
+    Raises:
+        SystemExit: The key fails :func:`_check_key`, or node.json can't be read or written.
+    """
+    chosen = _check_key(key.strip(), "NODE_KEY", min_length=MIN_KEY_LENGTH)
+    stored, _created = _load_or_create(config_dir)
+    path = os.path.join(config_dir, IDENTITY_FILE)
+    try:
+        _write_private(path, {**stored, "key": chosen, "announced": True})
+    except OSError as exc:
+        raise SystemExit(f"Can't write {path} ({exc.strerror or type(exc).__name__}).") from exc
+
+
+def stored_key(config_dir: str) -> str:
+    """The key in node.json (made now when there is none yet), marked as shown: for an installer to print.
+
+    Args:
+        config_dir: Where ``node.json`` lives.
+
+    Returns:
+        The key.
+
+    Raises:
+        SystemExit: node.json can't be read or written.
+    """
+    stored, _created = _load_or_create(config_dir)
+    if not stored["announced"]:
+        _mark_announced(config_dir, stored)
+    return str(stored["key"])
 
 
 def load_identity(config_dir: str | None = None, *, key: str | None = None) -> NodeIdentity:

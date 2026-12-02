@@ -62,7 +62,7 @@ Turn off each server's own preview generation. In Plex, set **Generate video pre
 
 ### Does it run on Windows or Unraid?<a id="does-this-work-on-windows"></a>
 
-Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows needs a [Plex database node](remote-nodes.md) beside it for Intro & Credits. See [Windows](getting-started.md#windows) and [Unraid](getting-started.md#unraid).
+Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](remote-nodes.md) beside it for Intro & Credits. See [Windows](getting-started.md#windows) and [Unraid](getting-started.md#unraid).
 
 ### Does it make chapter thumbnails too?<a id="does-this-generate-chapter-thumbnails"></a>
 
