@@ -15,12 +15,17 @@ wait_for_plex() {
 }
 
 start_plex() {
-    # The program itself, in the background: `open` would also start Plex's browser window.
-    "$PMS_APP/Contents/MacOS/Plex Media Server" >/dev/null 2>&1 &
+    # As a user starts it: the app, in the background and hidden.
+    open -g -j "$PMS_APP"
     wait_for_plex
 }
 
 stop_plex() {
+    osascript -e 'quit app "Plex Media Server"' 2>/dev/null || true
+    for _ in $(seq 1 30); do
+        pgrep -x "Plex Media Server" >/dev/null || return 0
+        sleep 1
+    done
     pkill -x "Plex Media Server" 2>/dev/null || true
     for _ in $(seq 1 60); do
         pgrep -x "Plex Media Server" >/dev/null || return 0

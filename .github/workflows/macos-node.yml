@@ -209,8 +209,9 @@ jobs:
           url="$(curl -fsSL https://plex.tv/api/downloads/5.json | jq -r '.computer.MacOS.releases[0].url')"
           echo "Plex: $url"
           curl -fsSL -o "$RUNNER_TEMP/pms.zip" "$url"
-          ditto -x -k "$RUNNER_TEMP/pms.zip" "$RUNNER_TEMP/pms"
-          app="$(find "$RUNNER_TEMP/pms" -maxdepth 1 -name 'Plex Media Server.app' | head -1)"
+          # Where Plex's installer puts it.
+          ditto -x -k "$RUNNER_TEMP/pms.zip" /Applications
+          app="/Applications/Plex Media Server.app"
           [[ -d "$app" ]] || { echo "::error::no Plex Media Server.app in the download"; exit 1; }
           echo "PMS_APP=$app" >> "$GITHUB_ENV"
           echo "PLEX_SQLITE=$app/Contents/MacOS/Plex SQLite" >> "$GITHUB_ENV"
@@ -253,6 +254,11 @@ jobs:
         run: |
           defaults read com.plexapp.plexmediaserver 2>&1 | sed -E 's/(Token|token)[^;]*/\1 = ****/' | head -40 || true
           ls -la "$HOME/Library/Application Support/Plex Media Server" /Volumes/PlexData/"Plex Media Server" 2>&1 || true
+          tail -40 "$HOME/Library/Logs/Plex Media Server/Plex Media Server.log" 2>&1 || true
+          find "$HOME/Library/Application Support/Plex Media Server/Crash Reports" "$HOME/Library/Logs/DiagnosticReports" \
+            -type f -newer "$GITHUB_WORKSPACE/pyproject.toml" 2>/dev/null | head -5 | while read -r report; do
+            echo "--- $report"; head -c 3000 "$report"; echo
+          done
           tail -50 "$HOME/Library/Application Support/MediaPreviewGenerator/node/logs/node.log" 2>/dev/null || true
       - name: Uninstall the node
         if: always()

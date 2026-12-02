@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -2845,10 +2846,15 @@ class TestLockTimeouts:
                 messages.append(str(ei.value))
         finally:
             locker.execute("ROLLBACK")
-        assert messages == [
-            "Plex's database was busy (held by another program) for 1 s; trying again on the next job",
-            "Plex's database was busy (held by another program) for 2 s; trying again on the next job",
-        ]
+        assert messages[0] == (
+            "Plex's database was busy (held by another program) for 1 s; trying again on the next job"
+        )
+        # Counted from the first write's start: 2 s, not 1 s again. A slow runner's sleeps overshoot the 4x clock by
+        # up to half a second of it (macOS CI read 3 s).
+        assert re.fullmatch(
+            r"Plex's database was busy \(held by another program\) for [23] s; trying again on the next job",
+            messages[1],
+        )
         _write_one(pub, [INTRO])  # Plex let go: the stretch is over
         locker.execute("BEGIN IMMEDIATE")
         try:
