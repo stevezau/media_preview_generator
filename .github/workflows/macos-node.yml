@@ -87,7 +87,14 @@ jobs:
           fi
           echo "ok   --undo-loudness runs in the build"
       - name: Smoke-test the build (the lock proof through the BSD flock layout)
-        run: python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode
+        run: |
+          set -euo pipefail
+          python nodes/standalone/smoke_test.py dist/PlexDbNode/PlexDbNode 2>&1 | tee smoke.out
+          # macOS's poll() flags sockets with POLLPRI; the node serves with select() there so this never shows.
+          if grep -q "unhandled incoming priority event" smoke.out; then
+            echo "::error::waitress warns about priority events on every request"; exit 1
+          fi
+          echo "ok   no waitress priority-event warnings"
       - name: Package the download
         run: |
           set -euo pipefail

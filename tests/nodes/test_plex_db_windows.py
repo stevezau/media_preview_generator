@@ -259,7 +259,7 @@ class TestTheWindowsEntryPoint:
         assert settings["channel_timeout"] == wsgi.CHANNEL_TIMEOUT_S
         assert settings["max_request_body_size"] == wsgi.MAX_REQUEST_BODY_BYTES
         assert settings["connection_limit"] in (wsgi.CONNECTION_LIMIT, wsgi.SELECT_CONNECTION_LIMIT)
-        assert settings["asyncore_use_poll"] is True and settings["ident"] == "mpg-plex-db-node"
+        assert settings["asyncore_use_poll"] is wsgi.USE_POLL and settings["ident"] == "mpg-plex-db-node"
         assert settings["outbuf_overflow"] == wsgi.OUTBUF_OVERFLOW_BYTES > settings["outbuf_high_watermark"]
 
     @pytest.mark.parametrize(

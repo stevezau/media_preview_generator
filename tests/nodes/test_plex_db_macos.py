@@ -130,6 +130,11 @@ class TestTheLockProbeLayout:
         lock_type, whence, start, length, pid = struct.unpack("hhqqi", plex_db._flock_request(fcntl.F_WRLCK, 128, 1))
         assert (lock_type, whence, start, length, pid) == (fcntl.F_WRLCK, os.SEEK_SET, 128, 1, 0)
 
+    def test_the_node_server_uses_select_on_macos(self):
+        from media_preview_generator.nodes.server import wsgi
+
+        assert wsgi.USE_POLL is (ON_MACOS is False and sys.platform != "win32")
+
     def test_this_platform_uses_its_own_layout(self):
         assert plex_db._FLOCK_FORMAT == ("qqihh" if ON_MACOS else "hhqqi")
 
