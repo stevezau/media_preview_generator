@@ -126,7 +126,9 @@ def test_full_scan_submits_requested_order(
     assert len(query_calls) == (2 if server_type is ServerType.PLEX else 4)
     for query in query_calls:
         if server_type is ServerType.PLEX:
-            expected_query = {"libtype": "episode"} if vendor == "plex_episode" else {}
+            expected_query = {"container_start": 0, "container_size": 1000, "maxresults": 1000}
+            if vendor == "plex_episode":
+                expected_query["libtype"] = "episode"
             if sort_by in ("newest", "oldest"):
                 expected_query["sort"] = "addedAt:desc" if sort_by == "newest" else "addedAt:asc"
             assert query == expected_query
