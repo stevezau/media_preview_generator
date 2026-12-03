@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.credits import detector, frames
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
+from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers, test_pipeline_credits_text
@@ -271,3 +274,66 @@ def test_an_early_write_that_fails_on_one_server_is_sent_by_the_worker_and_count
     }
     assert plex.write.call_count == 2 and jellyfin.write.call_count == 1
     assert ctx._sent == {"PLEX-1": 1, "JELLYFIN-1": 1}
+
+
+def _plex_database_busy(ctx, publisher):
+    """The worker's capability check finds Plex's database busy (the job's cached answer has expired)."""
+    ctx._capabilities.clear()
+    publisher.capability.return_value = CapabilityReport(Capability.READY, "busy", {"db_busy": True})
+
+
+def test_a_busy_database_at_the_worker_keeps_the_early_row_when_the_read_changed_nothing(store, media, find):
+    ctx = ctx_for(store, media)
+    publisher = ready_publisher()
+    _run(ctx, media, {"plex-1": publisher}, stage="check")
+    _plex_database_busy(ctx, publisher)
+    find.answer = 1_290.25  # agrees with the decided start
+
+    out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
+
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert [r["status"] for r in out.publisher_rows] == ["markers_written"]
+    assert publisher.write.call_count == 1
+    assert ctx._sent == {"PLEX-1": 1}
+
+
+def test_a_busy_database_at_the_worker_fails_the_file_when_the_read_changed_the_markers(
+    store, media, find, monkeypatch
+):
+    ctx = ctx_for(store, media)
+    publisher = ready_publisher()
+    _run(ctx, media, {"plex-1": publisher}, stage="check")
+    _plex_database_busy(ctx, publisher)
+    sections = (detector.Section(1_100.0, 1_150.0, ("DIRECTED BY",)), detector.Section(1_291.0, None, ("CAST",)))
+    monkeypatch.setattr(
+        detector,
+        "find_credits",
+        lambda path, **kwargs: detector.CreditsTextResult(1_291.0, None, (), (), (), sections=sections),
+    )
+
+    out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
+
+    assert out.outcome_key != FileOutcome.PUBLISHED.value
+    assert [r["status"] for r in out.publisher_rows] == ["failed"]  # not the early row: it is out of date
+    assert publisher.write.call_count == 1
+    assert ctx._sent == {"PLEX-1": 1}  # the early write did happen, once
+
+
+def test_a_file_another_job_holds_at_the_worker_stage_ends_published_and_counts_once(store, media, find, monkeypatch):
+    ctx = ctx_for(store, media)
+    publisher = {"plex-1": ready_publisher()}
+    _run(ctx, media, publisher, stage="check")
+
+    @contextlib.contextmanager
+    def held_by_another_job(*args, **kwargs):
+        yield False
+
+    monkeypatch.setattr(pipeline, "_file_run_lock", held_by_another_job)
+
+    out, _ = _run(ctx, media, publisher, stage="process")
+
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert [r["status"] for r in out.publisher_rows] == ["markers_written"]
+    assert find.calls == []
+    assert publisher["plex-1"].write.call_count == 1
+    assert ctx._sent == {"PLEX-1": 1}

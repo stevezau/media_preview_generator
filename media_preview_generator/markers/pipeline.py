@@ -3811,12 +3811,17 @@ def _keep_early_sends(notes: RunNotes, rows: list[dict], decisions: dict[MarkerT
     undo it, and neither does a failed re-check of a server when the read changed nothing it sent."""
     if not notes.sent_early:
         return rows
-    unchanged = {t: d.markers for t, d in decisions.items()} == notes.early_decided
+    unchanged = _times_of(decisions) == notes.early_decided
     kept = [ServerStatus.UP_TO_DATE.value]
     if unchanged:
         kept += [ServerStatus.FAILED.value, ServerStatus.WAITING.value]
     early = {r["server_id"]: r for r in notes.early_rows}
     return [early[r["server_id"]] if r["server_id"] in notes.sent_early and r["status"] in kept else r for r in rows]
+
+
+def _times_of(decisions: dict[MarkerType, TypeDecision]) -> dict[MarkerType, tuple[tuple[int, int | None], ...]]:
+    """What a server would show of the decisions: each type's spans, not who decided them."""
+    return {t: tuple((m.start_ms, m.end_ms) for m in d.markers) for t, d in decisions.items()}
 
 
 def _early_outcome(notes: RunNotes | None) -> ItemOutcome | None:
@@ -3854,7 +3859,7 @@ def _publish_before_reading(
     ctx._note_finished(rows)
     notes.early_rows = [r for r in rows if r["status"] == ServerStatus.WRITTEN.value]
     notes.sent_early = {r["server_id"] for r in notes.early_rows}
-    notes.early_decided = {t: d.markers for t, d in decisions.items()}
+    notes.early_decided = _times_of(decisions)
     notes.early_summary = _summary(decisions, types, ())
     notes.published_first = True
     _log_live(lambda: titled(title, published_first_line()), notes=notes)
