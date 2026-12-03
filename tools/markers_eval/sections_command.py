@@ -23,7 +23,7 @@ from .cache import ProbeCache
 from .credits import _name
 from .credits_text import (
     CreditsTextCache,
-    _decided_spans,
+    _decided,
     _detection_on,
     decode_digest,
     on_disk,
@@ -103,7 +103,7 @@ def run_credits_sections(
         spans: dict[str, tuple[Span, ...]] = {"plex": credits_sections(markers), "text": _text_spans(result)}
         reasons: dict[str, str] = {}
         for level in GATED_ROWS:
-            decided, _by, reasons[level] = _decided_spans(candidates, duration_ms, kind == "movie", level)
+            decided, _by, reasons[level] = _decided(candidates, duration_ms, kind == "movie", level)
             spans[level] = decided
         detail: dict[str, Any] = {"file": path, "name": _name(path), "kind": kind, "half": half,
                                   "duration": duration_ms / 1000, "truth": entry.sections,
