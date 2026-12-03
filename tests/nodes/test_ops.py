@@ -351,6 +351,7 @@ class TestCredits:
             scale=2,
             run_rows=((2200.0, 4, 30.25),),
             prose_start_s=None,
+            sections=(detector.Section(2100.0, 2150.0, ("directed by",)), detector.Section(2200.5, None, ())),
         )
 
         def fake(path, **kwargs):

@@ -8,6 +8,7 @@ real functions both ways on a small clip made with FFmpeg and compare the answer
 from __future__ import annotations
 
 import errno
+import json
 import os
 import shutil
 import subprocess
@@ -387,6 +388,30 @@ class TestEndPicture:
 
 
 class TestFindCredits:
+    def test_credits_result_round_trips_sections(self):
+        result = detector.CreditsTextResult(
+            start_s=2200.0,
+            end_s=None,
+            key_rows=(),
+            fine_rows=(),
+            end_rows=(),
+            sections=(
+                detector.Section(2100.0, 2150.5, ("directed by", "Chris Evans")),
+                detector.Section(2200.0, None, ()),
+            ),
+        )
+
+        back = remote_ops.credits_result(json.loads(json.dumps(ops._jsonable(result))))
+
+        assert back == result
+        assert back.sections[0].words == ("directed by", "Chris Evans")
+        assert back.sections[1].end_s is None
+
+    def test_an_answer_without_sections_has_none(self):
+        back = remote_ops.credits_result({"start_s": 5.0, "end_s": None})
+
+        assert back.sections == ()
+
     def test_result_phase_and_cpu_notes_come_back_as_locally(self, media, monkeypatch):
         client, _ = _node(GPU)
         result = detector.CreditsTextResult(

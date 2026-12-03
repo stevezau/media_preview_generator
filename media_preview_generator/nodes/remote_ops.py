@@ -470,7 +470,7 @@ def _rows(raw: Sequence) -> tuple:
 
 def credits_result(raw: dict) -> CreditsTextResult:
     """A :class:`CreditsTextResult` from its JSON form (``ops._jsonable``)."""
-    from ..markers.credits.detector import CreditsTextResult
+    from ..markers.credits.detector import CreditsTextResult, Section
 
     def seconds(value: object) -> float | None:
         return None if value is None else float(value)  # type: ignore[arg-type]
@@ -485,6 +485,14 @@ def credits_result(raw: dict) -> CreditsTextResult:
         scale=int(raw.get("scale", 1)),
         run_rows=_rows(raw.get("run_rows") or ()),
         prose_start_s=seconds(raw.get("prose_start_s")),
+        sections=tuple(
+            Section(
+                start_s=float(section["start_s"]),
+                end_s=seconds(section.get("end_s")),
+                words=tuple(str(word) for word in section.get("words") or ()),
+            )
+            for section in raw.get("sections") or ()
+        ),
     )
 
 
