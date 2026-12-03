@@ -68,7 +68,7 @@ if TYPE_CHECKING:
 # step after the first can be read (:func:`credits_text_due`).
 # Version 10 answers with every credits section, not only the roll (:func:`_sections`): the part of the tail before the
 # roll is read at ``SECTION_FPS``, stretches of text split by scenes (``rule_j.stretches``) are read for credit words
-# (``credit_words``), and each stretch with a role or name cards is a section starting at its first credit card.
+# (``credit_words``), and each stretch a role over a name, or two credit cards, proves is a section starting at its first credit card.
 CREDITS_TEXT_VERSION = 10
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic (what it has always been, so nothing is decoded again
 # on upgrade) and CREDITS_TEXT_VERSION + window seconds * this for a window the user chose. The smallest window
@@ -117,8 +117,8 @@ SCENE_MIN_S = 12.0
 # Frames read for words in each stretch of text: its first, middle and last text frame, stopping once the section is
 # proven.
 SECTION_READS = 3
-# A stretch with no role on any card is still a section when this many of its read frames hold name cards.
-SECTION_NAME_CARDS = 2
+# A stretch without one card of a role over a name is still a section when this many different credit cards were read.
+SECTION_CREDIT_CARDS = 2
 # The part of the tail before the roll is read at this many frames a second (Plex's rate), because keyframes can lie
 # 10 s apart and miss a short run of cards.
 SECTION_FPS = 0.5
@@ -810,7 +810,7 @@ class _Proof:
 
     Attributes:
         first_credit_s: The earliest read frame that was a credit card (None when none was).
-        proven: A role on a credit card, or ``SECTION_NAME_CARDS`` different cards of name lines.
+        proven: A card with a role over a name, or ``SECTION_CREDIT_CARDS`` different credit cards.
         words: The roles found, then the names, at most ``SECTION_WORDS``.
     """
 
@@ -828,11 +828,15 @@ def _read_picks(times: Sequence[float]) -> list[float]:
 
 
 def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof:
-    """Read a stretch's frames in time order until it is proven a credits section, or every pick is read."""
+    """Read a stretch's frames in time order until it is proven a credits section, or every pick is read.
+
+    A role word or two name lines are not proof (a documentary's lower third holds both): a stretch is proven by one
+    card with a role line over a name line, or by ``SECTION_CREDIT_CARDS`` different credit cards.
+    """
     first_credit: float | None = None
     roles: list[str] = []
     names: list[str] = []
-    name_cards: set[frozenset[str]] = set()
+    credit_cards: set[frozenset[str]] = set()
     proven = False
     for at_s in _read_picks(times):
         lines = read(at_s)
@@ -840,14 +844,11 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof
             continue
         if first_credit is None:
             first_credit = at_s
-        found_roles = credit_words.roles_in(lines)
-        found_names = credit_words.names_in(lines)
-        roles.extend(role for role in found_roles if role not in roles)
-        names.extend(name for name in found_names if name not in names)
-        if len(found_names) >= cards.SECTION_NAME_LINES:
-            # Two cards, not two looks at one: a card on screen for 40 s reads the same names every time.
-            name_cards.add(frozenset(found_names))
-        if found_roles or len(name_cards) >= SECTION_NAME_CARDS:
+        roles.extend(role for role in credit_words.roles_in(lines) if role not in roles)
+        names.extend(name for name in credit_words.names_in(lines) if name not in names)
+        # Two cards, not two looks at one: a card on screen for 40 s reads the same lines every time.
+        credit_cards.add(frozenset(lines))
+        if credit_words.role_then_name(lines) or len(credit_cards) >= SECTION_CREDIT_CARDS:
             proven = True
             break
     return _Proof(first_credit, proven, tuple([*roles, *names][:SECTION_WORDS]))

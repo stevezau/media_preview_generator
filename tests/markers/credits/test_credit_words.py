@@ -55,9 +55,32 @@ class TestRoles:
     def test_present_day_is_not_a_role(self) -> None:
         assert not credit_words.has_role(["PRESENT DAY"])
 
+    def test_kamera_matches_exactly_only(self) -> None:
+        # One edit would make "Camera 2" (a live shot's label) a German credit.
+        assert credit_words.has_role(["Kamera"])
+        assert not credit_words.has_role(["Camera 2"])
+        assert not credit_words.has_role(["LIVE", "Camera 2"])
+
     def test_only_whole_words_count(self) -> None:
         assert not credit_words.has_role(["Forecast"])
         assert not credit_words.has_role(["Castle Black"])
+
+
+class TestRoleThenName:
+    @pytest.mark.parametrize(
+        ("lines", "expected"),
+        [
+            (["Directed by", "Jane Doe"], True),
+            (["Cast", "Chris Evans", "Scarlett Johansson"], True),
+            (["Executive Producer", "JANE DOE"], True),
+            (["JOHN BRENNAN", "Former CIA Director"], False),  # a lower third: the name comes first
+            (["Directed by"], False),
+            (["LIVE", "Camera 2"], False),
+            (["Chris Evans", "Scarlett Johansson"], False),
+        ],
+    )
+    def test_a_role_line_with_a_name_line_below_it(self, lines: list[str], expected: bool) -> None:
+        assert credit_words.role_then_name(lines) is expected
 
 
 class TestNames:

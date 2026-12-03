@@ -247,6 +247,45 @@ class TestSectionsDeadline:
             run(monkeypatch, video, words, roll_s=760.0, decode={**decode_arguments(), "pause_check": clock})
 
 
+class TestWhatProvesASection:
+    """A stretch that doesn't hold the roll needs more than a role word or two names (lower thirds hold both)."""
+
+    def _sections_before_a_roll(self, monkeypatch: pytest.MonkeyPatch, lines: list[str]) -> list[Section]:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, lines), (760, 1000, ["Cast", "Chris Evans"]))
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+        return list(result.sections)
+
+    @pytest.mark.parametrize(
+        "lines",
+        [["JOHN BRENNAN", "Former CIA Director"], ["LIVE", "Camera 2"], ["Directed by"]],
+        ids=["lower-third", "live-camera", "role-alone"],
+    )
+    def test_a_lone_card_that_isnt_a_credit_proves_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, lines: list[str]
+    ) -> None:
+        assert [s.start_s for s in self._sections_before_a_roll(monkeypatch, lines)] == [760.0]
+
+    def test_a_card_with_a_role_and_a_name_below_it_proves_a_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert len(self._sections_before_a_roll(monkeypatch, DARK_ROLE)) == 2
+
+    def test_two_different_credit_cards_prove_a_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 640, ["Cast"]), (640, 680, ["Costume Designer"]), (760, 1000, ["Cast", "Chris Evans"]))
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert len(result.sections) == 2
+
+    def test_one_card_read_three_times_is_one_card(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, ["Cast"]), (760, 1000, ["Cast", "Chris Evans"]))
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert [s.start_s for s in result.sections] == [760.0]
+
+
 class TestSections:
     def test_mid_credits_scene_splits_two_sections(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))

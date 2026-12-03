@@ -38,6 +38,8 @@ ROLE_WORDS: tuple[str, ...] = (
 # A word at least this long also matches with one letter misread (the detector reads "DIRECCIÓN" as "DIREGCIÓN" and
 # "ESPECIAL" as "ESPEGIAL"); shorter words match exactly, or "cast" would match "cost" and "hair" "hail".
 FUZZY_MIN_LETTERS = 6
+# Roles matched exactly even when long: one edit turns "Camera 2" (a live shot's label) into "kamera".
+EXACT_ONLY: frozenset[str] = frozenset({"kamera"})
 # A name line: this many capitalised words, in at most this many characters, with letters, spaces, apostrophes, full
 # stops and hyphens only: a digit, a bracket, a comma or a bar is a caption's ("DAVID GRUSCH" is a name, "JUNIOR |
 # QUARTERBACK" and "National Reconnaissance Office, 2019-21" are lower thirds).
@@ -57,7 +59,7 @@ def _same_word(read: str, role: str) -> bool:
     """Whether a word read off a card is a role's word: equal, or for a long word one letter misread."""
     if read == role:
         return True
-    if len(role) < FUZZY_MIN_LETTERS or len(read) != len(role):
+    if len(role) < FUZZY_MIN_LETTERS or role in EXACT_ONLY or len(read) != len(role):
         return False
     return sum(a != b for a, b in zip(read, role, strict=True)) == 1
 
@@ -91,6 +93,22 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
 def has_role(lines: Sequence[str]) -> bool:
     """Whether a card's lines hold a credit role (a word of 6 or more letters may have one letter misread)."""
     return bool(roles_in(lines))
+
+
+def role_then_name(lines: Sequence[str]) -> bool:
+    """Whether a role line has a name line below it: how a credit card reads ("Directed by" over "Jane Doe"). A lower
+    third has them the other way round (the name over "Former CIA Director"), which is no credit.
+
+    Args:
+        lines: The card's lines as read, top to bottom.
+
+    Returns:
+        True when the first line holding a role has a name line after it.
+    """
+    for i, line in enumerate(lines):
+        if roles_in([line]):
+            return bool(names_in(lines[i + 1 :]))
+    return False
 
 
 def names_in(lines: Sequence[str]) -> list[str]:
