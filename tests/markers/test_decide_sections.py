@@ -74,10 +74,29 @@ class TestWinterSoldier:
 
         assert with_text.status is DecisionStatus.DECIDED
         assert len(with_text.markers) == 1
-        assert "server_markers" not in with_text.markers[0].decided_by
+        assert abs(with_text.markers[0].start_ms - sec(8142.7)) <= sec(3)
         assert {"skipdb", "credits_text"} <= set(with_text.markers[0].decided_by)
         # Nothing read the file: today's answer, unchanged.
         assert without_text.markers[0].decided_by == ("skipdb", "server_markers")
+
+    def test_a_servers_later_section_agreeing_with_the_roll_is_agreement(self):
+        # At "high" nothing wins a disagreement: the reader's roll and Plex's last section agree, so it publishes.
+        candidates = [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
+        candidates += [text(7600.0, 7650.0, "Directed by"), text(8143.0, None, "", roll=True)]
+
+        decision = decide(candidates, ctx(publish_when="high"), {})[T.CREDITS]
+
+        assert decision.status is DecisionStatus.DECIDED
+        assert spans(decision)[-1] == (sec(8143.0), DUR)
+        assert set(decision.markers[-1].decided_by) == {"credits_text", "server_markers"}
+
+    def test_a_servers_later_section_away_from_the_roll_is_still_dropped(self):
+        candidates = [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
+        candidates += [text(7600.0, 7650.0, "Directed by"), text(7900.0, None, "", roll=True)]
+
+        decision = decide(candidates, ctx(publish_when="high"), {})[T.CREDITS]
+
+        assert decision.status is not DecisionStatus.DECIDED
 
 
 class TestReaderAndDecidedStart:

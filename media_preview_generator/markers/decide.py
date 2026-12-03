@@ -1428,7 +1428,8 @@ def _for_the_start_rules(sane: list[Candidate], ctx: DecisionContext) -> list[Ca
     The start rules look for one start, so each source supplies one: the reader its roll (the section it flags; the
     earlier sections only matter to :func:`_credit_sections`) and each server its first credits marker (a server's
     last section agreeing with an online start is no evidence of where the credits begin when the server has earlier
-    sections). Without a reader answer nothing is dropped.
+    sections). A server's later section that agrees with the reader's roll stays: the reader read credit words there,
+    so the two agree on the roll. Without a reader answer nothing is dropped.
     """
     sections = _credit_text_sections(sane, ctx)
     if not sections:
@@ -1444,7 +1445,11 @@ def _for_the_start_rules(sane: list[Candidate], ctx: DecisionContext) -> list[Ca
         c
         for c in sane
         if (id(c) not in section_ids or c is roll)
-        and (c.source not in SERVER_SOURCES or c.start_ms == first_of_server[(c.source, c.origin)])
+        and (
+            c.source not in SERVER_SOURCES
+            or c.start_ms == first_of_server[(c.source, c.origin)]
+            or _agree(c, roll, ctx.duration_ms)
+        )
     ]
 
 

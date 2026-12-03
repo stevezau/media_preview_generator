@@ -208,6 +208,9 @@ Precise rules for that stage (calls made in this design, checked by the gate):
   The reader does not run for a type the user locked.
 - **Sources.** Source readers already return one candidate per span (`sources/server_markers.py`: Plex and Jellyfin
   give every section; Emby gives one credits start). The "last section" rule applies to any server that gave several.
+  Once the reader has read the file, the start rules see each server's first section, plus any later section that
+  agrees with the reader's roll (the reader read credit words there, so that is agreement on the roll). A later
+  section agreeing only with an online start is dropped.
 
 New reason wording for the job log and Inspector names the sections and the words, for example "credits: 3 sections
 from credit text (Directed by, Cast)". Anything parsing reasons (`shortened_by`, `took_start_from_text`) is kept in
