@@ -699,10 +699,15 @@ def register_plex_db(
                     revisions[index] = revision["sha256"]
                 chapters.register(target, revisions, version, deadline=deadline)
                 result["registered"] = True
+                logger.info("item {}: chapter thumbnails registered ({})", target.rating_key, len(revisions))
             return _ok(result)
         except (KeyError, TypeError, ValueError) as exc:
             return _bad_request(str(exc))
         except PublishError as exc:
+            # Reads are refused routinely (a file Plex hasn't indexed yet); a refused registration is what a user
+            # asks about, and its reason was only in the app's Files panel (#451).
+            if operation == "register":
+                logger.warning("Chapter thumbnails not registered: {}", exc)
             return _refused(exc)
 
     @bp.post("/v1/item/read")
