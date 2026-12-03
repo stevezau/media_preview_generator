@@ -244,3 +244,24 @@ def test_characters_beside_their_actors_are_a_cast_list(lines: list[str]) -> Non
 )
 def test_a_lower_third_a_caption_or_a_sign_is_no_cast_list(lines: list[str]) -> None:
     assert not credit_words.is_cast_list(lines)
+
+
+@pytest.mark.parametrize(
+    ("path", "keys"),
+    [
+        ("/m/I Can Only Imagine 2 (2026) {tmdb-1}/I Can Only Imagine 2 (2026) {imdb-tt1} - [WEBDL-1080p]-X.mkv",
+         {"icanonlyimagine2"}),
+        ("/tv/Wild Cards (2024) {tvdb-1}/Season 03/Wild Cards (2024) - S03E05 - The Heist [WEBDL-1080p].mkv",
+         {"wildcards"}),
+        ("/m/Up (2009)/Up (2009).mkv", set()),
+    ],
+)  # fmt: skip
+def test_a_files_title_comes_from_its_name_and_folder(path: str, keys: set[str]) -> None:
+    assert credit_words.title_keys(path) == keys
+
+
+def test_a_title_card_reads_as_the_title_whatever_its_spacing() -> None:
+    keys = credit_words.title_keys("/m/I Can Only Imagine 2 (2026)/I Can Only Imagine 2 (2026).mkv")
+
+    assert credit_words.shows_title(["I CANONLY", "IMAGINE 2"], keys)
+    assert not credit_words.shows_title(["I CAN ONLY IMAGINE 2", "Directed by Andrew Erwin"], keys)

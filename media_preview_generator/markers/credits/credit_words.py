@@ -16,7 +16,7 @@ import re
 import string
 import unicodedata
 from collections.abc import Sequence
-from pathlib import Path
+from pathlib import Path, PurePath
 
 # Credit roles and phrases in several languages, lower case, accents optional (OCR drops them). A phrase matches as
 # consecutive words. "presents" is left out on purpose: one edit makes it "present", the word of a time card
@@ -286,3 +286,31 @@ def sign_lines(lines: Sequence[str]) -> int:
 def name_lines(lines: Sequence[str]) -> int:
     """How many of a card's lines read like a person's name."""
     return len(names_in(lines))
+
+
+# A file's own title, as its folder or name gives it: everything before the year, a brace, a bracket or " - "
+# (Radarr's "Title (Year) {tmdb-1}", Sonarr's "Show (Year) - S01E02 - Episode").
+_TITLE_END = re.compile(r"\s*(?:\((?:19|20)\d\d\)|\{|\[|\s-\s)")
+_SEASON_FOLDER = re.compile(r"(?:season|series|staffel|saison|temporada)\s*\d+|specials", re.IGNORECASE)
+# A title shorter than this, written as letters and digits, is too likely a word on a sign ("UP", "HER").
+TITLE_MIN_CHARS = 4
+
+
+def _title_key(text: str) -> str:
+    """Letters and digits, lower case, without accents: how a title card reads whatever its spacing ("I CANONLY")."""
+    return "".join(ch for ch in _plain(text) if ch.isalnum())
+
+
+def title_keys(path: str) -> frozenset[str]:
+    """The keys (:func:`_title_key`) of a file's title as its name and its folder give it (a show's folder above its
+    season folder), each at least ``TITLE_MIN_CHARS`` long."""
+    file = PurePath(path)
+    folder = file.parent.parent if _SEASON_FOLDER.fullmatch(file.parent.name) else file.parent
+    keys = {_title_key(_TITLE_END.split(name, maxsplit=1)[0]) for name in (file.stem, folder.name)}
+    return frozenset(key for key in keys if len(key) >= TITLE_MIN_CHARS)
+
+
+def shows_title(lines: Sequence[str], keys: frozenset[str]) -> bool:
+    """Whether a card is the file's own title card: its words, read together, are one of ``keys`` (:func:`title_keys`)
+    and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can Only Imagine 2 (2026)")."""
+    return bool(lines) and _title_key(" ".join(lines)) in keys

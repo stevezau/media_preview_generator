@@ -398,8 +398,11 @@ def find_credits(
                 break
     if read_text is None:
         return found
+    # A show puts its own title on screen mid-episode as often as at its end: only a film's title card is credits.
+    titles = frozenset() if is_episode else credit_words.title_keys(path)
     check = functools.partial(_with_server_sections, path, server_sections_s=server_sections_s, decode=decode,
-                              read_text=read_text, show=show, earliest_start_s=earliest_start_s)  # fmt: skip
+                              read_text=read_text, show=show, earliest_start_s=earliest_start_s,
+                              titles=titles)  # fmt: skip
     if found.start_s is None:
         return check(found)
     try:
@@ -436,6 +439,7 @@ def _with_server_sections(
     read_text: Callable[[np.ndarray], list[list[str]]],
     show: Callable[[str], None],
     earliest_start_s: float | None,
+    titles: frozenset[str] = frozenset(),
 ) -> CreditsTextResult:
     """``found`` with the servers' credits sections its words prove (:func:`_proven_server_sections`). A read that fails
     the way the sections' reading may (a file no decoder reads) leaves ``found`` as it was, flagged
@@ -444,7 +448,7 @@ def _with_server_sections(
         return found
     try:
         return _proven_server_sections(path, found, server_sections_s, decode=decode, read_text=read_text, show=show,
-                                       earliest_start_s=earliest_start_s)  # fmt: skip
+                                       earliest_start_s=earliest_start_s, titles=titles)  # fmt: skip
     except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
         raise
     except frames.FrameDecodeError as exc:
@@ -462,6 +466,7 @@ def _proven_server_sections(
     read_text: Callable[[np.ndarray], list[list[str]]],
     show: Callable[[str], None],
     earliest_start_s: float | None,
+    titles: frozenset[str] = frozenset(),
 ) -> CreditsTextResult:
     """Add the parts of the servers' credits sections that the answer's sections don't cover and whose words prove
     them credits.
@@ -473,7 +478,7 @@ def _proven_server_sections(
     first role, billing or cast-list card (:func:`_first_card_s`) to a step past its last card
     (:func:`_last_card_end_s`), or to the server's end when it runs into an answer section. A part going on from an
     answer section joins it when most of its frames are credit cards (a cast list of names beside characters holds no
-    role). Every read shares ``SERVER_SECTIONS_TIMEOUT_S``; running past it keeps what was proven and flags the result
+    role). A part nothing proves keeps only the file's own title card (:func:`_title_card`). Every read shares ``SERVER_SECTIONS_TIMEOUT_S``; running past it keeps what was proven and flags the result
     ``server_sections_unread``. With no roll, the proven sections are the answer, its start the first's.
 
     Args:
@@ -484,6 +489,7 @@ def _proven_server_sections(
         read_text: The words on luma planes.
         show: Shows the step on the worker row.
         earliest_start_s: The earliest credits start the decision keeps; None for none.
+        titles: A film's own title (:func:`credit_words.title_keys`); empty for an episode.
 
     Returns:
         ``found``, with the proven sections among its sections.
@@ -526,6 +532,8 @@ def _proven_server_sections(
                                 max(SERVER_SECTION_READS, (piece_stop_s - piece_s) // SERVER_SECTION_STEP_S)))  # fmt: skip
                 step_s = (piece_stop_s - piece_s) / (reads + 1)
                 picks = [piece_s + step_s * (k + 1) for k in range(reads)]
+                piece_end_s = None if end_s is None and piece_stop_s >= stop_s else piece_stop_s
+                runs_into_answer = any(abs(s.start_s - piece_stop_s) <= JOIN_GAP_S for s in sections)
                 proof = _prove(picks, read, reads)
                 goes_on = any(s.end_s is not None and abs(s.end_s - piece_s) <= JOIN_GAP_S for s in sections)
                 # A part going on from the answer's section needs only to look like its cards (a cast list of names
@@ -536,14 +544,17 @@ def _proven_server_sections(
                     or _cast_cards(picks, read) >= SECTION_CREDIT_CARDS
                     or (goes_on and sum(_is_card(read(at_s)) for at_s in picks) > len(picks) / 2)
                 ):
+                    # A part no card proves may still hold the film's own end title card ("I CAN ONLY IMAGINE 2"
+                    # before an epilogue): kept from that card to a step past its last pick.
+                    if title := _title_card(piece_s, piece_end_s, picks, step_s, read, titles):
+                        added.append(title)
                     continue
                 # A part going on from a section starts where it does only when its cards do (no scene in between).
                 if goes_on:  # a continuation starts with its first card, names beside characters or not
                     card_s = piece_s if _is_card(read(picks[0])) else _first_card_s(piece_s, picks, read, _is_card)
                 else:
                     card_s = _first_card_s(piece_s, picks, read, _starts_section)
-                piece_end_s = None if end_s is None and piece_stop_s >= stop_s else piece_stop_s
-                if piece_end_s is not None and not any(abs(s.start_s - piece_stop_s) <= JOIN_GAP_S for s in sections):
+                if piece_end_s is not None and not runs_into_answer:
                     piece_end_s = _last_card_end_s(piece_end_s, picks, step_s, read)
                 added.append(Section(card_s, piece_end_s, proof.words))
     except frames.DecodeTimeoutError as exc:
@@ -616,6 +627,27 @@ def _starts_section(lines: list[str]) -> bool:
     their actors. Names alone, a title or a dedication ("EN MEMORIA DE") come before credits as often as on them."""
     is_role_card = cards.card_kind(lines) is cards.CardKind.CREDIT and credit_words.has_role(lines)
     return is_role_card or cards.is_billing(lines) or credit_words.is_cast_list(lines)
+
+
+def _title_card(
+    start_s: float,
+    end_s: float | None,
+    picks: Sequence[float],
+    step_s: float,
+    read: Callable[[float], list[str]],
+    titles: frozenset[str],
+) -> Section | None:
+    """The film's own title card in a part of a server's section (:func:`credit_words.shows_title`), from where it
+    shows (:func:`_first_card_s`) to the part's end (``end_s``, None for the file's), or to a step past the last pick
+    showing it when a pick after that reads as story (an epilogue after the title). None when no pick shows it."""
+    shows_title = functools.partial(credit_words.shows_title, keys=titles)
+    shown = [i for i, at_s in enumerate(picks) if shows_title(read(at_s))]
+    if not shown:
+        return None
+    card_s = _first_card_s(start_s, picks, read, shows_title)
+    if any(_is_story(read(at_s)) for at_s in picks[shown[-1] + 1 :]):
+        end_s = picks[shown[-1]] + step_s
+    return Section(card_s, end_s, tuple(read(picks[shown[0]]))[:SECTION_WORDS])
 
 
 def _cast_cards(picks: Sequence[float], read: Callable[[float], list[str]]) -> int:

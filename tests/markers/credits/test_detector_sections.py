@@ -658,6 +658,32 @@ class TestServerSections:
 
         assert [s.start_s for s in result.sections] == [760.0]
 
+    def _titled(self, monkeypatch: pytest.MonkeyPatch, words: Callable[[float], list[str]]) -> CreditsTextResult:
+        fake = Fake(video_of(), words)
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(760.0, None, (), (), (), sections=(detector.Section(760.0, None, ("cast",)),))
+        return detector._proven_server_sections(
+            "/media/The Movie (2020)/The Movie (2020).mkv", found, [(598.0, 660.0)], decode=decode_arguments(),
+            read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None, titles=frozenset({"themovie"}),
+        )  # fmt: skip
+
+    def test_the_films_own_title_card_before_an_epilogue_is_kept_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
+        result = self._titled(monkeypatch, spoken((600, 608, ["THE", "MOVIE"]), (608, 660, epilogue)))
+
+        (title, _) = result.sections
+        assert 598.0 <= title.start_s <= 601.0 and 605.0 <= title.end_s < 612.0
+
+    def test_a_title_card_with_no_story_after_it_keeps_the_servers_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result = self._titled(monkeypatch, spoken((600, 608, ["THE", "MOVIE"]), (608, 660, ["COME VISIT SOON"])))
+
+        assert result.sections[0].end_s == 660.0
+
+    def test_a_card_naming_another_film_is_no_title_card(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result = self._titled(monkeypatch, spoken((600, 608, ["ANOTHER", "FILM"])))
+
+        assert [s.start_s for s in result.sections] == [760.0]
+
     def test_a_server_section_of_story_text_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
         result, _ = self._check(monkeypatch, spoken((600, 660, epilogue)), [(600.0, 660.0)])
