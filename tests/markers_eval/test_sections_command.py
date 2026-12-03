@@ -93,3 +93,15 @@ def test_dev_half_never_gates():
     summary = worse_than_plex("dev")
     assert not sc.gate_passed(summary)
     assert sc.exit_code(summary) == 0
+
+
+def test_reader_answer_reaches_decide_as_one_flagged_candidate_per_section():
+    from tools.markers_eval.credits_text import reader_candidates
+
+    answer = {"start_s": 5287.0, "end_s": None, "sections": [[5191.0, 5249.0, ["Directed by"]], [5287.0, None]]}
+    found = reader_candidates(answer)
+    assert [(c.start_ms, c.end_ms, c.origin, c.credit_roll) for c in found] == [
+        (5_191_000, 5_249_000, "Directed by", False),
+        (5_287_000, None, "", True),
+    ]
+    assert reader_candidates({"start_s": None, "end_s": None, "sections": []}) == []

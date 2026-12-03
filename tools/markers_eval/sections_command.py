@@ -27,7 +27,7 @@ from .credits_text import (
     _detection_on,
     decode_digest,
     on_disk,
-    text_candidates,
+    reader_candidates,
 )
 from .decode_cache import DecodeCache
 from .plex import PlexMarker, credits_sections, load_baseline, server_candidates
@@ -61,7 +61,7 @@ def _row_summary(verdicts: Sequence[SectionsVerdict]) -> dict[str, Any]:
 
 def _text_spans(result: Mapping[str, Any]) -> tuple[Span, ...]:
     if result.get("sections"):
-        return tuple((float(s), None if e is None else float(e)) for s, e in result["sections"])
+        return tuple((float(row[0]), None if row[1] is None else float(row[1])) for row in result["sections"])
     start = result["start_s"]
     return () if start is None else ((float(start), result["end_s"]),)
 
@@ -97,9 +97,7 @@ def run_credits_sections(
         duration_ms = probe(path).duration_ms or 0
         markers = baseline.get(path, [])
         result = cache.result(path, is_episode=kind == "episode")
-        candidates = text_candidates(result["start_s"], result["end_s"]) + server_candidates(
-            markers, MarkerType.CREDITS
-        )
+        candidates = reader_candidates(result) + server_candidates(markers, MarkerType.CREDITS)
         spans: dict[str, tuple[Span, ...]] = {"plex": credits_sections(markers), "text": _text_spans(result)}
         reasons: dict[str, str] = {}
         for level in GATED_ROWS:

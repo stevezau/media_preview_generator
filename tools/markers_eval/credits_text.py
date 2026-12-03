@@ -24,12 +24,13 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from loguru import logger
 
 from media_preview_generator.markers import credits as credits_package
-from media_preview_generator.markers.credits import rule_j
+from media_preview_generator.markers.credits import detector, rule_j
 from media_preview_generator.markers.credits.detector import CREDITS_TEXT_VERSION, CreditsTextResult, find_credits
 from media_preview_generator.markers.credits.frames import FRAME_H, FRAME_W, GpuDecodeError
 from media_preview_generator.markers.decide import (
@@ -41,6 +42,7 @@ from media_preview_generator.markers.decide import (
 )
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
+from media_preview_generator.nodes.remote_ops import credits_result
 
 from .cache import ProbeCache
 from .credits import _name, _truth, judge_credits
@@ -214,6 +216,30 @@ def text_candidates(start_s: float | None, end_s: float | None = None) -> list[C
         return []
     end_ms = None if end_s is None else int(round(end_s * 1000))
     return [Candidate(MarkerType.CREDITS, int(round(start_s * 1000)), end_ms, Source.CREDITS_TEXT)]
+
+
+def reader_candidates(answer: Mapping[str, Any]) -> list[Candidate]:
+    """What the pipeline hands ``decide()`` for a cached reader answer: one candidate per section, the roll flagged
+    (``detector._section_candidates``, so the harness decides from what the product stores).
+
+    Args:
+        answer: :meth:`CreditsTextCache.result`'s answer; its ``sections`` rows are ``[start, end]`` or
+            ``[start, end, words]``.
+
+    Returns:
+        The candidates, empty without an answer.
+    """
+    if answer["start_s"] is None:
+        return []
+    stored = {
+        "start_s": answer["start_s"],
+        "end_s": answer["end_s"],
+        "sections": [
+            {"start_s": row[0], "end_s": row[1], "words": row[2] if len(row) > 2 else []}
+            for row in answer.get("sections") or ()
+        ],
+    }
+    return list(detector._section_candidates(credits_result(stored), ""))
 
 
 def epilogue_like(
@@ -629,7 +655,7 @@ class CreditsTextCache:
                 "fine": rows_to_json(found.fine_rows), "end": rows_to_json(found.end_rows),
                 "overlays": [list(box) for box in found.overlays], "scale": found.scale,
                 "runs": rows_to_json(found.run_rows), "prose_start_s": found.prose_start_s,
-                "sections": [[section.start_s, section.end_s] for section in found.sections]}  # fmt: skip
+                "sections": [[section.start_s, section.end_s, list(section.words)] for section in found.sections]}  # fmt: skip
         if self._backend() == backend:
             cached.write_text(json.dumps(data))
         return data
@@ -915,7 +941,7 @@ def _online(evidence: Path, baseline: Mapping[str, list[PlexMarker]], cache: Cre
     for key, path in found.items():
         if path and on_disk(path):
             answer = cache.result(path, is_episode=True)
-            texts[key] = text_candidates(answer["start_s"], answer["end_s"])
+            texts[key] = reader_candidates(answer)
     # A case file gone from disk (replaced since the baseline was dumped) is read without credit text.
     summary: dict = {"cases": len(results), "files_found": sum(1 for p in found.values() if p),
                      "files_on_disk": len(texts)}  # fmt: skip
