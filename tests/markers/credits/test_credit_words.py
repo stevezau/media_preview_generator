@@ -187,3 +187,13 @@ class TestBilling:
 
     def test_cards_are_told_apart_by_their_uncommon_words(self) -> None:
         assert credit_words.billed_words(["AND PEELE"]) & credit_words.billed_words(["KEYAND PEELE"]) == {"peele"}
+
+
+@pytest.mark.parametrize("line", ["casting was doomed", "Why the director is leaving", "Who has the music"])
+def test_a_role_word_in_a_sentence_is_no_role(line: str) -> None:
+    assert credit_words.roles_in([line]) == ()
+
+
+@pytest.mark.parametrize("line", ["Casting by", "Director of Photography", "Original music by"])
+def test_a_role_line_still_reads_its_role(line: str) -> None:
+    assert credit_words.roles_in([line])

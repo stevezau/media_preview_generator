@@ -42,7 +42,9 @@ KINDS = ("movie", "episode")
 class SectionsReader(Protocol):
     """What the command needs of ``CreditsTextCache``."""
 
-    def result(self, path: str, *, is_episode: bool) -> dict: ...
+    def result(
+        self, path: str, *, is_episode: bool, server_sections: Sequence[tuple[float, float | None]] = ()
+    ) -> dict: ...
 
 
 def _row_summary(verdicts: Sequence[SectionsVerdict]) -> dict[str, Any]:
@@ -97,7 +99,7 @@ def run_credits_sections(
         kind = "movie" if entry.kind == "movie" else "episode"
         duration_ms = probe(path).duration_ms or 0
         markers = baseline.get(path, [])
-        result = cache.result(path, is_episode=kind == "episode")
+        result = cache.result(path, is_episode=kind == "episode", server_sections=credits_sections(markers))
         candidates = reader_candidates(result) + server_candidates(markers, MarkerType.CREDITS)
         spans: dict[str, tuple[Span, ...]] = {"plex": credits_sections(markers), "text": _text_spans(result)}
         reasons: dict[str, str] = {}

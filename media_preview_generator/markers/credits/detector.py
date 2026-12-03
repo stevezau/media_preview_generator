@@ -34,7 +34,7 @@ from ..decide import (
 )
 from ..freeze import Freeze
 from ..job_log import clock
-from ..models import Candidate, FileIdentity, MarkerType, Source
+from ..models import SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
 from . import cards, credit_words, frames, rule_j
@@ -135,6 +135,14 @@ SECTION_MAX_STRETCHES = 6
 SECTION_WORDS = 3
 # The roll's start may sit this much after its stretch's first text frame (the fade in before it).
 ROLL_LEAD_S = 5.0
+# A server's credits section the reader's sections don't cover is read at this many frames, spread across it, and kept
+# when their words prove it (:func:`_proven_server_sections`); every read shares one time limit.
+SERVER_SECTION_READS = 5
+# A proven server section starts at its first credit card: the frames between the server's start and the first card
+# read are halved this many times to find it.
+SERVER_START_HALVINGS = 3
+SERVER_SECTIONS_TIMEOUT_S = 60.0
+READING_SERVER_SECTIONS_PHASE = "Checking the server's credits sections…"
 READING_PHASE = "Reading the credits…"
 READING_SECTIONS_PHASE = "Finding the credits sections…"
 REFINING_PHASE = "Refining the credits start…"
@@ -240,6 +248,7 @@ def find_credits(
     read_text: Callable[[np.ndarray], list[list[str]]] | None = None,
     progress_callback: WorkerProgress | None = None,
     online_starts_s: Sequence[float] = (),
+    server_sections_s: Sequence[tuple[float, float | None]] = (),
 ) -> CreditsTextResult:
     """Decode the tail, find the roll, refine its start and, when a scene follows it, its end.
 
@@ -329,6 +338,9 @@ def find_credits(
             through it (``frames.run_decode``), starting over with the next decode.
         online_starts_s: Where the online sources put the credits start (:func:`online_credits_starts_ms`), in the
             order to read them; empty for none. Only an episode's, inside its tail, are read at.
+        server_sections_s: The servers' own credits sections (start, end or None for the file's end), in seconds; the
+            ones the answer's sections don't cover are read and kept when their words prove them credits
+            (:func:`_proven_server_sections`), the answer's only sections when the tail held no roll. Empty for none.
 
     Returns:
         The start, the end, and the rows they came from, with the scale they were read at.
@@ -372,8 +384,12 @@ def find_credits(
             if at_online_start is not None:
                 found = at_online_start
                 break
-    if read_text is None or found.start_s is None:
+    if read_text is None:
         return found
+    check = functools.partial(_with_server_sections, path, server_sections_s=server_sections_s, decode=decode,
+                              read_text=read_text, show=show, earliest_start_s=earliest_start_s)  # fmt: skip
+    if found.start_s is None:
+        return check(found)
     try:
         found = _past_prose(path, found, decode=decode, read_text=read_text, show=show)
     except (frames.GpuDecodeError, TextDetShuttingDownError):
@@ -385,8 +401,8 @@ def find_credits(
         logger.warning("Kept the credits start of {} at {:.1f} s: reading the card there failed: {}",
                        os.path.basename(path), found.start_s, exc)  # fmt: skip
     try:
-        return _sections(path, found, decode=decode, read_text=read_text, show=show, tail_start_s=tail_start,
-                         earliest_start_s=earliest_start_s)  # fmt: skip
+        found = _sections(path, found, decode=decode, read_text=read_text, show=show, tail_start_s=tail_start,
+                          earliest_start_s=earliest_start_s)  # fmt: skip
     except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
         # The worker's CPU rerun, a mount that stalled and a reader that can't answer are the file's, as in the main
         # read: the sections are asked again, not stored as missing.
@@ -396,6 +412,121 @@ def find_credits(
         # or read again every day.
         logger.warning("Kept the credits of {} without sections: reading them failed: {}", os.path.basename(path), exc)
         return found
+    return check(found)
+
+
+def _with_server_sections(
+    path: str,
+    found: CreditsTextResult,
+    *,
+    server_sections_s: Sequence[tuple[float, float | None]],
+    decode: dict[str, Any],
+    read_text: Callable[[np.ndarray], list[list[str]]],
+    show: Callable[[str], None],
+    earliest_start_s: float | None,
+) -> CreditsTextResult:
+    """``found`` with the servers' credits sections its words prove (:func:`_proven_server_sections`); ``found`` as it
+    was when reading them fails the way the sections' reading may (a timeout, a file no decoder reads)."""
+    if not server_sections_s:
+        return found
+    try:
+        return _proven_server_sections(path, found, server_sections_s, decode=decode, read_text=read_text, show=show,
+                                       earliest_start_s=earliest_start_s)  # fmt: skip
+    except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
+        raise
+    except frames.FrameDecodeError as exc:
+        logger.warning("Kept the credits of {} without the server's sections: reading them failed: {}",
+                       os.path.basename(path), exc)  # fmt: skip
+        return found
+
+
+def _proven_server_sections(
+    path: str,
+    found: CreditsTextResult,
+    server_sections_s: Sequence[tuple[float, float | None]],
+    *,
+    decode: dict[str, Any],
+    read_text: Callable[[np.ndarray], list[list[str]]],
+    show: Callable[[str], None],
+    earliest_start_s: float | None,
+) -> CreditsTextResult:
+    """Add the servers' credits sections that the answer's sections don't touch and whose words prove them credits.
+
+    A server marks every stretch of text at the end as credits, story text too (an epilogue, a sign, a newspaper). Each
+    section the answer doesn't cover, starting no earlier than the decision keeps, is read at ``SERVER_SECTION_READS``
+    frames spread across it and kept when :func:`_prove` proves it, with the server's own start and end. With no
+    roll, the proven sections are the answer, its start the first's.
+
+    Args:
+        path: The media file.
+        found: The answer, with or without a start.
+        server_sections_s: The servers' credits sections, in seconds (end None: the file's end).
+        decode: :func:`find_credits`' decode arguments.
+        read_text: The words on luma planes.
+        show: Shows the step on the worker row.
+        earliest_start_s: The earliest credits start the decision keeps; None for none.
+
+    Returns:
+        ``found``, with the proven sections among its sections.
+    """
+    duration_s = decode["duration_s"]
+    sections = list(found.sections) or ([Section(found.start_s, found.end_s)] if found.start_s is not None else [])
+    reading = _reading_args(decode)
+    freeze = Freeze.of(decode["pause_check"])
+    deadline = freeze.clock() + SERVER_SECTIONS_TIMEOUT_S
+    name = os.path.basename(path)
+
+    @functools.cache
+    def read(at_s: float) -> list[str]:
+        left_s = deadline - freeze.clock()
+        if left_s <= 0:
+            raise frames.DecodeTimeoutError(f"checking the server's credits sections of {name} ran past "
+                                            f"{SERVER_SECTIONS_TIMEOUT_S:g} s")  # fmt: skip
+        show(READING_SERVER_SECTIONS_PHASE)
+        lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text, timeout_s=left_s,
+                                    **reading)  # fmt: skip
+        logger.debug("{}: the server's section frame at {:.1f} s reads {}", name, at_s, lines)
+        return lines
+
+    added: list[Section] = []
+    for start_s, end_s in server_sections_s:
+        stop_s = duration_s if end_s is None else min(end_s, duration_s)
+        if (earliest_start_s is not None and start_s < earliest_start_s) or stop_s - start_s < SERVER_SECTION_READS:
+            continue
+        if any(start_s < (math.inf if s.end_s is None else s.end_s) and s.start_s < stop_s for s in sections):
+            continue
+        step_s = (stop_s - start_s) / (SERVER_SECTION_READS + 1)
+        picks = [start_s + step_s * (k + 1) for k in range(SERVER_SECTION_READS)]
+        proof = _prove(picks, read, SERVER_SECTION_READS)
+        if proof.proven:
+            added.append(Section(_first_card_s(start_s, picks, read), end_s, proof.words))
+    if not added:
+        return found
+    merged = _kept([*sections, *added])
+    logger.debug("{}: credits sections with the server's {}", name, [(s.start_s, s.end_s, s.words) for s in merged])
+    if found.start_s is None:
+        return dataclasses.replace(found, start_s=merged[0].start_s, end_s=merged[0].end_s, sections=tuple(merged))
+    return dataclasses.replace(found, sections=tuple(merged))
+
+
+def _is_card(lines: list[str]) -> bool:
+    return cards.card_kind(lines) is cards.CardKind.CREDIT or cards.is_billing(lines)
+
+
+def _first_card_s(start_s: float, picks: Sequence[float], read: Callable[[float], list[str]]) -> float:
+    """Where a proven server section's first credit card shows: a server starts a section at its first text, which may
+    be a title card, a dedication or the story's last caption. Between the server's start and the first pick holding a
+    card (:func:`_is_card`), the frame halfway is read ``SERVER_START_HALVINGS`` times, keeping the earlier half while
+    it holds one."""
+    first = next((i for i, at_s in enumerate(picks) if _is_card(read(at_s))), len(picks) - 1)
+    before_s, card_s = (start_s if first == 0 else picks[first - 1]), picks[first]
+    for _ in range(SERVER_START_HALVINGS):
+        middle_s = (before_s + card_s) / 2
+        if _is_card(read(middle_s)):
+            card_s = middle_s
+        else:
+            before_s = middle_s
+    return card_s
 
 
 def _read_at_online_start(
@@ -829,15 +960,16 @@ class _Proof:
     first_billing_s: float | None = None
 
 
-def _read_picks(times: Sequence[float]) -> list[float]:
-    """The first, middle and last of a stretch's text frame times (``SECTION_READS`` of them), each once."""
-    if len(times) <= SECTION_READS:
+def _read_picks(times: Sequence[float], reads: int = SECTION_READS) -> list[float]:
+    """``reads`` of a stretch's text frame times spread from its first to its last (the first, middle and last for
+    ``SECTION_READS``), each once."""
+    if len(times) <= reads:
         return list(times)
     last = len(times) - 1
-    return sorted({times[round(last * k / (SECTION_READS - 1))] for k in range(SECTION_READS)})
+    return sorted({times[round(last * k / (reads - 1))] for k in range(reads)})
 
 
-def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof:
+def _prove(times: Sequence[float], read: Callable[[float], list[str]], reads: int = SECTION_READS) -> _Proof:
     """Read a stretch's frames in time order until it is proven a credits section, or every pick is read.
 
     A role word or two name lines are not proof (a documentary's lower third holds both): a stretch is proven by one
@@ -851,7 +983,7 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof
     billed: list[tuple[float, frozenset[str]]] = []
     first_billing: float | None = None
     proven = False
-    for at_s in _read_picks(times):
+    for at_s in _read_picks(times, reads):
         lines = read(at_s)
         # A film's own billing (cast names, "COLUMBIA PICTURES") holds no role: two such cards naming different
         # people prove the stretch. One sign read at two moments names the same thing both times.
@@ -1403,6 +1535,7 @@ def detect_credits_text(
     name = os.path.basename(rec.canonical_path)
     ffmpeg = getattr(ctx.config, "ffmpeg_path", None) or "ffmpeg"
     online_starts_ms = online_credits_starts_ms(rec, ctx)
+    server_sections_ms = server_credits_sections_ms(rec, ctx)
 
     def read(device: str | None, device_path: str | None, threads: int | None) -> CreditsTextResult:
         common: dict[str, Any] = {
@@ -1421,6 +1554,11 @@ def detect_credits_text(
         }
         if online_starts_ms:
             common["online_starts_s"] = [start_ms / 1000.0 for start_ms in online_starts_ms]
+        if server_sections_ms:
+            common["server_sections_s"] = [
+                (start_ms / 1000.0, None if end_ms is None else end_ms / 1000.0)
+                for start_ms, end_ms in server_sections_ms
+            ]
         text_worker = gpu_worker or gpu is not None
         if current_placement() is not None:
             # A remote worker reads on its node, with the node's own text detection; its CPU notes come back here.
@@ -1487,7 +1625,7 @@ def detect_credits_text(
         raise DetectorUnavailableError(str(exc), this_file=True) from exc
     if result.start_s is None:
         logger.debug("No credit roll in the end of {}", os.path.basename(rec.canonical_path))
-        return DetectorAnswer((), _nothing_found_basis(online_starts_ms))
+        return DetectorAnswer((), _nothing_found_basis(online_starts_ms, server_sections_ms))
     chapter_ms = credits_chapter_hint_ms(rec, ctx)
     chapter_label = "" if chapter_ms is None else chapter_origin(result, chapter_ms)
     return DetectorAnswer(_section_candidates(result, chapter_label), _basis(chapter_ms))
@@ -1557,13 +1695,22 @@ def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:
     return chapter_hint(chapter_ms, moves=True, to_ms=None if to_ms == int(round(start_s * 1000)) else to_ms)
 
 
-def _nothing_found_basis(online_starts_ms: Sequence[int]) -> str:
-    """What a "nothing found" is based on (``detector_runs``): the look-back, and the online credits starts the frames
-    were read at again (:func:`_read_at_online_start`), so a file the online sources give a start for later, or another
-    start, is read again (:func:`credits_text_due`)."""
-    if not online_starts_ms:
-        return LOOK_BACK_BASIS
-    return f"{LOOK_BACK_BASIS}; online credits start at {', '.join(f'{ms} ms' for ms in online_starts_ms)}"
+def _nothing_found_basis(
+    online_starts_ms: Sequence[int], server_sections_ms: Sequence[tuple[int, int | None]] = ()
+) -> str:
+    """What a "nothing found" is based on (``detector_runs``): the look-back, the online credits starts the frames were
+    read at again (:func:`_read_at_online_start`) and the servers' credits sections checked
+    (:func:`_proven_server_sections`), so a file the online sources or a server give a start for later, or another
+    one, is read again (:func:`credits_text_due`)."""
+    basis = LOOK_BACK_BASIS
+    if online_starts_ms:
+        basis += f"; online credits start at {', '.join(f'{ms} ms' for ms in online_starts_ms)}"
+    if server_sections_ms:
+        sections = ", ".join(
+            f"{start_ms}-{'' if end_ms is None else end_ms} ms" for start_ms, end_ms in server_sections_ms
+        )
+        basis += f"; server credits sections at {sections}"
+    return basis
 
 
 def _basis(chapter_ms: int | None) -> str:
@@ -1596,6 +1743,33 @@ def credits_chapter_hint_ms(rec: FileRecord, ctx: PipelineContext) -> int | None
         credits_window_ms=window_ms,
         movie_credits_max_from_end_ms=movie_cap_ms,
     )
+
+
+def server_credits_sections_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[tuple[int, int | None], ...]:
+    """The servers' own credits sections for the reader to check (:func:`_proven_server_sections`), in start order.
+
+    Every server credits marker turned on and made for this file (a stale one, made for an earlier file at this path, is
+    left out), starting inside the file; an end at or past the file's end is None.
+
+    Args:
+        rec: The file.
+        ctx: The job's context.
+
+    Returns:
+        ``(start_ms, end_ms)`` pairs, each once; empty for none or a file of unknown length.
+    """
+    if not rec.duration_ms:
+        return ()
+    sections = {
+        (c.start_ms, None if c.end_ms is None or c.end_ms >= rec.duration_ms else c.end_ms)
+        for c in ctx.store.get_evidence(rec.id)
+        if c.type is MarkerType.CREDITS
+        and c.source in SERVER_SOURCES
+        and not c.stale
+        and ctx.settings.source_enabled(c.source.value)
+        and 0 <= c.start_ms < rec.duration_ms
+    }
+    return tuple(sorted(sections, key=lambda section: section[0]))
 
 
 def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int, ...]:
@@ -1722,7 +1896,8 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     if not stored or found:
         return False
     online_starts_ms = online_credits_starts_ms(rec, ctx)
-    if online_starts_ms and run != _nothing_found_basis(online_starts_ms):
+    server_sections_ms = server_credits_sections_ms(rec, ctx)
+    if (online_starts_ms or server_sections_ms) and run != _nothing_found_basis(online_starts_ms, server_sections_ms):
         return True
     if run is not None and run.startswith(LOOK_BACK_BASIS):
         return False

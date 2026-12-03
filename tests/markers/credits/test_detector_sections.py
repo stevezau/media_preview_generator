@@ -525,3 +525,64 @@ class TestCandidates:
 
 def test_version_is_ten() -> None:
     assert detector.CREDITS_TEXT_VERSION == 10
+
+
+class TestServerSections:
+    def _check(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        words: Callable[[float], list[str]],
+        server: list[tuple[float, float | None]],
+        *,
+        roll_s: float | None = 760.0,
+        earliest_start_s: float | None = None,
+    ) -> tuple[CreditsTextResult, Fake]:
+        fake = Fake(video_of(), words)
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        sections = () if roll_s is None else (detector.Section(roll_s, None, ("cast",)),)
+        found = CreditsTextResult(roll_s, None, (), (), (), sections=sections)
+        result = detector._proven_server_sections(
+            "/media/Movie.mkv", found, server, decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=earliest_start_s,
+        )  # fmt: skip
+        return result, fake
+
+    def test_a_server_section_its_words_prove_is_added_with_the_servers_end(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result, _ = self._check(monkeypatch, spoken((600, 660, DARK_ROLE)), [(600.0, 660.0), (765.0, None)])
+
+        assert [(s.start_s, s.end_s) for s in result.sections] == [(601.25, 660.0), (760.0, None)]
+        assert result.start_s == 760.0
+
+    def test_a_section_starting_on_a_title_card_starts_at_its_first_credit(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        words = spoken((600, 621, ["the GOOD", "WIFE"]), (621, 660, DARK_ROLE))
+        result, _ = self._check(monkeypatch, words, [(600.0, 660.0)])
+
+        assert 621.0 <= result.sections[0].start_s <= 622.5
+
+    def test_a_server_section_of_story_text_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
+        result, _ = self._check(monkeypatch, spoken((600, 660, epilogue)), [(600.0, 660.0)])
+
+        assert [s.start_s for s in result.sections] == [760.0]
+
+    def test_a_section_the_answer_covers_is_not_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, fake = self._check(monkeypatch, spoken(), [(700.0, 800.0)])
+
+        assert fake.reads == []
+
+    def test_with_no_roll_the_proven_sections_are_the_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        names = spoken((900, 930, ["SIR JOHN GIELGUD"]), (930, 960, ["TREVOR HOWARD"]))
+        result, fake = self._check(monkeypatch, names, [(900.0, None)], roll_s=None)
+
+        assert result.start_s == result.sections[0].start_s
+        assert 900.0 <= result.start_s <= 902.5 and result.sections[0].end_s is None
+        assert len(fake.reads) <= detector.SERVER_SECTION_READS
+
+    def test_nothing_before_the_earliest_start_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _, fake = self._check(monkeypatch, spoken((600, 660, DARK_ROLE)), [(600.0, 660.0)], earliest_start_s=650.0)
+
+        assert fake.reads == []

@@ -603,7 +603,14 @@ class CreditsTextCache:
         self.detector_digest = detector_digest()
         self.gpu_fallbacks: set[str] = set()
 
-    def _find(self, path: str, *, is_episode: bool, gpu: str | None) -> CreditsTextResult:
+    def _find(
+        self,
+        path: str,
+        *,
+        is_episode: bool,
+        gpu: str | None,
+        server_sections: Sequence[tuple[float, float | None]] = (),
+    ) -> CreditsTextResult:
         serving = self._decodes.serving() if self._decodes is not None else contextlib.nullcontext()
         with serving:
             duration_ms = self._probe(path).duration_ms
@@ -611,14 +618,19 @@ class CreditsTextCache:
                 path, duration_ms=duration_ms, is_episode=is_episode, ffmpeg=self._ffmpeg,
                 detect_boxes=self._detect_boxes, gpu=gpu, gpu_device_path=self._gpu_device if gpu else None,
                 earliest_start_s=_earliest_start_s(duration_ms, is_episode=is_episode), read_text=self._read_text,
+                server_sections_s=server_sections,
             )  # fmt: skip
 
-    def result(self, path: str, *, is_episode: bool) -> dict:
+    def result(
+        self, path: str, *, is_episode: bool, server_sections: Sequence[tuple[float, float | None]] = ()
+    ) -> dict:
         """The app's own answer for one file.
 
         Args:
             path: The media file (only read).
             is_episode: The file is a TV episode (a 450 s tail, T-R4).
+            server_sections: The server's credits sections the reader checks (``find_credits``' ``server_sections_s``),
+                part of the cache key.
 
         Returns:
             ``{"start_s", "end_s", "key", "fine", "end", "overlays", "scale", "runs"}`` (from the cache when this
@@ -637,6 +649,8 @@ class CreditsTextCache:
             f"{path}|{st.st_size}|{st.st_mtime_ns}|{CREDITS_TEXT_VERSION}|{self.detector_digest}|{self._build}|"
             f"{self._decode}|{device}|{backend}|{is_episode}"
         )
+        if server_sections:
+            key += f"|{[list(section) for section in server_sections]}"
         cached = self._root / (hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest() + ".json")
         fell_back = cached.with_suffix(".cpu")
         if cached.exists():
@@ -645,12 +659,12 @@ class CreditsTextCache:
             return json.loads(cached.read_text())
         gpu = "NVIDIA" if self._decode == "gpu" else None
         try:
-            found = self._find(path, is_episode=is_episode, gpu=gpu)
+            found = self._find(path, is_episode=is_episode, gpu=gpu, server_sections=server_sections)
         except GpuDecodeError as exc:
             logger.warning(
                 "{} wouldn't decode on the GPU, reading it on the CPU as a worker does: {}", _name(path), exc
             )
-            found = self._find(path, is_episode=is_episode, gpu=None)
+            found = self._find(path, is_episode=is_episode, gpu=None, server_sections=server_sections)
             fell_back.write_text("")
             self.gpu_fallbacks.add(_name(path))
         data = {"start_s": found.start_s, "end_s": found.end_s, "key": rows_to_json(found.key_rows),

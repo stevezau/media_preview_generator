@@ -65,6 +65,11 @@ NAME_WORDS = (2, 4)
 _NAME_CHARS = re.compile(r"(?:[^\W\d_]|[ '.-])+")
 NAME_MAX_CHARS = 40
 _WORD = re.compile(r"[^\W\d_][\w'.-]*")
+# Words a sentence holds and a credit line never does: a role word on a line with one is a headline or a caption
+# ("Why Taylor Frankie Paul's" over "casting was doomed").
+SENTENCE_LINE_WORDS: frozenset[str] = frozenset({
+    "was", "were", "is", "are", "has", "have", "had", "will", "would", "did", "does", "why", "how", "what", "who",
+})  # fmt: skip
 
 
 def _plain(text: str) -> str:
@@ -98,11 +103,14 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
         lines: The card's lines as read.
 
     Returns:
-        The vocabulary entries matched (``ROLE_WORDS``), whole words only.
+        The vocabulary entries matched (``ROLE_WORDS``), whole words only; none on a line holding a sentence's word
+        (``SENTENCE_LINE_WORDS``).
     """
     found: list[str] = []
     for line in lines:
         words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
+        if SENTENCE_LINE_WORDS.intersection(word.lower() for word in words):
+            continue
         fuzzy = len(words) <= FUZZY_LINE_MAX_WORDS
         for role, tokens in _ROLE_TOKENS:
             if role in found:

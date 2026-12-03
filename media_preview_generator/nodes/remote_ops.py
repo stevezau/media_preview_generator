@@ -515,6 +515,7 @@ def find_credits(
     gpu_worker: bool = False,
     on_cpu: Callable[[str], None] | None = None,
     online_starts_s: Sequence[float] = (),
+    server_sections_s: Sequence[tuple[float, float | None]] = (),
 ) -> CreditsTextResult:
     """``markers.credits.detector.find_credits`` on the node, with the node's own text-detection pool.
 
@@ -543,6 +544,10 @@ def find_credits(
     }
     if online_starts_s:
         params["online_starts_s"] = [float(start_s) for start_s in online_starts_s]
+    if server_sections_s:
+        params["server_sections_s"] = [
+            [float(start_s), None if end_s is None else float(end_s)] for start_s, end_s in server_sections_s
+        ]
     try:
         result = run_on_node(
             protocol.OP_CREDITS_FIND,
