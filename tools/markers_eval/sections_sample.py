@@ -155,8 +155,8 @@ def sample_files(
         sizes: Files per group, in the order the groups take them.
 
     Returns:
-        The picks. Each group alternates ``dev`` and ``held`` in draw order, so the halves differ by at most one file
-        per group. ``episodes_disagree`` draws the :data:`REGRESSION_SERIES` first.
+        The picks. Each group but ``episodes_disagree`` is half films; the group's films then episodes alternate ``dev``
+        and ``held``, so the halves differ by at most one file per group and kind. ``episodes_disagree`` draws the :data:`REGRESSION_SERIES` first.
     """
     rng = random.Random(seed)
     taken: set[str] = set()
@@ -166,7 +166,17 @@ def sample_files(
         rng.shuffle(pool)
         if group == "episodes_disagree":
             pool.sort(key=lambda r: not any(series in r.path for series in REGRESSION_SERIES))
-        for index, row in enumerate(pool[:size]):
+            draws = [pool[:size]]
+        else:
+            # Films and episodes are gated apart, and episodes outnumber films about ten to one in a library: half of
+            # each group is films, so neither kind's gate rests on a handful of files.
+            all_films = [r for r in pool if r.is_movie]
+            films = all_films[: (size + 1) // 2]
+            episodes = [r for r in pool if not r.is_movie][: size - len(films)]
+            # A kind too short for its half leaves the rest to the other.
+            films += all_films[len(films) : len(films) + size - len(films) - len(episodes)]
+            draws = [films, episodes]
+        for index, row in enumerate(row for draw in draws for row in draw):
             taken.add(row.path)
             picks.append(Pick(group, "dev" if index % 2 == 0 else "held", row))
     return picks

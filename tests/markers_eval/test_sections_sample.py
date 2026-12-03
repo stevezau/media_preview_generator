@@ -89,6 +89,17 @@ def test_sample_is_seeded_and_split_evenly(rows):
     assert len({p.row.path for p in first}) == len(first)
 
 
+def test_groups_are_half_films_when_both_kinds_qualify(rows):
+    picks = ss.sample_files(rows, seed=449, sizes={"plex_earlier_long": 11})
+    assert Counter(p.row.is_movie for p in picks) == {True: 6, False: 5}
+
+
+def test_a_short_kind_leaves_its_share_to_the_other(rows):
+    # 30 films and 20 episodes qualify: the episodes' missing 5 go to films.
+    picks = ss.sample_files(rows, seed=449, sizes={"plex_earlier_long": 50})
+    assert Counter(p.row.is_movie for p in picks) == {True: 30, False: 20}
+
+
 def test_episodes_disagree_draws_the_regression_series_first(rows):
     picks = ss.sample_files(rows, seed=449, sizes={"episodes_disagree": 10})
     assert all("Accused (2020)" in p.row.path for p in picks)
