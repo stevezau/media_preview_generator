@@ -40,6 +40,17 @@ ROLE_WORDS: tuple[str, ...] = (
 FUZZY_MIN_LETTERS = 6
 # Roles matched exactly even when long: one edit turns "Camera 2" (a live shot's label) into "kamera".
 EXACT_ONLY: frozenset[str] = frozenset({"kamera"})
+# Everyday English words one letter from a role word: read on a sign or a caption they are what they say, never a
+# misread role ("STARTING WEIGHT" on a weigh-in board is not "starring"). From a dictionary pass over ROLE_WORDS; forms
+# of a role itself ("composed", "designed", "producer") are left out and still match.
+NOT_MISREADS: frozenset[str] = frozenset({
+    "starting", "starving", "stirring", "scarring", "sparring", "starling", "basting", "canting", "carting", "cashing",
+    "catting", "costing", "fasting", "hasting", "lasting", "pasting", "tasting", "wasting", "capering", "watering",
+    "cheated", "creaked", "creamed", "creased", "creates", "crested", "treated", "resign", "exited", "affects", "filled",
+    "firmed", "locution", "vocation", "tanager", "spacial", "deserved", "reserves", "bights", "eights", "fights",
+    "lights", "nights", "sights", "tights", "wights", "shunts", "stents", "stints", "shanks", "thinks", "thunks",
+    "britten", "tamera", "gaffed", "gaffes", "managed", "manages", "musics", "product",
+})  # fmt: skip
 # A name line: this many capitalised words, in at most this many characters, with letters, spaces, apostrophes, full
 # stops and hyphens only: a digit, a bracket, a comma or a bar is a caption's ("DAVID GRUSCH" is a name, "JUNIOR |
 # QUARTERBACK" and "National Reconnaissance Office, 2019-21" are lower thirds).
@@ -59,7 +70,7 @@ def _same_word(read: str, role: str) -> bool:
     """Whether a word read off a card is a role's word: equal, or for a long word one letter misread."""
     if read == role:
         return True
-    if len(role) < FUZZY_MIN_LETTERS or role in EXACT_ONLY or len(read) != len(role):
+    if len(role) < FUZZY_MIN_LETTERS or role in EXACT_ONLY or read in NOT_MISREADS or len(read) != len(role):
         return False
     return sum(a != b for a, b in zip(read, role, strict=True)) == 1
 

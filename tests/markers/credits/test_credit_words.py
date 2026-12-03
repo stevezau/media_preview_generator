@@ -61,6 +61,15 @@ class TestRoles:
         assert not credit_words.has_role(["Camera 2"])
         assert not credit_words.has_role(["LIVE", "Camera 2"])
 
+    def test_everyday_words_one_letter_from_a_role_are_not_misreads(self) -> None:
+        # A weigh-in board ("STARTING WEIGHT") and a marquee ("FRIDAY NIGHTS") say what they say.
+        assert not credit_words.has_role(["STARTING WEIGHT", "CURRENT WEIGHT"])
+        assert not credit_words.has_role(["FRIDAY NIGHTS"])
+        # Misreads seen on real credits still match, and so do a role's own forms.
+        assert credit_words.has_role(["PRADUCER"])
+        assert credit_words.has_role(["Superuisor"])
+        assert credit_words.has_role(["Composed by"])
+
     def test_only_whole_words_count(self) -> None:
         assert not credit_words.has_role(["Forecast"])
         assert not credit_words.has_role(["Castle Black"])
