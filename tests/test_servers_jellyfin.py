@@ -1280,6 +1280,50 @@ class TestTriggerRefresh:
             assert req.call_args_list[2].args == ("POST", "/Library/Refresh")
 
 
+class TestRefreshIfFileChanged:
+    """Jellyfin deletes an item's trickplay on its first refresh after the file changes; the plugin runs it first."""
+
+    PATH = "/media/Movies/Foo (2024)/Foo (2024).mkv"
+
+    def test_asks_the_plugin_with_the_quoted_id_and_a_long_timeout(self, jelly):
+        resp = MagicMock(status_code=200)
+        resp.json.return_value = {"refreshed": False}
+        with patch.object(JellyfinServer, "_request", return_value=resp) as req:
+            jelly.refresh_if_file_changed("../System/Restart?x=", self.PATH)
+
+        req.assert_called_once()
+        assert req.call_args.args == ("POST", "/MediaPreviewBridge/RefreshIfChanged/..%2FSystem%2FRestart%3Fx%3D")
+        assert req.call_args.kwargs["timeout"] >= 60
+
+    def test_logs_when_jellyfin_re_read_the_file(self, jelly, loguru_caplog):
+        resp = MagicMock(status_code=200)
+        resp.json.return_value = {"refreshed": True}
+        with patch.object(JellyfinServer, "_request", return_value=resp):
+            jelly.refresh_if_file_changed("42", self.PATH)
+
+        infos = [r.getMessage() for r in loguru_caplog.records if r.levelname == "INFO"]
+        assert infos == [
+            f"{jelly.name} hadn't re-read {self.PATH} since it changed; it did so before the new preview was saved"
+        ]
+
+    @pytest.mark.parametrize(
+        "status, body",
+        [(200, {"refreshed": False}), (404, {}), (500, {})],
+        ids=["unchanged", "older-plugin-or-no-plugin", "server-error"],
+    )
+    def test_says_nothing_at_info_otherwise(self, jelly, loguru_caplog, status, body):
+        resp = MagicMock(status_code=status)
+        resp.json.return_value = body
+        with patch.object(JellyfinServer, "_request", return_value=resp):
+            jelly.refresh_if_file_changed("42", self.PATH)
+
+        assert not [r for r in loguru_caplog.records if r.levelname != "DEBUG"]
+
+    def test_a_failed_call_does_not_stop_the_publish(self, jelly):
+        with patch.object(JellyfinServer, "_request", side_effect=requests.ConnectionError("refused")):
+            jelly.refresh_if_file_changed("42", self.PATH)
+
+
 class TestParseWebhook:
     def test_itemadded_event(self, jelly):
         payload = {

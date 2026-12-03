@@ -697,3 +697,63 @@ class TestPendingRegistrationCountsAsPublished:
         assert PublisherStatus.SKIPPED_OUTPUT_EXISTS not in _PUBLISHED_LIKE_STATUSES
         assert PublisherStatus.SKIPPED_NOT_INDEXED not in _PUBLISHED_LIKE_STATUSES
         assert PublisherStatus.FAILED not in _PUBLISHED_LIKE_STATUSES
+
+
+# ---------------------------------------------------------------------------
+# Jellyfin re-reads a changed file before new tiles are written
+# ---------------------------------------------------------------------------
+
+
+class TestRefreshIfFileChangedBeforePublish:
+    """Jellyfin's first refresh after a file changes deletes its trickplay, so it must run before the tiles land."""
+
+    def test_jellyfin_with_item_id_is_asked_before_the_tiles_are_written(self, tmp_path):
+        jelly = _jelly()
+        adapter = _adapter()
+        order = MagicMock()
+
+        with (
+            patch.object(JellyfinServer, "refresh_if_file_changed", order.catch_up),
+            patch.object(JellyfinServer, "trigger_refresh", order.refresh),
+        ):
+            adapter.publish.side_effect = order.publish
+            outcome = _publish_one(jelly, adapter, _bundle(tmp_path), item_id="42", skip_if_exists=False)
+
+        assert outcome.status is PublisherStatus.PUBLISHED
+        assert [c[0] for c in order.mock_calls] == ["catch_up", "publish", "refresh"]
+        assert order.catch_up.call_args.args == ("42", str(tmp_path / "Movie.mkv"))
+
+    def test_jellyfin_without_item_id_is_not_asked(self, tmp_path):
+        from media_preview_generator.processing import multi_server as ms
+
+        with (
+            patch.object(ms, "_jellyfin_plugin_cached_installed", return_value=True),
+            patch.object(JellyfinServer, "refresh_if_file_changed") as catch_up,
+            patch.object(JellyfinServer, "trigger_refresh"),
+        ):
+            _publish_one(_jelly(), _adapter(), _bundle(tmp_path), item_id=None, skip_if_exists=False)
+
+        catch_up.assert_not_called()
+
+    def test_nothing_is_asked_when_the_existing_preview_is_kept(self, tmp_path):
+        out = tmp_path / "Movie.trickplay" / "320 - 10x10" / "0.jpg"
+        out.parent.mkdir(parents=True)
+        out.write_bytes(b"\xff\xd8\xff")
+        adapter = _adapter()
+        adapter.compute_output_paths.return_value = [out]
+
+        with (
+            patch("media_preview_generator.processing.multi_server.outputs_fresh_for_source", return_value=True),
+            patch.object(JellyfinServer, "refresh_if_file_changed") as catch_up,
+            patch.object(JellyfinServer, "trigger_refresh"),
+        ):
+            outcome = _publish_one(_jelly(), adapter, _bundle(tmp_path), item_id="42", skip_if_exists=True)
+
+        assert outcome.status is PublisherStatus.SKIPPED_OUTPUT_EXISTS
+        catch_up.assert_not_called()
+
+    def test_emby_and_plex_inherit_the_no_op(self):
+        from media_preview_generator.servers.base import MediaServer
+
+        assert EmbyServer.refresh_if_file_changed is MediaServer.refresh_if_file_changed
+        assert PlexServer.refresh_if_file_changed is MediaServer.refresh_if_file_changed
