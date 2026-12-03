@@ -406,7 +406,7 @@ def _get_vulkan_info() -> dict:
     # Pure-NVIDIA takes precedence over dri_mapped: mounting /dev/dri on
     # a host with no Mesa-capable GPU does nothing on its own, so we
     # never send these users down the /dev/dri path. Instead, dispatch
-    # into one of five sub-cases (A1/A1b/A2/A3/A4) based on what
+    # into one of six sub-cases (WSL2/A1/A1b/A2/A3/A4) based on what
     # _diagnose_vulkan_environment() tells us is actually broken, so the
     # warning names the specific fix and the user can act on it.
     if has_nvidia and not has_mesa_vendor:
