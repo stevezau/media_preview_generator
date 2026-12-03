@@ -47,3 +47,12 @@ def test_credits_on_the_first_frame_and_wrong_frame_counts_go_to_review():
     times = strip_times(5000.0, 5010.0, 6000.0)
     assert build_truth(6_000_000, plex, 5_010_000, _labels(["credits"], [], "C" * len(times)))[0] is None
     assert build_truth(6_000_000, plex, 5_010_000, _labels(["credits"], [], "SC"))[0] is None
+
+
+def test_credits_open_at_the_strip_end_with_a_later_plex_section_go_to_review():
+    duration = 6_000_000
+    plex = [(5_000_000, 5_020_000), (5_300_000, None)]
+    times = strip_times(5000.0, 5010.0, duration / 1000)
+    tiles = "S" * 14 + "C" * (len(times) - 14)
+    found, why = build_truth(duration, plex, 5_010_000, _labels(["story", "credits"], ["scene"], tiles))
+    assert found is None and "gap before Plex's next section" in why

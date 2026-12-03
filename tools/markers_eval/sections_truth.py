@@ -138,6 +138,8 @@ def build_truth(
         if holding is not None:
             later.remove(holding)
             last_end = None if holding[1] is None else holding[1] / 1000
+        elif any(start > window_end_ms for start, _end in later):
+            return None, "credits run past the strip into a gap before Plex's next section"
     out.append((last_start, last_end))
     out += [(start / 1000, None if end is None else end / 1000) for start, end in later if start > window_end_ms]
     if out[-1][1] is not None and out[-1][1] * 1000 >= duration_ms - 2_000:
