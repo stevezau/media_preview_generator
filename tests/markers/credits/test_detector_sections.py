@@ -385,6 +385,26 @@ class TestSections:
         assert any(697 <= at < 707 for at in fake.reads), fake.reads
         assert 697.0 <= result.start_s <= 699.0
 
+    def test_a_sign_of_two_name_lines_never_moves_the_roll_back(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((680, 700, (2, 120.0)), (700, 1000, (3, 10.0)))
+        words = spoken((680, 700, ["ADVENT CALENDARS", "PREVIOUSLY USED"]),
+                       (700, 1000, ["Executive Producer", "AL JEAN"]))  # fmt: skip
+
+        result, fake = run(monkeypatch, video, words, roll_s=702.0)
+
+        assert any(680 <= at < 700 for at in fake.reads)
+        assert result.start_s == 702.0
+
+    def test_the_rolls_own_first_card_keeps_the_rolls_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Text just before the roll's first card that reads as nothing: the walk back would step over it.
+        video = video_of((690, 696, (3, 10.0)), (696, 712, (3, 10.0)))
+        words = spoken((696, 712, ["Executive Producer", "AL JEAN"]))
+
+        result, fake = run(monkeypatch, video, words, roll_s=701.0)
+
+        assert any(696 <= at < 701 for at in fake.reads), fake.reads
+        assert result.start_s == 701.0
+
     def test_a_start_moved_past_prose_never_moves_back_over_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((640, 1000, (2, 10.0)))
         words = spoken((640, 700, DARK_ROLE), (700, 1000, ["Cast"]))

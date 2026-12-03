@@ -815,7 +815,7 @@ class _Proof:
     """What a stretch's read frames showed.
 
     Attributes:
-        first_credit_s: The earliest read frame that was a credit card (None when none was).
+        first_credit_s: The earliest read frame that was a credit card holding a role (None when none was).
         proven: A card with a role over a name, or ``SECTION_CREDIT_CARDS`` different cards holding a role.
         words: The roles found, then the names, at most ``SECTION_WORDS``.
     """
@@ -849,7 +849,9 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof
         lines = read(at_s)
         if cards.card_kind(lines) is not cards.CardKind.CREDIT:
             continue
-        if first_credit is None:
+        # A section starts at a card holding a role: two name lines alone are as often a sign ("ADVENT CALENDARS",
+        # "PREVIOUSLY USED").
+        if first_credit is None and credit_words.has_role(lines):
             first_credit = at_s
         roles.extend(role for role in credit_words.roles_in(lines) if role not in roles)
         names.extend(name for name in credit_words.names_in(lines) if name not in names)
@@ -957,8 +959,9 @@ def _sections(
         start_s = roll_start
         card_s = proof.first_credit_s
         # A roll's start moves earlier only to an earlier credit card of its stretch, never back over the prose the
-        # start was moved past (``prose_start_s``).
-        if not has_roll or (card_s is not None and card_s < roll_start and found.prose_start_s is None):
+        # start was moved past (``prose_start_s``). A card within ``ROLL_LEAD_S`` of the roll is the roll's own first
+        # card, whose start the roll's refine already found.
+        if not has_roll or (card_s is not None and card_s < roll_start - ROLL_LEAD_S and found.prose_start_s is None):
             start_s = _section_start(rows, first, last, cast(float, card_s), one_fps)
             # The walk back steps over any text close enough; an epilogue card just before the credits is no card of
             # theirs, so a walk that lands on a sentence starts at the credit card instead.
