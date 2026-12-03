@@ -51,6 +51,8 @@ SERVER_SOURCES: frozenset[Source] = frozenset({Source.SERVER_MARKERS, Source.SER
 STALE_SERVER_MARKERS_DETAIL = (
     "Made for an earlier file at this path (the file was replaced since); not a second opinion"
 )
+# The evidence detail of the credits reader's roll candidate (``Candidate.credit_roll``): how the flag is stored.
+CREDITS_ROLL_DETAIL = "The credit roll: the last credits section the reader found"
 
 
 @dataclass(frozen=True)
@@ -73,6 +75,9 @@ class Candidate:
         stale: For a server's own marker: it was made for an earlier file at this path (Plex keeps an item's markers
             when its file is replaced). ``decide`` drops it on entry, so it confirms, decides and shortens nothing,
             as an unusable server answer doesn't; stored with :data:`STALE_SERVER_MARKERS_DETAIL` as its detail.
+        credit_roll: For the credits reader's candidates: this one holds the credit roll (its other candidates are
+            sections read before it). The origin can't say it (a chapter label, or no words); stored with
+            :data:`CREDITS_ROLL_DETAIL` as its detail.
     """
 
     type: MarkerType
@@ -83,6 +88,7 @@ class Candidate:
     origin: str = ""
     copied_from: str = ""
     stale: bool = False
+    credit_roll: bool = False
 
 
 @dataclass(frozen=True)

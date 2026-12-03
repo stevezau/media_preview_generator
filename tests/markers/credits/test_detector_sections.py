@@ -273,7 +273,7 @@ class TestCandidates:
 
         assert found == (
             Candidate(MarkerType.CREDITS, 600_000, 680_000, Source.CREDITS_TEXT, origin="directed by, cast"),
-            Candidate(MarkerType.CREDITS, 760_000, None, Source.CREDITS_TEXT, origin="cast"),
+            Candidate(MarkerType.CREDITS, 760_000, None, Source.CREDITS_TEXT, origin="cast", credit_roll=True),
         )
 
     def test_the_chapter_label_goes_on_the_section_holding_the_roll_only(self) -> None:
@@ -288,7 +288,9 @@ class TestCandidates:
 
         found = detector._section_candidates(result, "")
 
-        assert found == (Candidate(MarkerType.CREDITS, 760_000, None, Source.CREDITS_TEXT, origin=""),)
+        assert found == (
+            Candidate(MarkerType.CREDITS, 760_000, None, Source.CREDITS_TEXT, origin="", credit_roll=True),
+        )
 
 
 def test_version_is_ten() -> None:

@@ -83,7 +83,9 @@ class TestWorkerHandOff:
         assert (call["path"], call["duration_ms"], call["is_episode"], call["ffmpeg"], call["gpu"], call["gpu_device_path"]) == (
             media, DUR, True, "/usr/lib/jellyfin-ffmpeg/ffmpeg", "NVIDIA", "cuda:0")  # fmt: skip
         rec = store.get_file(media)
-        assert store.get_evidence(rec.id) == [Candidate(T.CREDITS, 1_290_250, None, Source.CREDITS_TEXT)]
+        assert store.get_evidence(rec.id) == [
+            Candidate(T.CREDITS, 1_290_250, None, Source.CREDITS_TEXT, credit_roll=True)
+        ]
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
         assert out.outcome_key == FileOutcome.PUBLISHED.value  # credit text decides credits alone (rule 6)
 
@@ -98,7 +100,7 @@ class TestWorkerHandOff:
         plex = ready_publisher()
         out, _ = _run(ctx_for(store, media), media, {"plex-1": plex}, stage="process")
         assert store.get_evidence(store.get_file(media).id) == [
-            Candidate(T.CREDITS, 1_200_000, 1_260_000, Source.CREDITS_TEXT)
+            Candidate(T.CREDITS, 1_200_000, 1_260_000, Source.CREDITS_TEXT, credit_roll=True)
         ]
         assert plex.write.call_args.args == (
             "item-plex-1",

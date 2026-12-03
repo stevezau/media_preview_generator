@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from media_preview_generator.markers.decide import (
     SECTIONS_REASON,
     DecisionContext,
     DecisionStatus,
+    chapter_hint,
     decide,
     shortened_by,
     took_start_from_text,
@@ -31,8 +34,8 @@ def credits(src: Source, start_s: float, end_s: float | None = None, origin: str
     return Candidate(T.CREDITS, sec(start_s), None if end_s is None else sec(end_s), src, origin=origin)
 
 
-def text(start_s: float, end_s: float | None, words: str = "Directed by") -> Candidate:
-    return credits(S.CREDITS_TEXT, start_s, end_s, words)
+def text(start_s: float, end_s: float | None, words: str = "Directed by", *, roll: bool = False) -> Candidate:
+    return replace(credits(S.CREDITS_TEXT, start_s, end_s, words), credit_roll=roll)
 
 
 WINTER_SOLDIER_SECTIONS = [(7584.7, 7694.7), (7790.7, 8098.7), (8142.7, None)]
@@ -193,3 +196,62 @@ class TestAnswersWithoutWords:
 
         assert decision.markers[0].start_ms == sec(7700.0)
         assert not decision.reason.startswith("credits:")
+
+
+class TestARollWithoutWords:
+    """The roll is the candidate the reader flags, whatever its origin holds (#449)."""
+
+    def test_wordless_roll_and_one_earlier_section(self):
+        candidates = [
+            credits(S.SKIPDB, 8140.0),
+            text(7790.7, 8098.7, "Directed by"),
+            text(8142.7, None, "", roll=True),
+        ]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert decision.status is DecisionStatus.DECIDED
+        assert spans(decision) == [(sec(7790.7), sec(8098.7)), (sec(8142.7), DUR)]
+
+    def test_wordless_roll_and_two_earlier_sections(self):
+        candidates = [
+            credits(S.SKIPDB, 8140.0),
+            text(7584.7, 7694.7, "Directed by"),
+            text(7790.7, 8098.7, "Cast"),
+            text(8142.7, None, "", roll=True),
+        ]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert decision.status is DecisionStatus.DECIDED
+        assert spans(decision) == [
+            (sec(7584.7), sec(7694.7)),
+            (sec(7790.7), sec(8098.7)),
+            (sec(8142.7), DUR),
+        ]
+
+    def test_chapter_labelled_roll_and_one_earlier_section(self):
+        label = chapter_hint(sec(8142.7), moves=False)
+        candidates = [
+            credits(S.CHAPTERS, 8142.7),
+            text(7790.7, 8098.7, "Cast"),
+            text(8142.7, None, label, roll=True),
+        ]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert decision.status is DecisionStatus.DECIDED
+        assert spans(decision) == [(sec(7790.7), sec(8098.7)), (sec(8142.7), DUR)]
+
+    def test_roll_comes_from_the_flag_not_the_last_section(self):
+        # A post-credits section after the roll: the earlier flagged one is the roll the start rules weigh.
+        candidates = [
+            credits(S.SKIPDB, 7792.0),
+            text(7790.7, 8098.7, "Directed by", roll=True),
+            text(8142.7, None, "Special thanks"),
+        ]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert decision.status is DecisionStatus.DECIDED
+        assert spans(decision) == [(sec(7792.0), sec(8098.7)), (sec(8142.7), DUR)]

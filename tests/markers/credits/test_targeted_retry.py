@@ -376,7 +376,8 @@ class TestDetect:
         _online(ctx, rec, Source.INTRODB, 1_346_000)
         result, _ = self._detect(monkeypatch, ctx, rec, 1351.0)
         assert result == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 1_351_000, None, Source.CREDITS_TEXT),), detector.LOOK_BACK_BASIS
+            (Candidate(MarkerType.CREDITS, 1_351_000, None, Source.CREDITS_TEXT, credit_roll=True),),
+            detector.LOOK_BACK_BASIS,
         )
 
 

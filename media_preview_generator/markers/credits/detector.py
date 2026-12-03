@@ -1390,7 +1390,8 @@ def _section_candidates(result: CreditsTextResult, chapter_label: str) -> tuple[
 
     A candidate's ``origin`` is the words that proved its section (``", ".join(section.words)``, for the job log).
     The section holding the roll carries the credits chapter label instead when the file has a credits chapter
-    (``decide.read_chapter_hint`` reads it back whole), so it is the only candidate the chapter rules read.
+    (``decide.read_chapter_hint`` reads it back whole), so it is the only candidate the chapter rules read. It is
+    also flagged ``credit_roll``: its origin may hold a label or no words, so the flag is how ``decide`` finds the roll.
 
     Args:
         result: The answer, found (``start_s`` not None).
@@ -1407,7 +1408,12 @@ def _section_candidates(result: CreditsTextResult, chapter_label: str) -> tuple[
         end_ms = None if section.end_s is None else int(round(section.end_s * 1000))
         candidates.append(
             Candidate(
-                MarkerType.CREDITS, int(round(section.start_s * 1000)), end_ms, Source.CREDITS_TEXT, origin=origin
+                MarkerType.CREDITS,
+                int(round(section.start_s * 1000)),
+                end_ms,
+                Source.CREDITS_TEXT,
+                origin=origin,
+                credit_roll=holds_roll,
             )
         )
     return tuple(candidates)

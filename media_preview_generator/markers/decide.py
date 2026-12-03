@@ -165,7 +165,6 @@ SHORTENED_NOTE = "shortened to the server's own marker"
 # The credits answer is the reader's sections (:func:`_credit_sections`). It replaces the start rules' reason, so it
 # carries none of their notes (:func:`shortened_by` and :func:`took_start_from_text` read None and False from it).
 SECTIONS_REASON = "credits: {n} sections from credit text"
-ONE_SECTION_REASON = "credits: 1 section from credit text"
 SECTIONS_WORDS_SHOWN = 3
 # The reason of a type no source gave a candidate of (not even one failing sanity): nothing to go on.
 NO_EVIDENCE_REASON = "no evidence"
@@ -1402,20 +1401,31 @@ def _words_of(candidate: Candidate) -> list[str]:
 
 
 def _credit_text_sections(sane: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
-    """The reader's credits sections in time order: its candidates proven by credit words, each with a real span.
-    A credit text answer that names no words is a start like any other and never a section; answers that
-    overlap one another are not a reading to trust, so none is a section."""
-    found = [c for c in sane if c.type is MarkerType.CREDITS and c.source is Source.CREDITS_TEXT and _words_of(c)]
+    """The reader's credits sections in time order, each with a real span.
+
+    When the reader flagged a roll among several candidates, every one is a section (a roll that names no words, or
+    carries the chapter label, is still one). Without the flag (a lone candidate, or an answer stored before it) only
+    candidates credit words proved are sections; the rest are starts like any other. Answers that overlap one another
+    are not a reading to trust, so none is a section.
+    """
+    found = [c for c in sane if c.type is MarkerType.CREDITS and c.source is Source.CREDITS_TEXT]
+    if not (len(found) > 1 and any(c.credit_roll for c in found)):
+        found = [c for c in found if _words_of(c)]
     sections = sorted((c for c in found if resolve_end_ms(c, ctx.duration_ms) > c.start_ms), key=lambda c: c.start_ms)
     if any(nxt.start_ms < resolve_end_ms(c, ctx.duration_ms) for c, nxt in zip(sections, sections[1:], strict=False)):
         return []
     return sections
 
 
+def _roll_of(sections: list[Candidate]) -> Candidate:
+    """The section holding the credit roll: the flagged one, or the last when a stored answer carries no flag."""
+    return next((c for c in sections if c.credit_roll), sections[-1])
+
+
 def _for_the_start_rules(sane: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
     """The credits candidates the start rules weigh, once the reader has read the file.
 
-    The start rules look for one start, so each source supplies one: the reader its roll (its last section; the
+    The start rules look for one start, so each source supplies one: the reader its roll (the section it flags; the
     earlier sections only matter to :func:`_credit_sections`) and each server its first credits marker (a server's
     last section agreeing with an online start is no evidence of where the credits begin when the server has earlier
     sections). Without a reader answer nothing is dropped.
@@ -1423,7 +1433,7 @@ def _for_the_start_rules(sane: list[Candidate], ctx: DecisionContext) -> list[Ca
     sections = _credit_text_sections(sane, ctx)
     if not sections:
         return sane
-    roll = sections[-1]
+    roll = _roll_of(sections)
     section_ids = {id(c) for c in sections}
     first_of_server: dict[tuple[Source, str], int] = {}
     for c in sane:
@@ -1487,7 +1497,7 @@ def _credit_sections(decision: TypeDecision, sane: list[Candidate], ctx: Decisio
     sane_spans = tuple(m for m in spans if _marker_is_sane(m, ctx))
     if not sane_spans or spans_problem(MarkerType.CREDITS, sane_spans) is not None:
         return decision
-    reason = ONE_SECTION_REASON if len(sections) == 1 else SECTIONS_REASON.format(n=len(sections))
+    reason = SECTIONS_REASON.format(n=len(sections))
     if words := _section_words(sections):
         reason += f" ({', '.join(words)})"
     return replace(decision, markers=sane_spans, reason=reason)

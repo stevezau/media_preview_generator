@@ -1765,7 +1765,7 @@ class TestDetect:
         assert detector.detect_credits_text(
             MOVIE, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0", phase_callback=phase.append, cancel_check=cancel
         ) == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT),),
+            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT, credit_roll=True),),
             "steps back to the earliest kept start",
         )
         (call,) = seen
@@ -1834,7 +1834,7 @@ class TestDetect:
     def test_a_scene_after_the_roll_gives_the_candidate_its_end(self, monkeypatch, pool, ctx):
         self._find(monkeypatch, (5690.4996, 5899.0004))
         assert detector.detect_credits_text(MOVIE, ctx=ctx).candidates == (
-            Candidate(MarkerType.CREDITS, 5_690_500, 5_899_000, Source.CREDITS_TEXT),
+            Candidate(MarkerType.CREDITS, 5_690_500, 5_899_000, Source.CREDITS_TEXT, credit_roll=True),
         )
 
     @pytest.mark.parametrize(
@@ -2006,7 +2006,8 @@ class TestDetect:
         answer = detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0",
                                               fallback_callback=flagged.append)  # fmt: skip
         assert answer == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT),), detector.LOOK_BACK_BASIS
+            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT, credit_roll=True),),
+            detector.LOOK_BACK_BASIS,
         )
         assert [c["gpu"] for c in seen] == ["NVIDIA", None]
         assert readable == []  # the file has frames there: nothing to measure
@@ -2025,7 +2026,9 @@ class TestDetect:
         flagged: list[str] = []
         answer = detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0",
                                               fallback_callback=flagged.append)  # fmt: skip
-        assert answer.candidates == (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT),)
+        assert answer.candidates == (
+            Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT, credit_roll=True),
+        )
         assert [c["gpu"] for c in seen] == ["NVIDIA"]
         assert (readable, flagged) == ([], [])
 
@@ -2425,7 +2428,13 @@ class TestDetect:
         assert answer == DetectorAnswer(
             (
                 Candidate(
-                    MarkerType.CREDITS, 5_580_000, None, Source.CREDITS_TEXT, 1.0, chapter_hint(5_650_000, moves=moves)
+                    MarkerType.CREDITS,
+                    5_580_000,
+                    None,
+                    Source.CREDITS_TEXT,
+                    1.0,
+                    chapter_hint(5_650_000, moves=moves),
+                    credit_roll=True,
                 ),
             ),  # fmt: skip
             "steps back to the earliest kept start; credits chapter at 5650000 ms",
@@ -2447,7 +2456,7 @@ class TestDetect:
         assert answer.candidates == (
             Candidate(
                 MarkerType.CREDITS, 5_780_000, None, Source.CREDITS_TEXT, 1.0,
-                chapter_hint(5_650_000, moves=True, to_ms=5_694_000),
+                chapter_hint(5_650_000, moves=True, to_ms=5_694_000), credit_roll=True,
             ),
         )  # fmt: skip
 
@@ -2458,7 +2467,7 @@ class TestDetect:
             detector, "find_credits", lambda path, **kwargs: detector.CreditsTextResult(5580.0, None, (), (), ())
         )
         assert detector.detect_credits_text(rec, ctx=ctx) == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 5_580_000, None, Source.CREDITS_TEXT),),
+            (Candidate(MarkerType.CREDITS, 5_580_000, None, Source.CREDITS_TEXT, credit_roll=True),),
             "steps back to the earliest kept start",
         )
 
@@ -2532,7 +2541,7 @@ class TestDetectOnANode:
                 fallback_callback=notes.append,
             )
         assert answer == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT),),
+            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT, credit_roll=True),),
             "steps back to the earliest kept start",
         )
         ((op, path, params, gpu),) = calls
