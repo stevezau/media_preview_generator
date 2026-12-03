@@ -68,10 +68,11 @@ if TYPE_CHECKING:
 # step after the first can be read (:func:`credits_text_due`).
 # Version 10 answers with every credits section, not only the roll (:func:`_sections`): the part of the tail before the
 # roll is read at ``SECTION_FPS``, stretches of text split by scenes (``rule_j.stretches``) are read for credit words
-# (``credit_words``), and each stretch a role over a name, or two credit cards, proves is a section starting at its first credit card.
+# (``credit_words``), and each stretch a role over a name, or two credit cards, proves is a section starting at its
+# first credit card. Every file whose answer is not locked is read once more at version 10, whoever decided it.
 CREDITS_TEXT_VERSION = 10
-# A stored answer's version is CREDITS_TEXT_VERSION for Automatic (what it has always been, so nothing is decoded again
-# on upgrade) and CREDITS_TEXT_VERSION + window seconds * this for a window the user chose. The smallest window
+# A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
+# for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
 # answer is asked again.
 _WINDOW_VERSION_STEP = 1000
@@ -295,7 +296,9 @@ def find_credits(
     (raised, both readings would run and fail again every day). A card at the start that can't be read keeps the start
     the same way (a GPU failure, a cancel or the app stopping there is the file's too). A file takes up to two readings'
     time and, where its start is on black, the card step's: a 30 s decode and one read, and on prose cards two decodes
-    of the rest of 90 s and a read per card, each decode with the decode limit.
+    of the rest of 90 s and a read per card, each decode with the decode limit. The sections step after them has one
+    limit of its own, ``SECTIONS_TIMEOUT_S``, for the dense decode, every card read and every refine; when it runs out
+    the roll's answer stands without sections.
 
     An episode whose readings find no roll, given the online sources' credits start inside its tail, has its frames
     read again around that start (:func:`_read_at_online_start`): two more readings of a 125 s window at 2 frames a
@@ -1336,8 +1339,9 @@ def detect_credits_text(
         progress_callback: The worker row's progress callback (:func:`find_credits`).
 
     Returns:
-        One candidate (its end None when the roll runs to the end of the file), or none when the tail holds no
-        credit roll ("nothing found"); either way based on :data:`LOOK_BACK_BASIS`.
+        One candidate per credits section (the one holding the roll flagged ``credit_roll``; its end None when it
+        runs to the end of the file), or none when the tail holds no credit roll ("nothing found"); either way based
+        on :data:`LOOK_BACK_BASIS`.
 
     Raises:
         CodecNotSupportedError: The GPU decode failed (not by reading no frames); the worker reruns the file on the
@@ -1692,8 +1696,9 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
 
 def credits_text_spec() -> LocalDetectorSpec:
     """The detector as the pipeline registers it: credits only, on a worker whenever it decodes, answers kept per file
-    identity. It reads files whose credits a chapter decided too (``checks_chapters``): a release's "Credits" chapter
-    is often off the first card, and the decision rules move its start to the roll the frames show.
+    identity. It reads every file whose credits aren't locked, whoever decided them (``reads_every_answer``): only the
+    file's own frames give its sections and first card, and a release's "Credits" chapter is often off the first card.
+    A check read of a decided file that times out or stalls is not asked again at this version (``check_gave_up``).
 
     Returns:
         Its spec.
