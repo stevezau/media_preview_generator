@@ -40,11 +40,11 @@ class TestSpanRules:
         eight = [_m(MarkerType.CREDITS, i * 20, i * 20 + 10) for i in range(8)]
         assert spans_problem(MarkerType.CREDITS, eight) is None
         nine = [*eight, _m(MarkerType.CREDITS, 500, 510)]
-        assert spans_problem(MarkerType.CREDITS, nine) == "credits has more than 8 spans"
+        assert spans_problem(MarkerType.CREDITS, nine) == "credits can have at most 8 sections"
 
     def test_overlap_is_a_problem(self):
         spans = [_m(MarkerType.CREDITS, 0, 10), _m(MarkerType.CREDITS, 5, 20)]
-        assert spans_problem(MarkerType.CREDITS, spans) == "credits spans overlap"
+        assert spans_problem(MarkerType.CREDITS, spans) == "credits sections overlap"
 
     def test_touching_spans_are_fine(self):
         spans = [_m(MarkerType.CREDITS, 0, 10), _m(MarkerType.CREDITS, 10, 20)]
@@ -52,14 +52,18 @@ class TestSpanRules:
 
     def test_two_intros_are_a_problem(self):
         spans = [_m(MarkerType.INTRO, 0, 10), _m(MarkerType.INTRO, 20, 30)]
-        assert spans_problem(MarkerType.INTRO, spans) == "intro has more than 1 spans"
+        assert spans_problem(MarkerType.INTRO, spans) == "intro can have only one section"
 
     def test_a_span_of_another_type_is_a_problem(self):
-        assert spans_problem(MarkerType.CREDITS, [_m(MarkerType.INTRO, 0, 10)]) == "a span of another type"
+        assert (
+            spans_problem(MarkerType.CREDITS, [_m(MarkerType.INTRO, 0, 10)])
+            == "a section of another type is among the credits sections"
+        )
 
     def test_a_span_ending_before_it_starts_is_a_problem(self):
         assert (
-            spans_problem(MarkerType.CREDITS, [_m(MarkerType.CREDITS, 10, 5)]) == "a credits span ends before it starts"
+            spans_problem(MarkerType.CREDITS, [_m(MarkerType.CREDITS, 10, 5)])
+            == "a credits section ends before it starts"
         )
 
     def test_ordered_spans_sorts_by_start(self):

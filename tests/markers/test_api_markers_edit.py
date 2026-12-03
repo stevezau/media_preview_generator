@@ -221,7 +221,7 @@ class TestSeveralSpansOfOneType:
             ],
         )
         assert resp.status_code == 400
-        assert resp.get_json()["error"] == "Couldn't save the markers: credits spans overlap"
+        assert resp.get_json()["error"] == "Couldn't save the markers: credits sections overlap"
         assert T.CREDITS not in get_marker_store().get_locked(known.id)
 
     def test_post_two_intros_is_still_400(self, client, servers, known, episode, published):
@@ -234,7 +234,7 @@ class TestSeveralSpansOfOneType:
             ],
         )
         assert resp.status_code == 400
-        assert resp.get_json()["error"].startswith("Couldn't save the markers: intro has more than 1")
+        assert resp.get_json()["error"] == "Couldn't save the markers: intro can have only one section"
 
 
 class TestSaveStoresAndPublishes:

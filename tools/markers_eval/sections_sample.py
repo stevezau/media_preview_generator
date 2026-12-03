@@ -315,12 +315,21 @@ def strip_times(first_plex_s: float, app_s: float, duration_s: float, frames: in
     return times
 
 
-def _strip(n: int, duration_ms: int, sections: Sequence[Section], app_ms: int, media: str, out_dir: Path) -> None:
+def _strip(
+    n: int,
+    duration_ms: int,
+    sections: Sequence[Section],
+    app_ms: int,
+    media: str,
+    out_dir: Path,
+    times: Sequence[float] | None = None,
+    name: str = "strip",
+) -> None:
     import cv2
     import numpy as np
 
     tiles = []
-    for t in strip_times(sections[0][0] / 1000, app_ms / 1000, duration_ms / 1000):
+    for t in times or strip_times(sections[0][0] / 1000, app_ms / 1000, duration_ms / 1000):
         img = cv2.resize(_frame(media, t), STRIP_TILE)
         cv2.rectangle(img, (0, 0), (STRIP_TILE[0], 18), (0, 0, 0), -1)
         cv2.putText(img, hms(t), (4, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
@@ -328,7 +337,7 @@ def _strip(n: int, duration_ms: int, sections: Sequence[Section], app_ms: int, m
     while len(tiles) % STRIP_COLUMNS:
         tiles.append(np.zeros_like(tiles[0]))
     grid = np.vstack([np.hstack(tiles[i : i + STRIP_COLUMNS]) for i in range(0, len(tiles), STRIP_COLUMNS)])
-    cv2.imwrite(str(out_dir / f"{n:02d}-strip.jpg"), grid, [cv2.IMWRITE_JPEG_QUALITY, 80])
+    cv2.imwrite(str(out_dir / f"{n:02d}-{name}.jpg"), grid, [cv2.IMWRITE_JPEG_QUALITY, 80])
 
 
 STRIP_TILE = (320, 180)
@@ -369,4 +378,17 @@ def cmd_sections_sheets(args) -> int:
 def cmd_sections_strips(args) -> int:
     """``sections-strips``: write one timed strip of frames around the first credits start per file."""
     make_strips(Path(args.sample), Path(args.out_dir))
+    return 0
+
+
+def cmd_sections_detail(args) -> int:
+    """``sections-detail``: one timed strip of a sampled file between two times (``NN-detail.jpg``), for settling a
+    file the labels couldn't."""
+    duration_ms, sections, app_ms, _by, media = read_sample(Path(args.sample))[args.sheet - 1]
+    start, end = args.start, min(args.end, duration_ms / 1000 - 1)
+    step = max(STRIP_MIN_STEP_S, (end - start) / (STRIP_FRAMES - 1))
+    times = [round(start + i * step, 1) for i in range(STRIP_FRAMES) if start + i * step <= end]
+    Path(args.out_dir).mkdir(parents=True, exist_ok=True)
+    _strip(args.sheet, duration_ms, sections, app_ms, media, Path(args.out_dir), times, "detail")
+    print(", ".join(hms(t) for t in times))
     return 0

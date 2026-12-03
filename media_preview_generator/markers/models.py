@@ -115,14 +115,16 @@ def spans_problem(mtype: MarkerType, markers: Sequence[Marker]) -> str | None:
         starts, and not overlapping (touching is fine).
     """
     if any(marker.type is not mtype for marker in markers):
-        return "a span of another type"
+        return f"a section of another type is among the {mtype.value} sections"
     if len(markers) > mtype.max_spans:
-        return f"{mtype.value} has more than {mtype.max_spans} spans"
+        if mtype.max_spans == 1:
+            return f"{mtype.value} can have only one section"
+        return f"{mtype.value} can have at most {mtype.max_spans} sections"
     if any(marker.end_ms <= marker.start_ms for marker in markers):
-        return f"a {mtype.value} span ends before it starts"
+        return f"a {mtype.value} section ends before it starts"
     ordered = ordered_spans(markers)
     if any(after.start_ms < before.end_ms for before, after in zip(ordered, ordered[1:], strict=False)):
-        return f"{mtype.value} spans overlap"
+        return f"{mtype.value} sections overlap"
     return None
 
 

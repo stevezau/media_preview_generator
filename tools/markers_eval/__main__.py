@@ -18,7 +18,13 @@ from .data import evidence_dir, load_v3_results
 from .intros import SPEC_SEASON_STEP, SPEC_V3, DecodedEndPictures, reproduce, season_truth
 from .plex import export_sql
 from .report import DEFAULT_BASELINE, full_report
-from .sections_sample import DEFAULT_SEED, cmd_sections_sample, cmd_sections_sheets, cmd_sections_strips
+from .sections_sample import (
+    DEFAULT_SEED,
+    cmd_sections_detail,
+    cmd_sections_sample,
+    cmd_sections_sheets,
+    cmd_sections_strips,
+)
 from .sections_truth import cmd_sections_truth
 
 
@@ -276,6 +282,13 @@ def main(argv: list[str] | None = None) -> int:
     strips.add_argument("sample")
     strips.add_argument("out_dir")
     strips.set_defaults(func=cmd_sections_strips)
+    detail = sub.add_parser("sections-detail", help="a timed strip of one sampled file between two times")
+    detail.add_argument("sample")
+    detail.add_argument("sheet", type=int)
+    detail.add_argument("start", type=float, help="seconds")
+    detail.add_argument("end", type=float, help="seconds")
+    detail.add_argument("out_dir")
+    detail.set_defaults(func=cmd_sections_detail)
     truth = sub.add_parser("sections-truth", help="the sections truth file from a labelled sample")
     truth.add_argument("--sample", required=True)
     truth.add_argument("--labels", required=True, help="folder of part-*.jsonl, strips-*.jsonl and manual.json")

@@ -188,7 +188,7 @@ def test_two_credits_spans_round_trip(store):
 def test_save_user_markers_rejects_overlap(store):
     rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
     overlapping = [Marker(T.CREDITS, 100, 300, ("user",)), Marker(T.CREDITS, 200, 400, ("user",))]
-    with pytest.raises(ValueError, match="credits spans overlap"):
+    with pytest.raises(ValueError, match="credits sections overlap"):
         store.save_user_markers(rec.id, overlapping, settings_fingerprint="f")
     assert store.get_markers(rec.id) == {}
 
