@@ -241,9 +241,47 @@ def test_nested_chapter_directory_cannot_escape_relocated_media_root(backend, tm
     folder.symlink_to(outside, target_is_directory=True)
     before = rows(backend)
 
-    with pytest.raises(ChapterError, match="missing, invalid, or changed"):
+    with pytest.raises(ChapterError, match="leads outside Plex's Media folder"):
         backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
     assert rows(backend) == before
+
+
+class TestImageRefusalsNameTheCheck:
+    """A refused chapter image says which check failed; one message for all four hid the cause (#451)."""
+
+    def test_replaced_image_says_plex_replaced_it_or_the_folder_differs(self, backend):
+        target = read(backend)
+        folder, revisions = images(backend)
+        Image.new("RGB", (32, 18), "green").save(folder / "chapter1.jpg", "JPEG")
+        before = rows(backend)
+
+        with pytest.raises(ChapterError, match="isn't the image the app wrote") as raised:
+            backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
+        assert "Generate chapter thumbnails" in str(raised.value)
+        assert rows(backend) == before
+
+    def test_unreadable_image_says_permission_denied(self, backend, monkeypatch):
+        target = read(backend)
+        _folder, revisions = images(backend)
+        real_open = Path.open
+
+        def deny(self, *args, **kwargs):
+            if self.name == "chapter1.jpg":
+                raise PermissionError(13, "Permission denied")
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", deny)
+        with pytest.raises(ChapterError, match="can't read chapter 1 image .*permission denied"):
+            backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
+
+    def test_non_jpeg_with_matching_hash_says_not_a_jpeg(self, backend):
+        target = read(backend)
+        folder, revisions = images(backend)
+        Image.new("RGB", (32, 18), "red").save(folder / "chapter1.jpg", "PNG")
+        revisions[1] = hashlib.sha256((folder / "chapter1.jpg").read_bytes()).hexdigest()
+
+        with pytest.raises(ChapterError, match="isn't a JPEG the node can read"):
+            backend.register(target, revisions, VERSION, deadline=time.monotonic() + 3)
 
 
 def test_readiness_explains_missing_media_symlink_mount(backend, tmp_path):
@@ -878,3 +916,23 @@ class TestThroughANodeTheAppsFolderMustBeThisPlexs:
 
         backend, machine, _version, _plex = self._context(self._folder(tmp_path, prefs_machine), monkeypatch)
         assert isinstance(backend, AgentClient) and machine == MACHINE
+
+
+def test_node_logs_why_it_refused_a_registration(backend, monkeypatch, loguru_caplog):
+    """The node's own log names a refused registration's reason, so a node log alone can answer a report (#451)."""
+    client = _role_client(backend, monkeypatch)
+    headers = {"Authorization": "Bearer synthetic-key", "X-Marker-Agent-Protocol": "1"}
+    body = {"machine_identifier": MACHINE, "pms_version": VERSION, "deadline_s": 3, "source_path": SOURCE}
+    snapshot = client.post("/v1/chapters/read", json=body, headers=headers).json["result"]["target"]
+    folder, revisions = images(backend)
+    Image.new("RGB", (32, 18), "green").save(folder / "chapter1.jpg", "JPEG")
+    body.update(target=snapshot, revisions=[{"index": i, "sha256": sha} for i, sha in revisions.items()])
+
+    with loguru_caplog.at_level("INFO"):
+        assert client.post("/v1/chapters/register", json=body, headers=headers).status_code == 409
+    assert any(
+        r.levelname == "WARNING"
+        and "Chapter thumbnails not registered" in r.getMessage()
+        and "isn't the image the app wrote" in r.getMessage()
+        for r in loguru_caplog.records
+    )

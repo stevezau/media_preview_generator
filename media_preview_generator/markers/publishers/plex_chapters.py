@@ -497,11 +497,16 @@ class LocalChapters:
             path = self._image_path(target, index)
             try:
                 if not path.resolve().is_relative_to(root) or path.is_symlink():
-                    raise ValueError("Image escapes the Plex Media folder")
+                    raise ChapterError(
+                        f"Chapter {index} image at {path} is a link or leads outside Plex's Media folder",
+                        code="registration",
+                    )
                 with path.open("rb") as stream:
                     data = stream.read(MAX_JPEG_BYTES + 1)
-                if len(data) > MAX_JPEG_BYTES or hashlib.sha256(data).hexdigest() != revision:
-                    raise ValueError("Image changed or exceeds the image limit")
+                if len(data) > MAX_JPEG_BYTES:
+                    raise ChapterError(f"Chapter {index} image at {path} is over the size limit", code="registration")
+                if hashlib.sha256(data).hexdigest() != revision:
+                    raise ChapterError(_image_differs(index, path), code="registration")
                 with Image.open(io.BytesIO(data)) as image:
                     if (
                         image.format != "JPEG"
@@ -515,9 +520,20 @@ class LocalChapters:
                 seen[index] = (stat.st_size, stat.st_mtime_ns)
             except FileNotFoundError as exc:
                 raise ChapterError(_image_not_found(index, path), code="registration") from exc
-            except (OSError, ValueError, Image.DecompressionBombError) as exc:
+            except PermissionError as exc:
                 raise ChapterError(
-                    f"Chapter {index} image is missing, invalid, or changed ({path})", code="registration"
+                    f"The Plex database node can't read chapter {index} image at {path}: permission denied. "
+                    "The node must run as a user that can read the files the app writes into Plex's folder.",
+                    code="registration",
+                ) from exc
+            except OSError as exc:
+                raise ChapterError(
+                    f"The Plex database node couldn't read chapter {index} image at {path}: {exc}",
+                    code="registration",
+                ) from exc
+            except (ValueError, Image.DecompressionBombError) as exc:
+                raise ChapterError(
+                    f"Chapter {index} image at {path} isn't a JPEG the node can read", code="registration"
                 ) from exc
         return seen
 
@@ -580,6 +596,19 @@ def _image_not_found(index: int, path: Path) -> str:
     return (
         f"Chapter {index} image isn't at {path}, where this Plex reads it. The Plex config folder chapter images are "
         "written to must be this Plex's own folder."
+    )
+
+
+def _image_differs(index: int, path: Path) -> str:
+    """The refusal of a chapter image whose bytes aren't the ones the app wrote and hashed.
+
+    Two causes: Plex's own chapter thumbnail job wrote its image over the app's, or the app writes into a
+    different Plex config folder than the one this node reads (a copy, or another Plex's) that holds Plex's image.
+    """
+    return (
+        f"Chapter {index} image at {path} isn't the image the app wrote. Either Plex replaced it (turn off Generate "
+        "chapter thumbnails in Plex Settings → Library), or the app's Plex config folder for this server isn't the "
+        "folder this Plex uses."
     )
 
 
