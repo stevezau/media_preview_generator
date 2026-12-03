@@ -155,6 +155,9 @@ _GIVES_UP = "credits_text_gives_up"
 CUT_SHORT = "the file ends before its stated length"
 # ... when its video stops at least this long before its stated length; less is the container's own slack.
 CUT_SHORT_MIN_S = 30.0
+# The failure kept for a file others decided when the read that only checks it timed out or stalled, followed by the
+# version it was read at: not asked again until the version changes or the file does (``credits_text_failed_here``).
+CHECK_GAVE_UP = "reading it to check the decided credits ran out of time; read at version "
 
 
 @dataclass(frozen=True)
@@ -1237,9 +1240,18 @@ def _gpu_missed(name: str, fallback_callback: Callable[[str], None] | None) -> N
         fallback_callback(reason)
 
 
+def check_gave_up_signature(rec: FileRecord, ctx: PipelineContext) -> str:
+    """The failure recorded when a read that only checks a decided file timed out or stalled: it holds for the version
+    the file is read at now (:func:`credits_text_failed_here`)."""
+    return f"{CHECK_GAVE_UP}{credits_answer_version(rec, ctx)}"
+
+
 def credits_text_failed_here(rec: FileRecord, ctx: PipelineContext) -> bool:
     """Whether reading this file's credit text failed as the file is now: a decode error (``detector_failures``,
     dropped when the file's identity changes) or a timeout (``credits_text_timeouts``, keyed by the identity).
+
+    A check read that gave up (:func:`check_gave_up_signature`) is the whole answer while its version is the file's
+    version, whatever the timeouts say a day on; at another version it says nothing, and the file is read again.
 
     A credits chapter that rule 3 holds for credit text then decides as it did before rule 3: the file
     would otherwise wait for an answer that may never come. Text detection being unavailable says
@@ -1252,7 +1264,10 @@ def credits_text_failed_here(rec: FileRecord, ctx: PipelineContext) -> bool:
     Returns:
         True when a failure is recorded for this identity.
     """
-    if ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT) is not None:
+    failure = ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT)
+    if failure is not None and failure.startswith(CHECK_GAVE_UP):
+        return failure == check_gave_up_signature(rec, ctx)
+    if failure is not None:
         return True
     return ctx.store.credits_text_timed_out_at(FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns)) is not None
 
@@ -1419,9 +1434,9 @@ def detect_credits_text(
         now = ctx.now()
         identity = FileIdentity(rec.canonical_path, rec.size, rec.mtime_ns)
         ctx.store.record_credits_text_timeout(identity, now, forget_before=now - TIMEOUT_RETRY)
-        raise DetectorUnavailableError(str(exc), this_file=True) from exc
+        raise DetectorUnavailableError(str(exc), this_file=True, timed_out=True) from exc
     except frames.ReadStalledError as exc:
-        raise DetectorUnavailableError(str(exc), this_file=True) from exc
+        raise DetectorUnavailableError(str(exc), this_file=True, timed_out=True) from exc
     except frames.FrameDecodeError as exc:
         # Kept for this file as it is (a new identity drops it): rule 3 stops waiting for an answer it may never get.
         if not is_shutting_down():  # a stop kills ffmpeg with the app: nothing about the file
@@ -1697,4 +1712,5 @@ def credits_text_spec() -> LocalDetectorSpec:
         failed_here=credits_text_failed_here,
         checks_chapters=True,
         reads_every_answer=True,
+        check_gave_up=check_gave_up_signature,
     )

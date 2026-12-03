@@ -277,11 +277,14 @@ class DetectorUnavailableError(Exception):
             stall reading it): the file's result says so (``_read_failure``). False for whatever else stopped the
             detector (no ffmpeg with chromaprint, other episodes' folders unreadable, cancelled): that leaves the file
             at nothing found, with the reason on the source's line.
+        timed_out: The read of this file ran out of time or stalled on its mount, so it may read fine another day.
+            ``LocalDetectorSpec.check_gave_up`` makes it final for a file the detector only reads to check.
     """
 
-    def __init__(self, message: str = "", *, this_file: bool = False) -> None:
+    def __init__(self, message: str = "", *, this_file: bool = False, timed_out: bool = False) -> None:
         super().__init__(message)
         self.this_file = this_file
+        self.timed_out = timed_out
 
 
 @dataclass(frozen=True)
@@ -331,6 +334,10 @@ class LocalDetectorSpec:
         reads_every_answer: It reads every answer of its types once per version, whoever decided it (credit text: the
             sections and the first card only come from the file's own frames), except a type the user locked: a lock is
             the user's whole answer, never re-decided and never read again.
+        check_gave_up: ``check_gave_up(file, ctx)``: the failure to record when a read that only checks a file others
+            decided (``reads_every_answer``, nothing waiting on the answer) timed out or stalled. ``failed_here`` then
+            holds until the version changes, so the file isn't read again every run, or every day. None: such a read is
+            asked again as any other.
         compared: ``compared(file, ctx)``: whether its answer at this version had something to compare the file with,
             so finding nothing there checked a marker (season audio: another episode of the season has a fingerprint);
             None: always. A marker published before a rule change is taken off only by a detector that did
@@ -349,6 +356,7 @@ class LocalDetectorSpec:
     failed_here: Callable[[FileRecord, PipelineContext], bool] | None = None
     checks_chapters: bool = False
     reads_every_answer: bool = False
+    check_gave_up: Callable[[FileRecord, PipelineContext], str] | None = None
     compared: Callable[[FileRecord, PipelineContext], bool] | None = None
 
     def answer_version(self, rec: FileRecord, ctx: PipelineContext) -> int:
@@ -1676,6 +1684,21 @@ def _reads_every_answer(
         spec.reads_every_answer
         and any(not any(marker.locked for marker in decisions[t].markers) for t in spec.types & types)
         and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
+    )
+
+
+def _only_checks(
+    spec: LocalDetectorSpec, decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]
+) -> bool:
+    """Whether a detector that reads every answer (``reads_every_answer``) reads this file only to check it: each of its
+    types is decided by other sources, not by its own answer, by chapters alone (it moves their start) or by the user."""
+    wanted = spec.types & types
+    return bool(wanted) and all(
+        decisions[t].status is DecisionStatus.DECIDED
+        and not _decided_by_chapters_alone(decisions[t])
+        and not _rests_on_detector(spec, decisions, frozenset({t}))
+        and not any(marker.locked for marker in decisions[t].markers)
+        for t in wanted
     )
 
 
@@ -3386,6 +3409,9 @@ def _attempt(
                             notes=notes,
                         )
                     raise
+                if unanswered is not None and unanswered.timed_out and spec.check_gave_up is not None:
+                    if _only_checks(spec, decisions, types):
+                        ctx.store.set_detector_failure(rec.id, spec.source, spec.check_gave_up(rec, ctx))
                 if unanswered is None:
                     notes.read_failed.pop(spec.source, None)
                     for stored in spec.stored_sources:

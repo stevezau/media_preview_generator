@@ -233,6 +233,54 @@ class TestWorkerHandOff:
         assert again is not None
         assert len(find.calls) == 1
 
+    @staticmethod
+    def _forget_timeouts(store, ctx):
+        """What a later file's timeout does to ours a day on: ``forget_before`` drops every entry older than it."""
+        later = ctx.now() + detector.TIMEOUT_RETRY * 2
+        store.record_credits_text_timeout(
+            FileIdentity("/media/other.mkv", 1, 1), later, forget_before=later - detector.TIMEOUT_RETRY
+        )
+
+    @pytest.mark.parametrize(
+        "error",
+        [frames.DecodeTimeoutError("decoding timed out after 600 s"), frames.ReadStalledError("mount is stuck")],
+        ids=["timeout", "stalled"],
+    )
+    def test_a_decided_file_whose_check_read_timed_out_or_stalled_is_not_asked_again_this_version(
+        self, monkeypatch, store, media, find, error
+    ):
+        # The reader only checks a file others decided; a read that can't finish isn't worth a worker every run, or
+        # every day once the timeout is forgotten. A new reader version asks again.
+        find.answer = error
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True)
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        self._forget_timeouts(store, ctx)
+
+        again, _ = _run(ctx, media, pubs(), stage="check")
+
+        assert again is not None and len(find.calls) == 1
+        with monkeypatch.context() as patched:
+            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION + 1)
+            newer, _ = _run(ctx, media, pubs(), stage="check")
+        assert newer is None  # handed to a worker to read at the new version
+
+    @pytest.mark.parametrize(
+        "error",
+        [frames.DecodeTimeoutError("decoding timed out after 600 s"), frames.ReadStalledError("mount is stuck")],
+        ids=["timeout", "stalled"],
+    )
+    def test_a_file_only_the_reader_decides_is_asked_again_after_a_timeout_or_stall(self, store, media, find, error):
+        find.answer = error
+        ctx = ctx_for(store, media)
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        self._forget_timeouts(store, ctx)
+
+        again, _ = _run(ctx, media, pubs(), stage="check")
+
+        assert again is None  # handed to a worker to read again, as before
+
     def test_credits_a_chapter_decided_are_read_on_a_worker_against_the_chapter(self, store, media, find):
         # Credit text reads a file whose credits a chapter decided alone (``checks_chapters``): a
         # release's "Credits" chapter is often off the first card, and the frames move its start when they show it.
