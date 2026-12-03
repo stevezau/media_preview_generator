@@ -197,3 +197,18 @@ def test_a_role_word_in_a_sentence_is_no_role(line: str) -> None:
 @pytest.mark.parametrize("line", ["Casting by", "Director of Photography", "Original music by"])
 def test_a_role_line_still_reads_its_role(line: str) -> None:
     assert credit_words.roles_in([line])
+
+
+@pytest.mark.parametrize("line", ["A GALLON", "I ASSURE", "DEVICE ENCLOSED"])
+def test_capitals_of_everyday_words_are_no_name(line: str) -> None:
+    assert credit_words.names_in([line]) == []
+
+
+@pytest.mark.parametrize("line", ["TOM HOLLAND", "Will Smith", "JORDAN JENSEN"])
+def test_names_still_read_as_names(line: str) -> None:
+    assert credit_words.names_in([line]) == [line]
+
+
+def test_a_fragment_of_a_word_bills_nobody() -> None:
+    assert credit_words.billed_names(["ERK LEY"]) == []
+    assert credit_words.billed_names(["HAL FINNEY"]) == ["HAL FINNEY"]

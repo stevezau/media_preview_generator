@@ -552,7 +552,8 @@ class TestServerSections:
     ) -> None:
         result, _ = self._check(monkeypatch, spoken((600, 660, DARK_ROLE)), [(600.0, 660.0), (765.0, None)])
 
-        assert [(s.start_s, s.end_s) for s in result.sections] == [(601.25, 660.0), (760.0, None)]
+        assert [s.end_s for s in result.sections] == [660.0, None]
+        assert 600.0 <= result.sections[0].start_s <= 601.5
         assert result.start_s == 760.0
 
     def test_a_section_starting_on_a_title_card_starts_at_its_first_credit(
@@ -570,19 +571,96 @@ class TestServerSections:
         assert [s.start_s for s in result.sections] == [760.0]
 
     def test_a_section_the_answer_covers_is_not_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _, fake = self._check(monkeypatch, spoken(), [(700.0, 800.0)])
+        _, fake = self._check(monkeypatch, spoken(), [(770.0, 800.0)])
 
         assert fake.reads == []
+
+    def test_the_proven_part_before_the_answers_section_joins_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, fake = self._check(monkeypatch, spoken((700, 760, DARK_ROLE)), [(700.0, 800.0)])
+
+        assert all(700.0 <= at_s < 760.0 for at_s in fake.reads)
+        assert len(result.sections) == 1 and 700.0 <= result.sections[0].start_s <= 702.0
+        assert result.sections[0].end_s is None and result.start_s == 760.0
+
+    def test_a_part_of_story_text_before_the_answers_section_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
+        result, _ = self._check(monkeypatch, spoken((700, 760, epilogue)), [(700.0, 800.0)])
+
+        assert [(s.start_s, s.end_s) for s in result.sections] == [(760.0, None)]
 
     def test_with_no_roll_the_proven_sections_are_the_answer(self, monkeypatch: pytest.MonkeyPatch) -> None:
         names = spoken((900, 930, ["SIR JOHN GIELGUD"]), (930, 960, ["TREVOR HOWARD"]))
         result, fake = self._check(monkeypatch, names, [(900.0, None)], roll_s=None)
 
         assert result.start_s == result.sections[0].start_s
-        assert 900.0 <= result.start_s <= 902.5 and result.sections[0].end_s is None
-        assert len(fake.reads) <= detector.SERVER_SECTION_READS
+        assert 900.0 <= result.start_s <= 902.5
+        assert result.sections[0].end_s is None
+        assert len(fake.reads) <= detector.SERVER_SECTION_MAX_READS + detector.SERVER_START_HALVINGS
 
     def test_nothing_before_the_earliest_start_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _, fake = self._check(monkeypatch, spoken((600, 660, DARK_ROLE)), [(600.0, 660.0)], earliest_start_s=650.0)
 
-        assert fake.reads == []
+        assert fake.reads and min(fake.reads) >= 650.0
+
+    def test_a_frame_the_gpu_finds_none_at_reads_as_no_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def nothing(path: str, *, at_s: float, **kwargs: Any) -> list[str]:
+            if at_s > 900.0:
+                raise detector.frames.GpuReadNothingError("no frame")
+            return DARK_ROLE if 600.0 <= at_s < 660.0 else []
+
+        monkeypatch.setattr(detector.frames, "read_text_at", nothing)
+        found = CreditsTextResult(760.0, 800.0, (), (), (), sections=(detector.Section(760.0, 800.0, ("cast",)),))
+        result = detector._proven_server_sections(
+            "/media/Movie.mkv", found, [(600.0, 660.0), (880.0, None)], decode=decode_arguments(),
+            read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None,
+        )  # fmt: skip
+
+        assert [s.end_s for s in result.sections] == [660.0, 800.0]
+
+    def test_a_part_going_on_from_the_answers_section_joins_it_on_names_alone(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cast = ["Russian Soldier", "JORG ELLMER", "Agent 47", "RUPERT FRIEND"]
+        fake = Fake(video_of(), spoken((700, 760, cast)))
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(640.0, 700.0, (), (), (), sections=(detector.Section(640.0, 700.0, ("cast",)),))
+        result = detector._proven_server_sections(
+            "/media/Movie.mkv", found, [(630.0, 760.0)], decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=None,
+        )  # fmt: skip
+
+        assert [(s.start_s, s.end_s) for s in result.sections] == [(640.0, 760.0)]
+
+    def test_names_alone_before_the_answers_section_are_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        signs = ["Russian Soldier", "JORG ELLMER"]
+        result, _ = self._check(monkeypatch, spoken((700, 760, signs)), [(700.0, 800.0)])
+
+        assert [(s.start_s, s.end_s) for s in result.sections] == [(760.0, None)]
+
+    def test_a_short_card_between_fades_is_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        epilogue = ["Su 25 milioni di elettori,", "13 milioni furono donne."]
+        words = spoken(
+            (600, 627, epilogue), (627, 631, ["Un film di", "PAOLA CORTELLESI"]), (631, 660, ["per Lauretta"])
+        )
+        result, _ = self._check(monkeypatch, words, [(600.0, 660.0)])
+
+        assert len(result.sections) == 2 and 624.0 <= result.sections[0].start_s <= 628.0
+
+    def test_a_section_starting_on_a_dedication_starts_at_its_first_role(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        words = spoken((600, 630, ["EN MEMORIA DE", "MANUEL CHANA"]), (630, 660, DARK_ROLE))
+        result, _ = self._check(monkeypatch, words, [(600.0, 660.0)])
+
+        assert 629.0 <= result.sections[0].start_s <= 632.0
+
+    def test_a_scene_between_the_answers_section_and_a_proven_part_keeps_them_apart(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fake = Fake(video_of(), spoken((730, 760, DARK_ROLE)))
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(640.0, 700.0, (), (), (), sections=(detector.Section(640.0, 700.0, ("cast",)),))
+        result = detector._proven_server_sections(
+            "/media/Movie.mkv", found, [(630.0, 760.0)], decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=None,
+        )  # fmt: skip
+
+        assert len(result.sections) == 2 and 729.0 <= result.sections[1].start_s <= 733.0

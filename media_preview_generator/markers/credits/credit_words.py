@@ -38,6 +38,7 @@ ROLE_WORDS: tuple[str, ...] = (
     "realisation", "scenario", "musique", "montage", "produit par",
     "regie", "drehbuch", "kamera", "schnitt", "musik", "produzent", "darsteller",
     "regia", "sceneggiatura", "fotografia", "prodotto", "realizacao", "argumento", "producao", "com as vozes",
+    "un film di", "un film de", "ein film von", "una pelicula de", "um filme de", "een film van",
 )  # fmt: skip
 # A word at least this long also matches with one letter misread (the detector reads "DIRECCIÓN" as "DIREGCIÓN" and
 # "ESPECIAL" as "ESPEGIAL"); shorter words match exactly, or "cast" would match "cost" and "hair" "hail".
@@ -146,10 +147,13 @@ def role_then_name(lines: Sequence[str]) -> bool:
 
 
 def names_in(lines: Sequence[str]) -> list[str]:
-    """The lines that read like a person's name: 2 to 4 capitalised words, at most 40 characters."""
+    """The lines that read like a person's name: 2 to 4 capitalised words, at most 40 characters. A line in capitals of
+    everyday words only is a sign or a caption ("A GALLON", "I ASSURE"), not a name."""
     names = []
     for line in lines:
         words = _WORD.findall(line)
+        if line == line.upper() and all(is_everyday(word) for word in words):
+            continue
         if NAME_WORDS[0] <= len(words) <= NAME_WORDS[1] and all(word[0].isupper() for word in words):
             if len(line) <= NAME_MAX_CHARS and _NAME_CHARS.fullmatch(line):
                 names.append(line)
@@ -215,8 +219,30 @@ def billed_names(lines: Sequence[str]) -> list[str]:
     return [
         line
         for line in names_in(lines)
-        if line == line.upper() and not all(is_everyday(word) for word in _WORD.findall(line))
+        if line == line.upper() and any(len(word) >= BILLED_WORD_MIN_LETTERS for word in _WORD.findall(line))
     ]
+
+
+# A billed name has a word at least this long: a fragment of a word read on its own ("ERK LEY") bills nobody.
+BILLED_WORD_MIN_LETTERS = 4
+# Words of a dedication ("IN MEMORY OF", "EN MEMORIA DE"): the names under one are no billing.
+DEDICATION_WORDS: frozenset[str] = frozenset({
+    "memory", "memoriam", "memoria", "memoire", "gedenken", "dedicated", "dedicado", "dedicada", "dedicato", "dedicata",
+})  # fmt: skip
+
+
+def is_dedication(lines: Sequence[str]) -> bool:
+    """Whether a card holds a dedication's words (``DEDICATION_WORDS``)."""
+    return any(_plain(word).lower() in DEDICATION_WORDS for line in lines for word in _WORD.findall(line))
+
+
+def sign_lines(lines: Sequence[str]) -> int:
+    """How many of a card's lines are everyday words in capitals holding no role: a sign's lines ("TO SHOPLIFT")."""
+    return sum(
+        bool(words) and line == line.upper() and all(is_everyday(word) for word in words) and not roles_in([line])
+        for line in lines
+        for words in [_WORD.findall(line)]
+    )
 
 
 def name_lines(lines: Sequence[str]) -> int:

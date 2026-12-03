@@ -138,9 +138,16 @@ ROLL_LEAD_S = 5.0
 # A server's credits section the reader's sections don't cover is read at this many frames, spread across it, and kept
 # when their words prove it (:func:`_proven_server_sections`); every read shares one time limit.
 SERVER_SECTION_READS = 5
+# A longer one is read every this many seconds, at most SERVER_SECTION_MAX_READS times: one card between fades (a
+# director's card between an epilogue and a dedication) shows for a few seconds.
+SERVER_SECTION_STEP_S = 3.0
+SERVER_SECTION_MAX_READS = 20
 # A proven server section starts at its first credit card: the frames between the server's start and the first card
 # read are halved this many times to find it.
 SERVER_START_HALVINGS = 3
+# A part of a server's section starting this close to the end of one of the answer's sections goes on from it: it joins
+# it when most of its frames read as credit cards, proven or not.
+JOIN_GAP_S = 1.0
 SERVER_SECTIONS_TIMEOUT_S = 60.0
 READING_SERVER_SECTIONS_PHASE = "Checking the server's credits sections…"
 READING_PHASE = "Reading the credits…"
@@ -454,8 +461,7 @@ def _proven_server_sections(
 
     A server marks every stretch of text at the end as credits, story text too (an epilogue, a sign, a newspaper). Each
     section the answer doesn't cover, starting no earlier than the decision keeps, is read at ``SERVER_SECTION_READS``
-    frames spread across it and kept when :func:`_prove` proves it, with the server's own start and end. With no
-    roll, the proven sections are the answer, its start the first's.
+    frames spread across it and kept when :func:`_prove` proves it. With no roll, the proven sections are the answer, its start the first's.
 
     Args:
         path: The media file.
@@ -483,46 +489,126 @@ def _proven_server_sections(
             raise frames.DecodeTimeoutError(f"checking the server's credits sections of {name} ran past "
                                             f"{SERVER_SECTIONS_TIMEOUT_S:g} s")  # fmt: skip
         show(READING_SERVER_SECTIONS_PHASE)
-        lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text, timeout_s=left_s,
-                                    **reading)  # fmt: skip
+        try:
+            lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text,
+                                        timeout_s=left_s, **reading)  # fmt: skip
+        except frames.GpuReadNothingError:
+            # No frame at that moment (a server's section running past the last frame): it holds no text, and the
+            # file's answer stays the GPU's.
+            lines = []
         logger.debug("{}: the server's section frame at {:.1f} s reads {}", name, at_s, lines)
         return lines
 
     added: list[Section] = []
-    for start_s, end_s in server_sections_s:
-        stop_s = duration_s if end_s is None else min(end_s, duration_s)
-        if (earliest_start_s is not None and start_s < earliest_start_s) or stop_s - start_s < SERVER_SECTION_READS:
-            continue
-        if any(start_s < (math.inf if s.end_s is None else s.end_s) and s.start_s < stop_s for s in sections):
-            continue
-        step_s = (stop_s - start_s) / (SERVER_SECTION_READS + 1)
-        picks = [start_s + step_s * (k + 1) for k in range(SERVER_SECTION_READS)]
-        proof = _prove(picks, read, SERVER_SECTION_READS)
-        if proof.proven:
-            added.append(Section(_first_card_s(start_s, picks, read), end_s, proof.words))
+    try:
+        for start_s, end_s in server_sections_s:
+            stop_s = duration_s if end_s is None else min(end_s, duration_s)
+            if earliest_start_s is not None:
+                start_s = max(start_s, earliest_start_s)
+            for piece_s, piece_stop_s in _uncovered(start_s, stop_s, [*sections, *added]):
+                if piece_stop_s - piece_s < SERVER_SECTION_READS:
+                    continue
+                reads = int(min(SERVER_SECTION_MAX_READS,
+                                max(SERVER_SECTION_READS, (piece_stop_s - piece_s) // SERVER_SECTION_STEP_S)))  # fmt: skip
+                step_s = (piece_stop_s - piece_s) / (reads + 1)
+                picks = [piece_s + step_s * (k + 1) for k in range(reads)]
+                proof = _prove(picks, read, reads)
+                goes_on = any(s.end_s is not None and abs(s.end_s - piece_s) <= JOIN_GAP_S for s in sections)
+                # A part going on from the answer's section needs only to look like its cards (a cast list of names
+                # beside characters holds no role); one standing alone needs the words' proof.
+                if not proof.proven and not (goes_on and sum(_is_card(read(at_s)) for at_s in picks) > len(picks) / 2):
+                    continue
+                # A part going on from a section starts where it does only when its cards do (no scene in between).
+                card_s = piece_s if goes_on and _is_card(read(picks[0])) else _first_card_s(piece_s, picks, read)
+                piece_end_s = None if end_s is None and piece_stop_s >= stop_s else piece_stop_s
+                if piece_end_s is not None and not any(abs(s.start_s - piece_stop_s) <= JOIN_GAP_S for s in sections):
+                    piece_end_s = _last_card_end_s(piece_end_s, picks, step_s, read)
+                added.append(Section(card_s, piece_end_s, proof.words))
+    except frames.DecodeTimeoutError as exc:
+        logger.warning("Checked only part of the server's credits sections of {}: {}", name, exc)
     if not added:
         return found
-    merged = _kept([*sections, *added])
+    merged = _joined(_kept([*sections, *added]), added)
     logger.debug("{}: credits sections with the server's {}", name, [(s.start_s, s.end_s, s.words) for s in merged])
     if found.start_s is None:
         return dataclasses.replace(found, start_s=merged[0].start_s, end_s=merged[0].end_s, sections=tuple(merged))
     return dataclasses.replace(found, sections=tuple(merged))
 
 
+def _uncovered(start_s: float, stop_s: float, sections: Sequence[Section]) -> list[tuple[float, float]]:
+    """The parts of ``start_s`` to ``stop_s`` no section covers, in time order."""
+    parts: list[tuple[float, float]] = []
+    at_s = start_s
+    for section in sorted(sections, key=lambda item: item.start_s):
+        end_s = math.inf if section.end_s is None else section.end_s
+        if end_s <= at_s or section.start_s >= stop_s:
+            continue
+        if section.start_s > at_s:
+            parts.append((at_s, section.start_s))
+        at_s = max(at_s, end_s)
+    if at_s < stop_s:
+        parts.append((at_s, stop_s))
+    return parts
+
+
+def _joined(sections: Sequence[Section], added: Sequence[Section]) -> list[Section]:
+    """``sections`` (time order) with each added part joined to a section it touches (within ``JOIN_GAP_S``)."""
+    joined: list[Section] = []
+    for section in sections:
+        before = joined[-1] if joined else None
+        if (
+            before is not None
+            and before.end_s is not None
+            and section.start_s - before.end_s <= JOIN_GAP_S
+            and (before in added or section in added)
+        ):
+            words = tuple(dict.fromkeys((*before.words, *section.words)))[:SECTION_WORDS]
+            joined[-1] = Section(before.start_s, section.end_s, words)
+        else:
+            joined.append(section)
+    return joined
+
+
+def _last_card_end_s(
+    end_s: float | None,
+    picks: Sequence[float],
+    step_s: float,
+    read: Callable[[float], list[str]],
+) -> float | None:
+    """A proven part's end: the server's (``end_s``), or a step after its last card when the picks after it hold none (a
+    server's stretch of text runs on over an epilogue the cards came before). Called only for a part that ends before
+    the file does."""
+    cards_at = [i for i, at_s in enumerate(picks) if _is_card(read(at_s))]
+    if not cards_at or cards_at[-1] == len(picks) - 1:
+        return end_s
+    return picks[cards_at[-1]] + step_s
+
+
+def _starts_section(lines: list[str]) -> bool:
+    """Whether a card can start a server's section: a credit card holding a role, or a billing card. Names alone, a
+    title or a dedication ("EN MEMORIA DE") come before credits as often as on them."""
+    is_role_card = cards.card_kind(lines) is cards.CardKind.CREDIT and credit_words.has_role(lines)
+    return is_role_card or cards.is_billing(lines)
+
+
 def _is_card(lines: list[str]) -> bool:
     return cards.card_kind(lines) is cards.CardKind.CREDIT or cards.is_billing(lines)
 
 
-def _first_card_s(start_s: float, picks: Sequence[float], read: Callable[[float], list[str]]) -> float:
+def _first_card_s(
+    start_s: float,
+    picks: Sequence[float],
+    read: Callable[[float], list[str]],
+) -> float:
     """Where a proven server section's first credit card shows: a server starts a section at its first text, which may
     be a title card, a dedication or the story's last caption. Between the server's start and the first pick holding a
-    card (:func:`_is_card`), the frame halfway is read ``SERVER_START_HALVINGS`` times, keeping the earlier half while
+    card that can start one (:func:`_starts_section`), the frame halfway is read ``SERVER_START_HALVINGS`` times, keeping the earlier half while
     it holds one."""
-    first = next((i for i, at_s in enumerate(picks) if _is_card(read(at_s))), len(picks) - 1)
+    first = next((i for i, at_s in enumerate(picks) if _starts_section(read(at_s))), len(picks) - 1)
     before_s, card_s = (start_s if first == 0 else picks[first - 1]), picks[first]
     for _ in range(SERVER_START_HALVINGS):
         middle_s = (before_s + card_s) / 2
-        if _is_card(read(middle_s)):
+        if _starts_section(read(middle_s)):
             card_s = middle_s
         else:
             before_s = middle_s

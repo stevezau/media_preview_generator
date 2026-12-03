@@ -304,6 +304,22 @@ def test_a_gpu_read_failure_is_kept_and_raised_again_without_decoding(tmp_path, 
     assert len(decoder.reads) == 1
 
 
+def test_a_gpu_read_of_no_frames_is_raised_again_as_one(tmp_path, monkeypatch, media):
+    # The detector treats "no frame there" apart from a failed decode: a replay must keep the difference.
+    decoder = _Decoder(monkeypatch)
+
+    def nothing(path, **kwargs):
+        decoder.reads.append(kwargs["at_s"])
+        raise frames.GpuReadNothingError()
+
+    monkeypatch.setattr(frames, "read_text_at", nothing)
+    cache = DecodeCache(tmp_path / "cache", digest="d", backend=lambda: "gpu cuda:0")
+    for _ in range(2):
+        with pytest.raises(frames.GpuReadNothingError):
+            cache.read_text_at(str(media), **_read())
+    assert len(decoder.reads) == 1
+
+
 def test_the_probes_take_exactly_the_arguments_the_real_ones_take():
     for name in ("container_start_s", "keyframe_thinning", "read_text_at"):
         real = inspect.signature(getattr(frames, name)).parameters
