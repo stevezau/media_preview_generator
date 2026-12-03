@@ -283,3 +283,36 @@ step.
 2. Every credits answer is read once by the credits reader (one-time catch-up), unless the user locked it.
 3. Emby gets the first section's start (Emby has only `CreditsStart`, no credits end, so it can't keep a mid-credits
    scene; unchanged behaviour).
+
+## Results
+
+### Baseline (Phase 0, app at 5.2.x rules, detector version 9)
+
+Useful starts on the 150-file truth set (`credits-sections`, default setting), app vs Plex:
+
+| Half | Films app / Plex | Episodes app / Plex | Film sections missed app / Plex |
+|------|------------------|---------------------|---------------------------------|
+| dev  | 17 / 16          | 33 / 21             | 6 / 0                           |
+| held | 12 / 21          | 33 / 19             | 10 / 1                          |
+
+Plex is often early (story text: epilogue cards, signs) and the app is often late on films (designed end titles,
+credits over footage). The held half fails the films gate today.
+
+### Client check (Phase 3, 2026-12-03)
+
+Throwaway Jellyfin 10.11.11 and Emby 4.10.2.0 with this repo's plugins, a 150 s clip, two credits spans (90–120 s,
+130–150 s):
+
+- Jellyfin: the plugin stored both; `/MediaSegments/{id}` returned two Outro segments; the web client showed
+  "Skip Outro" at each segment and nothing between them.
+- Emby: the publisher sends the first start only; the item's chapters show one `CreditsStart` at 90 s.
+
+Android TV, Roku and Swiftfin were not checked.
+
+### Owner decisions (later, 2026-12-03)
+
+- Editor mockup approved (sections list, Remove, "Add a credits section").
+- Publish first: a file whose credits other sources already decide publishes at the check stage; the reader's read
+  re-decides and republishes only when the markers change.
+- Node protocol stays 1: a worker node must already run the app's own version and build, and a Plex database node
+  never answers credits.
