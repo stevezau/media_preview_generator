@@ -287,12 +287,11 @@ class TestWorkerHandOff:
         # Credit text reads a file whose credits a chapter decided alone (``checks_chapters``): a
         # release's "Credits" chapter is often off the first card, and the frames move its start when they show it.
         chapters = _probe((Chapter(0, 1_290_000, "Episode"), Chapter(1_290_000, None, "Credits")))
-        out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
+        ctx, publishers = ctx_for(store, media), pubs()  # one job: the worker stage carries on from the check stage
+        out, _ = _run(ctx, media, publishers, probe=chapters, stage="check")
         assert out is None and find.calls == []
-        out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="process")
-        assert (
-            out is not None and out.outcome_key == FileOutcome.UP_TO_DATE.value
-        )  # the check stage already published the chapter
+        out, _ = _run(ctx, media, publishers, probe=chapters, stage="process")
+        assert out is not None and out.outcome_key == FileOutcome.PUBLISHED.value  # sent by the check stage
         (call,) = find.calls
         assert call["path"] == media
         rec = store.get_file(media)

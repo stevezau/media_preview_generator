@@ -71,14 +71,16 @@ def test_decided_file_publishes_before_the_reader_reads(store, media, find, serv
     assert state.status == "written" and [m.start_ms for m in state.markers] == [DECIDED_START_MS]
 
 
-def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find, log_lines):
-    ctx = ctx_for(store, media)
+@pytest.mark.parametrize("server_type", SERVER_TYPES, ids=lambda t: t.value)
+def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find, log_lines, server_type):
+    sid = f"{server_type.value}-1"
+    ctx = ctx_for(store, media, server_type)
     publisher = ready_publisher()
-    _run(ctx, media, {"plex-1": publisher}, stage="check")
+    _run(ctx, media, {sid: publisher}, stage="check")
     assert publisher.write.call_count == 1
     find.answer = 1_290.25  # agrees with the decided start
 
-    out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
+    out, _ = _run(ctx, media, {sid: publisher}, stage="process")
 
     assert len(find.calls) == 1
     assert publisher.write.call_count == 1  # no second write
@@ -87,10 +89,12 @@ def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find
     assert log_lines[-2].endswith("Credit text: no change")
 
 
-def test_reader_sections_republish_the_new_spans(store, media, find, monkeypatch, log_lines):
-    ctx = ctx_for(store, media)
+@pytest.mark.parametrize("server_type", SERVER_TYPES, ids=lambda t: t.value)
+def test_reader_sections_republish_the_new_spans(store, media, find, monkeypatch, log_lines, server_type):
+    sid = f"{server_type.value}-1"
+    ctx = ctx_for(store, media, server_type)
     publisher = ready_publisher()
-    _run(ctx, media, {"plex-1": publisher}, stage="check")
+    _run(ctx, media, {sid: publisher}, stage="check")
     sections = (detector.Section(1_100.0, 1_150.0, ("DIRECTED BY",)), detector.Section(1_291.0, None, ("CAST",)))
 
     def two_sections(path, **kwargs):
@@ -98,7 +102,7 @@ def test_reader_sections_republish_the_new_spans(store, media, find, monkeypatch
 
     monkeypatch.setattr(detector, "find_credits", two_sections)
 
-    out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
+    out, _ = _run(ctx, media, {sid: publisher}, stage="process")
 
     assert out.outcome_key == FileOutcome.PUBLISHED.value
     assert publisher.write.call_count == 2
@@ -211,3 +215,59 @@ def test_reader_change_after_early_publish_counts_once(store, media, find, monke
     assert out.outcome_key == FileOutcome.PUBLISHED.value
     assert publisher["plex-1"].write.call_count == 2  # both writes happened
     assert ctx._sent == {"PLEX-1": 1}  # one file
+
+
+def test_a_file_cancelled_after_its_early_publish_ends_published(store, media, find):
+    ctx = ctx_for(store, media)
+    publisher = {"plex-1": ready_publisher()}
+    _run(ctx, media, publisher, stage="check")
+
+    out, _ = _run(ctx, media, publisher, stage="process", cancel_check=lambda: True)
+
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert [r["status"] for r in out.publisher_rows] == ["markers_written"]
+    assert find.calls == []
+    assert ctx._sent == {"PLEX-1": 1}  # counted by the early publish, once
+    assert publisher["plex-1"].write.call_count == 1
+
+
+def test_a_lock_made_between_the_stages_logs_no_read_result(store, media, find, log_lines):
+    ctx = ctx_for(store, media)
+    publisher = {"plex-1": ready_publisher()}
+    _run(ctx, media, publisher, stage="check")
+    locked = (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),)
+    store.lock_marker(store.get_file(media).id, locked)
+
+    out, _ = _run(ctx, media, publisher, stage="process")
+
+    assert find.calls == []
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert not any("no change" in line or "markers updated" in line for line in log_lines)
+    assert ctx._sent == {"PLEX-1": 1}
+
+
+def test_an_early_write_that_fails_on_one_server_is_sent_by_the_worker_and_counted_once(store, media, find):
+    registry = _registry(media, ServerType.PLEX, ServerType.JELLYFIN)
+    ctx = _ctx(
+        store,
+        registry,
+        settings_raw=settings(skipdb=True, introdb=True),
+        detectors=(detector.credits_text_spec(),),
+        clients=online_agree(),
+    )
+    plex, jellyfin = ready_publisher(), ready_publisher()
+    publishers = {"plex-1": plex, "jellyfin-1": jellyfin}
+    plex.write.side_effect = RuntimeError("database is busy")
+    _run(ctx, media, publishers, stage="check")
+    plex.write.side_effect = plex.succeed
+    find.answer = 1_290.25
+
+    out, _ = _run(ctx, media, publishers, stage="process")
+
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert {r["server_id"]: r["status"] for r in out.publisher_rows} == {
+        "plex-1": "markers_written",
+        "jellyfin-1": "markers_written",
+    }
+    assert plex.write.call_count == 2 and jellyfin.write.call_count == 1
+    assert ctx._sent == {"PLEX-1": 1, "JELLYFIN-1": 1}

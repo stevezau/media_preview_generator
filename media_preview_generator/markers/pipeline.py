@@ -17,7 +17,7 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -606,10 +606,13 @@ class PipelineContext:
             taken, self._missing = self._missing, 0
         return taken
 
-    def _note_finished(self, rows: list[dict]) -> None:
-        """Count one file's rows for the job's totals line."""
+    def _note_finished(self, rows: list[dict], *, counted: Collection[str] = ()) -> None:
+        """Count one file's rows for the job's totals; the servers in ``counted`` (ids) already were, by the file's
+        early publish."""
         with self._summary_lock:
             for row in rows:
+                if row.get("server_id") in counted:
+                    continue
                 name = str(row.get("server_name") or row.get("server_id") or "")
                 written = row.get("status") == ServerStatus.WRITTEN.value
                 self._sent[name] = self._sent.get(name, 0) + int(written)
@@ -724,7 +727,8 @@ def _file_run_lock(
 def _run_by_another_job(item: ProcessableItem, ctx: PipelineContext, *, retried: bool) -> ItemOutcome:
     """The outcome of a file a worker gave back because another job kept running it (``_run``): every server the job
     publishes it to waits (``FILE_BUSY``), for the job's retry when it promised one, else for the next run. Nothing
-    about the file was read or stored.
+    about the file was read or stored (a file the checking stage already sent never gets here: ``_run`` ends it
+    published).
 
     Args:
         item: The file.
@@ -1710,7 +1714,7 @@ def _only_readers_of_decided(
     pending: list[LocalDetectorSpec], decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]
 ) -> bool:
     """Whether every detector left to run reads every answer (``reads_every_answer``) and each type it reads is already
-    decided by the other sources, so the file can be published before the read."""
+    decided, so the file can be published before the read (once the remaining sources leave it decided)."""
     return all(
         spec.reads_every_answer and all(decisions[t].status is DecisionStatus.DECIDED for t in spec.types & types)
         for spec in pending
@@ -3248,9 +3252,9 @@ def _attempt(
     # the evidence they were decided with (an older reader's Plex answer dropped, markers Plex now says were made for an
     # earlier file), so each is asked once more at the end of this run while one of them is no longer decided.
     skipped_decided: dict[Source, frozenset[MarkerType]] = {}
-    # Set when the only detector left to run is a read of a file other sources already decided (``reads_every_answer``):
-    # the file is decided and published now, below, and goes on to a worker for the read.
-    reader_waits = False
+    # The types of a read that only waits on a file already decided (``reads_every_answer``): after the remaining
+    # sources, the file is published now if they are all still decided, and goes on to a worker for the read.
+    deferred_types: frozenset[MarkerType] = frozenset()
 
     def sources_in_order() -> Iterator[Source]:
         yield from (Source(source_id) for source_id in ctx.settings.ordered_enabled_sources())
@@ -3388,7 +3392,8 @@ def _attempt(
                 if not gather_all and _only_readers_of_decided(pending, decisions, types):
                     # Nothing waits on the read: the decided answer is published after the remaining sources, and the
                     # worker's read corrects it only if it finds something else.
-                    reader_waits = read_deferred = True
+                    read_deferred = True
+                    deferred_types |= frozenset(t for spec in pending for t in spec.types & types)
                     pending = []
                 else:
                     _note_title(ctx, notes, item, ids, servers, owners)  # the worker's pickup line names the file
@@ -3585,25 +3590,28 @@ def _attempt(
 
     if cancelled():  # a detector stopped part way decides nothing: the file is left as it was for the next run
         return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
-    if reader_waits:
+    if deferred_types:
         _note_title(ctx, notes, item, ids, servers, owners)  # the worker's pickup line names the file
-        return _publish_before_reading(settle, ctx, notes, title)
+        # A later source (a server's own markers) can take away the evidence the types were decided with: then nothing
+        # is published before the read, as it was before.
+        later = _decide(ctx, rec, types, intro_limit)
+        if all(later[t].status is DecisionStatus.DECIDED for t in deferred_types):
+            return _publish_before_reading(settle, ctx, notes, title, types)
+        return None
     settled = settle()
     if isinstance(settled, ItemOutcome):
         return settled
     decisions, rows, read_failure = settled
-    if notes.published_first and Source.CREDITS_TEXT not in notes.unanswered:
+    if (
+        notes.published_first
+        and (Source.CREDITS_TEXT, "") in notes.asked
+        and Source.CREDITS_TEXT not in notes.unanswered
+    ):
         # The read's own result line is above; this one says what it did to what was sent before it.
-        updated = any(r["status"] == ServerStatus.WRITTEN.value for r in rows)
+        updated = any(r["status"] == ServerStatus.WRITTEN.value and r["server_id"] in notes.sent_early for r in rows)
         sections = len(decisions[MarkerType.CREDITS].markers) if MarkerType.CREDITS in decisions else 0
         _log_live(lambda: titled(title, read_corrected_line(updated=updated, sections=sections)), notes=notes)
-    # What the checking stage sent stays sent: the read's own "up to date" doesn't undo it, and the file counts once.
-    rows = [
-        {**r, "status": ServerStatus.WRITTEN.value}
-        if r["server_id"] in notes.sent_early and r["status"] == ServerStatus.UP_TO_DATE.value
-        else r
-        for r in rows
-    ]
+    rows = _keep_early_sends(notes, rows, decisions)
     waiting_to_retry = any(
         r["status"] == ServerStatus.WAITING.value and r.get("reason_code") in RETRY_REASON_CODES for r in rows
     )
@@ -3798,11 +3806,33 @@ def _read_failure(notes: RunNotes) -> str:
     return "; ".join(parts)
 
 
+def _keep_early_sends(notes: RunNotes, rows: list[dict], decisions: dict[MarkerType, TypeDecision]) -> list[dict]:
+    """The rows of a file the checking stage already sent: what it sent stays sent. The read's own "up to date" doesn't
+    undo it, and neither does a failed re-check of a server when the read changed nothing it sent."""
+    if not notes.sent_early:
+        return rows
+    unchanged = {t: d.markers for t, d in decisions.items()} == notes.early_decided
+    kept = [ServerStatus.UP_TO_DATE.value]
+    if unchanged:
+        kept += [ServerStatus.FAILED.value, ServerStatus.WAITING.value]
+    early = {r["server_id"]: r for r in notes.early_rows}
+    return [early[r["server_id"]] if r["server_id"] in notes.sent_early and r["status"] in kept else r for r in rows]
+
+
+def _early_outcome(notes: RunNotes | None) -> ItemOutcome | None:
+    """The outcome of a file the checking stage already sent when its worker stage ends without reading it (the job was
+    cancelled, or another job holds the file): published, with the rows of what it sent. None when nothing was sent."""
+    if notes is None or not notes.sent_early:
+        return None
+    return ItemOutcome(FileOutcome.PUBLISHED.value, notes.early_summary, list(notes.early_rows))
+
+
 def _publish_before_reading(
     settle: Callable[[], tuple[dict[MarkerType, TypeDecision], list[dict], str] | ItemOutcome],
     ctx: PipelineContext,
     notes: RunNotes,
     title: str,
+    types: frozenset[MarkerType],
 ) -> ItemOutcome | None:
     """Decide and publish a file the other sources decided, then hand it to a worker for the read that may correct it.
 
@@ -3811,6 +3841,7 @@ def _publish_before_reading(
         ctx: The job's context.
         notes: The run's notes; its lines so far are written now, so the publish shows live and in order.
         title: How the log names the file.
+        types: The types the file is checked for.
 
     Returns:
         None (the worker's read follows), or the cancelled outcome.
@@ -3819,7 +3850,12 @@ def _publish_before_reading(
     settled = settle()
     if isinstance(settled, ItemOutcome):
         return settled
-    notes.sent_early = {r["server_id"] for r in settled[1] if r["status"] == ServerStatus.WRITTEN.value}
+    decisions, rows, _ = settled
+    ctx._note_finished(rows)
+    notes.early_rows = [r for r in rows if r["status"] == ServerStatus.WRITTEN.value]
+    notes.sent_early = {r["server_id"] for r in notes.early_rows}
+    notes.early_decided = {t: d.markers for t, d in decisions.items()}
+    notes.early_summary = _summary(decisions, types, ())
     notes.published_first = True
     _log_live(lambda: titled(title, published_first_line()), notes=notes)
     return None
@@ -3885,7 +3921,7 @@ def _log_file(
     Every file gets its "completed"/"done" line, whatever it did; an unchanged one only at DEBUG, like an unchanged
     preview. A failed file is always logged, at WARNING.
     """
-    ctx._note_finished(rows)
+    ctx._note_finished(rows, counted=notes.sent_early)
     failed = outcome is FileOutcome.FAILED
     seconds = _stage_seconds(ctx, notes)
     if _is_unchanged(notes, rows, failed=failed):
@@ -3997,7 +4033,10 @@ def _run(
     """
     started = ctx.monotonic()
     if cancel_check and cancel_check():
-        return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
+        early = _early_outcome(ctx._run_notes.get(item.canonical_path))
+        if early is not None:
+            _forget_run(ctx, item.canonical_path)
+        return early or ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
     if is_extra(item.canonical_path):
         # No source describes a trailer or featurette and no server lists one as an item, so checking it would only
         # wait (and queue retries) for an item that never comes. Folder jobs and library listings both contain them.
@@ -4032,7 +4071,13 @@ def _run(
                     if not local:
                         logger.debug("{} is being run by another job; its worker stage runs it", path)
                         return None
+                    early = _early_outcome(ctx._run_notes.get(path))
                     _forget_run(ctx, path)
+                    if early is not None:
+                        # What the checking stage sent stays the file's result; the other job's run reads it.
+                        if retried:
+                            ctx.release_busy_retry(path)
+                        return early
                     if cancel_check and cancel_check():
                         if retried:
                             ctx.release_busy_retry(path)
@@ -4079,6 +4124,8 @@ def _run(
                             ctx._pending_skips[path] = skipped
                         ctx._run_notes[path] = notes
                         return None
+                    if outcome.outcome_key == FileOutcome.FAILED.value and outcome.message == _CANCELLED:
+                        outcome = _early_outcome(notes) or outcome
                     ctx._refreshed.pop(path, None)
                     ctx._answers_before.pop(path, None)
                     ctx._replaced_at_start.pop(path, None)

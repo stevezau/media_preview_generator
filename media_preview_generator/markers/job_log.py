@@ -176,6 +176,11 @@ class RunNotes:
         published_first: Whether the checking thread published the file's decided markers before a worker's credit-text
             read (``pipeline._publish_before_reading``), so the worker's result line says whether the read changed them.
         sent_early: The servers (ids) the checking thread's early publish wrote to; their final row stays "written".
+        early_rows: The rows of what the early publish wrote, the file's result when its worker stage ends without
+            reading it.
+        early_decided: The decided markers per type at the early publish; a final row of a failed re-check is kept as
+            written only while the read changed none of them.
+        early_summary: The file's summary at the early publish.
         logged: Whether the file's lines were written.
         held: ``(text, level)`` lines of the checking thread's stage not written yet: a file that ends with nothing new
             to send drops them (like an unchanged preview, which logs nothing), anything else writes them in order.
@@ -198,6 +203,9 @@ class RunNotes:
     start_logged: bool = False
     published_first: bool = False
     sent_early: set[str] = field(default_factory=set)
+    early_rows: list[dict] = field(default_factory=list)
+    early_decided: dict = field(default_factory=dict)
+    early_summary: str = ""
     logged_sources: set[tuple[Source, str]] = field(default_factory=set)
     dropped: set[tuple[Source, str]] = field(default_factory=set)
     logged: bool = False
