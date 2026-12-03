@@ -155,3 +155,35 @@ class TestDocuments:
     def test_a_cast_list_with_numbered_parts_is_a_credit(self) -> None:
         cast = ["CAST", "Medical Officer #1", "JOHN DOE", "Medical Officer #2", "JANE ROE", "© 2024"]
         assert card_kind(cast) is CardKind.CREDIT
+
+
+class TestBilling:
+    @pytest.mark.parametrize("word", ["police", "FOOTAGE", "AIRPGRT", "RECORDINO"])
+    def test_everyday_words_and_their_misreads_are_everyday(self, word: str) -> None:
+        assert credit_words.is_everyday(word)
+
+    @pytest.mark.parametrize("word", ["PRATT", "KOIZUMI", "NINTENDO", "SMOOVE"])
+    def test_names_are_not_everyday(self, word: str) -> None:
+        assert not credit_words.is_everyday(word)
+
+    def test_billed_names_are_capitals_with_an_uncommon_word(self) -> None:
+        assert credit_words.billed_names(["CHRIS PRATT", "Chris Pratt", "KEEP SILENCE", "NINTENDO TEAM"]) == [
+            "CHRIS PRATT",
+            "NINTENDO TEAM",
+        ]
+
+    @pytest.mark.parametrize(
+        ("lines", "billing"),
+        [
+            (["CHRIS PRATT"], True),
+            (["COLUMBIA PICTURES", "PRESENTS", "0771T6"], True),
+            (["MAVERICK MCNEALY", "U.S. RYDER CUP RANK #10"], False),
+            (["HELP DESK"], False),
+            (["ADAC"], False),
+        ],
+    )
+    def test_a_billing_card_holds_names_and_a_studios_words_only(self, lines: list[str], billing: bool) -> None:
+        assert cards.is_billing(lines) is billing
+
+    def test_cards_are_told_apart_by_their_uncommon_words(self) -> None:
+        assert credit_words.billed_words(["AND PEELE"]) & credit_words.billed_words(["KEYAND PEELE"]) == {"peele"}

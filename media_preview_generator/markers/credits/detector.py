@@ -816,13 +816,17 @@ class _Proof:
 
     Attributes:
         first_credit_s: The earliest read frame that was a credit card holding a role (None when none was).
-        proven: A card with a role over a name, or ``SECTION_CREDIT_CARDS`` different cards holding a role.
+        proven: A card with a role over a name, ``SECTION_CREDIT_CARDS`` different cards holding a role, or two
+            billing cards (``cards.is_billing``) with no name in common.
         words: The roles found, then the names, at most ``SECTION_WORDS``.
+        first_billing_s: The earliest read frame of the two billing cards that proved the stretch (None when they
+            didn't).
     """
 
     first_credit_s: float | None
     proven: bool
     words: tuple[str, ...]
+    first_billing_s: float | None = None
 
 
 def _read_picks(times: Sequence[float]) -> list[float]:
@@ -844,10 +848,24 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof
     roles: list[str] = []
     names: list[str] = []
     role_cards: set[frozenset[str]] = set()
+    billed: list[tuple[float, frozenset[str]]] = []
+    first_billing: float | None = None
     proven = False
     for at_s in _read_picks(times):
         lines = read(at_s)
+        # A film's own billing (cast names, "COLUMBIA PICTURES") holds no role: two such cards naming different
+        # people prove the stretch. One sign read at two moments names the same thing both times.
+        if cards.is_billing(lines):
+            billing = credit_words.billed_words(lines)
+            earlier = next((seen_s for seen_s, seen in billed if billing.isdisjoint(seen)), None)
+            billed.append((at_s, billing))
+            names.extend(name for name in credit_words.billed_names(lines) if name not in names)
+            if earlier is not None:
+                first_billing = earlier
+                proven = True
         if cards.card_kind(lines) is not cards.CardKind.CREDIT:
+            if proven:
+                break
             continue
         # A section starts at a card holding a role: two name lines alone are as often a sign ("ADVENT CALENDARS",
         # "PREVIOUSLY USED").
@@ -858,10 +876,10 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof
         # Two cards, not two looks at one: a card on screen for 40 s reads the same lines every time.
         if credit_words.has_role(lines):
             role_cards.add(frozenset(lines))
-        if credit_words.role_then_name(lines) or len(role_cards) >= SECTION_CREDIT_CARDS:
+        if proven or credit_words.role_then_name(lines) or len(role_cards) >= SECTION_CREDIT_CARDS:
             proven = True
             break
-    return _Proof(first_credit, proven, tuple([*roles, *names][:SECTION_WORDS]))
+    return _Proof(first_credit, proven, tuple([*roles, *names][:SECTION_WORDS]), first_billing)
 
 
 def _sections(
@@ -957,7 +975,7 @@ def _sections(
         if not (proof.proven or has_roll):
             continue
         start_s = roll_start
-        card_s = proof.first_credit_s
+        card_s = proof.first_credit_s if proof.first_credit_s is not None or has_roll else proof.first_billing_s
         # A roll's start moves earlier only to an earlier credit card of its stretch, never back over the prose the
         # start was moved past (``prose_start_s``). A card within ``ROLL_LEAD_S`` of the roll is the roll's own first
         # card, whose start the roll's refine already found.

@@ -328,6 +328,36 @@ class TestSections:
 
         assert [(s.start_s, s.end_s) for s in result.sections] == [(760.0, None)]
 
+    def test_two_billing_cards_naming_different_people_make_a_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # A film's own billing before its roll holds no role: "CHRIS PRATT", then "COLUMBIA PICTURES" "PRESENTS".
+        video = video_of((600, 660, (2, 120.0)), (760, 1000, (3, 10.0)))
+        words = spoken(
+            (600, 630, ["CHRIS PRATT"]), (630, 660, ["COLUMBIA PICTURES", "PRESENTS"]), (760, 1000, ["Cast"])
+        )
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert [s.start_s for s in result.sections] == [600.0, 760.0]
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            (["POLICE PHOTO"], ["NEWS FOOTAGE"]),
+            (["AND PEELE"], ["KEYAND PEELE"]),
+            (["LAS VEGAS", "NEVADA"], ["MAVERICK MCNEALY", "U.S. RYDER CUP RANK #10"]),
+        ],
+        ids=["everyday-words", "one-title-read-twice", "lower-third-caption"],
+    )
+    def test_capitals_that_bill_nobody_new_prove_nothing(
+        self, monkeypatch: pytest.MonkeyPatch, first: list[str], second: list[str]
+    ) -> None:
+        video = video_of((600, 660, (2, 120.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 630, first), (630, 660, second), (760, 1000, ["Cast"]))
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert [s.start_s for s in result.sections] == [760.0]
+
     def test_two_cards_with_roles_make_a_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((600, 660, (2, 120.0)), (760, 1000, (3, 10.0)))
         words = spoken((600, 630, ["Produced by"]), (630, 660, ["Executive Producer"]), (760, 1000, ["Cast"]))

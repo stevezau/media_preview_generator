@@ -75,6 +75,7 @@ PACKAGE_ROOT = Path(credits_package.__file__).parents[2]
 # ``markers/decide.py`` is here for ``earliest_credits_start_ms``, which bounds the steps before the tail.
 DETECTOR_SOURCES = (
     "markers/credits/*.py",
+    "markers/credits/everyday_words.txt.gz",
     "markers/probe.py",
     "processing/hwaccel.py",
     "display_rotation.py",

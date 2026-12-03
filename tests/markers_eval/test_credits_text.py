@@ -552,13 +552,16 @@ def test_the_import_guard_reads_every_import_form(tmp_path):
 
 def test_every_package_module_the_detector_imports_is_hashed_or_changes_no_answer():
     root = ct.PACKAGE_ROOT
-    hashed = {
-        ".".join(p.relative_to(root).with_suffix("").parts).removesuffix(".__init__") for p in ct.detector_files()
-    }
+    modules = [p for p in ct.detector_files() if p.suffix == ".py"]
+    hashed = {".".join(p.relative_to(root).with_suffix("").parts).removesuffix(".__init__") for p in modules}
     assert {"markers.credits.rule_j", "markers.credits.frames", "markers.probe", "processing.hwaccel"} <= hashed
-    imported = set().union(*(_package_imports(p, root) for p in ct.detector_files()))
+    imported = set().union(*(_package_imports(p, root) for p in modules))
     assert imported - hashed - NOT_ANSWER_CODE == set()
     assert NOT_ANSWER_CODE <= imported  # a stale allowlist entry would hide the next module that does matter
+
+
+def test_the_everyday_word_list_is_hashed():
+    assert ct.PACKAGE_ROOT / "markers/credits/everyday_words.txt.gz" in ct.detector_files()
 
 
 def _cache_for(tmp_path, find, decode="gpu", gpu_device="cuda:0", backend="webgpu cuda:0"):

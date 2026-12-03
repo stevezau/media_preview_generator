@@ -119,7 +119,7 @@ include = ["media_preview_generator*"]
 [tool.setuptools.package-data]
 # The GPU decode check's reference clips (markers/credits/decode_check.py), in the wheel even where the build can't
 # ask git which files it tracks (the Docker builder has no .git).
-"media_preview_generator.markers.credits" = ["reference_clips/*.mkv"]
+"media_preview_generator.markers.credits" = ["reference_clips/*.mkv", "everyday_words.txt.gz"]
 # The GPU detection smoke-test clip (gpu/detect.py), same reason.
 "media_preview_generator.gpu" = ["assets/test_video.mp4"]
 

@@ -167,6 +167,26 @@ def is_sentence(lines: Sequence[str]) -> bool:
     return any(len(_WORD.findall(line)) >= PROSE_WORDS for line in lines)
 
 
+def is_billing(lines: Sequence[str]) -> bool:
+    """Whether a card bills names: names in capitals (``credit_words.billed_names``) and nothing else but a studio's
+    presenting words or a code ("CHRIS PRATT"; "NINTENDO TEAM" over five names; "COLUMBIA PICTURES" over "PRESENTS").
+    A lower third's caption ("U.S. RYDER CUP RANK #10") or a sentence makes it no billing card.
+
+    Args:
+        lines: The card's lines as read, top to bottom.
+
+    Returns:
+        True for a billing card.
+    """
+    billed = set(credit_words.billed_names(lines))
+    rest = [line for line in lines if line not in billed]
+    return (
+        bool(billed)
+        and all(credit_words.is_presenter_line(line) or _CODE_LINE.fullmatch(line) for line in rest)
+        and not is_sentence(lines)
+    )
+
+
 def card_kind(lines: Sequence[str]) -> CardKind:
     """What a card is by its words: prose (an epilogue's sentences) first, then a credit (a role on it, or two or more
     name lines), else something else (a title, a logo, a sign, a document: ``DOCUMENT_CODE_LINES`` lines of bare codes).

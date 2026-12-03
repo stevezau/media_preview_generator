@@ -10,9 +10,13 @@ truth set's development half only.
 
 from __future__ import annotations
 
+import functools
+import gzip
 import re
+import string
 import unicodedata
 from collections.abc import Sequence
+from pathlib import Path
 
 # Credit roles and phrases in several languages, lower case, accents optional (OCR drops them). A phrase matches as
 # consecutive words. "presents" is left out on purpose: one edit makes it "present", the word of a time card
@@ -142,6 +146,69 @@ def names_in(lines: Sequence[str]) -> list[str]:
             if len(line) <= NAME_MAX_CHARS and _NAME_CHARS.fullmatch(line):
                 names.append(line)
     return names
+
+
+# Everyday English words, lower case: the lower-case entries of SCOWL's american-english list (proper nouns are
+# capitalised there, so "chris", "pratt" and "nintendo" are not in it). Licence: everyday_words-SCOWL-LICENSE.txt.
+EVERYDAY_WORDS_PATH = Path(__file__).with_name("everyday_words.txt.gz")
+# A word at least this long that is one edit from an everyday word is that word misread ("AIRPGRT", "RECORDINO").
+EVERYDAY_FUZZY_MIN_LETTERS = 7
+
+
+@functools.cache
+def _everyday_words() -> frozenset[str]:
+    with gzip.open(EVERYDAY_WORDS_PATH, "rt", encoding="utf-8") as words:
+        return frozenset(words.read().split())
+
+
+def _one_edit(word: str) -> set[str]:
+    """Every word one deletion, substitution or insertion of a letter from ``word``."""
+    splits = [(word[:i], word[i:]) for i in range(len(word) + 1)]
+    letters = string.ascii_lowercase
+    return (
+        {head + tail[1:] for head, tail in splits if tail}
+        | {head + c + tail[1:] for head, tail in splits if tail for c in letters}
+        | {head + c + tail for head, tail in splits for c in letters}
+    )
+
+
+def is_everyday(word: str) -> bool:
+    """Whether a word read off a card is an everyday English word, or a long one misread by a letter."""
+    plain = _plain(word).strip("'.-")
+    everyday = _everyday_words()
+    if plain in everyday:
+        return True
+    return len(plain) >= EVERYDAY_FUZZY_MIN_LETTERS and not everyday.isdisjoint(_one_edit(plain))
+
+
+# The words a studio's "presents" line holds ("COLUMBIA PICTURES" over "PRESENTS", "IN ASSOCIATION WITH").
+PRESENTER_WORDS: frozenset[str] = frozenset({
+    "presents", "presenta", "presente", "prasentiert", "in", "association", "with", "and", "a", "an", "production",
+})  # fmt: skip
+
+
+def is_presenter_line(line: str) -> bool:
+    """Whether a line is only a studio's presenting words ("PRESENTS", "IN ASSOCIATION WITH")."""
+    words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
+    return bool(words) and all(word in PRESENTER_WORDS for word in words)
+
+
+def billed_words(lines: Sequence[str]) -> frozenset[str]:
+    """The uncommon words of a card's billed names, lower case: what tells one billing card from another ("AND PEELE"
+    and "KEYAND PEELE" are one title read twice, sharing "peele")."""
+    return frozenset(
+        _plain(word) for line in billed_names(lines) for word in _WORD.findall(line) if not is_everyday(word)
+    )
+
+
+def billed_names(lines: Sequence[str]) -> list[str]:
+    """The name lines in capitals with a word that isn't an everyday word: how an ending bills its cast and companies
+    ("CHRIS PRATT", "COLUMBIA PICTURES"). A sign or a caption is everyday words ("POLICE PHOTO", "KEEP SILENCE")."""
+    return [
+        line
+        for line in names_in(lines)
+        if line == line.upper() and not all(is_everyday(word) for word in _WORD.findall(line))
+    ]
 
 
 def name_lines(lines: Sequence[str]) -> int:
