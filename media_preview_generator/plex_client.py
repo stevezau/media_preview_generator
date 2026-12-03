@@ -199,7 +199,7 @@ def plex_server(config: Config):
     from plexapi.server import PlexServer
 
     try:
-        # The address stays out of the job log, which is what a user reads and shares.
+        # The address stays out of these progress lines, which a user reads and shares; a failure names it.
         logger.info("{}Connecting to Plex...", _log_prefix(config))
         logger.debug("{}Plex address: {}", _log_prefix(config), config.plex_url)
         plex = PlexServer(

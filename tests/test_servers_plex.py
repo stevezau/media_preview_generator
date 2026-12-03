@@ -22,6 +22,7 @@ from media_preview_generator.servers import (
     ServerType,
     WebhookEvent,
 )
+from tests.conftest import tls_error
 
 
 @pytest.fixture
@@ -188,17 +189,17 @@ class TestTestConnection:
 
     def test_ssl_error_returns_specific_message(self, plex_wrapper):
         with patch("media_preview_generator.servers.plex.requests.get") as get:
-            get.side_effect = requests.exceptions.SSLError("bad cert")
+            get.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
 
             result = plex_wrapper.test_connection()
 
-        # Production format: "SSL certificate verification failed: <exc>. ...".
+        # Production format: "Couldn't verify the SSL certificate: <handshake reason>. ...".
         assert result.ok is False
         assert get.call_count == 1, "SSL error path must have hit the network"
         assert re.search(r"\bSSL\b", result.message), f"SSL error must surface 'SSL' as a word, got {result.message!r}"
         # The underlying exception text MUST be surfaced so the user can
         # see why verification failed (cert/hostname/etc).
-        assert "bad cert" in result.message, (
+        assert "self-signed certificate" in result.message, (
             f"underlying SSL error must be surfaced for diagnosis, got {result.message!r}"
         )
 

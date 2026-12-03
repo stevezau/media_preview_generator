@@ -107,15 +107,15 @@ class TestInitiateQuickConnect:
         assert message
 
     def test_refused_certificate_says_how_to_fix_it_when_verify_is_on(self):
-        import requests
+        from tests.conftest import tls_error
 
         with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
-            post.side_effect = requests.exceptions.SSLError("certificate verify failed: self-signed certificate")
+            post.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
 
             initiation, message = initiate_quick_connect(base_url="https://jellyfin:8920", verify_ssl=True)
 
         assert initiation is None
-        assert message.startswith("Couldn't verify the SSL certificate: certificate verify failed: self-signed")
+        assert message.startswith("Couldn't verify the SSL certificate: self-signed certificate. ")
         assert "turn off Verify SSL certificate" in message
         assert post.call_args.kwargs["verify"] is True
 

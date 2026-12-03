@@ -32,6 +32,7 @@ from media_preview_generator.plex_client import (
     retry_plex_call,
     trigger_plex_partial_scan,
 )
+from tests.conftest import tls_error
 
 
 class TestPlexServerConnection:
@@ -147,20 +148,6 @@ class TestPlexServerConnection:
         assert session_instance.verify is False
 
 
-def _certificate_error(verify_message: str) -> requests.exceptions.SSLError:
-    """The exception requests raises for a refused certificate, wrapped the way urllib3 wraps it."""
-    import ssl
-
-    from urllib3.exceptions import MaxRetryError
-    from urllib3.exceptions import SSLError as Urllib3SSLError
-
-    handshake = ssl.SSLCertVerificationError(
-        1, f"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {verify_message}"
-    )
-    handshake.verify_message = verify_message
-    return requests.exceptions.SSLError(MaxRetryError(None, "/", reason=Urllib3SSLError(handshake)))
-
-
 class TestPlexServerCertificateChecks:
     """Verify SSL certificate off: warn once per address; on: say why the certificate was refused (#471)."""
 
@@ -214,8 +201,9 @@ class TestPlexServerCertificateChecks:
     def test_refused_certificate_names_the_reason_when_verify_is_on(self, mock_plex_server, mock_config):
         mock_config.plex_url = "https://192.168.178.2:32400"
         mock_config.plex_verify_ssl = True
-        mock_plex_server.side_effect = _certificate_error(
-            "IP address mismatch, certificate is not valid for '192.168.178.2'."
+        mock_plex_server.side_effect = tls_error(
+            "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed",
+            verify_message="IP address mismatch, certificate is not valid for '192.168.178.2'.",
         )
         lines, stop = self._capture()
         try:
