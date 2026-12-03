@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import datetime
 
 import pytest
 
@@ -11,6 +12,7 @@ from media_preview_generator.output.journal import (
     JOURNAL_SCHEMA_VERSION,
     _meta_path_for,
     clear_meta,
+    describe_source_change,
     outputs_fresh_for_source,
     outputs_have_content,
     write_meta,
@@ -624,3 +626,61 @@ class TestMetadataOnlySourceChange:
         change_source(source, how)
 
         assert outputs_fresh_for_source([output], str(source), require_source_fingerprint=True) is False
+
+
+class TestDescribeSourceChange:
+    """Issue #458: the job log names what changed, so a preview remade every night can be explained."""
+
+    @staticmethod
+    def _published(tmp_path):
+        src = tmp_path / "movie.mkv"
+        src.write_bytes(b"x" * 1000)
+        os.utime(src, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+        out = tmp_path / "movie-320-10.bif"
+        out.write_bytes(b"bif")
+        write_meta([out], str(src))
+        return src, out
+
+    @staticmethod
+    def _local(seconds: int) -> str:
+        return datetime.fromtimestamp(seconds).strftime("%Y-%m-%d %H:%M:%S")
+
+    def test_names_old_and_new_size_and_modified_time(self, tmp_path):
+        src, out = self._published(tmp_path)
+        src.write_bytes(b"x" * 1200)
+        os.utime(src, ns=(1_700_000_090_000_000_000, 1_700_000_090_000_000_000))
+
+        assert describe_source_change([out], str(src)) == (
+            f"size 1,000 → 1,200 bytes, modified {self._local(1_700_000_000)} → {self._local(1_700_000_090)}"
+        )
+
+    def test_names_a_sub_second_move_that_whole_seconds_would_hide(self, tmp_path):
+        src, out = self._published(tmp_path)
+        os.utime(src, ns=(1_700_000_000_250_000_000, 1_700_000_000_250_000_000))
+
+        assert describe_source_change([out], str(src)) == "modified time moved by 0.250 seconds"
+
+    def test_reads_an_older_note_in_whole_seconds(self, tmp_path):
+        src, out = self._published(tmp_path)
+        _meta_path_for(out).write_text(
+            json.dumps({"schema": JOURNAL_SCHEMA_VERSION, "source_mtime": 1_699_999_000, "source_size": 1000})
+        )
+
+        assert describe_source_change([out], str(src)) == (
+            f"modified {self._local(1_699_999_000)} → {self._local(1_700_000_000)}"
+        )
+
+    @pytest.mark.parametrize("meta", [None, "not json"])
+    def test_returns_none_without_a_readable_note(self, tmp_path, meta):
+        src, out = self._published(tmp_path)
+        if meta is None:
+            _meta_path_for(out).unlink()
+        else:
+            _meta_path_for(out).write_text(meta)
+
+        assert describe_source_change([out], str(src)) is None
+
+    def test_returns_none_when_nothing_differs(self, tmp_path):
+        src, out = self._published(tmp_path)
+
+        assert describe_source_change([out], str(src)) is None

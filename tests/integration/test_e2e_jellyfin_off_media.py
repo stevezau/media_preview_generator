@@ -21,14 +21,17 @@ test exercising the off-media GUID layout end-to-end. Skips cleanly when the
 
 from __future__ import annotations
 
+import json
 import shutil
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 import requests
+from loguru import logger
 
 from media_preview_generator.processing.multi_server import process_canonical_path
 from media_preview_generator.servers import ServerRegistry
@@ -96,6 +99,51 @@ def _offmedia_sheet_dir(config_dir: str, item_id: str, width: int = 320) -> Path
     return Path(config_dir) / "data" / "trickplay" / guid[:2] / guid / f"{width} - 10x10"
 
 
+def _offmedia_registry(
+    jellyfin_credentials: dict[str, str], *, lib_id: str, remote_media: str, media_root: Path, config_dir: str
+) -> ServerRegistry:
+    jf_url = jellyfin_credentials["JELLYFIN_URL"].rstrip("/")
+    token = jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"]
+    return ServerRegistry.from_settings(
+        [
+            {
+                "id": "jf-offmedia",
+                "type": "jellyfin",
+                "name": "Off-media Jellyfin",
+                "enabled": True,
+                "url": jf_url,
+                "auth": {"method": "api_key", "api_key": token},
+                "server_identity": jellyfin_credentials["JELLYFIN_SERVER_ID"],
+                "libraries": [
+                    {
+                        "id": lib_id,
+                        "name": "Movies",
+                        "remote_paths": [remote_media.rsplit("/", 2)[0]],
+                        "enabled": True,
+                    }
+                ],
+                "path_mappings": [{"remote_prefix": _JF_REMOTE_PREFIX, "local_prefix": str(media_root)}],
+                "output": {
+                    "adapter": "jellyfin_trickplay",
+                    "width": 320,
+                    "frame_interval": 10,
+                    "save_with_media": False,
+                    "jellyfin_config_folder": config_dir,
+                },
+            }
+        ],
+    )
+
+
+def _set_library_options(jf_url: str, token: str, lib_id: str, options: dict) -> None:
+    requests.post(
+        f"{jf_url}/Library/VirtualFolders/LibraryOptions",
+        headers={**_jf_headers(token), "Content-Type": "application/json"},
+        json={"Id": lib_id, "LibraryOptions": options},
+        timeout=15,
+    ).raise_for_status()
+
+
 @pytest.mark.integration
 @pytest.mark.slow
 class TestJellyfinOffMediaEndToEnd:
@@ -113,34 +161,8 @@ class TestJellyfinOffMediaEndToEnd:
         item_id = _resolve_item(jf_url, token, remote_media)
         lib_id = _movies_library_id(jf_url, token)
 
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "jf-offmedia",
-                    "type": "jellyfin",
-                    "name": "Off-media Jellyfin",
-                    "enabled": True,
-                    "url": jf_url,
-                    "auth": {"method": "api_key", "api_key": token},
-                    "server_identity": jellyfin_credentials["JELLYFIN_SERVER_ID"],
-                    "libraries": [
-                        {
-                            "id": lib_id,
-                            "name": "Movies",
-                            "remote_paths": [remote_media.rsplit("/", 2)[0]],
-                            "enabled": True,
-                        }
-                    ],
-                    "path_mappings": [{"remote_prefix": _JF_REMOTE_PREFIX, "local_prefix": str(media_root)}],
-                    "output": {
-                        "adapter": "jellyfin_trickplay",
-                        "width": 320,
-                        "frame_interval": 10,
-                        "save_with_media": False,
-                        "jellyfin_config_folder": config_dir,
-                    },
-                }
-            ],
+        registry = _offmedia_registry(
+            jellyfin_credentials, lib_id=lib_id, remote_media=remote_media, media_root=media_root, config_dir=config_dir
         )
 
         sheet_dir = _offmedia_sheet_dir(config_dir, item_id)
@@ -229,3 +251,118 @@ class TestJellyfinOffMediaEndToEnd:
                 json={"Id": lib_id, "LibraryOptions": original_opts},
                 timeout=15,
             )
+
+    def test_log_names_why_a_jellyfin_preview_is_made_again(
+        self, jellyfin_credentials, jellyfin_config_dir, media_root, offmedia_config
+    ):
+        """Issue #458: a Jellyfin user saw the same previews remade every night and the log never said why.
+
+        Each "Needs a new preview" line must name what a user can check: the tile Jellyfin no longer has (here Jellyfin
+        itself deletes it, as it does when a library's trickplay image extraction is off), or how the video changed.
+        """
+        jf_url = jellyfin_credentials["JELLYFIN_URL"].rstrip("/")
+        token = jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"]
+        local_media = media_root.joinpath(*_MEDIA_REL)
+        remote_media = f"{_JF_REMOTE_PREFIX}/" + "/".join(_MEDIA_REL)
+        item_id = _resolve_item(jf_url, token, remote_media)
+        lib_id = _movies_library_id(jf_url, token)
+        registry = _offmedia_registry(
+            jellyfin_credentials,
+            lib_id=lib_id,
+            remote_media=remote_media,
+            media_root=media_root,
+            config_dir=jellyfin_config_dir,
+        )
+        sheet_dir = _offmedia_sheet_dir(jellyfin_config_dir, item_id)
+        folders = requests.get(f"{jf_url}/Library/VirtualFolders", headers=_jf_headers(token), timeout=15).json()
+        original_opts = next(
+            (f.get("LibraryOptions") or {} for f in folders if (f.get("ItemId") or f.get("Id")) == lib_id), {}
+        )
+
+        def dispatch() -> tuple[str, list[str]]:
+            lines: list[str] = []
+            handler_id = logger.add(lines.append, level="INFO", format="{message}")
+            try:
+                result = process_canonical_path(
+                    canonical_path=str(local_media),
+                    registry=registry,
+                    config=offmedia_config,
+                    gpu=None,
+                    gpu_device_path=None,
+                )
+            finally:
+                logger.remove(handler_id)
+            why = [line.rstrip("\n") for line in lines if line.startswith("Needs a new preview:")]
+            return result.publishers[0].status.value, why
+
+        def needs(reason: str) -> list[str]:
+            return [f"Needs a new preview: {local_media}. Off-media Jellyfin {reason}"]
+
+        try:
+            _set_library_options(
+                jf_url,
+                token,
+                lib_id,
+                {**original_opts, "SaveTrickplayWithMedia": False, "EnableTrickplayImageExtraction": True},
+            )
+            shutil.rmtree(sheet_dir.parent, ignore_errors=True)
+
+            assert dispatch() == (
+                "published",
+                needs(f"has no preview for this file yet (nothing at {sheet_dir / '0.jpg'})"),
+            )
+            assert dispatch() == ("skipped_output_exists", [])
+
+            # Jellyfin prunes the tiles on its next refresh of the item when trickplay image extraction is off.
+            _set_library_options(
+                jf_url,
+                token,
+                lib_id,
+                {
+                    **original_opts,
+                    "SaveTrickplayWithMedia": False,
+                    "EnableTrickplayImageExtraction": False,
+                    "ExtractTrickplayImagesDuringLibraryScan": True,
+                },
+            )
+            requests.post(
+                f"{jf_url}/Items/{item_id}/Refresh",
+                headers=_jf_headers(token),
+                params={"MetadataRefreshMode": "FullRefresh", "ImageRefreshMode": "Default"},
+                timeout=15,
+            ).raise_for_status()
+            for _ in range(60):
+                if not sheet_dir.exists():
+                    break
+                time.sleep(1)
+            assert not sheet_dir.exists(), "Jellyfin didn't remove the trickplay folder on refresh"
+            _set_library_options(
+                jf_url,
+                token,
+                lib_id,
+                {**original_opts, "SaveTrickplayWithMedia": False, "EnableTrickplayImageExtraction": True},
+            )
+            assert dispatch() == (
+                "published",
+                needs(f"has no preview for this file yet (nothing at {sheet_dir / '0.jpg'})"),
+            )
+
+            # The preview's note records an older modified time, as after a tag edit or remux. Editing the note
+            # instead of the video keeps Jellyfin's own record of the file in step, so it never prunes mid-test.
+            note = sheet_dir / "0.jpg.meta"
+            data = json.loads(note.read_text())
+            now_ns = local_media.stat().st_mtime_ns
+            data["source_fingerprint"][3] = now_ns - 3600 * 1_000_000_000
+            note.write_text(json.dumps(data))
+            moved = [
+                datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M:%S")
+                for t in (now_ns // 1_000_000_000 - 3600, now_ns // 1_000_000_000)
+            ]
+            status, why = dispatch()
+            assert (status, why) == (
+                "published",
+                needs(f"has a preview from before this file changed (modified {moved[0]} → {moved[1]})"),
+            ), why
+        finally:
+            shutil.rmtree(sheet_dir.parent, ignore_errors=True)
+            _set_library_options(jf_url, token, lib_id, original_opts)

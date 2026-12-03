@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import errno
 import os
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -1534,18 +1535,11 @@ class TestCrossServerBifReuse:
         assert len(skip) == 1, lines
         assert "it has a frame every 10000 ms, but the current setting is every 5000 ms" in skip[0], skip
 
-    @pytest.mark.parametrize(
-        ("stale_emby_sidecar", "reason"),
-        [
-            (False, "emby-1 has no preview for this file yet"),
-            (True, "emby-1 has a preview from before this file changed (its size or modified time differs)"),
-        ],
-    )
-    def test_log_says_why_a_server_needs_a_new_preview(
-        self, mock_config_for_processing, tmp_path, stale_emby_sidecar, reason
-    ):
+    @pytest.mark.parametrize("stale_emby_sidecar", [False, True])
+    def test_log_says_why_a_server_needs_a_new_preview(self, mock_config_for_processing, tmp_path, stale_emby_sidecar):
         """Issue #444: a whole-library job re-made Emby previews and the log never said whether they were missing or
-        out of date. Plex's preview is current in both cases, so only Emby is named."""
+        out of date. Issue #458: it names the missing file, or how the video changed. Plex's preview is current in
+        both cases, so only Emby is named."""
         lines: list[str] = []
         handler_id = logger.add(lines.append, level="INFO", format="{message}")
         try:
@@ -1555,9 +1549,17 @@ class TestCrossServerBifReuse:
         finally:
             logger.remove(handler_id)
 
-        canonical_path = str(tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv")
+        media_file = tmp_path / "data" / "movies" / "Test (2024)" / "Test (2024).mkv"
+        if stale_emby_sidecar:
+            mtime = media_file.stat().st_mtime_ns // 1_000_000_000
+            moved = [datetime.fromtimestamp(seconds).strftime("%Y-%m-%d %H:%M:%S") for seconds in (mtime - 5, mtime)]
+            reason = f"emby-1 has a preview from before this file changed (modified {moved[0]} → {moved[1]})"
+        else:
+            reason = (
+                f"emby-1 has no preview for this file yet (nothing at {media_file.parent / 'Test (2024)-320-5.bif'})"
+            )
         why = [line.rstrip("\n") for line in lines if line.startswith("Needs a new preview:")]
-        assert why == [f"Needs a new preview: {canonical_path}. {reason}"], lines
+        assert why == [f"Needs a new preview: {media_file}. {reason}"], lines
 
 
 class TestPartialFailureIsolation:

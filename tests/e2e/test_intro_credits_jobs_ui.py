@@ -1623,6 +1623,22 @@ class TestFilesPanel:
         expect(details).to_contain_text("Previews updated × 2")
         expect(details).not_to_contain_text("Chapters")
 
+    def test_jellyfin_results_do_not_repeat_generated_as_previews_updated(self, dashboard) -> None:
+        """Issue #458: Jellyfin never records chapters, so every job showed its Generated count again as "Previews updated"."""
+        preview = _preview_job()
+        preview["publishers"][0].update(
+            server_name="Home Jellyfin",
+            server_type="jellyfin",
+            counts={"published": 2, "skipped_output_exists": 3},
+            frame_sources={"extracted": 2, "output_existed": 3},
+        )
+        page = dashboard([preview])
+        page.locator(f"#job-files-toggle-{preview['id']}").click()
+        details = page.locator(f"#job-detail-{preview['id']}")
+        expect(details).to_contain_text("Generated × 2")
+        expect(details).to_contain_text("Already existed × 3")
+        expect(details).not_to_contain_text("Previews updated")
+
 
 def _running(job: dict, paused: bool = False) -> dict:
     job = json.loads(json.dumps(job))
