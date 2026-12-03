@@ -1638,4 +1638,5 @@ def credits_text_spec() -> LocalDetectorSpec:
         needs_worker=credits_text_needs_worker,
         failed_here=credits_text_failed_here,
         checks_chapters=True,
+        reads_every_answer=True,
     )

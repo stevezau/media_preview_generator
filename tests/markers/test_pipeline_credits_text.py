@@ -156,12 +156,80 @@ class TestWorkerHandOff:
             [Marker(T.CREDITS, 1_295_000, DUR, ("skipdb", "credits_text"))],
         )
 
-    def test_credits_decided_by_other_sources_never_take_a_worker(self, store, media, find):
-        clients = _clients(skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_291_000, None, Source.SKIPDB),)),
-                           introdb=LookupResult("ok", (Candidate(T.CREDITS, 1_289_000, None, Source.INTRODB),)))  # fmt: skip
-        out, _ = _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="check")
-        assert out is not None and out.outcome_key == FileOutcome.PUBLISHED.value
+    def _online_pair(self):
+        return _clients(
+            skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_291_000, None, Source.SKIPDB),)),
+            introdb=LookupResult("ok", (Candidate(T.CREDITS, 1_289_000, None, Source.INTRODB),)),
+        )
+
+    def test_reader_runs_when_online_and_plex_agree(self, store, media, find):
+        # Sources that agree decide the start, but only the file's own frames give its sections and first card: the
+        # credits are read on a worker once, whoever decided them (The Winter Soldier: SkipDB and Plex agreed first).
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True, server_markers=True)
+        ctx.registry.get("plex-1").get_media_segments.return_value = [
+            {"Type": "Outro", "StartTicks": 1_290_000 * 10_000, "EndTicks": DUR * 10_000}
+        ]
+        handed_on, _ = _run(ctx, media, pubs(), stage="check")
+        assert handed_on is None
         assert find.calls == []
+        out, _ = _run(ctx, media, pubs(), stage="process")
+        assert out is not None
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        (call,) = find.calls
+        assert call["path"] == media
+
+    def test_reader_runs_when_only_online_sources_agree(self, store, media, find):
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True)
+        handed_on, _ = _run(ctx, media, pubs(), stage="check")
+        assert handed_on is None
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        rec = store.get_file(media)
+        assert any(c.source is Source.CREDITS_TEXT for c in store.get_evidence(rec.id))
+
+    def test_reader_never_runs_on_a_locked_credits_answer(self, store, media, find):
+        # A lock is the user's whole answer: never re-decided, never read again, forced runs included.
+        clients = self._online_pair()
+        handed_on, _ = _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs())
+        assert handed_on is None
+        rec = store.get_file(media)
+        locked = (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),)
+        store.lock_marker(rec.id, locked)
+        for force in (False, True):
+            ctx = ctx_for(store, media, clients=clients, force=force, skipdb=True, introdb=True)
+            out, _ = _run(ctx, media, pubs(), stage="check")
+            assert out is not None  # decided here, no worker needed
+        assert find.calls == []
+        assert store.get_markers(rec.id)[T.CREDITS] == locked
+
+    def test_reader_never_runs_on_a_locked_answer_from_an_older_version(self, monkeypatch, store, media, find):
+        clients = self._online_pair()
+        with monkeypatch.context() as patched:
+            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION - 1)
+            _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="process")
+        rec = store.get_file(media)
+        find.calls.clear()
+        store.lock_marker(rec.id, (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),))
+        out, _ = _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="check")
+        assert out is not None
+        assert find.calls == []
+
+    def test_reader_runs_once_per_version(self, store, media, find):
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True)
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        again, _ = _run(ctx, media, pubs(), stage="check")
+        assert again is not None
+        assert len(find.calls) == 1
+
+    def test_reader_does_not_ask_again_after_it_failed_on_the_file(self, store, media, find):
+        find.answer = frames.FrameDecodeError("ffmpeg exited 1")
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True)
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        again, _ = _run(ctx, media, pubs(), stage="check")
+        assert again is not None
+        assert len(find.calls) == 1
 
     def test_credits_a_chapter_decided_are_read_on_a_worker_against_the_chapter(self, store, media, find):
         # Credit text reads a file whose credits a chapter decided alone (``checks_chapters``): a

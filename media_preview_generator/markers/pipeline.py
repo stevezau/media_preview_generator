@@ -328,6 +328,9 @@ class LocalDetectorSpec:
         checks_chapters: It reads the file even for a type chapters decided alone, so the decision rules can check the
             chapter against the file itself (credit text: a release's "Credits" chapter is often seconds to minutes
             off the first card).
+        reads_every_answer: It reads every answer of its types once per version, whoever decided it (credit text: the
+            sections and the first card only come from the file's own frames), except a type the user locked: a lock is
+            the user's whole answer, never re-decided and never read again.
         compared: ``compared(file, ctx)``: whether its answer at this version had something to compare the file with,
             so finding nothing there checked a marker (season audio: another episode of the season has a fingerprint);
             None: always. A marker published before a rule change is taken off only by a detector that did
@@ -345,6 +348,7 @@ class LocalDetectorSpec:
     needs_worker: Callable[[FileRecord, PipelineContext], bool] | None = None
     failed_here: Callable[[FileRecord, PipelineContext], bool] | None = None
     checks_chapters: bool = False
+    reads_every_answer: bool = False
     compared: Callable[[FileRecord, PipelineContext], bool] | None = None
 
     def answer_version(self, rec: FileRecord, ctx: PipelineContext) -> int:
@@ -1605,10 +1609,12 @@ def _detector_pending(
     A forced run runs it once per file, and again (on the worker after the checking thread ran it) only when its answer
     is due. A normal run runs it when its stored answer is from another version, even for decided types (like an older
     parser's answer), or when its answer is due and a type it can decide is still undecided or was decided with that
-    answer, or (``checks_chapters``) by chapters alone. A type decided by other sources doesn't ask whether the answer
-    is due.
+    answer, or (``checks_chapters``) by chapters alone, or (``reads_every_answer``) whoever decided it, unless the user
+    locked it. A type decided by other sources doesn't ask whether the answer is due.
     """
     wanted = spec.types & types
+    if spec.reads_every_answer:
+        wanted = frozenset(t for t in wanted if not any(marker.locked for marker in decisions[t].markers))
     if not wanted:
         return False
     if refresh or _answer_from_another_version(ctx, rec, spec):
@@ -1618,9 +1624,11 @@ def _detector_pending(
         or any(decisions[t].status is not DecisionStatus.DECIDED for t in wanted)
         or _rests_on_detector(spec, decisions, wanted)
         or (
-            spec.checks_chapters
-            and any(_decided_by_chapters_alone(decisions[t]) for t in wanted)
-            # The chapter decides without the answer: a file the detector failed on isn't read again for it.
+            (
+                spec.reads_every_answer
+                or (spec.checks_chapters and any(_decided_by_chapters_alone(decisions[t]) for t in wanted))
+            )
+            # The decision stands without the answer: a file the detector failed on isn't read again for it.
             and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
         )
     )
@@ -1646,9 +1654,28 @@ def _decided_with_a_due_answer(
     """Whether a type was decided with the answer of a detector at ``source`` that is due again."""
     return any(
         spec.source is source
-        and _rests_on_detector(spec, decisions, spec.types & types)
+        and (
+            _rests_on_detector(spec, decisions, spec.types & types)
+            or _reads_every_answer(ctx, rec, spec, decisions, types)
+        )
         and _detector_due(ctx, rec, spec)
         for spec in ctx.local_detectors
+    )
+
+
+def _reads_every_answer(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    spec: LocalDetectorSpec,
+    decisions: dict[MarkerType, TypeDecision],
+    types: frozenset[MarkerType],
+) -> bool:
+    """Whether a detector that reads every answer (``reads_every_answer``) reads this file: one of its types is not the
+    user's lock, and the detector didn't fail on the file as it is now."""
+    return (
+        spec.reads_every_answer
+        and any(not any(marker.locked for marker in decisions[t].markers) for t in spec.types & types)
+        and not (spec.failed_here is not None and spec.failed_here(rec, ctx))
     )
 
 
