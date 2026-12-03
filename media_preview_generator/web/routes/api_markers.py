@@ -468,7 +468,10 @@ def _marker_dict(marker: Any, locked_at: str | None = None) -> dict:
 
 def _stored_markers(store: Any, file_id: int) -> dict[str, dict]:
     dates = store.locked_at(file_id)
-    return {m.type.value: _marker_dict(m, dates.get(m.type)) for m in store.get_markers(file_id).values()}
+    # One span per type until Task 1.6 makes this payload a list.
+    return {
+        mtype.value: _marker_dict(spans[0], dates.get(mtype)) for mtype, spans in store.get_markers(file_id).items()
+    }
 
 
 def _marker_types(raw: object) -> tuple[list[Any] | None, str]:

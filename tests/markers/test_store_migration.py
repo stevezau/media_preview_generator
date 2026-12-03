@@ -1,0 +1,83 @@
+"""Schema 3 to 4: a type's answer becomes a list of spans (markers keyed by start, replaced_decisions holding JSON)."""
+
+import sqlite3
+
+from media_preview_generator.markers import store as store_mod
+from media_preview_generator.markers.models import MarkerType
+from media_preview_generator.markers.store import MarkerStore
+
+T = MarkerType
+LOCKED_AT = "2026-09-02T10:00:00+00:00"
+
+# The two tables that changed, as schema 3 shipped them.
+_V3_MARKERS = """CREATE TABLE markers (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    decided_by TEXT NOT NULL,
+    locked INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    locked_at TEXT,
+    PRIMARY KEY (file_id, type))"""
+_V3_REPLACED = """CREATE TABLE replaced_decisions (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    decided_by TEXT NOT NULL DEFAULT '[]',
+    duration_ms INTEGER NOT NULL,
+    seen_at TEXT NOT NULL,
+    PRIMARY KEY (file_id, type))"""
+
+
+def _schema_3_database(path: str) -> None:
+    raw = sqlite3.connect(path)
+    for stmt in store_mod._SCHEMA:
+        if stmt.startswith("CREATE TABLE IF NOT EXISTS markers "):
+            stmt = _V3_MARKERS
+        elif stmt.startswith("CREATE TABLE IF NOT EXISTS replaced_decisions "):
+            stmt = _V3_REPLACED
+        raw.execute(stmt)
+    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '3')")
+    raw.execute(
+        "INSERT INTO files (id, canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "
+        "VALUES (1, '/m/Film.mkv', 100, 1, 600000, NULL, 1, '2026-09-01T00:00:00+00:00')"
+    )
+    raw.execute(
+        "INSERT INTO markers VALUES (1, 'credits', 500000, 600000, '[\"user\"]', 1, '2026-09-01T00:00:00+00:00', ?)",
+        (LOCKED_AT,),
+    )
+    raw.execute(
+        "INSERT INTO markers VALUES (1, 'intro', 1000, 30000, '[\"chapters\"]', 0, '2026-09-01T00:00:00+00:00', NULL)"
+    )
+    raw.execute("INSERT INTO replaced_decisions VALUES (1, 'intro', 2000, 31000, '[\"chapters\"]', 600000, 'then')")
+    raw.execute("INSERT INTO replaced_decisions VALUES (1, 'credits', NULL, NULL, '[]', 600000, 'then')")
+    raw.commit()
+    raw.close()
+
+
+def test_a_v3_database_upgrades_with_every_row_lock_and_a_backup(tmp_path):
+    path = str(tmp_path / "markers.db")
+    _schema_3_database(path)
+
+    store = MarkerStore(path)
+    try:
+        markers = store.get_markers(1)
+        assert [(m.start_ms, m.end_ms, m.locked) for m in markers[T.CREDITS]] == [(500000, 600000, True)]
+        assert [(m.start_ms, m.end_ms, m.locked) for m in markers[T.INTRO]] == [(1000, 30000, False)]
+        assert store.locked_at(1) == {T.CREDITS: LOCKED_AT}
+        held = {d.type: d for d in store.replaced_in_place(1)}
+        assert held[T.INTRO].spans == ((2000, 31000),)
+        assert held[T.CREDITS].spans == ()
+        assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
+    finally:
+        store.close()
+
+    assert store_mod.BACKUP_SUFFIX == ".pre-v4.bak"
+    backup = sqlite3.connect(path + store_mod.BACKUP_SUFFIX)
+    try:
+        assert backup.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0] == "3"
+        assert "spans" not in {r[1] for r in backup.execute("PRAGMA table_info(replaced_decisions)")}
+    finally:
+        backup.close()

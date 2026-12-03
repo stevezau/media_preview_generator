@@ -312,9 +312,9 @@ class TestFilesDecidedByOnlineAndServerMarkers:
         rec = _file(store, "/m/S01E01.mkv")
         marker = Marker(mtype, 10_000, 40_000, decided_by)
         if locked:
-            store.lock_marker(rec.id, marker)
+            store.lock_marker(rec.id, (marker,))
         else:
-            decision = TypeDecision(mtype, DecisionStatus.DECIDED, marker, None, "x")
+            decision = TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "x")
             store.save_decisions(rec.id, {mtype: decision}, settings_fingerprint="f")
         assert store.files_decided_by_online_and_server_markers() == (["/m/S01E01.mkv"] if listed else [])
 
@@ -325,7 +325,7 @@ class TestFilesDecidedByOnlineAndServerMarkers:
                 mtype: TypeDecision(
                     mtype,
                     DecisionStatus.DECIDED,
-                    Marker(mtype, s, s + 30_000, ("introdb", "server_markers")),
+                    (Marker(mtype, s, s + 30_000, ("introdb", "server_markers")),),
                     None,
                     "x",
                 )
@@ -354,9 +354,9 @@ class TestFilesWithSeasonAudioIntro:
         rec = _file(store, "/m/S01E01.mkv")
         marker = Marker(MarkerType.INTRO, 10_000, 40_000, decided_by)
         if locked:
-            store.lock_marker(rec.id, marker)
+            store.lock_marker(rec.id, (marker,))
         else:
-            decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, marker, None, "x")
+            decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, "x")
             store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
         assert store.files_with_season_audio_intro() == (["/m/S01E01.mkv"] if listed else [])
 
@@ -364,7 +364,7 @@ class TestFilesWithSeasonAudioIntro:
         credits_rec, gone = _file(store, "/m/S01E01.mkv"), _file(store, "/m/S01E02.mkv")
         for rec, mtype in ((credits_rec, MarkerType.CREDITS), (gone, MarkerType.INTRO)):
             marker = Marker(mtype, 10_000, 40_000, ("season_audio",))
-            decision = TypeDecision(mtype, DecisionStatus.DECIDED, marker, None, "x")
+            decision = TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "x")
             store.save_decisions(rec.id, {mtype: decision}, settings_fingerprint="f")
         store.mark_missing(gone)
         assert store.files_with_season_audio_intro() == []

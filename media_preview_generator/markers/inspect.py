@@ -783,7 +783,7 @@ def _older_answer(store: MarkerStore, rec: FileRecord, marker: Marker, answer: A
 
 def _left_to_servers(
     rec: FileRecord | None,
-    markers: dict[MarkerType, Marker],
+    markers: dict[MarkerType, tuple[Marker, ...]],
     owners: list[tuple[ServerConfig, Any, list[OwnershipMatch]]],
     store: MarkerStore,
     unreadable: set[str] | None = None,
@@ -816,8 +816,8 @@ def _left_to_servers(
         mtype
         for answer in answer_versions()
         if answer.key in _FILE_DETECTORS
-        for mtype, marker in markers.items()
-        if mtype in answer.types and not marker.locked and _older_answer(store, rec, marker, answer)
+        for mtype, spans in markers.items()
+        if mtype in answer.types and any(not m.locked and _older_answer(store, rec, m, answer) for m in spans)
     }
     vendors = []
     for cfg, server, matches in owners:
@@ -850,8 +850,10 @@ def _left_to_servers(
 
 
 def _read_as_left(
-    decisions: dict[MarkerType, DecisionRow], markers: dict[MarkerType, Marker], left: dict[MarkerType, str]
-) -> tuple[dict[MarkerType, DecisionRow], dict[MarkerType, Marker]]:
+    decisions: dict[MarkerType, DecisionRow],
+    markers: dict[MarkerType, tuple[Marker, ...]],
+    left: dict[MarkerType, str],
+) -> tuple[dict[MarkerType, DecisionRow], dict[MarkerType, tuple[Marker, ...]]]:
     """Stored decisions and markers as the page reads them: the types of ``_left_to_servers`` with the kept status."""
     if not left:
         return decisions, markers
@@ -873,7 +875,7 @@ def _server_row(
     *,
     canonical_path: str,
     rec: FileRecord | None,
-    markers: dict[MarkerType, Marker],
+    markers: dict[MarkerType, tuple[Marker, ...]],
     store: MarkerStore,
     left_to_servers: frozenset[MarkerType] = frozenset(),
 ) -> dict:
@@ -882,7 +884,10 @@ def _server_row(
     can_show = CAN_SHOW.get(cfg.type, ())
     # ``markers`` are the stored ones: the publish basis below was recorded for all of them. The types read as left to
     # the servers' own markers (``_left_to_servers``) are taken out after it.
-    stored = sorted((m for m in markers.values() if m.type.value in can_show), key=lambda m: (m.start_ms, m.type.value))
+    stored = sorted(
+        (m for spans in markers.values() for m in spans if m.type.value in can_show),
+        key=lambda m: (m.start_ms, m.type.value),
+    )
     wanted = [m for m in stored if m.type not in left_to_servers]
     file_state = store.get_publish_state(rec.id, cfg.id) if rec else None
     item_id = _item_id(server, cfg, canonical_path, file_state.item_id if file_state else None, matches)
@@ -1001,23 +1006,25 @@ def _shortened_by(decision: Any, registry: Any) -> dict | None:
     return {"servers": names}
 
 
-def _decision_dict(decision: Any, marker: Marker | None, locked_at: str | None = None) -> dict:
+def _decision_dict(decision: Any, markers: tuple[Marker, ...], locked_at: str | None = None) -> dict:
     """One type's stored decision in the Inspector's shape (``status`` None when nothing is stored).
 
-    A locked marker carries ``locked_at`` (None for a lock made before the column existed), and a proposal carries the
-    sources it was based on, so the editor can say what it is about to override.
+    ``markers`` lists the type's spans in start order. A locked marker carries ``locked_at`` (None for a lock made
+    before the column existed), and a proposal carries the sources it was based on, so the editor can say what it is
+    about to override.
     """
     return {
         "status": decision.status.value if decision else None,
         "reason": decision.reason if decision else "",
-        "marker": {
-            **_marker_dict(marker),
-            "decided_by": list(marker.decided_by),
-            "locked": marker.locked,
-            "locked_at": locked_at if marker.locked else None,
-        }
-        if marker
-        else None,
+        "markers": [
+            {
+                **_marker_dict(marker),
+                "decided_by": list(marker.decided_by),
+                "locked": marker.locked,
+                "locked_at": locked_at if marker.locked else None,
+            }
+            for marker in markers
+        ],
         "proposed": (
             {
                 "start_ms": decision.proposed_start_ms,
@@ -1080,7 +1087,7 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
     for mtype in MarkerType:
         d = decisions.get(mtype)
         payload["decisions"][mtype.value] = {
-            **_decision_dict(d, markers.get(mtype), lock_dates.get(mtype)),
+            **_decision_dict(d, markers.get(mtype, ()), lock_dates.get(mtype)),
             "shortened_by": _shortened_by(d, registry) if d else None,
         }
     if rec:
@@ -1213,7 +1220,7 @@ def season_payload(canonical_path: str, *, registry: Any, store: MarkerStore) ->
         left = _left_to_servers(rec, markers, episode_owners, store, unreadable)
         read, markers = _read_as_left(decisions, markers, left)
         types = {
-            mtype.value: _decision_dict(read.get(mtype), markers.get(mtype), lock_dates.get(mtype))
+            mtype.value: _decision_dict(read.get(mtype), markers.get(mtype, ()), lock_dates.get(mtype))
             for mtype in _SEASON_TYPES
         }
         ready += int(bool(markers))

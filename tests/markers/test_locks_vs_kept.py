@@ -486,11 +486,11 @@ def _known(store, media, markers, *, locked=()):
     store.save_decisions(
         rec.id,
         {
-            m.type: TypeDecision(m.type, DecisionStatus.DECIDED, m, None, "chapters")
+            m.type: TypeDecision(m.type, DecisionStatus.DECIDED, (m,), None, "chapters")
             for m in markers
             if m.type not in {x.type for x in locked}
         }
-        | {m.type: TypeDecision(m.type, DecisionStatus.DECIDED, m, None, "locked by user") for m in locked},
+        | {m.type: TypeDecision(m.type, DecisionStatus.DECIDED, (m,), None, "locked by user") for m in locked},
         settings_fingerprint="f",
     )
     if locked:
@@ -560,7 +560,7 @@ class TestTheDecisionPath:
             "but a marker you adjust always wins."
         )
         assert store.get_item_publish_state(sid, pub.write.call_args.args[0]).kept_types == frozenset()
-        assert store.get_markers(rec.id)[T.INTRO].locked is True
+        assert store.get_markers(rec.id)[T.INTRO][0].locked is True
 
     def test_an_unlocked_decision_on_a_kept_type_still_sends_nothing(self, store, media, monkeypatch):
         sid = "plex-1"
@@ -625,10 +625,10 @@ class TestTheInspectorSaysItBeforeTheSave:
         store.save_decisions(
             rec.id,
             {
-                T.INTRO: TypeDecision(T.INTRO, DecisionStatus.DECIDED, INTRO, None, "chapters"),
-                T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, None, None, "nothing found"),
-                T.RECAP: TypeDecision(T.RECAP, DecisionStatus.NO_EVIDENCE, None, None, "nothing found"),
-                T.PREVIEW: TypeDecision(T.PREVIEW, DecisionStatus.DISABLED, None, None, "not detected"),
+                T.INTRO: TypeDecision(T.INTRO, DecisionStatus.DECIDED, (INTRO,), None, "chapters"),
+                T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "nothing found"),
+                T.RECAP: TypeDecision(T.RECAP, DecisionStatus.NO_EVIDENCE, (), None, "nothing found"),
+                T.PREVIEW: TypeDecision(T.PREVIEW, DecisionStatus.DISABLED, (), None, "not detected"),
             },
             settings_fingerprint="f",
         )

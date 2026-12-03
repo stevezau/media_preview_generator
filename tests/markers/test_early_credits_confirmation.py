@@ -46,11 +46,11 @@ def test_matching_ocr_and_online_confirm_credits_before_last_quarter() -> None:
 
     result = verdict(online, ocr)
     assert result.status is DecisionStatus.DECIDED
-    assert result.marker is not None
-    assert result.marker.start_ms == TEXT_START_MS
+    assert next(iter(result.markers), None) is not None
+    assert result.markers[0].start_ms == TEXT_START_MS
     # The online hint has no end; the locally detected end protects the post-credit scene.
-    assert result.marker.end_ms == CREDITS_END_MS
-    assert {Source.CREDITS_TEXT.value, Source.INTRODB.value} <= set(result.marker.decided_by)
+    assert result.markers[0].end_ms == CREDITS_END_MS
+    assert {Source.CREDITS_TEXT.value, Source.INTRODB.value} <= set(result.markers[0].decided_by)
 
 
 @pytest.mark.parametrize("source", [Source.INTRODB, Source.THEINTRODB, Source.SKIPDB])
@@ -60,8 +60,8 @@ def test_each_independent_online_provider_can_confirm_early_ocr(source: Source) 
         candidate(Source.CREDITS_TEXT, TEXT_START_MS, CREDITS_END_MS),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert result.marker is not None
-    assert (result.marker.start_ms, result.marker.end_ms) == (TEXT_START_MS, CREDITS_END_MS)
+    assert next(iter(result.markers), None) is not None
+    assert (result.markers[0].start_ms, result.markers[0].end_ms) == (TEXT_START_MS, CREDITS_END_MS)
 
 
 @pytest.mark.parametrize(
@@ -77,7 +77,7 @@ def test_each_independent_online_provider_can_confirm_early_ocr(source: Source) 
 def test_no_early_exception_without_independent_agreement(candidates: tuple[Candidate, ...]) -> None:
     result = verdict(*candidates)
     assert result.status is DecisionStatus.NO_EVIDENCE
-    assert result.marker is None
+    assert next(iter(result.markers), None) is None
 
 
 def test_online_confirmation_cannot_bypass_actual_scan_window() -> None:
@@ -86,7 +86,7 @@ def test_online_confirmation_cannot_bypass_actual_scan_window() -> None:
         candidate(Source.CREDITS_TEXT, 1_005_000, CREDITS_END_MS),
     )
     assert result.status is DecisionStatus.NO_EVIDENCE
-    assert result.marker is None
+    assert next(iter(result.markers), None) is None
 
 
 def test_exact_ten_second_agreement_is_accepted() -> None:
@@ -95,7 +95,7 @@ def test_exact_ten_second_agreement_is_accepted() -> None:
         candidate(Source.CREDITS_TEXT, 1_090_000, CREDITS_END_MS),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert result.marker is not None and result.marker.end_ms == CREDITS_END_MS
+    assert next(iter(result.markers), None) is not None and result.markers[0].end_ms == CREDITS_END_MS
 
 
 def test_no_exception_without_known_episode_scan_window() -> None:
@@ -105,7 +105,7 @@ def test_no_exception_without_known_episode_scan_window() -> None:
         decision_context=context(scan_window_ms=0),
     )
     assert result.status is DecisionStatus.NO_EVIDENCE
-    assert result.marker is None
+    assert next(iter(result.markers), None) is None
 
 
 def test_existing_manual_search_window_still_allows_unconfirmed_early_credits() -> None:
@@ -114,7 +114,7 @@ def test_existing_manual_search_window_still_allows_unconfirmed_early_credits() 
         decision_context=context(window_ms=480_000, scan_window_ms=480_000),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert result.marker is not None and result.marker.start_ms == TEXT_START_MS
+    assert next(iter(result.markers), None) is not None and result.markers[0].start_ms == TEXT_START_MS
 
 
 def test_earlier_unrelated_chapter_remains_excluded() -> None:
@@ -126,8 +126,8 @@ def test_earlier_unrelated_chapter_remains_excluded() -> None:
         candidate(Source.CREDITS_TEXT, TEXT_START_MS, CREDITS_END_MS),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert result.marker is not None
-    assert (result.marker.start_ms, result.marker.end_ms) == (TEXT_START_MS, CREDITS_END_MS)
+    assert next(iter(result.markers), None) is not None
+    assert (result.markers[0].start_ms, result.markers[0].end_ms) == (TEXT_START_MS, CREDITS_END_MS)
 
 
 def test_unchanged_last_quarter_rule_for_unconfirmed_credits() -> None:
@@ -148,7 +148,7 @@ def test_an_early_text_start_is_kept_when_the_online_start_is_just_inside_the_la
         candidate(Source.CREDITS_TEXT, 1_090_000, CREDITS_END_MS),  # 18:10, before it
     )
     assert result.status is DecisionStatus.DECIDED
-    assert result.marker is not None and result.marker.start_ms == 1_090_000
+    assert next(iter(result.markers), None) is not None and result.markers[0].start_ms == 1_090_000
 
 
 @pytest.mark.parametrize(
@@ -170,9 +170,9 @@ def test_only_the_agreeing_pair_gets_the_tail(early: Candidate, frame_rate: floa
         decision_context=replace(context(), frame_rate=frame_rate, source_order=order),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert result.marker is not None
-    assert (result.marker.start_ms, result.marker.end_ms) == (TEXT_START_MS, CREDITS_END_MS)
-    assert set(result.marker.decided_by) == {Source.CREDITS_TEXT.value, Source.INTRODB.value}
+    assert next(iter(result.markers), None) is not None
+    assert (result.markers[0].start_ms, result.markers[0].end_ms) == (TEXT_START_MS, CREDITS_END_MS)
+    assert set(result.markers[0].decided_by) == {Source.CREDITS_TEXT.value, Source.INTRODB.value}
 
 
 def test_an_online_start_read_on_the_files_clock_gets_no_tail() -> None:
@@ -183,7 +183,7 @@ def test_an_online_start_read_on_the_files_clock_gets_no_tail() -> None:
         candidate(Source.CREDITS_TEXT, 1_055_000, CREDITS_END_MS),
         decision_context=replace(context(), frame_rate=25.0),
     )
-    assert result.marker is None
+    assert next(iter(result.markers), None) is None
 
 
 def test_a_third_online_start_on_the_other_clock_does_not_undo_the_pair() -> None:
@@ -196,4 +196,4 @@ def test_a_third_online_start_on_the_other_clock_does_not_undo_the_pair() -> Non
         decision_context=replace(context(), frame_rate=25.0),
     )
     assert result.status is DecisionStatus.DECIDED
-    assert result.marker is not None and result.marker.start_ms == 1_055_000
+    assert next(iter(result.markers), None) is not None and result.markers[0].start_ms == 1_055_000

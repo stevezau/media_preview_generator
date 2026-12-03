@@ -185,11 +185,17 @@ class FakePlexItems:
             pub.last_item_files = tuple(sorted(self.parts[item_id]))
             desired: list = []
             for path in self.parts[item_id]:
-                decided = {m.type: m for m in markers} if path == canonical_path else sibling_markers(path)
+                decided = (
+                    {t: tuple(m for m in markers if m.type is t) for t in {m.type for m in markers}}
+                    if path == canonical_path
+                    else sibling_markers(path)
+                )
                 if decided is None:  # that version was never decided: it takes no part
                     continue
                 taken = {m.type for m in desired}
-                desired += [m for m in pub.project(list(decided.values())) if m.type not in taken]
+                desired += [
+                    m for m in pub.project(m for spans in decided.values() for m in spans) if m.type not in taken
+                ]
             desired_types = {m.type for m in desired}
             ours_before = {_served(m) for m in (previous or [])}
             kept = [

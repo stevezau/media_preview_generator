@@ -20,7 +20,7 @@ def publisher_for(
     server: Any,
     config: ServerConfig,
     *,
-    sibling_markers: Callable[[str], dict[MarkerType, Marker] | None] | None = None,
+    sibling_markers: Callable[[str], dict[MarkerType, tuple[Marker, ...]] | None] | None = None,
     item_record: Callable[[str], ItemRecord | None] | None = None,
     settings: ServerMarkersSettings | None = None,
     settings_provider: Callable[[], ServerMarkersSettings] | None = None,

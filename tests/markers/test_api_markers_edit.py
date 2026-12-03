@@ -212,14 +212,14 @@ class TestSaveStoresAndPublishes:
         monkeypatch.setattr(pipeline, "publish_now", capture)
         resp = _save(client, episode, [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}])
         assert resp.status_code == 200
-        assert seen["locked"] == {T.INTRO: Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True)}
+        assert seen["locked"] == {T.INTRO: (Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True),)}
         assert seen["reason"] == LOCKED_BY_USER
 
     def test_adjusting_is_locking(self, client, servers, known, episode, published):
         """There is no adjusted-but-unlocked state."""
         _save(client, episode, [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}])
         store = get_marker_store()
-        assert store.get_markers(known.id)[T.INTRO].locked is True
+        assert store.get_markers(known.id)[T.INTRO][0].locked is True
         assert store.get_decisions(known.id)[T.INTRO].status is DecisionStatus.DECIDED
 
     def test_the_publish_runs_on_a_registry_whose_servers_cannot_hold_the_request(
@@ -479,7 +479,7 @@ class TestAddAMarkerByHand:
         assert resp.status_code == 200
 
         end = DUR if entry["end_ms"] is None else entry["end_ms"]
-        stored = store.get_markers(known.id)[T(mtype)]
+        stored = store.get_markers(known.id)[T(mtype)][0]
         assert (stored.start_ms, stored.end_ms, stored.locked) == (entry["start_ms"], end, True)
         decision = store.get_decisions(known.id)[T(mtype)]
         assert decision.status is DecisionStatus.DECIDED
@@ -495,7 +495,7 @@ class TestAddAMarkerByHand:
         [call] = published.calls
         assert call["path"] == episode
         assert get_marker_store().get_locked(known.id) == {
-            T.CREDITS: Marker(T.CREDITS, DUR - 60_000, DUR, ("user",), locked=True)
+            T.CREDITS: (Marker(T.CREDITS, DUR - 60_000, DUR, ("user",), locked=True),)
         }
 
     def test_adding_one_type_leaves_a_type_already_decided_alone(self, client, servers, known, episode, published):
@@ -505,7 +505,7 @@ class TestAddAMarkerByHand:
         resp = _save(client, episode, [_seed(DUR, "credits")])
         assert resp.status_code == 200
         markers = store.get_markers(known.id)
-        assert (markers[T.INTRO].start_ms, markers[T.INTRO].end_ms) == (11_000, 37_000)
+        assert (markers[T.INTRO][0].start_ms, markers[T.INTRO][0].end_ms) == (11_000, 37_000)
         # Every stored marker comes back, not only the one just sent, so the Inspector keeps the untouched type.
         assert set(resp.get_json()["markers"]) == {"intro", "credits"}
 
@@ -529,7 +529,7 @@ class TestAddAMarkerByHand:
 
         resp = _save(client, path, [entry])
         assert resp.status_code == 200
-        stored = get_marker_store().get_markers(rec.id)[T(mtype)]
+        stored = get_marker_store().get_markers(rec.id)[T(mtype)][0]
         assert (stored.start_ms, stored.end_ms) == (entry["start_ms"], 40_000)
 
     def test_without_the_clamp_the_same_seed_would_be_refused(self, client, servers, shorter_than_the_seed):

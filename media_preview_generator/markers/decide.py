@@ -9,13 +9,13 @@ from __future__ import annotations
 import math
 import re
 import statistics
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from itertools import combinations
 from typing import cast
 
-from .models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source
+from .models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, ordered_spans, spans_problem
 from .speed import online_time_scale
 
 # These rules' version: a change that can decide stored answers differently raises it, and every file decided under
@@ -211,11 +211,14 @@ class DecisionContext:
 
 @dataclass(frozen=True)
 class TypeDecision:
-    """Decision for one marker type."""
+    """Decision for one marker type.
+
+    ``markers`` is the type's answer, in start order: empty unless DECIDED.
+    """
 
     type: MarkerType
     status: DecisionStatus
-    marker: Marker | None
+    markers: tuple[Marker, ...]
     proposed: Marker | None
     reason: str
 
@@ -493,7 +496,7 @@ def _own_marker(candidate: Candidate, ctx: DecisionContext) -> Marker:
 
 def _no_evidence(mtype: MarkerType, proposed: Marker | None, reason: str) -> TypeDecision:
     """Nothing is published for the type; ``proposed`` is the closest answer there was, kept for the Inspector."""
-    return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, None, proposed, reason)
+    return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), proposed, reason)
 
 
 def _rests_on_credit_text(marker: Marker, candidates: list[Candidate], ctx: DecisionContext) -> bool:
@@ -757,7 +760,7 @@ def _decide_from_chapters(
             sources = {Source.CHAPTERS, *(c.source for c in reads)}
             marker = _composed_marker(mtype, chapter_value, other_edge, sources, ctx)
             labels = " and ".join(dict.fromkeys(_SOURCE_LABELS[c.source] for c in reads))
-            return TypeDecision(mtype, DecisionStatus.DECIDED, marker, None, f"chapters, {labels} agrees; {reason}")
+            return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, f"chapters, {labels} agrees; {reason}")
         return _no_evidence(mtype, chapter_marker, reason)
     if text_start and _text_should_check_chapter(chapter_value, others, ctx):
         return _no_evidence(mtype, chapter_marker, TEXT_CHECKS_CHAPTER_REASON)
@@ -787,7 +790,7 @@ def _decide_from_chapters(
                 marker = chapter_marker  # the chapter stands as it is; the agreeing sources' edge isn't taken
         elif suspect:  # an intro: the chapter keeps its own start
             marker = _composed_marker(mtype, chapter_value, chapter_marker.start_ms, sources, ctx)
-    return TypeDecision(mtype, DecisionStatus.DECIDED, marker, None, "chapters")
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, "chapters")
 
 
 def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: DecisionContext) -> TypeDecision | None:
@@ -813,8 +816,14 @@ def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: 
 
 
 def _decided_marker(decision: TypeDecision) -> Marker:
-    """The marker of a DECIDED decision (every other status carries None)."""
-    return cast(Marker, decision.marker)
+    """The one span of a DECIDED decision still on the start rules, before a stage may add sections."""
+    assert len(decision.markers) == 1, decision
+    return decision.markers[0]
+
+
+def _is_locked(decision: TypeDecision) -> bool:
+    """Whether the decision is a user's lock (a lock covers every span of the type)."""
+    return any(marker.locked for marker in decision.markers)
 
 
 def _agreed(decision: TypeDecision) -> bool:
@@ -934,7 +943,7 @@ def _text_moves_chapter(
     marker = _composed_marker(MarkerType.CREDITS, start_ms, end, {Source.CHAPTERS, Source.CREDITS_TEXT}, ctx)
     if not _marker_is_sane(marker, ctx):
         return None
-    return TypeDecision(MarkerType.CREDITS, DecisionStatus.DECIDED, marker, None, TEXT_MOVES_CHAPTER_REASON)
+    return TypeDecision(MarkerType.CREDITS, DecisionStatus.DECIDED, (marker,), None, TEXT_MOVES_CHAPTER_REASON)
 
 
 def _audio_over_chapter(clusters: list[list[Candidate]], chapter: Marker, ctx: DecisionContext) -> TypeDecision | None:
@@ -1026,13 +1035,13 @@ def _decide_from_cliques(
         if text_read is None:
             return _no_evidence(mtype, _own_marker(winner, ctx), "agreeing sources disagree on the other edge")
         reason = f"single source ({text_read.source.value}); agreeing sources disagree on the other edge"
-        return TypeDecision(mtype, DecisionStatus.DECIDED, _own_marker(text_read, ctx), None, reason)
+        return TypeDecision(mtype, DecisionStatus.DECIDED, (_own_marker(text_read, ctx),), None, reason)
     reason = "sources agree: " + ", ".join(marker.decided_by) + outvoted
     if mtype is MarkerType.CREDITS and not text_start and winner.source is Source.CREDITS_TEXT:
         others = {c.source for c in merged if c.source.value in marker.decided_by} - SERVER_SOURCES - {winner.source}
         if others:
             reason += f"; {TEXT_START_NOTE}"
-    return TypeDecision(mtype, DecisionStatus.DECIDED, marker, None, reason)
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
 
 
 def took_start_from_text(reason: str) -> bool:
@@ -1100,7 +1109,7 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
             if proposal.source not in _WINS_A_DISAGREEMENT:
                 return _no_evidence(mtype, _own_marker(proposal, ctx), "sources disagree on the other edge")
             marker, reason = _own_marker(proposal, ctx), f"{reason}; sources disagree on the other edge"
-        return TypeDecision(mtype, DecisionStatus.DECIDED, marker, None, reason)
+        return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
     disagree = any(_group(a) != _group(b) and not _agree(a, b, ctx.duration_ms) for a, b in combinations(sane, 2))
     if disagree:
         reason = f"sources disagree: {', '.join(groups)}"
@@ -1112,7 +1121,7 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
         reason = _lone_answer_reason(mtype, sane, ranked[0], alone_allowed=alone_allowed)
     if ctx.publish_when == "medium" and proposal is not None:
         reason = f"single source ({proposal.source.value}); {reason}"
-        return TypeDecision(mtype, DecisionStatus.DECIDED, _own_marker(proposal, ctx), None, reason)
+        return TypeDecision(mtype, DecisionStatus.DECIDED, (_own_marker(proposal, ctx),), None, reason)
     return _no_evidence(mtype, _own_marker(ranked[0], ctx), reason)
 
 
@@ -1303,7 +1312,7 @@ def _decide_type(
     :func:`_on_file_clock`)."""
     if not sane:
         reason = NO_EVIDENCE_REASON if not of_type else f"{len(of_type)} candidate(s) failed sanity checks"
-        return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, None, None, reason)
+        return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
 
     chapters = [c for c in sane if c.source is Source.CHAPTERS]
     others = [c for c in sane if c.source is not Source.CHAPTERS]
@@ -1324,7 +1333,7 @@ def _decide_type(
         contradicting = _contradicting_groups(_decided_marker(decision), guard_pool, ctx)
         if contradicting:
             reason = f"agreeing sources contradict the result: {', '.join(contradicting)}"
-            return _no_evidence(mtype, decision.marker, reason)
+            return _no_evidence(mtype, _decided_marker(decision), reason)
     return decision
 
 
@@ -1374,7 +1383,7 @@ def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ct
     note = f"start {SHORTENED_NOTE}" + (f" ({', '.join(servers)})" if servers else "")
     if not _marker_is_sane(shortened, ctx):
         return decision
-    return replace(decision, marker=shortened, reason=f"{decision.reason}; {note}")
+    return replace(decision, markers=(shortened,), reason=f"{decision.reason}; {note}")
 
 
 def shortened_by(reason: str) -> tuple[str, ...] | None:
@@ -1448,7 +1457,7 @@ def keep_published(
     return TypeDecision(
         published.type,
         DecisionStatus.DECIDED,
-        published,
+        (published,),
         None,
         f"{KEPT_BEFORE_RULE_CHANGE}; today's rules: {decision.reason}",
     )
@@ -1475,12 +1484,16 @@ def _unchecked_by_the_file(
     )
 
 
-def _overlap_ms(a: Marker, b: Marker) -> int:
-    return max(0, min(a.end_ms, b.end_ms) - max(a.start_ms, b.start_ms))
+def _overlap_ms(a: TypeDecision, b: TypeDecision) -> int:
+    """The most any span of ``a`` overlaps any span of ``b``."""
+    return max(
+        (max(0, min(x.end_ms, y.end_ms) - max(x.start_ms, y.start_ms)) for x in a.markers for y in b.markers),
+        default=0,
+    )
 
 
 def _demote(decision: TypeDecision, reason: str) -> TypeDecision:
-    return _no_evidence(decision.type, decision.marker, reason)
+    return _no_evidence(decision.type, decision.markers[0] if decision.markers else None, reason)
 
 
 def _apply_overlap_demotions(out: dict[MarkerType, TypeDecision]) -> None:
@@ -1493,36 +1506,46 @@ def _apply_overlap_demotions(out: dict[MarkerType, TypeDecision]) -> None:
     if (
         intro_d.status is DecisionStatus.DECIDED
         and recap_d.status is DecisionStatus.DECIDED
-        and _overlap_ms(_decided_marker(intro_d), _decided_marker(recap_d)) > INTRO_RECAP_MAX_OVERLAP_MS
+        and _overlap_ms(intro_d, recap_d) > INTRO_RECAP_MAX_OVERLAP_MS
     ):
-        if not _decided_marker(intro_d).locked:
+        if not _is_locked(intro_d):
             out[MarkerType.INTRO] = _demote(intro_d, "intro and recap overlap")
-        if not _decided_marker(recap_d).locked:
+        if not _is_locked(recap_d):
             out[MarkerType.RECAP] = _demote(recap_d, "intro and recap overlap")
 
     preview_d, credits_d = out[MarkerType.PREVIEW], out[MarkerType.CREDITS]
     if (
         preview_d.status is DecisionStatus.DECIDED
         and credits_d.status is DecisionStatus.DECIDED
-        and _overlap_ms(_decided_marker(preview_d), _decided_marker(credits_d)) > PREVIEW_CREDITS_MAX_OVERLAP_MS
-        and not _decided_marker(preview_d).locked
+        and _overlap_ms(preview_d, credits_d) > PREVIEW_CREDITS_MAX_OVERLAP_MS
+        and not _is_locked(preview_d)
     ):
         # Credits always keep -- only preview is ever demoted by this check.
         out[MarkerType.PREVIEW] = _demote(preview_d, "preview overlaps credits")
 
 
+def _usable_lock(mtype: MarkerType, lock: object) -> bool:
+    """Whether a lock is a non-empty tuple of markers that passes :func:`spans_problem` for ``mtype``."""
+    return (
+        isinstance(lock, tuple)
+        and bool(lock)
+        and all(isinstance(span, Marker) for span in lock)
+        and spans_problem(mtype, lock) is None
+    )
+
+
 def decide(
-    candidates: list[Candidate], ctx: DecisionContext, locked: dict[MarkerType, Marker]
+    candidates: list[Candidate], ctx: DecisionContext, locked: Mapping[MarkerType, tuple[Marker, ...]]
 ) -> dict[MarkerType, TypeDecision]:
     """Decide every marker type for one file.
 
     Args:
         candidates: All evidence gathered so far (any types, any sources, any order).
         ctx: File duration, movie flag, publish setting, enabled types and the user's source order.
-        locked: User-locked markers by type. A lock always wins, including over a disabled type, and
-            is returned with `locked=True` so the cross-type overlap checks never demote it, whatever
-            the passed value's own flag says. A value that isn't a :class:`Marker`, or whose type
-            doesn't match its key, is ignored. The flag carries on to the publishers, which read it to
+        locked: User-locked spans by type. A lock is the user's whole answer for the type: it always wins,
+            including over a disabled type, and every span is returned with `locked=True` so the cross-type
+            overlap checks never demote it, whatever the passed flags say. A value that isn't a tuple of
+            :class:`Marker`, or fails :func:`spans_problem` for its key, is ignored. The flag carries on to the publishers, which read it to
             override "Keep Plex's" / "Keep Emby's" for that type —
             so nothing here may drop it from a decided marker.
 
@@ -1538,10 +1561,11 @@ def decide(
     type_contexts: dict[MarkerType, DecisionContext] = {}
     for mtype in MarkerType:
         lock = locked.get(mtype)
-        if isinstance(lock, Marker) and lock.type is mtype:
-            out[mtype] = TypeDecision(mtype, DecisionStatus.DECIDED, replace(lock, locked=True), None, "locked by user")
+        if _usable_lock(mtype, lock):
+            held = tuple(replace(span, locked=True) for span in ordered_spans(cast(tuple[Marker, ...], lock)))
+            out[mtype] = TypeDecision(mtype, DecisionStatus.DECIDED, held, None, "locked by user")
         elif mtype not in ctx.enabled_types:
-            out[mtype] = TypeDecision(mtype, DecisionStatus.DISABLED, None, None, "detection off")
+            out[mtype] = TypeDecision(mtype, DecisionStatus.DISABLED, (), None, "detection off")
         else:
             of_type = [c for c in candidates if c.type is mtype]
             type_ctx = ctx
@@ -1555,6 +1579,6 @@ def decide(
 
     _apply_overlap_demotions(out)
     for mtype, decision in out.items():
-        if decision.status is DecisionStatus.DECIDED and not _decided_marker(decision).locked:
+        if decision.status is DecisionStatus.DECIDED and not _is_locked(decision):
             out[mtype] = _shorten_to_server_markers(decision, on_clock[mtype], type_contexts[mtype])
     return out

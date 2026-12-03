@@ -978,7 +978,7 @@ class TestNoAutomaticMarkerJobsOnStart:
                 MarkerType.INTRO: TypeDecision(
                     MarkerType.INTRO,
                     DecisionStatus.DECIDED,
-                    marker=Marker(MarkerType.INTRO, 10_000, 40_000, ("season_audio",)),
+                    markers=(Marker(MarkerType.INTRO, 10_000, 40_000, ("season_audio",)),),
                     proposed=None,
                     reason="old rules",
                 )

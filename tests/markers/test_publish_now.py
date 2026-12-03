@@ -193,7 +193,7 @@ class TestCapabilityMatrix:
         assert store.get_publish_state(rec.id, "jellyfin-1").status == "failed"
         # Check servers picks the item up from here; the save itself is untouched.
         assert store.get_item_publish_state("jellyfin-1", "item-jellyfin-1").status == "failed"
-        assert store.get_locked(rec.id) == {T.INTRO: Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True)}
+        assert store.get_locked(rec.id) == {T.INTRO: (Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True),)}
 
     def test_a_server_without_a_publisher_is_skipped_not_failed(self, store, media, monkeypatch):
         _known(store, media, [INTRO])
@@ -381,7 +381,7 @@ class TestKeptOwnTypes:
     @staticmethod
     def _kept_credits(store, media, *, locked_intro):
         rec = _known(store, media, [INTRO] if locked_intro else [])
-        kept = TypeDecision(T.CREDITS, DecisionStatus.DISABLED, None, None, kept_own_reason(["Plex"]))
+        kept = TypeDecision(T.CREDITS, DecisionStatus.DISABLED, (), None, kept_own_reason(["Plex"]))
         store.save_decisions(rec.id, {T.CREDITS: kept}, settings_fingerprint="fp")
         return rec
 

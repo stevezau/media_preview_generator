@@ -1022,12 +1022,12 @@ def _row(source, mtype=None, start=None, end=None, *, origin="", label="", detai
 
 def _decided(mtype, start, end, *sources, reason="", locked=False):
     marker = Marker(mtype, start, end, tuple(sources), locked=locked)
-    return TypeDecision(mtype, DecisionStatus.DECIDED, marker, None, reason or f"single source ({sources[0]})")
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason or f"single source ({sources[0]})")
 
 
 NONE_DECIDED = {
-    T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, None, None, "no evidence"),
-    T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, None, None, "no evidence"),
+    T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
+    T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "no evidence"),
 }
 BOTH = frozenset({T.INTRO, T.CREDITS})
 UNUSABLE = {"unusable": "couldn't be used (unreadable, another cut, or its library hides a type in Plex)"}
@@ -1460,23 +1460,36 @@ class TestDecidedLine:
             (_decided(T.CREDITS, 2_508_000, 2_590_000, "credits_text", locked=True), "credits 41:48–43:10 (locked by you)"),
             (_decided(T.INTRO, 0, 92_000, "carried_over"), "intro 0:00–1:32 (from the file it replaced)"),
             # The closest answer kept as a proposal isn't named: nothing was decided.
-            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, None,
+            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (),
                           Marker(T.CREDITS, 2_508_000, 2_590_000, ("theintrodb",)), ONLINE_ONLY_REASON),
              f"credits nothing found ({ONLINE_ONLY_REASON})"),
-            (TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, None, None, "sources disagree: chapters, introdb"),
+            (TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "sources disagree: chapters, introdb"),
              "intro nothing found (sources disagree: chapters, introdb)"),
             (NONE_DECIDED[T.INTRO], "intro nothing found"),
-            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, None, None, "2 candidate(s) failed sanity checks"),
+            (TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "2 candidate(s) failed sanity checks"),
              "credits nothing found (2 candidate(s) failed sanity checks)"),
-            (TypeDecision(T.CREDITS, DecisionStatus.DISABLED, None, None, "kept Plex's and Emby's own markers"),
+            (TypeDecision(T.CREDITS, DecisionStatus.DISABLED, (), None, "kept Plex's and Emby's own markers"),
              "credits kept Plex's and Emby's own"),
-            (TypeDecision(T.RECAP, DecisionStatus.DISABLED, None, None, "detection off"), "recap: detection off"),
+            (TypeDecision(T.RECAP, DecisionStatus.DISABLED, (), None, "detection off"), "recap: detection off"),
         ],
         ids=["two-agree", "three-agree", "one-source", "chapters-unnamed", "locked", "carried-over",
              "undecided-proposal", "undecided-no-proposal", "nothing-found", "nothing-found-why", "kept-own", "other"],
     )  # fmt: skip
     def test_type_phrase(self, decision, expected):
         assert type_phrase(decision) == expected
+
+    def test_two_credits_spans_are_listed_in_order(self):
+        two = TypeDecision(
+            T.CREDITS,
+            DecisionStatus.DECIDED,
+            (
+                Marker(T.CREDITS, 7_117_000, 8_154_000, ("credits_text",)),
+                Marker(T.CREDITS, 8_227_000, 8_300_000, ("credits_text",)),
+            ),
+            None,
+            "credit text",
+        )
+        assert type_phrase(two) == "credits 1:58:37–2:15:54, 2:17:07–2:18:20 (credit text)"
 
     @pytest.mark.parametrize(
         ("decision", "chapters", "expected"),

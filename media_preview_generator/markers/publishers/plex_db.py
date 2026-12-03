@@ -2275,7 +2275,7 @@ class PlexMarkerPublisher(MarkerPublisher):
         config: ServerConfig,
         settings: ServerMarkersSettings,
         *,
-        sibling_markers: Callable[[str], dict[MarkerType, Marker] | None] | None = None,
+        sibling_markers: Callable[[str], dict[MarkerType, tuple[Marker, ...]] | None] | None = None,
         item_record: Callable[[str], ItemRecord | None] | None = None,
         settings_provider: Callable[[], ServerMarkersSettings] | None = None,
         mountinfo_path: str = "/proc/self/mountinfo",
@@ -2484,7 +2484,7 @@ class PlexMarkerPublisher(MarkerPublisher):
 
         return apply_path_mappings(plex_path, list(self._config.path_mappings or [])) or [plex_path]
 
-    def _sibling_decision(self, plex_file: str) -> dict[MarkerType, Marker] | None:
+    def _sibling_decision(self, plex_file: str) -> dict[MarkerType, tuple[Marker, ...]] | None:
         # A multi-disk mapping yields several local candidates; only the one that exists has a decision.
         for local in self._local_candidates(plex_file):
             try:

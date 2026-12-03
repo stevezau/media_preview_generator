@@ -55,9 +55,9 @@ def decided_groups(decisions: Mapping[MarkerType, TypeDecision]) -> dict[MarkerT
         The group per decided type; a type needing review, with no evidence or turned off is left out.
     """
     return {
-        mtype: source_group(decision.marker)
+        mtype: source_group(decision.markers[0])
         for mtype, decision in decisions.items()
-        if decision.status is DecisionStatus.DECIDED and decision.marker is not None
+        if decision.status is DecisionStatus.DECIDED and decision.markers
     }
 
 
@@ -76,7 +76,7 @@ def stored_groups(store: MarkerStore, canonical_path: str) -> dict[MarkerType, s
         return {}
     decided = {mtype for mtype, row in store.get_decisions(rec.id).items() if row.status is DecisionStatus.DECIDED}
     markers = store.get_markers(rec.id)
-    return {mtype: source_group(markers[mtype]) for mtype in decided if mtype in markers}
+    return {mtype: source_group(markers[mtype][0]) for mtype in decided if markers.get(mtype)}
 
 
 class DecidedByTally:

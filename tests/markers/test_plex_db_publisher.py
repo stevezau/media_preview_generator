@@ -177,6 +177,13 @@ def _mountinfo(tmp_path, fs="ext4", extra_lines=""):
     return str(p)
 
 
+def _as_spans(decided):
+    """A sibling's decided markers as the store holds them: a tuple of spans per type (a lone marker is one span)."""
+    if decided is None:
+        return None
+    return {mtype: m if isinstance(m, tuple) else (m,) for mtype, m in decided.items()}
+
+
 def _publisher(
     tmp_path,
     folder,
@@ -214,7 +221,7 @@ def _publisher(
         server,
         cfg,
         settings,
-        sibling_markers=sibling_markers,
+        sibling_markers=None if sibling_markers is None else (lambda path: _as_spans(sibling_markers(path))),
         settings_provider=settings_provider,
         mountinfo_path=mountinfo_path or _mountinfo(tmp_path, fs, mountinfo_lines),
     )
@@ -4571,3 +4578,12 @@ class TestPlexVersionRules:
         from media_preview_generator.markers.publishers.plex_db import pms_version_refusal
 
         assert pms_version_refusal("Loudness analysis", version) == expected
+
+
+def test_versions_agree_on_two_credits_spans():
+    from media_preview_generator.markers.publishers.base import agreed_across_versions
+
+    spans = (Marker(T.CREDITS, 100_000, 160_000, ("a",)), Marker(T.CREDITS, 200_000, 300_000, ("a",)))
+    nudged = tuple(Marker(T.CREDITS, m.start_ms + 400, m.end_ms + 400, ("a",)) for m in spans)
+    shown = agreed_across_versions(nudged, (2, 2), [((1, 1), {T.CREDITS: spans})], spans, (T.CREDITS,))
+    assert shown == list(spans)  # the item keeps both spans it already shows: the versions agree within tolerance

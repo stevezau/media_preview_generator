@@ -200,7 +200,7 @@ class TestSeasonAudio:
         assert (decision.status, decision.reason) == (DecisionStatus.DECIDED, "single source (season_audio)")
         (cand,) = _evidence(store, e1, Source.SEASON_AUDIO)
         marker = Marker(MarkerType.INTRO, cand.start_ms, cand.end_ms, ("season_audio",))
-        assert store.get_markers(rec.id)[MarkerType.INTRO] == marker
+        assert store.get_markers(rec.id)[MarkerType.INTRO][0] == marker
         assert pub.write.call_args.args[1] == [marker]
 
     def test_an_agreeing_online_source_publishes_the_audio_intro(self, store, show):
@@ -212,7 +212,7 @@ class TestSeasonAudio:
             out, _ = _run(ctx, e1, {"plex-1": pub}, stage="process")
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         (cand,) = _evidence(store, e1, Source.SEASON_AUDIO)
-        marker = store.get_markers(store.get_file(e1).id)[MarkerType.INTRO]
+        marker = store.get_markers(store.get_file(e1).id)[MarkerType.INTRO][0]
         # Season audio reads this file, so it sets the agreed end though IntroDB ranks first in the user's order
         # (IntroDB's times are another release's); its later start shortens the skip.
         assert marker == Marker(MarkerType.INTRO, cand.start_ms, cand.end_ms, ("introdb", "season_audio"))
@@ -259,7 +259,10 @@ class TestSeasonAudio:
         with Audio():
             for path, stage in ((e1, "process"), (e2, "check"), (e3, "check")):
                 assert _run(ctx, path, {"plex-1": ready_publisher()}, stage=stage)[0] is not None
-            assert store.get_markers(store.get_file(e1).id)[MarkerType.INTRO].decided_by == ("introdb", "season_audio")
+            assert store.get_markers(store.get_file(e1).id)[MarkerType.INTRO][0].decided_by == (
+                "introdb",
+                "season_audio",
+            )
             (e4,) = show(1, 4)[3:]  # never seen: E2's answer is due and needs a worker
             with (
                 patch.object(season, "folder_videos", wraps=season.folder_videos) as scans,
@@ -831,7 +834,7 @@ class TestMixedSpeeds:
         assert abs(cand.start_ms - start) <= 500 and abs(cand.end_ms - end) <= 500
         assert cand.origin == "3/3"
         assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert store.get_markers(store.get_file(e4).id)[MarkerType.INTRO] == Marker(
+        assert store.get_markers(store.get_file(e4).id)[MarkerType.INTRO][0] == Marker(
             MarkerType.INTRO, cand.start_ms, cand.end_ms, ("season_audio",)
         )
 
@@ -1346,7 +1349,7 @@ class TestMixedSpeeds:
         decision = store.get_decisions(rec.id)[MarkerType.INTRO]
         assert (decision.status, decision.reason) == (DecisionStatus.DECIDED, "sources agree: introdb, season_audio")
         (cand,) = _evidence(store, e4, Source.SEASON_AUDIO)
-        marker = store.get_markers(rec.id)[MarkerType.INTRO]
+        marker = store.get_markers(rec.id)[MarkerType.INTRO][0]
         # IntroDB's scaled start may be the later one; the end is season audio's, which reads this file.
         assert marker == Marker(MarkerType.INTRO, max(cand.start_ms, round(film_start * TO_FILM)),
                                 cand.end_ms, ("introdb", "season_audio"))  # fmt: skip
@@ -1428,7 +1431,7 @@ class TestWeeklyReleases:
         with Audio():
             out, _ = _run(ctx, s2e1, {"plex-1": ready_publisher()}, stage="process")
         assert out.outcome_key == FileOutcome.PUBLISHED.value
-        marker = store.get_markers(store.get_file(s2e1).id)[MarkerType.INTRO]
+        marker = store.get_markers(store.get_file(s2e1).id)[MarkerType.INTRO][0]
         assert marker.decided_by == ("introdb", "season_audio_previous")
 
     def test_no_cached_previous_season_gives_no_hint_and_fingerprints_nothing_else(self, store, show):
@@ -1460,7 +1463,7 @@ class TestWeeklyReleases:
         assert cand.origin == "1/1" and _evidence(store, s2e1, Source.SEASON_AUDIO_PREVIOUS) == []
         # The hint alone kept it in review; this season's audio decides it alone.
         assert out.outcome_key == FileOutcome.PUBLISHED.value
-        marker = store.get_markers(store.get_file(s2e1).id)[MarkerType.INTRO]
+        marker = store.get_markers(store.get_file(s2e1).id)[MarkerType.INTRO][0]
         assert marker == Marker(MarkerType.INTRO, cand.start_ms, cand.end_ms, ("season_audio",))
         assert season.season_audio_due(store.get_file(s2e1), ctx) is False
 
@@ -1896,7 +1899,7 @@ class TestFailures:
     def test_without_chromaprint_a_stored_season_audio_answer_no_longer_decides(self, store, show, decided, answer):
         target, clients = getattr(self, decided)(store, show)
         registry = _registry(target, ServerType.PLEX)
-        assert store.get_markers(store.get_file(target).id)[MarkerType.INTRO].decided_by == ("introdb", answer.value)
+        assert store.get_markers(store.get_file(target).id)[MarkerType.INTRO][0].decided_by == ("introdb", answer.value)
         with patch.object(season, "chromaprint_ffmpeg", return_value=None):
             detectors = pipeline.default_local_detectors(
                 _ctx(store, registry, settings_raw=SEASON_RAW).settings, MagicMock()
@@ -1939,7 +1942,7 @@ class TestFailures:
             _run(ctx, target, {"plex-1": ready_publisher()})
         rec = store.get_file(target)
         assert store.get_decisions(rec.id)[MarkerType.INTRO].status is DecisionStatus.DECIDED
-        assert store.get_markers(rec.id)[MarkerType.INTRO].decided_by == ("introdb", "season_audio")
+        assert store.get_markers(rec.id)[MarkerType.INTRO][0].decided_by == ("introdb", "season_audio")
 
     @pytest.mark.parametrize(
         ("detectors", "chromaprint"),
@@ -1967,7 +1970,7 @@ class TestFailures:
 
         # IntroDB and season audio agree against the chapter (and end after it, so they don't outvote it); without the
         # detector the chapter alone would decide.
-        assert (decision.status, decision.reason, decision.marker) == (
+        assert (decision.status, decision.reason, next(iter(decision.markers), None)) == (
             DecisionStatus.NO_EVIDENCE,
             "chapters contradicted by agreeing sources: introdb, season_audio",
             None,
@@ -2278,7 +2281,7 @@ def _check(ctx, path, chapters, publisher=None):
 def _intro_decision(store, path):
     rec = store.get_file(path)
     row = store.get_decisions(rec.id)[MarkerType.INTRO]
-    return row.status, row.reason, store.get_markers(rec.id).get(MarkerType.INTRO)
+    return row.status, row.reason, next(iter(store.get_markers(rec.id).get(MarkerType.INTRO, ())), None)
 
 
 class TestSeasonIntroChapters:
@@ -2503,7 +2506,7 @@ class TestConcurrentChanges:
         rec = store.get_file(e2)
         st = os.stat(e2)
         assert (rec.size, rec.mtime_ns) == (st.st_size, st.st_mtime_ns)
-        assert store.get_markers(rec.id)[MarkerType.INTRO] == Marker(MarkerType.INTRO, 60_000, 95_000, ("chapters",))
+        assert store.get_markers(rec.id)[MarkerType.INTRO][0] == Marker(MarkerType.INTRO, 60_000, 95_000, ("chapters",))
 
     def test_a_sibling_replaced_while_the_season_is_fingerprinted_makes_the_answer_due_again(self, store, tmp_path):
         folder = tmp_path / "media" / "tv" / "Show {tvdb-1}" / "Season 01"
@@ -2816,7 +2819,7 @@ class TestAnswersThatBarelyMove:
         assert kept.origin == "3/3"  # the new match's support: the season was read again
         # Current with the season on disk: not due again on the next scan.
         assert not season.season_audio_due(store.get_file(e1), _season_ctx(store, e1))
-        assert store.get_markers(rec.id)[MarkerType.INTRO] == Marker(
+        assert store.get_markers(rec.id)[MarkerType.INTRO][0] == Marker(
             MarkerType.INTRO, first.start_ms, first.end_ms, ("season_audio",)
         )
         assert store.get_decisions(rec.id)[MarkerType.INTRO].decided_at == decided_at
@@ -2835,7 +2838,7 @@ class TestAnswersThatBarelyMove:
         (moved,) = _evidence(store, e1, Source.SEASON_AUDIO)
         assert (moved.start_ms, moved.end_ms) == (first.start_ms + start_ms, first.end_ms + end_ms)
         marker = Marker(MarkerType.INTRO, moved.start_ms, moved.end_ms, ("season_audio",))
-        assert store.get_markers(store.get_file(e1).id)[MarkerType.INTRO] == marker
+        assert store.get_markers(store.get_file(e1).id)[MarkerType.INTRO][0] == marker
         assert pub.write.call_args.args[1] == [marker]
         assert out.outcome_key == FileOutcome.PUBLISHED.value
 
@@ -2844,11 +2847,11 @@ class TestAnswersThatBarelyMove:
         e1, first = self._published(store, show)
         rec = store.get_file(e1)
         mine = Marker(MarkerType.INTRO, first.start_ms + 1_000, first.end_ms + 1_000, ("user",), locked=True)
-        store.lock_marker(rec.id, mine)
+        store.lock_marker(rec.id, (mine,))
 
         _, pub = self._season_grows(store, show, e1, start_ms=start_ms, end_ms=start_ms)
 
-        assert store.get_markers(rec.id)[MarkerType.INTRO] == mine
+        assert store.get_markers(rec.id)[MarkerType.INTRO][0] == mine
         # Whatever the run sends is the user's own intro; season audio never moves it.
         assert all(call.args[1] == [mine] for call in pub.write.call_args_list)
 

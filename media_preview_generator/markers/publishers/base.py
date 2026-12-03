@@ -132,7 +132,7 @@ VersionKey = tuple[int, int]
 def agreed_across_versions(
     markers: Iterable[Marker],
     key: VersionKey,
-    others: Iterable[tuple[VersionKey, Mapping[MarkerType, Marker] | None]],
+    others: Iterable[tuple[VersionKey, Mapping[MarkerType, tuple[Marker, ...]] | None]],
     prior: Iterable[Marker],
     types: Iterable[MarkerType],
 ) -> list[Marker]:
@@ -160,7 +160,8 @@ def agreed_across_versions(
     Args:
         markers: The calling file's decided markers.
         key: The calling file's place in Plex's order.
-        others: Each other version's place and decided markers by type; None for a version never decided.
+        others: Each other version's place and decided markers (every span) by type; None for a version never
+            decided.
         prior: What this app last left on the item.
         types: The types the server shows.
 
@@ -168,7 +169,7 @@ def agreed_across_versions(
         The item's markers (unsorted).
     """
     markers, prior = list(markers), list(prior)
-    decided = [(key, markers)] + [(k, list(d.values())) for k, d in others if d is not None]
+    decided = [(key, markers)] + [(k, [m for spans in d.values() for m in spans]) for k, d in others if d is not None]
     shown: list[Marker] = []
     for mtype in types:
         holders = [(k, [m for m in ms if m.type is mtype]) for k, ms in decided]

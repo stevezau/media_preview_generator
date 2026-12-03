@@ -178,7 +178,7 @@ class TestWorkerHandOff:
         assert [c.origin for c in store.get_evidence(rec.id) if c.source is Source.CREDITS_TEXT] == [
             chapter_hint(1_290_000, moves=False)
         ]
-        assert store.get_markers(rec.id)[T.CREDITS] == Marker(T.CREDITS, 1_290_000, DUR, ("chapters",))
+        assert store.get_markers(rec.id)[T.CREDITS][0] == Marker(T.CREDITS, 1_290_000, DUR, ("chapters",))
         again, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
         assert again is not None and len(find.calls) == 1  # answered at this version against this chapter: not again
 
@@ -191,7 +191,7 @@ class TestWorkerHandOff:
         assert out is not None and out.outcome_key == FileOutcome.PUBLISHED.value and len(find.calls) == 1
         again, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
         assert again is not None and len(find.calls) == 1
-        assert store.get_markers(store.get_file(media).id)[T.CREDITS] == Marker(
+        assert store.get_markers(store.get_file(media).id)[T.CREDITS][0] == Marker(
             T.CREDITS, 1_290_000, DUR, ("chapters",)
         )
         with open(media, "ab") as fh:
@@ -207,7 +207,7 @@ class TestWorkerHandOff:
             patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION - 1)
             _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="process")
         rec = store.get_file(media)
-        assert store.get_markers(rec.id)[T.CREDITS].decided_by == ("chapters",)
+        assert store.get_markers(rec.id)[T.CREDITS][0].decided_by == ("chapters",)
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION - 1
 
         out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
@@ -222,7 +222,7 @@ class TestWorkerHandOff:
         handed_on, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
         assert handed_on is None
         rec = store.get_file(media)
-        store.lock_marker(rec.id, Marker(T.CREDITS, 1_290_000, DUR, ("chapters",), locked=True))
+        store.lock_marker(rec.id, (Marker(T.CREDITS, 1_290_000, DUR, ("chapters",), locked=True),))
         out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
         assert out is not None and find.calls == []
 

@@ -170,6 +170,22 @@ def test_write_posts_all_types_in_ticks_with_file_size(tmp_path):
     server.delete_bridge_markers.assert_not_called()
 
 
+def test_jellyfin_writes_one_outro_per_credits_span(tmp_path):
+    server = _server()
+    server.put_bridge_markers.return_value = _resp(200, {"stored": 2})
+    first = Marker(T.CREDITS, 7_584_700, 7_694_700, ("a",))
+    last = Marker(T.CREDITS, 8_142_700, 8_154_100, ("a",))
+    sent = [
+        {"type": "Outro", "startTicks": 75_847_000_000, "endTicks": 76_947_000_000},
+        {"type": "Outro", "startTicks": 81_427_000_000, "endTicks": 81_541_000_000},
+    ]
+    server.get_media_segments.return_value = _core(*sent)
+    path = _media(tmp_path)
+    ours = _pub(server).write("abc", [last, first], previous=[], duration_ms=8_154_100, canonical_path=path)
+    assert ours == [first, last]
+    server.put_bridge_markers.assert_called_once_with("abc", sent, file_size=4321)
+
+
 def test_write_sends_the_size_of_the_file_a_symlink_points_to(tmp_path):
     # The plugin measures the link's target, so the link's own few bytes would flag every marker set stale (#415).
     server = _server()

@@ -67,7 +67,7 @@ class TestPipeline:
         assert store.get_file(old) is None
         assert rec.season_key == os.path.dirname(new)
         assert probe.call_count == 0  # its chapters, length and answers are kept: nothing is read from the file
-        assert store.get_markers(rec.id)[T.INTRO] == Marker(T.INTRO, 0, 92_000, ("chapters",))
+        assert store.get_markers(rec.id)[T.INTRO][0] == Marker(T.INTRO, 0, 92_000, ("chapters",))
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
 
     @pytest.mark.parametrize("stype", list(ServerType))
