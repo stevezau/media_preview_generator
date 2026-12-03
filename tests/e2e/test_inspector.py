@@ -229,7 +229,7 @@ class TestAdjust:
         item["decisions"]["intro"] = {
             "status": "no_evidence",
             "reason": "",
-            "marker": None,
+            "markers": [],
             "proposed": None,
             "shortened_by": None,
         }
@@ -268,7 +268,9 @@ class TestAdjust:
         item["decisions"]["recap"] = {
             "status": "decided",
             "reason": "",
-            "marker": {"type": "recap", "start_ms": 0, "end_ms": 60_000, "decided_by": ["chapters"], "locked": False},
+            "markers": [
+                {"type": "recap", "start_ms": 0, "end_ms": 60_000, "decided_by": ["chapters"], "locked": False}
+            ],
             "proposed": None,
             "shortened_by": None,
         }

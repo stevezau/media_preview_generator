@@ -104,7 +104,7 @@ def _no_preview(file: dict) -> dict:
 def _locked(item: dict, *types: str) -> dict:
     out = copy.deepcopy(item)
     for t in types:
-        out["decisions"][t]["marker"].update(locked=True, decided_by=["user"])
+        out["decisions"][t]["markers"][0].update(locked=True, decided_by=["user"])
     return out
 
 
@@ -403,6 +403,33 @@ class TestAdjustEditing:
         expect(save).to_be_disabled()
         expect(save).to_have_text("Save and send to your servers")
         assert api.saves == []
+
+    def test_editor_keeps_untouched_credits_spans(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
+            fx.marker("credits", 1_560_000, fx.EPISODE_MS, ["credits_text"]),
+        ]
+        api = fx.install(authed_page, _api_with(file, item))
+        _open(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+
+        expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-rest")).to_contain_text("kept as they are")
+        start = authed_page.locator("[data-edge='intro-start'] input")
+        start.fill("2:50")
+        start.press("Enter")
+        with authed_page.expect_response(_is_save):
+            authed_page.locator("#inspAdjustSave").click()
+        assert api.saves == [
+            {
+                "path": fx.EPISODE,
+                "markers": [
+                    {"type": "intro", "start_ms": 170_000, "end_ms": 179_000},
+                    {"type": "credits", "start_ms": 1_499_000, "end_ms": 1_540_000},
+                    {"type": "credits", "start_ms": 1_560_000, "end_ms": fx.EPISODE_MS},
+                ],
+            }
+        ]
 
     def test_a_recap_jellyfin_shows_is_edited_and_sent(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
