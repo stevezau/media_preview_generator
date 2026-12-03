@@ -172,7 +172,7 @@ def diagnose_nvidia_environment() -> dict[str, Any]:
     """Gather facts about the container's Vulkan configuration.
 
     Used by the web page to dispatch the pure-NVIDIA warning
-    branch into one of five sub-cases (A1 / A1b / A2 / A3 / A4) naming the
+    branch into one of six sub-cases (WSL2 / A1 / A1b / A2 / A3 / A4) naming the
     specific misconfiguration rather than a generic "upstream packaging
     issue" — and by the ``GET /api/system/vulkan/debug`` endpoint to
     produce a plain-text diagnostic bundle users can paste into GitHub
