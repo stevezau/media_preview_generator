@@ -185,6 +185,32 @@ def test_two_credits_spans_round_trip(store):
     assert [(m.start_ms, m.end_ms) for m in store.get_markers(rec.id)[T.CREDITS]] == [(300_000, 400_000)]
 
 
+def test_save_decisions_refuses_spans_that_break_the_rules_and_saves_nothing(store):
+    rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
+    same_start = TypeDecision(
+        T.CREDITS,
+        DecisionStatus.DECIDED,
+        (Marker(T.CREDITS, 100_000, 160_000, ("credits_text",)), Marker(T.CREDITS, 100_000, 200_000, ("chapters",))),
+        None,
+        "x",
+    )
+    with pytest.raises(ValueError, match="credits sections overlap"):
+        store.save_decisions(
+            rec.id, {T.INTRO: _decided(T.INTRO, 0, 60_000), T.CREDITS: same_start}, settings_fingerprint="f"
+        )
+    assert store.get_markers(rec.id) == {}
+
+
+def test_lock_marker_refuses_no_spans_and_broken_spans(store):
+    rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
+    with pytest.raises(ValueError, match="no spans given"):
+        store.lock_marker(rec.id, ())
+    two_intros = (Marker(T.INTRO, 0, 10_000, ("user",)), Marker(T.INTRO, 20_000, 30_000, ("user",)))
+    with pytest.raises(ValueError, match="intro can have only one section"):
+        store.lock_marker(rec.id, two_intros)
+    assert store.get_markers(rec.id) == {}
+
+
 def test_save_user_markers_rejects_overlap(store):
     rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
     overlapping = [Marker(T.CREDITS, 100, 300, ("user",)), Marker(T.CREDITS, 200, 400, ("user",))]
@@ -876,13 +902,19 @@ _PRE_V3_FILES = """CREATE TABLE files (
 
 
 def _schema_1_database(path, version="1"):
-    """A markers.db as schema 1 left it: no `markers.locked_at`, no `decisions.decided_by`."""
+    """A markers.db as schema 1 left it: no `markers.locked_at`, no `decisions.decided_by`, and none of the tables
+    added later without a version bump (`replaced_decisions`, `replaced_versions`)."""
     raw = sqlite3.connect(path)
     for stmt in store_mod._SCHEMA:
-        if stmt.startswith(("CREATE TABLE IF NOT EXISTS markers ", "CREATE TABLE IF NOT EXISTS decisions ")):
+        if stmt.startswith(
+            (
+                "CREATE TABLE IF NOT EXISTS markers ",
+                "CREATE TABLE IF NOT EXISTS decisions ",
+                "CREATE TABLE IF NOT EXISTS replaced_decisions ",
+                "CREATE TABLE IF NOT EXISTS replaced_versions ",
+            )
+        ):
             continue
-        if stmt.startswith("CREATE TABLE IF NOT EXISTS replaced_decisions "):
-            stmt = _PRE_V4_REPLACED
         raw.execute(_PRE_V3_FILES if stmt.startswith("CREATE TABLE IF NOT EXISTS files ") else stmt)
     raw.execute(_V1_MARKERS)
     raw.execute(_V1_DECISIONS)

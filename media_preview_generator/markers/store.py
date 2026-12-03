@@ -264,7 +264,7 @@ _SCHEMA = (
     # What a file's decisions were before a new file replaced it at its path (a transcode, a same-named upgrade), per
     # type we had decided, needed review for or found nothing for: its spans (JSON ``[[start_ms, end_ms], ...]``,
     # ``[]``: none decided) and the sources that decided them, the replaced file's length and when it was last stored. A new identity clears the file's decisions; the carry-over
-    # (``carry_over``) reads this instead. A separate table, so a markers.db from before it only gains it.
+    # (``carry_over``) reads this instead. Migration 3 creates it for a markers.db from before it.
     """CREATE TABLE IF NOT EXISTS replaced_decisions (
         file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
         type TEXT NOT NULL,
@@ -366,8 +366,18 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
     2: ("ALTER TABLE files ADD COLUMN missing_since TEXT",),
     # A type's answer is a list of spans: ``markers`` is keyed by start too, ``replaced_decisions`` keeps its spans as
     # JSON. SQLite can't change a primary key in place, so both tables are rebuilt and their rows (locks included) are
-    # copied.
+    # copied. ``replaced_decisions`` joined schema 3 without a version bump, through ``_SCHEMA`` (which runs after
+    # these steps), so a database from before it gains the old shape first and the copy below has a table to read.
     3: (
+        """CREATE TABLE IF NOT EXISTS replaced_decisions (
+            file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+            type TEXT NOT NULL,
+            start_ms INTEGER,
+            end_ms INTEGER,
+            decided_by TEXT NOT NULL DEFAULT '[]',
+            duration_ms INTEGER NOT NULL,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (file_id, type))""",
         """CREATE TABLE markers_v4 (
             file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
             type TEXT NOT NULL,
@@ -1636,7 +1646,14 @@ class MarkerStore:
     def save_decisions(
         self, file_id: int, decisions: dict[MarkerType, TypeDecision], *, settings_fingerprint: str
     ) -> None:
-        """Store decisions; DECIDED writes the marker, anything else removes an unlocked marker of that type."""
+        """Store decisions; DECIDED writes the type's spans, anything else removes its unlocked spans.
+
+        Raises:
+            ValueError: A decided type's spans fail :func:`spans_problem`; nothing of the file is saved.
+        """
+        for mtype, d in decisions.items():
+            if d.status is DecisionStatus.DECIDED and (problem := spans_problem(mtype, d.markers)):
+                raise ValueError(f"Couldn't store the {mtype.value} decision: {problem}")
         now = self._now()
         with self._tx() as conn:
             for mtype, d in decisions.items():
@@ -1698,7 +1715,14 @@ class MarkerStore:
         The low-level primitive: it writes the ``markers`` rows only (every span must be of one type). The Inspector editor calls
         :meth:`save_user_markers`, which also records the decision so the file doesn't keep its old answer
         until the next run.
+
+        Raises:
+            ValueError: ``markers`` is empty or fails :func:`spans_problem`.
         """
+        if not markers:
+            raise ValueError("Couldn't lock the markers: no spans given")
+        if problem := spans_problem(markers[0].type, markers):
+            raise ValueError(f"Couldn't lock the markers: {problem}")
         now = self._now()
         with self._tx() as conn:
             self._write_lock(conn, file_id, markers, now)

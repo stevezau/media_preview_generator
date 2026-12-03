@@ -262,6 +262,11 @@ class TestSeveralCreditsSpans:
         _write(emby, [self.LATE, CREDITS_EARLY])
         assert emby.server.put_emby_markers.call_args.kwargs["credits_start_ticks"] == 1_250_000 * 10_000
 
+    def test_write_returns_every_credits_span_as_sent(self, emby):
+        # The stored publish state is the decided set, so the next run's "unchanged" check matches it; the job log's
+        # note says Emby shows only the first start.
+        assert _write(emby, [self.LATE, CREDITS_EARLY]) == [CREDITS_EARLY, self.LATE]
+
     def test_the_note_says_emby_shows_one_credits_start(self, emby):
         note = emby.publisher.projection_note([CREDITS_EARLY, self.LATE], duration_ms=DUR)
         assert note == "Emby shows one credits start: the first."
