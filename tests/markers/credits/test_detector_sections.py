@@ -387,6 +387,17 @@ class TestSections:
 
         assert result.sections == (Section(760.0, None, ()),)
 
+    def test_a_scene_after_the_roll_ends_it_only_where_a_later_section_is_proven(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A title card, a scene, then credits in a script the words don't cover: the roll still runs to the end.
+        video = video_of((760, 770, (3, 10.0)), (800, 1000, (3, 10.0)))
+
+        result, _ = run(monkeypatch, video, spoken(), roll_s=760.0)
+
+        assert result.sections == (Section(760.0, None, ()),)
+        assert (result.start_s, result.end_s) == (760.0, None)
+
     def test_nothing_before_the_earliest_start_is_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((450, 500, (2, 10.0)), (760, 1000, (3, 10.0)))
         words = spoken((450, 500, DARK_ROLE), (760, 1000, ["Cast"]))

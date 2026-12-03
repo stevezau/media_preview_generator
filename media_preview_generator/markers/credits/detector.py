@@ -970,8 +970,18 @@ def _sections(
     roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
     if roll is None:
         return found
+    if roll is sections[-1] and _ends_before(roll.end_s, found.end_s):
+        # A scene after the roll's stretch splits the credits only where a later stretch is proven a section; with
+        # none, the roll runs as far as the roll's own answer did (credits in a script the words don't cover).
+        roll = dataclasses.replace(roll, end_s=found.end_s)
+        sections[-1] = roll
     logger.debug("{}: credits sections {}", name, [(s.start_s, s.end_s, s.words) for s in sections])
     return dataclasses.replace(found, start_s=roll.start_s, end_s=roll.end_s, sections=tuple(sections))
+
+
+def _ends_before(end_s: float | None, other_s: float | None) -> bool:
+    """Whether an end (None: the file's end) comes before another."""
+    return end_s is not None and (other_s is None or end_s < other_s)
 
 
 def _nearest_the_roll(rows: Sequence[rule_j.Row], spans: Sequence[tuple[int, int]], roll_start: float) -> list[int]:
