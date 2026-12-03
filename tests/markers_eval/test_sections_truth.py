@@ -1,49 +1,49 @@
-"""Building the sections truth from sheet and strip labels."""
+"""Building the sections truth from sheet labels and per-frame strip labels."""
 
 from __future__ import annotations
 
-from tools.markers_eval.sections_truth import Labels, build_truth, parse_hms
+from tools.markers_eval.sections_sample import strip_times
+from tools.markers_eval.sections_truth import Labels, build_truth, window_sections
 
-DUR = 8_154_112
-
-
-def labels(sections, gaps=(), app_after="credits", first="2:06:24") -> Labels:
-    return Labels(tuple(sections), tuple(gaps), app_after, first, "")
+TIMES = [float(t) for t in range(1000, 1060, 2)]  # 30 frames, 2 s apart
 
 
-def test_parse_hms():
-    assert parse_hms("2:06:24") == 7584.0
-    assert parse_hms("0:59") == 59.0
+def test_names_over_footage_coming_and_going_stay_one_section():
+    tiles = "SSSSS" + "CSCSCCSC" + "C" * 17
+    assert window_sections(TIMES, tiles) == [(1010.0, None)]
 
 
-def test_winter_soldier_keeps_three_sections_split_by_scenes():
-    plex = [(7_584_700, 7_694_700), (7_790_700, 8_098_700), (8_142_700, None)]
-    found, why = build_truth(DUR, plex, 8_136_900, labels(["credits"] * 3, ["scene", "scene"], first="2:06:25"))
+def test_a_scene_of_twenty_seconds_splits_the_credits():
+    tiles = "SSS" + "CCCC" + "S" * 10 + "C" * 13
+    assert window_sections(TIMES, tiles) == [(1006.0, 1014.0), (1034.0, None)]
+
+
+def test_black_never_splits_and_trailing_black_keeps_it_open():
+    tiles = "SS" + "CCC" + "B" * 12 + "CC" + "B" * 11
+    assert window_sections(TIMES, tiles) == [(1004.0, None)]
+
+
+def test_credits_ending_inside_the_window_end_on_the_next_frame():
+    tiles = "SS" + "CCC" + "S" * 25
+    assert window_sections(TIMES, tiles) == [(1004.0, 1010.0)]
+
+
+def _labels(sections, gaps, tiles) -> Labels:
+    return Labels(tuple(sections), tuple(gaps), tiles, "")
+
+
+def test_open_window_section_runs_through_plex_and_later_sections_follow():
+    duration = 6_000_000
+    plex = [(5_000_000, 5_200_000), (5_300_000, None)]
+    times = strip_times(5000.0, 5010.0, duration / 1000)
+    tiles = "S" * 14 + "C" * (len(times) - 14)
+    found, why = build_truth(duration, plex, 5_010_000, _labels(["credits", "credits"], ["scene"], tiles))
     assert why == ""
-    assert found == [(7585.0, 7694.7), (7790.7, 8098.7), (8142.7, None)]
+    assert found == [(times[14], 5200.0), (5300.0, None)]
 
 
-def test_gap_without_a_scene_joins_sections():
-    plex = [(5_000_000, 5_100_000), (5_120_000, None)]
-    found, _ = build_truth(6_000_000, plex, 5_200_000, labels(["credits", "credits"], ["black"], first="1:23:20"))
-    assert found == [(5000.0, None)]
-
-
-def test_story_sections_are_dropped_and_the_strip_moves_the_start():
-    plex = [(4_700_000, 4_720_000), (5_000_000, None)]
-    found, _ = build_truth(6_000_000, plex, 5_050_000, labels(["story", "credits"], ["scene"], first="1:23:25"))
-    assert found == [(5005.0, None)]
-
-
-def test_mixed_first_section_starts_at_the_strip():
+def test_credits_on_the_first_frame_and_wrong_frame_counts_go_to_review():
     plex = [(5_000_000, None)]
-    found, _ = build_truth(6_000_000, plex, 5_100_000, labels(["mixed"], first="1:24:00"))
-    assert found == [(5040.0, None)]
-
-
-def test_unsettled_cases_go_to_review():
-    plex = [(5_000_000, 5_100_000), (5_200_000, None)]
-    assert build_truth(6_000_000, plex, 5_300_000, labels(["credits", "mixed"], ["scene"]))[0] is None
-    assert build_truth(6_000_000, plex, 5_300_000, labels(["credits", "credits"], ["scene"], first="before"))[0] is None
-    assert build_truth(6_000_000, [(5_000_000, 5_100_000)], 5_500_000,
-                       labels(["credits"], ["scene"], first="1:23:20"))[0] is None  # fmt: skip
+    times = strip_times(5000.0, 5010.0, 6000.0)
+    assert build_truth(6_000_000, plex, 5_010_000, _labels(["credits"], [], "C" * len(times)))[0] is None
+    assert build_truth(6_000_000, plex, 5_010_000, _labels(["credits"], [], "SC"))[0] is None

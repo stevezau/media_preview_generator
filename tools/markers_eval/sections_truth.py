@@ -1,8 +1,9 @@
 """Turn the labelled contact sheets and strips of a sections sample into the sections truth file.
 
-A sheet's labels say which of Plex's sections are credits and whether a scene plays in each gap; a strip's label places
-the first credit card. :func:`build_truth` combines them. Anything the labels can't settle goes on the review list
-instead of into the truth, to be labelled by hand (``sections-truth`` writes both).
+A strip labels every frame around the first credits start (``C`` credits, ``S`` story, ``B`` black), so the sections
+inside its window come from the frames themselves. After the window, the sheet's labels say which of Plex's sections
+are credits and whether a scene plays in each gap. :func:`build_truth` combines the two. Anything the labels can't
+settle goes on the review list instead of into the truth, to be labelled by hand (``sections-truth`` writes both).
 """
 
 from __future__ import annotations
@@ -12,31 +13,56 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .sections_sample import Section, read_sample
+from .sections_sample import Section, read_sample, strip_times
 
-# Two of Plex's credits sections closer than this are one section unless a scene was seen between them: the sheet shows
-# no gap tile for them.
-JOIN_WITHOUT_TILE_MS = 2_000
+# Story frames between credit frames lasting at least this long are a scene: the credits split there. Shorter story
+# stretches are names over footage coming and going.
+SCENE_S = 20.0
 CONTINUES = frozenset({"credits", "black"})
+Span = tuple[float, float | None]
 
 
 @dataclass(frozen=True)
 class Labels:
-    """One file's labels: the sheet's (per Plex section, per gap tile, around the app's start) and the strip's."""
+    """One file's labels: the sheet's (per Plex section, per gap tile) and the strip's letters (one per frame)."""
 
     sections: tuple[str, ...]
     gaps: tuple[str, ...]
-    app_after: str
-    first_credit: str
+    tiles: str
     note: str
 
 
-def parse_hms(text: str) -> float:
-    """Seconds for ``h:mm:ss`` (or ``m:ss``)."""
-    seconds = 0.0
-    for part in text.strip().split(":"):
-        seconds = seconds * 60 + float(part)
-    return seconds
+def window_sections(times: Sequence[float], tiles: str, scene_s: float = SCENE_S) -> list[Span]:
+    """The credits sections inside a strip's window, from its frame letters.
+
+    A section starts on a ``C`` frame and runs to the frame after its last ``C``; black frames never split one; story
+    frames split it when they last ``scene_s`` or more (measured from the first story frame to the next credit frame).
+    A section still running at the last frame ends None (it carries on past the window).
+
+    Args:
+        times: The frames' times, in order.
+        tiles: One letter per frame.
+        scene_s: The shortest story stretch that splits the credits.
+
+    Returns:
+        The sections in order.
+    """
+    out: list[list[float | None]] = []
+    open_at: float | None = None
+    story_from: float | None = None
+    for n, (t, letter) in enumerate(zip(times, tiles, strict=True)):
+        if letter == "C":
+            if open_at is None or (story_from is not None and t - story_from >= scene_s):
+                out.append([t, None])
+            open_at = t
+            story_from = None
+            following = times[n + 1] if n + 1 < len(times) else None
+            out[-1][1] = following
+        elif letter == "S" and open_at is not None and story_from is None:
+            story_from = t
+    if out and tiles.rstrip("B").endswith("C"):
+        out[-1][1] = None
+    return [(float(start), end) for start, end in out if start is not None]
 
 
 def _gap_after(sections: Sequence[Section], app_ms: int) -> list[bool]:
@@ -48,15 +74,40 @@ def _gap_after(sections: Sequence[Section], app_ms: int) -> list[bool]:
     return out
 
 
+def plex_credits_after(
+    sections: Sequence[Section], app_ms: int, labels: Labels, after_ms: int
+) -> list[tuple[int, int | None]] | None:
+    """Plex's sections labelled credits that end after ``after_ms``, joined across gaps without a scene; None when a
+    mixed section is among them (the frames inside it need a person)."""
+    if len(labels.sections) != len(sections):
+        return None
+    has_gap = _gap_after(sections, app_ms)
+    gap_labels = iter(labels.gaps)
+    gap_after = [next(gap_labels, "scene") if gap else "" for gap in has_gap]
+    out: list[tuple[int, int | None]] = []
+    joinable = False
+    for n, ((start, end), kind) in enumerate(zip(sections, labels.sections, strict=True)):
+        if kind == "story" or (end is not None and end <= after_ms):
+            joinable = False
+            continue
+        if kind == "mixed" and start > after_ms:
+            return None
+        if out and joinable:
+            out[-1] = (out[-1][0], end)
+        else:
+            out.append((start, end))
+        joinable = gap_after[n] in CONTINUES or not has_gap[n]
+    return out
+
+
 def build_truth(
     duration_ms: int, sections: Sequence[Section], app_ms: int, labels: Labels
-) -> tuple[list[tuple[float, float | None]] | None, str]:
+) -> tuple[list[Span] | None, str]:
     """One file's credits sections from its labels, or None with why when the labels can't settle them.
 
-    Plex's sections labelled credits (or mixed) are kept, joined across gaps where no scene was seen. The first one
-    starts at the strip's first credit card. A credits start outside every kept section, a credits start before the
-    strip, a mixed section after the first, or credits at the app's start after the last kept section all need a
-    person.
+    Inside the strip's window the frames decide (:func:`window_sections`). A section still running at the window's end
+    carries on through the Plex section it is in; Plex's credits sections after the window follow, split where the
+    sheet saw a scene.
 
     Args:
         duration_ms: The file's length.
@@ -67,50 +118,30 @@ def build_truth(
     Returns:
         ``(sections in seconds, "")`` or ``(None, reason)``.
     """
-    if len(labels.sections) != len(sections):
-        return None, "sheet labels don't match Plex's sections"
-    has_gap = _gap_after(sections, app_ms)
-    gap_labels = iter(labels.gaps)
-    gap_after = [next(gap_labels, "scene") if gap else "" for gap in has_gap]
-    starts: list[int] = []
-    ends: list[int | None] = []
-    joinable = False
-    for n, ((start, end), kind) in enumerate(zip(sections, labels.sections, strict=True)):
-        if kind == "story":
-            joinable = False
-            continue
-        if kind == "mixed" and starts:
-            return None, f"Plex section {n + 1} is mixed"
-        if starts and joinable:
-            ends[-1] = end
-        else:
-            starts.append(start)
-            ends.append(end)
-        joinable = gap_after[n] in CONTINUES or not has_gap[n]
-    if labels.first_credit in ("before", "none"):
-        return None, f"strip says {labels.first_credit}"
-    first_ms = int(parse_hms(labels.first_credit) * 1000)
-    if not starts:
-        if labels.app_after == "credits" and first_ms <= app_ms:
-            return [(first_ms / 1000, None)], ""
-        return None, "no section labelled credits"
-    holding = next(
-        (i for i, (start, end) in enumerate(zip(starts, ends, strict=True))
-         if start - 10_000 <= first_ms and (end is None or first_ms < end)),
-        None,
-    )  # fmt: skip
-    if holding is None:
-        if first_ms >= starts[0]:
-            return None, "the first credit card is outside Plex's credits sections"
-        holding = 0
-    starts, ends = starts[holding:], ends[holding:]
-    starts[0] = first_ms
-    if ends[-1] is not None and labels.app_after == "credits" and app_ms > ends[-1]:
-        return None, "credits at the app's start after Plex's last credits section"
-    out: list[tuple[float, float | None]] = []
-    for start, end in zip(starts, ends, strict=True):
-        open_ended = end is None or end >= duration_ms - JOIN_WITHOUT_TILE_MS
-        out.append((start / 1000, None if open_ended else end / 1000))
+    times = strip_times(sections[0][0] / 1000, app_ms / 1000, duration_ms / 1000)
+    if len(times) != len(labels.tiles):
+        return None, f"strip has {len(times)} frames, labels {len(labels.tiles)}"
+    if labels.tiles.startswith("C"):
+        return None, "credits on the strip's first frame: they start before it"
+    inside = window_sections(times, labels.tiles)
+    window_end_ms = int(times[-1] * 1000)
+    later = plex_credits_after(sections, app_ms, labels, window_end_ms)
+    if later is None:
+        return None, "a mixed Plex section after the strip"
+    if not inside:
+        return None, "no credits on the strip"
+    out: list[Span] = list(inside[:-1])
+    last_start, last_end = inside[-1]
+    if last_end is None:
+        # Carries on past the window: through the Plex credits section holding the window's end, if any.
+        holding = next((p for p in later if p[0] <= window_end_ms + 2_000), None)
+        if holding is not None:
+            later.remove(holding)
+            last_end = None if holding[1] is None else holding[1] / 1000
+    out.append((last_start, last_end))
+    out += [(start / 1000, None if end is None else end / 1000) for start, end in later if start > window_end_ms]
+    if out[-1][1] is not None and out[-1][1] * 1000 >= duration_ms - 2_000:
+        out[-1] = (out[-1][0], None)
     return out, ""
 
 
@@ -118,22 +149,17 @@ def read_labels(label_dir: Path) -> dict[str, Labels]:
     """Every sheet's and strip's labels in ``label_dir`` (``part-*.jsonl`` and ``strips-*.jsonl``), by sheet number."""
     sheets: dict[str, dict] = {}
     strips: dict[str, dict] = {}
-    for path in sorted(label_dir.glob("part-*.jsonl")):
-        for line in path.read_text().splitlines():
-            if line.strip():
-                row = json.loads(line)
-                sheets[str(int(row["sheet"]))] = row
-    for path in sorted(label_dir.glob("strips-*.jsonl")):
-        for line in path.read_text().splitlines():
-            if line.strip():
-                row = json.loads(line)
-                strips[str(int(row["sheet"]))] = row
+    for pattern, into in (("part-*.jsonl", sheets), ("strips-*.jsonl", strips)):
+        for path in sorted(label_dir.glob(pattern)):
+            for line in path.read_text().splitlines():
+                if line.strip():
+                    row = json.loads(line)
+                    into[str(int(row["sheet"]))] = row
     return {
         n: Labels(
             tuple(sheet["sections"]),
             tuple(sheet.get("gaps", ())),
-            sheet.get("app_after", ""),
-            strips[n]["first_credit"],
+            strips[n]["tiles"].strip().upper(),
             f"{sheet.get('note', '')} | {strips[n].get('note', '')}",
         )
         for n, sheet in sheets.items()
