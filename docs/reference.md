@@ -338,7 +338,7 @@ These are not copied to settings.json and stay in effect:
 | `PLEX_DATA_ROOT` | `/` | Limits where Plex config folders can be validated. Set it to, for example, `/plex` to refuse anything outside that folder. |
 | `MEDIA_ROOT` | `/` | Same as `PLEX_DATA_ROOT`, for media paths (manual jobs, the Inspector, the file picker). |
 | `RATELIMIT_STORAGE_URL` | `memory://` | Backend for rate-limit counters. The in-memory default suits a single container. |
-| `REQUESTS_CA_BUNDLE` | Built-in list | A certificate file the app trusts for https instead of its built-in list, for example for a [node behind https](guides.md#a-node-behind-a-reverse-proxy) with your own certificate. Keep the public authorities in it: it applies to every https connection. |
+| `REQUESTS_CA_BUNDLE` | Built-in list | A certificate file the app trusts for https instead of its built-in list, for example a [node behind https](guides.md#a-node-behind-a-reverse-proxy) or a Plex, Emby or Jellyfin server with your own certificate. The server's address must be a name or IP the certificate covers. Keep the public authorities in it: it applies to every https connection. |
 | `CONFIG_BACKUP_KEEP` | `10` | Snapshots kept per config file, until you set it in **Settings → Backups**. 1-100. |
 | `CONFIG_BACKUP_MAX_AGE_DAYS` | `0` | Drop snapshots older than this many days (`0` = off), until you set it in **Settings → Backups**. 0-365. |
 

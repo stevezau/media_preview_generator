@@ -554,6 +554,33 @@ class TestEditPayloads:
 # ---------------------------------------------------------------------------
 
 
+class TestEditSignInFollowsVerifySsl:
+    """Signing in again from Edit server uses the Verify SSL certificate switch in the same window (#471)."""
+
+    def test_password_sign_in_sends_verify_ssl_off_when_the_switch_is_off(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        server = _server("jellyfin")
+        _mock_api(authed_page, [server])
+        sign_ins: list[dict] = []
+
+        def sign_in(route: Route) -> None:
+            sign_ins.append(route.request.post_data_json)
+            _fulfill(route, {"ok": True, "access_token": "jf-token", "user_id": "jf-user"})
+
+        authed_page.route("**/api/servers/auth/jellyfin/password", sign_in)
+        _open_edit(authed_page, app_url, server["id"])
+        authed_page.locator("#editServerVerifySsl").uncheck()
+        authed_page.locator("#editCredToggle").click()
+        authed_page.locator("label[for='editReauthJfPw']").click()
+        authed_page.locator("#editReauthJfUsername").fill("admin")
+        authed_page.locator("#editReauthJfPassword").fill("hunter2")
+        authed_page.locator("#editReauthJfPwSubmit").click()
+        expect(authed_page.locator("#editReauthJfPwStatus")).to_contain_text("Verified", timeout=5000)
+
+        assert sign_ins == [{"url": URLS["jellyfin"], "username": "admin", "password": "hunter2", "verify_ssl": False}]
+
+
 class TestEditModalBehaviour:
     def test_modal_keeps_one_height_when_tabs_change(self, authed_page: Page, app_url: str) -> None:
         server = _server("plex")
@@ -769,6 +796,7 @@ class TestAddFlow:
             "type": "plex",
             "name": "Home Plex",
             "url": "http://plex.lan:32400",
+            "verify_ssl": True,
             "auth": {"method": "token", "token": "plex-token"},
             "output": {"adapter": "plex_bundle", "plex_config_folder": "/config/plex", "frame_interval": 10},
         }
@@ -800,6 +828,7 @@ class TestAddFlow:
             "type": "emby",
             "name": "Home Emby",
             "url": "http://emby.lan:8096",
+            "verify_ssl": True,
             "auth": {"method": "password", "access_token": "emby-tok", "user_id": "emby-user"},
         }
         assert captured["tests"] == [expected]
@@ -847,12 +876,67 @@ class TestAddFlow:
             "type": "jellyfin",
             "name": "Home Jellyfin",
             "url": "http://jf.lan:8096",
+            "verify_ssl": True,
             "auth": {"method": "quick_connect", "access_token": "jf-token", "user_id": "jf-user"},
         }
         assert captured["tests"] == [expected]
         with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/servers")):
             authed_page.locator("#step-result-save").click()
         assert captured["posts"] == [expected]
+
+    def test_emby_add_sends_verify_ssl_off_everywhere_when_the_https_switch_is_turned_off(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        captured = _mock_api(authed_page, [_server("plex")])
+        sign_ins: list[dict] = []
+
+        def sign_in(route: Route) -> None:
+            sign_ins.append(route.request.post_data_json)
+            _fulfill(route, {"ok": True, "access_token": "emby-tok", "user_id": "emby-user"})
+
+        authed_page.route("**/api/servers/auth/emby/password", sign_in)
+        _open_add(authed_page, app_url)
+        authed_page.locator('.server-type-btn[data-type="emby"]').click()
+        row = authed_page.locator("#serverVerifySslRow")
+        authed_page.locator("#serverUrl").fill("http://emby.lan:8096")
+        expect(row).to_be_hidden()
+        authed_page.locator("#serverUrl").fill("https://emby.lan:8920")
+        expect(row).to_be_visible()
+        expect(authed_page.locator("#serverVerifySsl")).to_be_checked()
+        authed_page.locator("#serverVerifySsl").uncheck()
+        authed_page.locator("#serverName").fill("Home Emby")
+        authed_page.locator("#authUsername").fill("admin")
+        authed_page.locator("#authPassword").fill("hunter2")
+        authed_page.locator("#step-connect-test").click()
+        expect(authed_page.locator("#connectResult")).to_contain_text("Connected to", timeout=5000)
+
+        assert sign_ins == [
+            {"url": "https://emby.lan:8920", "username": "admin", "password": "hunter2", "verify_ssl": False}
+        ]
+        expected = {
+            "type": "emby",
+            "name": "Home Emby",
+            "url": "https://emby.lan:8920",
+            "verify_ssl": False,
+            "auth": {"method": "password", "access_token": "emby-tok", "user_id": "emby-user"},
+        }
+        assert captured["tests"] == [expected]
+        with authed_page.expect_response(lambda r: r.request.method == "POST" and r.url.endswith("/api/servers")):
+            authed_page.locator("#step-result-save").click()
+        assert captured["posts"] == [expected]
+
+    def test_add_keeps_verify_ssl_on_when_an_https_url_with_the_switch_off_becomes_http(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _mock_api(authed_page, [_server("plex")])
+        _open_add(authed_page, app_url)
+        authed_page.locator('.server-type-btn[data-type="emby"]').click()
+        authed_page.locator("#serverUrl").fill("https://emby.lan:8920")
+        authed_page.locator("#serverVerifySsl").uncheck()
+        authed_page.locator("#serverUrl").fill("http://emby.lan:8096")
+
+        expect(authed_page.locator("#serverVerifySslRow")).to_be_hidden()
+        expect(authed_page.locator("#serverVerifySsl")).to_be_checked()
 
     def test_jellyfin_auth_panel_follows_the_method_when_the_method_is_switched(
         self, authed_page: Page, app_url: str

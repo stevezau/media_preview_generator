@@ -12,6 +12,7 @@ from media_preview_generator.servers.emby_auth import (
     EmbyAuthResult,
     authenticate_emby_with_password,
 )
+from tests.conftest import tls_error
 
 
 class TestAuthorizationHeader:
@@ -208,7 +209,7 @@ class TestAuthenticateEmbyWithPassword:
 
     def test_ssl_error_returns_specific_message(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
-            post.side_effect = requests.exceptions.SSLError("bad cert")
+            post.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
 
             result = authenticate_emby_with_password(
                 base_url="http://emby:8096",

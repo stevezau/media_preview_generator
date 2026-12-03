@@ -1,10 +1,38 @@
 """One wording for each way a connection to a server can fail, shared by every connection test."""
 
+import ssl
+
+
+def _handshake_error(error: object) -> ssl.SSLError | None:
+    """The TLS handshake's own error from under requests' and urllib3's wrappers, if there is one."""
+    pending = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop(0)
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLError):
+            return current
+        if isinstance(current, BaseException):
+            pending.extend((*current.args, getattr(current, "reason", None), current.__cause__, current.__context__))
+    return None
+
 
 def ssl_failed_message(reason: object) -> str:
+    handshake = _handshake_error(reason)
+    if isinstance(handshake, ssl.SSLCertVerificationError):
+        problem = (handshake.verify_message or str(handshake)).rstrip(".")
+        return (
+            f"Couldn't verify the SSL certificate: {problem}. "
+            "If the certificate is your own (self-signed, or from your own certificate authority), turn off "
+            "Verify SSL certificate. To keep it checked, connect with an address the certificate covers and let "
+            "this app trust it with REQUESTS_CA_BUNDLE."
+        )
+    # Not a refused certificate: most often an https:// URL on a port that only speaks http.
     return (
-        f"Couldn't verify the SSL certificate: {reason}. "
-        "If the server uses a self-signed certificate, turn off Verify SSL or use an http:// URL."
+        f"Couldn't connect over HTTPS: {handshake or reason}. "
+        "Check that the URL's http:// or https:// matches what the server uses on that port."
     )
 
 

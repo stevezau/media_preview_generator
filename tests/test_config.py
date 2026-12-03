@@ -1334,6 +1334,73 @@ class TestLoadConfig:
         assert config.plex_token == ""
 
     @pytest.mark.parametrize(
+        ("settings_token", "env"),
+        [
+            ("stale-token", {}),
+            ("", {"PLEX_TOKEN": "env-token"}),
+            ("", {"PLEX_URL": "http://old-plex:32400"}),
+        ],
+        ids=["sign-in-token-left-in-settings", "plex-token-env-var", "plex-url-env-var"],
+    )
+    @patch("shutil.which", return_value="/usr/bin/ffmpeg")
+    @patch("subprocess.run")
+    @patch("os.path.exists", return_value=True)
+    @patch("os.path.isdir", return_value=True)
+    @patch("os.access", return_value=True)
+    @patch("os.statvfs", create=True)
+    @patch("media_preview_generator.logging_config.setup_logging")
+    def test_load_config_succeeds_when_plex_removed_but_leftover_plex_values(
+        self,
+        mock_logging,
+        mock_statvfs,
+        mock_access,
+        mock_isdir,
+        mock_exists,
+        mock_run,
+        mock_which,
+        settings_token,
+        env,
+    ):
+        """#459: a Jellyfin-only install with a leftover Plex token or URL must still load.
+
+        Sign in with Plex writes a flat plex_token that survives deleting the Plex
+        server, and the Unraid template seeds PLEX_TOKEN / PLEX_URL env vars.
+        """
+        from media_preview_generator.config import clear_config_cache
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
+        statvfs_result = MagicMock()
+        statvfs_result.f_frsize = 4096
+        statvfs_result.f_bavail = 1024 * 1024 * 250
+        mock_statvfs.return_value = statvfs_result
+
+        get_settings_manager().apply_changes(
+            {
+                "plex_url": "",
+                "plex_token": settings_token,
+                "plex_config_folder": "",
+                "media_servers": [
+                    {
+                        "id": "jf-1",
+                        "type": "jellyfin",
+                        "name": "My Jellyfin",
+                        "url": "http://jellyfin:8096",
+                        "enabled": True,
+                        "auth": {"method": "api_key", "api_key": "secret"},
+                    }
+                ],
+                "cpu_threads": 1,
+            }
+        )
+        clear_config_cache()
+
+        with patch.dict("os.environ", env, clear=True):
+            config = load_config()
+
+        assert config.cpu_threads == 1
+
+    @pytest.mark.parametrize(
         ("sort_by", "expected"),
         [("newest", "newest"), ("oldest", "oldest"), ("random", "random"), ("default", "default"), ("", "newest")],
     )

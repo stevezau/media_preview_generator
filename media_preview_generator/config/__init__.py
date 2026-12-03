@@ -640,11 +640,12 @@ def load_config(*, log_validation_errors: bool = True) -> Config:
         isinstance(e, dict) and (e.get("type") or "").lower() == "plex" and e.get("enabled", True)
         for e in raw_media_servers
     )
-    has_legacy_plex = bool(plex_url or plex_token)
-    if has_plex_server or has_legacy_plex or not raw_media_servers:
-        # Validate Plex when a Plex server exists, when the legacy globals are set,
-        # or when there's no media_servers config at all (fresh install — Setup
-        # Wizard is Plex-first so this is the safe default).
+    if has_plex_server or not raw_media_servers:
+        # Once media_servers exists it is the only source of truth. The legacy
+        # plex_url/plex_token globals and PLEX_* env vars can outlive a deleted
+        # Plex server (Sign in with Plex writes a flat plex_token), so they must
+        # not force Plex validation on an Emby/Jellyfin-only install (#459).
+        # No media_servers at all = fresh install; the Plex-first wizard wants it.
         _validate_plex_config(plex_url, plex_token, plex_config_folder, missing_params, validation_errors)
     _validate_processing_config(
         plex_bif_frame_interval,

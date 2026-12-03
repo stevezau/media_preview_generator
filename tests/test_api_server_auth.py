@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from media_preview_generator.servers.emby_auth import EmbyAuthResult
 from media_preview_generator.servers.jellyfin_auth import (
     JellyfinAuthResult,
@@ -207,3 +209,58 @@ class TestJellyfinQuickConnect:
         )
         # Auth is stateless; media_servers stays empty.
         assert get_settings_manager().get("media_servers") in (None, [])
+
+
+_SIGN_IN_ENDPOINTS = [
+    (
+        "/api/servers/auth/emby/password",
+        "authenticate_emby_with_password",
+        {"username": "admin", "password": "pw"},
+        EmbyAuthResult(ok=False, message="no"),
+    ),
+    (
+        "/api/servers/auth/jellyfin/password",
+        "authenticate_jellyfin_with_password",
+        {"username": "admin", "password": "pw"},
+        JellyfinAuthResult(ok=False, message="no"),
+    ),
+    (
+        "/api/servers/auth/jellyfin/quick-connect/initiate",
+        "initiate_quick_connect",
+        {},
+        (None, "no"),
+    ),
+    ("/api/servers/auth/jellyfin/quick-connect/poll", "poll_quick_connect", {"secret": "s"}, (False, "Pending")),
+    (
+        "/api/servers/auth/jellyfin/quick-connect/exchange",
+        "exchange_quick_connect",
+        {"secret": "s"},
+        JellyfinAuthResult(ok=False, message="no"),
+    ),
+]
+
+
+class TestSignInFollowsVerifySsl:
+    """Every sign-in endpoint hands the window's Verify SSL certificate switch to the sign-in call (#471)."""
+
+    @pytest.mark.parametrize(("endpoint", "helper", "fields", "result"), _SIGN_IN_ENDPOINTS)
+    @pytest.mark.parametrize(("sent", "expected"), [(False, False), (True, True), (None, True)])
+    def test_sign_in_passes_verify_ssl_when_the_switch_is_set_or_missing(
+        self, client, auth_headers, monkeypatch, endpoint, helper, fields, result, sent, expected
+    ):
+        seen: list[dict] = []
+
+        def fake(**kw):
+            seen.append(kw)
+            return result
+
+        monkeypatch.setattr(f"media_preview_generator.web.routes.api_server_auth.{helper}", fake)
+        body = {"url": "https://jf.lan:8920", **fields}
+        if sent is not None:
+            body["verify_ssl"] = sent
+
+        response = client.post(endpoint, headers=auth_headers, json=body)
+
+        assert response.status_code < 500
+        assert len(seen) == 1
+        assert seen[0]["verify_ssl"] is expected

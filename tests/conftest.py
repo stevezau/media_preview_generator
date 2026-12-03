@@ -1506,3 +1506,20 @@ def _fresh_plex_db_trust():
     yield
     plex_db._ready_file_checks.clear()
     plex_db._schema_read_ok_at.clear()
+
+
+def tls_error(handshake_message: str, *, verify_message: str | None = None):
+    """The ``requests.exceptions.SSLError`` requests raises for a failed TLS handshake, wrapped the way urllib3 wraps
+    it. With ``verify_message`` the handshake error is a refused certificate (``ssl.SSLCertVerificationError``)."""
+    import ssl
+
+    import requests
+    from urllib3.exceptions import MaxRetryError
+    from urllib3.exceptions import SSLError as Urllib3SSLError
+
+    if verify_message is None:
+        handshake = ssl.SSLError(1, handshake_message)
+    else:
+        handshake = ssl.SSLCertVerificationError(1, handshake_message)
+        handshake.verify_message = verify_message
+    return requests.exceptions.SSLError(MaxRetryError(None, "/", reason=Urllib3SSLError(handshake)))
