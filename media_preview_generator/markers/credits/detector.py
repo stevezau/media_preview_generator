@@ -381,10 +381,13 @@ def find_credits(
     try:
         return _sections(path, found, decode=decode, read_text=read_text, show=show, tail_start_s=tail_start,
                          earliest_start_s=earliest_start_s)  # fmt: skip
-    except (frames.GpuDecodeError, TextDetShuttingDownError):
+    except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
+        # The worker's CPU rerun, a mount that stalled and a reader that can't answer are the file's, as in the main
+        # read: the sections are asked again, not stored as missing.
         raise
-    except (frames.FrameDecodeError, TextDetUnavailableError) as exc:
-        # The roll's answer stands without its sections, rather than being lost or read again every day.
+    except frames.FrameDecodeError as exc:
+        # A timeout or a file no decoder reads: the roll's answer stands without its sections, rather than being lost
+        # or read again every day.
         logger.warning("Kept the credits of {} without sections: reading them failed: {}", os.path.basename(path), exc)
         return found
 

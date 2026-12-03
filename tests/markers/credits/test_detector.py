@@ -3109,3 +3109,43 @@ class TestChapterOnProse:
     def test_an_unmoved_start_reads_its_chapter_as_before(self):
         result = self._result(5690.0, None)
         assert detector.chapter_origin(result, 5_690_000) == chapter_hint(5_690_000, moves=False)
+
+
+class TestSectionsFailures:
+    """What :func:`detector.find_credits` does when the sections step fails after the roll was found."""
+
+    def _find(self, monkeypatch, error):
+        monkeypatch.setattr(detector.frames, "decode_rows", Decodes(STORY + ROLL, FINE, AFTER_START))
+        monkeypatch.setattr(detector.frames, "read_text_at", Reads((5690, 5694, CREDIT)))
+
+        def sections(path, found, **_):
+            raise error
+
+        monkeypatch.setattr(detector, "_sections", sections)
+        return detector.find_credits(MOVIE.canonical_path, duration_ms=5_910_000, is_episode=False, ffmpeg="/ff",
+                                     detect_boxes=count, gpu="NVIDIA", gpu_device_path="cuda:0",
+                                     read_text=read_text)  # fmt: skip
+
+    @pytest.mark.parametrize(
+        "error",
+        [detector.frames.DecodeTimeoutError("ran past its limit"), detector.frames.NoDecoderError("no decoder")],
+        ids=["timeout", "no-decoder"],
+    )
+    def test_a_timeout_or_a_missing_decoder_keeps_the_roll_without_sections(self, monkeypatch, probes, error):
+        result = self._find(monkeypatch, error)
+
+        assert (result.start_s, result.end_s, result.sections) == (5690.0, None, ())
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            detector.frames.ReadStalledError("the mount is stuck"),
+            detector.TextDetUnavailableError("the helper died"),
+            detector.frames.GpuDecodeError("exit 69"),
+            detector.frames.GpuReadNothingError("no frames"),
+        ],
+        ids=["stalled", "text-detection", "gpu-decode", "gpu-read-nothing"],
+    )
+    def test_a_stall_an_unavailable_reader_or_a_gpu_failure_is_the_files(self, monkeypatch, probes, error):
+        with pytest.raises(type(error)):
+            self._find(monkeypatch, error)
