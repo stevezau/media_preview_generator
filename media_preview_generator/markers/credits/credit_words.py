@@ -146,6 +146,45 @@ def role_then_name(lines: Sequence[str]) -> bool:
     return False
 
 
+# Titles a film's characters go by in a cast list, where each sits beside the actor's name ("LT COL HANUT SINGH" beside
+# "RAHUL DEV", "Detective Sarah Linden" beside "Mireille Enos"). Compared without full stops, upper case.
+CHARACTER_TITLES: frozenset[str] = frozenset({
+    "LT", "LIEUTENANT", "CAPT", "CAPTAIN", "COL", "COLONEL", "MAJ", "MAJOR", "GEN", "GENERAL", "BRIG", "BRIGADIER",
+    "SGT", "SERGEANT", "CPL", "CORPORAL", "PVT", "PRIVATE", "ADM", "ADMIRAL", "CMDR", "COMMANDER", "DR", "DOCTOR", "MR",
+    "MRS", "MS", "MISS", "OFFICER", "DETECTIVE", "DET", "AGENT", "SHERIFF", "DEPUTY", "INSPECTOR", "CONSTABLE", "JUDGE",
+    "PROFESSOR", "PROF", "NURSE", "FATHER", "SISTER", "KING", "QUEEN", "PRINCE", "PRINCESS", "LORD", "LADY", "SIR",
+})  # fmt: skip
+_ORDINAL = re.compile(r"\d+(?:ST|ND|RD|TH)")
+
+
+def is_character_line(line: str) -> bool:
+    """Whether a line names a character by title: an optional ordinal ("2ND"), a title (``CHARACTER_TITLES``), then at
+    least one more capitalised word, not all of them everyday words ("2ND LT ARUN KHETARPAL, PVC", "Detective Sarah Linden"; not
+    "MAJOR LEAGUE BASEBALL")."""
+    words = line.replace(".", " ").split()
+    while words and _ORDINAL.fullmatch(words[0].upper()):
+        words = words[1:]
+    if len(words) < 2 or words[0].upper() not in CHARACTER_TITLES:
+        return False
+    rest = _WORD.findall(" ".join(words[1:]))
+    return bool(rest) and rest[0][0].isupper() and not all(is_everyday(word) for word in rest)
+
+
+def is_cast_list(lines: Sequence[str]) -> bool:
+    """Whether a card lists characters beside their actors: at least one character line (:func:`is_character_line`)
+    and about as many name lines that aren't, not all everyday words (one more or one fewer). A lower third names one person; an epilogue's
+    photo caption names its people in a sentence or on one line."""
+    if any(SENTENCE_LINE_WORDS.intersection(word for word in _WORD.findall(line) if word.islower()) for line in lines):
+        return False
+    characters = [line for line in lines if is_character_line(line)]
+    actors = [
+        line
+        for line in names_in(lines)
+        if line not in characters and not all(is_everyday(word) for word in _WORD.findall(line))
+    ]
+    return bool(characters) and bool(actors) and abs(len(characters) - len(actors)) <= 1
+
+
 def names_in(lines: Sequence[str]) -> list[str]:
     """The lines that read like a person's name: 2 to 4 capitalised words, at most 40 characters."""
     names = []

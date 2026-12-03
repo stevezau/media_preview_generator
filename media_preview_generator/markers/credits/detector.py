@@ -469,7 +469,8 @@ def _proven_server_sections(
     A server marks every stretch of text at the end as credits, story text too (an epilogue, a sign, a newspaper). Each
     part of a server's section that no answer section covers, from the earliest start the decision keeps, is read every
     ``SERVER_SECTION_STEP_S`` (``SERVER_SECTION_READS`` to ``SERVER_SECTION_MAX_READS`` frames) and kept when
-    :func:`_prove` proves it: from its first role or billing card (:func:`_first_card_s`) to a step past its last card
+    :func:`_prove` proves it, or two of its cards list characters beside their actors (:func:`_cast_cards`): from its
+    first role, billing or cast-list card (:func:`_first_card_s`) to a step past its last card
     (:func:`_last_card_end_s`), or to the server's end when it runs into an answer section. A part going on from an
     answer section joins it when most of its frames are credit cards (a cast list of names beside characters holds no
     role). Every read shares ``SERVER_SECTIONS_TIMEOUT_S``; running past it keeps what was proven and flags the result
@@ -528,8 +529,13 @@ def _proven_server_sections(
                 proof = _prove(picks, read, reads)
                 goes_on = any(s.end_s is not None and abs(s.end_s - piece_s) <= JOIN_GAP_S for s in sections)
                 # A part going on from the answer's section needs only to look like its cards (a cast list of names
-                # beside characters holds no role); one standing alone needs the words' proof.
-                if not proof.proven and not (goes_on and sum(_is_card(read(at_s)) for at_s in picks) > len(picks) / 2):
+                # beside characters holds no role); one standing alone needs the words' proof, or two cards of
+                # characters beside their actors.
+                if not (
+                    proof.proven
+                    or _cast_cards(picks, read) >= SECTION_CREDIT_CARDS
+                    or (goes_on and sum(_is_card(read(at_s)) for at_s in picks) > len(picks) / 2)
+                ):
                     continue
                 # A part going on from a section starts where it does only when its cards do (no scene in between).
                 if goes_on:  # a continuation starts with its first card, names beside characters or not
@@ -606,10 +612,16 @@ def _is_story(lines: list[str]) -> bool:
 
 
 def _starts_section(lines: list[str]) -> bool:
-    """Whether a card can start a server's section: a credit card holding a role, or a billing card. Names alone, a
-    title or a dedication ("EN MEMORIA DE") come before credits as often as on them."""
+    """Whether a card can start a server's section: a credit card holding a role, a billing card, or characters beside
+    their actors. Names alone, a title or a dedication ("EN MEMORIA DE") come before credits as often as on them."""
     is_role_card = cards.card_kind(lines) is cards.CardKind.CREDIT and credit_words.has_role(lines)
-    return is_role_card or cards.is_billing(lines)
+    return is_role_card or cards.is_billing(lines) or credit_words.is_cast_list(lines)
+
+
+def _cast_cards(picks: Sequence[float], read: Callable[[float], list[str]]) -> int:
+    """How many different cards among ``picks`` list characters beside their actors (:func:`credit_words.is_cast_list`):
+    one card read at two moments counts once."""
+    return len({frozenset(lines) for at_s in picks if credit_words.is_cast_list(lines := read(at_s))})
 
 
 def _is_card(lines: list[str]) -> bool:

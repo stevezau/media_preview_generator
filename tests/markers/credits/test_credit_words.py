@@ -218,3 +218,29 @@ def test_a_fragment_of_a_word_bills_nobody() -> None:
 @pytest.mark.parametrize("line", ["CO-STARRING", "INTRODUCING", "VERY SPECIAL APPEARANCES"])
 def test_billing_headings_are_roles(line: str) -> None:
     assert credit_words.roles_in([line, "SUHASIN MULAY"])
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["2ND LT ARUN KHETARPAL, PVC", "AGASTYA NANDA"],
+        ["CAPT VIJENDRA MALHOTRA (MALLU)", "LT COL HANUT SINGH", "RAHUL DEV", "VIVAAN SHAH"],
+        ["Detective Sarah Linden", "Mireille Enos"],
+    ],
+)
+def test_characters_beside_their_actors_are_a_cast_list(lines: list[str]) -> None:
+    assert credit_words.is_cast_list(lines)
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["MAJOR LEAGUE BASEBALL", "OPENING DAY"],
+        ["Dr. Anthony Fauci", "Director, NIAID"],
+        ["BRIG MADAN LAL KHETARPAL (RETD) WITH BRIG KM NISAR (RETD)"],
+        ["Detective Sarah Linden", "who was never found"],
+        ["LT COL HANUT SINGH", "CAPT VIJENDRA MALHOTRA", "2ND LT BRIJENDRA SINGH", "RAHUL DEV"],
+    ],
+)
+def test_a_lower_third_a_caption_or_a_sign_is_no_cast_list(lines: list[str]) -> None:
+    assert not credit_words.is_cast_list(lines)

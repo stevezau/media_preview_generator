@@ -643,6 +643,21 @@ class TestServerSections:
 
         assert result.sections[0].end_s < 612.0
 
+    def test_two_cards_of_characters_beside_their_actors_prove_a_part(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        first = ["2ND LT ARUN KHETARPAL, PVC", "AGASTYA NANDA"]
+        second = ["CAPT VIJENDRA MALHOTRA (MALLU)", "LT COL HANUT SINGH", "RAHUL DEV", "VIVAAN SHAH"]
+        epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
+        words = spoken((600, 615, first), (615, 630, second), (630, 660, epilogue))
+        result, _ = self._check(monkeypatch, words, [(598.0, 660.0)])
+
+        assert 598.0 <= result.sections[0].start_s <= 601.5
+        assert 630.0 <= result.sections[0].end_s < 640.0
+
+    def test_one_card_of_characters_beside_their_actors_proves_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, _ = self._check(monkeypatch, spoken((600, 660, ["LT COL HANUT SINGH", "RAHUL DEV"])), [(600.0, 660.0)])
+
+        assert [s.start_s for s in result.sections] == [760.0]
+
     def test_a_server_section_of_story_text_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
         result, _ = self._check(monkeypatch, spoken((600, 660, epilogue)), [(600.0, 660.0)])
