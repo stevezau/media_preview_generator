@@ -176,7 +176,9 @@ class TestWorkerHandOff:
         assert find.calls == []
         out, _ = _run(ctx, media, pubs(), stage="process")
         assert out is not None
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        assert (
+            out.outcome_key == FileOutcome.UP_TO_DATE.value
+        )  # the check stage already published what the sources decided
         (call,) = find.calls
         assert call["path"] == media
 
@@ -288,7 +290,9 @@ class TestWorkerHandOff:
         out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
         assert out is None and find.calls == []
         out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="process")
-        assert out is not None and out.outcome_key == FileOutcome.PUBLISHED.value
+        assert (
+            out is not None and out.outcome_key == FileOutcome.UP_TO_DATE.value
+        )  # the check stage already published the chapter
         (call,) = find.calls
         assert call["path"] == media
         rec = store.get_file(media)

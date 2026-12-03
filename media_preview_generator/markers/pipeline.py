@@ -78,6 +78,8 @@ from .job_log import (
     make_source_view,
     nothing_was_sent,
     path_year,
+    published_first_line,
+    read_corrected_line,
     read_result_line,
     reading_line,
     server_result_line,
@@ -1704,6 +1706,17 @@ def _only_checks(
     )
 
 
+def _only_readers_of_decided(
+    pending: list[LocalDetectorSpec], decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]
+) -> bool:
+    """Whether every detector left to run reads every answer (``reads_every_answer``) and each type it reads is already
+    decided by the other sources, so the file can be published before the read."""
+    return all(
+        spec.reads_every_answer and all(decisions[t].status is DecisionStatus.DECIDED for t in spec.types & types)
+        for spec in pending
+    )
+
+
 def _needs_worker(ctx: PipelineContext, rec: FileRecord, spec: LocalDetectorSpec) -> bool:
     return spec.needs_worker is None or spec.needs_worker(rec, ctx)
 
@@ -3235,6 +3248,9 @@ def _attempt(
     # the evidence they were decided with (an older reader's Plex answer dropped, markers Plex now says were made for an
     # earlier file), so each is asked once more at the end of this run while one of them is no longer decided.
     skipped_decided: dict[Source, frozenset[MarkerType]] = {}
+    # Set when the only detector left to run is a read of a file other sources already decided (``reads_every_answer``):
+    # the file is decided and published now, below, and goes on to a worker for the read.
+    reader_waits = False
 
     def sources_in_order() -> Iterator[Source]:
         yield from (Source(source_id) for source_id in ctx.settings.ordered_enabled_sources())
@@ -3247,6 +3263,7 @@ def _attempt(
                 yield skipped_source
 
     for source in sources_in_order():
+        read_deferred = False
         refresh = _refreshing(ctx, path, source)
         if (
             not gather_all
@@ -3368,8 +3385,14 @@ def _attempt(
                     notes.not_asked[source] = f"not read (every server keeps its own {kept_names})"
                 pending = reading
             if not local and any(_needs_worker(ctx, rec, spec) for spec in pending):
-                _note_title(ctx, notes, item, ids, servers, owners)  # the worker's pickup line names the file
-                return None  # sources already refreshed stay marked; the worker refreshes the rest
+                if not gather_all and _only_readers_of_decided(pending, decisions, types):
+                    # Nothing waits on the read: the decided answer is published after the remaining sources, and the
+                    # worker's read corrects it only if it finds something else.
+                    reader_waits = read_deferred = True
+                    pending = []
+                else:
+                    _note_title(ctx, notes, item, ids, servers, owners)  # the worker's pickup line names the file
+                    return None  # sources already refreshed stay marked; the worker refreshes the rest
             for spec in pending:
                 fell_back: list[str] = []
                 phases: list[str] = []
@@ -3466,7 +3489,7 @@ def _attempt(
                         ),
                     ),
                 )  # fmt: skip
-        elif source is not Source.CHAPTERS and not hidden and not pending:
+        elif source is not Source.CHAPTERS and not hidden and not pending and not read_deferred:
             _log_source(
                 notes,
                 (source, ""),
@@ -3484,74 +3507,96 @@ def _attempt(
             if extra:
                 _emit(notes, titled(title, extra))
 
-    if cancelled():  # a detector stopped part way decides nothing: the file is left as it was for the next run
-        return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
-    decisions = _decide(ctx, rec, types, intro_limit)
-    # A type that ends undecided while every server keeps its own and shows one is nothing for the user to review: the
-    # servers' own markers stay whatever it would decide. That holds whether the file was skipped for it or an answer
-    # stored earlier left it undecided. A decided type stays decided (the publisher's own kept note names it).
-    # Plex's marker made for an earlier file counts as the server's own here, though not before detection: the file was
-    # read for its type, and with nothing of ours decided for it, Plex's marker is still the closest there is.
-    undecided = frozenset(t for t in types if decisions[t].status is not DecisionStatus.DECIDED)
-    kept_own = (
-        undecided & _kept_by_every_destination(ctx, rec, servers, owners, undecided, stale_counts=True)
-        if undecided
-        else frozenset()
-    )
-    if kept_own:
-        reason = kept_own_reason(owner.config.type.value.capitalize() for owner in owners)
-        decisions = {
-            **decisions,
-            **{t: TypeDecision(t, DecisionStatus.DISABLED, (), None, reason) for t in kept_own},
-        }
-    decisions = _keep_published_before_rule_change(ctx, rec, decisions)
-    decisions = _carry_over(ctx, rec, servers, owners, decisions)
-    _log_live(lambda: titled(title, decided_line(decisions, types, ctx.store.evidence_rows(rec.id))), notes=notes)
-    fingerprint = ctx.settings.detection_fingerprint()
-    changed = _decisions_changed(ctx.store, rec.id, decisions, fingerprint)
-    if changed:
-        ctx.store.save_decisions(rec.id, decisions, settings_fingerprint=fingerprint)
-    if ctx.store.version_rerun(rec.id, DECIDE_RULES) != DECIDE_RULES_VERSION:
-        # Decided under today's rules: only a start after they change lists it to be decided again (``markers.versions``).
-        ctx.store.record_version_reruns([(rec.canonical_path, DECIDE_RULES, DECIDE_RULES_VERSION)])
-    if ctx.store.get_intro_chapter_limit(rec.id) != (True, intro_limit):
-        ctx.store.set_intro_chapter_limit(rec.id, intro_limit)
-    markers = ctx.store.get_markers(rec.id)
-    read_failure = _read_failure(notes)
-    if identity_changed(rec):
-        raise _FileChangedError(path)
-    replaced = ctx._replaced_at_start.get(path, existing is not None and not unchanged)
-    rows = []
-    # A worker holds a GPU or CPU worker previews need: when this job retries a write Plex's busy database refused, it
-    # waits for that database only briefly (the checking stage, holding no worker, waits as long as a job may).
-    brief_db_wait = local and ctx.may_promise_busy_retry(path)
-    for owner in owners:
-        # Per-server publish state already tolerates a partial fan-out; a busy Plex DB can hold a write for 120 s
-        # (``plex_db.WORKER_BUSY_TIMEOUT_S`` with brief_db_wait).
-        if cancelled():
-            return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
-        with cancellable_waits(cancel_check):  # a cancelled job stops waiting for a busy database
-            row = _publish_to(
-                owner,
-                rec,
-                markers,
-                servers,
-                ctx,
-                phase,
-                kept_own=kept_own,
-                brief_db_wait=brief_db_wait,
+    def settle() -> tuple[dict[MarkerType, TypeDecision], list[dict], str] | ItemOutcome:
+        """Decide the file from what is stored now, store the decisions and publish them to every owner.
+
+        Returns:
+            The decisions, each owner's row and the failure of a read of the file itself ("" when none); the
+            cancelled outcome when the job was cancelled before a write.
+        """
+        decisions = _decide(ctx, rec, types, intro_limit)
+        # A type that ends undecided while every server keeps its own and shows one is nothing for the user to review: the
+        # servers' own markers stay whatever it would decide. That holds whether the file was skipped for it or an answer
+        # stored earlier left it undecided. A decided type stays decided (the publisher's own kept note names it).
+        # Plex's marker made for an earlier file counts as the server's own here, though not before detection: the file was
+        # read for its type, and with nothing of ours decided for it, Plex's marker is still the closest there is.
+        undecided = frozenset(t for t in types if decisions[t].status is not DecisionStatus.DECIDED)
+        kept_own = (
+            undecided & _kept_by_every_destination(ctx, rec, servers, owners, undecided, stale_counts=True)
+            if undecided
+            else frozenset()
+        )
+        if kept_own:
+            reason = kept_own_reason(owner.config.type.value.capitalize() for owner in owners)
+            decisions = {
+                **decisions,
+                **{t: TypeDecision(t, DecisionStatus.DISABLED, (), None, reason) for t in kept_own},
+            }
+        decisions = _keep_published_before_rule_change(ctx, rec, decisions)
+        decisions = _carry_over(ctx, rec, servers, owners, decisions)
+        _log_live(lambda: titled(title, decided_line(decisions, types, ctx.store.evidence_rows(rec.id))), notes=notes)
+        fingerprint = ctx.settings.detection_fingerprint()
+        changed = _decisions_changed(ctx.store, rec.id, decisions, fingerprint)
+        if changed:
+            ctx.store.save_decisions(rec.id, decisions, settings_fingerprint=fingerprint)
+        if ctx.store.version_rerun(rec.id, DECIDE_RULES) != DECIDE_RULES_VERSION:
+            # Decided under today's rules: only a start after they change lists it to be decided again (``markers.versions``).
+            ctx.store.record_version_reruns([(rec.canonical_path, DECIDE_RULES, DECIDE_RULES_VERSION)])
+        if ctx.store.get_intro_chapter_limit(rec.id) != (True, intro_limit):
+            ctx.store.set_intro_chapter_limit(rec.id, intro_limit)
+        markers = ctx.store.get_markers(rec.id)
+        read_failure = _read_failure(notes)
+        if identity_changed(rec):
+            raise _FileChangedError(path)
+        replaced = ctx._replaced_at_start.get(path, existing is not None and not unchanged)
+        rows = []
+        # A worker holds a GPU or CPU worker previews need: when this job retries a write Plex's busy database refused, it
+        # waits for that database only briefly (the checking stage, holding no worker, waits as long as a job may).
+        brief_db_wait = local and ctx.may_promise_busy_retry(path)
+        for owner in owners:
+            # Per-server publish state already tolerates a partial fan-out; a busy Plex DB can hold a write for 120 s
+            # (``plex_db.WORKER_BUSY_TIMEOUT_S`` with brief_db_wait).
+            if cancelled():
+                return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
+            with cancellable_waits(cancel_check):  # a cancelled job stops waiting for a busy database
+                row = _publish_to(
+                    owner,
+                    rec,
+                    markers,
+                    servers,
+                    ctx,
+                    phase,
+                    kept_own=kept_own,
+                    brief_db_wait=brief_db_wait,
+                    notes=notes,
+                )
+            if replaced and row["status"] in (ServerStatus.WRITTEN.value, ServerStatus.UP_TO_DATE.value):
+                row[VERIFY_LATER] = True
+            if read_failure and row["status"] == ServerStatus.NONE.value:
+                # Nothing to send because a read of the file itself failed: that is the row's result, not "no markers".
+                row["status"], row["message"] = ServerStatus.FAILED.value, read_failure
+            rows.append(row)
+            # A bug describing what a server got mustn't stop the next owner's write: each row is already stored above.
+            _log_live(
+                lambda r=row: titled(title, server_result_line(_server_result(ctx, rec, r, decisions, notes))),
                 notes=notes,
             )
-        if replaced and row["status"] in (ServerStatus.WRITTEN.value, ServerStatus.UP_TO_DATE.value):
-            row[VERIFY_LATER] = True
-        if read_failure and row["status"] == ServerStatus.NONE.value:
-            # Nothing to send because a read of the file itself failed: that is the row's result, not "no markers".
-            row["status"], row["message"] = ServerStatus.FAILED.value, read_failure
-        rows.append(row)
-        # A bug describing what a server got mustn't stop the next owner's write: each row is already stored above.
-        _log_live(
-            lambda r=row: titled(title, server_result_line(_server_result(ctx, rec, r, decisions, notes))), notes=notes
-        )
+        return decisions, rows, read_failure
+
+    if cancelled():  # a detector stopped part way decides nothing: the file is left as it was for the next run
+        return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
+    if reader_waits:
+        _note_title(ctx, notes, item, ids, servers, owners)  # the worker's pickup line names the file
+        return _publish_before_reading(settle, ctx, notes, title)
+    settled = settle()
+    if isinstance(settled, ItemOutcome):
+        return settled
+    decisions, rows, read_failure = settled
+    if notes.published_first and Source.CREDITS_TEXT not in notes.unanswered:
+        # The read's own result line is above; this one says what it did to what was sent before it.
+        updated = any(r["status"] == ServerStatus.WRITTEN.value for r in rows)
+        sections = len(decisions[MarkerType.CREDITS].markers) if MarkerType.CREDITS in decisions else 0
+        _log_live(lambda: titled(title, read_corrected_line(updated=updated, sections=sections)), notes=notes)
     waiting_to_retry = any(
         r["status"] == ServerStatus.WAITING.value and r.get("reason_code") in RETRY_REASON_CODES for r in rows
     )
@@ -3744,6 +3789,33 @@ def _read_failure(notes: RunNotes) -> str:
             label = _READ_FAILURE_LABELS.get(source, f"Couldn't read the file for {source.value}")
             parts.append(f"{label}: {why}")
     return "; ".join(parts)
+
+
+def _publish_before_reading(
+    settle: Callable[[], tuple[dict[MarkerType, TypeDecision], list[dict], str] | ItemOutcome],
+    ctx: PipelineContext,
+    notes: RunNotes,
+    title: str,
+) -> ItemOutcome | None:
+    """Decide and publish a file the other sources decided, then hand it to a worker for the read that may correct it.
+
+    Args:
+        settle: The attempt's decide-and-publish step.
+        ctx: The job's context.
+        notes: The run's notes; its lines so far are written now, so the publish shows live and in order.
+        title: How the log names the file.
+
+    Returns:
+        None (the worker's read follows), or the cancelled outcome.
+    """
+    _flush_held(notes)
+    settled = settle()
+    if isinstance(settled, ItemOutcome):
+        return settled
+    ctx._note_finished(settled[1])
+    notes.published_first = True
+    _log_live(lambda: titled(title, published_first_line()), notes=notes)
+    return None
 
 
 def _detector_unanswered(reason: str) -> str:

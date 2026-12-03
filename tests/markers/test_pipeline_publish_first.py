@@ -1,0 +1,181 @@
+"""A file other sources decided is published by the check stage before the credits reader reads it (#449)."""
+
+from __future__ import annotations
+
+import pytest
+
+from media_preview_generator.markers import pipeline
+from media_preview_generator.markers.credits import detector, frames
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from media_preview_generator.markers.outcomes import FileOutcome
+from media_preview_generator.markers.sources.online import LookupResult
+from media_preview_generator.servers.base import ServerType
+from tests.markers import pipeline_helpers, test_pipeline_credits_text
+from tests.markers.fakes import ready_publisher
+from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _registry, _run
+from tests.markers.test_pipeline_credits_text import settings
+
+media = pipeline_helpers.media
+find = test_pipeline_credits_text.find
+T = MarkerType
+DECIDED_START_MS = 1_289_000
+SERVER_TYPES = [ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN]
+
+
+def online_agree():
+    """SkipDB and IntroDB agree on the credits start: decided without the reader."""
+    return _clients(
+        skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_291_000, None, Source.SKIPDB),)),
+        introdb=LookupResult("ok", (Candidate(T.CREDITS, DECIDED_START_MS, None, Source.INTRODB),)),
+    )
+
+
+def ctx_for(store, media, server_type=ServerType.PLEX, *, clients=None):
+    return _ctx(
+        store,
+        _registry(media, server_type),
+        settings_raw=settings(skipdb=True, introdb=True),
+        detectors=(detector.credits_text_spec(),),
+        clients=online_agree() if clients is None else clients,
+    )
+
+
+@pytest.fixture
+def log_lines(monkeypatch):
+    lines: list[str] = []
+    monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+    return lines
+
+
+def decided_credits(store, media):
+    return store.get_markers(store.get_file(media).id)[T.CREDITS]
+
+
+@pytest.mark.parametrize("server_type", SERVER_TYPES, ids=lambda t: t.value)
+def test_decided_file_publishes_before_the_reader_reads(store, media, find, server_type):
+    sid = f"{server_type.value}-1"
+    publisher = ready_publisher()
+
+    handed_on, _ = _run(ctx_for(store, media, server_type), media, {sid: publisher}, stage="check")
+
+    assert handed_on is None  # still sent on for the read
+    assert find.calls == []
+    (call,) = publisher.write.call_args_list
+    assert call.args[0] == f"item-{sid}"
+    (sent,) = call.args[1]
+    assert (sent.type, sent.start_ms, sent.decided_by) == (T.CREDITS, DECIDED_START_MS, ("introdb", "skipdb"))
+    assert call.kwargs["previous"] == []  # nothing of ours on the item yet
+    assert call.kwargs["duration_ms"] == DUR
+    assert call.kwargs["canonical_path"] == media
+    state = store.get_publish_state(store.get_file(media).id, sid)
+    assert state.status == "written" and [m.start_ms for m in state.markers] == [DECIDED_START_MS]
+
+
+def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find, log_lines):
+    ctx = ctx_for(store, media)
+    publisher = ready_publisher()
+    _run(ctx, media, {"plex-1": publisher}, stage="check")
+    assert publisher.write.call_count == 1
+    find.answer = 1_290.25  # agrees with the decided start
+
+    out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
+
+    assert len(find.calls) == 1
+    assert publisher.write.call_count == 1  # no second write
+    assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+    assert [m.start_ms for m in decided_credits(store, media)] == [DECIDED_START_MS]
+    assert log_lines[-2].endswith("Credit text: no change")
+
+
+def test_reader_sections_republish_the_new_spans(store, media, find, monkeypatch, log_lines):
+    ctx = ctx_for(store, media)
+    publisher = ready_publisher()
+    _run(ctx, media, {"plex-1": publisher}, stage="check")
+    sections = (detector.Section(1_100.0, 1_150.0, ("DIRECTED BY",)), detector.Section(1_291.0, None, ("CAST",)))
+
+    def two_sections(path, **kwargs):
+        return detector.CreditsTextResult(1_291.0, None, (), (), (), sections=sections)
+
+    monkeypatch.setattr(detector, "find_credits", two_sections)
+
+    out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
+
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert publisher.write.call_count == 2
+    last = publisher.write.call_args
+    assert [(m.start_ms, m.end_ms) for m in last.args[1]] == [(1_100_000, 1_150_000), (1_291_000, DUR)]
+    assert [(m.start_ms, m.end_ms) for m in last.kwargs["previous"]] == [(DECIDED_START_MS, DUR)]
+    assert last.kwargs["canonical_path"] == media
+    assert log_lines[-2].endswith("Credit text: found 2 credits sections, markers updated")
+
+
+def test_file_without_a_decided_answer_waits_for_the_reader(store, media, find):
+    ctx = ctx_for(store, media, clients=_clients())  # no online answers, no chapters, no server markers
+    publisher = ready_publisher()
+
+    handed_on, _ = _run(ctx, media, {"plex-1": publisher}, stage="check")
+
+    assert handed_on is None
+    assert publisher.write.call_count == 0
+    assert find.calls == []
+    out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    (call,) = publisher.write.call_args_list
+    assert call.args[1] == [Marker(T.CREDITS, 1_290_250, DUR, ("credits_text",))]
+
+
+@pytest.mark.parametrize("force", [False, True], ids=["normal", "forced"])
+def test_locked_credits_are_published_and_never_read(store, media, find, force):
+    publisher = ready_publisher()
+    _run(ctx_for(store, media), media, {"plex-1": publisher}, stage="check")
+    locked = (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),)
+    store.lock_marker(store.get_file(media).id, locked)
+    ctx = ctx_for(store, media)
+    ctx.force = force
+
+    out, _ = _run(ctx, media, {"plex-1": publisher}, stage="check")
+
+    assert out is not None  # decided here: no worker
+    assert find.calls == []
+    assert publisher.write.call_args.args[1] == [Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True)]
+    assert decided_credits(store, media) == locked
+
+
+@pytest.mark.parametrize(
+    "error",
+    [frames.FrameDecodeError("ffmpeg exited 1"), frames.DecodeTimeoutError("decoding timed out after 600 s")],
+    ids=["failed", "timed_out"],
+)
+def test_failed_reader_read_keeps_the_published_answer(store, media, find, log_lines, error):
+    ctx = ctx_for(store, media)
+    publisher = ready_publisher()
+    _run(ctx, media, {"plex-1": publisher}, stage="check")
+    find.answer = error
+
+    out, _ = _run(ctx, media, {"plex-1": publisher}, stage="process")
+
+    assert len(find.calls) == 1
+    assert publisher.write.call_count == 1  # the published answer stays, nothing is re-sent
+    assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+    assert [m.start_ms for m in decided_credits(store, media)] == [DECIDED_START_MS]
+    assert not any("markers updated" in line or line.endswith("no change") for line in log_lines)
+    # The retry rules in ``detector_failures`` are unchanged: a read that failed on this file isn't asked again at
+    # this version.
+    again, _ = _run(ctx, media, {"plex-1": publisher}, stage="check")
+    assert again is not None and len(find.calls) == 1
+
+
+def test_the_job_log_shows_the_publish_then_the_readers_result(store, media, find, log_lines):
+    ctx = ctx_for(store, media)
+    publisher = {"plex-1": ready_publisher()}
+    _run(ctx, media, publisher, stage="check")
+    check_stage = list(log_lines)
+    find.answer = 1_290.25
+    _run(ctx, media, publisher, stage="process")
+
+    sent = next(i for i, line in enumerate(check_stage) if "Sent credits" in line)
+    waiting = next(i for i, line in enumerate(check_stage) if "reading this file next" in line)
+    assert sent < waiting
+    after = log_lines[len(check_stage) :]
+    reading = next(i for i, line in enumerate(after) if "Reading credit text" in line)
+    assert reading < next(i for i, line in enumerate(after) if line.endswith("Credit text: no change"))
