@@ -21,7 +21,7 @@
 
     <p>Behind a Cloudflare tunnel or reverse proxy, use the LAN URL this app reaches directly. Public URLs add latency.</p>
 
-    <p>Use <code>https://</code> only if the server has a real TLS endpoint. For a self-signed certificate, keep https and turn off <strong>Verify SSL certificate</strong>. The connection stays encrypted but the certificate is not validated.</p>
+    <p>Use <code>https://</code> only if the server has a real TLS endpoint. For a self-signed certificate, keep https and turn off <strong>Verify SSL certificate</strong>. The connection stays encrypted but the certificate is not validated. To keep it validated, see <a href="https://mediapreviewgenerator.dev/reference/#infrastructure-variables" target="_blank" rel="noopener">REQUESTS_CA_BUNDLE</a>.</p>
 
     <p>If <strong>Test connection</strong> fails:</p>
     <ul>

@@ -38,7 +38,7 @@ class TestPlexServerConnection:
     """Test Plex server connection."""
 
     @patch("plexapi.server.PlexServer")
-    @patch("requests.Session")
+    @patch("media_preview_generator.plex_client._PlexSession")
     def test_plex_server_connection_success(self, mock_session, mock_plex_server, mock_config):
         """Test successful connection to Plex server.
 
@@ -62,7 +62,7 @@ class TestPlexServerConnection:
         )
 
     @patch("plexapi.server.PlexServer")
-    @patch("requests.Session")
+    @patch("media_preview_generator.plex_client._PlexSession")
     def test_job_log_lines_do_not_carry_the_server_address(self, mock_session, mock_plex_server, mock_config):
         """A job's log (INFO and up) is what a user reads and shares; the address is in app.log at DEBUG."""
         from loguru import logger
@@ -82,7 +82,7 @@ class TestPlexServerConnection:
         assert f"DEBUG|[Plex] Plex address: {mock_config.plex_url}" in lines
 
     @patch("plexapi.server.PlexServer")
-    @patch("requests.Session")
+    @patch("media_preview_generator.plex_client._PlexSession")
     def test_plex_server_connection_failure(self, mock_session, mock_plex_server, mock_config):
         """Test connection error handling."""
         mock_plex_server.side_effect = requests.exceptions.ConnectionError("Connection refused")
@@ -91,7 +91,7 @@ class TestPlexServerConnection:
             plex_server(mock_config)
 
     @patch("plexapi.server.PlexServer")
-    @patch("requests.Session")
+    @patch("media_preview_generator.plex_client._PlexSession")
     def test_plex_server_timeout(self, mock_session, mock_plex_server, mock_config):
         """Test timeout handling."""
         mock_plex_server.side_effect = requests.exceptions.ReadTimeout("Timeout")
@@ -110,7 +110,7 @@ class TestPlexServerConnection:
 
         mock_plex_server.return_value = MagicMock()
 
-        with patch("media_preview_generator.plex_client.requests.Session") as mock_session_cls:
+        with patch("media_preview_generator.plex_client._PlexSession") as mock_session_cls:
             session_instance = MagicMock()
             mock_session_cls.return_value = session_instance
 
@@ -135,7 +135,7 @@ class TestPlexServerConnection:
         )
 
     @patch("plexapi.server.PlexServer")
-    @patch("requests.Session")
+    @patch("media_preview_generator.plex_client._PlexSession")
     def test_plex_server_respects_ssl_verify_setting(self, mock_session, mock_plex_server, mock_config):
         """Test that session.verify follows config.plex_verify_ssl."""
         mock_config.plex_verify_ssl = False
@@ -145,6 +145,129 @@ class TestPlexServerConnection:
 
         session_instance = mock_session.return_value
         assert session_instance.verify is False
+
+
+def _certificate_error(verify_message: str) -> requests.exceptions.SSLError:
+    """The exception requests raises for a refused certificate, wrapped the way urllib3 wraps it."""
+    import ssl
+
+    from urllib3.exceptions import MaxRetryError
+    from urllib3.exceptions import SSLError as Urllib3SSLError
+
+    handshake = ssl.SSLCertVerificationError(
+        1, f"[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: {verify_message}"
+    )
+    handshake.verify_message = verify_message
+    return requests.exceptions.SSLError(MaxRetryError(None, "/", reason=Urllib3SSLError(handshake)))
+
+
+class TestPlexServerCertificateChecks:
+    """Verify SSL certificate off: warn once per address; on: say why the certificate was refused (#471)."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_warnings(self, monkeypatch):
+        monkeypatch.setattr(plex_client, "_unchecked_certificate_warned", set())
+
+    @staticmethod
+    def _capture():
+        from loguru import logger
+
+        lines: list[str] = []
+        sink = logger.add(lambda m: lines.append(str(m).rstrip()), level="INFO", format="{level}|{message}")
+        return lines, lambda: logger.remove(sink)
+
+    @patch("plexapi.server.PlexServer")
+    def test_unchecked_certificate_warns_once_per_address_when_verify_is_off(self, mock_plex_server, mock_config):
+        mock_config.plex_verify_ssl = False
+        mock_config.server_display_name = "Plex"
+        lines, stop = self._capture()
+        try:
+            for _ in range(3):
+                plex_server(mock_config)
+            mock_config.plex_url = "https://other:32400"
+            plex_server(mock_config)
+        finally:
+            stop()
+
+        warnings = [line for line in lines if line.startswith("WARNING|")]
+        assert (
+            warnings
+            == [
+                "WARNING|[Plex] Plex's HTTPS certificate isn't checked: Verify SSL certificate is off on the server's "
+                "Connection tab."
+            ]
+            * 2
+        )
+
+    @patch("plexapi.server.PlexServer")
+    def test_no_certificate_warning_when_verify_is_on(self, mock_plex_server, mock_config):
+        mock_config.plex_verify_ssl = True
+        lines, stop = self._capture()
+        try:
+            plex_server(mock_config)
+        finally:
+            stop()
+
+        assert not [line for line in lines if line.startswith("WARNING|")]
+
+    @patch("plexapi.server.PlexServer")
+    def test_refused_certificate_names_the_reason_when_verify_is_on(self, mock_plex_server, mock_config):
+        mock_config.plex_url = "https://192.168.178.2:32400"
+        mock_config.plex_verify_ssl = True
+        mock_plex_server.side_effect = _certificate_error(
+            "IP address mismatch, certificate is not valid for '192.168.178.2'."
+        )
+        lines, stop = self._capture()
+        try:
+            with pytest.raises(ConnectionError):
+                plex_server(mock_config)
+        finally:
+            stop()
+
+        [error] = [line for line in lines if line.startswith("ERROR|")]
+        assert error.startswith(
+            "ERROR|Couldn't connect to Plex at https://192.168.178.2:32400. Couldn't verify the SSL certificate: "
+            "IP address mismatch, certificate is not valid for '192.168.178.2'. If the certificate is your own"
+        )
+        assert "REQUESTS_CA_BUNDLE" in error
+        assert "Check that Plex is running" not in error
+
+
+class TestPlexSessionVerify:
+    """Verify SSL off must hold even when REQUESTS_CA_BUNDLE is set, since plexapi never passes verify per request."""
+
+    def test_verify_off_wins_over_ca_bundle_when_request_passes_no_verify(self, monkeypatch, tmp_path):
+        bundle = tmp_path / "ca.pem"
+        bundle.write_text("")
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(bundle))
+        session = plex_client._PlexSession()
+        session.verify = False
+
+        settings = session.merge_environment_settings("https://plex:32400/", {}, None, None, None)
+
+        assert settings["verify"] is False
+
+    def test_verify_on_uses_ca_bundle(self, monkeypatch, tmp_path):
+        bundle = tmp_path / "ca.pem"
+        bundle.write_text("")
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(bundle))
+        session = plex_client._PlexSession()
+        session.verify = True
+
+        settings = session.merge_environment_settings("https://plex:32400/", {}, None, None, None)
+
+        assert settings["verify"] == str(bundle)
+
+    def test_explicit_request_verify_still_wins(self, monkeypatch, tmp_path):
+        bundle = tmp_path / "ca.pem"
+        bundle.write_text("")
+        monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(bundle))
+        session = plex_client._PlexSession()
+        session.verify = False
+
+        settings = session.merge_environment_settings("https://plex:32400/", {}, None, True, None)
+
+        assert settings["verify"] == str(bundle)
 
 
 class TestRetryPlexCall:

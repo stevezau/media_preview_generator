@@ -29,6 +29,7 @@ from ._mediabrowser_auth import (
     authenticate_with_password,
     mediabrowser_authorization_header,
 )
+from .connection_messages import ssl_failed_message
 
 # Backwards-compatible alias — callers and tests use ``JellyfinAuthResult``.
 JellyfinAuthResult = MediaBrowserAuthResult
@@ -104,6 +105,8 @@ def initiate_quick_connect(
             timeout=timeout,
             verify=verify_ssl,
         )
+    except requests.exceptions.SSLError as exc:
+        return None, ssl_failed_message(exc)
     except requests.RequestException as exc:
         return None, f"Couldn't contact Jellyfin: {exc}"
 
