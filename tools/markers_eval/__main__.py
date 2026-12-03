@@ -19,6 +19,7 @@ from .intros import SPEC_SEASON_STEP, SPEC_V3, DecodedEndPictures, reproduce, se
 from .plex import export_sql
 from .report import DEFAULT_BASELINE, full_report
 from .sections_sample import DEFAULT_SEED, cmd_sections_sample, cmd_sections_sheets, cmd_sections_strips
+from .sections_truth import cmd_sections_truth
 
 
 def _cache(args: argparse.Namespace) -> FingerprintCache:
@@ -275,6 +276,11 @@ def main(argv: list[str] | None = None) -> int:
     strips.add_argument("sample")
     strips.add_argument("out_dir")
     strips.set_defaults(func=cmd_sections_strips)
+    truth = sub.add_parser("sections-truth", help="the sections truth file from a labelled sample")
+    truth.add_argument("--sample", required=True)
+    truth.add_argument("--labels", required=True, help="folder of part-*.jsonl, strips-*.jsonl and manual.json")
+    truth.add_argument("--out", required=True)
+    truth.set_defaults(func=cmd_sections_truth)
     args = parser.parse_args(argv)
     return args.func(args)
 
