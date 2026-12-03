@@ -367,7 +367,7 @@ Final proof on 74 fresh files never tuned on (truth v3 held, `fresh2_*`), defaul
 | Files that skip story | 3 / 8 | 3 / 21 |
 | Credits sections found | 37 / 36 | 45 / 39 |
 
-Better than Plex on every measure. Against PR #485's code on the same files: 15 better, 4 worse (Ever After and
+Against PR #485's code on the same files: 15 better, 4 worse (Ever After and
 Gilgo Beach: a 5 s story section from the reader; The Simpsons S23: a found section counted as story, under half inside
 the truth's 4.7 s; Rocky Horror: start 15 s early on a cast card, one more section found). Not tuned on.
 

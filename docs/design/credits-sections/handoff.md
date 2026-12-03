@@ -44,7 +44,7 @@ Timing (10 files, box busy): median per file without/with sections: GPU films 14
 
 ## In flight / next steps (2026-12-04)
 
-Final proof done (design.md "Server sections checked by words"): better than Plex on every measure on 74 fresh files.
+Final proof done (design.md "Server sections checked by words"): results on 74 fresh files never tuned on.
 Fresh2 is now spent: build a new sample before any further tuning claim.
 
 1. Full suite (verifier, 8 workers), Architecture Review on the PR 2 diff (node op gained `server_sections_s`; old
