@@ -379,5 +379,12 @@ real soldiers' photos), Theres Still Tomorrow (a 3 s director card between an ep
 
 Time: the server-section check took a median 11.6 s on the 55 fresh files that had a part to read, at most 52 s.
 
+Review fixes (same harness results on both halves): the servers' markers are read before the credit text on a file's
+first read, whatever the source order (they came after it by default, so the app never had sections to check); a check
+cut short by the 60 s limit or a failed read doesn't count the sections as read, so a "nothing found" is read again; a
+part going on from a reader section starts at its first card even when that card names no role; names of everyday
+words in capitals ("JACK BLACK") are names again (the everyday-word rule is kept for billing cards only); a sentence
+word blocks a role only in lower case ("Directed by Will Gluck" is a credit).
+
 Tried and dropped: a title card from the file name proving a section (show titles appear inside episodes, OCR splits
 titles: 3 files worse, the target not found).

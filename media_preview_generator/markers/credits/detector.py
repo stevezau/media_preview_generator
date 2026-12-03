@@ -138,6 +138,8 @@ ROLL_LEAD_S = 5.0
 # A server's credits section the reader's sections don't cover is read at this many frames, spread across it, and kept
 # when their words prove it (:func:`_proven_server_sections`); every read shares one time limit.
 SERVER_SECTION_READS = 5
+# A part of a server's section shorter than this isn't read: a fade's tail beside one of the answer's sections.
+SERVER_PART_MIN_S = 5.0
 # A longer one is read every this many seconds, at most SERVER_SECTION_MAX_READS times: one card between fades (a
 # director's card between an epilogue and a dedication) shows for a few seconds.
 SERVER_SECTION_STEP_S = 3.0
@@ -207,6 +209,8 @@ class CreditsTextResult:
         sections: Every credits section of the ending, word-verified (:func:`_sections`), in time order; empty when
             nothing was read for words (no card reading, no roll, or a failed reading). ``start_s`` and ``end_s`` are
             the section holding the roll.
+        server_sections_unread: The servers' credits sections handed in weren't all checked (the check ran out of
+            time or its reading failed): a "nothing found" doesn't count them as read (:func:`detect_credits_text`).
     """
 
     start_s: float | None
@@ -219,6 +223,7 @@ class CreditsTextResult:
     run_rows: tuple[rule_j.Row, ...] = ()
     prose_start_s: float | None = None
     sections: tuple[Section, ...] = ()
+    server_sections_unread: bool = False
 
 
 @dataclass(frozen=True)
@@ -432,8 +437,9 @@ def _with_server_sections(
     show: Callable[[str], None],
     earliest_start_s: float | None,
 ) -> CreditsTextResult:
-    """``found`` with the servers' credits sections its words prove (:func:`_proven_server_sections`); ``found`` as it
-    was when reading them fails the way the sections' reading may (a timeout, a file no decoder reads)."""
+    """``found`` with the servers' credits sections its words prove (:func:`_proven_server_sections`). A read that fails
+    the way the sections' reading may (a file no decoder reads) leaves ``found`` as it was, flagged
+    ``server_sections_unread``; a GPU failure, a stalled read or a missing text detector is raised as everywhere else."""
     if not server_sections_s:
         return found
     try:
@@ -444,7 +450,7 @@ def _with_server_sections(
     except frames.FrameDecodeError as exc:
         logger.warning("Kept the credits of {} without the server's sections: reading them failed: {}",
                        os.path.basename(path), exc)  # fmt: skip
-        return found
+        return dataclasses.replace(found, server_sections_unread=True)
 
 
 def _proven_server_sections(
@@ -457,11 +463,17 @@ def _proven_server_sections(
     show: Callable[[str], None],
     earliest_start_s: float | None,
 ) -> CreditsTextResult:
-    """Add the servers' credits sections that the answer's sections don't touch and whose words prove them credits.
+    """Add the parts of the servers' credits sections that the answer's sections don't cover and whose words prove
+    them credits.
 
     A server marks every stretch of text at the end as credits, story text too (an epilogue, a sign, a newspaper). Each
-    section the answer doesn't cover, starting no earlier than the decision keeps, is read at ``SERVER_SECTION_READS``
-    frames spread across it and kept when :func:`_prove` proves it. With no roll, the proven sections are the answer, its start the first's.
+    part of a server's section that no answer section covers, from the earliest start the decision keeps, is read every
+    ``SERVER_SECTION_STEP_S`` (``SERVER_SECTION_READS`` to ``SERVER_SECTION_MAX_READS`` frames) and kept when
+    :func:`_prove` proves it: from its first role or billing card (:func:`_first_card_s`) to a step past its last card
+    (:func:`_last_card_end_s`), or to the server's end when it runs into an answer section. A part going on from an
+    answer section joins it when most of its frames are credit cards (a cast list of names beside characters holds no
+    role). Every read shares ``SERVER_SECTIONS_TIMEOUT_S``; running past it keeps what was proven and flags the result
+    ``server_sections_unread``. With no roll, the proven sections are the answer, its start the first's.
 
     Args:
         path: The media file.
@@ -493,8 +505,9 @@ def _proven_server_sections(
             lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text,
                                         timeout_s=left_s, **reading)  # fmt: skip
         except frames.GpuReadNothingError:
-            # No frame at that moment (a server's section running past the last frame): it holds no text, and the
-            # file's answer stays the GPU's.
+            # No frame at that moment (a server's section running past the last frame): taken as no text, by design,
+            # so one seek past the end can't send the whole file to the CPU (``_past_prose`` reruns it there). A GPU
+            # giving no frames on every seek proves nothing here, and the roll it read stands.
             lines = []
         logger.debug("{}: the server's section frame at {:.1f} s reads {}", name, at_s, lines)
         return lines
@@ -506,7 +519,7 @@ def _proven_server_sections(
             if earliest_start_s is not None:
                 start_s = max(start_s, earliest_start_s)
             for piece_s, piece_stop_s in _uncovered(start_s, stop_s, [*sections, *added]):
-                if piece_stop_s - piece_s < SERVER_SECTION_READS:
+                if piece_stop_s - piece_s < SERVER_PART_MIN_S:
                     continue
                 reads = int(min(SERVER_SECTION_MAX_READS,
                                 max(SERVER_SECTION_READS, (piece_stop_s - piece_s) // SERVER_SECTION_STEP_S)))  # fmt: skip
@@ -519,13 +532,17 @@ def _proven_server_sections(
                 if not proof.proven and not (goes_on and sum(_is_card(read(at_s)) for at_s in picks) > len(picks) / 2):
                     continue
                 # A part going on from a section starts where it does only when its cards do (no scene in between).
-                card_s = piece_s if goes_on and _is_card(read(picks[0])) else _first_card_s(piece_s, picks, read)
+                if goes_on:  # a continuation starts with its first card, names beside characters or not
+                    card_s = piece_s if _is_card(read(picks[0])) else _first_card_s(piece_s, picks, read, _is_card)
+                else:
+                    card_s = _first_card_s(piece_s, picks, read, _starts_section)
                 piece_end_s = None if end_s is None and piece_stop_s >= stop_s else piece_stop_s
                 if piece_end_s is not None and not any(abs(s.start_s - piece_stop_s) <= JOIN_GAP_S for s in sections):
                     piece_end_s = _last_card_end_s(piece_end_s, picks, step_s, read)
                 added.append(Section(card_s, piece_end_s, proof.words))
     except frames.DecodeTimeoutError as exc:
         logger.warning("Checked only part of the server's credits sections of {}: {}", name, exc)
+        found = dataclasses.replace(found, server_sections_unread=True)
     if not added:
         return found
     merged = _joined(_kept([*sections, *added]), added)
@@ -599,16 +616,17 @@ def _first_card_s(
     start_s: float,
     picks: Sequence[float],
     read: Callable[[float], list[str]],
+    starts: Callable[[list[str]], bool],
 ) -> float:
     """Where a proven server section's first credit card shows: a server starts a section at its first text, which may
     be a title card, a dedication or the story's last caption. Between the server's start and the first pick holding a
     card that can start one (:func:`_starts_section`), the frame halfway is read ``SERVER_START_HALVINGS`` times, keeping the earlier half while
     it holds one."""
-    first = next((i for i, at_s in enumerate(picks) if _starts_section(read(at_s))), len(picks) - 1)
+    first = next((i for i, at_s in enumerate(picks) if starts(read(at_s))), len(picks) - 1)
     before_s, card_s = (start_s if first == 0 else picks[first - 1]), picks[first]
     for _ in range(SERVER_START_HALVINGS):
         middle_s = (before_s + card_s) / 2
-        if _starts_section(read(middle_s)):
+        if starts(read(middle_s)):
             card_s = middle_s
         else:
             before_s = middle_s
@@ -1711,7 +1729,8 @@ def detect_credits_text(
         raise DetectorUnavailableError(str(exc), this_file=True) from exc
     if result.start_s is None:
         logger.debug("No credit roll in the end of {}", os.path.basename(rec.canonical_path))
-        return DetectorAnswer((), _nothing_found_basis(online_starts_ms, server_sections_ms))
+        checked = () if result.server_sections_unread else server_sections_ms
+        return DetectorAnswer((), _nothing_found_basis(online_starts_ms, checked))
     chapter_ms = credits_chapter_hint_ms(rec, ctx)
     chapter_label = "" if chapter_ms is None else chapter_origin(result, chapter_ms)
     return DetectorAnswer(_section_candidates(result, chapter_label), _basis(chapter_ms))
@@ -1852,7 +1871,7 @@ def server_credits_sections_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[t
         if c.type is MarkerType.CREDITS
         and c.source in SERVER_SOURCES
         and not c.stale
-        and ctx.settings.source_enabled(c.source.value)
+        and ctx.settings.source_enabled(Source.SERVER_MARKERS.value)  # an importer plugin's copies follow it
         and 0 <= c.start_ms < rec.duration_ms
     }
     return tuple(sorted(sections, key=lambda section: section[0]))
@@ -1952,8 +1971,10 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     """Whether a stored answer of this version is asked again anyway: a found start not read against the credits
     chapter the rules would decide from now (:func:`credits_chapter_hint_ms`; with chapters off or no such chapter, a
     found start is never asked again), a "nothing found" not yet read at the credits starts the online sources give the
-    episode now (:func:`online_credits_starts_ms`; read there once per start, whenever it arrives), or a "nothing found"
-    read when the look-back stopped after one step, on a file where a step after the first can be read now.
+    episode now (:func:`online_credits_starts_ms`; read there once per start, whenever it arrives), a "nothing found"
+    that didn't check the servers' credits sections the file has now (:func:`server_credits_sections_ms`; once per set
+    of sections), or a "nothing found" read when the look-back stopped after one step, on a file where a step after the
+    first can be read now.
 
     A found start is otherwise the same answer: it had story before it within the one step, so the steps after it are
     never read. For "nothing found" nothing else can differ: where no step of 30 s or more fits between the first step

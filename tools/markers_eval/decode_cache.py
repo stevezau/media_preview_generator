@@ -77,7 +77,8 @@ def _gpu_failure(exc: frames.GpuDecodeError) -> dict:
 
 def _stored_gpu_failure(stored: dict) -> frames.GpuDecodeError:
     """The GPU failure a stored entry holds, of the class it was raised as."""
-    if stored.get("read_nothing"):
+    # Entries stored before the flag existed say it by the class's own message.
+    if stored.get("read_nothing", stored["gpu_error"] == str(frames.GpuReadNothingError())):
         return frames.GpuReadNothingError(stored["gpu_error"])
     return frames.GpuDecodeError(stored["gpu_error"])
 

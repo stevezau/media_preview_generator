@@ -199,14 +199,15 @@ def test_a_role_line_still_reads_its_role(line: str) -> None:
     assert credit_words.roles_in([line])
 
 
-@pytest.mark.parametrize("line", ["A GALLON", "I ASSURE", "DEVICE ENCLOSED"])
-def test_capitals_of_everyday_words_are_no_name(line: str) -> None:
-    assert credit_words.names_in([line]) == []
+@pytest.mark.parametrize("name", ["JOHN CARPENTER", "TOM HANKS", "JACK BLACK", "Will Smith", "JORDAN JENSEN"])
+def test_names_of_everyday_words_still_read_as_names(name: str) -> None:
+    assert credit_words.names_in([name]) == [name]
+    assert credit_words.role_then_name(["DIRECTED BY", name])
 
 
-@pytest.mark.parametrize("line", ["TOM HOLLAND", "Will Smith", "JORDAN JENSEN"])
-def test_names_still_read_as_names(line: str) -> None:
-    assert credit_words.names_in([line]) == [line]
+@pytest.mark.parametrize("line", ["Directed by Will Gluck", "Music by Will Bates"])
+def test_a_capitalised_sentence_word_is_a_name(line: str) -> None:
+    assert credit_words.roles_in([line])
 
 
 def test_a_fragment_of_a_word_bills_nobody() -> None:

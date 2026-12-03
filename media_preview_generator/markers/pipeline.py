@@ -3266,6 +3266,22 @@ def _attempt(
                 notes.logged_sources.discard((skipped_source, ""))
                 yield skipped_source
 
+    # The servers' markers, read ahead of the credit text when they come after it in the order (the reader checks their
+    # credits sections, ``credits.detector.server_credits_sections_ms``); their own turn reports this read.
+    servers_read = False
+
+    def read_servers() -> None:
+        phase("Reading markers already on servers…")
+        first_read_only = not gather_all and _all_decided(decisions, types)
+        servers_refresh = _refreshing(ctx, path, Source.SERVER_MARKERS)
+        asked, dropped = _read_server_markers(
+            ctx, rec, servers, servers_refresh, first_read_only=first_read_only, notes=notes
+        )
+        for server_id in asked:
+            notes.answered(Source.SERVER_MARKERS, server_id)
+        for server_id in dropped:
+            notes.dropped_evidence(Source.SERVER_MARKERS, server_id)
+
     for source in sources_in_order():
         read_deferred = False
         refresh = _refreshing(ctx, path, source)
@@ -3348,16 +3364,17 @@ def _attempt(
                     else:
                         notes.unanswered[source] = _unstored_lookup(source, result)
         elif source is Source.SERVER_MARKERS:
-            phase("Reading markers already on servers…")
-            first_read_only = not gather_all and _all_decided(decisions, types)
-            asked_servers, dropped_servers = _read_server_markers(
-                ctx, rec, servers, refresh, first_read_only=first_read_only, notes=notes
-            )
-            for server_id in asked_servers:
-                notes.answered(Source.SERVER_MARKERS, server_id)
-            for server_id in dropped_servers:
-                notes.dropped_evidence(Source.SERVER_MARKERS, server_id)
+            if not servers_read:
+                read_servers()
+                servers_read = True
         else:
+            if (
+                source is Source.CREDITS_TEXT
+                and not servers_read
+                and ctx.settings.source_enabled(Source.SERVER_MARKERS.value)
+            ):
+                read_servers()
+                servers_read = True
             here = [spec for spec in ctx.local_detectors if spec.source is source]
             pending = [spec for spec in here if _detector_pending(ctx, rec, spec, decisions, types, refresh=refresh)]
             # Shown only when the file has no saved answer from this source.

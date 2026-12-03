@@ -66,8 +66,8 @@ NAME_WORDS = (2, 4)
 _NAME_CHARS = re.compile(r"(?:[^\W\d_]|[ '.-])+")
 NAME_MAX_CHARS = 40
 _WORD = re.compile(r"[^\W\d_][\w'.-]*")
-# Words a sentence holds and a credit line never does: a role word on a line with one is a headline or a caption
-# ("Why Taylor Frankie Paul's" over "casting was doomed").
+# Words a sentence holds and a credit line never does, written in lower case: a role word on a line with one is a
+# headline or a caption ("casting was doomed"). Capitalised, they are names ("Directed by Will Gluck").
 SENTENCE_LINE_WORDS: frozenset[str] = frozenset({
     "was", "were", "is", "are", "has", "have", "had", "will", "would", "did", "does", "why", "how", "what", "who",
 })  # fmt: skip
@@ -110,7 +110,7 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
     found: list[str] = []
     for line in lines:
         words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
-        if SENTENCE_LINE_WORDS.intersection(word.lower() for word in words):
+        if SENTENCE_LINE_WORDS.intersection(word for word in _WORD.findall(line) if word.islower()):
             continue
         fuzzy = len(words) <= FUZZY_LINE_MAX_WORDS
         for role, tokens in _ROLE_TOKENS:
@@ -147,13 +147,10 @@ def role_then_name(lines: Sequence[str]) -> bool:
 
 
 def names_in(lines: Sequence[str]) -> list[str]:
-    """The lines that read like a person's name: 2 to 4 capitalised words, at most 40 characters. A line in capitals of
-    everyday words only is a sign or a caption ("A GALLON", "I ASSURE"), not a name."""
+    """The lines that read like a person's name: 2 to 4 capitalised words, at most 40 characters."""
     names = []
     for line in lines:
         words = _WORD.findall(line)
-        if line == line.upper() and all(is_everyday(word) for word in words):
-            continue
         if NAME_WORDS[0] <= len(words) <= NAME_WORDS[1] and all(word[0].isupper() for word in words):
             if len(line) <= NAME_MAX_CHARS and _NAME_CHARS.fullmatch(line):
                 names.append(line)
@@ -219,7 +216,9 @@ def billed_names(lines: Sequence[str]) -> list[str]:
     return [
         line
         for line in names_in(lines)
-        if line == line.upper() and any(len(word) >= BILLED_WORD_MIN_LETTERS for word in _WORD.findall(line))
+        if line == line.upper()
+        and not all(is_everyday(word) for word in _WORD.findall(line))
+        and any(len(word) >= BILLED_WORD_MIN_LETTERS for word in _WORD.findall(line))
     ]
 
 

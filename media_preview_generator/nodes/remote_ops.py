@@ -493,6 +493,7 @@ def credits_result(raw: dict) -> CreditsTextResult:
             )
             for section in raw.get("sections") or ()
         ),
+        server_sections_unread=bool(raw.get("server_sections_unread", False)),
     )
 
 

@@ -4,8 +4,10 @@ a fake card reader (no ffmpeg, no OCR)."""
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Callable
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -563,6 +565,67 @@ class TestServerSections:
         result, _ = self._check(monkeypatch, words, [(600.0, 660.0)])
 
         assert 621.0 <= result.sections[0].start_s <= 622.5
+
+    def test_a_cast_list_going_on_after_a_fade_starts_at_its_first_card(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cast = ["Russian Soldier", "JORG ELLMER", "Agent 47", "RUPERT FRIEND"]
+        fake = Fake(video_of(), spoken((704, 760, cast)))
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(640.0, 700.0, (), (), (), sections=(detector.Section(640.0, 700.0, ("cast",)),))
+        result = detector._proven_server_sections(
+            "/media/Movie.mkv", found, [(630.0, 760.0)], decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=None,
+        )  # fmt: skip
+
+        (_, cast_section) = result.sections
+        assert 703.0 <= cast_section.start_s <= 706.0 and cast_section.end_s == 760.0
+
+    def test_running_out_of_time_keeps_what_was_proven_and_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = Fake(video_of(), spoken((600, 660, DARK_ROLE)))
+
+        def read_text_at(path: str, *, at_s: float, **kwargs: Any) -> list[str]:
+            if at_s >= 700.0:
+                raise detector.frames.DecodeTimeoutError("out of time")
+            return fake.read_text_at(path, at_s=at_s, **kwargs)
+
+        monkeypatch.setattr(detector.frames, "read_text_at", read_text_at)
+        found = CreditsTextResult(760.0, None, (), (), (), sections=(detector.Section(760.0, None, ("cast",)),))
+        result = detector._proven_server_sections(
+            "/media/Movie.mkv", found, [(600.0, 660.0), (700.0, 740.0)], decode=decode_arguments(),
+            read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None,
+        )  # fmt: skip
+
+        assert [s.end_s for s in result.sections] == [660.0, None]
+        assert result.server_sections_unread
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            detector.frames.GpuDecodeError("gpu"),
+            detector.frames.ReadStalledError("stalled"),
+            detector.TextDetUnavailableError("no detector"),
+        ],
+    )
+    def test_a_gpu_failure_stall_or_missing_detector_is_raised(
+        self, monkeypatch: pytest.MonkeyPatch, error: Exception
+    ) -> None:
+        monkeypatch.setattr(detector, "_proven_server_sections", MagicMock(side_effect=error))
+        found = CreditsTextResult(760.0, None, (), (), ())
+        with pytest.raises(type(error)):
+            detector._with_server_sections(
+                "/media/Movie.mkv", found, server_sections_s=[(600.0, 660.0)], decode=decode_arguments(),
+                read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None,
+            )  # fmt: skip
+
+    def test_a_file_no_decoder_reads_keeps_the_answer_unchecked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        error = detector.frames.FrameDecodeError("unreadable")
+        monkeypatch.setattr(detector, "_proven_server_sections", MagicMock(side_effect=error))
+        found = CreditsTextResult(760.0, None, (), (), ())
+        result = detector._with_server_sections(
+            "/media/Movie.mkv", found, server_sections_s=[(600.0, 660.0)], decode=decode_arguments(),
+            read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None,
+        )  # fmt: skip
+
+        assert result == dataclasses.replace(found, server_sections_unread=True)
 
     def test_a_server_section_of_story_text_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]

@@ -452,6 +452,28 @@ class TestFindCredits:
         assert got == result
         assert phases == ["Reading the credits…"] and notes == ["read on the CPU"]
         assert client.specs[0]["params"]["gpu_worker"] is True
+        assert "server_sections_s" not in client.specs[0]["params"]  # an older node gets nothing it doesn't know
+
+    def test_the_servers_credits_sections_go_to_the_node(self, media, monkeypatch):
+        client, _ = _node(GPU)
+        result = detector.CreditsTextResult(None, None, (), (), (), server_sections_unread=True)
+        seen = {}
+
+        def fake(path, **kwargs):
+            seen.update(kwargs)
+            return result
+
+        monkeypatch.setattr(textdet_helper, "get_textdet_pool", lambda: None)
+        monkeypatch.setattr(detector, "find_credits", fake)
+        with _on_node():
+            got = remote_ops.find_credits(
+                media, duration_ms=200_000, is_episode=False, ffmpeg="/app/ffmpeg", gpu="NVIDIA",
+                gpu_device_path="cuda:0", phase=lambda text: None, gpu_worker=True, on_cpu=lambda note: None,
+                server_sections_s=[(100.0, 130.0), (150.0, None)],
+            )  # fmt: skip
+        assert client.specs[0]["params"]["server_sections_s"] == [[100.0, 130.0], [150.0, None]]
+        assert seen["server_sections_s"] == [(100.0, 130.0), (150.0, None)]
+        assert got.server_sections_unread
 
     def test_the_nodes_step_text_and_cpu_notes_stay_one_line_each(self, media, monkeypatch):
         _node(GPU)

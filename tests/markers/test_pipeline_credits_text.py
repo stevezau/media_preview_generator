@@ -51,6 +51,8 @@ def find(monkeypatch):
         calls.append({"path": path, **kwargs})
         if isinstance(fake.answer, BaseException):
             raise fake.answer
+        if isinstance(fake.answer, detector.CreditsTextResult):
+            return fake.answer
         start, end = fake.answer if isinstance(fake.answer, tuple) else (fake.answer, None)
         return detector.CreditsTextResult(start, end, (), (), ())
 
@@ -144,6 +146,39 @@ class TestWorkerHandOff:
         decided = Marker(T.CREDITS, 1_290_250, DUR, ("credits_text", "server_markers"))
         assert plex.write.call_args.args == ("item-plex-1", [decided])
         assert list(_rows_by_server(out)) == ["plex-1"]  # nothing is written to the evidence-only server
+
+    def test_the_reader_is_handed_the_servers_credits_sections_on_its_first_read(self, store, media, find):
+        # Credit text comes before the servers' markers in the order: the servers are read first all the same, so the
+        # reader can check their sections on the file's first read.
+        ctx = ctx_for(store, media, server_markers=True)
+        ctx.registry.configs_by_id["jellyfin-1"] = server_config(
+            "jellyfin-1",
+            ServerType.JELLYFIN,
+            root=pipeline_helpers._media_root(media),
+            markers={"enabled": False, "library_ids": None},
+        )
+        ctx.registry.get("jellyfin-1").get_media_segments.return_value = [
+            {"Type": "Outro", "StartTicks": 1_200_000 * 10_000, "EndTicks": 1_230_000 * 10_000}
+        ]
+        _run(ctx, media, pubs(), stage="process")
+        (call,) = find.calls
+        assert call["server_sections_s"] == [(1_200.0, 1_230.0)]
+
+    @pytest.mark.parametrize(("unread", "due"), [(False, False), (True, True)])
+    def test_a_nothing_found_that_didnt_check_the_servers_sections_is_read_again(self, store, media, find, unread, due):
+        ctx = ctx_for(store, media, server_markers=True)
+        ctx.registry.configs_by_id["jellyfin-1"] = server_config(
+            "jellyfin-1",
+            ServerType.JELLYFIN,
+            root=pipeline_helpers._media_root(media),
+            markers={"enabled": False, "library_ids": None},
+        )
+        ctx.registry.get("jellyfin-1").get_media_segments.return_value = [
+            {"Type": "Outro", "StartTicks": 1_200_000 * 10_000, "EndTicks": 1_230_000 * 10_000}
+        ]
+        find.answer = detector.CreditsTextResult(None, None, (), (), (), server_sections_unread=unread)
+        _run(ctx, media, pubs(), stage="process")
+        assert detector.credits_text_due(store.get_file(media), ctx) is due
 
     def test_it_publishes_with_an_agreeing_online_source(self, store, media, find):
         clients = _clients(skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_295_000, None, Source.SKIPDB),)))
