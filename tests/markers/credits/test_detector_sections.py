@@ -11,6 +11,7 @@ import pytest
 
 from media_preview_generator.markers.credits import detector, rule_j
 from media_preview_generator.markers.credits.detector import CreditsTextResult, Section
+from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from tests.markers.credits.helpers import cards
 
@@ -45,6 +46,7 @@ class Fake:
         self.words = words
         self.decodes: list[dict[str, Any]] = []
         self.reads: list[float] = []
+        self.read_limits: list[float] = []
 
     def decode_rows(self, path: str, **kwargs: Any) -> list[rule_j.Row]:
         self.decodes.append(kwargs)
@@ -58,6 +60,8 @@ class Fake:
 
     def read_text_at(self, path: str, *, at_s: float, **kwargs: Any) -> list[str]:
         self.reads.append(at_s)
+        if "timeout_s" in kwargs:
+            self.read_limits.append(kwargs["timeout_s"])
         return self.words(at_s)
 
 
@@ -79,6 +83,8 @@ def run(
     tail_start_s: float = 400.0,
     earliest_start_s: float | None = None,
     prose_start_s: float | None = None,
+    scale: int = 1,
+    decode: dict[str, Any] | None = None,
 ) -> tuple[CreditsTextResult, Fake]:
     fake = Fake(video, words)
     monkeypatch.setattr(detector.frames, "decode_rows", fake.decode_rows)
@@ -86,10 +92,10 @@ def run(
     found = CreditsTextResult(
         roll_s, roll_end_s, keyframes(video, tail_start_s, DURATION_S),
         tuple(row(video, t) for t in range(int(roll_s) - 20, int(roll_s) + 2)), (),
-        prose_start_s=prose_start_s,
+        prose_start_s=prose_start_s, scale=scale,
     )  # fmt: skip
     result = detector._sections(
-        "/media/Movie.mkv", found, decode=decode_arguments(), read_text=lambda planes: [], show=lambda text: None,
+        "/media/Movie.mkv", found, decode=decode or decode_arguments(), read_text=lambda planes: [], show=lambda text: None,
         tail_start_s=tail_start_s, earliest_start_s=earliest_start_s,
     )  # fmt: skip
     return result, fake
@@ -136,6 +142,109 @@ class TestDenseRows:
 
         assert detector._dense_rows("/media/Movie.mkv", 700.0, 700.0, decode_arguments()) == ()
         assert fake.decodes == []
+
+
+class TestDenseRowsCost:
+    def test_the_dense_decode_skips_non_reference_frames_and_the_one_fps_decodes_do_not(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, DARK_ROLE), (760, 1000, ["Cast"]))
+
+        _, fake = run(monkeypatch, video, words, roll_s=760.0)
+
+        dense = [d for d in fake.decodes if d["fps"] == detector.SECTION_FPS]
+        one_fps = [d for d in fake.decodes if d["fps"] == 1]
+        assert len(dense) == 1 and one_fps
+        assert dense[0]["skip_non_ref"] is True
+        assert all(not d.get("skip_non_ref", False) for d in one_fps)
+
+    def test_the_dense_window_reaches_back_at_most_section_dense_max_s_from_the_roll(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        video = video_of((100, 160, (2, 10.0)), (900, 1000, (3, 10.0)))
+
+        _, fake = run(monkeypatch, video, spoken((900, 1000, ["Cast"])), roll_s=900.0, tail_start_s=0.0)
+
+        dense = next(d for d in fake.decodes if d["fps"] == detector.SECTION_FPS)
+        assert dense["start_s"] == 900.0 - detector.SECTION_DENSE_MAX_S
+        assert dense["start_s"] + dense["length_s"] == 900.0
+
+    def test_a_window_shorter_than_one_frame_decodes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = Fake(video_of(), spoken())
+        monkeypatch.setattr(detector.frames, "decode_rows", fake.decode_rows)
+
+        assert detector._dense_rows("/media/Movie.mkv", 700.0, 701.9, decode_arguments()) == ()
+        assert fake.decodes == []
+
+    @pytest.mark.parametrize("scale", [1, 2])
+    def test_every_section_decode_is_at_the_scale_the_answer_was_read_at(
+        self, monkeypatch: pytest.MonkeyPatch, scale: int
+    ) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, DARK_ROLE), (760, 1000, ["Cast"]))
+
+        _, fake = run(monkeypatch, video, words, roll_s=760.0, scale=scale)
+
+        assert {d["fps"] for d in fake.decodes} == {detector.SECTION_FPS, 1}
+        assert {d["scale"] for d in fake.decodes} == {scale}
+
+    def test_the_dense_decode_gets_the_callers_cancel_and_pause_objects(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = Fake(video_of(), spoken())
+        monkeypatch.setattr(detector.frames, "decode_rows", fake.decode_rows)
+        cancel, pause = (lambda: False), (lambda: False)
+        decode = {**decode_arguments(), "cancel_check": cancel, "pause_check": pause}
+
+        detector._dense_rows("/media/Movie.mkv", 600.0, 640.0, decode)
+
+        assert fake.decodes[0]["cancel_check"] is cancel
+        assert fake.decodes[0]["pause_check"] is pause
+
+    def test_only_the_stretches_nearest_the_roll_are_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Eight stretches 30 s long, 30 s of scene between: the roll is the last.
+        stretches = [(100.0 + 60 * k, 130.0 + 60 * k, (2, 10.0)) for k in range(8)]
+        video = video_of(*stretches)
+        words = spoken(*((a, b, DARK_ROLE) for a, b, _ in stretches))
+
+        result, fake = run(monkeypatch, video, words, roll_s=520.0, tail_start_s=0.0)
+
+        assert len(result.sections) == detector.SECTION_MAX_STRETCHES
+        assert result.sections[0].start_s >= 100.0 + 60 * 2 - 2.0
+        assert all(at >= 220.0 for at in fake.reads)
+
+
+class TestSectionsDeadline:
+    class _Clock(Freeze):
+        """A Freeze whose clock jumps ``step_s`` on every look."""
+
+        def __init__(self, step_s: float) -> None:
+            super().__init__()
+            self.now = 0.0
+            self.step_s = step_s
+
+        def clock(self) -> float:
+            self.now += self.step_s
+            return self.now
+
+    def test_every_decode_and_read_gets_what_is_left_of_one_deadline(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, DARK_ROLE), (760, 1000, ["Cast"]))
+        clock = self._Clock(step_s=1.0)
+
+        _, fake = run(monkeypatch, video, words, roll_s=760.0, decode={**decode_arguments(), "pause_check": clock})
+
+        limits = [d["timeout_s"] for d in fake.decodes]
+        assert all(0 < limit < detector.SECTIONS_TIMEOUT_S for limit in limits)
+        assert limits == sorted(limits, reverse=True)
+        assert fake.read_limits and all(0 < limit < detector.SECTIONS_TIMEOUT_S for limit in fake.read_limits)
+
+    def test_a_deadline_that_ran_out_is_a_decode_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, DARK_ROLE), (760, 1000, ["Cast"]))
+        clock = self._Clock(step_s=detector.SECTIONS_TIMEOUT_S)
+
+        with pytest.raises(detector.frames.DecodeTimeoutError):
+            run(monkeypatch, video, words, roll_s=760.0, decode={**decode_arguments(), "pause_check": clock})
 
 
 class TestSections:

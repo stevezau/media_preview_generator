@@ -178,6 +178,7 @@ class DecodeCache:
         start_time_s: float | None = None,
         keep_every: int | None = None,
         drop_non_key: bool = False,
+        skip_non_ref: bool = False,
         scale: int = 1,
         download_format: str | None = None,
         pause_check: Callable[[], bool] | Freeze | None = None,
@@ -201,8 +202,8 @@ class DecodeCache:
         """
         command, _ = frames.decode_command(
             ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=keyframes_only, fps=fps, gpu=gpu,
-            gpu_device_path=gpu_device_path, keep_every=keep_every, drop_non_key=drop_non_key, scale=scale,
-            download_format=download_format, ffmpeg_threads=ffmpeg_threads,
+            gpu_device_path=gpu_device_path, keep_every=keep_every, drop_non_key=drop_non_key,
+            skip_non_ref=skip_non_ref, scale=scale, download_format=download_format, ffmpeg_threads=ffmpeg_threads,
         )  # fmt: skip
         if start_time_s is None:
             start_time_s = self.container_start_s(path, ffmpeg, cancel_check=cancel_check)
@@ -230,7 +231,8 @@ class DecodeCache:
                 path, ffmpeg=ffmpeg, start_s=start_s, length_s=length_s, keyframes_only=keyframes_only, fps=fps,
                 gpu=gpu, gpu_device_path=gpu_device_path, detect_boxes=detect_boxes, cancel_check=cancel_check,
                 timeout_s=timeout_s, start_time_s=start_time_s, keep_every=keep_every, drop_non_key=drop_non_key,
-                scale=scale, download_format=download_format, pause_check=pause_check, ffmpeg_threads=ffmpeg_threads,
+                skip_non_ref=skip_non_ref, scale=scale, download_format=download_format, pause_check=pause_check,
+                ffmpeg_threads=ffmpeg_threads,
                 progress_callback=progress_callback, duration_s=duration_s,
             )  # fmt: skip
         except frames.GpuDecodeError as exc:

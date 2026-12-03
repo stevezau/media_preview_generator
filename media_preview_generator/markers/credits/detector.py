@@ -122,6 +122,14 @@ SECTION_NAME_CARDS = 2
 # The part of the tail before the roll is read at this many frames a second (Plex's rate), because keyframes can lie
 # 10 s apart and miss a short run of cards.
 SECTION_FPS = 0.5
+# The dense read never reaches back further than this before the roll: a roll with a long film's tail before it would
+# otherwise decode the whole tail at ``SECTION_FPS``.
+SECTION_DENSE_MAX_S = 600.0
+# The whole sections step (the dense decode, every card read and every refine) shares this one time limit, left out of
+# the clock while paused like the look-back's. When it runs out the roll's answer stands without its sections.
+SECTIONS_TIMEOUT_S = 240.0
+# At most this many stretches are read for words, the ones nearest the roll's.
+SECTION_MAX_STRETCHES = 6
 # Words kept per section for the job log.
 SECTION_WORDS = 3
 # The roll's start may sit this much after its stretch's first text frame (the fade in before it).
@@ -765,25 +773,32 @@ def _reading_args(decode: dict[str, Any]) -> dict[str, Any]:
     return {key: decode[key] for key in keys}
 
 
-def _dense_rows(path: str, from_s: float, to_s: float, decode: dict[str, Any]) -> tuple[rule_j.Row, ...]:
-    """The frames from ``from_s`` to ``to_s`` at ``SECTION_FPS`` and 320x180: the tail before the roll, read denser than
-    the keyframes so a short run of cards isn't missed. The worker's device, cancel, pause and time limit are the other
-    decodes' (``decode`` is :func:`find_credits`' argument set).
+def _dense_rows(
+    path: str, from_s: float, to_s: float, decode: dict[str, Any], *, scale: int = 1, timeout_s: float | None = None
+) -> tuple[rule_j.Row, ...]:
+    """The frames from ``from_s`` to ``to_s`` at ``SECTION_FPS``: the tail before the roll, read denser than the
+    keyframes so a short run of cards isn't missed. Frames the others are predicted from are the only ones decoded
+    (``-skip_frame noref``, as Plex's own credits pass does). The worker's device, cancel, pause and time limit are the
+    other decodes' (``decode`` is :func:`find_credits`' argument set).
 
     Args:
         path: The media file.
         from_s: The first second read.
         to_s: Where reading stops (the roll's start).
         decode: :func:`find_credits`' decode arguments.
+        scale: The size the answer was read at, in multiples of 320x180.
+        timeout_s: The decode's time limit; None keeps the decode's own.
 
     Returns:
-        The rows, boxes as detected (overlays not yet left out); none when the window is empty.
+        The rows, boxes as detected (overlays not yet left out; at ``RETRY_SCALE`` without the boxes too tall for small
+        text, :func:`_small_text`); none when the window is shorter than one frame.
     """
-    if to_s <= from_s:
+    if to_s - from_s < 1.0 / SECTION_FPS:
         return ()
+    limit = {} if timeout_s is None else {"timeout_s": timeout_s}
     rows = frames.decode_rows(path, **decode, start_s=from_s, length_s=to_s - from_s, keyframes_only=False,
-                              fps=SECTION_FPS, scale=1)  # fmt: skip
-    return tuple(rows)
+                              skip_non_ref=True, fps=SECTION_FPS, scale=scale, **limit)  # fmt: skip
+    return tuple(rows if scale == 1 else _small_text(rows, {}))
 
 
 @dataclass(frozen=True)
@@ -848,11 +863,13 @@ def _sections(
     """The answer with every credits section of the ending: the roll's, and the others the words prove.
 
     The frames before the roll are read at ``SECTION_FPS`` (:func:`_dense_rows`), from the first keyframe with text
-    (or the tail's start when none had any) to the roll's start, and joined with the rows already read. Stretches of
-    text, split by scenes of ``SCENE_MIN_S`` (``rule_j.stretches``), are each read for words (:func:`_prove`): a
-    stretch is a section when one read frame holds a role, or ``SECTION_NAME_CARDS`` hold name cards. The stretch
-    holding the roll is a section whatever it reads, so nothing the roll found is lost; its start moves earlier only to
-    an earlier credit card of the same stretch, and never over prose the start was moved past.
+    (or the tail's start when none had any) to the roll's start, at most ``SECTION_DENSE_MAX_S`` of it, and joined with
+    the rows already read. Every decode is at the size the answer was read at (``found.scale``). Stretches of
+    text, split by scenes of ``SCENE_MIN_S`` (``rule_j.stretches``), are each read for words (:func:`_prove`), at most
+    ``SECTION_MAX_STRETCHES`` of them, the ones nearest the roll's. A stretch is a section when the words prove it
+    (:func:`_prove`). The stretch holding the roll is a section whatever it reads, so nothing the roll found is lost;
+    its start moves earlier only to an earlier credit card of the same stretch, and never over prose the start was
+    moved past.
 
     A section starts at its first credit card, refined at 1 fps back over the cards of the same stretch
     (``rule_j.refine_start``). It ends where the roll ends when the roll's end lies in it, else at its last text frame
@@ -867,39 +884,59 @@ def _sections(
         tail_start_s: Where the tail starts.
         earliest_start_s: The earliest credits start the decision keeps (nothing before it is read); None for none.
 
+    The dense decode and every later read and refine share ``SECTIONS_TIMEOUT_S``.
+
     Returns:
         ``found`` with ``sections``, and ``start_s`` and ``end_s`` those of the section holding the roll.
+
+    Raises:
+        frames.DecodeTimeoutError: ``SECTIONS_TIMEOUT_S`` ran out, or one decode ran past what was left of it.
+        FrameDecodeError, TextDetUnavailableError, ...: what the decodes and card reads raise; :func:`find_credits`
+            decides which of them keep the roll's answer.
     """
     roll_start = cast(float, found.start_s)
     floor_s = earliest_start_s if earliest_start_s is not None else 0.0
     name = os.path.basename(path)
     duration_s = decode["duration_s"]
+    scale = found.scale
+    freeze = Freeze.of(decode["pause_check"])
+    deadline = freeze.clock() + SECTIONS_TIMEOUT_S
     show(READING_SECTIONS_PHASE)
+
+    def time_left() -> float:
+        """What is left of the sections' one time limit, or a timeout when none is."""
+        left_s = deadline - freeze.clock()
+        if left_s <= 0:
+            raise frames.DecodeTimeoutError(f"finding the credits sections of {name} ran past {SECTIONS_TIMEOUT_S:g} s")
+        return left_s
 
     def shown(rows: Sequence[rule_j.Row]) -> list[rule_j.Row]:
         return [row for row in rule_j.without_overlays(rows, found.overlays) if row[0] >= floor_s]
 
     key = shown(found.key_rows)
     first_text = min((row[0] for row in key if row[1] > 0 and row[0] < roll_start), default=None)
-    from_s = max(floor_s, tail_start_s if first_text is None else first_text)
-    dense = shown(_dense_rows(path, from_s, roll_start, decode))
+    from_s = max(floor_s, tail_start_s if first_text is None else first_text, roll_start - SECTION_DENSE_MAX_S)
+    dense = shown(_dense_rows(path, from_s, roll_start, decode, scale=scale, timeout_s=time_left()))
     rows = sorted([*dense, *shown(found.fine_rows), *key, *shown(found.end_rows)], key=lambda row: row[0])
     reading = _reading_args(decode)
 
     def read(at_s: float) -> list[str]:
         show(READING_SECTIONS_PHASE)
-        lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text, **reading)
+        lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text,
+                                    timeout_s=time_left(), **reading)  # fmt: skip
         logger.debug("{}: the frame at {:.1f} s reads {}", name, at_s, lines)
         return lines
 
     def one_fps(start_s: float, end_s: float) -> list[rule_j.Row]:
-        return shown(frames.decode_rows(path, **decode, start_s=start_s, length_s=end_s - start_s,
-                                        keyframes_only=False, fps=1, scale=1))  # fmt: skip
+        rows = frames.decode_rows(path, **decode, start_s=start_s, length_s=end_s - start_s, keyframes_only=False,
+                                  fps=1, scale=scale, timeout_s=time_left())  # fmt: skip
+        return shown(rows if scale == 1 else _small_text(rows, {}))
 
     sections: list[Section] = []
     holds_roll = False
     spans = rule_j.stretches(rows, scene_min_s=SCENE_MIN_S)
-    for k, (first, last) in enumerate(spans):
+    for k in _nearest_the_roll(rows, spans, roll_start):
+        first, last = spans[k]
         next_first_s = rows[spans[k + 1][0]][0] if k + 1 < len(spans) else math.inf
         has_roll = rows[first][0] - ROLL_LEAD_S <= roll_start <= rows[last][0]
         proof = _prove([row[0] for row in rows[first : last + 1] if row[1] > 0], read)
@@ -923,6 +960,17 @@ def _sections(
         return found
     logger.debug("{}: credits sections {}", name, [(s.start_s, s.end_s, s.words) for s in sections])
     return dataclasses.replace(found, start_s=roll.start_s, end_s=roll.end_s, sections=tuple(sections))
+
+
+def _nearest_the_roll(rows: Sequence[rule_j.Row], spans: Sequence[tuple[int, int]], roll_start: float) -> list[int]:
+    """The indices of the ``SECTION_MAX_STRETCHES`` stretches nearest the one holding the roll, in time order (the
+    earlier stretch first on a tie)."""
+    holding = next(
+        (k for k, (first, last) in enumerate(spans) if rows[first][0] - ROLL_LEAD_S <= roll_start <= rows[last][0]),
+        sum(1 for first, _ in spans if rows[first][0] < roll_start),
+    )
+    nearest = sorted(range(len(spans)), key=lambda k: (abs(k - holding), k))[:SECTION_MAX_STRETCHES]
+    return sorted(nearest)
 
 
 def _kept(sections: Sequence[Section]) -> list[Section]:
