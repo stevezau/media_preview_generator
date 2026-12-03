@@ -3597,6 +3597,13 @@ def _attempt(
         updated = any(r["status"] == ServerStatus.WRITTEN.value for r in rows)
         sections = len(decisions[MarkerType.CREDITS].markers) if MarkerType.CREDITS in decisions else 0
         _log_live(lambda: titled(title, read_corrected_line(updated=updated, sections=sections)), notes=notes)
+    # What the checking stage sent stays sent: the read's own "up to date" doesn't undo it, and the file counts once.
+    rows = [
+        {**r, "status": ServerStatus.WRITTEN.value}
+        if r["server_id"] in notes.sent_early and r["status"] == ServerStatus.UP_TO_DATE.value
+        else r
+        for r in rows
+    ]
     waiting_to_retry = any(
         r["status"] == ServerStatus.WAITING.value and r.get("reason_code") in RETRY_REASON_CODES for r in rows
     )
@@ -3812,7 +3819,7 @@ def _publish_before_reading(
     settled = settle()
     if isinstance(settled, ItemOutcome):
         return settled
-    ctx._note_finished(settled[1])
+    notes.sent_early = {r["server_id"] for r in settled[1] if r["status"] == ServerStatus.WRITTEN.value}
     notes.published_first = True
     _log_live(lambda: titled(title, published_first_line()), notes=notes)
     return None

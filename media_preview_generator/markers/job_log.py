@@ -175,6 +175,7 @@ class RunNotes:
             never contacted.
         published_first: Whether the checking thread published the file's decided markers before a worker's credit-text
             read (``pipeline._publish_before_reading``), so the worker's result line says whether the read changed them.
+        sent_early: The servers (ids) the checking thread's early publish wrote to; their final row stays "written".
         logged: Whether the file's lines were written.
         held: ``(text, level)`` lines of the checking thread's stage not written yet: a file that ends with nothing new
             to send drops them (like an unchanged preview, which logs nothing), anything else writes them in order.
@@ -196,6 +197,7 @@ class RunNotes:
     sent_before: dict[str, tuple[Marker, ...] | None] = field(default_factory=dict)
     start_logged: bool = False
     published_first: bool = False
+    sent_early: set[str] = field(default_factory=set)
     logged_sources: set[tuple[Source, str]] = field(default_factory=set)
     dropped: set[tuple[Source, str]] = field(default_factory=set)
     logged: bool = False
@@ -974,9 +976,9 @@ def published_first_line() -> str:
     """The line after a file's markers were sent before its credit-text read.
 
     Returns:
-        ``Credit text: reading this file next; the markers above stay unless it finds different ones``.
+        ``Credit text: reading the credits next; the markers above stay unless they change``.
     """
-    return "Credit text: reading this file next; the markers above stay unless it finds different ones"
+    return "Credit text: reading the credits next; the markers above stay unless they change"
 
 
 def read_corrected_line(*, updated: bool, sections: int) -> str:

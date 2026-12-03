@@ -82,7 +82,7 @@ def test_reader_answer_that_changes_nothing_publishes_nothing(store, media, find
 
     assert len(find.calls) == 1
     assert publisher.write.call_count == 1  # no second write
-    assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
     assert [m.start_ms for m in decided_credits(store, media)] == [DECIDED_START_MS]
     assert log_lines[-2].endswith("Credit text: no change")
 
@@ -156,7 +156,7 @@ def test_failed_reader_read_keeps_the_published_answer(store, media, find, log_l
 
     assert len(find.calls) == 1
     assert publisher.write.call_count == 1  # the published answer stays, nothing is re-sent
-    assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
     assert [m.start_ms for m in decided_credits(store, media)] == [DECIDED_START_MS]
     assert not any("markers updated" in line or line.endswith("no change") for line in log_lines)
     # The retry rules in ``detector_failures`` are unchanged: a read that failed on this file isn't asked again at
@@ -174,8 +174,40 @@ def test_the_job_log_shows_the_publish_then_the_readers_result(store, media, fin
     _run(ctx, media, publisher, stage="process")
 
     sent = next(i for i, line in enumerate(check_stage) if "Sent credits" in line)
-    waiting = next(i for i, line in enumerate(check_stage) if "reading this file next" in line)
+    waiting = next(i for i, line in enumerate(check_stage) if "reading the credits next" in line)
     assert sent < waiting
     after = log_lines[len(check_stage) :]
     reading = next(i for i, line in enumerate(after) if "Reading credit text" in line)
     assert reading < next(i for i, line in enumerate(after) if line.endswith("Credit text: no change"))
+
+
+def test_early_publish_counts_as_published_once(store, media, find):
+    ctx = ctx_for(store, media)
+    publisher = {"plex-1": ready_publisher()}
+    assert _run(ctx, media, publisher, stage="check")[0] is None
+    find.answer = 1_290.25  # the read changes nothing
+
+    out, _ = _run(ctx, media, publisher, stage="process")
+
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert [r["status"] for r in out.publisher_rows] == ["markers_written"]
+    assert ctx._sent == {"PLEX-1": 1}
+    assert publisher["plex-1"].write.call_count == 1
+
+
+def test_reader_change_after_early_publish_counts_once(store, media, find, monkeypatch):
+    ctx = ctx_for(store, media)
+    publisher = {"plex-1": ready_publisher()}
+    _run(ctx, media, publisher, stage="check")
+    sections = (detector.Section(1_100.0, 1_150.0, ("DIRECTED BY",)), detector.Section(1_291.0, None, ("CAST",)))
+
+    def two_sections(path, **kwargs):
+        return detector.CreditsTextResult(1_291.0, None, (), (), (), sections=sections)
+
+    monkeypatch.setattr(detector, "find_credits", two_sections)
+
+    out, _ = _run(ctx, media, publisher, stage="process")
+
+    assert out.outcome_key == FileOutcome.PUBLISHED.value
+    assert publisher["plex-1"].write.call_count == 2  # both writes happened
+    assert ctx._sent == {"PLEX-1": 1}  # one file

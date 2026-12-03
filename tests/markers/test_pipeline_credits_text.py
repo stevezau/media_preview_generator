@@ -177,7 +177,7 @@ class TestWorkerHandOff:
         out, _ = _run(ctx, media, pubs(), stage="process")
         assert out is not None
         assert (
-            out.outcome_key == FileOutcome.UP_TO_DATE.value
+            out.outcome_key == FileOutcome.PUBLISHED.value
         )  # the check stage already published what the sources decided
         (call,) = find.calls
         assert call["path"] == media
