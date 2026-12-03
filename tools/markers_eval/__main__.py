@@ -164,6 +164,25 @@ def cmd_credits_text(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def cmd_credits_sections(args: argparse.Namespace) -> int:
+    from .sections_command import exit_code, measure_credits_sections
+
+    ffmpeg = args.ffmpeg or shutil.which("ffmpeg")
+    if ffmpeg is None:
+        sys.exit("No ffmpeg found (pass --ffmpeg)")
+    root = Path(args.cache or os.environ.get("MARKERS_EVAL_CACHE") or Path.home() / ".cache/markers_eval")
+    evidence = evidence_dir()
+    summary = measure_credits_sections(
+        truth_path=args.truth or str(evidence / "credits/sections_truth.json"), half=args.half, decode=args.decode,
+        gpu_device=args.gpu_device, cache_root=root, ffmpeg=ffmpeg, ffprobe=ffprobe_path_for(ffmpeg),
+        baseline_path=Path(args.plex_baseline) if args.plex_baseline else evidence / DEFAULT_BASELINE,
+    )  # fmt: skip
+    print(json.dumps({key: value for key, value in summary.items() if key != "files"}, indent=2))
+    if args.json:
+        Path(args.json).write_text(json.dumps(summary, indent=1, default=str))
+    return exit_code(summary)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.markers_eval")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -227,6 +246,18 @@ def main(argv: list[str] | None = None) -> int:
     text.add_argument("--plex-baseline", help=f"Plex's markers (default: evidence/{DEFAULT_BASELINE})")
     text.add_argument("--json", help="write details (local-only: holds file paths)")
     text.set_defaults(func=cmd_credits_text)
+    sections = sub.add_parser(
+        "credits-sections", help="every credits section of a file: Plex, the credits reader and the app vs the truth"
+    )
+    sections.add_argument("--half", choices=("dev", "held"), required=True, help="held gates (exit 1); dev never does")
+    sections.add_argument("--decode", choices=("gpu", "cpu"), default="gpu")
+    sections.add_argument("--gpu-device", default="cuda:0")
+    sections.add_argument("--truth", help="the sections truth (default: evidence/credits/sections_truth.json)")
+    sections.add_argument("--ffmpeg")
+    sections.add_argument("--cache")
+    sections.add_argument("--plex-baseline", help=f"Plex's markers (default: evidence/{DEFAULT_BASELINE})")
+    sections.add_argument("--json", help="write details with per-file verdicts (local-only: holds file paths)")
+    sections.set_defaults(func=cmd_credits_sections)
     args = parser.parse_args(argv)
     return args.func(args)
 

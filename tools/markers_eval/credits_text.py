@@ -309,6 +309,17 @@ def _decided(
     return (marker.start_ms / 1000, marker.end_ms / 1000), marker.decided_by, decision.reason
 
 
+def _decided_spans(
+    candidates: list[Candidate], duration_ms: int, is_movie: bool, level: str
+) -> tuple[tuple[tuple[float, float], ...], tuple[str, ...], str]:
+    """:func:`_decided` with the answer as a tuple of ``(start_s, end_s)`` spans (empty when nothing is decided).
+
+    The one place that has to change when a decision holds several spans.
+    """
+    segment, decided_by, reason = _decided(candidates, duration_ms, is_movie, level)
+    return ((segment,) if segment else ()), decided_by, reason
+
+
 def compare_text(
     files: list[dict],
     adjudicated: dict[str, dict],

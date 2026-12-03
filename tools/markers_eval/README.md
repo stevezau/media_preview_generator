@@ -317,6 +317,24 @@ of `credits/f3.jsonl` (8 files), CPU keyframes of the 120 s around each credits 
 `$MARKERS_BENCH_DIR` (default: the git-ignored `evidence/credits/bench/`), never committed. `--impl rapidocr` needs
 Python ≤ 3.12: run it in `$MARKERS_BENCH_DIR/py312` with this repo on `PYTHONPATH`.
 
+## `credits-sections`: every credits section of a file
+
+Judges whole files, not one start: each credits section of the truth against Plex's markers, the credits reader
+and the app's decision (rows `plex`, `text`, `high`, `medium`). The truth is local-only
+`$MARKERS_EVAL_EVIDENCE/credits/sections_truth.json`: `{"<file>": {"sections": [[start_s, end_s or null], ...],
+"half": "dev" | "held", "kind": "movie" | "episode", "note": "..."}}`. Per file: the start verdict (as `credits-text`),
+which truth sections were found, and whether a found span skips story. The `dev` half is for tuning and never gates;
+the `held` half is read only by the gate and exits 1 when a check fails (app useful starts, files with story skipped
+and sections found, each against Plex, for films and episodes separately).
+
+```bash
+nice -n 19 python -m tools.markers_eval credits-sections --half dev|held [--decode gpu|cpu] \
+  [--truth PATH] [--plex-baseline PATH] [--json PATH]
+```
+
+`--json` also holds every file's spans and verdicts, so a later run can be compared file by file. It holds paths: keep
+it local.
+
 ## Rule J fixture
 
 ```bash
