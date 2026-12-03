@@ -592,6 +592,18 @@ class MediaServer(ABC):
         """
         del item_id
 
+    def refresh_if_file_changed(self, item_id: str, canonical_path: str) -> None:
+        """Let the server catch up on a changed file before new previews are written for it.
+
+        Default is a no-op. Jellyfin overrides it: its first refresh after a file changes deletes the item's
+        trickplay, so new tiles written before that refresh would be lost.
+
+        Args:
+            item_id: The server's id for the file's item.
+            canonical_path: The file's path, for the job log.
+        """
+        del item_id, canonical_path
+
     @abstractmethod
     def parse_webhook(self, payload: dict[str, Any] | bytes, headers: dict[str, str]) -> WebhookEvent | None:
         """Normalise a vendor-specific webhook payload to a :class:`WebhookEvent`.

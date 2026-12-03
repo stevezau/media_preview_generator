@@ -13,7 +13,9 @@ using Jellyfin.Database.Implementations.Entities;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
 using MediaBrowser.Controller.Trickplay;
+using MediaBrowser.Model.IO;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -41,6 +43,7 @@ public class TrickplayBridgeController : ControllerBase
     private readonly ILibraryManager _libraryManager;
     private readonly ITrickplayManager _trickplayManager;
     private readonly IApplicationPaths _appPaths;
+    private readonly IFileSystem _fileSystem;
     private readonly ILogger<TrickplayBridgeController> _logger;
 
     /// <summary>
@@ -49,16 +52,19 @@ public class TrickplayBridgeController : ControllerBase
     /// <param name="libraryManager">Jellyfin's library manager (for item lookup).</param>
     /// <param name="trickplayManager">Jellyfin's trickplay manager (for SaveTrickplayInfo + path resolution).</param>
     /// <param name="appPaths">Jellyfin's application paths (for reporting the data-folder trickplay root).</param>
+    /// <param name="fileSystem">Jellyfin's file system (for a synchronous item refresh).</param>
     /// <param name="logger">DI logger.</param>
     public TrickplayBridgeController(
         ILibraryManager libraryManager,
         ITrickplayManager trickplayManager,
         IApplicationPaths appPaths,
+        IFileSystem fileSystem,
         ILogger<TrickplayBridgeController> logger)
     {
         _libraryManager = libraryManager;
         _trickplayManager = trickplayManager;
         _appPaths = appPaths;
+        _fileSystem = fileSystem;
         _logger = logger;
     }
 
@@ -88,7 +94,7 @@ public class TrickplayBridgeController : ControllerBase
             version = Plugin.Instance?.Version?.ToString() ?? "unknown",
             ok = true,
             trickplayRoot = GetRelativeTrickplayRoot(),
-            features = new[] { "trickplay", "markers" },
+            features = new[] { "trickplay", "markers", "refresh-if-changed" },
         });
     }
 
@@ -178,6 +184,38 @@ public class TrickplayBridgeController : ControllerBase
         }).FirstOrDefault();
     }
 #endif
+
+    /// <summary>
+    /// Refresh an item now, and wait for it, when its file changed since Jellyfin last read it.
+    ///
+    /// On its first refresh after a file's modified time moves by more than a second, Jellyfin deletes the item's
+    /// extracted data, trickplay included ("File changed, pruning extracted data"). A publisher that writes new
+    /// tiles for a changed file before that refresh has run loses them to it. Calling this first lets Jellyfin do
+    /// its clean-up (and re-read the file) before the tiles are written. Does nothing when the file is unchanged.
+    /// </summary>
+    /// <param name="itemId">Jellyfin item id (GUID with or without dashes).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>200 with <c>{refreshed}</c>, 404 if the item is missing.</returns>
+    [HttpPost("RefreshIfChanged/{itemId:guid}")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> RefreshIfChanged([FromRoute] Guid itemId, CancellationToken cancellationToken)
+    {
+        var item = _libraryManager.GetItemById<BaseItem>(itemId);
+        if (item is null)
+        {
+            return NotFound(new { error = $"item {itemId:D} not found" });
+        }
+
+        if (!item.RequiresRefresh())
+        {
+            return Ok(new { refreshed = false });
+        }
+
+        _logger.LogInformation("MediaPreviewBridge: {Path} changed since Jellyfin last read it; refreshing it before new trickplay is saved", item.Path);
+        await item.RefreshMetadata(new MetadataRefreshOptions(new DirectoryService(_fileSystem)), cancellationToken).ConfigureAwait(false);
+        return Ok(new { refreshed = true });
+    }
 
     /// <summary>
     /// Register the trickplay tiles a publisher just wrote for a media

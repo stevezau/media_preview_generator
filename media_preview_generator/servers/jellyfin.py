@@ -47,6 +47,8 @@ _JELLYFIN_FULL_REFRESH_COOLDOWN_S = 60.0
 _full_refresh_lock = threading.Lock()
 _full_refresh_sent_at: dict[str, float] = {}
 _monotonic = time.monotonic
+# Jellyfin re-reads the file (ffprobe, metadata providers) inside this call before answering.
+_REFRESH_IF_CHANGED_TIMEOUT_S = 120
 
 
 def _claim_full_refresh(key: str) -> float | None:
@@ -271,6 +273,43 @@ class JellyfinServer(EmbyApiClient):
             logger.warning("Jellyfin per-item refresh failed for {}: {}", item_id, exc)
 
         self._maybe_trigger_full_refresh()
+
+    def refresh_if_file_changed(self, item_id: str, canonical_path: str) -> None:
+        """Have Jellyfin finish its own refresh of a changed file before new trickplay is written.
+
+        On its first refresh after a file's modified time moves, Jellyfin deletes the item's trickplay ("File
+        changed, pruning extracted data"). Without this, the refresh sent after publishing deleted the tiles just
+        written, and the next job made them again. The Media Preview Bridge plugin refreshes the item and waits,
+        only when the file changed since Jellyfin last read it. Older plugins answer 404; nothing changes then.
+
+        Args:
+            item_id: Jellyfin item id.
+            canonical_path: The file's path, for the job log.
+        """
+        quoted_id = urllib.parse.quote(str(item_id), safe="")
+        try:
+            resp = self._request(
+                "POST",
+                f"/MediaPreviewBridge/RefreshIfChanged/{quoted_id}",
+                timeout=_REFRESH_IF_CHANGED_TIMEOUT_S,
+            )
+            refreshed = resp.status_code == 200 and bool(resp.json().get("refreshed"))
+        except Exception as exc:
+            logger.debug("Media Preview Bridge refresh-if-changed failed on {} for {}: {}", self.name, item_id, exc)
+            return
+        if refreshed:
+            logger.info(
+                "{} hadn't re-read {} since it changed; it did so before the new preview was saved",
+                self.name,
+                canonical_path,
+            )
+        elif resp.status_code != 200:
+            logger.debug(
+                "Media Preview Bridge refresh-if-changed returned HTTP {} on {} for {}",
+                resp.status_code,
+                self.name,
+                item_id,
+            )
 
     def _maybe_trigger_full_refresh(self) -> None:
         """Last-resort rate-limited full ``/Library/Refresh``.

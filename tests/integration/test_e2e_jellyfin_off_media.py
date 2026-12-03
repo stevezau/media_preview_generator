@@ -22,6 +22,7 @@ test exercising the off-media GUID layout end-to-end. Skips cleanly when the
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import time
 import uuid
@@ -364,5 +365,96 @@ class TestJellyfinOffMediaEndToEnd:
                 needs(f"has a preview from before this file changed (modified {moved[0]} → {moved[1]})"),
             ), why
         finally:
+            shutil.rmtree(sheet_dir.parent, ignore_errors=True)
+            _set_library_options(jf_url, token, lib_id, original_opts)
+
+    def test_preview_for_a_changed_file_survives_jellyfins_next_refresh(
+        self, jellyfin_credentials, jellyfin_config_dir, media_root, offmedia_config
+    ):
+        """Jellyfin's first refresh after a file changes deletes the item's trickplay.
+
+        The app's own refresh after publishing used to be that first refresh, so the new preview for a changed file
+        was deleted at once and made again by the next job. The plugin now has Jellyfin re-read the file before the
+        tiles are written.
+        """
+        jf_url = jellyfin_credentials["JELLYFIN_URL"].rstrip("/")
+        token = jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"]
+        local_media = media_root.joinpath(*_MEDIA_REL)
+        remote_media = f"{_JF_REMOTE_PREFIX}/" + "/".join(_MEDIA_REL)
+        item_id = _resolve_item(jf_url, token, remote_media)
+        lib_id = _movies_library_id(jf_url, token)
+        registry = _offmedia_registry(
+            jellyfin_credentials,
+            lib_id=lib_id,
+            remote_media=remote_media,
+            media_root=media_root,
+            config_dir=jellyfin_config_dir,
+        )
+        sheet_dir = _offmedia_sheet_dir(jellyfin_config_dir, item_id)
+        folders = requests.get(f"{jf_url}/Library/VirtualFolders", headers=_jf_headers(token), timeout=15).json()
+        original_opts = next(
+            (f.get("LibraryOptions") or {} for f in folders if (f.get("ItemId") or f.get("Id")) == lib_id), {}
+        )
+        original_stat = local_media.stat()
+
+        def refresh_if_changed() -> bool:
+            resp = requests.post(
+                f"{jf_url}/MediaPreviewBridge/RefreshIfChanged/{item_id}", headers=_jf_headers(token), timeout=120
+            )
+            resp.raise_for_status()
+            return resp.json()["refreshed"]
+
+        def dispatch() -> tuple[str, list[str]]:
+            lines: list[str] = []
+            handler_id = logger.add(lines.append, level="INFO", format="{message}")
+            try:
+                result = process_canonical_path(
+                    canonical_path=str(local_media),
+                    registry=registry,
+                    config=offmedia_config,
+                    gpu=None,
+                    gpu_device_path=None,
+                )
+            finally:
+                logger.remove(handler_id)
+            return result.publishers[0].status.value, [line.rstrip("\n") for line in lines]
+
+        try:
+            _set_library_options(
+                jf_url,
+                token,
+                lib_id,
+                {
+                    **original_opts,
+                    "SaveTrickplayWithMedia": False,
+                    "EnableTrickplayImageExtraction": True,
+                    "ExtractTrickplayImagesDuringLibraryScan": False,
+                },
+            )
+            refresh_if_changed()
+            shutil.rmtree(sheet_dir.parent, ignore_errors=True)
+            assert dispatch()[0] == "published"
+
+            # The video changes (a remux or tag edit) and Jellyfin hasn't looked at it since.
+            os.utime(local_media, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns + 3600 * 1_000_000_000))
+            status, lines = dispatch()
+            assert status == "published"
+            assert (
+                f"Off-media Jellyfin hadn't re-read {local_media} since it changed; "
+                "it did so before the new preview was saved"
+            ) in lines, lines
+            assert refresh_if_changed() is False, "Jellyfin still hasn't caught up with the changed file"
+
+            # Jellyfin's refresh of the item, the one the app asked for and any later one, keeps the new tiles.
+            requests.post(
+                f"{jf_url}/Items/{item_id}/Refresh", headers=_jf_headers(token), timeout=15
+            ).raise_for_status()
+            for _ in range(15):
+                assert (sheet_dir / "0.jpg").exists(), "Jellyfin deleted the new preview"
+                time.sleep(1)
+            assert dispatch()[0] == "skipped_output_exists"
+        finally:
+            os.utime(local_media, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+            refresh_if_changed()
             shutil.rmtree(sheet_dir.parent, ignore_errors=True)
             _set_library_options(jf_url, token, lib_id, original_opts)

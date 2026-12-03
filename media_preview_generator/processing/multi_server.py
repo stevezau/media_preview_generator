@@ -1602,6 +1602,8 @@ def _publish_one(
             plex_refresh_requested=refresh_requested,
         )
 
+    if item_id is not None:
+        server.refresh_if_file_changed(item_id, bundle.canonical_path)
     replaced_plex_preview = adapter.content_addressed and outputs_have_content(output_paths)
     try:
         adapter.publish(bundle, output_paths, item_id)
