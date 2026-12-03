@@ -592,13 +592,17 @@ def _last_card_end_s(
     step_s: float,
     read: Callable[[float], list[str]],
 ) -> float | None:
-    """A proven part's end: the server's (``end_s``), or a step after its last card when the picks after it hold none (a
-    server's stretch of text runs on over an epilogue the cards came before). Called only for a part that ends before
-    the file does."""
+    """A proven part's end: the server's (``end_s``), or a step after its last card when a pick after it reads as story
+    (a server's stretch of text runs on over an epilogue the cards came before). A title or a dedication after the last
+    card is the credits' own. Called only for a part that ends before the file does."""
     cards_at = [i for i, at_s in enumerate(picks) if _is_card(read(at_s))]
-    if not cards_at or cards_at[-1] == len(picks) - 1:
+    if not cards_at or not any(_is_story(read(at_s)) for at_s in picks[cards_at[-1] + 1 :]):
         return end_s
     return picks[cards_at[-1]] + step_s
+
+
+def _is_story(lines: list[str]) -> bool:
+    return cards.card_kind(lines) is cards.CardKind.PROSE or cards.is_sentence(lines)
 
 
 def _starts_section(lines: list[str]) -> bool:

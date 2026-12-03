@@ -627,6 +627,22 @@ class TestServerSections:
 
         assert result == dataclasses.replace(found, server_sections_unread=True)
 
+    def test_a_title_and_dedication_after_the_last_card_keep_the_servers_end(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        words = spoken((600, 606, ["Un film di", "PAOLA CORTELLESI"]), (609, 612, ["Ce ancora domani"]),
+                       (612, 615, ["per Lauretta"]))  # fmt: skip
+        result, _ = self._check(monkeypatch, words, [(598.0, 620.0)])
+
+        assert result.sections[0].end_s == 620.0
+
+    def test_story_after_the_last_card_ends_the_section_a_step_after_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
+        words = spoken((600, 606, ["Un film di", "PAOLA CORTELLESI"]), (609, 620, epilogue))
+        result, _ = self._check(monkeypatch, words, [(598.0, 620.0)])
+
+        assert result.sections[0].end_s < 612.0
+
     def test_a_server_section_of_story_text_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
         result, _ = self._check(monkeypatch, spoken((600, 660, epilogue)), [(600.0, 660.0)])

@@ -386,5 +386,13 @@ part going on from a reader section starts at its first card even when that card
 words in capitals ("JACK BLACK") are names again (the everyday-word rule is kept for billing cards only); a sentence
 word blocks a role only in lower case ("Directed by Will Gluck" is a credit).
 
+Plex-only sections on the tuning files (2026-12-04): Theres Still Tomorrow fixed (a title and a dedication after the
+director card stay in the section; it had ended a step after the card, 3 s, and the decision dropped it as too short);
+"CO-STARRING", "INTRODUCING" and "SPECIAL APPEARANCES" are role words. Left by the owner's choice: cards under 10 s
+before an epilogue or a scene (a film's title, "The End"), which save a viewer nothing. Counting only sections of 10 s
+or more, sections found app / Plex: tuning films 113 / 113 of 115, episodes 129 / 125 of 134; fresh films 36 / 34 of 37,
+episodes 44 / 39 of 46. Ikkis' first section (actor names beside the real soldiers' names, between epilogue captions)
+is still missed.
+
 Tried and dropped: a title card from the file name proving a section (show titles appear inside episodes, OCR splits
 titles: 3 files worse, the target not found).

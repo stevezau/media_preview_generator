@@ -213,3 +213,8 @@ def test_a_capitalised_sentence_word_is_a_name(line: str) -> None:
 def test_a_fragment_of_a_word_bills_nobody() -> None:
     assert credit_words.billed_names(["ERK LEY"]) == []
     assert credit_words.billed_names(["HAL FINNEY"]) == ["HAL FINNEY"]
+
+
+@pytest.mark.parametrize("line", ["CO-STARRING", "INTRODUCING", "VERY SPECIAL APPEARANCES"])
+def test_billing_headings_are_roles(line: str) -> None:
+    assert credit_words.roles_in([line, "SUHASIN MULAY"])

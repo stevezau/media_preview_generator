@@ -26,7 +26,7 @@ ROLE_WORDS: tuple[str, ...] = (
     "based on", "produced by", "producer", "producers", "executive producer", "executive producers",
     "co-producer", "co-producers", "line producer", "associate producer", "associate producers",
     "music by", "music", "composer", "original score", "songs", "performed by", "courtesy of", "casting", "cast",
-    "starring", "edited by", "editor", "editors", "film editor", "cinematography", "director of photography",
+    "starring", "co-starring", "introducing", "special appearance", "special appearances", "edited by", "editor", "editors", "film editor", "cinematography", "director of photography",
     "photography", "production designer", "production design", "art director", "set decorator",
     "costume designer", "costume", "costumes", "makeup", "make-up", "hair", "stunts", "stunt coordinator",
     "visual effects", "special effects", "vfx", "animation", "animators", "supervisor", "supervisors",
