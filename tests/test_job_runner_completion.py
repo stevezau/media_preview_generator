@@ -611,3 +611,49 @@ class TestChainLeftoverWarning:
     )
     def test_warning(self, not_found, failed, expected):
         assert _chain_leftover_warning(not_found, failed) == expected
+
+
+class TestRetryWaitReasons:
+    """The retry log names why files wait, not only which server (#451)."""
+
+    def test_chapter_wait_carries_the_chapter_message_including_a_node_refusal(self):
+        from media_preview_generator.web.routes.job_runner import _server_wait_reason
+
+        row = {
+            "status": "published_chapters_failed",
+            "message": "Preview ready; chapters failed: ...",
+            "artifacts": {"chapters": {"status": "failed", "message": "The Plex database node mac is unreachable"}},
+        }
+        assert _server_wait_reason(row) == "chapter thumbnails: The Plex database node mac is unreachable"
+
+    def test_server_wait_without_chapters_uses_a_plain_reason(self):
+        from media_preview_generator.web.routes.job_runner import _server_wait_reason
+
+        assert _server_wait_reason({"status": "skipped_not_in_library"}) == (
+            "the server hasn't added the file to its library yet"
+        )
+
+    def test_reasons_rank_by_files_and_cap_the_rest(self):
+        from media_preview_generator.web.routes.job_runner import _wait_reasons_text
+
+        text = _wait_reasons_text({"a": 1, "b": 5, "c": 2, "d": 3})
+        assert text == "b × 5; d × 3; c × 2; 1 more reason(s) in the Files panel"
+
+    def test_retry_saved_before_reasons_existed_keeps_the_old_line(self):
+        from media_preview_generator.web.routes.job_runner import _retry_wait_reasons
+
+        assert _retry_wait_reasons({"retry_reason": {"pending_by_server": {"Plex": 2}}}) == ""
+        assert _retry_wait_reasons(None) == ""
+
+    def test_retry_wait_merges_reasons_across_servers(self):
+        from media_preview_generator.web.routes.job_runner import _retry_wait_reasons
+
+        config = {
+            "retry_reason": {
+                "wait_reasons_by_server": {
+                    "Plex A": {"chapter thumbnails: x": 2},
+                    "Plex B": {"chapter thumbnails: x": 1},
+                }
+            }
+        }
+        assert _retry_wait_reasons(config) == "chapter thumbnails: x × 3"

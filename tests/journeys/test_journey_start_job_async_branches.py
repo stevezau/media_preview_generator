@@ -2482,7 +2482,10 @@ def test_chapter_retry_scan_uses_eligibility_and_dispatches_only_the_affected_pa
 
     def processing(config, selected_gpus, **kwargs):
         calls.append((list(config.webhook_paths), config.server_id_filter, kwargs["job_id"]))
-        chapter = {"status": "failed" if status.endswith("failed") else "waiting"}
+        chapter = {
+            "status": "failed" if status.endswith("failed") else "waiting",
+            "message": "Plex has not indexed this source yet",
+        }
         if retryable is not None:
             chapter["retryable"] = retryable
         done = len(calls) > 1
@@ -2518,7 +2521,15 @@ def test_chapter_retry_scan_uses_eligibility_and_dispatches_only_the_affected_pa
             "stale_paths": 0,
             "pending_by_server": {"Plex Main": 1},
             "chapter_waits_by_server": {"Plex Main": 1},
+            "wait_reasons_by_server": {"Plex Main": {"chapter thumbnails: Plex has not indexed this source yet": 1}},
         }
+        # The retry's own log says why it waits (#451), not only which server.
+        assert any(
+            line.endswith(
+                "before retry (Plex Main needs another attempt; chapter thumbnails: Plex has not indexed this source yet)"
+            )
+            for line in manager.get_logs(retries[0].id) or []
+        )
     else:
         assert len(calls) == 1
 
@@ -2671,10 +2682,19 @@ class TestRetryRunsOnlyTheUnresolvedFiles:
 
         assert run_calls == [[], [late]]
         assert [r.config["retry_reason"] for r in retries] == [
-            {"unresolved": 0, "stale_paths": 0, "pending_by_server": {"Plex Main": 1}, "chapter_waits_by_server": {}}
+            {
+                "unresolved": 0,
+                "stale_paths": 0,
+                "pending_by_server": {"Plex Main": 1},
+                "chapter_waits_by_server": {},
+                "wait_reasons_by_server": {"Plex Main": {"the server hasn't indexed the file yet": 1}},
+            }
         ]
         assert any(
-            line.endswith("Plex Main needs another attempt × 1, retry scheduled in 60s (retry 1 of 3)")
+            line.endswith(
+                "Plex Main needs another attempt × 1 (the server hasn't indexed the file yet), "
+                "retry scheduled in 60s (retry 1 of 3)"
+            )
             for line in head_logs
         )
         assert ends == [("completed", "completed", "1 file(s) weren't found on disk", None)]

@@ -110,6 +110,95 @@ def _node_failure_clauses(node_failed: dict[str, str]) -> list[str]:
     return [f"{n} failed: {why}" for why, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
 
+_SERVER_WAIT_REASONS = {
+    "skipped_not_in_library": "the server hasn't added the file to its library yet",
+    "skipped_not_indexed": "the server hasn't indexed the file yet",
+    "published_pending_registration": "the server hasn't registered the previews yet",
+}
+_WAIT_REASONS_SHOWN = 3
+_WAIT_REASON_CHARS = 200
+
+
+def _server_wait_reason(server_row: dict) -> str:
+    """Why one server's result for a file needs another attempt, in the words the Files panel shows.
+
+    Args:
+        server_row: One entry of a file result's ``servers`` list.
+
+    Returns:
+        The reason; chapter waits carry the chapter step's own message, which also names a node that refused.
+    """
+    from media_preview_generator.processing.retry_queue import CHAPTER_PUBLISHER_STATUSES
+
+    status = server_row.get("status") or ""
+    if status in CHAPTER_PUBLISHER_STATUSES:
+        artifacts = server_row.get("artifacts")
+        chapters = artifacts.get("chapters") if isinstance(artifacts, dict) else None
+        message = (chapters.get("message") if isinstance(chapters, dict) else "") or server_row.get("message") or ""
+        reason = f"chapter thumbnails: {message}" if message else "chapter thumbnails aren't finished"
+    else:
+        reason = _SERVER_WAIT_REASONS.get(status) or server_row.get("message") or status or "unknown"
+    return reason[:_WAIT_REASON_CHARS]
+
+
+def _wait_reasons_text(reasons: dict[str, int] | None) -> str:
+    """``"reason × 3; reason"``, most files first, capped so one job's log line stays readable.
+
+    Args:
+        reasons: Reason -> how many files it holds back, for one server.
+
+    Returns:
+        The text, or "" when there are no reasons.
+    """
+    if not isinstance(reasons, dict):
+        return ""
+    ranked = sorted(
+        ((why, n) for why, n in reasons.items() if type(n) is int and n > 0), key=lambda kv: (-kv[1], kv[0])
+    )
+    parts = [why if n == 1 else f"{why} × {n}" for why, n in ranked[:_WAIT_REASONS_SHOWN]]
+    if len(ranked) > _WAIT_REASONS_SHOWN:
+        parts.append(f"{len(ranked) - _WAIT_REASONS_SHOWN} more reason(s) in the Files panel")
+    return "; ".join(parts)
+
+
+def _pending_server_clauses(
+    pending_by_server: dict[str, int], wait_reasons_by_server: dict[str, dict[str, int]]
+) -> str:
+    """``"Plex needs another attempt × 4 (chapter thumbnails: ... × 3; ...)"`` per server, most files first.
+
+    Args:
+        pending_by_server: Server name -> files that need another attempt there.
+        wait_reasons_by_server: Server name -> reason -> files.
+    """
+    clauses = []
+    for name, n in sorted(pending_by_server.items(), key=lambda kv: -kv[1]):
+        why = _wait_reasons_text(wait_reasons_by_server.get(name))
+        clauses.append(f"{name} needs another attempt × {n}" + (f" ({why})" if why else ""))
+    return ", ".join(clauses)
+
+
+def _retry_wait_reasons(retry_config: dict | None) -> str:
+    """Why a retry job is waiting, from the reasons its parent saved when it scheduled it.
+
+    Args:
+        retry_config: The retry job's config.
+
+    Returns:
+        The reasons across every server, or "" for a retry saved without them.
+    """
+    reason = (retry_config or {}).get("retry_reason")
+    by_server = reason.get("wait_reasons_by_server") if isinstance(reason, dict) else None
+    if not isinstance(by_server, dict):
+        return ""
+    merged: dict[str, int] = {}
+    for reasons in by_server.values():
+        if isinstance(reasons, dict):
+            for why, n in reasons.items():
+                if type(n) is int:
+                    merged[why] = merged.get(why, 0) + n
+    return _wait_reasons_text(merged)
+
+
 def _file_problem_clauses(failure_count: int, outcome: dict | None, *, retry_scheduled: bool) -> list[str]:
     """What a finished job says about files that failed or weren't on disk, each count once.
 
@@ -1051,9 +1140,11 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         "retry-wait label fell through to generic: parent {} publishers had no pending counts",
                         _parent_job_id,
                     )
+                _why = _retry_wait_reasons(run_job_config.config)
                 job_manager.add_log(
                     job_id,
-                    f"INFO - Waiting {delay_sec}s before retry ({_server_label} needs another attempt)",
+                    f"INFO - Waiting {delay_sec}s before retry ({_server_label} needs another attempt"
+                    + (f"; {_why})" if _why else ")"),
                 )
                 job_manager.update_progress(
                     job_id,
@@ -1541,6 +1632,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     pending_by_server: dict[str, int] = {}
                     # Subset of pending_by_server waiting on chapters rather than on the server indexing the file.
                     chapter_waits_by_server: dict[str, int] = {}
+                    # Why each server's files wait, so the retry log can say it (#451).
+                    wait_reasons_by_server: dict[str, dict[str, int]] = {}
                     # Each file's latest result across the chain, for how the chain head's row ends.
                     chain_successes = 0
                     chain_failed = 0
@@ -1564,6 +1657,9 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                     pending_by_server[_name] = pending_by_server.get(_name, 0) + 1
                                     if _server.get("status") in CHAPTER_PUBLISHER_STATUSES:
                                         chapter_waits_by_server[_name] = chapter_waits_by_server.get(_name, 0) + 1
+                                    _reasons = wait_reasons_by_server.setdefault(_name, {})
+                                    _why = _server_wait_reason(_server)
+                                    _reasons[_why] = _reasons.get(_why, 0) + 1
 
                     # For retries, start with unresolved webhook paths and add
                     # the webhook path of each file that wasn't found on disk
@@ -1834,6 +1930,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             "pending_by_server": dict(pending_by_server),
                             "chapter_waits_by_server": dict(chapter_waits_by_server),
                         }
+                        if wait_reasons_by_server:
+                            retry_reason["wait_reasons_by_server"] = wait_reasons_by_server
                         if failed_paths:
                             retry_reason["failed"] = len(failed_paths)
                         if node_failed:
@@ -1852,10 +1950,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             if stale_inputs:
                                 reason_parts.append(f"{len(stale_inputs)} stale path(s)")
                             if pending_by_server:
-                                _by_server_sorted = sorted(pending_by_server.items(), key=lambda kv: -kv[1])
-                                reason_parts.append(
-                                    ", ".join(f"{name} needs another attempt × {n}" for name, n in _by_server_sorted)
-                                )
+                                reason_parts.append(_pending_server_clauses(pending_by_server, wait_reasons_by_server))
                             reason = " + ".join(reason_parts) or "issues"
                             # WARNING (not INFO): a retry being scheduled
                             # means something on this run didn't resolve.
@@ -1880,10 +1975,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             if stale_inputs:
                                 reason_parts.append(f"{len(stale_inputs)} stale path(s)")
                             if pending_by_server:
-                                _by_server_sorted = sorted(pending_by_server.items(), key=lambda kv: -kv[1])
-                                reason_parts.append(
-                                    ", ".join(f"{name} needs another attempt × {n}" for name, n in _by_server_sorted)
-                                )
+                                reason_parts.append(_pending_server_clauses(pending_by_server, wait_reasons_by_server))
                             reason = ", ".join(reason_parts) or "issues"
                             # WARNING (not INFO): same rationale as the
                             # is_retry branch above — the original dispatch
