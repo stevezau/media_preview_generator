@@ -106,6 +106,19 @@ class TestInitiateQuickConnect:
         assert initiation.secret == "abc-secret"
         assert message
 
+    def test_refused_certificate_says_how_to_fix_it_when_verify_is_on(self):
+        from tests.conftest import tls_error
+
+        with patch("media_preview_generator.servers.jellyfin_auth.requests.post") as post:
+            post.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
+
+            initiation, message = initiate_quick_connect(base_url="https://jellyfin:8920", verify_ssl=True)
+
+        assert initiation is None
+        assert message.startswith("Couldn't verify the SSL certificate: self-signed certificate. ")
+        assert "turn off Verify SSL certificate" in message
+        assert post.call_args.kwargs["verify"] is True
+
     def test_401_explains_quick_connect_disabled(self):
         with patch("media_preview_generator.servers._mediabrowser_auth.requests.post") as post:
             post.return_value = MagicMock(status_code=401, text="forbidden")

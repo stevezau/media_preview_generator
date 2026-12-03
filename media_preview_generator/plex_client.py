@@ -28,6 +28,32 @@ from .config import (
     plex_path_to_local,
 )
 
+# Plex URLs already warned about in this process: the warning is for a choice the user made, so once per start.
+_unchecked_certificate_warned: set[str] = set()
+
+
+class _PlexSession(requests.Session):
+    """A session whose ``verify = False`` holds even when ``REQUESTS_CA_BUNDLE`` is set.
+
+    requests swaps a session's ``verify = False`` for the environment's bundle path whenever the request
+    itself doesn't pass ``verify`` (psf/requests#3829), and plexapi never does, so Verify SSL off would
+    still check Plex's certificate.
+    """
+
+    def merge_environment_settings(
+        self,
+        url: str | None,
+        proxies: dict | None,
+        stream: bool | None,
+        verify: bool | str | None,
+        cert: str | tuple | None,
+    ) -> dict:
+        """Merge request and environment settings, keeping the session's ``verify = False``."""
+        settings = super().merge_environment_settings(url, proxies, stream, verify, cert)
+        if self.verify is False and verify is None:
+            settings["verify"] = False
+        return settings
+
 
 def _log_prefix(config: Config) -> str:
     """Return the per-server log prefix for a Config view, or empty string.
@@ -153,16 +179,19 @@ def plex_server(config: Config):
         status_forcelist=[500, 502, 503, 504],
     )
     adapter = HTTPAdapter(max_retries=retry_strategy)
-    session = requests.Session()
+    session = _PlexSession()
 
     verify_ssl = config.plex_verify_ssl
     session.verify = verify_ssl
     if not verify_ssl:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-        logger.warning(
-            "Plex HTTPS certificates are not being checked. Turn Verify SSL certificate back on in the "
-            "server's Connection tab."
-        )
+        if config.plex_url not in _unchecked_certificate_warned:
+            _unchecked_certificate_warned.add(config.plex_url)
+            logger.warning(
+                "{}Plex's HTTPS certificate isn't checked: Verify SSL certificate is off on the server's "
+                "Connection tab.",
+                _log_prefix(config),
+            )
     session.mount("http://", adapter)
     session.mount("https://", adapter)
 
@@ -170,7 +199,7 @@ def plex_server(config: Config):
     from plexapi.server import PlexServer
 
     try:
-        # The address stays out of the job log, which is what a user reads and shares.
+        # The address stays out of these progress lines, which a user reads and shares; a failure names it.
         logger.info("{}Connecting to Plex...", _log_prefix(config))
         logger.debug("{}Plex address: {}", _log_prefix(config), config.plex_url)
         plex = PlexServer(
@@ -181,6 +210,15 @@ def plex_server(config: Config):
         )
         logger.info("{}Successfully connected to Plex", _log_prefix(config))
         return plex
+    except requests.exceptions.SSLError as e:
+        from .servers.connection_messages import ssl_failed_message
+
+        logger.error(
+            "Couldn't connect to Plex at {}. {} This job stops; other jobs go on.",
+            config.plex_url,
+            ssl_failed_message(e),
+        )
+        raise ConnectionError(f"Unable to connect to Plex server at {config.plex_url}: {e}") from e
     except (
         requests.exceptions.ConnectionError,
         requests.exceptions.ConnectTimeout,

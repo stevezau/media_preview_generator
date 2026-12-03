@@ -18,6 +18,7 @@ from media_preview_generator.config import normalize_path_mappings
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.conftest import tls_error
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -4893,9 +4894,7 @@ class TestPlexTestConnection:
 
     @patch("requests.get")
     def test_plex_test_ssl_error_returns_specific_message(self, mock_get, client):
-        import requests as req_mod
-
-        mock_get.side_effect = req_mod.exceptions.SSLError("bad cert")
+        mock_get.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         sm = get_settings_manager()
@@ -5120,7 +5119,6 @@ class TestPlexLibrariesAPI:
         as a generic 'could not connect' error and the user has no clue
         the cert is the problem (regression: Plex's self-signed cert on
         direct-IP HTTPS URLs)."""
-        import requests
 
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -5129,7 +5127,7 @@ class TestPlexLibrariesAPI:
         sm.set("plex_token", "tok")
         # Mock the HTTP boundary — requests.get raises, the in-module helper
         # propagates, and the route's SSLError handler converts to 502.
-        mock_get.side_effect = requests.exceptions.SSLError("self signed certificate")
+        mock_get.side_effect = tls_error("certificate verify failed", verify_message="self-signed certificate")
 
         resp = client.get("/api/plex/libraries", headers=_api_headers())
         assert resp.status_code == 502

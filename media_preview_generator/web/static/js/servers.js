@@ -693,6 +693,8 @@
         const titleEl = document.getElementById('serverModalTitle');
         if (titleEl) titleEl.textContent = 'Add server';
         $('#serverUrl').value = '';
+        $('#serverVerifySsl').checked = true;
+        syncVerifySslRow();
         $('#serverName').value = '';
         $('#authUsername').value = '';
         $('#authPassword').value = '';
@@ -826,6 +828,7 @@
                 apiKeyShow.innerHTML = `<i class="bi ${input.type === 'password' ? 'bi-eye' : 'bi-eye-slash'}"></i>`;
             });
         }
+        $('#serverUrl').addEventListener('input', syncVerifySslRow);
         $('#step-connect-test').addEventListener('click', testConnection);
         $('#step-result-back').addEventListener('click', () => showStep('step-connect'));
         $('#step-result-save').addEventListener('click', saveServer);
@@ -971,6 +974,7 @@
                 // user-controlled). Force-overwrite serverUrl so a
                 // stale value from a previous pick doesn't linger.
                 $('#serverUrl').value = el.dataset.uri || '';
+                syncVerifySslRow();
                 if (!$('#serverName').value) $('#serverName').value = el.dataset.name || '';
                 // Surface the test-connection CTA visually: scroll it
                 // into view so a user on a tall list doesn't have to
@@ -1031,11 +1035,20 @@
         if (plexConfig) plexConfig.classList.toggle('d-none', wizard.authMethod !== 'token');
     }
 
+    // The switch only matters for https, so it shows only then; a hidden switch stays on so an
+    // http URL later changed to https still checks the certificate.
+    function syncVerifySslRow() {
+        const https = /^https:\/\//i.test(($('#serverUrl').value || '').trim());
+        $('#serverVerifySslRow').classList.toggle('d-none', !https);
+        if (!https) $('#serverVerifySsl').checked = true;
+    }
+
     async function startQuickConnect() {
         const url = $('#serverUrl').value.trim();
         if (!url) { markFieldInvalid($('#serverUrl'), 'Enter the server URL first.'); return; }
         const card = $('#quickConnectCode');
-        const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url });
+        const verifySsl = $('#serverVerifySsl').checked;
+        const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url, verify_ssl: verifySsl });
         if (!r.ok || !r.data || !r.data.ok) {
             card.className = 'sm-status bad';
             card.textContent = (r.data && r.data.message) || "Couldn't start Quick Connect.";
@@ -1065,12 +1078,12 @@
             polling = true;
             try {
                 const p = await api('POST', '/api/servers/auth/jellyfin/quick-connect/poll',
-                    { url, secret: wizard.quickConnectSecret });
+                    { url, secret: wizard.quickConnectSecret, verify_ssl: verifySsl });
                 if (p.ok && p.data && p.data.authenticated) {
                     clearInterval(wizard.quickConnectPoll);
                     wizard.quickConnectPoll = null;
                     const e = await api('POST', '/api/servers/auth/jellyfin/quick-connect/exchange',
-                        { url, secret: wizard.quickConnectSecret });
+                        { url, secret: wizard.quickConnectSecret, verify_ssl: verifySsl });
                     if (e.ok && e.data && e.data.ok) {
                         wizard.accessToken = e.data.access_token;
                         wizard.userId = e.data.user_id;
@@ -1115,6 +1128,7 @@
             name: wizard.name,
             url: wizard.url,
             auth,
+            verify_ssl: $('#serverVerifySsl').checked,
         };
         if (wizard.type === 'plex') {
             payload.output = {
@@ -1176,7 +1190,7 @@
                 <b>Check these first</b>
                 <span class="sm-hint">Use a URL this container can reach. <code>localhost</code> means the container itself.</span>
                 <span class="sm-hint">The default port is ${escapeHtml(port)}.</span>
-                <span class="sm-hint">For a self-signed HTTPS certificate, turn off certificate verification after saving.</span>
+                <span class="sm-hint">For a self-signed HTTPS certificate, turn off Verify SSL certificate and test again.</span>
             </div></div>`;
     }
 
@@ -1204,7 +1218,9 @@
             const endpoint = wizard.type === 'jellyfin'
                 ? '/api/servers/auth/jellyfin/password'
                 : '/api/servers/auth/emby/password';
-            const r = await api('POST', endpoint, { url: wizard.url, username: u, password: p });
+            const r = await api('POST', endpoint, {
+                url: wizard.url, username: u, password: p, verify_ssl: $('#serverVerifySsl').checked,
+            });
             if (!r.ok || !r.data || !r.data.ok) {
                 // Common cause: wrong URL (or URL unreachable from this
                 // container — e.g. user typed `http://localhost:8096` but
@@ -1520,7 +1536,8 @@
             status.className = 'sm-status mt-2';
             status.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Verifying…';
         }
-        const r = await api('POST', endpoint, { url, username: u, password: p });
+        const verifySsl = $('#editServerVerifySsl').checked;
+        const r = await api('POST', endpoint, { url, username: u, password: p, verify_ssl: verifySsl });
         if (!r.ok || !r.data || !r.data.ok) {
             if (status) {
                 status.className = 'sm-status bad mt-2';
@@ -1545,7 +1562,8 @@
         const url = ($('#editServerUrl').value || '').trim();
         if (!url) { showToast('Enter the server URL first', '', 'warning'); return; }
         const status = document.getElementById('editReauthJfQcStatus');
-        const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url });
+        const verifySsl = $('#editServerVerifySsl').checked;
+        const r = await api('POST', '/api/servers/auth/jellyfin/quick-connect/initiate', { url, verify_ssl: verifySsl });
         if (!r.ok || !r.data || !r.data.ok) {
             status.className = 'sm-status bad';
             status.textContent = (r.data && r.data.message) || "Couldn't start Quick Connect.";
@@ -1566,12 +1584,12 @@
             polling = true;
             try {
                 const p = await api('POST', '/api/servers/auth/jellyfin/quick-connect/poll',
-                    { url, secret: _editReauthQcSecret });
+                    { url, secret: _editReauthQcSecret, verify_ssl: verifySsl });
                 if (p.ok && p.data && p.data.authenticated) {
                     clearInterval(_editReauthQcPoll);
                     _editReauthQcPoll = null;
                     const e = await api('POST', '/api/servers/auth/jellyfin/quick-connect/exchange',
-                        { url, secret: _editReauthQcSecret });
+                        { url, secret: _editReauthQcSecret, verify_ssl: verifySsl });
                     if (e.ok && e.data && e.data.ok) {
                         document.getElementById('editReauthPending').value = JSON.stringify({
                             method: 'quick_connect',

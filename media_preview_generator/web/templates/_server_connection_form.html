@@ -68,6 +68,13 @@
         </div>
     </div>
 
+    <div class="sm-line d-none" id="serverVerifySslRow">
+        <label class="sm-lab" for="serverVerifySsl">Verify SSL certificate
+            <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Checks the server's HTTPS certificate. Turn it off only for a self-signed one."><i class="bi bi-info-circle"></i></button>
+        </label>
+        <div class="form-check form-switch markers-switch mb-0"><input type="checkbox" role="switch" id="serverVerifySsl" class="form-check-input" checked></div>
+    </div>
+
     <!-- Auth method picker (Emby / Jellyfin only). Only the chosen method's panel shows beneath it. -->
     <div id="auth-method-section" class="sm-sec d-none">
         <div class="sm-fld">
