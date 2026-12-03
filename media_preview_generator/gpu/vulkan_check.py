@@ -21,8 +21,10 @@ from typing import Any
 
 from loguru import logger
 
+from .enumeration import _is_wsl2
 from .vulkan_probe import (
     NVIDIA_GRAPHICS_FILES_DOCS,
+    NVIDIA_WSL2_DOCS,
     VulkanProbeResult,
     _is_nvidia_vulkan_device,
     get_vulkan_debug_buffer,
@@ -90,6 +92,12 @@ _VENDOR_LABELS = {"INTEL": "Intel", "AMD": "AMD"}
 _LOADER_FAILURE_RE = re.compile(r"failed with error code -?\d+")
 
 _NVIDIA_CHECKS = {
+    "nvidia_wsl2": (
+        "NVIDIA has no Vulkan driver under WSL2",
+        "On Windows (Docker Desktop, WSL2), NVIDIA's driver gives Linux containers CUDA but no Vulkan, whatever "
+        "NVIDIA_DRIVER_CAPABILITIES says.",
+        f"Add Mesa's Dozen Vulkan driver to the image and mount /usr/lib/wsl: {NVIDIA_WSL2_DOCS} has the steps.",
+    ),
     "nvidia_no_graphics_cap": (
         "The container has no NVIDIA Vulkan driver",
         "The container was started without the 'graphics' NVIDIA driver capability, so the NVIDIA Container Toolkit "
@@ -190,6 +198,8 @@ def diagnose_nvidia_environment() -> dict[str, Any]:
         - ``nvidia_drm_loaded`` (bool) — True if ``/proc/driver/nvidia``
           exists, meaning the host's NVIDIA kernel module is loaded and
           exposed to the container.
+        - ``wsl2`` (bool) — True under Docker Desktop on Windows (WSL2),
+          where NVIDIA has no Linux Vulkan driver at all.
         - ``nvidia_driver_version`` (str or None) — parsed from
           ``/proc/driver/nvidia/version`` if available. Surfaced in the
           debug bundle and in the Case A2 warning that blames a specific
@@ -253,20 +263,25 @@ def diagnose_nvidia_environment() -> dict[str, Any]:
         "nvidia_egl_vendor_json_path": nvidia_egl_vendor_json_path,
         "nvidia_drm_loaded": nvidia_drm_loaded,
         "nvidia_driver_version": nvidia_driver_version,
+        "wsl2": _is_wsl2(),
     }
 
 
 def nvidia_cause(diag: dict[str, Any]) -> str:
-    """Which of the five NVIDIA container problems applies.
+    """Which of the six NVIDIA container problems applies.
 
     Args:
-        diag: The container facts (``nvidia_capabilities_has_graphics``, ``nvidia_icd_json_path``,
+        diag: The container facts (``wsl2``, ``nvidia_capabilities_has_graphics``, ``nvidia_icd_json_path``,
             ``libnvidia_glvkspirv_found``, ``libegl_nvidia_found``).
 
     Returns:
-        ``nvidia_no_graphics_cap``, ``nvidia_graphics_libs_missing``, ``nvidia_icd_missing``,
+        ``nvidia_wsl2``, ``nvidia_no_graphics_cap``, ``nvidia_graphics_libs_missing``, ``nvidia_icd_missing``,
         ``nvidia_spirv_missing`` or ``nvidia_loader_rejected`` (everything is in place and the loader still said no).
     """
+    # Under WSL2 no capability or mount brings NVIDIA's Linux Vulkan driver (issue #460), so the other causes'
+    # fixes (set graphics, find libGLX_nvidia, install the full driver) can't work there.
+    if diag["wsl2"]:
+        return "nvidia_wsl2"
     if not diag["nvidia_capabilities_has_graphics"]:
         return "nvidia_no_graphics_cap"
     # Nothing from the graphics capability arrived at all (issue #419): the host driver has no graphics part, or its

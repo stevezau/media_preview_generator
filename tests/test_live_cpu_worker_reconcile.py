@@ -998,6 +998,7 @@ class TestGpuListSurvivesARescan:
             "nvidia_egl_vendor_json_path": None,
             "nvidia_drm_loaded": False,
             "nvidia_driver_version": None,
+            "wsl2": False,
         }
         _reset_vulkan_device_cache()
         with (
