@@ -144,3 +144,14 @@ class TestIsSentence:
         assert not cards.is_sentence(["KING OTTO"])
         assert not cards.is_sentence([])
         assert not cards.is_sentence(["Photos and Home Movies of the Watermelon Woman by", "Zoe Leonard"])
+
+
+class TestDocuments:
+    def test_a_form_on_screen_is_no_credit(self) -> None:
+        form = ["STATE OF MARYLAND", "BALTIMORE POLICE DEPARTMENT", "FORM 204/3 rev. 4", "Name", "JENKINS", "H383",
+                "9477", "CHARLIE", "Supervisor", "SOUTHEASTERN DISTRICT", "2C09", "RUN SHEET", "1500"]  # fmt: skip
+        assert card_kind(form) is CardKind.OTHER
+
+    def test_a_cast_list_with_numbered_parts_is_a_credit(self) -> None:
+        cast = ["CAST", "Medical Officer #1", "JOHN DOE", "Medical Officer #2", "JANE ROE", "© 2024"]
+        assert card_kind(cast) is CardKind.CREDIT

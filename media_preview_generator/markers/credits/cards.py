@@ -39,6 +39,10 @@ SENTENCE_WORDS_PER_LINE = 3
 # Johansson"); one name line alone is a dedication or a lower third.
 SECTION_NAME_LINES = 2
 _WORD = re.compile(r"[^\W\d_]+")
+# A line that is only a code or a number ("H383", "9477", "2C09"): a form, a screen or a scoreboard holds several; a
+# credit card none (its numbers sit beside words: "Medical Officer #2", "© 2024").
+_CODE_LINE = re.compile(r"\s*[\w/.:-]*\d[\w/.:-]*\s*")
+DOCUMENT_CODE_LINES = 3
 # Letters and full stops in turn, at least twice: "p.g.a.", "U.S.", "D.C." (an ellipsis, "KIDNAPPED...DAILY.", isn't).
 _INITIALISM = re.compile(r"^(?:[^\W\d_]{1,2}\.){2,}$")
 _CLOSERS = "\"'”’»)]"
@@ -165,7 +169,7 @@ def is_sentence(lines: Sequence[str]) -> bool:
 
 def card_kind(lines: Sequence[str]) -> CardKind:
     """What a card is by its words: prose (an epilogue's sentences) first, then a credit (a role on it, or two or more
-    name lines), else something else (a title, a logo, a sign).
+    name lines), else something else (a title, a logo, a sign, a document: ``DOCUMENT_CODE_LINES`` lines of bare codes).
 
     Args:
         lines: The card's lines as read, top to bottom.
@@ -175,6 +179,8 @@ def card_kind(lines: Sequence[str]) -> CardKind:
     """
     if is_prose(lines):
         return CardKind.PROSE
+    if sum(bool(_CODE_LINE.fullmatch(line)) for line in lines) >= DOCUMENT_CODE_LINES:
+        return CardKind.OTHER
     if credit_words.has_role(lines) or credit_words.name_lines(lines) >= SECTION_NAME_LINES:
         return CardKind.CREDIT
     return CardKind.OTHER
