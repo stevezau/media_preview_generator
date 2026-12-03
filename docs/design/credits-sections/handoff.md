@@ -44,7 +44,7 @@ Timing (10 files, box busy): median per file without/with sections: GPU films 14
 
 ## In flight / next steps
 
-1. Final gate on the 72 fresh files: `v2base_held.json` (today's app, PR #485 code) and `v2new_held.json` (wt-integ)
+1. DONE: final gate on the 72 fresh files, results in design.md "Tuned build on files never tuned on".
    were running at handoff. If missing, rerun: `bash run_v2.sh held v2base <main worktree>` and
    `bash run_v2.sh held v2new wt-integ` (both in `issue449/`). Report as measured, never tune on these 72. Gate per
    design: useful starts ≥ Plex, story files ≤ Plex, sections found ≥ Plex, no file worse than v2base.

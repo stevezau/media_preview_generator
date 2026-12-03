@@ -322,3 +322,32 @@ Android TV, Roku and Swiftfin were not checked.
   re-decides and republishes only when the markers change.
 - Node protocol stays 1: a worker node must already run the app's own version and build, and a Plex database node
   never answers credits.
+
+### Tuned build on files never tuned on (truth v2 held, 72 files, 2026-12-03)
+
+72 fresh files (31 films, 41 episodes) labelled after tuning ended. Today's app (PR #485 code) vs this branch vs
+Plex, default setting ("medium"):
+
+| | Films today / new / Plex | Episodes today / new / Plex |
+|---|---|---|
+| Useful starts | 21 / 24 / 18 | 33 / 35 / 16 |
+| Files that skip story | 0 / 1 / 7 | 2 / 3 / 19 |
+| Credits sections found | 30 / 32 / 36 | 38 / 42 / 40 |
+
+"Strict" ("high"): useful starts films 14 / 18 / 18, episodes 19 / 20 / 16; sections found stay below Plex.
+
+Files worse than today's app (2): Death Inc. (start now useful, a 7.6 s first section before the credits), Spider-Man
+Far From Home (Plex's section after the credits, kept by the later-sections rule, is a post-credits scene: 24.6 s).
+Films where Plex finds more sections: Ikkis, Hitman Agent 47, Spider-Man Far From Home, The Super Mario Galaxy Movie
+(a first credits section over footage before the main roll).
+
+Gate: passes useful starts and story files for both kinds and both settings, and sections found for episodes on the
+default setting. Fails sections found for films (32 vs 36) and on the strict setting.
+
+The tuning files (150, now "dev"): default setting films useful 22 and 21 vs Plex 14 and 21, story files 1 and 3 vs 12
+and 6, sections found 38 and 37 vs 39 and 41; 0 files worse than today.
+
+Reader time per file with the sections step (10 files, box busy), median: GPU films 43 s (14 s without), GPU episodes
+26 s (13 s), CPU films 60 s (15 s), CPU episodes 51 s (17 s); slowest 160 s, under the 240 s limit.
+
+Truth bias: strips start at min(Plex, app) minus a margin, so credits before both answers are invisible to the truth.
