@@ -816,7 +816,7 @@ class _Proof:
 
     Attributes:
         first_credit_s: The earliest read frame that was a credit card (None when none was).
-        proven: A card with a role over a name, or ``SECTION_CREDIT_CARDS`` different credit cards.
+        proven: A card with a role over a name, or ``SECTION_CREDIT_CARDS`` different cards holding a role.
         words: The roles found, then the names, at most ``SECTION_WORDS``.
     """
 
@@ -837,12 +837,13 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof
     """Read a stretch's frames in time order until it is proven a credits section, or every pick is read.
 
     A role word or two name lines are not proof (a documentary's lower third holds both): a stretch is proven by one
-    card with a role line over a name line, or by ``SECTION_CREDIT_CARDS`` different credit cards.
+    card with a role line over a name line, or by ``SECTION_CREDIT_CARDS`` different cards holding a role. Cards of
+    names alone prove nothing: signs, tickers and scoreboards read as names.
     """
     first_credit: float | None = None
     roles: list[str] = []
     names: list[str] = []
-    credit_cards: set[frozenset[str]] = set()
+    role_cards: set[frozenset[str]] = set()
     proven = False
     for at_s in _read_picks(times):
         lines = read(at_s)
@@ -853,8 +854,9 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof
         roles.extend(role for role in credit_words.roles_in(lines) if role not in roles)
         names.extend(name for name in credit_words.names_in(lines) if name not in names)
         # Two cards, not two looks at one: a card on screen for 40 s reads the same lines every time.
-        credit_cards.add(frozenset(lines))
-        if credit_words.role_then_name(lines) or len(credit_cards) >= SECTION_CREDIT_CARDS:
+        if credit_words.has_role(lines):
+            role_cards.add(frozenset(lines))
+        if credit_words.role_then_name(lines) or len(role_cards) >= SECTION_CREDIT_CARDS:
             proven = True
             break
     return _Proof(first_credit, proven, tuple([*roles, *names][:SECTION_WORDS]))

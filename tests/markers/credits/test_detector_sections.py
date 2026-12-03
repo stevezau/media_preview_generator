@@ -319,15 +319,23 @@ class TestSections:
         assert [(s.start_s, s.end_s) for s in result.sections] == [(760.0, None)]
         assert any(500 <= at < 530 for at in fake.reads)
 
-    def test_name_cards_over_footage_make_a_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_name_cards_alone_away_from_the_roll_are_not_a_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Signs, tickers and scoreboards read as names ("BOOSTERS SELL STOLEN SKIN"), so names alone prove nothing.
         video = video_of((600, 660, (2, 120.0)), (760, 1000, (3, 10.0)))
         words = spoken((600, 630, NAMES), (630, 660, MORE_NAMES), (760, 1000, ["Cast"]))
 
         result, _ = run(monkeypatch, video, words, roll_s=760.0)
 
-        first = result.sections[0]
-        assert 598.0 <= first.start_s <= 600.0
-        assert first.words == ("Chris Evans", "Scarlett Johansson", "Anthony Mackie")
+        assert [(s.start_s, s.end_s) for s in result.sections] == [(760.0, None)]
+
+    def test_two_cards_with_roles_make_a_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 660, (2, 120.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 630, ["Produced by"]), (630, 660, ["Executive Producer"]), (760, 1000, ["Cast"]))
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert 598.0 <= result.sections[0].start_s <= 600.0
+        assert len(result.sections) == 2
 
     def test_one_name_card_on_screen_for_long_is_not_a_section(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((600, 660, (2, 120.0)), (760, 1000, (3, 10.0)))
