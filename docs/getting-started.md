@@ -286,7 +286,7 @@ The host needs its VAAPI drivers (Mesa). The container finds the GPU's device gr
 2. A current NVIDIA Windows driver with WSL2 GPU support.
 3. An up-to-date WSL2 kernel. Run `wsl --update`.
 
-Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). Don't add `--device /dev/dri:/dev/dri` on Windows. Under WSL2 it isn't a real GPU. Check **Settings → Processing options → GPU device tuning**: your card should be listed with CUDA acceleration. WSL2 GPU detection is less reliable than on a Linux host. If GPU jobs misbehave, run the container on a Linux host.
+Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). Don't add `--device /dev/dri:/dev/dri` on Windows. Under WSL2 it isn't a real GPU. Check **Settings → Processing options → GPU device tuning**: your card should be listed with CUDA acceleration. WSL2 GPU detection is less reliable than on a Linux host. If GPU jobs misbehave, run the container on a Linux host. Dolby Vision Profile 5 needs [an extra Vulkan driver](hdr-dolby-vision-thumbnails.md#nvidia-on-windows-wsl2) on Windows.
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](remote-nodes.md) on a Linux machine with the GPU.
 

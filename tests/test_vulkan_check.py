@@ -29,6 +29,7 @@ def _diag(**overrides):
         "nvidia_icd_json_path": "/etc/vulkan/icd.d/nvidia_icd.json",
         "libnvidia_glvkspirv_found": True,
         "libegl_nvidia_found": True,
+        "wsl2": False,
     }
     return base | overrides
 
@@ -235,6 +236,13 @@ class TestOtherCauses:
             ),
             (_diag(libnvidia_glvkspirv_found=False), "nvidia_spirv_missing"),
             (_diag(), "nvidia_loader_rejected"),
+            # Issue #460: under WSL2 no capability or mount brings NVIDIA's Vulkan driver, so no other cause's fix applies.
+            (
+                _diag(wsl2=True, nvidia_icd_json_path=None, libnvidia_glvkspirv_found=False, libegl_nvidia_found=False),
+                "nvidia_wsl2",
+            ),
+            (_diag(wsl2=True, nvidia_capabilities_has_graphics=False), "nvidia_wsl2"),
+            (_diag(wsl2=True), "nvidia_wsl2"),
         ],
     )
     def test_nvidia_cases(self, diag, cause):

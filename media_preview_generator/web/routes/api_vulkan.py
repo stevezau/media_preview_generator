@@ -21,7 +21,7 @@ from loguru import logger
 
 from ...gpu.detect import NVIDIA_DRIVER_MISSING_FIX, NVIDIA_DRIVER_MISSING_WHY, nvidia_gpu_without_driver
 from ...gpu.vulkan_check import diagnose_nvidia_environment, get_vulkan_checks, nvidia_cause
-from ...gpu.vulkan_probe import NVIDIA_GRAPHICS_FILES_DOCS
+from ...gpu.vulkan_probe import NVIDIA_GRAPHICS_FILES_DOCS, NVIDIA_WSL2_DOCS
 from ..auth import setup_or_auth_required
 from . import api
 from ._helpers import _ensure_gpu_cache
@@ -90,7 +90,18 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
         HTML starting with the GPU's name, with no page header or footer.
     """
     nvidia_name_esc = html_escape.escape(nvidia_name)
-    if cause == "nvidia_no_graphics_cap":
+    if cause == "nvidia_wsl2":
+        body = (
+            f"Your GPU: {nvidia_name_esc}"
+            "<br><br>"
+            "On Windows (Docker Desktop, WSL2), NVIDIA's driver gives Linux containers CUDA but no Vulkan, "
+            "whatever <code>NVIDIA_DRIVER_CAPABILITIES</code> says."
+            "<br><br>"
+            '<span class="small">Fix: add Mesa\'s Dozen Vulkan driver to the image and mount '
+            "<code>/usr/lib/wsl</code> into the container; "
+            f'<a href="{NVIDIA_WSL2_DOCS}" target="_blank" rel="noopener">this guide</a> has the steps.</span>'
+        )
+    elif cause == "nvidia_no_graphics_cap":
         # Case A1: NVIDIA_DRIVER_CAPABILITIES is missing 'graphics'.
         # nvidia-container-toolkit didn't inject the Vulkan ICD at all.
         # This is ~80% of real pure-NVIDIA reports.
