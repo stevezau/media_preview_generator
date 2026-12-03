@@ -44,8 +44,9 @@ Timing (10 files, box busy): median per file without/with sections: GPU films 14
 
 ## In flight / next steps (2026-12-04)
 
-Final proof done (design.md "Server sections checked by words"): results on 74 fresh files never tuned on.
-Fresh2 is now spent: build a new sample before any further tuning claim.
+Final proof done (design.md "Cast lists and title cards; fresh3 proof"): app ahead of Plex on every measure, films and
+episodes, on the tuning files, fresh2 and fresh3. Fresh3 is now spent: build a new sample (seed 4494, exclude all four
+sample TSVs) before any further tuning claim. Runner for a single truth file: `run_f3.sh held <tag> <code dir>`.
 
 1. Full suite (verifier, 8 workers), Architecture Review on the PR 2 diff (node op gained `server_sections_s`; old
    nodes ignore it).

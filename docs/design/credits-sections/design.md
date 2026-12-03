@@ -394,5 +394,30 @@ or more, sections found app / Plex: tuning films 113 / 113 of 115, episodes 129 
 episodes 44 / 39 of 46. Ikkis' first section (actor names beside the real soldiers' names, between epilogue captions)
 is still missed.
 
-Tried and dropped: a title card from the file name proving a section (show titles appear inside episodes, OCR splits
-titles: 3 files worse, the target not found).
+Earlier try, dropped: a title card from the file name proving a section (show titles appear inside episodes, OCR splits
+titles: 3 files worse, the target not found). Done again below, for films only and spacing ignored.
+
+### Cast lists and title cards; fresh3 proof (2026-12-04)
+
+Two more server-section rules, to leave no section Plex finds that the app misses on the tuning files:
+- Two cards listing characters beside their actors prove a part ("LT COL HANUT SINGH" over "RAHUL DEV"): a titled
+  character line (rank, Dr, Detective...) and about as many plain name lines, no sentence word, not all everyday words
+  ("MAJOR LEAGUE BASEBALL" is no character). Fixes Ikkis.
+- A film's own title card in a part nothing else proves is kept: its words, letters and digits only, equal the title
+  before the year, brace, bracket or " - " in the file or folder name. From the card to a step past it when story
+  follows, else to the server's end. Films only (Nations Dumbest shows its title mid-episode; Animal's title card runs
+  on into the credits, which first cut its server section short). Fixes I Can Only Imagine 2 and 12 Mighty Orphans.
+
+Tuning files after both: films useful 81 vs Plex 55, found 117 vs 116, story files 4 vs 25; episodes 109 vs 56,
+129 vs 126, 9 vs 57. Fresh2 unchanged (22/18, 37/36, 3/8; 38/16, 45/39, 3/21).
+
+Fresh3: 74 new files (seed 4493, none in an earlier sample), labelled from sheets and strips, 5 settled by hand
+(`fresh3_labels/manual.json`); One Piece S21E148 has no credits and is left out (73 scored). App / Plex: films useful
+29 / 18, found 41 / 40 of 42, story files 2 / 10 (story time 244 s / 1194 s); episodes useful 37 / 19, found 44 / 41
+of 44, story files 1 / 17 (183 s / 1319 s). The two rules above change no fresh3 file. Fresh3 is now spent.
+
+Image model, tried and dropped: CLIP ViT-B/32 and SigLIP 2 frame embeddings with a logistic head, trained on the
+labelled strip frames, tell a credits frame from a story frame 95% of the time on fresh2. On the parts of Plex's
+sections the words leave unproven (234 parts), a vote high enough to keep the credits parts keeps 1 story part for
+every 3 credits parts, and Ikkis scores 0.56. Grey frames and the 89 MB int8 model do worse than colour fp32 (350 MB).
+Not worth the image size or the story sections.
