@@ -40,6 +40,9 @@ ROLE_WORDS: tuple[str, ...] = (
 FUZZY_MIN_LETTERS = 6
 # Roles matched exactly even when long: one edit turns "Camera 2" (a live shot's label) into "kamera".
 EXACT_ONLY: frozenset[str] = frozenset({"kamera"})
+# A line of more than this many words is a sentence or a merged row, not a role line: its words match exactly only (a
+# Spanish epilogue's "REPORTÓ" is one letter from "reparto").
+FUZZY_LINE_MAX_WORDS = 5
 # Everyday English words one letter from a role word: read on a sign or a caption they are what they say, never a
 # misread role ("STARTING WEIGHT" on a weigh-in board is not "starring"). From a dictionary pass over ROLE_WORDS; forms
 # of a role itself ("composed", "designed", "producer") are left out and still match.
@@ -66,11 +69,17 @@ def _plain(text: str) -> str:
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
 
 
-def _same_word(read: str, role: str) -> bool:
-    """Whether a word read off a card is a role's word: equal, or for a long word one letter misread."""
+def _same_word(read: str, role: str, *, fuzzy: bool = True) -> bool:
+    """Whether a word read off a card is a role's word: equal, or for a long word one letter misread (``fuzzy``)."""
     if read == role:
         return True
-    if len(role) < FUZZY_MIN_LETTERS or role in EXACT_ONLY or read in NOT_MISREADS or len(read) != len(role):
+    if (
+        not fuzzy
+        or len(role) < FUZZY_MIN_LETTERS
+        or role in EXACT_ONLY
+        or read in NOT_MISREADS
+        or len(read) != len(role)
+    ):
         return False
     return sum(a != b for a, b in zip(read, role, strict=True)) == 1
 
@@ -90,12 +99,14 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
     found: list[str] = []
     for line in lines:
         words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
+        fuzzy = len(words) <= FUZZY_LINE_MAX_WORDS
         for role, tokens in _ROLE_TOKENS:
             if role in found:
                 continue
             width = len(tokens)
             if any(
-                all(_same_word(words[i + k], tokens[k]) for k in range(width)) for i in range(len(words) - width + 1)
+                all(_same_word(words[i + k], tokens[k], fuzzy=fuzzy) for k in range(width))
+                for i in range(len(words) - width + 1)
             ):
                 found.append(role)
     return tuple(found)

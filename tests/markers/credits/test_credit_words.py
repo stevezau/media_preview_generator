@@ -70,6 +70,11 @@ class TestRoles:
         assert credit_words.has_role(["Superuisor"])
         assert credit_words.has_role(["Composed by"])
 
+    def test_a_long_line_matches_roles_exactly_only(self) -> None:
+        assert not credit_words.has_role(["EN EL 2022, LAS NACIONES UNIDAS REPORTÓ"])
+        assert credit_words.has_role(["Reportó"])  # a role line read with one letter wrong
+        assert credit_words.has_role(["Directed by JOHN FRANCIS DALEY and JONATHAN GOLDSTEIN"])
+
     def test_only_whole_words_count(self) -> None:
         assert not credit_words.has_role(["Forecast"])
         assert not credit_words.has_role(["Castle Black"])
