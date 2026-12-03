@@ -128,3 +128,14 @@ def test_sheet_shows_every_section_and_the_gaps():
         "Plex 2 +3s", "Plex 2 mid", "Plex 2 end-3s", "app -20s", "app +5s",
     ]  # fmt: skip
     assert dict(shots)["gap after 1"] == 175.0
+
+
+def test_strip_spans_both_starts_with_margins_at_two_seconds_or_more():
+    times = ss.strip_times(5000.0, 5020.0, 6000.0)
+    assert times[0] == 4970.0 and times[-1] <= 5050.0
+    assert all(b - a >= 2.0 - 1e-9 for a, b in zip(times, times[1:], strict=False))
+
+
+def test_strip_stays_inside_the_file_and_under_30_frames():
+    times = ss.strip_times(5000.0, 5900.0, 5940.0)
+    assert len(times) <= 30 and times[-1] <= 5939.0

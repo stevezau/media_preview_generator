@@ -284,6 +284,72 @@ def make_sheets(sample: Path, out_dir: Path) -> None:
         print(n, os.path.basename(media)[:60], "plex", [(hms(a), hms(b)) for a, b in spans], "app", hms(app_s), by)
 
 
+STRIP_FRAMES = 30
+STRIP_MARGIN_S = 30.0
+STRIP_MIN_STEP_S = 2.0
+STRIP_JOBS = 4
+
+
+def strip_times(first_plex_s: float, app_s: float, duration_s: float, frames: int = STRIP_FRAMES) -> list[float]:
+    """Evenly spaced times around where Plex and the app start the credits, for placing the first credit card.
+
+    The window runs from ``STRIP_MARGIN_S`` before the earlier of the two starts to that long after the later one,
+    inside the file, at a step of at least ``STRIP_MIN_STEP_S`` (Plex's own reading rate).
+
+    Args:
+        first_plex_s: Where Plex's first credits section starts.
+        app_s: Where the app starts the credits.
+        duration_s: The file's length.
+        frames: At most this many times.
+
+    Returns:
+        The times in order.
+    """
+    start = max(0.0, min(first_plex_s, app_s) - STRIP_MARGIN_S)
+    end = min(duration_s - 1, max(first_plex_s, app_s) + STRIP_MARGIN_S)
+    step = max(STRIP_MIN_STEP_S, (end - start) / max(1, frames - 1))
+    times, t = [], start
+    while t <= end and len(times) < frames:
+        times.append(round(t, 1))
+        t += step
+    return times
+
+
+def _strip(n: int, duration_ms: int, sections: Sequence[Section], app_ms: int, media: str, out_dir: Path) -> None:
+    import cv2
+    import numpy as np
+
+    tiles = []
+    for t in strip_times(sections[0][0] / 1000, app_ms / 1000, duration_ms / 1000):
+        img = cv2.resize(_frame(media, t), STRIP_TILE)
+        cv2.rectangle(img, (0, 0), (STRIP_TILE[0], 18), (0, 0, 0), -1)
+        cv2.putText(img, hms(t), (4, 14), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+        tiles.append(img)
+    while len(tiles) % STRIP_COLUMNS:
+        tiles.append(np.zeros_like(tiles[0]))
+    grid = np.vstack([np.hstack(tiles[i : i + STRIP_COLUMNS]) for i in range(0, len(tiles), STRIP_COLUMNS)])
+    cv2.imwrite(str(out_dir / f"{n:02d}-strip.jpg"), grid, [cv2.IMWRITE_JPEG_QUALITY, 80])
+
+
+STRIP_TILE = (320, 180)
+STRIP_COLUMNS = 6
+
+
+def make_strips(sample: Path, out_dir: Path) -> None:
+    """One strip per sampled file (``NN-strip.jpg``): up to 30 frames around the first credits start, timed.
+
+    Args:
+        sample: The sample TSV.
+        out_dir: Where to write the strips (local-only).
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(STRIP_JOBS) as pool:
+        for n, (duration_ms, sections, app_ms, _by, media) in enumerate(read_sample(sample), 1):
+            pool.submit(_strip, n, duration_ms, sections, app_ms, media, out_dir)
+
+
 def cmd_sections_sample(args) -> int:
     """``sections-sample``: write the sample TSV from the two database copies."""
     picks = sample_files(read_rows(open_read_only(args.plex_db), open_read_only(args.markers_db)), seed=args.seed)
@@ -297,4 +363,10 @@ def cmd_sections_sample(args) -> int:
 def cmd_sections_sheets(args) -> int:
     """``sections-sheets``: write one contact sheet per file of a sample TSV."""
     make_sheets(Path(args.sample), Path(args.out_dir))
+    return 0
+
+
+def cmd_sections_strips(args) -> int:
+    """``sections-strips``: write one timed strip of frames around the first credits start per file."""
+    make_strips(Path(args.sample), Path(args.out_dir))
     return 0

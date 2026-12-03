@@ -18,7 +18,7 @@ from .data import evidence_dir, load_v3_results
 from .intros import SPEC_SEASON_STEP, SPEC_V3, DecodedEndPictures, reproduce, season_truth
 from .plex import export_sql
 from .report import DEFAULT_BASELINE, full_report
-from .sections_sample import DEFAULT_SEED, cmd_sections_sample, cmd_sections_sheets
+from .sections_sample import DEFAULT_SEED, cmd_sections_sample, cmd_sections_sheets, cmd_sections_strips
 
 
 def _cache(args: argparse.Namespace) -> FingerprintCache:
@@ -271,6 +271,10 @@ def main(argv: list[str] | None = None) -> int:
     sheets.add_argument("sample", help="the sample TSV")
     sheets.add_argument("out_dir", help="where to write the sheets (local-only)")
     sheets.set_defaults(func=cmd_sections_sheets)
+    strips = sub.add_parser("sections-strips", help="one timed strip of frames around the first credits start per file")
+    strips.add_argument("sample")
+    strips.add_argument("out_dir")
+    strips.set_defaults(func=cmd_sections_strips)
     args = parser.parse_args(argv)
     return args.func(args)
 
