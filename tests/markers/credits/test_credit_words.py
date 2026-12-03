@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from media_preview_generator.markers.credits import credit_words
+from media_preview_generator.markers.credits import cards, credit_words
 from media_preview_generator.markers.credits.cards import CardKind, card_kind
 
 WINDOWS = json.loads((Path(__file__).parent / "fixtures" / "credit_cards.json").read_text())
@@ -129,3 +129,13 @@ class TestCardKind:
         lines = ["The producers would like to thank the people of the town for their kindness."]
 
         assert card_kind(lines) is CardKind.PROSE
+
+
+class TestIsSentence:
+    def test_an_epilogue_line_is_a_sentence(self) -> None:
+        assert cards.is_sentence(["Among the 50 are Jimmy Burke and Paul Vario", "Both die in prison"])
+
+    def test_titles_logos_and_credits_are_not(self) -> None:
+        assert not cards.is_sentence(["KING OTTO"])
+        assert not cards.is_sentence([])
+        assert not cards.is_sentence(["Photos and Home Movies of the Watermelon Woman by", "Zoe Leonard"])

@@ -145,6 +145,24 @@ class CardKind(Enum):
     OTHER = "other"
 
 
+def is_sentence(lines: Sequence[str]) -> bool:
+    """Whether a card is a sentence, not a credit: prose (:func:`is_prose`), or a card with a line of at least
+    ``PROSE_WORDS`` words and no role or name line ("Among the 50 are Jimmy Burke and Paul Vario"). A title, a logo
+    and a long credit over a name ("Photos and Home Movies of the Watermelon Woman by", "Zoe Leonard") are not.
+
+    Args:
+        lines: The card's lines as read, top to bottom.
+
+    Returns:
+        True for a sentence.
+    """
+    if is_prose(lines):
+        return True
+    if credit_words.has_role(lines) or credit_words.names_in(lines):
+        return False
+    return any(len(_WORD.findall(line)) >= PROSE_WORDS for line in lines)
+
+
 def card_kind(lines: Sequence[str]) -> CardKind:
     """What a card is by its words: prose (an epilogue's sentences) first, then a credit (a role on it, or two or more
     name lines), else something else (a title, a logo, a sign).

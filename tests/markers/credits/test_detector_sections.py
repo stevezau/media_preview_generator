@@ -372,6 +372,19 @@ class TestSections:
         assert 638.0 <= result.start_s <= 640.0
         assert result.sections[0].start_s == result.start_s
 
+    def test_the_rolls_own_first_card_never_moves_it_back_over_an_epilogue(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # An epilogue card right before the credits: the start walks back to the first credit card and no further.
+        video = video_of((690, 697, (2, 10.0)), (697, 709, (3, 10.0)))
+        words = spoken((690, 697, ["Among the 50 are Jimmy Burke and Paul Vario", "Both die in prison"]),
+                       (697, 709, ["Post Production Supervisor", "Sarah Packham"]))  # fmt: skip
+
+        result, fake = run(monkeypatch, video, words, roll_s=707.0)
+
+        assert any(697 <= at < 707 for at in fake.reads), fake.reads
+        assert 697.0 <= result.start_s <= 699.0
+
     def test_a_start_moved_past_prose_never_moves_back_over_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((640, 1000, (2, 10.0)))
         words = spoken((640, 700, DARK_ROLE), (700, 1000, ["Cast"]))

@@ -960,6 +960,10 @@ def _sections(
         # start was moved past (``prose_start_s``).
         if not has_roll or (card_s is not None and card_s < roll_start and found.prose_start_s is None):
             start_s = _section_start(rows, first, last, cast(float, card_s), one_fps)
+            # The walk back steps over any text close enough; an epilogue card just before the credits is no card of
+            # theirs, so a walk that lands on a sentence starts at the credit card instead.
+            if start_s < cast(float, card_s) - rule_j.REFINE_GAP_S and cards.is_sentence(read(start_s)):
+                start_s = cast(float, card_s)
             start_s = min(start_s, roll_start) if has_roll else start_s
         holds_roll = holds_roll or has_roll
         end_s = _section_end(rows, first, last, next_first_s, found, duration_s, one_fps)
