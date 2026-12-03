@@ -2688,7 +2688,19 @@ def _random_file(rng):
                 start = rng.choice((0, 1_999, 2_000))
                 moved[id(c)] = replace(c, start_ms=start, end_ms=start + rng.choice((7_000, 9_999, 10_000, 12_000)))
         cands = [moved.get(id(c), c) for c in cands]
-    return _draws_for_the_newer_rules(*_draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor))
+    cands, x, locked = _draws_for_the_newer_rules(
+        *_draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor)
+    )
+    return [_without_words(c) for c in cands], x, locked
+
+
+def _without_words(c):
+    """Credit text as today's reader answers: no words. A credit text answer carrying words is a credits section
+    (``test_decide_sections.py``), and the draws name a server in every origin. Applied after the draws, which seed
+    from the candidates as drawn."""
+    if c.source is S.CREDITS_TEXT and not c.origin.startswith("the frames "):
+        return replace(c, origin="")
+    return c
 
 
 def _draws_for_the_newer_rules(cands, x, locked):

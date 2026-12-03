@@ -1,0 +1,195 @@
+"""The credits sections stage: the reader's sections become the credits answer (#449)."""
+
+from __future__ import annotations
+
+from media_preview_generator.markers.decide import (
+    SECTIONS_REASON,
+    DecisionContext,
+    DecisionStatus,
+    decide,
+    shortened_by,
+    took_start_from_text,
+)
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from tests.markers.fakes import SOURCE_ORDER
+
+T = MarkerType
+S = Source
+ORDER = tuple(o for o in SOURCE_ORDER if o != "season_audio_previous")
+DUR = 8_154_100  # The Winter Soldier, 2:15:54
+
+
+def sec(seconds: float) -> int:
+    return round(seconds * 1000)
+
+
+def ctx(*, publish_when: str = "medium", duration: int = DUR) -> DecisionContext:
+    return DecisionContext(duration, True, publish_when, frozenset({T.CREDITS}), ORDER)
+
+
+def credits(src: Source, start_s: float, end_s: float | None = None, origin: str = "") -> Candidate:
+    return Candidate(T.CREDITS, sec(start_s), None if end_s is None else sec(end_s), src, origin=origin)
+
+
+def text(start_s: float, end_s: float | None, words: str = "Directed by") -> Candidate:
+    return credits(S.CREDITS_TEXT, start_s, end_s, words)
+
+
+WINTER_SOLDIER_SECTIONS = [(7584.7, 7694.7), (7790.7, 8098.7), (8142.7, None)]
+
+
+def spans(decision) -> list[tuple[int, int | None]]:
+    return [(m.start_ms, m.end_ms) for m in decision.markers]
+
+
+class TestWinterSoldier:
+    def test_winter_soldier_gets_three_sections(self):
+        candidates = [credits(S.SKIPDB, 8136.9)]
+        candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
+        candidates += [text(a, b, "Directed by, Cast") for a, b in WINTER_SOLDIER_SECTIONS]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert decision.status is DecisionStatus.DECIDED
+        assert spans(decision) == [
+            (sec(7584.7), sec(7694.7)),
+            (sec(7790.7), sec(8098.7)),
+            (sec(8142.7), DUR),
+        ]
+        assert decision.reason.startswith(SECTIONS_REASON.format(n=3))
+        assert "Directed by, Cast" in decision.reason
+        assert all(m.type is T.CREDITS and not m.locked for m in decision.markers)
+
+    def test_a_servers_last_section_is_not_agreement_on_the_start(self):
+        # Plex's last section and SkipDB agree on 8140 s, but Plex has earlier sections: that is not a roll start.
+        candidates = [credits(S.SKIPDB, 8140.0)]
+        candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in WINTER_SOLDIER_SECTIONS]
+        candidates += [text(8142.7, None)]
+
+        with_text = decide(candidates, ctx(), {})[T.CREDITS]
+        without_text = decide([c for c in candidates if c.source is not S.CREDITS_TEXT], ctx(), {})[T.CREDITS]
+
+        assert with_text.status is DecisionStatus.DECIDED
+        assert len(with_text.markers) == 1
+        assert "server_markers" not in with_text.markers[0].decided_by
+        assert {"skipdb", "credits_text"} <= set(with_text.markers[0].decided_by)
+        # Nothing read the file: today's answer, unchanged.
+        assert without_text.markers[0].decided_by == ("skipdb", "server_markers")
+
+
+class TestReaderAndDecidedStart:
+    def test_reader_moves_chapter_start_earlier_within_a_section(self):
+        candidates = [credits(S.CHAPTERS, 7700.0), text(7584.7, 7790.0, "Directed by"), text(8142.7, None, "Cast")]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert decision.status is DecisionStatus.DECIDED
+        assert spans(decision) == [(sec(7584.7), sec(7790.0)), (sec(8142.7), DUR)]
+        assert decision.markers[0].decided_by == ("chapters", "credits_text")
+        assert decision.reason == "credits: 2 sections from credit text (Directed by, Cast)"
+
+    def test_one_section_leaves_the_start_rules_alone(self):
+        # One reader answer is a start like today's: the rules for chapters and agreeing sources judge it.
+        candidates = [credits(S.CHAPTERS, 7700.0), text(7584.7, None, "Directed by")]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert spans(decision) == [(sec(7700.0), DUR)]
+        assert decision.reason == "chapters"
+
+    def test_reader_within_tolerance_of_the_decided_start_changes_nothing(self):
+        candidates = [credits(S.CHAPTERS, 7590.0), text(7584.7, None)]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert spans(decision) == [(sec(7590.0), DUR)]
+        assert not decision.reason.startswith("credits:")
+
+    def test_decided_start_inside_a_scene_is_dropped(self):
+        # The chapter starts in the mid-credits scene (8098.7 to 8142.7): the reader's sections stand alone.
+        candidates = [
+            credits(S.CHAPTERS, 8120.0),
+            text(7584.7, 7694.7),
+            text(7790.7, 8098.7),
+            text(8142.7, None),
+        ]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert spans(decision) == [(sec(7584.7), sec(7694.7)), (sec(7790.7), sec(8098.7)), (sec(8142.7), DUR)]
+
+    def test_decided_start_after_the_last_section_stays_as_its_own_span(self):
+        candidates = [
+            credits(S.CHAPTERS, 8100.0),
+            text(7584.7, 7694.7),
+            text(7790.7, 8098.7),
+        ]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert spans(decision) == [(sec(7584.7), sec(7694.7)), (sec(7790.7), sec(8098.7)), (sec(8100.0), DUR)]
+        assert decision.markers[-1].decided_by == ("chapters",)
+
+    def test_section_holding_the_decided_start_ends_where_the_reader_says(self):
+        candidates = [credits(S.CHAPTERS, 7590.0), text(7584.7, 7694.7), text(8142.7, None)]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert spans(decision) == [(sec(7590.0), sec(7694.7)), (sec(8142.7), DUR)]
+
+    def test_no_sections_keeps_the_decided_span(self):
+        candidates = [credits(S.CHAPTERS, 7700.0)]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert decision.markers == (Marker(T.CREDITS, sec(7700.0), DUR, ("chapters",)),)
+        assert decision.reason == "chapters"
+
+    def test_locked_answer_is_untouched(self):
+        locked = (Marker(T.CREDITS, sec(8000.0), sec(8100.0), ("user",), locked=True),)
+        candidates = [text(7584.7, 7694.7), text(8142.7, None)]
+
+        decision = decide(candidates, ctx(), {T.CREDITS: locked})[T.CREDITS]
+
+        assert decision.markers == locked
+        assert decision.reason == "locked by user"
+
+
+class TestRuleSevenAndSections:
+    def test_rule7_never_passes_a_text_section(self):
+        # Plex starts 9 minutes after the chapter, past the section the reader proved with words.
+        candidates = [
+            credits(S.CHAPTERS, 7500.0),
+            credits(S.SERVER_MARKERS, 8050.0, None, "plex-1"),
+            text(7790.7, None),
+        ]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert all(m.start_ms <= sec(7790.7) for m in decision.markers)
+        assert shortened_by(decision.reason) is None
+
+    def test_rule7_still_shortens_when_no_text_section_is_passed(self):
+        candidates = [credits(S.CHAPTERS, 7500.0), credits(S.SERVER_MARKERS, 7516.5, None, "plex-1")]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert decision.markers[0].start_ms == sec(7516.5)
+        assert shortened_by(decision.reason) == ("plex-1",)
+
+    def test_reasons_without_sections_still_parse(self):
+        assert took_start_from_text("sources agree: skipdb, credits_text; start from credit text")
+        assert shortened_by("chapters; start shortened to the server's own marker (plex-1)") == ("plex-1",)
+        assert not took_start_from_text(SECTIONS_REASON.format(n=2))
+        assert shortened_by(SECTIONS_REASON.format(n=2)) is None
+
+
+class TestAnswersWithoutWords:
+    def test_credit_text_without_words_is_a_start_not_a_section(self):
+        # Today's reader names no words: its start never moves an agreed chapter, and nothing becomes a section.
+        candidates = [credits(S.CHAPTERS, 7700.0), credits(S.SKIPDB, 7702.0), text(7584.7, None, "")]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert decision.markers[0].start_ms == sec(7700.0)
+        assert not decision.reason.startswith("credits:")
