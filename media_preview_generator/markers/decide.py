@@ -166,6 +166,7 @@ SHORTENED_NOTE = "shortened to the server's own marker"
 # carries none of their notes (:func:`shortened_by` and :func:`took_start_from_text` read None and False from it).
 SECTIONS_REASON = "credits: {n} sections from credit text"
 SECTIONS_WORDS_SHOWN = 3
+LATER_SECTIONS_REASON = "plus {n} later {sections} from server markers"
 # The reason of a type no source gave a candidate of (not even one failing sanity): nothing to go on.
 NO_EVIDENCE_REASON = "no evidence"
 _SHORTENED_RE = re.compile(r"; start shortened to the server's own marker(?: \(([^)]*)\))?$")
@@ -1508,6 +1509,48 @@ def _credit_sections(decision: TypeDecision, sane: list[Candidate], ctx: Decisio
     return replace(decision, markers=sane_spans, reason=reason)
 
 
+def _server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision:
+    """The credits answer with the best-ranked server's credits sections that start after its last span.
+
+    A server that splits the credits (Plex, Jellyfin) marks the credits that come back after a scene: the end cards
+    after a post-credits scene, the rest of a roll a scene cut in two. Measured on the sections truth set, 8 of 9 such
+    sections after the app's last span were credits. They are added as spans, each credited to that server; any that
+    would break :func:`spans_problem` (more than the type's ``max_spans``) is left out.
+
+    Args:
+        decision: A type's decision after the sections stage.
+        sane: The type's candidates as the rules read them.
+        ctx: The file's context.
+
+    Returns:
+        The decision with the later spans, or unchanged (not decided credits, locked, or no later section).
+    """
+    if decision.type is not MarkerType.CREDITS or decision.status is not DecisionStatus.DECIDED:
+        return decision
+    if _is_locked(decision):
+        return decision
+    servers = [c for c in sane if c.type is MarkerType.CREDITS and c.source in SERVER_SOURCES]
+    if not servers:
+        return decision
+    best = min(servers, key=_sort_key(ctx))
+    last_end = max(m.end_ms for m in decision.markers)
+    later = sorted(
+        (c for c in servers if (c.source, c.origin) == (best.source, best.origin)
+         and c.start_ms > last_end + _tolerance_ms(MarkerType.CREDITS)),
+        key=lambda c: c.start_ms,
+    )  # fmt: skip
+    spans = list(decision.markers)
+    for c in later:
+        span = Marker(MarkerType.CREDITS, c.start_ms, resolve_end_ms(c, ctx.duration_ms), decided_by=(c.source.value,))
+        if _marker_is_sane(span, ctx) and spans_problem(MarkerType.CREDITS, (*spans, span)) is None:
+            spans.append(span)
+    added = len(spans) - len(decision.markers)
+    if not added:
+        return decision
+    reason = LATER_SECTIONS_REASON.format(n=added, sections="section" if added == 1 else "sections")
+    return replace(decision, markers=tuple(spans), reason=f"{decision.reason}; {reason}")
+
+
 def _sections_with_decided(decided: Marker, sections: list[Candidate], ends: list[int]) -> list[Marker]:
     """Every section as a span, the decided span joined to the section it belongs to, in time order."""
     tol = _tolerance_ms(MarkerType.CREDITS)
@@ -1734,5 +1777,6 @@ def decide(
     for mtype, decision in out.items():
         if decision.status is DecisionStatus.DECIDED and not _is_locked(decision):
             shortened = _shorten_to_server_markers(decision, on_clock[mtype], type_contexts[mtype])
-            out[mtype] = _credit_sections(shortened, on_clock[mtype], type_contexts[mtype])
+            with_sections = _credit_sections(shortened, on_clock[mtype], type_contexts[mtype])
+            out[mtype] = _server_sections_after(with_sections, on_clock[mtype], type_contexts[mtype])
     return out

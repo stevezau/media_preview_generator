@@ -27,7 +27,7 @@ from media_preview_generator.markers.decide import (
     shortened_by,
     unusable_server_marker,
 )
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from media_preview_generator.markers.models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
 from tests.markers.fakes import SOURCE_ORDER
 
 T = MarkerType
@@ -2546,8 +2546,36 @@ def _ref_decide(cands, x, locked):
     if T.PREVIEW in decided and T.CREDITS in decided and _ref_overlap(decided[T.PREVIEW], decided[T.CREDITS]) > 10_000:
         if not decided[T.PREVIEW].locked:
             out[T.PREVIEW] = demote(out[T.PREVIEW], "preview overlaps credits")
-    # Rule 7 runs last, on what is still decided.
-    return {t: _ref_shorten(o, cands, x) if o.status is DecisionStatus.DECIDED else o for t, o in out.items()}
+    # Rule 7 runs on what is still decided, then the best-ranked server's later credits sections are added.
+    return {
+        t: _ref_later_sections(_ref_shorten(o, cands, x), cands, x) if o.status is DecisionStatus.DECIDED else o
+        for t, o in out.items()
+    }
+
+
+def _ref_later_sections(decision, cands, x):
+    """The best-ranked server's sane credits sections starting more than the tolerance after the last span."""
+    if decision.type is not T.CREDITS or decision.markers[0].locked:
+        return decision
+    servers = [c for c in cands if c.type is T.CREDITS and c.source in SERVER_SOURCES and _ref_is_sane(c, x)]
+    if not servers:
+        return decision
+    best = min(servers, key=lambda c: _ref_rank(c, x))
+    last_end = max(m.end_ms for m in decision.markers)
+    spans = list(decision.markers)
+    for c in sorted(servers, key=lambda c: c.start_ms):
+        if (c.source, c.origin) != (best.source, best.origin) or c.start_ms <= last_end + _ref_tolerance(T.CREDITS):
+            continue
+        span = Marker(T.CREDITS, c.start_ms, _ref_end(c, x.duration_ms), (c.source.value,))
+        if _ref_times_sane(Candidate(T.CREDITS, span.start_ms, span.end_ms, S.CHAPTERS), x) and (
+            spans_problem(T.CREDITS, (*spans, span)) is None
+        ):
+            spans.append(span)
+    added = len(spans) - len(decision.markers)
+    if not added:
+        return decision
+    note = f"plus {added} later {'section' if added == 1 else 'sections'} from server markers"
+    return TypeDecision(T.CREDITS, DecisionStatus.DECIDED, tuple(spans), None, f"{decision.reason}; {note}")
 
 
 _EVERY_REASON = (

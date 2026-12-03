@@ -211,6 +211,9 @@ Precise rules for that stage (calls made in this design, checked by the gate):
   Once the reader has read the file, the start rules see each server's first section, plus any later section that
   agrees with the reader's roll (the reader read credit words there, so that is agreement on the roll). A later
   section agreeing only with an online start is dropped.
+- **A server's later sections.** After the sections stage, the best-ranked server's credits sections that start after
+  the answer's last span are added, each credited to that server: end cards after a post-credits scene, the rest of a
+  roll a scene split. On the truth set 8 of 9 such sections were credits.
 
 New reason wording for the job log and Inspector names the sections and the words, for example "credits: 3 sections
 from credit text (Directed by, Cast)". Anything parsing reasons (`shortened_by`, `took_start_from_text`) is kept in

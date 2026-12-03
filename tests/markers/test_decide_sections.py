@@ -274,3 +274,32 @@ class TestARollWithoutWords:
 
         assert decision.status is DecisionStatus.DECIDED
         assert spans(decision) == [(sec(7792.0), sec(8098.7)), (sec(8142.7), DUR)]
+
+
+class TestServerSectionsAfter:
+    def test_a_servers_section_after_a_scene_follows_the_answer(self):
+        # Elemental: the roll is read through to 6024 s; Plex splits it at a scene (5631 to 5643 s).
+        candidates = [text(5508.0, 6024.0, "", roll=True)]
+        candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in [(5499.0, 5631.0), (5643.0, 6023.0)]]
+
+        decision = decide(candidates, ctx(duration=6100_000), {})[T.CREDITS]
+
+        assert spans(decision)[-1] == (sec(5643.0), sec(6023.0))
+        assert decision.markers[-1].decided_by == ("server_markers",)
+        assert decision.reason.endswith("; plus 1 later section from server markers")
+
+    def test_end_cards_after_a_post_credits_scene_run_to_the_end(self):
+        candidates = [text(7900.0, 8000.0, "Directed by", roll=True), credits(S.CHAPTERS, 7905.0)]
+        candidates += [credits(S.SERVER_MARKERS, a, b, "plex-1") for a, b in [(7902.0, 8005.0), (8100.0, None)]]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert spans(decision)[-1] == (sec(8100.0), DUR)
+
+    def test_without_a_later_server_section_nothing_is_added(self):
+        candidates = [text(7900.0, None, "Directed by", roll=True), credits(S.SERVER_MARKERS, 7902.0, None, "plex-1")]
+
+        decision = decide(candidates, ctx(), {})[T.CREDITS]
+
+        assert len(decision.markers) == 1
+        assert "later" not in decision.reason
