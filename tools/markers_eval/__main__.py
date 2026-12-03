@@ -18,6 +18,7 @@ from .data import evidence_dir, load_v3_results
 from .intros import SPEC_SEASON_STEP, SPEC_V3, DecodedEndPictures, reproduce, season_truth
 from .plex import export_sql
 from .report import DEFAULT_BASELINE, full_report
+from .sections_sample import DEFAULT_SEED, cmd_sections_sample, cmd_sections_sheets
 
 
 def _cache(args: argparse.Namespace) -> FingerprintCache:
@@ -258,6 +259,18 @@ def main(argv: list[str] | None = None) -> int:
     sections.add_argument("--plex-baseline", help=f"Plex's markers (default: evidence/{DEFAULT_BASELINE})")
     sections.add_argument("--json", help="write details with per-file verdicts (local-only: holds file paths)")
     sections.set_defaults(func=cmd_credits_sections)
+    pick = sub.add_parser(
+        "sections-sample", help="pick the files to label for the credits sections truth set (two read-only databases)"
+    )
+    pick.add_argument("--plex-db", required=True, help="a copy of Plex's com.plexapp.plugins.library.db")
+    pick.add_argument("--markers-db", required=True, help="a copy of the app's markers.db")
+    pick.add_argument("--out", required=True, help="the sample TSV to write (local-only: holds paths)")
+    pick.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    pick.set_defaults(func=cmd_sections_sample)
+    sheets = sub.add_parser("sections-sheets", help="one contact sheet per file of a sections-sample TSV")
+    sheets.add_argument("sample", help="the sample TSV")
+    sheets.add_argument("out_dir", help="where to write the sheets (local-only)")
+    sheets.set_defaults(func=cmd_sections_sheets)
     args = parser.parse_args(argv)
     return args.func(args)
 

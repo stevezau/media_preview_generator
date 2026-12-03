@@ -335,6 +335,20 @@ nice -n 19 python -m tools.markers_eval credits-sections --half dev|held [--deco
 `--json` also holds every file's spans and verdicts, so a later run can be compared file by file. It holds paths: keep
 it local.
 
+## `sections-sample` and `sections-sheets`: build the sections truth set
+
+```bash
+python -m tools.markers_eval sections-sample --plex-db PLEX.db --markers-db markers.db --out sample.tsv [--seed 449]
+python -m tools.markers_eval sections-sheets sample.tsv OUT_DIR
+```
+
+Both databases are copies of the live ones, opened read-only (`mode=ro`); never point this at the live files. The
+sample takes files both sources have credits for, in groups (a file lands in the first group that takes it, each group
+alternates `dev` and `held`): `plex_earlier_long` 40, `plex_earlier_short` 25, `plex_several` 40, `agree` 25 and
+`episodes_disagree` 20 (Accused (2020) and I Survived a Serial Killer first). The sheets show, per file, Plex's
+sections, the gaps and the app's start; label from them into `sections_truth.json` by frame check. The TSV and the
+sheets hold real paths and stay local.
+
 ## Rule J fixture
 
 ```bash
