@@ -84,6 +84,7 @@ DETECTOR_SOURCES = (
 # but never what a decode of a given command returns: :func:`decode_digest` leaves them out.
 RULE_FILES = (
     "markers/credits/rule_j.py",
+    "markers/credits/credit_words.py",
     "markers/credits/detector.py",
     "markers/decide.py",
     "markers/credits/cards.py",
@@ -679,6 +680,35 @@ class TextDetection:
     read_text: Callable[[np.ndarray], list[list[str]]] | None = None
 
 
+def cached_read_text(
+    read_text: Callable[[np.ndarray], list[list[str]]], root: Path, backend: Callable[[], str | None]
+) -> Callable[[np.ndarray], list[list[str]]]:
+    """``read_text`` with its answers kept on disk by the planes' bytes and the reading backend, so a rerun after a
+    rule change reads no card twice (the model is pinned in the detector's sources, which key the reader's answers).
+
+    Args:
+        read_text: The words on luma planes.
+        root: The harness cache folder (never under /data*).
+        backend: What reads the text right now.
+
+    Returns:
+        The same reader, cached.
+    """
+    folder = root / "read_text"
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def read(planes: np.ndarray) -> list[list[str]]:
+        digest = hashlib.sha256(str(planes.shape).encode() + str(backend()).encode() + planes.tobytes()).hexdigest()
+        cached = folder / f"{digest[:40]}.json"
+        if cached.exists():
+            return json.loads(cached.read_text())
+        lines = read_text(planes)
+        cached.write_text(json.dumps(lines))
+        return lines
+
+    return read
+
+
 def _detection_on(decode: str, gpu_device: str) -> TextDetection:
     """The app's own text box detector for this decode path.
 
@@ -852,7 +882,8 @@ def run_credits_text(
         decodes = DecodeCache(cache_root, digest=decode_digest(), backend=detection.backend)
         cache = CreditsTextCache(
             cache_root, ffmpeg=ffmpeg, decode=decode, gpu_device=gpu_device, detect_boxes=detect_boxes,
-            backend=detection.backend, probe=probes.probe, decodes=decodes, read_text=detection.read_text,
+            backend=detection.backend, probe=probes.probe, decodes=decodes,
+            read_text=cached_read_text(detection.read_text, cache_root, detection.backend),
         )  # fmt: skip
         summary: dict = {"decode": decode, "detector_version": CREDITS_TEXT_VERSION,
                          "detector_digest": cache.detector_digest, "decode_digest": decodes.digest,

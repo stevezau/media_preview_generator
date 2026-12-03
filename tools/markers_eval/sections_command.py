@@ -25,6 +25,7 @@ from .credits_text import (
     CreditsTextCache,
     _decided,
     _detection_on,
+    cached_read_text,
     decode_digest,
     on_disk,
     reader_candidates,
@@ -169,7 +170,8 @@ def measure_credits_sections(
         decodes = DecodeCache(cache_root, digest=decode_digest(), backend=detection.backend)
         cache = CreditsTextCache(
             cache_root, ffmpeg=ffmpeg, decode=decode, gpu_device=gpu_device, detect_boxes=detection.detect_boxes,
-            backend=detection.backend, probe=probes.probe, decodes=decodes, read_text=detection.read_text,
+            backend=detection.backend, probe=probes.probe, decodes=decodes,
+            read_text=cached_read_text(detection.read_text, cache_root, detection.backend),
         )  # fmt: skip
         summary = run_credits_sections(
             truth, half=half, cache=cache, baseline=load_baseline(baseline_path), probe=probes.probe
