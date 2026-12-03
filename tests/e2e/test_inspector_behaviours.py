@@ -404,7 +404,7 @@ class TestAdjustEditing:
         expect(save).to_have_text("Save and send to your servers")
         assert api.saves == []
 
-    def test_editor_keeps_untouched_credits_spans(self, authed_page: Page, app_url: str) -> None:
+    def test_editor_lists_and_keeps_every_credits_section(self, authed_page: Page, app_url: str) -> None:
         file, item = fx.checked_episode()
         item["decisions"]["credits"]["markers"] = [
             fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
@@ -414,7 +414,11 @@ class TestAdjustEditing:
         _open(authed_page, app_url, fx.EPISODE)
         authed_page.locator("#inspAdjust").click()
 
-        expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-rest")).to_contain_text("kept as they are")
+        expect(authed_page.locator("[data-adjust='credits'] .insp-sec")).to_have_count(2)
+        expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-rest")).to_have_count(0)
+        expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text(
+            "24:59 → 25:40, 26:00 → end of file"
+        )
         start = authed_page.locator("[data-edge='intro-start'] input")
         start.fill("2:50")
         start.press("Enter")
@@ -426,9 +430,127 @@ class TestAdjustEditing:
                 "markers": [
                     {"type": "intro", "start_ms": 170_000, "end_ms": 179_000},
                     {"type": "credits", "start_ms": 1_499_000, "end_ms": 1_540_000},
-                    {"type": "credits", "start_ms": 1_560_000, "end_ms": fx.EPISODE_MS},
+                    {"type": "credits", "start_ms": 1_560_000, "end_ms": None},
                 ],
             }
+        ]
+
+    def test_add_a_credits_section(self, authed_page: Page, app_url: str) -> None:
+        api = fx.install(authed_page)
+        _open(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+        add = authed_page.locator("#inspAddSection")
+        expect(add).to_have_text("Add a credits section")
+        # The only section runs to the end of the file, so nothing can come after it yet.
+        expect(add).to_be_disabled()
+        authed_page.locator("#inspToEnd-credits").uncheck()
+        end = authed_page.locator("[data-edge='credits-end'] input")
+        end.fill("26:00")
+        end.press("Enter")
+        expect(add).to_be_enabled()
+        add.click()
+
+        # Ten seconds after the last section ends, thirty seconds long.
+        expect(authed_page.locator("[data-adjust='credits'] .insp-sec")).to_have_count(2)
+        expect(authed_page.locator("[aria-label='Credits section 2 start time']")).to_have_value("26:10")
+        expect(authed_page.locator("[aria-label='Credits section 2 end time']")).to_have_value("26:40")
+        expect(authed_page.locator(".insp-sec.is-selected")).to_have_attribute("data-section", "2")
+        with authed_page.expect_response(_is_save):
+            authed_page.locator("#inspAdjustSave").click()
+        assert api.saves == [
+            {
+                "path": fx.EPISODE,
+                "markers": [
+                    {"type": "intro", "start_ms": 165_000, "end_ms": 179_000},
+                    {"type": "credits", "start_ms": 1_499_000, "end_ms": 1_560_000},
+                    {"type": "credits", "start_ms": 1_570_000, "end_ms": 1_600_000},
+                ],
+            }
+        ]
+
+    def test_remove_a_credits_section(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
+            fx.marker("credits", 1_560_000, fx.EPISODE_MS, ["credits_text"]),
+        ]
+        api = fx.install(authed_page, _api_with(file, item))
+        _open(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+
+        authed_page.get_by_role("button", name="Remove credits section 1").click()
+        expect(authed_page.locator("[data-adjust='credits'] .insp-sec")).to_have_count(1)
+        expect(authed_page.locator("[aria-label='Credits section 1 start time']")).to_have_value("26:00")
+        # The last section left cannot be removed.
+        expect(authed_page.get_by_role("button", name="Remove credits section 1")).to_be_disabled()
+        with authed_page.expect_response(_is_save):
+            authed_page.locator("#inspAdjustSave").click()
+        assert api.saves == [
+            {
+                "path": fx.EPISODE,
+                "markers": [
+                    {"type": "intro", "start_ms": 165_000, "end_ms": 179_000},
+                    {"type": "credits", "start_ms": 1_560_000, "end_ms": None},
+                ],
+            }
+        ]
+
+    def test_overlapping_sections_cant_save(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
+            fx.marker("credits", 1_560_000, 1_600_000, ["credits_text"]),
+        ]
+        api = fx.install(authed_page, _api_with(file, item))
+        _open(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+        save = authed_page.locator("#inspAdjustSave")
+        expect(save).to_be_enabled()
+
+        start = authed_page.locator("[aria-label='Credits section 2 start time']")
+        start.fill("25:00")
+        start.press("Enter")
+        expect(authed_page.locator("#inspAdjustPanel .insp-adjust-problem")).to_have_text(
+            "Couldn't save the markers: credits sections overlap"
+        )
+        expect(save).to_be_disabled()
+        assert api.saves == []
+
+        start = authed_page.locator("[aria-label='Credits section 2 start time']")
+        start.fill("25:40")
+        start.press("Enter")
+        expect(save).to_be_enabled()
+        with authed_page.expect_response(_is_save):
+            save.click()
+        assert api.saves[0]["markers"][1:] == [
+            {"type": "credits", "start_ms": 1_499_000, "end_ms": 1_540_000},
+            {"type": "credits", "start_ms": 1_540_000, "end_ms": 1_600_000},
+        ]
+
+    def test_only_the_last_section_can_run_to_the_end(self, authed_page: Page, app_url: str) -> None:
+        file, item = fx.checked_episode()
+        item["decisions"]["credits"]["markers"] = [
+            fx.marker("credits", 1_499_000, 1_540_000, ["chapters"]),
+            fx.marker("credits", 1_560_000, 1_600_000, ["credits_text"]),
+        ]
+        api = fx.install(authed_page, _api_with(file, item))
+        _open(authed_page, app_url, fx.EPISODE)
+        authed_page.locator("#inspAdjust").click()
+
+        switch = authed_page.locator("#inspToEnd-credits")
+        expect(switch).to_have_count(1)
+        expect(authed_page.locator(".insp-sec[data-section='2'] #inspToEnd-credits")).to_have_count(1)
+        expect(authed_page.locator(".insp-sec[data-section='1'] .insp-toend")).to_have_count(0)
+        switch.check()
+        expect(authed_page.locator("[aria-label='Credits section 2 end time']")).to_have_count(0)
+        expect(authed_page.locator("[data-adjust='credits'] .insp-adjust-range")).to_have_text(
+            "24:59 → 25:40, 26:00 → end of file"
+        )
+        with authed_page.expect_response(_is_save):
+            authed_page.locator("#inspAdjustSave").click()
+        assert api.saves[0]["markers"][1:] == [
+            {"type": "credits", "start_ms": 1_499_000, "end_ms": 1_540_000},
+            {"type": "credits", "start_ms": 1_560_000, "end_ms": None},
         ]
 
     def test_a_recap_jellyfin_shows_is_edited_and_sent(self, authed_page: Page, app_url: str) -> None:
