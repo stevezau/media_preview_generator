@@ -1,65 +1,62 @@
 # Lab servers on `storage`
 
-Throwaway Plex, Emby and Jellyfin servers (plus a few app instances) used for proofs during
-development, kept between sessions because Plex's claim and each server's library setup take
-time to rebuild. `docs/design/` is excluded from the site build, so this page never ships.
+Throwaway Plex, Emby and Jellyfin servers on `storage`, used for proofs during development. Never prove
+server behaviour on the production Plex on `plex`. `docs/design/` is excluded from the site build, so this
+page never ships.
 
-All state lives in named Docker volumes (`mlab_*`), so a container can be removed and recreated
-without losing its config — but see the warning below before doing that.
+## Current state (2026-12-03)
 
-## Containers (2026-10-10)
+The long-lived lab is gone: no `mlab-*` containers and no `mlab_*` volumes are left on `storage`, so the
+claimed lab Plex, the plugin installs and the "Open Films" libraries no longer exist. Only the empty
+`mlab` Docker network remains. To see what the old lab had (containers, ports, volumes), read this file
+before commit 75ef6e55: `git show 75ef6e55:docs/design/lab-servers.md`.
 
-Every container's name starts `mlab-`. Ports bind to `127.0.0.1` only.
+Build what a proof needs, then remove it. Name every container `lab-<purpose>` so it is easy to find and
+clean up.
 
-| Container | Image | Host -> container port | Volumes | Notes |
-|---|---|---|---|---|
-| `mlab-plex` | `plexinc/pms-docker:latest` | 32402 -> 32400 | `mlab_plex_config`, `mlab_plex_transcode` | Claimed lab Plex |
-| `mlab-emby` | `emby/embyserver:4.10.0.40` | 18096 -> 8096 | `mlab_emby_config` | Lab Emby, with the Media Preview Bridge plugin and an "Open Films" library |
-| `mlab-emby49` | `emby/embyserver:4.9.1.90` | 18099 -> 8096 | `mlab_emby49_config` | Older Emby, for version checks |
-| `mlab-jellyfin` | `jellyfin/jellyfin:10.11` | 18097 -> 8096 | `mlab_jf_config`, `mlab_jf_cache` | Lab Jellyfin 10.11, with the plugin and "Open Films" |
-| `mlab-jf12` | `jellyfin/jellyfin:12.0` | 18098 -> 8096 | `mlab_jf12_config`, `mlab_jf12_cache` | Jellyfin 12 with the 12.x plugin; its libraries are the real library `:ro`, no "Open Films" |
-| `mlab-app` | `plex-previews:captions` | 18080 -> 8080 | `mlab_app_config_captions`, `mlab_plex_config` (at `/plexcfg`) | The app, wired to the servers above |
-| `mlab-app-remote` | `plex-previews:final-dd911c0` | 18081 -> 8080 | `mlab_app_remote_config`, `mlab_app_remote_plexcfg` | App with no access to `mlab-plex`'s config, so it reaches Plex through `mlab-plex-agent` |
-| `mlab-plex-agent` | `plex-marker-agent:release-check` | 19494 -> 9494 | `mlab_plex_config` (at `/plexcfg`) | The Plex marker agent, next to `mlab-plex`'s config |
-| `mlab-plex-nopass` | `plexinc/pms-docker:latest` | 32403 -> 32400 | `mlab_plex_nopass_config`, `mlab_plex_nopass_transcode` | Unclaimed Plex (no Plex Pass), for Setup Health's Plex Pass checks. Stopped |
-| `mlab-plex-nopass-proxy` | `nginx:alpine` | shares `mlab-plex-nopass`'s network, listens on 32499 | none | Strips `X-Plex-Token` so tokened requests reach the unclaimed Plex. Stopped |
-| `mlab-app-health` | `plex-previews:phase4-lab` | 18082 -> 8080 | `mlab_app_health_config`, `mlab_plex_nopass_config` (at `/plexnp`), `mlab_p4h_plexcopy` | Setup Health's "database not on this machine" case. Stopped |
-| `mlab-site-app` | `plex-previews:site-lab` | 18083 -> 8080 | `mlab_site_app_config`, `mlab_plex_config` (at `/plexcfg`) | Generated the docs-site screenshots and benchmark. Stopped |
+## Building a throwaway server
 
-For a one-off proof, start a new app container (name it `mlab-<purpose>-<date>`) with its own new
-config volume, and remove it and its volume when the proof is done. Real-library mounts are `:ro`.
+- **Ports:** bind to `127.0.0.1` only. Avoid 8096, 8097 and 32401, which `tests/integration` uses.
+- **Media:** mount single season or movie folders from `/data_16tb*` with `:ro`. Never write under
+  `/data*`. For Emby BIFs or Jellyfin trickplay next to the video, use a writable copy of a sample film
+  under `/home/data/lab-media/`.
+- **Plex:** `plexinc/pms-docker:latest` answers API calls unclaimed, but only for requests that come from
+  its own network namespace. Anything that needs Plex Pass (marker settings, serving markers) needs a
+  claim: ask the owner for a https://plex.tv/claim token, `POST /myplex/claim?token=...`, and remove the
+  server from their account when done.
+- **Jellyfin and Emby:** finish the first-run wizard through the API (`/Startup/Configuration`,
+  `/Startup/User`, `/Startup/Complete`), sign in with `/Users/AuthenticateByName`, and add libraries with
+  `POST /Library/VirtualFolders`.
+- **Plugins:** build in `mcr.microsoft.com/dotnet/sdk:9.0`. Emby needs reference DLLs copied from the
+  running server's `/system/`.
+- **App under test:** run the image being proved (for example `stevezzau/media_preview_generator:dev`)
+  with a new config volume of its own.
 
-## Media
+## Reaching an unclaimed Plex from another container
 
-- **Open Films** (`/home/data/lab-media/open-films`, also at `/home/data/mlab-openfilms/Movies`):
-  sample films that `mlab-plex`, `mlab-emby` and `mlab-jellyfin` have as a library. It is the only
-  writable media in the lab, so Emby BIFs and Jellyfin trickplay can be written next to the videos.
-- **Real library** (`/data_16tb*`): always mounted `:ro`, used for Intro & Credits on real episodes.
-- **Docs-site screenshots:** `docs/design/site-redesign-lab/lab_setup.py` and `tests/e2e/snapshots/` drive
-  `mlab-site-app` against the Open Films library.
-- The synthetic clips (`docs/design/intro-credits/evidence/lab/synth/`) and the lab scripts
-  (`up.sh`, `app.sh`, `phase*`) were removed in #378. `mlab-app`, `mlab-app-remote` and
-  `mlab-app-health` still bind-mount the old synth paths, so starting them makes Docker create empty
-  root-owned folders there; delete those afterwards. To read an old script:
-  `git show b758a022^:docs/design/intro-credits/evidence/lab/<file>`.
+Run nginx in Plex's network namespace (`--network container:lab-plex`) so its requests count as local,
+and have it drop `X-Plex-Token` before passing them on. Without both, unclaimed Plex returns 401.
 
-## Tokens
-
-Each app's server keys and tokens live in its own `settings.json` (for example in the
-`mlab_app_config_captions` and `mlab_app_config` volumes). Read them from a read-only mount, e.g.
-`docker run --rm -v mlab_app_config:/c:ro alpine cat /c/settings.json`, inside a script. Never
-print a token or copy one into a commit, a doc, or chat output.
-
-## Starting and stopping
-
-```bash
-# Stop, keep volumes.
-docker stop mlab-plex mlab-emby mlab-emby49 mlab-jellyfin mlab-jf12 mlab-app mlab-app-remote mlab-plex-agent
-
-# Start again. The Setup Health extras: mlab-plex-nopass before mlab-plex-nopass-proxy (shared network).
-docker start mlab-plex mlab-emby mlab-emby49 mlab-jellyfin mlab-jf12 mlab-app mlab-app-remote mlab-plex-agent
+```nginx
+server {
+    listen 32499;
+    location / {
+        proxy_set_header X-Plex-Token "";
+        proxy_pass http://127.0.0.1:32400;
+    }
+}
 ```
 
-**Never `docker rm -v` these containers or remove their volumes.** The named volumes hold a
-claimed Plex server and each server's library and plugin setup. Several containers share
-`mlab_plex_config`, so check what shares a volume before replacing a container.
+## HTTPS proofs
+
+To prove certificate handling (#471), put the same nginx in front with `listen ... ssl` and a
+self-signed certificate made with `openssl req -x509` whose name covers only a hostname (for example
+`plex.home`). Connecting by IP then fails verification, and connecting by that name with
+`REQUESTS_CA_BUNDLE` pointing at the certificate passes. When nginx proxies to another container by name
+through a variable in `proxy_pass`, it needs `resolver 127.0.0.11;` (Docker's DNS), or it returns 502.
+
+## Cleaning up
+
+Remove the containers and their volumes when the proof is done (`docker run --rm`, or `docker rm -v`).
+Files written as root inside a bind mount can only be removed through a container, for example
+`docker run --rm -v <dir>:/d alpine rm -rf /d/<name>`. Never remove anything under `/data*`.
