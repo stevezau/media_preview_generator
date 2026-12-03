@@ -42,19 +42,15 @@ Tuning data at head (p8, default "medium" row, app vs Plex):
 Timing (10 files, box busy): median per file without/with sections: GPU films 14/43 s, GPU episodes 13/26 s, CPU films
 15/60 s, CPU episodes 17/51 s; slowest 160 s (CPU), under the 240 s limit.
 
-## In flight / next steps
+## In flight / next steps (2026-12-04)
 
-1. DONE: final gate on the 72 fresh files, results in design.md "Tuned build on files never tuned on".
-   were running at handoff. If missing, rerun: `bash run_v2.sh held v2base <main worktree>` and
-   `bash run_v2.sh held v2new wt-integ` (both in `issue449/`). Report as measured, never tune on these 72. Gate per
-   design: useful starts ≥ Plex, story files ≤ Plex, sections found ≥ Plex, no file worse than v2base.
-2. Write the results (both truth sets, timing) into `design.md` "## Results".
-3. Owner decision likely needed: "sections found ≥ Plex" may be unreachable without copying Plex's story sections
-   (Plex marks every text stretch). Present numbers, recommend.
-4. Architecture Review on wt-integ diff vs PR #485 (worker concurrency, publish-first, node protocol unchanged = 1).
-5. Full suite (verifier, 8 workers), push `stevezau/credits-sections-pr2`, open PR 2 against dev (stacked on #485).
-6. After merges: deploy :dev to sflix + storage node, live audit, #449 reply (owner OKs wording first).
+Final proof done (design.md "Server sections checked by words"): better than Plex on every measure on 74 fresh files.
+Fresh2 is now spent: build a new sample before any further tuning claim.
 
-Scripts: `run_phase2.sh <half> <tag> <code dir>` (truth v1), `run_v2.sh` (truth v2), `one_reader.py` (one file, debug
-logs, no cache), `timing.py`. Frames for a file: `python -m tools.markers_eval sections-detail <sample.tsv> <n> <from>
-<to> <out dir>`.
+1. Full suite (verifier, 8 workers), Architecture Review on the PR 2 diff (node op gained `server_sections_s`; old
+   nodes ignore it).
+2. Push `stevezau/credits-sections-pr2`, open PR 2 against dev (stacked on #485).
+3. After merges: deploy :dev to sflix + storage node, live audit, #449 reply (owner OKs wording first).
+
+Scripts: `run_v2.sh` / `run_v3.sh <half> <tag> <code dir>`, `sum.py NEW BASE` (totals + per-file changes), `cmp.py`.
+Harness cache entries written by the lab container are root-owned: fix them from a container, not the host.

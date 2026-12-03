@@ -351,3 +351,33 @@ Reader time per file with the sections step (10 files, box busy), median: GPU fi
 26 s (13 s), CPU films 60 s (15 s), CPU episodes 51 s (17 s); slowest 160 s, under the 240 s limit.
 
 Truth bias: strips start at min(Plex, app) minus a margin, so credits before both answers are invisible to the truth.
+
+### Server sections checked by words (2026-12-04)
+
+Learned from how Plex finds credits: it marks every stretch of end text, so it finds name-only sections but also marks
+story. The reader now reads each part of a server's credits sections that its own sections don't cover (every 3 s, up
+to 20 frames, 60 s for all of them) and keeps a part only when its words prove credits, from its first role or billing
+card to its last card. A part going on from a reader section joins it when most of its frames are credit cards.
+
+Final proof on 74 fresh files never tuned on (truth v3 held, `fresh2_*`), default setting, app / Plex:
+
+| | Films | Episodes |
+|---|---|---|
+| Useful starts | 22 / 18 | 38 / 16 |
+| Files that skip story | 3 / 8 | 3 / 21 |
+| Credits sections found | 37 / 36 | 45 / 39 |
+
+Better than Plex on every measure. Against PR #485's code on the same files: 15 better, 4 worse (Ever After and
+Gilgo Beach: a 5 s story section from the reader; The Simpsons S23: a found section counted as story, under half inside
+the truth's 4.7 s; Rocky Horror: start 15 s early on a cast card, one more section found). Not tuned on.
+
+Tuning files (222, truth v3 dev, after four truth starts corrected from frames: Spider-Man, Mission Raniganj,
+Jordan Jensen, The Good Wife): films useful 50 and 27 vs Plex 36 and 19, sections found 79 and 35 vs 80 and 36, story
+files 3 and 1 vs 18 and 7; episodes useful 72 and 36 vs 40 and 16, found 86 and 43 vs 86 and 40, story 7 and 2 vs 38
+and 19. Films Plex finds one more section in: I Can Only Imagine 2 (the end title card), Ikkis (actor names beside the
+real soldiers' photos), Theres Still Tomorrow (a 3 s director card between an epilogue and a dedication).
+
+Time: the server-section check took a median 11.6 s on the 55 fresh files that had a part to read, at most 52 s.
+
+Tried and dropped: a title card from the file name proving a section (show titles appear inside episodes, OCR splits
+titles: 3 files worse, the target not found).
