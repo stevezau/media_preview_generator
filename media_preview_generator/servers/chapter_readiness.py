@@ -27,16 +27,21 @@ def chapter_readiness_section(
     if server_config is None or server_config.output.get("chapter_thumbnails") is not True:
         return None
 
+    from ..markers.publishers.base import Capability
     from .plex_chapters import chapter_capability
 
+    # Refusals a different Plex database choice can fix. A Plex version, schema or node update can't be fixed there.
+    database_choice_fixes = {Capability.NEEDS_LOCAL_DB, Capability.MISCONFIGURED, Capability.AGENT_UNAVAILABLE}
     try:
         capability = chapter_capability(server, server_config)
         ready = capability.ready
         reason = capability.message
+        offer_database_choice = capability.state in database_choice_fixes
     except Exception as exc:
         logger.debug("Chapter readiness probe failed for {} ({})", server.id, type(exc).__name__)
         ready = False
         reason = "Couldn't check chapter thumbnails. Check the Plex connection, then check Setup Health again."
+        offer_database_choice = False
 
     registration: dict[str, Any] = {
         "id": "chapter_registration",
@@ -56,7 +61,7 @@ def chapter_readiness_section(
         "actions": {},
         "meta": {},
     }
-    if not ready:
+    if offer_database_choice:
         registration["note"] = {
             "text": (
                 "The Plex database node is shared by chapter thumbnails and Intro & Credits. "
