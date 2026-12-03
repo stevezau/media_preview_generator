@@ -1,0 +1,99 @@
+"""Credit words: the OCR lines of the #449 experiment's 29 hand-labelled windows (15 credits the app missed, 14 story
+text Plex marked), text only, tell credits from story."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from media_preview_generator.markers.credits import credit_words
+from media_preview_generator.markers.credits.cards import CardKind, card_kind
+
+WINDOWS = json.loads((Path(__file__).parent / "fixtures" / "credit_cards.json").read_text())
+
+
+def _kinds(window: list[list[str]]) -> list[CardKind]:
+    return [card_kind(lines) for lines in window]
+
+
+class TestWindows:
+    def test_every_credit_window_has_a_credit_card(self) -> None:
+        missed = [wid for wid, cards in WINDOWS["credits"].items() if CardKind.CREDIT not in _kinds(cards)]
+
+        assert missed == []
+
+    def test_no_story_window_has_a_credit_card(self) -> None:
+        wrong = [wid for wid, cards in WINDOWS["story"].items() if CardKind.CREDIT in _kinds(cards)]
+
+        assert wrong == []
+
+    def test_the_misread_spanish_card_needs_the_fuzzy_match(self) -> None:
+        cards = [lines for lines in sum(WINDOWS["credits"].values(), []) if "DIREGCIÓN" in lines]
+        assert cards
+
+        assert credit_words.has_role(cards[0])
+
+
+class TestRoles:
+    def test_one_edit_only_for_long_words(self) -> None:
+        assert not credit_words.has_role(["cost"])
+        assert credit_words.has_role(["cast"])
+        assert credit_words.has_role(["Cinematograpby"])
+        assert not credit_words.has_role(["Cinemategrephy"])
+        assert not credit_words.has_role(["Prodacor"])
+
+    def test_phrases_match_as_consecutive_words(self) -> None:
+        assert credit_words.roles_in(["DIRECTED BY", "Jane Doe"]) == ("directed by",)
+        assert credit_words.roles_in(["by", "Directed"]) == ()
+
+    def test_accents_are_optional(self) -> None:
+        assert credit_words.has_role(["DIRECCION"])
+        assert credit_words.has_role(["Dirección"])
+
+    def test_present_day_is_not_a_role(self) -> None:
+        assert not credit_words.has_role(["PRESENT DAY"])
+
+    def test_only_whole_words_count(self) -> None:
+        assert not credit_words.has_role(["Forecast"])
+        assert not credit_words.has_role(["Castle Black"])
+
+
+class TestNames:
+    @pytest.mark.parametrize(
+        ("lines", "count"),
+        [
+            (["Chris Evans", "Scarlett Johansson"], 2),
+            (["CHRIS EVANS", "SCARLETT JOHANSSON", "Anthony Mackie"], 3),
+            (["for Glenn McQueen", "1960 - 2002"], 0),
+            (["Chief Of Police"], 1),
+            (["JUNIOR | QUARTERBACK", "National Reconnaissance Office, 2019-21"], 0),
+            (["Madonna"], 0),
+            (["A Very Long Name With Five Words"], 0),
+            (["Aaaaaaaaaaaaaaaaaa Bbbbbbbbbbbbbbbbbbb Ccccccccccc"], 0),
+        ],
+    )
+    def test_name_lines_are_two_to_four_capitalised_words(self, lines: list[str], count: int) -> None:
+        assert credit_words.name_lines(lines) == count
+
+
+class TestCardKind:
+    def test_epilogue_sentence_is_prose(self) -> None:
+        lines = ["Robert Hanssen is now serving a life sentence", "in a federal prison."]
+
+        assert card_kind(lines) is CardKind.PROSE
+
+    def test_a_role_makes_a_credit_card(self) -> None:
+        assert card_kind(["Directed by", "Jane Doe"]) is CardKind.CREDIT
+
+    def test_two_names_make_a_credit_card(self) -> None:
+        assert card_kind(["Chris Evans", "Scarlett Johansson"]) is CardKind.CREDIT
+
+    def test_one_name_is_something_else(self) -> None:
+        assert card_kind(["Glenn McQueen"]) is CardKind.OTHER
+
+    def test_prose_wins_over_a_role(self) -> None:
+        lines = ["The producers would like to thank the people of the town for their kindness."]
+
+        assert card_kind(lines) is CardKind.PROSE
