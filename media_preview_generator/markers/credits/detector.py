@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import math
 import os
 import time
 from collections.abc import Callable, Sequence
@@ -36,7 +37,7 @@ from ..job_log import clock
 from ..models import Candidate, FileIdentity, MarkerType, Source
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
-from . import cards, frames, rule_j
+from . import cards, credit_words, frames, rule_j
 from .textdet_helper import TextDetCancelledError, TextDetShuttingDownError, TextDetUnavailableError, get_textdet_pool
 
 if TYPE_CHECKING:
@@ -65,7 +66,10 @@ if TYPE_CHECKING:
 # Reading on before the tail step by step while the run still starts too close to the first row read is not a version:
 # no answer that was found moves. A "nothing found" stored before it is asked again once instead, and only where a
 # step after the first can be read (:func:`credits_text_due`).
-CREDITS_TEXT_VERSION = 9
+# Version 10 answers with every credits section, not only the roll (:func:`_sections`): the part of the tail before the
+# roll is read at ``SECTION_FPS``, stretches of text split by scenes (``rule_j.stretches``) are read for credit words
+# (``credit_words``), and each stretch with a role or name cards is a section starting at its first credit card.
+CREDITS_TEXT_VERSION = 10
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic (what it has always been, so nothing is decoded again
 # on upgrade) and CREDITS_TEXT_VERSION + window seconds * this for a window the user chose. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
@@ -107,7 +111,23 @@ SMALL_TEXT_MAX_HEIGHT_PX = 15
 # leave a start on court footage whose small print boxes four and five a frame, 68 s early; 6 and 8 give every file the
 # same verdict, but 8 starts one 241 s later.
 DENSE_BOXES = rule_j.RULE_J.dense * RETRY_SCALE
+# A scene (lit frames without text) of this many seconds splits one credits section from the next (a mid-credits
+# scene); a shorter one is a cut inside the same cards. Dev-tuned.
+SCENE_MIN_S = 12.0
+# Frames read for words in each stretch of text: its first, middle and last text frame, stopping once the section is
+# proven.
+SECTION_READS = 3
+# A stretch with no role on any card is still a section when this many of its read frames hold name cards.
+SECTION_NAME_CARDS = 2
+# The part of the tail before the roll is read at this many frames a second (Plex's rate), because keyframes can lie
+# 10 s apart and miss a short run of cards.
+SECTION_FPS = 0.5
+# Words kept per section for the job log.
+SECTION_WORDS = 3
+# The roll's start may sit this much after its stretch's first text frame (the fade in before it).
+ROLL_LEAD_S = 5.0
 READING_PHASE = "Reading the credits…"
+READING_SECTIONS_PHASE = "Finding the credits sections…"
 REFINING_PHASE = "Refining the credits start…"
 REFINING_END_PHASE = "Finding where the credits end…"
 READING_CARD_PHASE = "Reading the card the credits start on…"
@@ -157,6 +177,9 @@ class CreditsTextResult:
             ``key_rows``'.
         prose_start_s: Where rule J started the roll when the cards there read as prose and the start moved past them
             (:func:`_past_prose`); None when it didn't move.
+        sections: Every credits section of the ending, word-verified (:func:`_sections`), in time order; empty when
+            nothing was read for words (no card reading, no roll, or a failed reading). ``start_s`` and ``end_s`` are
+            the section holding the roll.
     """
 
     start_s: float | None
@@ -168,6 +191,23 @@ class CreditsTextResult:
     scale: int = 1
     run_rows: tuple[rule_j.Row, ...] = ()
     prose_start_s: float | None = None
+    sections: tuple[Section, ...] = ()
+
+
+@dataclass(frozen=True)
+class Section:
+    """One credits section: a stretch of credit cards (and the roll), between scenes.
+
+    Attributes:
+        start_s: Its first credit card.
+        end_s: Where it ends, or None: it runs to the end of the file.
+        words: Up to ``SECTION_WORDS`` roles or names read on its cards (the job log says what proved it); empty for
+            the section holding the roll when its cards read no words (the roll is kept anyway).
+    """
+
+    start_s: float
+    end_s: float | None
+    words: tuple[str, ...] = ()
 
 
 def find_credits(
@@ -321,7 +361,7 @@ def find_credits(
     if read_text is None or found.start_s is None:
         return found
     try:
-        return _past_prose(path, found, decode=decode, read_text=read_text, show=show)
+        found = _past_prose(path, found, decode=decode, read_text=read_text, show=show)
     except (frames.GpuDecodeError, TextDetShuttingDownError):
         # As at 640x360: a GPU failure is the worker's CPU rerun of the file, and the app stopping is no answer.
         raise
@@ -330,6 +370,14 @@ def find_credits(
         # where the roll's frames put it, rather than losing the answer or reading the file again every day.
         logger.warning("Kept the credits start of {} at {:.1f} s: reading the card there failed: {}",
                        os.path.basename(path), found.start_s, exc)  # fmt: skip
+    try:
+        return _sections(path, found, decode=decode, read_text=read_text, show=show, tail_start_s=tail_start,
+                         earliest_start_s=earliest_start_s)  # fmt: skip
+    except (frames.GpuDecodeError, TextDetShuttingDownError):
+        raise
+    except (frames.FrameDecodeError, TextDetUnavailableError) as exc:
+        # The roll's answer stands without its sections, rather than being lost or read again every day.
+        logger.warning("Kept the credits of {} without sections: reading them failed: {}", os.path.basename(path), exc)
         return found
 
 
@@ -708,6 +756,226 @@ def _past_prose(
         return found
     logger.debug("{}: the credits start at {:.1f} s is on prose cards; moved to {:.1f} s", name, start, moved)
     return dataclasses.replace(found, start_s=moved, prose_start_s=start)
+
+
+def _reading_args(decode: dict[str, Any]) -> dict[str, Any]:
+    """The arguments of a decode that :func:`frames.read_text_at` takes too."""
+    keys = ("ffmpeg", "gpu", "gpu_device_path", "cancel_check", "start_time_s", "download_format", "pause_check",
+            "ffmpeg_threads", "progress_callback")  # fmt: skip
+    return {key: decode[key] for key in keys}
+
+
+def _dense_rows(path: str, from_s: float, to_s: float, decode: dict[str, Any]) -> tuple[rule_j.Row, ...]:
+    """The frames from ``from_s`` to ``to_s`` at ``SECTION_FPS`` and 320x180: the tail before the roll, read denser than
+    the keyframes so a short run of cards isn't missed. The worker's device, cancel, pause and time limit are the other
+    decodes' (``decode`` is :func:`find_credits`' argument set).
+
+    Args:
+        path: The media file.
+        from_s: The first second read.
+        to_s: Where reading stops (the roll's start).
+        decode: :func:`find_credits`' decode arguments.
+
+    Returns:
+        The rows, boxes as detected (overlays not yet left out); none when the window is empty.
+    """
+    if to_s <= from_s:
+        return ()
+    rows = frames.decode_rows(path, **decode, start_s=from_s, length_s=to_s - from_s, keyframes_only=False,
+                              fps=SECTION_FPS, scale=1)  # fmt: skip
+    return tuple(rows)
+
+
+@dataclass(frozen=True)
+class _Proof:
+    """What a stretch's read frames showed.
+
+    Attributes:
+        first_credit_s: The earliest read frame that was a credit card (None when none was).
+        proven: A role on a credit card, or ``SECTION_NAME_CARDS`` different cards of name lines.
+        words: The roles found, then the names, at most ``SECTION_WORDS``.
+    """
+
+    first_credit_s: float | None
+    proven: bool
+    words: tuple[str, ...]
+
+
+def _read_picks(times: Sequence[float]) -> list[float]:
+    """The first, middle and last of a stretch's text frame times (``SECTION_READS`` of them), each once."""
+    if len(times) <= SECTION_READS:
+        return list(times)
+    last = len(times) - 1
+    return sorted({times[round(last * k / (SECTION_READS - 1))] for k in range(SECTION_READS)})
+
+
+def _prove(times: Sequence[float], read: Callable[[float], list[str]]) -> _Proof:
+    """Read a stretch's frames in time order until it is proven a credits section, or every pick is read."""
+    first_credit: float | None = None
+    roles: list[str] = []
+    names: list[str] = []
+    name_cards: set[frozenset[str]] = set()
+    proven = False
+    for at_s in _read_picks(times):
+        lines = read(at_s)
+        if cards.card_kind(lines) is not cards.CardKind.CREDIT:
+            continue
+        if first_credit is None:
+            first_credit = at_s
+        found_roles = credit_words.roles_in(lines)
+        found_names = credit_words.names_in(lines)
+        roles.extend(role for role in found_roles if role not in roles)
+        names.extend(name for name in found_names if name not in names)
+        if len(found_names) >= cards.SECTION_NAME_LINES:
+            # Two cards, not two looks at one: a card on screen for 40 s reads the same names every time.
+            name_cards.add(frozenset(found_names))
+        if found_roles or len(name_cards) >= SECTION_NAME_CARDS:
+            proven = True
+            break
+    return _Proof(first_credit, proven, tuple([*roles, *names][:SECTION_WORDS]))
+
+
+def _sections(
+    path: str,
+    found: CreditsTextResult,
+    *,
+    decode: dict[str, Any],
+    read_text: Callable[[np.ndarray], list[list[str]]],
+    show: Callable[[str], None],
+    tail_start_s: float,
+    earliest_start_s: float | None,
+) -> CreditsTextResult:
+    """The answer with every credits section of the ending: the roll's, and the others the words prove.
+
+    The frames before the roll are read at ``SECTION_FPS`` (:func:`_dense_rows`), from the first keyframe with text
+    (or the tail's start when none had any) to the roll's start, and joined with the rows already read. Stretches of
+    text, split by scenes of ``SCENE_MIN_S`` (``rule_j.stretches``), are each read for words (:func:`_prove`): a
+    stretch is a section when one read frame holds a role, or ``SECTION_NAME_CARDS`` hold name cards. The stretch
+    holding the roll is a section whatever it reads, so nothing the roll found is lost; its start moves earlier only to
+    an earlier credit card of the same stretch, and never over prose the start was moved past.
+
+    A section starts at its first credit card, refined at 1 fps back over the cards of the same stretch
+    (``rule_j.refine_start``). It ends where the roll ends when the roll's end lies in it, else at its last text frame
+    (``rule_j.credits_end``: refined at 1 fps, None when it runs to the file's end).
+
+    Args:
+        path: The media file.
+        found: The answer, with a start.
+        decode: :func:`find_credits`' decode arguments.
+        read_text: The words on luma planes.
+        show: Shows the step on the worker row.
+        tail_start_s: Where the tail starts.
+        earliest_start_s: The earliest credits start the decision keeps (nothing before it is read); None for none.
+
+    Returns:
+        ``found`` with ``sections``, and ``start_s`` and ``end_s`` those of the section holding the roll.
+    """
+    roll_start = cast(float, found.start_s)
+    floor_s = earliest_start_s if earliest_start_s is not None else 0.0
+    name = os.path.basename(path)
+    duration_s = decode["duration_s"]
+    show(READING_SECTIONS_PHASE)
+
+    def shown(rows: Sequence[rule_j.Row]) -> list[rule_j.Row]:
+        return [row for row in rule_j.without_overlays(rows, found.overlays) if row[0] >= floor_s]
+
+    key = shown(found.key_rows)
+    first_text = min((row[0] for row in key if row[1] > 0 and row[0] < roll_start), default=None)
+    from_s = max(floor_s, tail_start_s if first_text is None else first_text)
+    dense = shown(_dense_rows(path, from_s, roll_start, decode))
+    rows = sorted([*dense, *shown(found.fine_rows), *key, *shown(found.end_rows)], key=lambda row: row[0])
+    reading = _reading_args(decode)
+
+    def read(at_s: float) -> list[str]:
+        show(READING_SECTIONS_PHASE)
+        lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text, **reading)
+        logger.debug("{}: the frame at {:.1f} s reads {}", name, at_s, lines)
+        return lines
+
+    def one_fps(start_s: float, end_s: float) -> list[rule_j.Row]:
+        return shown(frames.decode_rows(path, **decode, start_s=start_s, length_s=end_s - start_s,
+                                        keyframes_only=False, fps=1, scale=1))  # fmt: skip
+
+    sections: list[Section] = []
+    holds_roll = False
+    spans = rule_j.stretches(rows, scene_min_s=SCENE_MIN_S)
+    for k, (first, last) in enumerate(spans):
+        next_first_s = rows[spans[k + 1][0]][0] if k + 1 < len(spans) else math.inf
+        has_roll = rows[first][0] - ROLL_LEAD_S <= roll_start <= rows[last][0]
+        proof = _prove([row[0] for row in rows[first : last + 1] if row[1] > 0], read)
+        if not (proof.proven or has_roll):
+            continue
+        start_s = roll_start
+        card_s = proof.first_credit_s
+        # A roll's start moves earlier only to an earlier credit card of its stretch, never back over the prose the
+        # start was moved past (``prose_start_s``).
+        if not has_roll or (card_s is not None and card_s < roll_start and found.prose_start_s is None):
+            start_s = _section_start(rows, first, last, cast(float, card_s), one_fps)
+            start_s = min(start_s, roll_start) if has_roll else start_s
+        holds_roll = holds_roll or has_roll
+        end_s = _section_end(rows, first, last, next_first_s, found, duration_s, one_fps)
+        sections.append(Section(start_s, end_s, proof.words))
+    if not holds_roll:
+        sections.append(Section(roll_start, found.end_s))
+    sections = _kept(sections)
+    roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
+    if roll is None:
+        return found
+    logger.debug("{}: credits sections {}", name, [(s.start_s, s.end_s, s.words) for s in sections])
+    return dataclasses.replace(found, start_s=roll.start_s, end_s=roll.end_s, sections=tuple(sections))
+
+
+def _kept(sections: Sequence[Section]) -> list[Section]:
+    """The sections in time order, none starting before the one before it ends and none empty; nothing follows a
+    section that runs to the end of the file."""
+    kept: list[Section] = []
+    for section in sorted(sections, key=lambda item: item.start_s):
+        previous_end = kept[-1].end_s if kept else 0.0
+        if previous_end is None:
+            break
+        start_s = max(section.start_s, previous_end)
+        if section.end_s is not None and section.end_s <= start_s:
+            continue
+        kept.append(dataclasses.replace(section, start_s=start_s))
+    return kept
+
+
+def _section_start(
+    rows: Sequence[rule_j.Row],
+    first: int,
+    last: int,
+    card_s: float,
+    one_fps: Callable[[float, float], list[rule_j.Row]],
+) -> float:
+    """A section's start: its first credit card at ``card_s``, walked back at 1 fps over the cards of the same stretch
+    (``rule_j.refine_start``), not before the stretch's first frame less one step of that walk."""
+    index = min(range(first, last + 1), key=lambda i: abs(rows[i][0] - card_s))
+    coarse = rule_j.Coarse(index, last, rows[index][0])
+    fine = one_fps(max(0.0, coarse.pts_s - rule_j.REFINE_BEFORE_S), coarse.pts_s + rule_j.REFINE_AFTER_S)
+    return max(rule_j.refine_start(rows, coarse, fine), rows[first][0] - rule_j.REFINE_GAP_S)
+
+
+def _section_end(
+    rows: Sequence[rule_j.Row],
+    first: int,
+    last: int,
+    next_first_s: float,
+    found: CreditsTextResult,
+    duration_s: float,
+    one_fps: Callable[[float, float], list[rule_j.Row]],
+) -> float | None:
+    """A section's end: the roll's end when it lies in the stretch (from its first frame to the next stretch's); else the stretch's last text frame, refined at 1 fps
+    (``rule_j.credits_end``), or None when the file ends within ``rule_j.KEEP_AFTER_CREDITS_S`` of it."""
+    last_s = rows[last][0]
+    if found.end_s is not None and rows[first][0] <= found.end_s < next_first_s:
+        return found.end_s
+    if not rule_j.keeps_a_scene_after(last_s, duration_s):
+        return None
+    coarse = rule_j.Coarse(first, last, rows[first][0])
+    fine = one_fps(
+        max(0.0, rule_j.end_keyframe_s(rows, coarse) - rule_j.REFINE_END_BEFORE_S), last_s + rule_j.REFINE_END_AFTER_S
+    )
+    return rule_j.credits_end(rows, coarse, fine, duration_s)
 
 
 def _captions(
@@ -1113,10 +1381,36 @@ def detect_credits_text(
         logger.debug("No credit roll in the end of {}", os.path.basename(rec.canonical_path))
         return DetectorAnswer((), _nothing_found_basis(online_starts_ms))
     chapter_ms = credits_chapter_hint_ms(rec, ctx)
-    origin = "" if chapter_ms is None else chapter_origin(result, chapter_ms)
-    end_ms = None if result.end_s is None else int(round(result.end_s * 1000))
-    found = Candidate(MarkerType.CREDITS, int(round(result.start_s * 1000)), end_ms, Source.CREDITS_TEXT, origin=origin)
-    return DetectorAnswer((found,), _basis(chapter_ms))
+    chapter_label = "" if chapter_ms is None else chapter_origin(result, chapter_ms)
+    return DetectorAnswer(_section_candidates(result, chapter_label), _basis(chapter_ms))
+
+
+def _section_candidates(result: CreditsTextResult, chapter_label: str) -> tuple[Candidate, ...]:
+    """One credits candidate per section, in time order; one for the roll alone when no section was read.
+
+    A candidate's ``origin`` is the words that proved its section (``", ".join(section.words)``, for the job log).
+    The section holding the roll carries the credits chapter label instead when the file has a credits chapter
+    (``decide.read_chapter_hint`` reads it back whole), so it is the only candidate the chapter rules read.
+
+    Args:
+        result: The answer, found (``start_s`` not None).
+        chapter_label: :func:`chapter_origin`'s label, or empty without a credits chapter.
+
+    Returns:
+        The candidates.
+    """
+    sections = result.sections or (Section(cast(float, result.start_s), result.end_s),)
+    candidates = []
+    for section in sections:
+        holds_roll = section.start_s == result.start_s
+        origin = chapter_label if holds_roll and chapter_label else ", ".join(section.words)
+        end_ms = None if section.end_s is None else int(round(section.end_s * 1000))
+        candidates.append(
+            Candidate(
+                MarkerType.CREDITS, int(round(section.start_s * 1000)), end_ms, Source.CREDITS_TEXT, origin=origin
+            )
+        )
+    return tuple(candidates)
 
 
 def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:

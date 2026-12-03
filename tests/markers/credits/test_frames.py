@@ -130,6 +130,9 @@ class TestCommand:
             # Frames ffmpeg downloads itself are never surfaces in the graph: no VAAPI filter could take them.
             ("INTEL", RENDER, None, None, "scale=320:180:flags=neighbor,format=nv12"),
             ("INTEL", RENDER, None, 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
+            ("INTEL", RENDER, None, 0.5, "fps=0.5,scale=320:180:flags=neighbor,format=nv12"),
+            ("NVIDIA", "cuda:0", "nv12", 0.5,
+             "fps=0.5,hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12"),
             ("AMD", RENDER, None, 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
             ("ARM", RENDER, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
             ("INTEL", None, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
@@ -137,7 +140,7 @@ class TestCommand:
             (None, None, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
         ],
         ids=["cuda-keyframes", "cuda-refine", "cuda-end-picture-10-bit", "intel-unknown-format-keyframes",
-             "intel-unknown-format", "amd-unknown-format", "other-vaapi-node", "intel-without-device", "apple", "cpu"],
+             "intel-unknown-format", "intel-sections", "cuda-sections", "amd-unknown-format", "other-vaapi-node", "intel-without-device", "apple", "cpu"],
     )  # fmt: skip
     def test_no_vaapi_copy_anywhere_else(self, gpu, device, download_format, fps, video_filter):
         cmd, _ = frames.decode_command(FF, MOVIE, start_s=5680.5, length_s=21.0, keyframes_only=fps is None, fps=fps,

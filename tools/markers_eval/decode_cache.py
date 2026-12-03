@@ -169,7 +169,7 @@ class DecodeCache:
         start_s: float,
         length_s: float | None,
         keyframes_only: bool,
-        fps: int | None,
+        fps: float | None,
         gpu: str | None,
         gpu_device_path: str | None,
         detect_boxes: Callable[[np.ndarray], list[tuple[frames.Box, ...]]],

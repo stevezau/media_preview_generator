@@ -434,7 +434,7 @@ def test_cache_runs_the_app_once_per_identity_and_version(tmp_path, monkeypatch)
                                "fine": [[5701.0, 2, 12.0, stored_cards]],
                                "end": [[5890.0, 2, 12.0, stored_cards]],
                                "overlays": [list(BUG)], "scale": 2,
-                               "runs": [[5700.0, 1, 12.0, stored_cards[:1]]], "prose_start_s": None}  # fmt: skip
+                               "runs": [[5700.0, 1, 12.0, stored_cards[:1]]], "prose_start_s": None, "sections": []}  # fmt: skip
     assert len(calls) == 1
     assert (calls[0]["duration_ms"], calls[0]["gpu"], calls[0]["gpu_device_path"], calls[0]["is_episode"]) == (DUR, "NVIDIA", "cuda:0", False)  # fmt: skip
     monkeypatch.setattr(ct, "CREDITS_TEXT_VERSION", CREDITS_TEXT_VERSION + 1)

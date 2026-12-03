@@ -628,7 +628,8 @@ class CreditsTextCache:
         data = {"start_s": found.start_s, "end_s": found.end_s, "key": rows_to_json(found.key_rows),
                 "fine": rows_to_json(found.fine_rows), "end": rows_to_json(found.end_rows),
                 "overlays": [list(box) for box in found.overlays], "scale": found.scale,
-                "runs": rows_to_json(found.run_rows), "prose_start_s": found.prose_start_s}  # fmt: skip
+                "runs": rows_to_json(found.run_rows), "prose_start_s": found.prose_start_s,
+                "sections": [[section.start_s, section.end_s] for section in found.sections]}  # fmt: skip
         if self._backend() == backend:
             cached.write_text(json.dumps(data))
         return data

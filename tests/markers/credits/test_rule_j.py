@@ -2162,3 +2162,40 @@ class TestStartOnDenseText:
         rows = [bright(0.0, 3), bright(2.0), bright(4.0, 8)]
         coarse = Coarse(index=0, end_index=2, pts_s=0.0, run_index=2)
         assert rule_j.start_on_dense_text(rows, coarse, rows, rows, dense_boxes=self.DENSE) is coarse
+
+
+class TestStretches:
+    """Stretches of text (a credits section's frames): broken only by a lit scene without text."""
+
+    def test_text_rows_without_a_gap_are_one_stretch(self) -> None:
+        rows = [bright(t, 1) for t in range(0, 20, 2)]
+
+        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 9)]
+
+    def test_a_lit_scene_of_the_minimum_splits(self) -> None:
+        rows = [bright(0, 1), bright(2, 1), *[bright(t) for t in range(4, 16, 2)], bright(16, 1), bright(18, 1)]
+
+        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 1), (8, 9)]
+
+    def test_a_shorter_lit_gap_does_not_split(self) -> None:
+        rows = [bright(0, 1), *[bright(t) for t in range(2, 12, 2)], bright(12, 1)]
+
+        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 6)]
+
+    def test_dark_textless_frames_never_split(self) -> None:
+        rows = [bright(0, 2), *[dark(t) for t in range(2, 60, 2)], bright(60, 2)]
+
+        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 30)]
+
+    def test_a_scene_then_dark_frames_still_splits(self) -> None:
+        rows = [bright(0, 1), *[bright(t) for t in range(2, 16, 2)], dark(16), dark(18), bright(20, 1)]
+
+        assert rule_j.stretches(rows, scene_min_s=12.0) == [(0, 0), (10, 10)]
+
+    def test_textless_frames_before_and_after_are_left_out(self) -> None:
+        rows = [bright(0), bright(2), bright(4, 1), bright(6, 1), bright(8), dark(10)]
+
+        assert rule_j.stretches(rows, scene_min_s=12.0) == [(2, 3)]
+
+    def test_no_text_is_no_stretch(self) -> None:
+        assert rule_j.stretches([bright(t) for t in range(0, 30, 2)], scene_min_s=12.0) == []

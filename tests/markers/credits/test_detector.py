@@ -2878,6 +2878,8 @@ class TestProseCards:
     def _find(self, monkeypatch, decodes, reads, *, duration_ms=5_910_000, gpu="NVIDIA", text=read_text):
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         monkeypatch.setattr(detector.frames, "read_text_at", reads)
+        # The sections step decodes and reads more; these scripts hold the prose cards' decodes only.
+        monkeypatch.setattr(detector, "_sections", lambda path, found, **_: found)
         phases: list[str] = []
         result = detector.find_credits(MOVIE.canonical_path, duration_ms=duration_ms, is_episode=False, ffmpeg="/ff",
                                        detect_boxes=count, gpu=gpu, gpu_device_path="cuda:0" if gpu else None,
