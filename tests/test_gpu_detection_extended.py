@@ -2848,6 +2848,7 @@ class TestGetVulkanInfoAPI:
             "nvidia_egl_vendor_json_path": egl_vendor_json_path,
             "nvidia_drm_loaded": drm_loaded,
             "nvidia_driver_version": driver_version,
+            "wsl2": False,
         }
 
     @patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment")

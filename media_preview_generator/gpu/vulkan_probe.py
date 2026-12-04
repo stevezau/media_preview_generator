@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from loguru import logger
 
 from ..utils import is_node_mode, scratch_dir
+from .enumeration import _is_wsl2
 from .ffmpeg_capabilities import _is_hwaccel_available, ffmpeg_binary
 
 _VULKAN_DEVICE_CACHE: str | None = None
@@ -57,6 +58,13 @@ DV5_NO_VULKAN_EFFECT = (
 # Where the steps for a host whose NVIDIA graphics files don't reach the container live (issue #419).
 NVIDIA_GRAPHICS_FILES_DOCS = (
     "https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-graphics-files-missing-from-the-container"
+)
+
+# NVIDIA ships no Linux Vulkan driver for WSL2; Mesa's Dozen driver reaches the GPU through Direct3D 12 (issue #460).
+NVIDIA_WSL2_DOCS = "https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-on-windows-wsl2"
+NVIDIA_WSL2_FIX = (
+    "on Windows (WSL2), NVIDIA has no Vulkan driver for Linux containers: add Mesa's Dozen driver to the image as "
+    f"{NVIDIA_WSL2_DOCS} shows"
 )
 
 # What tells dv5_no_vulkan_fix which GPUs the container has.
@@ -82,11 +90,15 @@ def dv5_no_vulkan_fix() -> str:
     pass them on (issue #419), so the host check is named; any other NVIDIA cause is left to the per-GPU check (on a
     host with no other GPU, a missing ``nvidia_icd.json`` alone the probe fixes itself). The NVIDIA step is only given with an NVIDIA GPU in the container (or no GPU at all), and passing
     /dev/dri only when it has no render node: an Intel or AMD GPU that is already there and still has no Vulkan has a
-    cause the per-GPU check names (``gpu.vulkan_check``), such as a host kernel too old (issue #408).
+    cause the per-GPU check names (``gpu.vulkan_check``), such as a host kernel too old (issue #408). Under WSL2 none
+    of that applies: only NVIDIA works there, its capabilities and graphics files never bring Vulkan, and /dev/dri
+    isn't a real GPU, so the one step is Mesa's Dozen driver (issue #460).
 
     Returns:
         The steps, or "" when there are none to give.
     """
+    if _is_wsl2():
+        return f"To fix: {NVIDIA_WSL2_FIX}."
     has_render_node = bool(glob.glob(_RENDER_NODES_GLOB))
     steps = []
     if os.path.exists(_NVIDIA_CONTROL_NODE) or not has_render_node:

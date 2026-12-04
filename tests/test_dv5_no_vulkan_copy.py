@@ -264,6 +264,56 @@ class TestTheNvidiaStepWhenTheDriverIsMounted:
         assert "on Intel/AMD, pass /dev/dri into the container" in fix, fix
 
 
+class TestTheFixUnderWsl2:
+    """Issue #460: under WSL2 the reporter set NVIDIA_DRIVER_CAPABILITIES=all and was sent to find libGLX_nvidia and
+    install a Linux driver, neither of which exists there; the one fix is Mesa's Dozen driver."""
+
+    @pytest.mark.parametrize("caps", ["all", None], ids=["graphics-asked-for", "no-capabilities"])
+    @pytest.mark.parametrize("render_node", [False, True], ids=["no-dev-dri", "dev-dri"])
+    def test_the_only_step_is_the_dozen_guide(
+        self, caps: str | None, render_node: bool, monkeypatch: pytest.MonkeyPatch, tmp_path
+    ) -> None:
+        from media_preview_generator.gpu import vulkan_check, vulkan_probe
+
+        if caps:
+            monkeypatch.setenv("NVIDIA_DRIVER_CAPABILITIES", caps)
+        else:
+            monkeypatch.delenv("NVIDIA_DRIVER_CAPABILITIES", raising=False)
+        _container_gpus(monkeypatch, tmp_path, render_node=render_node, nvidia=False)
+        smi = tmp_path / "nvidia-smi"
+        smi.touch(mode=0o755)
+        monkeypatch.setattr(vulkan_probe, "_NVIDIA_SMI", str(smi))
+        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: True)
+        monkeypatch.setattr(
+            vulkan_check, "diagnose_nvidia_environment", lambda: _diag(icd_path=None, glvkspirv=False, libegl=False)
+        )
+
+        fix = vulkan_probe.dv5_no_vulkan_fix()
+
+        assert fix == (
+            "To fix: on Windows (WSL2), NVIDIA has no Vulkan driver for Linux containers: add Mesa's Dozen driver to "
+            "the image as https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-on-windows-wsl2 shows."
+        ), fix
+
+    def test_the_dashboard_card_points_at_the_dozen_guide_not_the_linux_driver(self) -> None:
+        from media_preview_generator.web.routes.api_vulkan import _nvidia_body_html
+
+        body = _nvidia_body_html("nvidia_wsl2", _diag(icd_path=None, glvkspirv=False, libegl=False), "RTX 3070")
+
+        assert "Dozen" in body, body
+        assert "<code>/usr/lib/wsl</code>" in body, body
+        assert 'href="https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-on-windows-wsl2"' in body
+        assert "libGLX_nvidia" not in body, body
+        assert "full driver" not in body, body
+
+    def test_the_diagnosis_reports_wsl2(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from media_preview_generator.gpu import vulkan_check
+
+        monkeypatch.setattr(vulkan_check, "_is_wsl2", lambda: True)
+
+        assert vulkan_check.diagnose_nvidia_environment()["wsl2"] is True
+
+
 RUNTIME_FIX = (
     "on NVIDIA, the NVIDIA driver isn't in the container: start it with the NVIDIA runtime (Docker Compose: "
     "runtime: nvidia; docker run: --runtime=nvidia or --gpus all)"
@@ -324,6 +374,7 @@ def _diag(
         "nvidia_egl_vendor_json_path": None,
         "nvidia_drm_loaded": True,
         "nvidia_driver_version": driver_version,
+        "wsl2": False,
     }
 
 

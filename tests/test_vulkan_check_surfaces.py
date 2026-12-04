@@ -45,6 +45,7 @@ DIAG = {
     "nvidia_egl_vendor_json_path": None,
     "nvidia_drm_loaded": True,
     "nvidia_driver_version": "570.1",
+    "wsl2": False,
 }
 
 

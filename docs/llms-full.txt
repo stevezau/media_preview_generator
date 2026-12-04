@@ -386,7 +386,7 @@ The host needs its VAAPI drivers (Mesa). The container finds the GPU's device gr
 2. A current NVIDIA Windows driver with WSL2 GPU support.
 3. An up-to-date WSL2 kernel. Run `wsl --update`.
 
-Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](https://mediapreviewgenerator.dev/getting-started/#nvidia-gpu). Don't add `--device /dev/dri:/dev/dri` on Windows. Under WSL2 it isn't a real GPU. Check **Settings → Processing options → GPU device tuning**: your card should be listed with CUDA acceleration. WSL2 GPU detection is less reliable than on a Linux host. If GPU jobs misbehave, run the container on a Linux host.
+Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](https://mediapreviewgenerator.dev/getting-started/#nvidia-gpu). Don't add `--device /dev/dri:/dev/dri` on Windows. Under WSL2 it isn't a real GPU. Check **Settings → Processing options → GPU device tuning**: your card should be listed with CUDA acceleration. WSL2 GPU detection is less reliable than on a Linux host. If GPU jobs misbehave, run the container on a Linux host. Dolby Vision Profile 5 needs [an extra Vulkan driver](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-on-windows-wsl2) on Windows.
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](https://mediapreviewgenerator.dev/remote-nodes/) on a Linux machine with the GPU.
 
@@ -1035,6 +1035,41 @@ Then add them to the container's `volumes:` in compose (or as `-v` options) and 
 
 The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping`. After a host driver update, change the version numbers to match. A file that doesn't exist on the host is created there as an empty folder, and Vulkan stays unavailable.
 
+### NVIDIA on Windows (WSL2)
+
+Under Docker Desktop on Windows, NVIDIA's driver gives the container CUDA but no Vulkan, so `NVIDIA_DRIVER_CAPABILITIES=all` and the steps above don't help. Mesa's Dozen driver runs Vulkan on the GPU through Direct3D 12. The image doesn't include it. These steps come from a user's working setup and aren't tested by this app.
+
+Save this as `Dockerfile` next to your compose file:
+
+```dockerfile
+FROM stevezzau/media_preview_generator:latest
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y software-properties-common \
+    && add-apt-repository -y ppa:kisak/kisak-mesa \
+    && apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y mesa-vulkan-drivers \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV VK_DRIVER_FILES=/usr/share/vulkan/icd.d/dzn_icd.json
+ENV LD_LIBRARY_PATH=/usr/lib/wsl/lib:${LD_LIBRARY_PATH}
+```
+
+In compose, build from it and give the container the Windows GPU device and the whole `/usr/lib/wsl` folder. Keep your other settings, including the NVIDIA GPU reservation for CUDA:
+
+```yaml
+services:
+  media-preview-generator:
+    build: .
+    image: media-preview-generator-dozen
+    devices:
+      - /dev/dxg:/dev/dxg
+    volumes:
+      - /usr/lib/wsl:/usr/lib/wsl:ro
+```
+
+Mount all of `/usr/lib/wsl`. With only `/usr/lib/wsl/lib`, Dozen fails with `ID3D12DeviceFactory::CreateDevice failed`. Start it with `docker compose up -d --build`. The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping: Microsoft Direct3D12 (NVIDIA ...)`. To update the app, run `docker compose build --pull` and then `docker compose up -d`.
+
 Intel and AMD need no extra step beyond passing `/dev/dri`, which also brings the Mesa Vulkan driver.
 
 Without a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
@@ -1048,7 +1083,7 @@ Without a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a wa
 ## Limits
 
 - Dolby Vision Profile 5 on NVIDIA needs the `graphics` capability, as above.
-- Without a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, macOS, AMD or Intel on Windows, and NVIDIA without the `graphics` capability.
+- Without a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, macOS, AMD or Intel on Windows, NVIDIA on Windows without [Dozen](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-on-windows-wsl2), and NVIDIA without the `graphics` capability.
 - Thumbnails are SDR JPEGs.
 - Dolby Vision Profile 5 is the slowest format to process ([FAQ](https://mediapreviewgenerator.dev/faq/#why-is-cpu-usage-high-when-i-have-a-gpu-configured)).
 
