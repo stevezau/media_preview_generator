@@ -86,6 +86,35 @@ class TestBridgeInfoShared:
 
 
 class TestEmbyMarkers:
+    def test_native_credits_end_and_in_flight_replacement_are_read(self):
+        # Newer Bridge versions return the end boundary of both the stored and replacing marker sets.
+        body = {
+            "Found": True,
+            "CreditsStartTicks": 1_000_000_000,
+            "CreditsEndTicks": 1_200_000_000,
+            "ReplacingCreditsStartTicks": 950_000_000,
+            "ReplacingCreditsEndTicks": 1_180_000_000,
+        }
+        server = _server()
+        with patch.object(server, "_request", return_value=_resp(200, body)):
+            state = server.get_emby_marker_state("42")
+        assert state["credits_start_ticks"] == 1_000_000_000
+        assert state["credits_end_ticks"] == 1_200_000_000
+        assert state["replacing_credits_start_ticks"] == 950_000_000
+        assert state["replacing_credits_end_ticks"] == 1_180_000_000
+
+    def test_native_credits_end_null_fields_are_preserved(self):
+        # Emby may return explicit null fields; older Bridges omit these keys entirely.
+        server = _server()
+        with patch.object(
+            server,
+            "_request",
+            return_value=_resp(200, {"Found": True, "CreditsEndTicks": None, "ReplacingCreditsEndTicks": None}),
+        ):
+            state = server.get_emby_marker_state("42")
+        assert "credits_end_ticks" in state and state["credits_end_ticks"] is None
+        assert "replacing_credits_end_ticks" in state and state["replacing_credits_end_ticks"] is None
+
     def test_state_is_read_from_the_plugin_answer(self):
         body = {"Id": "42", "Found": True, "Error": None, "IntroStartTicks": 100_000_000, "IntroEndTicks": 400_000_000,
                 "CreditsStartTicks": None, "FileSize": 1234, "Stale": False, "Stored": 0,
@@ -169,6 +198,28 @@ class TestEmbyMarkers:
         assert req.call_args.kwargs["json_body"] == {
             "IntroStartTicks": 1, "IntroEndTicks": 2, "CreditsStartTicks": None, "FileSize": 9, "ReplaceOwn": replace_own,
         }  # fmt: skip
+
+    def test_put_includes_native_credits_end_when_supplied(self):
+        server = _server()
+        with patch.object(server, "_request", return_value=_resp(200, {})) as req:
+            server.put_emby_markers(
+                "42",
+                intro_start_ticks=None,
+                intro_end_ticks=None,
+                credits_start_ticks=1_000_000_000,
+                credits_end_ticks=1_200_000_000,
+                file_size=123,
+                replace_own=False,
+            )
+        assert req.call_args.args == ("POST", "/MediaPreviewBridge/Markers/42")
+        assert req.call_args.kwargs["json_body"] == {
+            "IntroStartTicks": None,
+            "IntroEndTicks": None,
+            "CreditsStartTicks": 1_000_000_000,
+            "CreditsEndTicks": 1_200_000_000,
+            "FileSize": 123,
+            "ReplaceOwn": False,
+        }
 
     def test_ids_are_quoted_into_the_url(self):
         server = _server()
