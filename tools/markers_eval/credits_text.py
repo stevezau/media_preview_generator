@@ -48,7 +48,7 @@ from .cache import ProbeCache
 from .credits import _name, _truth, judge_credits
 from .data import evidence_dir
 from .decisions import ORDER
-from .decode_cache import DecodeCache, ffmpeg_build, rows_from_json, rows_to_json
+from .decode_cache import DecodeCache, ffmpeg_build, rows_from_json, rows_to_json, script_models_key
 from .online import SETTINGS, case_file, case_key, load_online, online_verdicts, tally
 from .plex import PlexMarker, first_marker, load_baseline, server_candidates
 
@@ -600,7 +600,7 @@ class CreditsTextCache:
         self._detect_boxes, self._backend, self._probe, self._decodes = detect_boxes, backend, probe, decodes
         self._read_text = read_text
         self._build: str | None = None
-        self.detector_digest = detector_digest()
+        self.detector_digest = detector_digest() + script_models_key()
         self.gpu_fallbacks: set[str] = set()
 
     def _find(
@@ -698,7 +698,7 @@ class TextDetection:
 def cached_read_text(
     read_text: Callable[[np.ndarray], list[list[str]]], root: Path, backend: Callable[[], str | None]
 ) -> Callable[[np.ndarray], list[list[str]]]:
-    """``read_text`` with its answers kept on disk by the planes' bytes and the reading backend, so a rerun after a
+    """``read_text`` with its answers kept on disk by the planes' bytes, the reading backend and the script models, so a rerun after a
     rule change reads no card twice (the model is pinned in the detector's sources, which key the reader's answers).
 
     Args:
@@ -711,9 +711,11 @@ def cached_read_text(
     """
     folder = root / "read_text"
     folder.mkdir(parents=True, exist_ok=True)
+    models = script_models_key()
 
     def read(planes: np.ndarray) -> list[list[str]]:
-        digest = hashlib.sha256(str(planes.shape).encode() + str(backend()).encode() + planes.tobytes()).hexdigest()
+        key = str(planes.shape).encode() + str(backend()).encode() + models.encode()
+        digest = hashlib.sha256(key + planes.tobytes()).hexdigest()
         cached = folder / f"{digest[:40]}.json"
         if cached.exists():
             return json.loads(cached.read_text())

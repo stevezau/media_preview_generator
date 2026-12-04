@@ -421,3 +421,38 @@ labelled strip frames, tell a credits frame from a story frame 95% of the time o
 sections the words leave unproven (234 parts), a vote high enough to keep the credits parts keeps 1 story part for
 every 3 credits parts, and Ikkis scores 0.56. Grey frames and the 89 MB int8 model do worse than colour fp32 (350 MB).
 Not worth the image size or the story sections.
+
+### Chinese, Japanese and Korean credits (2026-12-04)
+
+The Latin model reads CJK credit cards as nothing, so Plex kept sections the app missed on Korean dramas and anime (It's
+Okay to Not Be Okay, Dr. STONE). PP-OCRv5's Chinese/Japanese (`ch_PP-OCRv5_rec_mobile.onnx`, 16.6 MB) and Korean
+(`korean_PP-OCRv5_rec_mobile.onnx`, 13.5 MB) recognition models, same repository and tag as the Latin one, pinned by
+size and sha256, ship in the image. A line the Latin model reads below 0.9 is read again by both; the surest reading at
+0.8 or more holding a Han, kana or Hangul character is kept. `credit_words.CJK_ROLE_WORDS` (Japanese, Chinese, Korean
+staff roles) count as roles on a line holding CJK text; substring match, since OCR joins role and name ("作画監督辻雅俊")
+and roles sit inside longer titles ("특별출연").
+
+Reliability: the models are optional. A file that isn't its pin is left out (the rest still reads); a WebGPU session
+that fails for them reads them on the CPU while the GPU keeps detection and Latin; the ready line's `scripts` names
+either, and the parent logs it. The GPU self-test also compares each script model's reading of the test cards with the
+CPU's. Proven on the NVIDIA Quadro P5000 here and the Intel UHD 770 on plex (both stay on the GPU, self-test passes).
+Nodes without the files (Windows, macOS) read Latin only. Memory: +57 MB per helper with both models loaded.
+
+Time: 10 files on CPU, Latin only vs with the script models, 758 s vs 764 s (median file 58 s vs 56 s, same sections).
+One CPU line read is about 21 ms Latin, 25 ms each script model; only unsure lines pay it.
+
+Results, default setting, app / Plex (useful starts, sections found, files with a story section):
+- Tuning files: films 82 / 54, 118 / 116, 4 / 25; episodes 110 / 56, 131 / 126, 9 / 57.
+- Fresh2 ("held"): films 22 / 18, 37 / 36, 3 / 8; episodes 40 / 16, 46 / 39, 4 / 21.
+- Fresh3: films 29 / 18, 41 / 40, 2 / 10; episodes 38 / 19, 44 / 41, 1 / 17.
+
+Changed files: It's Okay (both sections found), Dr. STONE S04 on both sets (found, useful; on fresh2 an 18 s next-episode
+preview after the credits counts as story, Plex's section there is the same), Twenty Five Twenty One and My Happy
+Marriage (late to useful), Yu-Gi-Oh! The Dark Side of Dimensions. Yu-Gi-Oh's truth was settled from 1 fps frames: staff
+credits over the epilogue montage 7414-7494 s (原作 高橋和希 ... 監督 桑原智), story 7496-7606 s, then the roll; the label
+had only the roll (the labellers read no Japanese). The app finds it, Plex doesn't. Backup:
+`sections_truth_v3.json.pre-yugioh`; `issue449/rescore.py` re-judges a run against the current truth.
+
+Fresh2 and fresh3 are spent samples here (Dr. STONE motivated the change), so these numbers show no harm rather than
+fresh proof. Left as Plex-only: SpongeBob x2 (credits at 47% of a two-story file, before the earliest-start cap, owner's
+choice), Wild Cards (3 s) and Ms. President (9 s) cards under 10 s (owner's choice).

@@ -274,6 +274,15 @@ class TestRouting:
         assert env.backends() == [("cpu", "cpu", False)]
         assert env.pool.backend_of(gpu, path) == "cpu"
 
+    def test_other_scripts_read_on_the_cpu_are_logged_and_the_gpu_still_serves(self, envs, loguru_caplog):
+        env = envs(modes={"webgpu": "scripts-on-cpu"})
+        assert env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0") == ANSWER
+        assert env.pool.backend_of("NVIDIA", "cuda:0") == "webgpu"
+        assert (
+            "Credit text on cuda:0: the other scripts' models read on the CPU: RuntimeError: EP_FAIL"
+            in loguru_caplog.text
+        )
+
     @pytest.mark.parametrize(("vulkan", "why"), [(SOFTWARE, "software"), (NO_VULKAN, "no device at all")])
     def test_software_vulkan_never_starts_a_gpu_helper(self, envs, loguru_caplog, vulkan, why):
         env = envs(vulkan=vulkan)
@@ -1104,10 +1113,11 @@ class TestCommand:
     def test_a_gpu_helper_is_started_with_its_device_and_the_self_test(self, monkeypatch, tmp_path):
         monkeypatch.setenv(th.MODEL_ENV, str(tmp_path / "m.onnx"))
         monkeypatch.setenv(th.REC_MODEL_ENV, str(tmp_path / "r.onnx"))
+        monkeypatch.setenv(th.SCRIPT_DIR_ENV, str(tmp_path))
         spec = th.HelperSpec("cuda:0", "webgpu", "0000:02:00.0", True, {})
         assert th.helper_command(spec) == [
             sys.executable, "-m", th.MODULE, "--backend", "webgpu", "--model", str(tmp_path / "m.onnx"),
-            "--rec-model", str(tmp_path / "r.onnx"), "--threads", str(th.THREADS), "--idle-exit-s",
+            "--rec-model", str(tmp_path / "r.onnx"), "--script-dir", str(tmp_path), "--threads", str(th.THREADS), "--idle-exit-s",
             f"{th.IDLE_EXIT_S:g}", "--pci-bus-id", "0000:02:00.0",
         ]  # fmt: skip
 
@@ -1137,6 +1147,9 @@ class FakeDetector:
         self.clock.now += self.per_frame_s * len(frames)
         shift = self.large_shift if frames.shape[1] > 180 else self.shift
         return [boxes_for(n, shift) for n in self.counts[: len(frames)]]
+
+    def read_scripts(self, planes):
+        return [[] for _ in planes]
 
 
 class FakeClock:
@@ -1513,14 +1526,20 @@ class StubReader:
         word = "gpu" if self.differs and self.detector.backend == "webgpu" else "cpu"
         return [[f"NAME {i} {word}."] for i in range(len(frames))]
 
+    def read_scripts(self, frames):
+        return [[] for _ in frames]
+
 
 class StubTextRec:
     """The helper process's whole view of :mod:`textrec`."""
 
-    def __init__(self, *, gpu_reads_differ=False, webgpu_error=None):
+    def __init__(self, *, gpu_reads_differ=False, webgpu_error=None, script_webgpu_error=None):
         self.gpu_reads_differ, self.webgpu_error = gpu_reads_differ, webgpu_error
+        self.script_webgpu_error = script_webgpu_error
         self.cpu_sessions: list[tuple] = []
         self.webgpu_sessions: list = []
+        self.script_sessions: list[tuple] = []
+        self.readers: list[list] = []
 
     def cpu_session(self, model, threads=2):
         self.cpu_sessions.append((model, threads))
@@ -1532,7 +1551,23 @@ class StubTextRec:
             raise self.webgpu_error
         return "gpu-rec-session"
 
-    def TextReader(self, detector, session):  # noqa: N802 - the name textrec exports
+    def script_cpu_session(self, model, threads=2):
+        self.script_sessions.append(("cpu", model))
+        return f"cpu-script-session {model}"
+
+    def script_webgpu_session(self, model, device, threads=2):
+        self.script_sessions.append(("webgpu", model))
+        if self.script_webgpu_error is not None:
+            raise self.script_webgpu_error
+        return f"gpu-script-session {model}"
+
+    def verify_script_model(self, path):
+        with open(path, "rb") as fh:
+            if fh.read() == b"wrong":
+                raise StubTextDet.ModelError(f"The text recognition model at {path} isn't the expected file")
+
+    def TextReader(self, detector, session, scripts=()):  # noqa: N802 - the name textrec exports
+        self.readers.append(list(scripts))
         return StubReader(detector, differs=self.gpu_reads_differ)
 
 
@@ -1567,8 +1602,8 @@ class TestHelperProcessBackendChoice:
 
     def _start(self, stub, rec=None, **overrides):
         args = SimpleNamespace(
-            backend="webgpu", model="/models/det.onnx", rec_model="/models/rec.onnx", threads=2,
-            pci_bus_id="0000:02:00.0", selftest=True,
+            backend="webgpu", model="/models/det.onnx", rec_model="/models/rec.onnx", script_dir="/models/none",
+            threads=2, pci_bus_id="0000:02:00.0", selftest=True,
         )  # fmt: skip
         for name, value in overrides.items():
             setattr(args, name, value)
@@ -1747,6 +1782,41 @@ class TestHelperProcessBackendChoice:
         assert ready == {"backend": "cpu", "selftest": None, "reason": ""}
         assert stub.listed == 0
         assert stub.cpu_sessions == [("/models/det.onnx", 2)]
+
+    @pytest.mark.parametrize(("backend", "selftest"), [("cpu", True), ("webgpu", False)])
+    def test_the_script_models_present_run_where_the_latin_one_does(self, clock, tmp_path, backend, selftest):
+        (tmp_path / "ch_PP-OCRv5_rec_mobile.onnx").write_bytes(b"x")
+        stub, rec = StubTextDet(clock), StubTextRec()
+        self._start(stub, rec, backend=backend, selftest=selftest, script_dir=str(tmp_path))
+        assert rec.script_sessions == [(backend, str(tmp_path / "ch_PP-OCRv5_rec_mobile.onnx"))]
+        assert len(rec.readers[0]) == 1
+
+    def test_a_script_model_that_isnt_its_pinned_file_is_left_out_and_the_rest_reads(self, clock, tmp_path):
+        (tmp_path / "ch_PP-OCRv5_rec_mobile.onnx").write_bytes(b"wrong")
+        (tmp_path / "korean_PP-OCRv5_rec_mobile.onnx").write_bytes(b"x")
+        rec = StubTextRec()
+        engine, ready = self._start(StubTextDet(clock), rec, backend="cpu", script_dir=str(tmp_path))
+        assert engine.backend == "cpu"
+        assert rec.script_sessions == [("cpu", str(tmp_path / "korean_PP-OCRv5_rec_mobile.onnx"))]
+        assert ready["scripts"] == [
+            f"The text recognition model at {tmp_path / 'ch_PP-OCRv5_rec_mobile.onnx'} isn't the expected file, "
+            "so it is left out"
+        ]
+
+    def test_script_models_that_fail_on_the_gpu_read_on_the_cpu_and_the_gpu_keeps_the_rest(self, clock, tmp_path):
+        model = tmp_path / "ch_PP-OCRv5_rec_mobile.onnx"
+        model.write_bytes(b"x")
+        rec = StubTextRec(script_webgpu_error=RuntimeError("EP_FAIL"))
+        engine, ready = self._start(StubTextDet(clock), rec, selftest=False, script_dir=str(tmp_path))
+        assert engine.backend == "webgpu" and "failed" not in ready
+        assert rec.script_sessions == [("webgpu", str(model)), ("cpu", str(model))]
+        assert rec.readers[0] == [f"cpu-script-session {model}"]
+        assert ready["scripts"] == ["the other scripts' models read on the CPU: RuntimeError: EP_FAIL"]
+
+    def test_without_script_models_the_reader_reads_latin_only(self, clock):
+        rec = StubTextRec()
+        self._start(StubTextDet(clock), rec, backend="cpu")
+        assert rec.script_sessions == [] and rec.readers == [[]]
 
     def test_a_bad_model_is_reported_not_swallowed(self, clock):
         stub = StubTextDet(clock, webgpu_error=StubTextDet.ModelError("isn't the expected file"))
@@ -2136,6 +2206,22 @@ def test_the_self_test_needs_the_same_words_too():
     assert same.same_text and same.use_gpu
 
 
+def test_the_self_test_needs_the_same_words_from_the_other_scripts_models_too():
+    class _ReadsScripts(_Reads):
+        def read_scripts(self, planes):
+            return [[self.word] for _ in planes]
+
+    clock = FakeClock()
+    frames = np.zeros((4, 180, 320), np.uint8)
+    card = np.zeros((1, 720, 1280), np.uint8)
+    gpu = _ReadsScripts("脚本 gpu", [1] * 4, 0.001, clock)
+    cpu = _ReadsScripts("脚本 cpu", [1] * 4, 0.002, clock)
+    gpu.read = cpu.read  # the Latin words agree
+    result = th.self_test(gpu, cpu, frames, clock=clock, warmup=1, read_frames=card)
+    assert (result.same_boxes, result.same_text, result.use_gpu) == (True, False, False)
+    assert result.examples[0]["size"] == "card words, other scripts"
+
+
 def test_the_self_tests_read_frames_are_the_size_a_card_is_read_at():
     from media_preview_generator.markers.credits import cards
 
@@ -2143,8 +2229,8 @@ def test_the_self_tests_read_frames_are_the_size_a_card_is_read_at():
 
 
 def _helper_args() -> SimpleNamespace:
-    return SimpleNamespace(backend="webgpu", model="/m/det.onnx", rec_model="/m/rec.onnx", threads=2,
-                           pci_bus_id="0000:02:00.0", selftest=True)  # fmt: skip
+    return SimpleNamespace(backend="webgpu", model="/m/det.onnx", rec_model="/m/rec.onnx", script_dir="/m/none",
+                           threads=2, pci_bus_id="0000:02:00.0", selftest=True)  # fmt: skip
 
 
 def test_a_gpu_whose_reads_differ_serves_from_the_cpu_in_the_helper_process(monkeypatch):

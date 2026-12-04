@@ -44,6 +44,12 @@ Timing (10 files, box busy): median per file without/with sections: GPU films 14
 
 ## In flight / next steps (2026-12-04)
 
+CJK credits reader added (design.md "Chinese, Japanese and Korean credits"): app ahead of Plex on all three sets, no
+file worse. Runners with the script models: `s_run_v3.sh` / `s_run_f3.sh` (models in `issue449/cjk/`); `rescore.py IN
+OUT` re-judges a run after a truth fix. Title-card commit b9f8379b still needs the owner's OK (the owner said "leave title
+cards" before the "better than Plex" goal).
+
+
 Final proof done (design.md "Cast lists and title cards; fresh3 proof"): app ahead of Plex on every measure, films and
 episodes, on the tuning files, fresh2 and fresh3. Fresh3 is now spent: build a new sample (seed 4494, exclude all four
 sample TSVs) before any further tuning claim. Runner for a single truth file: `run_f3.sh held <tag> <code dir>`.

@@ -40,6 +40,18 @@ ROLE_WORDS: tuple[str, ...] = (
     "regia", "sceneggiatura", "fotografia", "prodotto", "realizacao", "argumento", "producao", "com as vozes",
     "un film di", "un film de", "ein film von", "una pelicula de", "um filme de", "een film van",
 )  # fmt: skip
+# Roles in Japanese, Chinese (simplified and traditional) and Korean. These scripts run a role into the name beside
+# it with no space ("脚本金日一士"), so a role matches anywhere in a line. Two characters or more: one ("歌", "音")
+# turns up in any sentence.
+CJK_ROLE_WORDS: tuple[str, ...] = (
+    "監督", "脚本", "腳本", "絵コンテ", "演出", "原作", "原画", "動画", "作画", "色彩設計", "色指定", "仕上", "美術", "背景",
+    "撮影", "編集", "音響", "音楽", "制作", "製作", "プロデューサー", "キャラクターデザイン", "シリーズ構成",
+    "主題歌", "作詞", "作曲", "編曲", "出演", "声の出演", "協力", "制作進行", "特殊効果", "録音", "効果", "デザイン",
+    "导演", "導演", "编剧", "編劇", "制片", "製片", "监制", "監製", "摄影", "攝影", "剪辑", "剪輯", "美术", "主演",
+    "出品", "作词", "演唱", "配音", "原著", "策划", "策劃", "统筹", "統籌", "灯光", "燈光", "录音", "后期", "後期",
+    "감독", "연출", "극본", "각본", "제작", "프로듀서", "촬영", "편집", "음악", "미술", "조명", "출연", "원작", "기획",
+)  # fmt: skip
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 # A word at least this long also matches with one letter misread (the detector reads "DIRECCIÓN" as "DIREGCIÓN" and
 # "ESPECIAL" as "ESPEGIAL"); shorter words match exactly, or "cast" would match "cost" and "hair" "hail".
 FUZZY_MIN_LETTERS = 6
@@ -104,11 +116,13 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
         lines: The card's lines as read.
 
     Returns:
-        The vocabulary entries matched (``ROLE_WORDS``), whole words only; none on a line holding a sentence's word
+        The vocabulary entries matched (``ROLE_WORDS`` as whole words, ``CJK_ROLE_WORDS`` anywhere in a line); none on a line holding a sentence's word
         (``SENTENCE_LINE_WORDS``).
     """
     found: list[str] = []
     for line in lines:
+        if _CJK.search(line):
+            found.extend(role for role in CJK_ROLE_WORDS if role in line and role not in found)
         words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
         if SENTENCE_LINE_WORDS.intersection(word for word in _WORD.findall(line) if word.islower()):
             continue

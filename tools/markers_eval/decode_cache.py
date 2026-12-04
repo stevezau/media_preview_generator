@@ -83,6 +83,15 @@ def _stored_gpu_failure(stored: dict) -> frames.GpuDecodeError:
     return frames.GpuDecodeError(stored["gpu_error"])
 
 
+def script_models_key() -> str:
+    """The script models the reader has (optional files, not source, so outside :func:`detector_digest`): "" without
+    any, so caches made before they existed still match."""
+    from media_preview_generator.markers.credits import textdet_helper
+
+    paths = textdet_helper.script_model_paths(textdet_helper.script_model_dir())
+    return str(sorted(os.path.basename(path) for path in paths)) if paths else ""
+
+
 class DecodeCache:
     """``decode_rows``, ``container_start_s`` and ``keyframe_thinning`` with :mod:`frames`' own signatures, answered
     from disk when this exact decode or probe of this exact file was run before by the same decode code and ffmpeg
@@ -272,8 +281,8 @@ class DecodeCache:
         ffmpeg_threads: int | None = None,
         progress_callback: WorkerProgress | None = None,
     ) -> list[str]:
-        """:func:`frames.read_text_at`, once per file identity, exact command, start time and text detection backend
-        (the words are kept as rows are, under the backend that read them).
+        """:func:`frames.read_text_at`, once per file identity, exact command, start time, text detection backend and
+        script models (the words are kept as rows are, under the backend that read them).
 
         Raises:
             frames.GpuDecodeError: This GPU decode failed, now or on an earlier run.
@@ -286,7 +295,7 @@ class DecodeCache:
         )  # fmt: skip
         if start_time_s is None:
             start_time_s = self.container_start_s(path, ffmpeg, cancel_check=cancel_check)
-        what = f"text|{start_time_s!r}|{json.dumps(command)}"
+        what = f"text|{start_time_s!r}|{json.dumps(command)}{script_models_key()}"
         before = self._backend()
         if before is not None:
             entry = self._entry(path, ffmpeg, f"rows|{before}|{what}")

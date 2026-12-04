@@ -344,7 +344,7 @@ These are not copied to settings.json and stay in effect:
 
 Docker starts the web server (gunicorn) on `WEB_PORT`.
 
-For development only: `DEV_RELOAD=true` starts gunicorn with live reload. `MEDIA_PREVIEW_TEXTDET_MODEL` and `MEDIA_PREVIEW_TEXTREC_MODEL` override the paths of the on-screen credit text models (defaults `/app/models/ch_PP-OCRv4_det_infer.onnx` and `/app/models/latin_PP-OCRv5_rec_mobile.onnx`).
+For development only: `DEV_RELOAD=true` starts gunicorn with live reload. `MEDIA_PREVIEW_TEXTDET_MODEL` and `MEDIA_PREVIEW_TEXTREC_MODEL` override the paths of the on-screen credit text models (defaults `/app/models/ch_PP-OCRv4_det_infer.onnx` and `/app/models/latin_PP-OCRv5_rec_mobile.onnx`). `MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR` is the folder holding the Chinese/Japanese and Korean models (default `/app/models`). Without them, credits are read in Latin script only.
 
 ### Reverse proxy sign-in (AUTH_METHOD=proxy)
 

@@ -2,6 +2,10 @@ The text recognition model latin_PP-OCRv5_rec_mobile.onnx (PP-OCRv5 Latin recogn
 License 2.0) is RapidOCR's ONNX export (RapidAI, Apache License 2.0), taken unchanged from RapidOCR's model repository
 at the v3.9.2 tag (https://www.modelscope.cn/models/RapidAI/RapidOCR) at image build time and verified by sha256
 (b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a).
+The models ch_PP-OCRv5_rec_mobile.onnx (Chinese and Japanese, sha256
+5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5) and korean_PP-OCRv5_rec_mobile.onnx (Korean, sha256
+cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b) come from the same repository and tag, under the
+same licences, and are verified the same way.
 textrec.py adapts the recognition crop, pre- and post-processing of rapidocr_onnxruntime 1.4.4
 (ch_ppocr_rec/text_recognize.py, ch_ppocr_rec/utils.py, utils.py; Copyright (c) 2020 PaddlePaddle Authors; Licensed
 under the Apache License, Version 2.0, http://www.apache.org/licenses/LICENSE-2.0).

@@ -484,6 +484,7 @@ jobs:
           PLEX_CLAIM: ${{ secrets.PLEX_CLAIM_TOKEN }}
           MEDIA_PREVIEW_TEXTDET_MODEL: ${{ runner.temp }}/models/ch_PP-OCRv4_det_infer.onnx
           MEDIA_PREVIEW_TEXTREC_MODEL: ${{ runner.temp }}/models/latin_PP-OCRv5_rec_mobile.onnx
+          MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR: ${{ runner.temp }}/models
         # The default 30s per-test limit kills a worker outright (timeout-method=thread) when a real CPU encode
         # or the 50-file webhook flood runs on a shared 4-core runner; these tests drive real servers and FFmpeg.
         # Serial (-n 0): many tests publish for the same test films on the same three servers, and in parallel
@@ -598,6 +599,15 @@ jobs:
           }
           check /app/models/ch_PP-OCRv4_det_infer.onnx MODEL_SHA256
           check /app/models/latin_PP-OCRv5_rec_mobile.onnx REC_SHA256
+          python3 -c "import runpy; [print(n, h) for n, h, _ in runpy.run_path('scripts/fetch_textdet_model.py')['SCRIPT_MODELS']]" |
+            while read -r name expected; do
+              read -r actual _ < <(docker run --rm --entrypoint sha256sum "$CHECK_IMAGE" "/app/models/$name")
+              if [[ "$actual" != "$expected" ]]; then
+                echo "::error::/app/models/$name is $actual, the fetch step pins $expected"
+                exit 1
+              fi
+              echo "/app/models/$name matches the pin ($expected)"
+            done
 
   marker-agent-image:
     # The Plex database node (nodes/plex-db/, the former Plex marker agent) installs the app's wheel with --no-deps,

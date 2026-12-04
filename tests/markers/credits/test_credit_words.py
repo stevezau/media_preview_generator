@@ -265,3 +265,23 @@ def test_a_title_card_reads_as_the_title_whatever_its_spacing() -> None:
 
     assert credit_words.shows_title(["I CANONLY", "IMAGINE 2"], keys)
     assert not credit_words.shows_title(["I CAN ONLY IMAGINE 2", "Directed by Andrew Erwin"], keys)
+
+
+class TestCjkRoles:
+    @pytest.mark.parametrize(
+        ("lines", "roles"),
+        [
+            (["脚本金田一士", "絵コンテ"], ("脚本", "絵コンテ")),  # a role runs into the name beside it
+            (["腳本昇金田一士"], ("腳本",)),  # the traditional form
+            (["色指定·仕上検查", "湯尾あゆみ"], ("色指定", "仕上")),
+            (["导演 张艺谋"], ("导演",)),
+            (["극본 박혜련", "연출 박신우"], ("극본", "연출")),
+        ],
+    )
+    def test_a_role_in_japanese_chinese_or_korean_is_found_inside_a_line(self, lines, roles):
+        assert credit_words.roles_in(lines) == roles
+        assert cards.card_kind(lines) == cards.CardKind.CREDIT
+
+    @pytest.mark.parametrize("lines", [["今日は天気がいい"], ["歌"], ["안녕하세요"]])
+    def test_a_sentence_or_a_single_character_is_no_role(self, lines):
+        assert credit_words.roles_in(lines) == ()

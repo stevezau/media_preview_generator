@@ -150,6 +150,101 @@ def test_the_reader_reads_each_box_of_each_plane_and_leaves_out_unsure_ones():
     assert detector.images[0].shape == (180, 320, 3)
 
 
+class FakeScriptSession(FakeRecSession):
+    """A script model: every line reads as ``text`` at ``confidence``; counts the lines it is asked."""
+
+    def __init__(self, text, confidence):
+        self.chars = sorted(set(text))
+        self.text, self.confidence, self.asked = text, confidence, 0
+
+    def get_modelmeta(self):
+        meta = self._Meta()
+        meta.custom_metadata_map = {"character": "\n".join(self.chars)}
+        return meta
+
+    def run(self, _outputs, feed):
+        self.asked += 1
+        steps = np.zeros((1, 2 * len(self.text), len(self.chars) + 2), np.float32)
+        for i, ch in enumerate(self.text):
+            steps[0, 2 * i, 1 + self.chars.index(ch)] = self.confidence
+            steps[0, 2 * i + 1, 0] = self.confidence
+        return [steps]
+
+
+class TestScripts:
+    QUADS = np.array([quad(10, 10, 200, 30), quad(10, 50, 110, 70), quad(10, 90, 150, 110)])  # the last one unsure
+
+    def read(self, *scripts):
+        return textrec.TextReader(FakeDetector(self.QUADS), FakeRecSession(), scripts).read(
+            np.zeros((1, 180, 320), np.uint8)
+        )[0]
+
+    def test_a_line_the_latin_model_is_unsure_of_is_read_by_the_script_models(self):
+        japanese = FakeScriptSession("脚本", 0.99)
+        lines = self.read(japanese)
+        assert lines[-1] == "脚本" and len(lines) == 3
+        assert japanese.asked == 1  # only the unsure line
+
+    def test_the_surest_script_reading_wins(self):
+        assert self.read(FakeScriptSession("脚本", 0.85), FakeScriptSession("감독", 0.97))[-1] == "감독"
+
+    @pytest.mark.parametrize(
+        ("text", "confidence"),
+        [("脚本", 0.7), ("AB", 0.99)],
+        ids=["below-script-confidence", "no-script-character"],
+    )
+    def test_a_script_reading_unsure_or_holding_none_of_its_script_is_left_out(self, text, confidence):
+        assert len(self.read(FakeScriptSession(text, confidence))) == 2
+
+    def test_without_script_models_an_unsure_line_is_left_out(self):
+        assert len(self.read()) == 2
+
+    def test_a_box_with_no_area_is_left_out_without_asking_the_script_models(self):
+        japanese = FakeScriptSession("脚本", 0.99)
+        reader = textrec.TextReader(FakeDetector(self.QUADS), FakeRecSession(), [japanese])
+        assert reader._read(np.zeros((1, 40, 3), np.uint8)) is None
+        assert japanese.asked == 0
+
+    def test_read_scripts_gives_every_script_models_reading_of_every_line(self):
+        # What the self-test compares between the GPU and the CPU: sure lines too, an unsure reading as "".
+        reader = textrec.TextReader(
+            FakeDetector(self.QUADS),
+            FakeRecSession(),
+            [FakeScriptSession("脚本", 0.99), FakeScriptSession("감독", 0.5)],
+        )
+        assert reader.read_scripts(np.zeros((1, 180, 320), np.uint8)) == [["脚本", "", "脚本", "", "脚本", ""]]
+
+    @pytest.mark.parametrize(
+        ("contents", "name", "error"),
+        [(None, "ch_PP-OCRv5_rec_mobile.onnx", "isn't at"), (b"x", "other.onnx", "isn't the expected file")],
+        ids=["missing", "not-a-script-model"],
+    )
+    def test_only_a_pinned_script_model_passes(self, tmp_path, contents, name, error):
+        model = tmp_path / name
+        if contents is not None:
+            model.write_bytes(contents)
+        with pytest.raises(textdet.ModelError, match=error):
+            textrec.verify_script_model(str(model))
+
+    def test_a_pinned_script_model_passes(self, tmp_path, monkeypatch):
+        model = tmp_path / "korean_PP-OCRv5_rec_mobile.onnx"
+        model.write_bytes(REC_BYTES)
+        monkeypatch.setitem(textrec.SCRIPT_MODELS, model.name, (len(REC_BYTES), hashlib.sha256(REC_BYTES).hexdigest()))
+        textrec.verify_script_model(str(model))
+
+    def test_the_helper_loads_only_the_script_models_present(self, tmp_path):
+        (tmp_path / "korean_PP-OCRv5_rec_mobile.onnx").write_bytes(b"x")
+        (tmp_path / "other.onnx").write_bytes(b"x")
+        assert textdet_helper.script_model_paths(str(tmp_path)) == [str(tmp_path / "korean_PP-OCRv5_rec_mobile.onnx")]
+        assert textdet_helper.script_model_paths(str(tmp_path / "none")) == []
+
+    def test_the_helper_command_passes_the_script_folder(self, monkeypatch):
+        monkeypatch.setenv(textdet_helper.SCRIPT_DIR_ENV, "/models/scripts")
+        spec = textdet_helper.HelperSpec(key="cpu", backend="cpu", pci_bus_id=None, selftest=False, env=None)
+        command = textdet_helper.helper_command(spec)
+        assert command[command.index("--script-dir") + 1] == "/models/scripts"
+
+
 @pytest.mark.integration
 def test_the_real_model_reads_a_rendered_sentence():
     det = os.environ.get(textdet_helper.MODEL_ENV, textdet_helper.DEFAULT_MODEL_PATH)
