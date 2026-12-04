@@ -26,7 +26,7 @@ from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
 from .ownership import allowed_matches, owning_servers
 from .publishers.base import Capability, versions_agree
-from .publishers.emby import CREDENTIALS_REJECTED, credits_note
+from .publishers.emby import CREDENTIALS_REJECTED, credits_note, native_credits_supported
 from .publishers.factory import publisher_for
 from .publishers.plex_db import SAME_HOST_PATH_ADVICE
 from .settings import ServerMarkersSettings, is_sports_library, load_server
@@ -710,6 +710,7 @@ def _plan(
     recorded_kept: frozenset[MarkerType] = frozenset(),
     kept_own: frozenset[MarkerType] = frozenset(),
     other_versions: bool = False,
+    native_credits: bool = False,
 ) -> tuple[str, str]:
     if off_reason:
         return "not_enabled", off_reason
@@ -737,9 +738,9 @@ def _plan(
     kept = would_keep - locked
     note = kept_note(kept, wanted, vendor, not_decided=left_to_server)
     override = lock_overrides_note(would_keep & locked, vendor)
-    # Emby's credits skip runs to the end of the file, past a scene after credits that end earlier.
+    # Legacy Emby skips to the end of the file, past a scene after credits that end earlier.
     shown_note = (
-        credits_note([m for m in wanted if m.type not in kept], duration_ms) if server_type is ServerType.EMBY else ""
+        credits_note([m for m in wanted if m.type not in kept], duration_ms) if server_type is ServerType.EMBY and not native_credits else ""
     )
     if waiting_on_versions:
         return "waiting", with_sentence(with_kept_note(VERSIONS_DISAGREE_REASON, note), override)
@@ -761,7 +762,8 @@ def _plan(
     # Compared within _SAME_TOLERANCE_MS where a job compares Plex's rows exactly: a Plex marker within a second of
     # ours reads "Up to date" here while the job counts it as Plex's. Plex's own detection doesn't land that close.
     reason = with_sentence(with_kept_note(with_kept_note("", note), shown_note), override)
-    if _same(shown, expected, duration_ms, server_type):
+    missing_native_end = native_credits and any(c["type"] == "credits" and c["end_ms"] is None for c in shown)
+    if not missing_native_end and _same(shown, expected, duration_ms, server_type):
         return (f"keeps_{server_type.value}" if note else "up_to_date"), reason
     return ("will_replace" if shown else "will_add"), reason
 
@@ -910,6 +912,7 @@ def _server_row(
     )
     current = _current(server, cfg, item_id, can_show)
     version_count = _version_count(server, cfg, item_id)
+    native_credits = cfg.type is ServerType.EMBY and native_credits_supported(server)
     plan, reason = _plan(
         server_type=cfg.type,
         off_reason=off_reason,
@@ -928,6 +931,7 @@ def _server_row(
             if is_kept_own(d.status, d.reason)
         ),
         other_versions=(version_count or 0) > 1,
+        native_credits=native_credits,
     )
     capability_state = _capability_state(server, cfg)
     stored_duration = (rec.duration_ms or 0) if rec else 0

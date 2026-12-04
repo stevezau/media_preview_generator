@@ -223,11 +223,13 @@ class EmbyServer(EmbyApiClient):
             "intro_start_ticks": ticks("IntroStartTicks"),
             "intro_end_ticks": ticks("IntroEndTicks"),
             "credits_start_ticks": ticks("CreditsStartTicks"),
+            **({"credits_end_ticks": ticks("CreditsEndTicks")} if "CreditsEndTicks" in body else {}),
             "file_size": ticks("FileSize"),
             "stale": body.get("Stale") is True,
             "replacing_intro_start_ticks": ticks("ReplacingIntroStartTicks"),
             "replacing_intro_end_ticks": ticks("ReplacingIntroEndTicks"),
             "replacing_credits_start_ticks": ticks("ReplacingCreditsStartTicks"),
+            **({"replacing_credits_end_ticks": ticks("ReplacingCreditsEndTicks")} if "ReplacingCreditsEndTicks" in body else {}),
         }
 
     def put_emby_markers(
@@ -239,6 +241,7 @@ class EmbyServer(EmbyApiClient):
         credits_start_ticks: int | None,
         file_size: int | None,
         replace_own: bool,
+        credits_end_ticks: int | None = None,
     ) -> requests.Response:
         """Replace the plugin's markers for an item; it writes them into Emby's chapter rows straight away.
 
@@ -246,7 +249,8 @@ class EmbyServer(EmbyApiClient):
             item_id: Emby item id.
             intro_start_ticks: Intro start (with ``intro_end_ticks``), or None for no intro.
             intro_end_ticks: Intro end, or None for no intro.
-            credits_start_ticks: Credits start (Emby keeps no credits end), or None for no credits.
+            credits_start_ticks: Credits start, or None for no credits.
+            credits_end_ticks: Native credits end, or None for legacy start-only credits.
             file_size: Bytes of the file the markers were detected on; the plugin doesn't show them on a file of
                 another size.
             replace_own: Whether ours replace marker rows of a type the plugin didn't write (Emby's own detection,
@@ -265,6 +269,8 @@ class EmbyServer(EmbyApiClient):
             "FileSize": file_size,
             "ReplaceOwn": replace_own,
         }
+        if credits_end_ticks is not None:
+            body["CreditsEndTicks"] = credits_end_ticks
         return self._request("POST", self._markers_path(item_id), json_body=body)
 
     def delete_emby_markers(self, item_id: str) -> requests.Response:

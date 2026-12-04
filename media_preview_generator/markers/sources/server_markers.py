@@ -37,7 +37,7 @@ PLEX_CHECKED_SINCE = 5
 # file's own version.
 SAME_CUT_MS = 2_000
 _PLEX_TYPES = {"intro": MarkerType.INTRO, "credits": MarkerType.CREDITS}
-_EMBY_MARKER_ROWS = frozenset({"IntroStart", "IntroEnd", "CreditsStart"})
+_EMBY_MARKER_ROWS = frozenset({"IntroStart", "IntroEnd", "CreditsStart", "CreditsEnd"})
 # Plugins that write IntroDB / TheIntroDB / SkipDB / AniSkip answers as the server's own segments, by the database they
 # import ("intro db" covers TheIntroDB too). Intro Skipper is left out on purpose: it fingerprints the server's own
 # files (local detection), it doesn't copy a crowd database.
@@ -216,8 +216,12 @@ def _from_emby(
     # is its own item with its own chapter rows, so no duration check.
     if len(intro_start) == 1 and len(intro_end) == 1:
         out.append(_candidate(MarkerType.INTRO, intro_start[0], intro_end[0], origin))
+    credits_end = starts.get("CreditsEnd", [])
     if len(credits_start) == 1:
-        out.append(_candidate(MarkerType.CREDITS, credits_start[0], None, origin))
+        if not credits_end:
+            out.append(_candidate(MarkerType.CREDITS, credits_start[0], None, origin))
+        elif len(credits_end) == 1 and credits_end[0] > credits_start[0]:
+            out.append(_candidate(MarkerType.CREDITS, credits_start[0], credits_end[0], origin))
     return out
 
 
