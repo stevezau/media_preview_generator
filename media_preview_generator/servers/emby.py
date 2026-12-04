@@ -223,13 +223,21 @@ class EmbyServer(EmbyApiClient):
             "intro_start_ticks": ticks("IntroStartTicks"),
             "intro_end_ticks": ticks("IntroEndTicks"),
             "credits_start_ticks": ticks("CreditsStartTicks"),
-            **({"credits_end_ticks": ticks("CreditsEndTicks")} if "CreditsEndTicks" in body else {}),
+            **(
+                {"credits_end_ticks": ticks("CreditsEndTicks")}
+                if "CreditsEndTicks" in body
+                else {}
+            ),
             "file_size": ticks("FileSize"),
             "stale": body.get("Stale") is True,
             "replacing_intro_start_ticks": ticks("ReplacingIntroStartTicks"),
             "replacing_intro_end_ticks": ticks("ReplacingIntroEndTicks"),
             "replacing_credits_start_ticks": ticks("ReplacingCreditsStartTicks"),
-            **({"replacing_credits_end_ticks": ticks("ReplacingCreditsEndTicks")} if "ReplacingCreditsEndTicks" in body else {}),
+            **(
+                {"replacing_credits_end_ticks": ticks("ReplacingCreditsEndTicks")}
+                if "ReplacingCreditsEndTicks" in body
+                else {}
+            ),
         }
 
     def put_emby_markers(

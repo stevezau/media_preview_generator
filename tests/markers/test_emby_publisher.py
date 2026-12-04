@@ -106,7 +106,14 @@ class FakeEmby:
         return written
 
     def _put(
-        self, item_id, *, intro_start_ticks, intro_end_ticks, credits_start_ticks, file_size, replace_own,
+        self,
+        item_id,
+        *,
+        intro_start_ticks,
+        intro_end_ticks,
+        credits_start_ticks,
+        file_size,
+        replace_own,
         credits_end_ticks=None,
     ):
         self.replace_own.append(replace_own)
@@ -134,9 +141,14 @@ class FakeEmby:
 
     def _state(self, item_id):
         m = self.stored or (None, None, None)
-        return {"intro_start_ticks": m[0], "intro_end_ticks": m[1], "credits_start_ticks": m[2],
-                "file_size": self.size, "stale": self.stale,
-                **({"credits_end_ticks": m[3]} if len(m) > 3 else {})}  # fmt: skip
+        return {
+            "intro_start_ticks": m[0],
+            "intro_end_ticks": m[1],
+            "credits_start_ticks": m[2],
+            "file_size": self.size,
+            "stale": self.stale,
+            **({"credits_end_ticks": m[3]} if len(m) > 3 else {}),
+        }
 
     def markers_shown(self):
         return [(t, ticks // 10_000) for t, ticks, _name in self.rows if t != "Chapter"]

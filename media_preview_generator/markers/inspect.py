@@ -740,7 +740,9 @@ def _plan(
     override = lock_overrides_note(would_keep & locked, vendor)
     # Legacy Emby skips to the end of the file, past a scene after credits that end earlier.
     shown_note = (
-        credits_note([m for m in wanted if m.type not in kept], duration_ms) if server_type is ServerType.EMBY and not native_credits else ""
+        credits_note([m for m in wanted if m.type not in kept], duration_ms)
+        if server_type is ServerType.EMBY and not native_credits
+        else ""
     )
     if waiting_on_versions:
         return "waiting", with_sentence(with_kept_note(VERSIONS_DISAGREE_REASON, note), override)
