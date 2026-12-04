@@ -7,7 +7,7 @@
     <RootNamespace>MediaPreviewBridge.Emby</RootNamespace>
     <AssemblyName>MediaPreviewBridge.Emby</AssemblyName>
     <LangVersion>latest</LangVersion>
-    <Version>1.0.0.2</Version>
+    <Version>1.1.0.0</Version>
     <FileVersion>$(Version)</FileVersion>
     <AssemblyVersion>$(Version)</AssemblyVersion>
   </PropertyGroup>
@@ -18,6 +18,10 @@
 
   <PropertyGroup Condition="'$(EmbyAbi)' == '4.10'">
     <EmbyServerCoreVersion>4.10.0.24-beta2</EmbyServerCoreVersion>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EmbyAbi)' == '4.11'">
+    <EmbyServerCoreVersion>4.11.0.18-beta</EmbyServerCoreVersion>
   </PropertyGroup>
 
   <ItemGroup>

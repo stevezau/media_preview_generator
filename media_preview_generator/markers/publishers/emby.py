@@ -2,8 +2,7 @@
 
 Emby has no marker write API. The plugin stores what we POST and writes it into the item's chapter rows as IntroStart /
 IntroEnd / CreditsStart, next to the file's own chapters and any marker rows it didn't write, and writes it back after a
-refresh deletes it. Emby keeps no credits end: a Skip Credits button always skips to the end of the file, past any scene
-after the credits. Those credits are sent anyway and the server row says so. Every POST is
+refresh deletes it. Native CreditsEnd is sent when the Bridge advertises support; legacy servers skip to EOF. Every POST is
 confirmed by reading the item's chapters back.
 
 Emby keeps each version of a video as its own item with its own chapters, and its player shows the chapters of the
@@ -47,8 +46,14 @@ CREDENTIALS_REJECTED = "Emby rejected this server's credentials; reconnect it"
 # Emby's chapter MarkerType values for each type we write (intro start and end come as a pair).
 _ROW_TYPES: dict[MarkerType, tuple[str, ...]] = {
     MarkerType.INTRO: ("IntroStart", "IntroEnd"),
-    MarkerType.CREDITS: ("CreditsStart",),
+    MarkerType.CREDITS: ("CreditsStart", "CreditsEnd"),
 }
+
+
+def native_credits_supported(server: Any) -> bool:
+    getter = getattr(server, "get_bridge_info_cached", None)
+    info = getter() if callable(getter) else None
+    return isinstance(info, dict) and "credits_end" in (info.get("features") or [])
 
 
 def credits_note(markers: Iterable[Marker], duration_ms: int | None) -> str:
@@ -82,11 +87,12 @@ def _has_rows(rows: list[dict[str, Any]], mtype: MarkerType) -> bool:
     return any(row["marker_type"] in _ROW_TYPES[mtype] for row in rows)
 
 
-def _served(rows: list[dict[str, Any]], ours: Iterable[Marker]) -> dict[MarkerType, list[tuple[int, int]]]:
+def _served(
+    rows: list[dict[str, Any]], ours: Iterable[Marker], *, native: bool = False
+) -> dict[MarkerType, list[tuple[int, int]]]:
     """Emby's chapter markers in ``compare_shown`` form.
 
-    An intro is exactly one IntroStart and one IntroEnd. Each CreditsStart gets the end of our credits, since Emby keeps
-    no end: credits are compared by their start.
+    Native credits must contain a real start/end pair. Legacy credits are compared by start only.
     """
     starts: dict[str, list[int]] = {}
     for row in rows:
@@ -96,25 +102,42 @@ def _served(rows: list[dict[str, Any]], ours: Iterable[Marker]) -> dict[MarkerTy
         served[MarkerType.INTRO] = [(starts["IntroStart"][0], starts["IntroEnd"][0])]
     credits_end = next((m.end_ms for m in ours if m.type is MarkerType.CREDITS), None)
     # credits_end is None only when ours holds no credits, and then compare_shown never reads this entry.
-    served[MarkerType.CREDITS] = [(start, cast(int, credits_end)) for start in starts.get("CreditsStart", [])]
+    credit_starts = starts.get("CreditsStart", [])
+    credit_ends = starts.get("CreditsEnd", [])
+    if credit_ends or native:
+        if len(credit_starts) == len(credit_ends) == 1 and credit_ends[0] > credit_starts[0]:
+            served[MarkerType.CREDITS] = [(credit_starts[0], credit_ends[0])]
+        else:
+            served[MarkerType.CREDITS] = []
+    else:
+        served[MarkerType.CREDITS] = [(start, cast(int, credits_end)) for start in credit_starts]
     return served
 
 
-def _shows(rows: list[dict[str, Any]], markers: Sequence[Marker], mtype: MarkerType) -> bool:
-    """Whether the item's rows of ``mtype`` are exactly ``markers`` of that type (credits by start)."""
+def _shows(rows: list[dict[str, Any]], markers: Sequence[Marker], mtype: MarkerType, *, native: bool = False) -> bool:
+    """Whether the item's rows match ``markers`` (both credits boundaries on a native server)."""
     mine = [m for m in markers if m.type is mtype]
-    return bool(mine) and compare_shown(mine, _served(rows, mine), others_alongside=False) is Shown.OURS
+    return bool(mine) and compare_shown(mine, _served(rows, mine, native=native), others_alongside=False) is Shown.OURS
 
 
-def _stale_ours(rows: list[dict[str, Any]], wanted: list[Marker], prior: Sequence[Marker]) -> frozenset[MarkerType]:
+def _stale_ours(
+    rows: list[dict[str, Any]], wanted: list[Marker], prior: Sequence[Marker], *, native: bool = False
+) -> frozenset[MarkerType]:
     """The wanted types whose rows are still what this app left before (``prior``) instead of ``wanted``."""
     return frozenset(
-        mtype for mtype in {m.type for m in wanted} if not _shows(rows, wanted, mtype) and _shows(rows, prior, mtype)
+        mtype
+        for mtype in {m.type for m in wanted}
+        if not _shows(rows, wanted, mtype, native=native) and _shows(rows, prior, mtype)
     )
 
 
 def _kept_types(
-    rows: list[dict[str, Any]], wanted: list[Marker], keep: bool, prior: Sequence[Marker] = ()
+    rows: list[dict[str, Any]],
+    wanted: list[Marker],
+    keep: bool,
+    prior: Sequence[Marker] = (),
+    *,
+    native: bool = False,
 ) -> frozenset[MarkerType] | None:
     """The wanted types Emby shows its own rows of instead of ours, as the plugin leaves them without ``ReplaceOwn``.
 
@@ -129,7 +152,7 @@ def _kept_types(
     locked = {m.type for m in wanted if m.locked}
     kept = set()
     for mtype in dict.fromkeys(m.type for m in wanted):
-        if _shows(rows, wanted, mtype):
+        if _shows(rows, wanted, mtype, native=native):
             continue
         if not keep or mtype in locked or not _has_rows(rows, mtype) or _shows(rows, list(prior), mtype):
             return None
@@ -137,7 +160,9 @@ def _kept_types(
     return frozenset(kept)
 
 
-def _embys_own_types(rows: list[dict[str, Any]], wanted: list[Marker], prior: list[Marker]) -> frozenset[MarkerType]:
+def _embys_own_types(
+    rows: list[dict[str, Any]], wanted: list[Marker], prior: list[Marker], *, native: bool = False
+) -> frozenset[MarkerType]:
     """The wanted types whose rows on the item are Emby's own, which "Keep Emby's" would leave there.
 
     Rows that are what a write would show, or what this app left before (``prior``), are ours and take nothing off
@@ -147,12 +172,14 @@ def _embys_own_types(rows: list[dict[str, Any]], wanted: list[Marker], prior: li
     return frozenset(
         m.type
         for m in wanted
-        if _has_rows(rows, m.type) and not _shows(rows, wanted, m.type) and not _shows(rows, list(prior), m.type)
+        if _has_rows(rows, m.type)
+        and not _shows(rows, wanted, m.type, native=native)
+        and not _shows(rows, list(prior), m.type)
     )
 
 
 def _stored_markers(state: dict[str, Any]) -> list[Marker]:
-    """The markers the plugin stores for an item (a credits marker gets its start as end: Emby keeps none)."""
+    """The markers the plugin stores; a legacy credits marker gets its start as end."""
     stored = []
     if state["intro_start_ticks"] is not None and state["intro_end_ticks"] is not None:
         stored.append(
@@ -165,14 +192,17 @@ def _stored_markers(state: dict[str, Any]) -> list[Marker]:
         )
     if state["credits_start_ticks"] is not None:
         start = state["credits_start_ticks"] // TICKS_PER_MS
-        stored.append(Marker(MarkerType.CREDITS, start, start, ()))
+        end_ticks = state.get("credits_end_ticks")
+        end = end_ticks // TICKS_PER_MS if end_ticks is not None else start
+        stored.append(Marker(MarkerType.CREDITS, start, end, ()))
     return stored
 
 
 def _replacing(state: dict[str, Any]) -> dict[str, Any]:
     """The set a write under way is replacing, in ``_stored_markers``'s shape (all None on a plugin without them)."""
     return {
-        key: state.get(f"replacing_{key}") for key in ("intro_start_ticks", "intro_end_ticks", "credits_start_ticks")
+        key: state.get(f"replacing_{key}")
+        for key in ("intro_start_ticks", "intro_end_ticks", "credits_start_ticks", "credits_end_ticks")
     }
 
 
@@ -199,12 +229,14 @@ def without_plugin_rows(rows: list[dict[str, Any]], state: dict[str, Any]) -> li
             written = {("IntroStart", marker.start_ms), ("IntroEnd", marker.end_ms)}
         else:
             written = {("CreditsStart", marker.start_ms)}
+            if marker.end_ms > marker.start_ms:
+                written.add(("CreditsEnd", marker.end_ms))
         if written <= present:
             ours |= written
     return [row for row in rows if (row["marker_type"], row["start_ms"]) not in ours]
 
 
-def _post_body(wanted: list[Marker], file_size: int | None) -> dict[str, int | None]:
+def _post_body(wanted: list[Marker], file_size: int | None, *, native: bool = False) -> dict[str, int | None]:
     intro = next((m for m in wanted if m.type is MarkerType.INTRO), None)
     credits = next((m for m in wanted if m.type is MarkerType.CREDITS), None)
     return {
@@ -212,6 +244,7 @@ def _post_body(wanted: list[Marker], file_size: int | None) -> dict[str, int | N
         "intro_end_ticks": intro.end_ms * TICKS_PER_MS if intro else None,
         "credits_start_ticks": credits.start_ms * TICKS_PER_MS if credits else None,
         "file_size": file_size,
+        **({"credits_end_ticks": credits.end_ms * TICKS_PER_MS if credits else None} if native else {}),
     }
 
 
@@ -289,9 +322,15 @@ class EmbyMarkerPublisher(MarkerPublisher):
         settings = self._settings_provider() if self._settings_provider is not None else self._settings
         return settings.on_emby_redetect == "keep_emby"
 
+    def _native_credits(self, *, require_answer: bool = False) -> bool:
+        info = self._server.get_bridge_info_cached()
+        if require_answer and info is None:
+            raise PublishError("Could not confirm the Emby Bridge marker format", state=Capability.UNREACHABLE)
+        return isinstance(info, dict) and "credits_end" in (info.get("features") or [])
+
     def projection_note(self, markers: Iterable[Marker], *, duration_ms: int | None) -> str:
         """Say when Emby's credits skip goes past the end of our credits (see ``credits_note``)."""
-        return credits_note(markers, duration_ms)
+        return "" if self._native_credits() else credits_note(markers, duration_ms)
 
     def capability(self) -> CapabilityReport:
         """Check the switch, the plugin (with the markers feature) and administrator access."""
@@ -370,6 +409,7 @@ class EmbyMarkerPublisher(MarkerPublisher):
         self.last_write_changed = False
         self.last_replaced_own_types = frozenset()
         keep = self._keeps_emby()
+        native = self._native_credits(require_answer=True)
         wanted = self.project(markers)
         # A marker the user adjusted or locked wins over "Keep Emby's", so a locked
         # type is never kept — not even one kept by an earlier run.
@@ -389,8 +429,8 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 raise PublishError("Couldn't read this Emby item; markers not written")
             rows, versions = item
             self._confirm_version(item_id, versions, canonical_path)
-            replaced_own = (_embys_own_types(rows, wanted, prior) & locked) if keep else frozenset()
-            body = _post_body(wanted, _file_size(canonical_path))
+            replaced_own = (_embys_own_types(rows, wanted, prior, native=native) & locked) if keep else frozenset()
+            body = _post_body(wanted, _file_size(canonical_path), native=native)
             ours_before = [m for m in wanted if m.type not in kept_before]
             if previous is not None and _times(prior) == _times(ours_before):
                 kept = self._kept_if_nothing_to_send(item_id, rows, wanted, body, keep)
@@ -408,7 +448,7 @@ class EmbyMarkerPublisher(MarkerPublisher):
         # Only a POST that put rows of ours on the item, or took earlier ones off, changed what Emby shows.
         self.last_write_changed = (answer.get("Stored") or 0) > 0 or bool(previous)
         rows = self._chapters_after_post(item_id)
-        stale = _stale_ours(rows, wanted, prior) if keep else frozenset()
+        stale = _stale_ours(rows, wanted, prior, native=native) if keep else frozenset()
         if stale:
             # The plugin no longer knows those rows are ours (its store was lost), so without ReplaceOwn it kept them as
             # Emby's.
@@ -421,10 +461,10 @@ class EmbyMarkerPublisher(MarkerPublisher):
             # of the set it stored) until the POST after it put them back — and a failure in between would leave the
             # item short a marker it already showed. This way the item is complete after it, and the POST below only
             # puts the whole set back in the plugin's store.
-            stays_embys = _embys_own_types(rows, wanted, prior) - locked
+            stays_embys = _embys_own_types(rows, wanted, prior, native=native) - locked
             self._post(
                 item_id,
-                _post_body([m for m in wanted if m.type not in stays_embys], body["file_size"]),
+                _post_body([m for m in wanted if m.type not in stays_embys], body["file_size"], native=native),
                 replace_own=True,
             )
             self._post(item_id, body, replace_own=False)
@@ -439,7 +479,7 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 " and ".join(t.value for t in MarkerType if t in replaced_own),
             )
         self.last_replaced_own_types = replaced_own
-        kept = _kept_types(rows, wanted, keep, prior)
+        kept = _kept_types(rows, wanted, keep, prior, native=native)
         if kept is None:
             self._remove_unconfirmed(item_id)
             raise PublishError("Emby stored the markers but its chapters don't show them; check the Emby log")
@@ -487,7 +527,7 @@ class EmbyMarkerPublisher(MarkerPublisher):
             item_files: Ignored: each version is published on its own (see ``write``).
 
         Returns:
-            How Emby's markers compare with ``ours`` (credits by their start); GONE when Emby has no such item; None
+            How Emby's markers compare with ``ours`` (both boundaries when supported); GONE when Emby has no such item; None
             when they couldn't be read.
         """
         try:
@@ -509,7 +549,9 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 return None
             if any(_shows(rows, _stored_markers(state), mtype) for mtype in kept_types):
                 return Shown.MISSING
-        return compare_shown(self.project(ours), _served(rows, ours), others_alongside=False)
+        return compare_shown(
+            self.project(ours), _served(rows, ours, native=self._native_credits()), others_alongside=False
+        )
 
     def _post(self, item_id: str, body: dict[str, int | None], *, replace_own: bool) -> dict[str, Any]:
         """POST ``body``; raises on an error answer, and (after removing it again) on a Stale one."""
@@ -544,9 +586,9 @@ class EmbyMarkerPublisher(MarkerPublisher):
         if body["file_size"] is None:
             return None
         state = self._server.get_emby_marker_state(item_id)
-        if state is None or state["stale"] or any(state[key] != value for key, value in body.items()):
+        if state is None or state["stale"] or any(state.get(key) != value for key, value in body.items()):
             return None
-        return _kept_types(rows, wanted, keep)
+        return _kept_types(rows, wanted, keep, native="credits_end_ticks" in body)
 
     def _confirm_version(self, item_id: str, versions: list[tuple[str, str | None]], canonical_path: str) -> None:
         """Make sure ``item_id`` is this file's own version of the Emby item (``own_version``).

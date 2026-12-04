@@ -47,6 +47,8 @@ namespace MediaPreviewBridge.Emby.Api
 
         public long? CreditsStartTicks { get; set; }
 
+        public long? CreditsEndTicks { get; set; }
+
         public long? FileSize { get; set; }
 
         /// <summary>
@@ -77,6 +79,8 @@ namespace MediaPreviewBridge.Emby.Api
 
         public long? CreditsStartTicks { get; set; }
 
+        public long? CreditsEndTicks { get; set; }
+
         public long? FileSize { get; set; }
 
         /// <summary>
@@ -88,6 +92,8 @@ namespace MediaPreviewBridge.Emby.Api
         public long? ReplacingIntroEndTicks { get; set; }
 
         public long? ReplacingCreditsStartTicks { get; set; }
+
+        public long? ReplacingCreditsEndTicks { get; set; }
 
         public bool Stale { get; set; }
 
@@ -113,7 +119,7 @@ namespace MediaPreviewBridge.Emby.Api
         public IRequest Request { get; set; }
 
         public object Get(PingRequest request) =>
-            new PingResponse { Ok = true, Version = Plugin.Instance.Version.ToString(), Features = new[] { "markers" } };
+            new PingResponse { Ok = true, Version = Plugin.Instance.Version.ToString(), Features = MarkerChapters.SupportsCreditsEnd ? new[] { "markers", "credits_end" } : new[] { "markers" } };
 
         public object Get(GetMarkersRequest request)
         {
@@ -148,6 +154,7 @@ namespace MediaPreviewBridge.Emby.Api
                 IntroStartTicks = request.IntroStartTicks,
                 IntroEndTicks = request.IntroEndTicks,
                 CreditsStartTicks = request.CreditsStartTicks,
+                CreditsEndTicks = MarkerChapters.SupportsCreditsEnd ? request.CreditsEndTicks : null,
                 FileSize = request.FileSize,
                 Path = item.Path,
             };
@@ -299,10 +306,12 @@ namespace MediaPreviewBridge.Emby.Api
             IntroStartTicks = markers?.IntroStartTicks,
             IntroEndTicks = markers?.IntroEndTicks,
             CreditsStartTicks = markers?.CreditsStartTicks,
+            CreditsEndTicks = markers?.CreditsEndTicks,
             FileSize = markers?.FileSize,
             ReplacingIntroStartTicks = markers?.Replacing?.IntroStartTicks,
             ReplacingIntroEndTicks = markers?.Replacing?.IntroEndTicks,
             ReplacingCreditsStartTicks = markers?.Replacing?.CreditsStartTicks,
+            ReplacingCreditsEndTicks = markers?.Replacing?.CreditsEndTicks,
             Stale = StoredMarkers.IsStale(markers, currentSize, item.Path),
             Stored = stored,
         };

@@ -34,12 +34,14 @@ def _rows_for(stored):
     """The chapter rows the plugin writes for stored ticks (``MarkerChapters.RowsFor``)."""
     if stored is None:
         return []
-    intro_start, intro_end, credits_start = stored
+    intro_start, intro_end, credits_start, *ends = stored
     rows = []
     if intro_start is not None:
         rows += [("IntroStart", intro_start, "Intro"), ("IntroEnd", intro_end, "Intro End")]
     if credits_start is not None:
         rows.append(("CreditsStart", credits_start, "Credits"))
+        if ends and ends[0] is not None:
+            rows.append(("CreditsEnd", ends[0], "Credits End"))
     return rows
 
 
@@ -90,7 +92,7 @@ class FakeEmby:
         ours = _rows_for(self.stored) + _rows_for(self.replacing)
         rows = [r for r in self.rows if r not in ours]
         written = 0
-        for group in (INTRO_GROUP, ("CreditsStart",)):
+        for group in (INTRO_GROUP, ("CreditsStart", "CreditsEnd")):
             add = [r for r in _rows_for(wanted) if r[0] in group]
             if not add:
                 continue
@@ -103,9 +105,21 @@ class FakeEmby:
         self.rows = sorted(rows, key=lambda r: r[1])
         return written
 
-    def _put(self, item_id, *, intro_start_ticks, intro_end_ticks, credits_start_ticks, file_size, replace_own):
+    def _put(
+        self,
+        item_id,
+        *,
+        intro_start_ticks,
+        intro_end_ticks,
+        credits_start_ticks,
+        file_size,
+        replace_own,
+        credits_end_ticks=None,
+    ):
         self.replace_own.append(replace_own)
         wanted = (intro_start_ticks, intro_end_ticks, credits_start_ticks)
+        if credits_end_ticks is not None:
+            wanted += (credits_end_ticks,)
         written = self._apply(None if self.stale else wanted, replace_own)
         self.stored, self.size, self.replacing = wanted, file_size, None
         return _ok(Stale=self.stale, Stored=written)
@@ -127,8 +141,14 @@ class FakeEmby:
 
     def _state(self, item_id):
         m = self.stored or (None, None, None)
-        return {"intro_start_ticks": m[0], "intro_end_ticks": m[1], "credits_start_ticks": m[2],
-                "file_size": self.size, "stale": self.stale}  # fmt: skip
+        return {
+            "intro_start_ticks": m[0],
+            "intro_end_ticks": m[1],
+            "credits_start_ticks": m[2],
+            "file_size": self.size,
+            "stale": self.stale,
+            **({"credits_end_ticks": m[3]} if len(m) > 3 else {}),
+        }
 
     def markers_shown(self):
         return [(t, ticks // 10_000) for t, ticks, _name in self.rows if t != "Chapter"]
@@ -180,6 +200,35 @@ def _write(emby, markers, previous=(), publisher=None, **kw):
         canonical_path=emby.path,
         kept_types=frozenset(kw.get("kept_types", ())),
     )
+
+
+def test_upgrade_republishes_existing_credits_without_redetection(emby):
+    assert _write(emby, [CREDITS_EARLY]) == [CREDITS_EARLY]
+    assert emby.markers_shown() == [("CreditsStart", CREDITS_EARLY.start_ms)]
+    emby.server.get_bridge_info_cached.return_value = {
+        "installed": True,
+        "version": "1.1.0.0",
+        "features": ["markers", "credits_end"],
+    }
+    assert emby.publisher.shows("42", [CREDITS_EARLY]) is Shown.MISSING
+    assert _write(emby, [CREDITS_EARLY], previous=[CREDITS_EARLY]) == [CREDITS_EARLY]
+    assert emby.markers_shown() == [
+        ("CreditsStart", CREDITS_EARLY.start_ms),
+        ("CreditsEnd", CREDITS_EARLY.end_ms),
+    ]
+    assert emby.publisher.shows("42", [CREDITS_EARLY]) is Shown.OURS
+    assert ("Chapter", 0, "Chapter 1") in emby.rows
+    assert _write(emby, [], previous=[CREDITS_EARLY]) == []
+    assert emby.rows == [("Chapter", 0, "Chapter 1")]
+
+
+def test_unreachable_bridge_does_not_attempt_a_native_markers_write(emby):
+    # Unknown capabilities must not silently fall back to legacy start-only credits.
+    emby.server.get_bridge_info_cached.return_value = None
+    with pytest.raises(PublishError, match="Could not confirm the Emby Bridge marker format"):
+        _write(emby, [CREDITS_EARLY])
+    emby.server.get_chapters_and_versions.assert_not_called()
+    emby.server.put_emby_markers.assert_not_called()
 
 
 class TestStoppedPluginWrite:
