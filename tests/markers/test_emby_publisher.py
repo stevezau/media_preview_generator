@@ -217,6 +217,15 @@ def test_upgrade_republishes_existing_credits_without_redetection(emby):
     assert emby.rows == [("Chapter", 0, "Chapter 1")]
 
 
+def test_unreachable_bridge_does_not_attempt_a_native_markers_write(emby):
+    # Unknown capabilities must not silently fall back to legacy start-only credits.
+    emby.server.get_bridge_info_cached.return_value = None
+    with pytest.raises(PublishError, match="Could not confirm the Emby Bridge marker format"):
+        _write(emby, [CREDITS_EARLY])
+    emby.server.get_chapters_and_versions.assert_not_called()
+    emby.server.put_emby_markers.assert_not_called()
+
+
 class TestStoppedPluginWrite:
     """Emby stopped between the plugin's store save and its chapter rows. The plugin's store
     names the set it replaces then, so the app's next write converges with no change on the app's side."""

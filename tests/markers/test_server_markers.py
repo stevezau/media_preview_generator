@@ -438,6 +438,21 @@ class TestEmby:
         server = _emby([{"marker_type": "CreditsStart", "start_ms": 7, "name": ""}])
         assert read_server_markers(server, _cfg(ServerType.EMBY), "42") == [_src(T.CREDITS, 7, None, "emby-1")]
 
+    @pytest.mark.parametrize(
+        ("end_times", "expected"),
+        [
+            pytest.param([1_250_000], [_src(T.CREDITS, 1_200_000, 1_250_000, "emby-1")], id="valid-pair"),
+            pytest.param([], [_src(T.CREDITS, 1_200_000, None, "emby-1")], id="legacy-start-only"),
+            pytest.param([1_100_000], [], id="end-before-start"),
+            pytest.param([1_200_000], [], id="zero-length"),
+            pytest.param([1_250_000, 1_260_000], [], id="ambiguous-ends"),
+        ],
+    )
+    def test_credits_end_candidates_require_one_ordered_pair(self, end_times, expected):
+        rows = [{"marker_type": "CreditsStart", "start_ms": 1_200_000, "name": "Credits"}]
+        rows.extend({"marker_type": "CreditsEnd", "start_ms": end, "name": "Credits End"} for end in end_times)
+        assert read_server_markers(_emby(rows), _cfg(ServerType.EMBY), "42") == expected
+
     def test_read_failure_is_none(self):
         server = _emby(None)
         assert read_server_markers(server, _cfg(ServerType.EMBY), "42") is None
