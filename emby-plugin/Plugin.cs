@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using MediaBrowser.Common;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Model.Drawing;
@@ -20,14 +21,17 @@ namespace MediaPreviewBridge.Emby
         public static readonly Guid PluginId = new Guid("8d6c1b3e-2f4a-4c5d-9e7f-0a1b2c3d4e5f");
 
         /// <summary>Initializes a new instance of the <see cref="Plugin"/> class.</summary>
-        public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer)
+        public Plugin(IApplicationPaths applicationPaths, IXmlSerializer xmlSerializer, IApplicationHost applicationHost)
             : base(applicationPaths, xmlSerializer)
         {
+            ServerVersion = applicationHost.ApplicationVersion;
             Instance = this;
         }
 
         /// <summary>Gets the running instance.</summary>
         public static Plugin Instance { get; private set; }
+
+        public Version ServerVersion { get; }
 
         /// <inheritdoc />
         public override string Name => "Media Preview Bridge for Emby";

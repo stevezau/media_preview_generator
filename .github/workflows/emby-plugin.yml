@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build-release:
-    name: Build for Emby 4.9 and 4.10
+    name: Build for Emby 4.9, 4.10 and 4.11
     runs-on: ubuntu-latest
     steps:
       - name: Resolve tag
@@ -65,7 +65,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           # 4.9 and 4.10 plugins aren't interchangeable, so each ABI gets its own DLL name.
-          for abi in 4.9 4.10; do
+          for abi in 4.9 4.10 4.11; do
             dotnet build -c Release -p:EmbyAbi="$abi" -p:Version="$VERSION" -o "out/$abi"
             cp "out/$abi/MediaPreviewBridge.Emby.dll" "dist/MediaPreviewBridge.Emby-$abi.dll"
           done
@@ -78,11 +78,12 @@ jobs:
           make_latest: false
           name: "Media Preview Bridge for Emby ${{ steps.ver.outputs.version }}"
           body: |
-            Emby plugin DLLs: `MediaPreviewBridge.Emby-4.10.dll` for Emby 4.10, `MediaPreviewBridge.Emby-4.9.dll` for Emby 4.9.
+            Emby plugin DLLs: `MediaPreviewBridge.Emby-4.11.dll` for Emby 4.11, `MediaPreviewBridge.Emby-4.10.dll` for Emby 4.10, `MediaPreviewBridge.Emby-4.9.dll` for Emby 4.9.
 
             Install: copy the DLL for your Emby version into Emby's `plugins` folder (`/config/plugins` in the official
             container), rename it to `MediaPreviewBridge.Emby.dll`, and restart Emby.
           files: |
             emby-plugin/dist/MediaPreviewBridge.Emby-4.9.dll
             emby-plugin/dist/MediaPreviewBridge.Emby-4.10.dll
+            emby-plugin/dist/MediaPreviewBridge.Emby-4.11.dll
           fail_on_unmatched_files: true
