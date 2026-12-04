@@ -219,26 +219,21 @@ class EmbyServer(EmbyApiClient):
             value = body.get(key)
             return value if isinstance(value, int) and not isinstance(value, bool) else None
 
-        return {
+        state = {
             "intro_start_ticks": ticks("IntroStartTicks"),
             "intro_end_ticks": ticks("IntroEndTicks"),
             "credits_start_ticks": ticks("CreditsStartTicks"),
-            **(
-                {"credits_end_ticks": ticks("CreditsEndTicks")}
-                if "CreditsEndTicks" in body
-                else {}
-            ),
             "file_size": ticks("FileSize"),
             "stale": body.get("Stale") is True,
             "replacing_intro_start_ticks": ticks("ReplacingIntroStartTicks"),
             "replacing_intro_end_ticks": ticks("ReplacingIntroEndTicks"),
             "replacing_credits_start_ticks": ticks("ReplacingCreditsStartTicks"),
-            **(
-                {"replacing_credits_end_ticks": ticks("ReplacingCreditsEndTicks")}
-                if "ReplacingCreditsEndTicks" in body
-                else {}
-            ),
         }
+        if "CreditsEndTicks" in body:
+            state["credits_end_ticks"] = ticks("CreditsEndTicks")
+        if "ReplacingCreditsEndTicks" in body:
+            state["replacing_credits_end_ticks"] = ticks("ReplacingCreditsEndTicks")
+        return state
 
     def put_emby_markers(
         self,
