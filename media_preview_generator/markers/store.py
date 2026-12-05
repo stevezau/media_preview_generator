@@ -40,7 +40,7 @@ from .models import (
 from .outcomes import VERSIONS_WAITING, is_kept_own
 from .sources.server_markers import importer_database
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 4
 _SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
 # A file Check servers took for a server isn't taken for it again sooner (it may not have run: gone from disk, cancelled).
 _RECHECK_TAKEN_AGAIN = timedelta(days=1)
@@ -408,7 +408,6 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         "DROP TABLE replaced_decisions",
         "ALTER TABLE replaced_decisions_v4 RENAME TO replaced_decisions",
     ),
-    4: ("ALTER TABLE files ADD COLUMN original_title TEXT",),
 }
 
 # The reason stored (and shown) for a type the user locked in the Inspector. `decide.decide()` writes the same words
@@ -750,10 +749,22 @@ class MarkerStore:
                 current += 1
             for stmt in _SCHEMA:
                 conn.execute(stmt)
+            self._add_original_title_column(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(current),),
             )
+
+    @staticmethod
+    def _add_original_title_column(conn: sqlite3.Connection) -> None:
+        """Add ``files.original_title`` to a database made before it existed.
+
+        It is added on open rather than by a schema bump: a bump would make the previous image refuse the database
+        with no backup to go back to, while that image simply ignores the extra column.
+        """
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
+        if "original_title" not in columns:
+            conn.execute("ALTER TABLE files ADD COLUMN original_title TEXT")
 
     def _backup_before_migrating(self) -> None:
         """Copy markers.db to ``<db>.pre-v4.bak`` once, before the migration to schema 4 runs.

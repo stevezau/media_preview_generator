@@ -19,7 +19,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..servers._embyish import _NO_BOXSET_COLLAPSE, EmbyApiClient
-from ..servers.base import ServerConfig
+from ..servers.base import ServerConfig, different_title
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .types import ProcessableItem
 
@@ -47,7 +47,7 @@ class _EmbyishProcessor(_MediaServerProcessor):
         params: dict[str, Any] = {
             "IncludeItemTypes": "Movie,Episode",
             "Recursive": "true",
-            "Fields": "Path,DateCreated,MediaSourceCount",
+            "Fields": "Path,DateCreated,MediaSourceCount,OriginalTitle",
             "SortBy": "DateCreated",
             "SortOrder": "Descending",
             "Limit": 500,
@@ -87,6 +87,8 @@ class _EmbyishProcessor(_MediaServerProcessor):
             # is per-GUID). Single-version items pay no extra round-trip.
             title = _format_title(raw)
             library_id = str(raw.get("ParentId") or "") or None
+            is_movie = str(raw.get("Type") or "").lower() == "movie"
+            original_title = different_title(raw.get("OriginalTitle"), str(raw.get("Name") or "")) if is_movie else None
             for version_id, version_path in client.media_item_versions(raw):
                 for canonical in self._canonical_paths_for(version_path, server_config):
                     yield ProcessableItem(
@@ -95,6 +97,7 @@ class _EmbyishProcessor(_MediaServerProcessor):
                         item_id_by_server={server_config.id: version_id},
                         title=title,
                         library_id=library_id,
+                        original_title=original_title,
                     )
 
 

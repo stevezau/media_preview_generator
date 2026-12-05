@@ -332,6 +332,6 @@ def title_keys_of(title: str | None) -> frozenset[str]:
 
 
 def shows_title(lines: Sequence[str], keys: frozenset[str]) -> bool:
-    """Whether a card is the file's own title card: its words, read together, are one of ``keys`` (:func:`title_keys`)
-    and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can Only Imagine 2 (2026)")."""
+    """Whether a card is the file's own title card: its words, read together, are one of ``keys`` (:func:`title_keys`,
+    and :func:`title_keys_of` for its original-language title) and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can Only Imagine 2 (2026)")."""
     return bool(lines) and _title_key(" ".join(lines)) in keys

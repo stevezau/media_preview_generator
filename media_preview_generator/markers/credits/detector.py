@@ -499,7 +499,8 @@ def _proven_server_sections(
         read_text: The words on luma planes.
         show: Shows the step on the worker row.
         earliest_start_s: The earliest credits start the decision keeps; None for none.
-        titles: A film's own title (:func:`credit_words.title_keys`); empty for an episode.
+        titles: A film's own title, as its file name and its server's original-language title give it
+            (:func:`credit_words.title_keys`, :func:`credit_words.title_keys_of`); empty for an episode.
 
     Returns:
         ``found``, with the proven sections among its sections.

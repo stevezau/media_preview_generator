@@ -158,6 +158,15 @@ def _search_in_pages(section: Any, retry: Callable[..., Any], search_kwargs: dic
         start += len(page)
 
 
+def _listed_original_title(m: Any) -> object:
+    """The ``originalTitle`` a listing already carries; None when it has none.
+
+    Plain attribute access on a plexapi item that lacks the attribute reloads the item (one more Plex request per
+    film), so only what the listing loaded is read.
+    """
+    return vars(m).get("originalTitle")
+
+
 def _plex_item_id(m: Any) -> str:
     """Return Plex's bare ``ratingKey`` for ``m`` (e.g. ``"54321"``).
 
@@ -1610,7 +1619,7 @@ class PlexServer(MediaServer):
                 bundle_md = _extract_plex_bundle_metadata(m)
                 item_id = _plex_item_id(m)
                 title = _build_episode_title(m) if kind == "episode" else str(getattr(m, "title", "") or "")
-                original_title = different_title(getattr(m, "originalTitle", None), title) if kind == "movie" else None
+                original_title = different_title(_listed_original_title(m), title) if kind == "movie" else None
                 for location in locations:
                     yield MediaItem(
                         id=item_id,
@@ -2450,7 +2459,7 @@ class PlexServer(MediaServer):
         (season/episode are still reported) — the episode's own guids are never used as a stand-in
         for the show's, since a wrong id would route another show's markers to this file. Movies
         never report a ``tvdb`` id (different id space to tmdb/imdb). Unrecognised item types
-        report no ids at all. A movie also reports its ``title`` and ``year``.
+        report no ids at all. A movie also reports its ``title``, ``year`` and ``original_title``.
         """
         from ..plex_client import retry_plex_call
 
@@ -2506,6 +2515,7 @@ class PlexServer(MediaServer):
             # A movie's own title, for the Intro & Credits job log (an episode is named by its path there).
             out["title"] = node.get("title") or None
             out["year"] = node.get("year") or None
+            out["original_title"] = node.get("originalTitle") or None
 
         for guid in guid_node.findall("Guid"):
             scheme, _, value = (guid.get("id") or "").partition("://")

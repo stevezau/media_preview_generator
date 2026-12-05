@@ -1464,6 +1464,29 @@ class TestOneEntryPerFile:
             for _cfg, item in _one_entry_per_file(items)
         ]
 
+    def test_a_file_two_servers_list_keeps_the_original_title_one_of_them_gave(self):
+        from media_preview_generator.jobs.orchestrator import _one_entry_per_file
+
+        listed = [
+            (
+                SimpleNamespace(id="jf-1"),
+                ProcessableItem(canonical_path=self.PATH, server_id="jf-1", item_id_by_server={"jf-1": "J"}),
+            ),
+            (
+                SimpleNamespace(id="emby-1"),
+                ProcessableItem(
+                    canonical_path=self.PATH,
+                    server_id="emby-1",
+                    item_id_by_server={"emby-1": "E"},
+                    original_title="PREZIDENTKA",
+                ),
+            ),
+        ]
+
+        ((_cfg, merged),) = _one_entry_per_file(listed)
+
+        assert merged.original_title == "PREZIDENTKA"
+
     def test_a_file_one_server_lists_once_is_unchanged(self):
         assert self._entries((self.PATH, "jf-1", "J")) == [(self.PATH, {"jf-1": "J"}, "jf-1")]
 

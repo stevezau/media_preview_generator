@@ -1782,6 +1782,27 @@ class TestDetect:
         call["detect_boxes"](frames.np.zeros((2, 180, 320), frames.np.uint8))
         assert pool.calls == [("NVIDIA", "cuda:0")]
 
+    def test_a_films_original_title_reaches_find_credits(self, monkeypatch, pool, ctx):
+        seen = self._find(monkeypatch, None)
+        detector.detect_credits_text(dataclasses.replace(MOVIE, original_title="PREZIDENTKA"), ctx=ctx)
+        assert seen[0]["original_title"] == "PREZIDENTKA"
+        detector.detect_credits_text(MOVIE, ctx=ctx)
+        assert "original_title" not in seen[1]
+
+    def test_a_films_original_title_reaches_the_node(self, monkeypatch, pool, ctx):
+        from media_preview_generator.nodes import executor, remote_ops
+
+        sent: list[dict] = []
+
+        def find_on_node(path, **kwargs):
+            sent.append(kwargs)
+            return detector.CreditsTextResult(None, None, (), (), ())
+
+        monkeypatch.setattr(executor, "current_placement", lambda: object())
+        monkeypatch.setattr(remote_ops, "find_credits", find_on_node)
+        detector.detect_credits_text(dataclasses.replace(MOVIE, original_title="PREZIDENTKA"), ctx=ctx)
+        assert sent[0]["original_title"] == "PREZIDENTKA"
+
     def test_the_workers_progress_callback_reaches_find_credits(self, monkeypatch, pool, ctx):
         seen = self._find(monkeypatch, None)
         sentinel = MagicMock()

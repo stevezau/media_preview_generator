@@ -423,6 +423,7 @@ class TestListItems:
                     },
                     {"Id": "2", "Type": "Movie", "Name": "Same", "OriginalTitle": "same", "Path": "/m/b.mkv"},
                     {"Id": "3", "Type": "Movie", "Name": "None", "Path": "/m/c.mkv"},
+                    {"Id": "4", "Type": "Episode", "Name": "Pilot", "OriginalTitle": "Pilote", "Path": "/m/d.mkv"},
                 ]
             }
             response.raise_for_status.return_value = None
@@ -430,7 +431,7 @@ class TestListItems:
 
             items = list(emby.list_items("lib-1"))
 
-        assert [i.original_title for i in items] == ["PREZIDENTKA", None, None]
+        assert [i.original_title for i in items] == ["PREZIDENTKA", None, None, None]
         assert "OriginalTitle" in req.call_args.kwargs["params"]["Fields"]
 
     def test_skips_items_without_paths(self, emby):
@@ -1851,14 +1852,14 @@ class TestRegistryWiring:
         (
             None,
             "/Items",
-            {"Ids": "ep-1", "Fields": "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId"},
+            {"Ids": "ep-1", "Fields": "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId,OriginalTitle"},
             "/Items",
             {"Ids": "series-9", "Fields": "ProviderIds"},
         ),
         (
             "u1",
             "/Users/u1/Items/ep-1",
-            {"Fields": "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId"},
+            {"Fields": "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId,OriginalTitle"},
             "/Users/u1/Items/series-9",
             {"Fields": "ProviderIds"},
         ),
@@ -1926,6 +1927,7 @@ class TestGetExternalIdsEdgeCases:
         movie = {
             "Type": "Movie",
             "Name": "Toy Story",
+            "OriginalTitle": "Toy Story Original",
             "ProductionYear": 1995,
             "ProviderIds": {"Tmdb": "862", "Imdb": "tt0114709"},
         }
@@ -1940,8 +1942,11 @@ class TestGetExternalIdsEdgeCases:
             "episode": None,
             "title": "Toy Story",
             "year": 1995,
+            "original_title": "Toy Story Original",
         }
-        server._fetch_item_fields.assert_called_once_with("m-1", "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId")
+        server._fetch_item_fields.assert_called_once_with(
+            "m-1", "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId,OriginalTitle"
+        )
 
     def test_movie_never_reports_season_episode_even_if_fields_present(self, make_server):
         server = make_server()

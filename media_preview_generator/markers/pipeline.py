@@ -32,7 +32,7 @@ from ..library_health.failures import NO_DURATION_MESSAGE, clear_failure, record
 from ..library_health.models import Feature
 from ..processing.multi_server import source_replaced_reason
 from ..processing.types import ProcessableItem
-from ..servers.base import ServerConfig, ServerType
+from ..servers.base import ServerConfig, ServerType, different_title
 from ..servers.ownership import OwnershipMatch
 from ..servers.registry import server_config_from_dict
 from ..web.settings_manager import get_settings_manager
@@ -782,6 +782,7 @@ class _ItemServers:
         self._asked_ids = False
         self._server_ids: MediaIds | None = None
         self._title: tuple[str | None, object] = NO_TITLE
+        self._original_title: str | None = None
         self._markers: dict[str, list[Candidate] | None] = {}
         self._parts: dict[str, dict[str, list[int | None] | None]] = {}
         self._stale: dict[str, frozenset[MarkerType] | None] = {}
@@ -822,8 +823,13 @@ class _ItemServers:
                 if isinstance(raw, dict):
                     self._server_ids = ids_from_server_dict(raw)
                     self._title = title_of(raw)
+                    self._original_title = different_title(raw.get("original_title"), self._title[0] or "")
                     break
         return self._server_ids
+
+    def answered_original_title(self) -> str | None:
+        """The film's original-language title in the external ids answer this run already has; None without one."""
+        return self._original_title
 
     def answered_title(self) -> tuple[str | None, object] | None:
         """The title and year in the external ids answer this run already has, without asking.
@@ -3193,7 +3199,7 @@ def _attempt(
         duration_ms=probe.duration_ms if probe else None,
         season_key=os.path.dirname(path) if ids.is_episode else None,
         is_movie=ids.kind == "movie",
-        original_title=item.original_title,
+        original_title=item.original_title or servers.answered_original_title(),
     )
     if confirmed_kind is not None:
         ctx.store.set_server_kind(rec.id, confirmed_kind)

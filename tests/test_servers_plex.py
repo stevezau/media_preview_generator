@@ -414,16 +414,34 @@ class TestListItems:
         assert items[0].id == "54321"
 
     @pytest.mark.parametrize(
-        ("original", "expected"), [("PREZIDENTKA", "PREZIDENTKA"), ("test movie", None), ("", None), (None, None)]
+        ("attrs", "expected"),
+        [
+            (' originalTitle="PREZIDENTKA"', "PREZIDENTKA"),
+            (' originalTitle="test movie"', None),
+            (' originalTitle=""', None),
+            ("", None),
+        ],
     )
-    def test_a_movies_original_title_is_listed_when_it_differs(self, mock_config, mock_plex_movie, original, expected):
-        mock_plex_movie.originalTitle = original
+    def test_a_movies_original_title_is_listed_without_reloading_it(self, mock_config, attrs, expected):
+        from xml.etree import ElementTree
+
+        from plexapi.video import Movie
+
+        plex_server = MagicMock()
+        movie = Movie(
+            plex_server,
+            ElementTree.fromstring(
+                f'<Video ratingKey="54321" key="/library/metadata/54321" type="movie" title="Test Movie" year="2024" addedAt="1700000000"{attrs}>'
+                '<Media><Part file="/data/movies/Test Movie.mkv" hash="abc"/></Media></Video>'
+            ),
+            initpath="/library/sections/1/all",
+        )
         wrapper = PlexServer(mock_config)
         section = MagicMock()
         section.key = 1
         section.title = "Movies"
         section.METADATA_TYPE = "movie"
-        section.search.return_value = [mock_plex_movie]
+        section.search.return_value = [movie]
         plex = MagicMock()
         plex.library.sections.return_value = [section]
         wrapper._plex = plex
@@ -431,6 +449,23 @@ class TestListItems:
         (item,) = list(wrapper.list_items("1"))
 
         assert item.original_title == expected
+        plex_server.query.assert_not_called()
+
+    def test_an_episode_row_has_no_original_title(self, mock_config, mock_plex_episode):
+        mock_plex_episode.originalTitle = "Pilote"
+        wrapper = PlexServer(mock_config)
+        section = MagicMock()
+        section.key = 2
+        section.title = "TV Shows"
+        section.METADATA_TYPE = "episode"
+        section.search.return_value = [mock_plex_episode]
+        plex = MagicMock()
+        plex.library.sections.return_value = [section]
+        wrapper._plex = plex
+
+        (item,) = list(wrapper.list_items("2"))
+
+        assert item.original_title is None
 
     def test_yields_episodes_with_formatted_title(self, mock_config, mock_plex_episode):
         wrapper = PlexServer(mock_config)
@@ -1738,7 +1773,8 @@ class TestGetExternalIds:
 
     def test_movie(self, plex_server_under_test):
         movie = self._xml(
-            '<MediaContainer><Video type="movie" title="Toy Story" year="1995"><Guid id="tmdb://862"/>'
+            '<MediaContainer><Video type="movie" title="Toy Story" originalTitle="Toy Story Original" year="1995">'
+            '<Guid id="tmdb://862"/>'
             '<Guid id="imdb://tt0114709"/></Video></MediaContainer>'
         )
         plex_server_under_test._connect.return_value.query.return_value = movie
@@ -1752,6 +1788,7 @@ class TestGetExternalIds:
             "episode": None,
             "title": "Toy Story",
             "year": "1995",
+            "original_title": "Toy Story Original",
         }
 
     def test_query_failure_returns_none(self, plex_server_under_test):
