@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 
 from media_preview_generator.markers.credits import rule_j
@@ -434,7 +435,7 @@ def test_cache_runs_the_app_once_per_identity_and_version(tmp_path, monkeypatch)
                                "fine": [[5701.0, 2, 12.0, stored_cards]],
                                "end": [[5890.0, 2, 12.0, stored_cards]],
                                "overlays": [list(BUG)], "scale": 2,
-                               "runs": [[5700.0, 1, 12.0, stored_cards[:1]]], "prose_start_s": None}  # fmt: skip
+                               "runs": [[5700.0, 1, 12.0, stored_cards[:1]]], "prose_start_s": None, "sections": []}  # fmt: skip
     assert len(calls) == 1
     assert (calls[0]["duration_ms"], calls[0]["gpu"], calls[0]["gpu_device_path"], calls[0]["is_episode"]) == (DUR, "NVIDIA", "cuda:0", False)  # fmt: skip
     monkeypatch.setattr(ct, "CREDITS_TEXT_VERSION", CREDITS_TEXT_VERSION + 1)
@@ -551,13 +552,16 @@ def test_the_import_guard_reads_every_import_form(tmp_path):
 
 def test_every_package_module_the_detector_imports_is_hashed_or_changes_no_answer():
     root = ct.PACKAGE_ROOT
-    hashed = {
-        ".".join(p.relative_to(root).with_suffix("").parts).removesuffix(".__init__") for p in ct.detector_files()
-    }
+    modules = [p for p in ct.detector_files() if p.suffix == ".py"]
+    hashed = {".".join(p.relative_to(root).with_suffix("").parts).removesuffix(".__init__") for p in modules}
     assert {"markers.credits.rule_j", "markers.credits.frames", "markers.probe", "processing.hwaccel"} <= hashed
-    imported = set().union(*(_package_imports(p, root) for p in ct.detector_files()))
+    imported = set().union(*(_package_imports(p, root) for p in modules))
     assert imported - hashed - NOT_ANSWER_CODE == set()
     assert NOT_ANSWER_CODE <= imported  # a stale allowlist entry would hide the next module that does matter
+
+
+def test_the_everyday_word_list_is_hashed():
+    assert ct.PACKAGE_ROOT / "markers/credits/everyday_words.txt.gz" in ct.detector_files()
 
 
 def _cache_for(tmp_path, find, decode="gpu", gpu_device="cuda:0", backend="webgpu cuda:0"):
@@ -851,9 +855,14 @@ def test_the_run_hands_its_decode_path_and_tools_to_every_part(tmp_path, monkeyp
     assert run.counted[0] == (1, 180, 320) and decodes._backend() == "webgpu cuda:0"
     assert summary["text_detection"] == "webgpu cuda:0"
     assert kwargs.pop("backend")() == "webgpu cuda:0"
-    # The card at a credits start is read on the same helpers as the boxes (spec §5.4, "Prose cards").
-    assert kwargs == {"ffmpeg": "/ff", "decode": decode, "gpu_device": gpu_device, "detect_boxes": run.detect_boxes,
-                      "read_text": run.read_text}  # fmt: skip
+    # The card at a credits start is read on the same helpers as the boxes (spec §5.4, "Prose cards"), through the
+    # harness's read cache.
+    reader = kwargs.pop("read_text")
+    card = np.full((1, 4, 4), 7, dtype=np.uint8)
+    assert reader(card) == run.read_text(card)
+    assert (tmp_path / "cache" / "read_text").is_dir()
+    assert kwargs == {"ffmpeg": "/ff", "decode": decode, "gpu_device": gpu_device,
+                      "detect_boxes": run.detect_boxes}  # fmt: skip
     assert run.seen["probes"] == (tmp_path / "cache", "/ffp")
     assert run.seen["hdr_ffprobe"] == {"/ffp"}
     assert run.seen["baseline"] == tmp_path / "b.json"
@@ -1344,3 +1353,22 @@ def test_a_file_in_both_sets_is_read_once_per_cell(tmp_path, monkeypatch):
     for cell in cells:
         rows = {row["file"]: row["text"] for row in cell.rows["80"].files}
         assert rows[shared] == {row["file"]: row["text"] for row in cell.rows["205"].files}[shared]
+
+
+def test_cached_read_text_reads_each_card_once(tmp_path):
+    import numpy as np
+
+    from tools.markers_eval.credits_text import cached_read_text
+
+    calls = []
+
+    def read(planes):
+        calls.append(planes.shape)
+        return [["Directed by", "Jane Doe"]]
+
+    reader = cached_read_text(read, tmp_path, lambda: "cpu")
+    card = np.ones((1, 4, 4), dtype=np.uint8)
+    assert reader(card) == [["Directed by", "Jane Doe"]]
+    assert reader(card.copy()) == [["Directed by", "Jane Doe"]]
+    assert reader(np.zeros((1, 4, 4), dtype=np.uint8)) == [["Directed by", "Jane Doe"]]
+    assert len(calls) == 2

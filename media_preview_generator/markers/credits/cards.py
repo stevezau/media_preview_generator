@@ -12,8 +12,9 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from enum import Enum
 
-from . import rule_j
+from . import credit_words, rule_j
 from .rule_j import Row, boxes_of, inside
 
 # The card the start lands on is found in this much of the file from the start (1 fps): the longest card measured stays
@@ -34,7 +35,17 @@ SENTENCE_WORDS = 4
 # ... and fills its lines, this many words to a line on average: wrapped prose does, while a list of names and roles
 # whose line ends in a full stop doesn't ("CHRIS EUBANK JR." after 12 names, a crawl's dot leaders "Travis....").
 SENTENCE_WORDS_PER_LINE = 3
+# A card with this many name lines is a credit card without any role on it (a cast list: "Chris Evans / Scarlett
+# Johansson"); one name line alone is a dedication or a lower third.
+SECTION_NAME_LINES = 2
 _WORD = re.compile(r"[^\W\d_]+")
+# A line that is only a code or a number ("H383", "9477", "2C09"): a form, a screen or a scoreboard holds several; a
+# credit card none (its numbers sit beside words: "Medical Officer #2", "© 2024").
+_CODE_LINE = re.compile(r"\s*[\w/.:-]*\d[\w/.:-]*\s*")
+DOCUMENT_CODE_LINES = 3
+# A card with this many lines of everyday words in capitals and no role is a sign or a shop window, whatever role word
+# it shows ("BIG THANKS" among "IF YOU PLAN", "TO SHOPLIFT", "MEAT").
+SIGN_LINES = 3
 # Letters and full stops in turn, at least twice: "p.g.a.", "U.S.", "D.C." (an ellipsis, "KIDNAPPED...DAILY.", isn't).
 _INITIALISM = re.compile(r"^(?:[^\W\d_]{1,2}\.){2,}$")
 _CLOSERS = "\"'”’»)]"
@@ -131,6 +142,77 @@ def is_prose(lines: Sequence[str]) -> bool:
         if len(words) >= PROSE_WORDS and 2 * sum(word[0].islower() for word in words) > len(words):
             return True
     return False
+
+
+class CardKind(Enum):
+    """What a card's words say it is."""
+
+    CREDIT = "credit"
+    PROSE = "prose"
+    OTHER = "other"
+
+
+def is_sentence(lines: Sequence[str]) -> bool:
+    """Whether a card is a sentence, not a credit: prose (:func:`is_prose`), or a card with a line of at least
+    ``PROSE_WORDS`` words and no role or name line ("Among the 50 are Jimmy Burke and Paul Vario"). A title, a logo
+    and a long credit over a name ("Photos and Home Movies of the Watermelon Woman by", "Zoe Leonard") are not.
+
+    Args:
+        lines: The card's lines as read, top to bottom.
+
+    Returns:
+        True for a sentence.
+    """
+    if is_prose(lines):
+        return True
+    if credit_words.has_role(lines) or credit_words.names_in(lines):
+        return False
+    return any(len(_WORD.findall(line)) >= PROSE_WORDS for line in lines)
+
+
+def is_billing(lines: Sequence[str]) -> bool:
+    """Whether a card bills names: names in capitals (``credit_words.billed_names``) and nothing else but a studio's
+    presenting words or a code ("CHRIS PRATT"; "NINTENDO TEAM" over five names; "COLUMBIA PICTURES" over "PRESENTS").
+    A lower third's caption ("U.S. RYDER CUP RANK #10"), a dedication ("EN MEMORIA DE") or a sentence makes it no billing
+    card.
+
+    Args:
+        lines: The card's lines as read, top to bottom.
+
+    Returns:
+        True for a billing card.
+    """
+    if credit_words.is_dedication(lines):
+        return False
+    billed = set(credit_words.billed_names(lines))
+    rest = [line for line in lines if line not in billed]
+    return (
+        bool(billed)
+        and all(credit_words.is_presenter_line(line) or _CODE_LINE.fullmatch(line) for line in rest)
+        and not is_sentence(lines)
+    )
+
+
+def card_kind(lines: Sequence[str]) -> CardKind:
+    """What a card is by its words: prose (an epilogue's sentences) first, then a credit (a role on it, or two or more
+    name lines), else something else (a title, a logo, a document: ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign:
+    ``SIGN_LINES`` lines of everyday words in capitals, "IF YOU PLAN" / "TO SHOPLIFT" / "BIG THANKS").
+
+    Args:
+        lines: The card's lines as read, top to bottom.
+
+    Returns:
+        The card's kind.
+    """
+    if is_prose(lines):
+        return CardKind.PROSE
+    if sum(bool(_CODE_LINE.fullmatch(line)) for line in lines) >= DOCUMENT_CODE_LINES:
+        return CardKind.OTHER
+    if credit_words.sign_lines(lines) >= SIGN_LINES:
+        return CardKind.OTHER
+    if credit_words.has_role(lines) or credit_words.name_lines(lines) >= SECTION_NAME_LINES:
+        return CardKind.CREDIT
+    return CardKind.OTHER
 
 
 def past_prose(

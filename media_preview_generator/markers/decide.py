@@ -162,6 +162,11 @@ OTHER_RELEASE_MIN_SHIFT_MS = 15_000
 # a 16 s title card beside a 15 s season audio answer elsewhere).
 OTHER_RELEASE_MIN_LENGTH_MS = 30_000
 SHORTENED_NOTE = "shortened to the server's own marker"
+# The credits answer is the reader's sections (:func:`_credit_sections`). It replaces the start rules' reason, so it
+# carries none of their notes (:func:`shortened_by` and :func:`took_start_from_text` read None and False from it).
+SECTIONS_REASON = "credits: {n} sections from credit text"
+SECTIONS_WORDS_SHOWN = 3
+LATER_SECTIONS_REASON = "plus {n} later {sections} from server markers"
 # The reason of a type no source gave a candidate of (not even one failing sanity): nothing to go on.
 NO_EVIDENCE_REASON = "no evidence"
 _SHORTENED_RE = re.compile(r"; start shortened to the server's own marker(?: \(([^)]*)\))?$")
@@ -1370,9 +1375,11 @@ def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ct
         for c in own
     ):
         return decision
+    # A start never moves past one the reader proved with words: that would skip a credits section's first card.
+    text_starts = [c.start_ms for c in _credit_text_sections(sane, ctx) if c.start_ms > marker.start_ms]
     first_start: dict[str, int] = {}
     for c in own:
-        if marker.start_ms + tol < c.start_ms < marker.end_ms - tol:
+        if marker.start_ms + tol < c.start_ms < marker.end_ms - tol and not any(t < c.start_ms for t in text_starts):
             first_start[c.origin] = min(c.start_ms, first_start.get(c.origin, c.start_ms))
     if not first_start:
         return decision
@@ -1384,6 +1391,192 @@ def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ct
     if not _marker_is_sane(shortened, ctx):
         return decision
     return replace(decision, markers=(shortened,), reason=f"{decision.reason}; {note}")
+
+
+def _words_of(candidate: Candidate) -> list[str]:
+    """The credit words a reader's candidate carries as its origin; none for an answer without words (a chapter hint,
+    or one that names nothing)."""
+    if read_chapter_hint(candidate.origin) is not None:
+        return []
+    return [w for w in candidate.origin.split(", ") if w]
+
+
+def _credit_text_sections(sane: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
+    """The reader's credits sections in time order, each with a real span.
+
+    When the reader flagged a roll among several candidates, every one is a section (a roll that names no words, or
+    carries the chapter label, is still one). Without the flag (a lone candidate, or an answer stored before it) only
+    candidates credit words proved are sections; the rest are starts like any other. Answers that overlap one another
+    are not a reading to trust, so none is a section.
+    """
+    found = [c for c in sane if c.type is MarkerType.CREDITS and c.source is Source.CREDITS_TEXT]
+    if not (len(found) > 1 and any(c.credit_roll for c in found)):
+        found = [c for c in found if _words_of(c)]
+    sections = sorted((c for c in found if resolve_end_ms(c, ctx.duration_ms) > c.start_ms), key=lambda c: c.start_ms)
+    if any(nxt.start_ms < resolve_end_ms(c, ctx.duration_ms) for c, nxt in zip(sections, sections[1:], strict=False)):
+        return []
+    return sections
+
+
+def _roll_of(sections: list[Candidate]) -> Candidate:
+    """The section holding the credit roll: the flagged one, or the last when a stored answer carries no flag."""
+    return next((c for c in sections if c.credit_roll), sections[-1])
+
+
+def _for_the_start_rules(sane: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
+    """The credits candidates the start rules weigh, once the reader has read the file.
+
+    The start rules look for one start, so each source supplies one: the reader its roll (the section it flags; the
+    earlier sections only matter to :func:`_credit_sections`) and each server its first credits marker (a server's
+    last section agreeing with an online start is no evidence of where the credits begin when the server has earlier
+    sections). A server's later section that agrees with the reader's roll stays: the reader read credit words there,
+    so the two agree on the roll. Without a reader answer nothing is dropped.
+    """
+    sections = _credit_text_sections(sane, ctx)
+    if not sections:
+        return sane
+    roll = _roll_of(sections)
+    section_ids = {id(c) for c in sections}
+    first_of_server: dict[tuple[Source, str], int] = {}
+    for c in sane:
+        if c.source in SERVER_SOURCES:
+            key = (c.source, c.origin)
+            first_of_server[key] = min(c.start_ms, first_of_server.get(key, c.start_ms))
+    return [
+        c
+        for c in sane
+        if (id(c) not in section_ids or c is roll)
+        and (
+            c.source not in SERVER_SOURCES
+            or c.start_ms == first_of_server[(c.source, c.origin)]
+            or _agree(c, roll, ctx.duration_ms)
+        )
+    ]
+
+
+def _section_words(sections: list[Candidate]) -> list[str]:
+    """The words that proved the sections, for the reason."""
+    words: list[str] = []
+    for c in sections:
+        words.extend(w for w in _words_of(c) if w not in words)
+    return words[:SECTIONS_WORDS_SHOWN]
+
+
+def _credit_sections(decision: TypeDecision, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision:
+    """The credits answer from the reader's sections and the start the other rules decided.
+
+    Each section the reader found is a span. The decided span (one span from the start rules) joins the section it
+    starts in, or the first section when it starts before it and runs into it:
+
+    - it keeps its start, unless the reader's section starts more than the credits tolerance earlier: the reader is
+      the only source that read this file's words, so it moves the start earlier within that one section;
+    - it ends where the reader's section ends, or at its own end if that is sooner (rule 7, composed ends);
+    - a decided start in the lit frames between two sections (a scene the reader saw) is dropped, the sections stand;
+    - a decided span after the last section, or ending before the first, the reader can't place: it stays as its own.
+
+    One section changes nothing: a single reader answer is a start like any other, and the rules for chapters and
+    agreeing sources already weigh it (``TEXT_OVER_CHAPTER_REASON``, rule 4). So the decision is returned as it is for
+    fewer than two sections, a type that isn't decided, a locked answer, and an answer whose spans fail
+    :func:`spans_problem`.
+
+    Args:
+        decision: A type's decision after the start rules and rule 7.
+        sane: The type's candidates as the rules read them (:func:`_on_file_clock`), the reader's sections among them.
+        ctx: The file's context.
+
+    Returns:
+        The decision with every span, or the decision unchanged.
+    """
+    if decision.type is not MarkerType.CREDITS or decision.status is not DecisionStatus.DECIDED:
+        return decision
+    if _is_locked(decision):
+        return decision
+    sections = _credit_text_sections(sane, ctx)
+    if len(sections) < 2:
+        return decision
+    ends = [resolve_end_ms(c, ctx.duration_ms) for c in sections]
+
+    decided = _decided_marker(decision)
+    spans = _sections_with_decided(decided, sections, ends)
+    if len(spans) == 1 and (spans[0].start_ms, spans[0].end_ms) == (decided.start_ms, decided.end_ms):
+        return decision
+    sane_spans = tuple(m for m in spans if _marker_is_sane(m, ctx))
+    if not sane_spans or spans_problem(MarkerType.CREDITS, sane_spans) is not None:
+        return decision
+    reason = SECTIONS_REASON.format(n=len(sections))
+    if words := _section_words(sections):
+        reason += f" ({', '.join(words)})"
+    return replace(decision, markers=sane_spans, reason=reason)
+
+
+def _server_sections_after(decision: TypeDecision, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision:
+    """The credits answer with the best-ranked server's credits sections that start after its last span.
+
+    A server that splits the credits (Plex, Jellyfin) marks the credits that come back after a scene: the end cards
+    after a post-credits scene, the rest of a roll a scene cut in two. Measured on the sections truth set, 8 of 9 such
+    sections after the app's last span were credits. They are added as spans, each credited to that server; any that
+    would break :func:`spans_problem` (more than the type's ``max_spans``) is left out.
+
+    Args:
+        decision: A type's decision after the sections stage.
+        sane: The type's candidates as the rules read them.
+        ctx: The file's context.
+
+    Returns:
+        The decision with the later spans, or unchanged (not decided credits, locked, or no later section).
+    """
+    if decision.type is not MarkerType.CREDITS or decision.status is not DecisionStatus.DECIDED:
+        return decision
+    if _is_locked(decision):
+        return decision
+    servers = [c for c in sane if c.type is MarkerType.CREDITS and c.source in SERVER_SOURCES]
+    if not servers:
+        return decision
+    best = min(servers, key=_sort_key(ctx))
+    last_end = max(m.end_ms for m in decision.markers)
+    later = sorted(
+        (c for c in servers if (c.source, c.origin) == (best.source, best.origin)
+         and c.start_ms > last_end + _tolerance_ms(MarkerType.CREDITS)),
+        key=lambda c: c.start_ms,
+    )  # fmt: skip
+    spans = list(decision.markers)
+    for c in later:
+        span = Marker(MarkerType.CREDITS, c.start_ms, resolve_end_ms(c, ctx.duration_ms), decided_by=(c.source.value,))
+        if _marker_is_sane(span, ctx) and spans_problem(MarkerType.CREDITS, (*spans, span)) is None:
+            spans.append(span)
+    added = len(spans) - len(decision.markers)
+    if not added:
+        return decision
+    reason = LATER_SECTIONS_REASON.format(n=added, sections="section" if added == 1 else "sections")
+    return replace(decision, markers=tuple(spans), reason=f"{decision.reason}; {reason}")
+
+
+def _sections_with_decided(decided: Marker, sections: list[Candidate], ends: list[int]) -> list[Marker]:
+    """Every section as a span, the decided span joined to the section it belongs to, in time order."""
+    tol = _tolerance_ms(MarkerType.CREDITS)
+    text_source = Source.CREDITS_TEXT.value
+    next_section = next((i for i, end in enumerate(ends) if decided.start_ms < end), None)
+    joined: int | None = None  # the section the decided span joins; None: it stays as its own span
+    in_a_scene = False
+    if next_section is not None:
+        if decided.start_ms >= sections[next_section].start_ms:
+            joined = next_section
+        elif next_section > 0:
+            in_a_scene = True
+        elif decided.end_ms > sections[0].start_ms:
+            joined = 0
+    spans = []
+    for i, section in enumerate(sections):
+        if i != joined:
+            spans.append(Marker(MarkerType.CREDITS, section.start_ms, ends[i], (text_source,)))
+            continue
+        earlier = section.start_ms < decided.start_ms - tol
+        start = section.start_ms if earlier else decided.start_ms
+        by = tuple(dict.fromkeys((*decided.decided_by, text_source))) if earlier else decided.decided_by
+        spans.append(Marker(MarkerType.CREDITS, start, min(decided.end_ms, ends[i]), by))
+    if joined is None and not in_a_scene:
+        spans.append(decided)
+    return sorted(spans, key=lambda m: m.start_ms)
 
 
 def shortened_by(reason: str) -> tuple[str, ...] | None:
@@ -1575,10 +1768,15 @@ def decide(
                 type_ctx = replace(ctx, credits_window_ms=ctx.credits_scan_window_ms)
                 on_clock[mtype] = [*on_clock[mtype], *early]
             type_contexts[mtype] = type_ctx
-            out[mtype] = _decide_type(mtype, of_type, on_clock[mtype], type_ctx)
+            for_start_rules = on_clock[mtype]
+            if mtype is MarkerType.CREDITS:
+                for_start_rules = _for_the_start_rules(for_start_rules, type_ctx)
+            out[mtype] = _decide_type(mtype, of_type, for_start_rules, type_ctx)
 
     _apply_overlap_demotions(out)
     for mtype, decision in out.items():
         if decision.status is DecisionStatus.DECIDED and not _is_locked(decision):
-            out[mtype] = _shorten_to_server_markers(decision, on_clock[mtype], type_contexts[mtype])
+            shortened = _shorten_to_server_markers(decision, on_clock[mtype], type_contexts[mtype])
+            with_sections = _credit_sections(shortened, on_clock[mtype], type_contexts[mtype])
+            out[mtype] = _server_sections_after(with_sections, on_clock[mtype], type_contexts[mtype])
     return out

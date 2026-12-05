@@ -42,6 +42,13 @@ def test_recognition_pins_match_the_reader_and_the_helper():
     assert fetch.REC_URL.endswith("/" + fetch.REC_FILE)
 
 
+def test_script_model_pins_match_the_reader():
+    from media_preview_generator.markers.credits import textdet_helper, textrec
+
+    assert {name: (size, sha256) for name, sha256, size in fetch.SCRIPT_MODELS} == textrec.SCRIPT_MODELS
+    assert textdet_helper.DEFAULT_SCRIPT_DIR == "/app/models"
+
+
 def _stages() -> dict[str, str]:
     """Each build stage's instructions (comments left out) by stage name (``""`` for the unnamed final stage)."""
     stages = {}
@@ -63,6 +70,8 @@ def test_the_model_is_fetched_in_its_own_stage_and_copied_to_app_models():
     assert (
         "COPY --from=model /models/latin_PP-OCRv5_rec_mobile.onnx /app/models/latin_PP-OCRv5_rec_mobile.onnx" in runtime
     )
+    for name, _, _ in fetch.SCRIPT_MODELS:
+        assert f"COPY --from=model /models/{name} /app/models/{name}" in runtime
 
 
 def test_both_models_licences_ship_with_the_code():
@@ -71,6 +80,9 @@ def test_both_models_licences_ship_with_the_code():
         assert (folder / notice).is_file(), notice
     assert "Apache License" in (folder / "PP-OCRv5-rec-LICENSE-Apache-2.0.txt").read_text()
     assert fetch.REC_SHA256 in (folder / "PP-OCRv5-rec-NOTICE.txt").read_text()
+    for name, sha256, _ in fetch.SCRIPT_MODELS:
+        assert name in (folder / "PP-OCRv5-rec-NOTICE.txt").read_text()
+        assert sha256 in (folder / "PP-OCRv5-rec-NOTICE.txt").read_text()
 
 
 def test_the_version_arg_comes_after_the_dependency_wheels():
@@ -91,10 +103,14 @@ def _wheel(model: bytes) -> bytes:
     return buffer.getvalue()
 
 
+def _script_url(name: str) -> str:
+    return fetch.REC_URL.rsplit("/", 1)[0] + "/" + name
+
+
 def _serve(monkeypatch, *, broken: str | None = None) -> tuple[bytes, bytes, list[str]]:
-    """Pin a fake wheel and recognition model (one of the three hashes wrong when ``broken`` names it) and serve them
-    by URL; returns the two models and the URLs asked for."""
-    model, rec = b"model-bytes", b"rec-model-bytes"
+    """Pin a fake wheel and recognition models (one hash wrong when ``broken`` names it: wheel, model, rec or script)
+    and serve them by URL; returns the two main models and the URLs asked for."""
+    model, rec, script = b"model-bytes", b"rec-model-bytes", b"script-model-bytes"
     wheel = _wheel(model)
     asked: list[str] = []
 
@@ -106,24 +122,28 @@ def _serve(monkeypatch, *, broken: str | None = None) -> tuple[bytes, bytes, lis
     monkeypatch.setattr(fetch, "MODEL_SIZE", len(model))
     monkeypatch.setattr(fetch, "REC_SHA256", pin("rec", rec))
     monkeypatch.setattr(fetch, "REC_SIZE", len(rec))
-    monkeypatch.setattr(
-        fetch, "_download", lambda url: asked.append(url) or {fetch.WHEEL_URL: wheel, fetch.REC_URL: rec}[url]
-    )
+    names = ("ch_PP-OCRv5_rec_mobile.onnx", "korean_PP-OCRv5_rec_mobile.onnx")
+    monkeypatch.setattr(fetch, "SCRIPT_MODELS", tuple((name, pin("script", script), len(script)) for name in names))
+    served = {fetch.WHEEL_URL: wheel, fetch.REC_URL: rec} | {_script_url(name): script for name in names}
+    monkeypatch.setattr(fetch, "_download", lambda url: asked.append(url) or served[url])
     return model, rec, asked
 
 
 def test_verified_wheel_and_models_are_written(tmp_path, monkeypatch):
     model, rec, asked = _serve(monkeypatch)
     assert fetch.main(["--out", str(tmp_path)]) == 0
-    assert asked == [fetch.WHEEL_URL, fetch.REC_URL]
+    assert asked == [fetch.WHEEL_URL, fetch.REC_URL] + [_script_url(name) for name, _, _ in fetch.SCRIPT_MODELS]
     assert (tmp_path / "ch_PP-OCRv4_det_infer.onnx").read_bytes() == model
     assert (tmp_path / "latin_PP-OCRv5_rec_mobile.onnx").read_bytes() == rec
+    assert (tmp_path / "ch_PP-OCRv5_rec_mobile.onnx").read_bytes() == b"script-model-bytes"
+    assert (tmp_path / "korean_PP-OCRv5_rec_mobile.onnx").read_bytes() == b"script-model-bytes"
 
 
-@pytest.mark.parametrize("broken", ["wheel", "model", "rec"])
+@pytest.mark.parametrize("broken", ["wheel", "model", "rec", "script"])
 def test_a_hash_mismatch_fails_the_build_and_writes_neither_model(tmp_path, monkeypatch, broken):
     _serve(monkeypatch, broken=broken)
     with pytest.raises(SystemExit, match="sha256"):
         fetch.main(["--out", str(tmp_path)])
     assert not (tmp_path / "ch_PP-OCRv4_det_infer.onnx").exists()
     assert not (tmp_path / "latin_PP-OCRv5_rec_mobile.onnx").exists()
+    assert not (tmp_path / "ch_PP-OCRv5_rec_mobile.onnx").exists()

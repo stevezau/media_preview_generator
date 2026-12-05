@@ -62,7 +62,8 @@ INTRA_ONLY_SPACING_S = 2.0
 # Codecs whose FFmpeg decoder never reads -skip_frame, so the keyframe pass would decode every frame: VP9's (vp9.c, up
 # to 8.1 and master), which every hwaccel decodes inside. Their packets not flagged as keyframes are dropped before the
 # decoder instead. The other decoders honor it (H.264, HEVC, MPEG-1/2, VC-1, MPEG-4 part 2, VP8, AV1 through dav1d or
-# a hwaccel), measured per codec.
+# a hwaccel), measured per codec. The sections' dense decode (``-skip_frame noref``, Plex's own credits pass) is ignored
+# by the same decoders: a VP9 file's dense window decodes every frame, which its bounded window keeps affordable.
 SKIP_FRAME_IGNORED = frozenset({"vp9"})
 _Y_BYTES = FRAME_W * FRAME_H
 # Every showinfo line is matched, `pts_time:NOPTS` included: a line that can't be read has to drop its own frame's row,
@@ -262,11 +263,12 @@ def decode_command(
     start_s: float,
     length_s: float | None,
     keyframes_only: bool,
-    fps: int | None,
+    fps: float | None,
     gpu: str | None,
     gpu_device_path: str | None,
     keep_every: int | None = None,
     drop_non_key: bool = False,
+    skip_non_ref: bool = False,
     scale: int = 1,
     download_format: str | None = None,
     ffmpeg_threads: int | None = None,
@@ -288,6 +290,8 @@ def decode_command(
         drop_non_key: Drop that stream's packets not flagged as keyframes before the decoder (the keyframe pass of a
             codec whose decoder ignores ``-skip_frame``). With neither, every packet is decoded and the command is
             exactly the plain one.
+        skip_non_ref: Skip the frames nothing else is predicted from (``-skip_frame noref``): the dense section read,
+            which keeps one frame in two seconds anyway. ``keyframes_only`` wins when both are set.
         scale: Decode frames this many times 320×180 (2: 640×360), on the same scaler.
         download_format: The format of the stream's decoded GPU surfaces (``KeyframeThinning.download_format``). On
             CUDA and VAAPI (``_SURFACE_VENDORS``) the frames then stay surfaces until the filter graph downloads them,
@@ -325,6 +329,8 @@ def decode_command(
         command += ["-bsf:V:0", "noise=drop=" + "+".join(drops)]
     if keyframes_only:
         command += ["-skip_frame", "nokey"]
+    elif skip_non_ref:
+        command += ["-skip_frame", "noref"]
     command += ["-ss", f"{start_s:.3f}"]
     if length_s is not None:
         command += ["-t", f"{length_s:.3f}"]
@@ -991,7 +997,7 @@ def decode_rows(
     start_s: float,
     length_s: float | None,
     keyframes_only: bool,
-    fps: int | None,
+    fps: float | None,
     gpu: str | None,
     gpu_device_path: str | None,
     detect_boxes: Callable[[np.ndarray], list[tuple[Box, ...]]],
@@ -1000,6 +1006,7 @@ def decode_rows(
     start_time_s: float | None = None,
     keep_every: int | None = None,
     drop_non_key: bool = False,
+    skip_non_ref: bool = False,
     scale: int = 1,
     download_format: str | None = None,
     pause_check: Callable[[], bool] | Freeze | None = None,
@@ -1035,8 +1042,8 @@ def decode_rows(
         raise DecodeCancelledError(f"cancelled before decoding {name}")
     command, hw_active = decode_command(
         ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=keyframes_only, fps=fps, gpu=gpu,
-        gpu_device_path=gpu_device_path, keep_every=keep_every, drop_non_key=drop_non_key, scale=scale,
-        download_format=download_format, ffmpeg_threads=ffmpeg_threads,
+        gpu_device_path=gpu_device_path, keep_every=keep_every, drop_non_key=drop_non_key,
+        skip_non_ref=skip_non_ref, scale=scale, download_format=download_format, ffmpeg_threads=ffmpeg_threads,
     )  # fmt: skip
     offset_s = (
         container_start_s(path, ffmpeg, timeout_s=min(PROBE_TIMEOUT_S, timeout_s))

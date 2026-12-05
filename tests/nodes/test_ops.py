@@ -351,6 +351,7 @@ class TestCredits:
             scale=2,
             run_rows=((2200.0, 4, 30.25),),
             prose_start_s=None,
+            sections=(detector.Section(2100.0, 2150.0, ("directed by",)), detector.Section(2200.5, None, ())),
         )
 
         def fake(path, **kwargs):
@@ -387,6 +388,21 @@ class TestCredits:
         )
         ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, **sent})
         assert seen["online_starts_s"] == expected
+
+    @pytest.mark.parametrize(
+        ("sent", "expected"),
+        [({"server_sections_s": [[2100.0, 2160.0], [2300.0, None]]}, [(2100.0, 2160.0), (2300.0, None)]), ({}, [])],
+    )
+    def test_the_servers_credits_sections_are_handed_on(self, ctx, monkeypatch, sent, expected):
+        seen = {}
+        monkeypatch.setattr(textdet_helper, "get_textdet_pool", _Pool)
+        monkeypatch.setattr(
+            detector,
+            "find_credits",
+            lambda path, **kwargs: seen.update(kwargs) or detector.CreditsTextResult(None, None, (), (), ()),
+        )
+        ops.credits_find(ctx, NODE_PATH, {**self.PARAMS, **sent})
+        assert seen["server_sections_s"] == expected
 
     def test_no_card_reading_asked_passes_no_reader(self, ctx, monkeypatch):
         seen = {}

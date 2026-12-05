@@ -208,6 +208,12 @@ Precise rules for that stage (calls made in this design, checked by the gate):
   The reader does not run for a type the user locked.
 - **Sources.** Source readers already return one candidate per span (`sources/server_markers.py`: Plex and Jellyfin
   give every section; Emby gives one credits start). The "last section" rule applies to any server that gave several.
+  Once the reader has read the file, the start rules see each server's first section, plus any later section that
+  agrees with the reader's roll (the reader read credit words there, so that is agreement on the roll). A later
+  section agreeing only with an online start is dropped.
+- **A server's later sections.** After the sections stage, the best-ranked server's credits sections that start after
+  the answer's last span are added, each credited to that server: end cards after a post-credits scene, the rest of a
+  roll a scene split. On the truth set 8 of 9 such sections were credits.
 
 New reason wording for the job log and Inspector names the sections and the words, for example "credits: 3 sections
 from credit text (Directed by, Cast)". Anything parsing reasons (`shortened_by`, `took_start_from_text`) is kept in
@@ -283,3 +289,170 @@ step.
 2. Every credits answer is read once by the credits reader (one-time catch-up), unless the user locked it.
 3. Emby gets the first section's start (Emby has only `CreditsStart`, no credits end, so it can't keep a mid-credits
    scene; unchanged behaviour).
+
+## Results
+
+### Baseline (Phase 0, app at 5.2.x rules, detector version 9)
+
+Useful starts on the 150-file truth set (`credits-sections`, default setting), app vs Plex:
+
+| Half | Films app / Plex | Episodes app / Plex | Film sections missed app / Plex |
+|------|------------------|---------------------|---------------------------------|
+| dev  | 17 / 16          | 33 / 21             | 6 / 0                           |
+| held | 12 / 21          | 33 / 19             | 10 / 1                          |
+
+Plex is often early (story text: epilogue cards, signs) and the app is often late on films (designed end titles,
+credits over footage). The held half fails the films gate today.
+
+### Client check (Phase 3, 2026-12-03)
+
+Throwaway Jellyfin 10.11.11 and Emby 4.10.2.0 with this repo's plugins, a 150 s clip, two credits spans (90–120 s,
+130–150 s):
+
+- Jellyfin: the plugin stored both; `/MediaSegments/{id}` returned two Outro segments; the web client showed
+  "Skip Outro" at each segment and nothing between them.
+- Emby: the publisher sends the first start only; the item's chapters show one `CreditsStart` at 90 s.
+
+Android TV, Roku and Swiftfin were not checked.
+
+### Owner decisions (later, 2026-12-03)
+
+- Editor mockup approved (sections list, Remove, "Add a credits section").
+- Publish first: a file whose credits other sources already decide publishes at the check stage; the reader's read
+  re-decides and republishes only when the markers change.
+- Node protocol stays 1: a worker node must already run the app's own version and build, and a Plex database node
+  never answers credits.
+
+### Tuned build on files never tuned on (truth v2 held, 72 files, 2026-12-03)
+
+72 fresh files (31 films, 41 episodes) labelled after tuning ended. Today's app (PR #485 code) vs this branch vs
+Plex, default setting ("medium"):
+
+| | Films today / new / Plex | Episodes today / new / Plex |
+|---|---|---|
+| Useful starts | 21 / 24 / 18 | 33 / 35 / 16 |
+| Files that skip story | 0 / 1 / 7 | 2 / 3 / 19 |
+| Credits sections found | 30 / 32 / 36 | 38 / 42 / 40 |
+
+"Strict" ("high"): useful starts films 14 / 18 / 18, episodes 19 / 20 / 16; sections found stay below Plex.
+
+Files worse than today's app (2): Death Inc. (start now useful, a 7.6 s first section before the credits), Spider-Man
+Far From Home (Plex's section after the credits, kept by the later-sections rule, is a post-credits scene: 24.6 s).
+Films where Plex finds more sections: Ikkis, Hitman Agent 47, Spider-Man Far From Home, The Super Mario Galaxy Movie
+(a first credits section over footage before the main roll).
+
+Gate: passes useful starts and story files for both kinds and both settings, and sections found for episodes on the
+default setting. Fails sections found for films (32 vs 36) and on the strict setting.
+
+The tuning files (150, now "dev"): default setting films useful 22 and 21 vs Plex 14 and 21, story files 1 and 3 vs 12
+and 6, sections found 38 and 37 vs 39 and 41; 0 files worse than today.
+
+Reader time per file with the sections step (10 files, box busy), median: GPU films 43 s (14 s without), GPU episodes
+26 s (13 s), CPU films 60 s (15 s), CPU episodes 51 s (17 s); slowest 160 s, under the 240 s limit.
+
+Truth bias: strips start at min(Plex, app) minus a margin, so credits before both answers are invisible to the truth.
+
+### Server sections checked by words (2026-12-04)
+
+Learned from how Plex finds credits: it marks every stretch of end text, so it finds name-only sections but also marks
+story. The reader now reads each part of a server's credits sections that its own sections don't cover (every 3 s, up
+to 20 frames, 60 s for all of them) and keeps a part only when its words prove credits, from its first role or billing
+card to its last card. A part going on from a reader section joins it when most of its frames are credit cards.
+
+Final proof on 74 fresh files never tuned on (truth v3 held, `fresh2_*`), default setting, app / Plex:
+
+| | Films | Episodes |
+|---|---|---|
+| Useful starts | 22 / 18 | 38 / 16 |
+| Files that skip story | 3 / 8 | 3 / 21 |
+| Credits sections found | 37 / 36 | 45 / 39 |
+
+Against PR #485's code on the same files: 15 better, 4 worse (Ever After and
+Gilgo Beach: a 5 s story section from the reader; The Simpsons S23: a found section counted as story, under half inside
+the truth's 4.7 s; Rocky Horror: start 15 s early on a cast card, one more section found). Not tuned on.
+
+Tuning files (222, truth v3 dev, after four truth starts corrected from frames: Spider-Man, Mission Raniganj,
+Jordan Jensen, The Good Wife): films useful 50 and 27 vs Plex 36 and 19, sections found 79 and 35 vs 80 and 36, story
+files 3 and 1 vs 18 and 7; episodes useful 72 and 36 vs 40 and 16, found 86 and 43 vs 86 and 40, story 7 and 2 vs 38
+and 19. Films Plex finds one more section in: I Can Only Imagine 2 (the end title card), Ikkis (actor names beside the
+real soldiers' photos), Theres Still Tomorrow (a 3 s director card between an epilogue and a dedication).
+
+Time: the server-section check took a median 11.6 s on the 55 fresh files that had a part to read, at most 52 s.
+
+Review fixes (same harness results on both halves): the servers' markers are read before the credit text on a file's
+first read, whatever the source order (they came after it by default, so the app never had sections to check); a check
+cut short by the 60 s limit or a failed read doesn't count the sections as read, so a "nothing found" is read again; a
+part going on from a reader section starts at its first card even when that card names no role; names of everyday
+words in capitals ("JACK BLACK") are names again (the everyday-word rule is kept for billing cards only); a sentence
+word blocks a role only in lower case ("Directed by Will Gluck" is a credit).
+
+Plex-only sections on the tuning files (2026-12-04): Theres Still Tomorrow fixed (a title and a dedication after the
+director card stay in the section; it had ended a step after the card, 3 s, and the decision dropped it as too short);
+"CO-STARRING", "INTRODUCING" and "SPECIAL APPEARANCES" are role words. Left by the owner's choice: cards under 10 s
+before an epilogue or a scene (a film's title, "The End"), which save a viewer nothing. Counting only sections of 10 s
+or more, sections found app / Plex: tuning films 113 / 113 of 115, episodes 129 / 125 of 134; fresh films 36 / 34 of 37,
+episodes 44 / 39 of 46. Ikkis' first section (actor names beside the real soldiers' names, between epilogue captions)
+is still missed.
+
+Earlier try, dropped: a title card from the file name proving a section (show titles appear inside episodes, OCR splits
+titles: 3 files worse, the target not found). Done again below, for films only and spacing ignored.
+
+### Cast lists and title cards; fresh3 proof (2026-12-04)
+
+Two more server-section rules, to leave no section Plex finds that the app misses on the tuning files:
+- Two cards listing characters beside their actors prove a part ("LT COL HANUT SINGH" over "RAHUL DEV"): a titled
+  character line (rank, Dr, Detective...) and about as many plain name lines, no sentence word, not all everyday words
+  ("MAJOR LEAGUE BASEBALL" is no character). Fixes Ikkis.
+- A film's own title card in a part nothing else proves is kept: its words, letters and digits only, equal the title
+  before the year, brace, bracket or " - " in the file or folder name. From the card to a step past it when story
+  follows, else to the server's end. Films only (Nations Dumbest shows its title mid-episode; Animal's title card runs
+  on into the credits, which first cut its server section short). Fixes I Can Only Imagine 2 and 12 Mighty Orphans.
+
+Tuning files after both: films useful 81 vs Plex 55, found 117 vs 116, story files 4 vs 25; episodes 109 vs 56,
+129 vs 126, 9 vs 57. Fresh2 unchanged (22/18, 37/36, 3/8; 38/16, 45/39, 3/21).
+
+Fresh3: 74 new files (seed 4493, none in an earlier sample), labelled from sheets and strips, 5 settled by hand
+(`fresh3_labels/manual.json`); One Piece S21E148 has no credits and is left out (73 scored). App / Plex: films useful
+29 / 18, found 41 / 40 of 42, story files 2 / 10 (story time 244 s / 1194 s); episodes useful 37 / 19, found 44 / 41
+of 44, story files 1 / 17 (183 s / 1319 s). The two rules above change no fresh3 file. Fresh3 is now spent.
+
+Image model, tried and dropped: CLIP ViT-B/32 and SigLIP 2 frame embeddings with a logistic head, trained on the
+labelled strip frames, tell a credits frame from a story frame 95% of the time on fresh2. On the parts of Plex's
+sections the words leave unproven (234 parts), a vote high enough to keep the credits parts keeps 1 story part for
+every 3 credits parts, and Ikkis scores 0.56. Grey frames and the 89 MB int8 model do worse than colour fp32 (350 MB).
+Not worth the image size or the story sections.
+
+### Chinese, Japanese and Korean credits (2026-12-04)
+
+The Latin model reads CJK credit cards as nothing, so Plex kept sections the app missed on Korean dramas and anime (It's
+Okay to Not Be Okay, Dr. STONE). PP-OCRv5's Chinese/Japanese (`ch_PP-OCRv5_rec_mobile.onnx`, 16.6 MB) and Korean
+(`korean_PP-OCRv5_rec_mobile.onnx`, 13.5 MB) recognition models, same repository and tag as the Latin one, pinned by
+size and sha256, ship in the image. A line the Latin model reads below 0.9 is read again by both; the surest reading at
+0.8 or more holding a Han, kana or Hangul character is kept. `credit_words.CJK_ROLE_WORDS` (Japanese, Chinese, Korean
+staff roles) count as roles on a line holding CJK text; substring match, since OCR joins role and name ("作画監督辻雅俊")
+and roles sit inside longer titles ("특별출연").
+
+Reliability: the models are optional. A file that isn't its pin is left out (the rest still reads); a WebGPU session
+that fails for them reads them on the CPU while the GPU keeps detection and Latin; the ready line's `scripts` names
+either, and the parent logs it. The GPU self-test also compares each script model's reading of the test cards with the
+CPU's. Proven on the NVIDIA Quadro P5000 here and the Intel UHD 770 on plex (both stay on the GPU, self-test passes).
+Nodes without the files (Windows, macOS) read Latin only. Memory: +57 MB per helper with both models loaded.
+
+Time: 10 files on CPU, Latin only vs with the script models, 758 s vs 764 s (median file 58 s vs 56 s, same sections).
+One CPU line read is about 21 ms Latin, 25 ms each script model; only unsure lines pay it.
+
+Results, default setting, app / Plex (useful starts, sections found, files with a story section):
+- Tuning files: films 82 / 54, 118 / 116, 4 / 25; episodes 110 / 56, 131 / 126, 9 / 57.
+- Fresh2 ("held"): films 22 / 18, 37 / 36, 3 / 8; episodes 40 / 16, 46 / 39, 4 / 21.
+- Fresh3: films 29 / 18, 41 / 40, 2 / 10; episodes 38 / 19, 44 / 41, 1 / 17.
+
+Changed files: It's Okay (both sections found), Dr. STONE S04 on both sets (found, useful; on fresh2 an 18 s next-episode
+preview after the credits counts as story, Plex's section there is the same), Twenty Five Twenty One and My Happy
+Marriage (late to useful), Yu-Gi-Oh! The Dark Side of Dimensions. Yu-Gi-Oh's truth was settled from 1 fps frames: staff
+credits over the epilogue montage 7414-7494 s (原作 高橋和希 ... 監督 桑原智), story 7496-7606 s, then the roll; the label
+had only the roll (the labellers read no Japanese). The app finds it, Plex doesn't. Backup:
+`sections_truth_v3.json.pre-yugioh`; `issue449/rescore.py` re-judges a run against the current truth.
+
+Fresh2 and fresh3 are spent samples here (Dr. STONE motivated the change), so these numbers show no harm rather than
+fresh proof. Left as Plex-only: SpongeBob x2 (credits at 47% of a two-story file, before the earliest-start cap, owner's
+choice), Wild Cards (3 s) and Ms. President (9 s) cards under 10 s (owner's choice).

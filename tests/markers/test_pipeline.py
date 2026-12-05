@@ -2106,9 +2106,15 @@ class TestServerMarkersFromVendors:
             {"plex-1": plex},
             probe=_probe(duration=duration),
         )
+        # Plex's end cards after the post-credits scene follow as their own credits marker (#449).
+        later = [
+            Marker(T.CREDITS, r["start_ms"], duration if r["final"] else r["end_ms"], ("server_markers",))
+            for r in plex_rows
+            if r["start_ms"] > published[1] + 15_000
+        ]
         assert plex.write.call_args.args == (
             "item-plex-1",
-            [Marker(T.CREDITS, *published, ("introdb", "server_markers"))],
+            [Marker(T.CREDITS, *published, ("introdb", "server_markers")), *later],
         )
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         stored = [c for c in store.get_evidence(store.get_file(media).id) if c.source is Source.SERVER_MARKERS]

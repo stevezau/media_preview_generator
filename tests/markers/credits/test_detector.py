@@ -1765,7 +1765,7 @@ class TestDetect:
         assert detector.detect_credits_text(
             MOVIE, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0", phase_callback=phase.append, cancel_check=cancel
         ) == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT),),
+            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT, credit_roll=True),),
             "steps back to the earliest kept start",
         )
         (call,) = seen
@@ -1834,7 +1834,7 @@ class TestDetect:
     def test_a_scene_after_the_roll_gives_the_candidate_its_end(self, monkeypatch, pool, ctx):
         self._find(monkeypatch, (5690.4996, 5899.0004))
         assert detector.detect_credits_text(MOVIE, ctx=ctx).candidates == (
-            Candidate(MarkerType.CREDITS, 5_690_500, 5_899_000, Source.CREDITS_TEXT),
+            Candidate(MarkerType.CREDITS, 5_690_500, 5_899_000, Source.CREDITS_TEXT, credit_roll=True),
         )
 
     @pytest.mark.parametrize(
@@ -2006,7 +2006,8 @@ class TestDetect:
         answer = detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0",
                                               fallback_callback=flagged.append)  # fmt: skip
         assert answer == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT),), detector.LOOK_BACK_BASIS
+            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT, credit_roll=True),),
+            detector.LOOK_BACK_BASIS,
         )
         assert [c["gpu"] for c in seen] == ["NVIDIA", None]
         assert readable == []  # the file has frames there: nothing to measure
@@ -2025,7 +2026,9 @@ class TestDetect:
         flagged: list[str] = []
         answer = detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0",
                                               fallback_callback=flagged.append)  # fmt: skip
-        assert answer.candidates == (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT),)
+        assert answer.candidates == (
+            Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT, credit_roll=True),
+        )
         assert [c["gpu"] for c in seen] == ["NVIDIA"]
         assert (readable, flagged) == ([], [])
 
@@ -2425,7 +2428,13 @@ class TestDetect:
         assert answer == DetectorAnswer(
             (
                 Candidate(
-                    MarkerType.CREDITS, 5_580_000, None, Source.CREDITS_TEXT, 1.0, chapter_hint(5_650_000, moves=moves)
+                    MarkerType.CREDITS,
+                    5_580_000,
+                    None,
+                    Source.CREDITS_TEXT,
+                    1.0,
+                    chapter_hint(5_650_000, moves=moves),
+                    credit_roll=True,
                 ),
             ),  # fmt: skip
             "steps back to the earliest kept start; credits chapter at 5650000 ms",
@@ -2447,7 +2456,7 @@ class TestDetect:
         assert answer.candidates == (
             Candidate(
                 MarkerType.CREDITS, 5_780_000, None, Source.CREDITS_TEXT, 1.0,
-                chapter_hint(5_650_000, moves=True, to_ms=5_694_000),
+                chapter_hint(5_650_000, moves=True, to_ms=5_694_000), credit_roll=True,
             ),
         )  # fmt: skip
 
@@ -2458,7 +2467,7 @@ class TestDetect:
             detector, "find_credits", lambda path, **kwargs: detector.CreditsTextResult(5580.0, None, (), (), ())
         )
         assert detector.detect_credits_text(rec, ctx=ctx) == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 5_580_000, None, Source.CREDITS_TEXT),),
+            (Candidate(MarkerType.CREDITS, 5_580_000, None, Source.CREDITS_TEXT, credit_roll=True),),
             "steps back to the earliest kept start",
         )
 
@@ -2532,7 +2541,7 @@ class TestDetectOnANode:
                 fallback_callback=notes.append,
             )
         assert answer == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT),),
+            (Candidate(MarkerType.CREDITS, 5_690_500, None, Source.CREDITS_TEXT, credit_roll=True),),
             "steps back to the earliest kept start",
         )
         ((op, path, params, gpu),) = calls
@@ -2878,6 +2887,8 @@ class TestProseCards:
     def _find(self, monkeypatch, decodes, reads, *, duration_ms=5_910_000, gpu="NVIDIA", text=read_text):
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
         monkeypatch.setattr(detector.frames, "read_text_at", reads)
+        # The sections step decodes and reads more; these scripts hold the prose cards' decodes only.
+        monkeypatch.setattr(detector, "_sections", lambda path, found, **_: found)
         phases: list[str] = []
         result = detector.find_credits(MOVIE.canonical_path, duration_ms=duration_ms, is_episode=False, ffmpeg="/ff",
                                        detect_boxes=count, gpu=gpu, gpu_device_path="cuda:0" if gpu else None,
@@ -3098,3 +3109,43 @@ class TestChapterOnProse:
     def test_an_unmoved_start_reads_its_chapter_as_before(self):
         result = self._result(5690.0, None)
         assert detector.chapter_origin(result, 5_690_000) == chapter_hint(5_690_000, moves=False)
+
+
+class TestSectionsFailures:
+    """What :func:`detector.find_credits` does when the sections step fails after the roll was found."""
+
+    def _find(self, monkeypatch, error):
+        monkeypatch.setattr(detector.frames, "decode_rows", Decodes(STORY + ROLL, FINE, AFTER_START))
+        monkeypatch.setattr(detector.frames, "read_text_at", Reads((5690, 5694, CREDIT)))
+
+        def sections(path, found, **_):
+            raise error
+
+        monkeypatch.setattr(detector, "_sections", sections)
+        return detector.find_credits(MOVIE.canonical_path, duration_ms=5_910_000, is_episode=False, ffmpeg="/ff",
+                                     detect_boxes=count, gpu="NVIDIA", gpu_device_path="cuda:0",
+                                     read_text=read_text)  # fmt: skip
+
+    @pytest.mark.parametrize(
+        "error",
+        [detector.frames.DecodeTimeoutError("ran past its limit"), detector.frames.NoDecoderError("no decoder")],
+        ids=["timeout", "no-decoder"],
+    )
+    def test_a_timeout_or_a_missing_decoder_keeps_the_roll_without_sections(self, monkeypatch, probes, error):
+        result = self._find(monkeypatch, error)
+
+        assert (result.start_s, result.end_s, result.sections) == (5690.0, None, ())
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            detector.frames.ReadStalledError("the mount is stuck"),
+            detector.TextDetUnavailableError("the helper died"),
+            detector.frames.GpuDecodeError("exit 69"),
+            detector.frames.GpuReadNothingError("no frames"),
+        ],
+        ids=["stalled", "text-detection", "gpu-decode", "gpu-read-nothing"],
+    )
+    def test_a_stall_an_unavailable_reader_or_a_gpu_failure_is_the_files(self, monkeypatch, probes, error):
+        with pytest.raises(type(error)):
+            self._find(monkeypatch, error)

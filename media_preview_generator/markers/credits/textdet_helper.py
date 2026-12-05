@@ -12,7 +12,8 @@ can hang at shutdown (ORT PR #29591).
 
 Protocol, one request at a time per helper:
 - helper → parent, once: ``{"ready": true, "backend": "webgpu"|"cpu", "selftest": {...}|null, "reason": str}``, plus
-  ``"failed": true`` when a GPU helper is on the CPU because its WebGPU session failed this time
+  ``"failed": true`` when a GPU helper is on the CPU because its WebGPU session failed this time, and ``"scripts":
+  [str]`` when a Chinese/Japanese or Korean model is left out or reads on the CPU
 - parent → helper: ``{"id": n, "frames": N, "height": H, "width": W}`` and a newline, then N×H×W bytes of luma; with
   ``"read": true`` the frames' words are asked for instead of their boxes (a card at a credits start)
 - helper → parent: ``{"id": n, "boxes": [N lists of [left, top, right, bottom]]}`` (one list per frame, in frame
@@ -71,6 +72,8 @@ MODEL_ENV = "MEDIA_PREVIEW_TEXTDET_MODEL"
 DEFAULT_MODEL_PATH = "/app/models/ch_PP-OCRv4_det_infer.onnx"
 REC_MODEL_ENV = "MEDIA_PREVIEW_TEXTREC_MODEL"
 DEFAULT_REC_MODEL_PATH = "/app/models/latin_PP-OCRv5_rec_mobile.onnx"
+SCRIPT_DIR_ENV = "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR"
+DEFAULT_SCRIPT_DIR = "/app/models"
 CPU_KEY = "cpu"
 CREDITS_ON_CPU_PREFIX = "Credits read on the CPU"
 # For a device whose credits stay on the CPU for the process (no WebGPU path, software Vulkan, failed self-test). The
@@ -189,6 +192,34 @@ def model_path() -> str:
 def rec_model_path() -> str:
     """The recognition model file: ``MEDIA_PREVIEW_TEXTREC_MODEL`` (dev and harness runs), else the image's copy."""
     return os.environ.get(REC_MODEL_ENV) or DEFAULT_REC_MODEL_PATH
+
+
+def script_model_dir() -> str:
+    """Where the script models are (``textrec.SCRIPT_MODELS``): ``MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR``, else the image's."""
+    return os.environ.get(SCRIPT_DIR_ENV) or DEFAULT_SCRIPT_DIR
+
+
+def script_model_paths(directory: str) -> list[str]:
+    """The script models present in a directory. Optional: a reader without them reads Latin text only."""
+    from . import textrec
+
+    return [path for name in textrec.SCRIPT_MODELS if os.path.isfile(path := os.path.join(directory, name))]
+
+
+def usable_script_models(textdet: Any, textrec: Any, directory: str) -> tuple[list[str], list[str]]:
+    """The script models present in a directory that are their pinned files, and why each other present one is left
+    out. A wrong file costs only its own script: the Latin model still reads.
+    """
+    usable: list[str] = []
+    problems: list[str] = []
+    for path in script_model_paths(directory):
+        try:
+            textrec.verify_script_model(path)
+        except textdet.ModelError as exc:
+            problems.append(f"{exc}, so it is left out")
+        else:
+            usable.append(path)
+    return usable, problems
 
 
 _state_lock = threading.Lock()
@@ -379,8 +410,8 @@ def self_test(
         rounds: How many GPU/CPU pairs to run.
         large_frames: (n, H, W) uint8 luma at the detector's larger reading's size, each side's boxes compared once
             after the timed rounds (not timed); None compares none.
-        read_frames: (n, H, W) uint8 luma at the size a card is read at, each side's words (``read``) compared once
-            (not timed); None compares none.
+        read_frames: (n, H, W) uint8 luma at the size a card is read at, each side's words (``read``) and each
+            script model's (``read_scripts``) compared once (not timed); None compares none.
 
     Returns:
         Each side's median milliseconds per frame, the median per-round ratio, and whether every frame's
@@ -421,6 +452,11 @@ def self_test(
         wrong_read, blank_read = _compare_frames(
             gpu.read(read_frames), cpu.read(read_frames), size="card words", examples=examples
         )
+        wrong_scripts, _ = _compare_frames(
+            gpu.read_scripts(read_frames), cpu.read_scripts(read_frames), size="card words, other scripts",
+            examples=examples,
+        )  # fmt: skip
+        wrong_read |= wrong_scripts
     compared = (
         len(frames)
         + len(large_frames if large_frames is not None else ())
@@ -516,7 +552,7 @@ def _is_cpu_helper_key(key: str) -> bool:
 def helper_command(spec: HelperSpec) -> list[str]:
     """``python -m …textdet_helper`` with the spec's arguments."""
     command = [sys.executable, "-m", MODULE, "--backend", spec.backend, "--model", model_path(),
-               "--rec-model", rec_model_path(), "--threads", str(THREADS),
+               "--rec-model", rec_model_path(), "--script-dir", script_model_dir(), "--threads", str(THREADS),
                "--idle-exit-s", f"{IDLE_EXIT_S:g}"]  # fmt: skip
     if spec.pci_bus_id:
         command += ["--pci-bus-id", spec.pci_bus_id]
@@ -748,6 +784,8 @@ def _start(spec: HelperSpec, *, command: Callable[[HelperSpec], list[str]], pope
             raise
         raise HelperStartError(str(exc), plain=exc.plain) from exc
     helper.ready = ready
+    for problem in ready.get("scripts") or ():
+        logger.warning("Credit text on {}: {}", spec.key, problem)
     return helper
 
 
@@ -1707,6 +1745,9 @@ class _Engine:
     def read(self, planes: np.ndarray) -> list[list[str]]:
         return self._reader.read(planes)
 
+    def read_scripts(self, planes: np.ndarray) -> list[list[str]]:
+        return self._reader.read_scripts(planes)
+
 
 def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tuple[_Engine, dict[str, Any]]:
     """The models this helper serves with, and the ready line saying which backend won and why.
@@ -1721,9 +1762,11 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
     """
     built: list[_Engine] = []
 
-    def engine(detection: Any, recognition: Any, backend: str) -> _Engine:
+    def engine(detection: Any, recognition: Any, scripts: list[Any], backend: str) -> _Engine:
         detector = textdet.TextDetector(detection, backend=backend)
-        return _Engine(detector, textrec.TextReader(detector, recognition))
+        return _Engine(detector, textrec.TextReader(detector, recognition, scripts))
+
+    script_paths, script_problems = usable_script_models(textdet, textrec, args.script_dir)
 
     def cpu() -> _Engine:
         # Built only when it is going to be used: on the --no-selftest path a CPU session would otherwise keep its
@@ -1733,37 +1776,37 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
                 engine(
                     textdet.cpu_session(args.model, args.threads),
                     textrec.cpu_session(args.rec_model, args.threads),
+                    [textrec.script_cpu_session(path, args.threads) for path in script_paths],
                     "cpu",
                 )
             )
         return built[0]
 
+    def ready(backend: str, selftest: dict[str, Any] | None, reason: str, **more: Any) -> dict[str, Any]:
+        line = {"backend": backend, "selftest": selftest, "reason": reason, **more}
+        return {**line, "scripts": script_problems} if script_problems else line
+
     if args.backend == "cpu":
-        return cpu(), {"backend": "cpu", "selftest": None, "reason": ""}
+        return cpu(), ready("cpu", None, "")
     try:
         found = textdet.webgpu_devices()
         index = choose_ep_device([dict(d.device.metadata) for d in found], args.pci_bus_id)
         if index is None:
-            return cpu(), {
-                "backend": "cpu",
-                "selftest": None,
-                "reason": f"no WebGPU device is this GPU ({len(found)} found)",
-            }
+            return cpu(), ready("cpu", None, f"no WebGPU device is this GPU ({len(found)} found)")
         software = _software_adapter(_vulkan_adapters())
         if software is not None:
             # Not a GPU: it finds the CPU's boxes, so the self-test alone would keep it.
-            return cpu(), {
-                "backend": "cpu",
-                "selftest": None,
-                "reason": f"WebGPU would run on {software}, a software renderer, not on this GPU",
-            }
-        gpu = engine(
-            textdet.webgpu_session(args.model, found[index], args.threads),
-            textrec.webgpu_session(args.rec_model, found[index], args.threads),
-            "webgpu",
-        )
+            return cpu(), ready("cpu", None, f"WebGPU would run on {software}, a software renderer, not on this GPU")
+        detection = textdet.webgpu_session(args.model, found[index], args.threads)
+        recognition = textrec.webgpu_session(args.rec_model, found[index], args.threads)
+        try:
+            scripts = [textrec.script_webgpu_session(path, found[index], args.threads) for path in script_paths]
+        except Exception as exc:  # noqa: BLE001 - optional models: they read on the CPU, the GPU keeps the rest
+            scripts = [textrec.script_cpu_session(path, args.threads) for path in script_paths]
+            script_problems.append(f"the other scripts' models read on the CPU: {type(exc).__name__}: {exc}")
+        gpu = engine(detection, recognition, scripts, "webgpu")
         if not args.selftest:
-            return gpu, {"backend": "webgpu", "selftest": None, "reason": ""}
+            return gpu, ready("webgpu", None, "")
         result = self_test(
             gpu,
             cpu(),
@@ -1774,20 +1817,15 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
     except textdet.ModelError:
         raise
     except textdet.WebGpuSessionError as exc:
-        # Expected on a host whose Vulkan environment leaves Dawn no adapter (note N2), or a GPU Dawn rejects, for either
-        # model (the error names which): both run on the worker's one device, so the GPU can't run credit text here.
+        # Expected on a host whose Vulkan environment leaves Dawn no adapter (note N2), or a GPU Dawn rejects, for the
+        # detection or Latin model (the error names which): both run on the worker's one device, so the GPU can't run credit text here.
         # ONNX Runtime has already printed its own "falling back to CPUExecutionProvider" block to stderr above this.
-        return cpu(), {"backend": "cpu", "selftest": None, "reason": f"this GPU has no usable WebGPU adapter: {exc}"}
+        return cpu(), ready("cpu", None, f"this GPU has no usable WebGPU adapter: {exc}")
     except Exception as exc:  # noqa: BLE001 - any EP or driver failure means the CPU, this time
-        return cpu(), {
-            "backend": "cpu",
-            "selftest": None,
-            "reason": f"the WebGPU session failed: {type(exc).__name__}: {exc}",
-            "failed": True,
-        }
+        return cpu(), ready("cpu", None, f"the WebGPU session failed: {type(exc).__name__}: {exc}", failed=True)
     if result.use_gpu:
-        return gpu, {"backend": "webgpu", "selftest": asdict(result), "reason": ""}
-    return cpu(), {"backend": "cpu", "selftest": asdict(result), "reason": result.cpu_reason()}
+        return gpu, ready("webgpu", asdict(result), "")
+    return cpu(), ready("cpu", asdict(result), result.cpu_reason())
 
 
 def _serve(engine: Any, protocol: BinaryIO, idle_exit_s: float) -> int:
@@ -1833,6 +1871,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--backend", choices=("webgpu", "cpu"), default="cpu")
     parser.add_argument("--model", default=model_path())
     parser.add_argument("--rec-model", default=rec_model_path())
+    parser.add_argument("--script-dir", default=script_model_dir())
     parser.add_argument("--threads", type=int, default=THREADS)
     parser.add_argument("--pci-bus-id", default=None)
     parser.add_argument("--no-selftest", dest="selftest", action="store_false")
@@ -1849,9 +1888,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.check:
             detector = textdet.TextDetector(textdet.cpu_session(args.model, args.threads), backend="cpu")
             detector.count(textdet.synthetic_frames(1))
-            textrec.TextReader(detector, textrec.cpu_session(args.rec_model, args.threads)).read(
-                textdet.synthetic_frames(1, scale=SELFTEST_LARGE_SCALE)
+            paths, _ = usable_script_models(textdet, textrec, args.script_dir)
+            reader = textrec.TextReader(
+                detector,
+                textrec.cpu_session(args.rec_model, args.threads),
+                [textrec.script_cpu_session(path, args.threads) for path in paths],
             )
+            card = textdet.synthetic_frames(1, scale=SELFTEST_LARGE_SCALE)
+            reader.read(card)
+            reader.read_scripts(card)
             return 0
         engine, ready = _start_detector(textdet, textrec, args)
     except textdet.ModelError as exc:

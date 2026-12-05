@@ -373,6 +373,46 @@ def credit_runs(rows: Sequence[Row], params: RuleParams = RULE_J) -> list[tuple[
     return [(first, last) for first, last in runs if rows[last][0] - rows[first][0] >= params.run_s]
 
 
+def stretches(rows: Sequence[Row], *, scene_min_s: float, params: RuleParams = RULE_J) -> list[tuple[int, int]]:
+    """Stretches of frames with any text (first and last row index), in time order: where on-screen text could be a
+    credits section. Rule J's runs need credit frames; a stretch takes name cards over footage too.
+
+    A stretch breaks only on a scene: lit frames without text that last at least ``scene_min_s``, counted from the
+    first of them to the first frame that isn't one. Dark frames without text never break one (a card on black between
+    two cards is no scene), as in :func:`credit_runs`.
+
+    Args:
+        rows: The frames, overlays already left out (:func:`without_overlays`), in time order.
+        scene_min_s: The shortest scene that splits a stretch.
+        params: Rule thresholds (which frames are dark).
+
+    Returns:
+        The stretches' first and last row index.
+    """
+    found: list[tuple[int, int]] = []
+    first = last = -1
+    lit_from: float | None = None
+    scene = False
+    for i, row in enumerate(rows):
+        if row[1] > 0:
+            if first >= 0 and (scene or (lit_from is not None and row[0] - lit_from >= scene_min_s)):
+                found.append((first, last))
+                first = -1
+            if first < 0:
+                first = i
+            last = i
+            lit_from, scene = None, False
+        elif row[2] >= params.dark:
+            if lit_from is None:
+                lit_from = row[0]
+        else:
+            scene = scene or (lit_from is not None and row[0] - lit_from >= scene_min_s)
+            lit_from = None
+    if first >= 0:
+        found.append((first, last))
+    return found
+
+
 def _typical_spacing(rows: Sequence[Row]) -> float:
     gaps = sorted(rows[i + 1][0] - rows[i][0] for i in range(len(rows) - 1))
     # The median index len(rows) // 2 into len(rows) - 1 gaps doesn't exist with two rows.

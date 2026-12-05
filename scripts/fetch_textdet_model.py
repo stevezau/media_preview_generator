@@ -3,7 +3,8 @@
 
 Downloads the pinned rapidocr_onnxruntime 1.4.4 wheel from PyPI, checks its sha256, takes the PP-OCRv4 detection model
 out of it, checks that too, and writes it to --out. Then downloads PP-OCRv5's Latin recognition model from RapidOCR's
-model repository at a pinned tag and checks its sha256 (spec §5.4, "A prose card"). Any mismatch fails the build.
+model repository at a pinned tag and checks its sha256 (spec §5.4, "A prose card"), and the same repository's Chinese
+and Japanese model and Korean model (credits in those scripts). Any mismatch fails the build.
 
     python3 scripts/fetch_textdet_model.py --out /models
 """
@@ -35,6 +36,11 @@ REC_URL = (
 REC_FILE = "latin_PP-OCRv5_rec_mobile.onnx"
 REC_SHA256 = "b20bd37c168a570f583afbc8cd7925603890efbcdc000a59e22c269d160b5f5a"
 REC_SIZE = 7_904_513
+# The same repository and tag's models for credits in Chinese and Japanese, and in Korean: (file, sha256, size).
+SCRIPT_MODELS: tuple[tuple[str, str, int], ...] = (
+    ("ch_PP-OCRv5_rec_mobile.onnx", "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5", 16_631_306),
+    ("korean_PP-OCRv5_rec_mobile.onnx", "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b", 13_488_748),
+)
 
 
 def _download(url: str) -> bytes:
@@ -51,8 +57,7 @@ def _download(url: str) -> bytes:
     """
     for attempt in range(1, 6):
         try:
-            # The only callers pass the module-level WHEEL_URL and REC_URL constants (pinned https), never user
-            # input, and each response is sha256-checked before anything is written to disk.
+            # The only callers pass URLs built from the module-level constants (pinned https), never user input, and each response is sha256-checked before anything is written to disk.
             with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310  # nosec B310
                 return response.read()
         except OSError:
@@ -63,7 +68,7 @@ def _download(url: str) -> bytes:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Fetch, verify, and write both credit text models.
+    """Fetch, verify, and write the credit text models.
 
     Args:
         argv: Command-line arguments (excluding the program name); defaults to ``sys.argv[1:]``.
@@ -72,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         0 on success.
 
     Raises:
-        SystemExit: If the wheel, the detection model or the recognition model fails its sha256 check.
+        SystemExit: If the wheel or any model fails its sha256 check (nothing is written then).
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
@@ -86,9 +91,18 @@ def main(argv: list[str] | None = None) -> int:
     rec = _download(REC_URL)
     if len(rec) != REC_SIZE or hashlib.sha256(rec).hexdigest() != REC_SHA256:
         sys.exit("text recognition model sha256 mismatch")
+    scripts = {}
+    for name, sha256, size in SCRIPT_MODELS:
+        data = _download(REC_URL.rsplit("/", 1)[0] + "/" + name)
+        if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
+            sys.exit(f"{name} sha256 mismatch")
+        scripts[name] = data
     out.mkdir(parents=True, exist_ok=True)
     (out / MODEL_MEMBER.rsplit("/", 1)[1]).write_bytes(model)
     (out / REC_FILE).write_bytes(rec)
+    for name, data in scripts.items():
+        (out / name).write_bytes(data)
+        print(f"{name}: {len(data)} bytes")
     print(f"text detection model: {len(model)} bytes, sha256 {MODEL_SHA256}")
     print(f"text recognition model: {len(rec)} bytes, sha256 {REC_SHA256}")
     return 0

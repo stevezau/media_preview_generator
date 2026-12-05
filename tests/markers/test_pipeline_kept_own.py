@@ -8,6 +8,7 @@ instead of nothing found; anything else reads and decides it exactly as before.
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import threading
 from dataclasses import replace
@@ -910,6 +911,21 @@ class TestADetectorSkippedForEvidenceALaterStepDrops:
         assert handed is None
         assert detectors.credits.call_count == 1
         assert _decision(store, media, T.CREDITS).reason == "sources agree: introdb, credits_text"
+
+    def test_a_check_stage_whose_decided_credits_a_later_source_drops_writes_nothing(self, store, media):
+        # Credits were decided with Plex's older answer when credit text's turn came; the server-markers step, which runs
+        # last, drops that answer and leaves them undecided. Publishing then would delete the credits sent before.
+        reg, detectors, plex, clients, rec = self._decided_with_an_older_readers_answer(store, media)
+        sent = store.get_publish_state(rec.id, "plex-1").markers
+        plex.write.reset_mock()
+        season, text = detectors.specs
+        detectors.specs = (season, dataclasses.replace(text, reads_every_answer=True))
+
+        handed = self._run_again(store, media, reg, detectors, plex, clients, stage="check")
+
+        assert handed is None
+        plex.write.assert_not_called()
+        assert store.get_publish_state(rec.id, "plex-1").markers == sent
 
     def test_an_online_source_skipped_the_same_way_is_asked_in_the_same_run(self, store, media):
         # Credits only. Run 1: SkipDB and Plex's credits agree; IntroDB isn't set up yet and credit text finds nothing.

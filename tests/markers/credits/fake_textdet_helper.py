@@ -7,7 +7,8 @@ frame, ``"<n> boxes read on <backend>"``.
 Modes: ok, slow (each answer takes 0.5 s), held (each answer waits until the file $FAKE_RELEASE_FILE exists),
 selftest-cpu (the self-test found other boxes than the CPU, 3 of 31 pictures wrong), selftest-blank (the same,
 but the GPU found no text in the 2 pictures it got wrong),
-software-adapter (WebGPU would run on llvmpipe), session-failed (the WebGPU session failed: not a verdict on the GPU),
+software-adapter (WebGPU would run on llvmpipe), scripts-on-cpu (on the GPU, but the other scripts' models read on
+the CPU), session-failed (the WebGPU session failed: not a verdict on the GPU),
 crash-on-request, crash-after-reply, idle-exit-on-request, idle-exit-slow-shutdown
 (closes its pipes on a request, then takes 0.5 s to exit 75, so the answer stream ends before poll() has a code),
 hang-on-request, hang-start, bad-ready, hang-on-exit, error-reply, hold-stdin (never reads; a process in its own
@@ -86,6 +87,8 @@ def main() -> int:
         }[args.mode]
     if args.mode == "session-failed":
         ready["failed"] = True
+    if args.mode == "scripts-on-cpu":
+        ready["scripts"] = ["the other scripts' models read on the CPU: RuntimeError: EP_FAIL"]
     send(out, ready)
     stdin = sys.stdin.buffer
     if args.mode == "hold-stdin":

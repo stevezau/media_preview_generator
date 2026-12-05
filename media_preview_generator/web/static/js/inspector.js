@@ -52,6 +52,11 @@
     const MARKERS_JOB = 'intro_credits';
     const ADD_HEAD_MS = 30000;
     const ADD_TAIL_MS = 60000;
+    // A new credits section starts this long after the last one ends and runs this long. MAX_CREDITS_SECTIONS is the
+    // server's cap (markers.models.MAX_CREDITS_SPANS): change both together.
+    const NEW_SECTION_GAP_MS = 10000;
+    const NEW_SECTION_MS = 30000;
+    const MAX_CREDITS_SECTIONS = 8;
     const ATTENTION_PLANS = ['unknown', 'will_add', 'will_replace', 'will_remove'];
 
     // Timeline geometry, in pixels: a tile every PITCH, lanes under the frames on the same scale.
@@ -2661,6 +2666,14 @@
         const model = {};
         decidedTypes().filter(function (t) { return enabledOwners(t).length > 0; }).forEach(function (t) {
             const m = decided(t);
+            if (t === 'credits') {
+                model[t] = {
+                    sections: spans(t).map(function (x) { return { start: x.start_ms, end: segmentEnd(x, dur), toEnd: toEnd(x, dur) }; }),
+                    sel: 0,
+                    changed: false,
+                };
+                return;
+            }
             // The spans after the first are shown as they are and sent back untouched: this editor changes the first.
             model[t] = {
                 start: m.start_ms,
@@ -2675,7 +2688,7 @@
         state.confirmUnlock = false;
         render();
         const first = adjustTypes()[0];
-        if (first && timeline) timeline.goTo(model[first].start, first, true);
+        if (first && timeline) timeline.goTo(spanOf(first).start, first, true);
         const panel = $('inspAdjustPanel');
         if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
@@ -2685,13 +2698,19 @@
         render();
     }
 
-    function setEdge(type, edge, ms) {
-        const dur = duration();
+    // The span the editor's frame strips edit: the type's own, or the selected credits section.
+    function spanOf(type) {
         const m = state.adjust.model[type];
+        return m.sections ? m.sections[m.sel] : m;
+    }
+
+    function setEdge(type, edge, ms, span) {
+        const dur = duration();
+        const m = span || spanOf(type);
         const value = Math.max(0, Math.min(dur, edgeRounded(ms)));
         if (edge === 'start') m.start = value;
         else m.end = value;
-        m.changed = true;
+        state.adjust.model[type].changed = true;
         state.adjust.error = '';
         render();
     }
@@ -2714,8 +2733,36 @@
         return out;
     }
 
+    // A start or end time field. ``onSet`` gets the milliseconds when the text is a valid time.
+    function timeField(edge, value, ariaLabel, onSet, invalid) {
+        const label = el('label', 'insp-adjust-input');
+        label.append(edge === 'start' ? 'Start time' : 'End time');
+        const input = el('input', 'insp-mono' + (invalid ? ' is-invalid' : ''));
+        input.type = 'text';
+        input.value = clock(value);
+        input.setAttribute('aria-label', ariaLabel);
+        label.appendChild(input);
+        const apply = function () {
+            const ms = parseClock(input.value);
+            if (ms === null) {
+                input.classList.add('is-invalid');
+                input.title = 'Use m:ss, like 1:23.';
+                return;
+            }
+            if (ms !== value) onSet(ms);
+        };
+        input.addEventListener('change', apply);
+        input.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                apply();
+            }
+        });
+        return label;
+    }
+
     function edgeRow(type, edge) {
-        const m = state.adjust.model[type];
+        const m = spanOf(type);
         const value = edge === 'start' ? m.start : m.end;
         const word = TYPE_WORDS[type];
         const row = el('div', 'insp-adjust-edge');
@@ -2732,29 +2779,7 @@
             lines: lines,
         }));
         const field = el('div', 'insp-adjust-field');
-        const label = el('label', 'insp-adjust-input');
-        label.append(edge === 'start' ? 'Start time' : 'End time');
-        const input = el('input', 'insp-mono');
-        input.type = 'text';
-        input.value = clock(value);
-        input.setAttribute('aria-label', `${TYPE_LABELS[type]} ${edge} time`);
-        label.appendChild(input);
-        const apply = function () {
-            const ms = parseClock(input.value);
-            if (ms === null) {
-                input.classList.add('is-invalid');
-                input.title = 'Use m:ss, like 1:23.';
-                return;
-            }
-            if (ms !== value) setEdge(type, edge, ms);
-        };
-        input.addEventListener('change', apply);
-        input.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter') {
-                e.preventDefault();
-                apply();
-            }
-        });
+        const label = timeField(edge, value, `${TYPE_LABELS[type]} ${edge} time`, function (ms) { setEdge(type, edge, ms); });
         const nudge = el('div', 'insp-nudge');
         const earlier = button('‹ 1s', 'insp-nudge-btn', function () { setEdge(type, edge, value - 1000); });
         earlier.setAttribute('aria-label', `Move the ${word} ${edge} one second earlier`);
@@ -2766,36 +2791,138 @@
         return row;
     }
 
+    function toEndSwitch(type, span, dur) {
+        const sw = el('label', 'insp-toend');
+        const input = el('input');
+        input.type = 'checkbox';
+        input.id = `inspToEnd-${type}`;
+        input.checked = span.toEnd;
+        input.addEventListener('change', function () {
+            span.toEnd = input.checked;
+            if (!span.toEnd && span.end >= dur - END_OF_FILE_MS) span.end = Math.max(span.start + 1000, dur - 10000);
+            state.adjust.model[type].changed = true;
+            render();
+        });
+        sw.append(input, `Runs to the end of the file (${clock(dur)})`);
+        return sw;
+    }
+
+    function startsLine(type) {
+        const starts = el('div', 'insp-adjust-line');
+        starts.append(el('div', 'insp-adjust-label', 'Starts'), edgeRow(type, 'start'));
+        return starts;
+    }
+
+    // ``sw`` is the end-of-file switch shown above the end strip, or null when the type has none there.
+    function endsLine(type, span, sw) {
+        const ends = el('div', 'insp-adjust-line');
+        const endBody = el('div', 'insp-adjust-ends');
+        if (sw) endBody.appendChild(sw);
+        if (!span.toEnd) endBody.appendChild(edgeRow(type, 'end'));
+        ends.append(el('div', 'insp-adjust-label', 'Ends'), endBody);
+        return ends;
+    }
+
+    // Indexes of the sections that overlap another (touching is fine, as on the server).
+    function overlappingSections(sections) {
+        const dur = duration();
+        const sorted = sections.map(function (s, i) { return { s: s, i: i }; })
+            .sort(function (a, b) { return a.s.start - b.s.start; });
+        const bad = new Set();
+        for (let k = 1; k < sorted.length; k++) {
+            const before = sorted[k - 1].s;
+            if (sorted[k].s.start < (before.toEnd ? dur : before.end)) {
+                bad.add(sorted[k - 1].i);
+                bad.add(sorted[k].i);
+            }
+        }
+        return bad;
+    }
+
+    function selectSection(i) {
+        state.adjust.model.credits.sel = i;
+        render();
+    }
+
+    function removeSection(i) {
+        const m = state.adjust.model.credits;
+        m.sections.splice(i, 1);
+        if (i < m.sel) m.sel -= 1;
+        m.sel = Math.min(m.sel, m.sections.length - 1);
+        m.changed = true;
+        state.adjust.error = '';
+        render();
+    }
+
+    function addSection() {
+        const dur = duration();
+        const m = state.adjust.model.credits;
+        const last = m.sections[m.sections.length - 1];
+        const start = Math.min(dur, edgeRounded((last.toEnd ? dur : last.end) + NEW_SECTION_GAP_MS));
+        m.sections.push({ start: start, end: Math.min(dur, start + NEW_SECTION_MS), toEnd: false });
+        m.sel = m.sections.length - 1;
+        m.changed = true;
+        state.adjust.error = '';
+        render();
+    }
+
+    function sectionRow(i, dur, overlaps) {
+        const m = state.adjust.model.credits;
+        const s = m.sections[i];
+        const row = el('div', 'insp-sec' + (i === m.sel ? ' is-selected' : ''));
+        row.dataset.section = String(i + 1);
+        const top = el('div', 'insp-sec-head');
+        const name = button(`Section ${i + 1}`, 'insp-sec-name', function () { selectSection(i); });
+        name.setAttribute('aria-pressed', String(i === m.sel));
+        top.appendChild(name);
+        const bad = overlaps.has(i);
+        const set = function (edge) { return function (ms) { m.sel = i; setEdge('credits', edge, ms, s); }; };
+        top.appendChild(timeField('start', s.start, `Credits section ${i + 1} start time`, set('start'), bad));
+        if (!s.toEnd) top.appendChild(timeField('end', s.end, `Credits section ${i + 1} end time`, set('end'), bad));
+        if (i === m.sections.length - 1) top.appendChild(toEndSwitch('credits', s, dur));
+        const remove = button('Remove', 'btn insp-btn btn-sm insp-sec-remove', function () { removeSection(i); });
+        remove.prepend(el('i', 'bi bi-x-lg'));
+        remove.setAttribute('aria-label', `Remove credits section ${i + 1}`);
+        // A file keeps at least one section: the editor has no way to say "no credits".
+        remove.disabled = m.sections.length === 1;
+        top.appendChild(remove);
+        row.appendChild(top);
+        if (i === m.sel) {
+            const body = el('div', 'insp-sec-body');
+            body.append(startsLine('credits'), endsLine('credits', s, null));
+            row.appendChild(body);
+        }
+        return row;
+    }
+
+    function creditsSections(sec, dur) {
+        const m = state.adjust.model.credits;
+        const overlaps = overlappingSections(m.sections);
+        const list = el('div', 'insp-secs');
+        m.sections.forEach(function (_, i) { list.appendChild(sectionRow(i, dur, overlaps)); });
+        sec.appendChild(list);
+        const last = m.sections[m.sections.length - 1];
+        const add = button('Add a credits section', 'btn insp-btn btn-sm insp-sec-add', addSection);
+        add.prepend(el('i', 'bi bi-plus-lg'));
+        add.id = 'inspAddSection';
+        add.disabled = m.sections.length >= MAX_CREDITS_SECTIONS || last.toEnd || last.end + NEW_SECTION_GAP_MS >= dur;
+        sec.appendChild(add);
+    }
+
     function adjustSection(type, dur) {
         const m = state.adjust.model[type];
         const sec = el('div', 'insp-adjust-type');
         sec.dataset.adjust = type;
         const head = el('div', 'insp-adjust-type-head');
-        head.append(dot(tone(type)), el('span', '', TYPE_LABELS[type]), el('span', 'insp-mono insp-adjust-range insp-t-' + tone(type), adjustRange(m)));
+        const range = m.sections ? m.sections.map(adjustRange).join(', ') : adjustRange(m);
+        head.append(dot(tone(type)), el('span', '', TYPE_LABELS[type]), el('span', 'insp-mono insp-adjust-range insp-t-' + tone(type), range));
         sec.appendChild(head);
-        const starts = el('div', 'insp-adjust-line');
-        starts.append(el('div', 'insp-adjust-label', 'Starts'), edgeRow(type, 'start'));
-        sec.appendChild(starts);
-        const ends = el('div', 'insp-adjust-line');
-        const endBody = el('div', 'insp-adjust-ends');
-        if (TO_END_TYPES.indexOf(type) !== -1) {
-            const sw = el('label', 'insp-toend');
-            const input = el('input');
-            input.type = 'checkbox';
-            input.id = `inspToEnd-${type}`;
-            input.checked = m.toEnd;
-            input.addEventListener('change', function () {
-                m.toEnd = input.checked;
-                if (!m.toEnd && m.end >= dur - END_OF_FILE_MS) m.end = Math.max(m.start + 1000, dur - 10000);
-                m.changed = true;
-                render();
-            });
-            sw.append(input, `Runs to the end of the file (${clock(dur)})`);
-            endBody.appendChild(sw);
+        if (m.sections) {
+            creditsSections(sec, dur);
+            return sec;
         }
-        if (!m.toEnd) endBody.appendChild(edgeRow(type, 'end'));
-        ends.append(el('div', 'insp-adjust-label', 'Ends'), endBody);
-        sec.appendChild(ends);
+        sec.appendChild(startsLine(type));
+        sec.appendChild(endsLine(type, m, TO_END_TYPES.indexOf(type) !== -1 ? toEndSwitch(type, m, dur) : null));
         if (m.rest && m.rest.length) {
             sec.appendChild(el('div', 'insp-small insp-adjust-rest',
                 `Other ${TYPE_WORDS[type]} kept as they are: ${m.rest.map(function (x) { return rangeText(x, dur); }).join(', ')}`));
@@ -2815,9 +2942,9 @@
             // Round starting times, never something a source would answer, so they can't be read as a finding
             // (tests/markers/test_api_markers_edit.py keeps a copy of them: change both together).
             if (type === 'intro') state.adjust.model.intro = { start: 0, end: ADD_HEAD_MS, toEnd: false, changed: true };
-            else state.adjust.model.credits = { start: Math.max(0, dur - ADD_TAIL_MS), end: dur, toEnd: true, changed: true };
+            else state.adjust.model.credits = { sections: [{ start: Math.max(0, dur - ADD_TAIL_MS), end: dur, toEnd: true }], sel: 0, changed: true };
             render();
-            if (timeline) timeline.goTo(state.adjust.model[type].start, null, true);
+            if (timeline) timeline.goTo(spanOf(type).start, null, true);
         });
         b.id = `inspAdd-${type}`;
         row.append(text, b);
@@ -2847,10 +2974,13 @@
         const dur = duration();
         for (const type of adjustTypes()) {
             const m = state.adjust.model[type];
-            const end = m.toEnd ? dur : m.end;
             const plural = type === 'credits';
-            if (end <= m.start) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to end after ${plural ? 'they start' : 'it starts'}.`;
-            if (m.start >= dur) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to start inside the file.`;
+            for (const span of (m.sections || [m])) {
+                const end = span.toEnd ? dur : span.end;
+                if (end <= span.start) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to end after ${plural ? 'they start' : 'it starts'}.`;
+                if (span.start >= dur) return `The ${TYPE_WORDS[type]} ${plural ? 'have' : 'has'} to start inside the file.`;
+            }
+            if (m.sections && overlappingSections(m.sections).size) return "Couldn't save the markers: credits sections overlap";
         }
         return '';
     }
@@ -2924,7 +3054,9 @@
         const markers = [];
         adjustTypes().forEach(function (t) {
             const m = state.adjust.model[t];
-            markers.push({ type: t, start_ms: m.start, end_ms: m.toEnd ? null : Math.min(m.end, dur) });
+            (m.sections || [m]).forEach(function (x) {
+                markers.push({ type: t, start_ms: x.start, end_ms: x.toEnd ? null : Math.min(x.end, dur) });
+            });
             (m.rest || []).forEach(function (x) { markers.push({ type: t, start_ms: x.start_ms, end_ms: x.end_ms }); });
         });
         // Another file may be open by the time the answer arrives: only this edit's own state is touched then.
@@ -2944,7 +3076,8 @@
                 return;
             }
             adj.saving = false;
-            adj.error = `Couldn't save these times: ${e.message}`;
+            // The server's own text already reads "Couldn't save the markers: <reason>".
+            adj.error = /^Couldn't /.test(e.message) ? e.message : `Couldn't save these times: ${e.message}`;
             render();
         }
     }

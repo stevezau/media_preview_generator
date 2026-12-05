@@ -174,3 +174,13 @@ class TestPastProse:
         texts = {0.0: ["Five words in a sentence."], 10.0: ["Five more words in one."]}
         moved, _, _ = self._walk(card(0.0), [card(10.0)], texts)
         assert moved is None
+
+
+def test_a_shop_sign_with_a_role_word_is_no_credit() -> None:
+    sign = ["King 2.25", "IF YOU PLAN", "TO SHOPLIFT", "LET USKNOW.", "BIG", "THANKS.", "MEAT", "WICE THE SIZE"]
+    assert cards.card_kind(sign) is cards.CardKind.OTHER
+
+
+def test_role_lines_in_capitals_are_no_sign() -> None:
+    card = ["DIRECTED BY", "MUSIC BY", "EXECUTIVE PRODUCERS", "JANE DOE"]
+    assert cards.card_kind(card) is cards.CardKind.CREDIT

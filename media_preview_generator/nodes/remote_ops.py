@@ -470,7 +470,7 @@ def _rows(raw: Sequence) -> tuple:
 
 def credits_result(raw: dict) -> CreditsTextResult:
     """A :class:`CreditsTextResult` from its JSON form (``ops._jsonable``)."""
-    from ..markers.credits.detector import CreditsTextResult
+    from ..markers.credits.detector import CreditsTextResult, Section
 
     def seconds(value: object) -> float | None:
         return None if value is None else float(value)  # type: ignore[arg-type]
@@ -485,6 +485,15 @@ def credits_result(raw: dict) -> CreditsTextResult:
         scale=int(raw.get("scale", 1)),
         run_rows=_rows(raw.get("run_rows") or ()),
         prose_start_s=seconds(raw.get("prose_start_s")),
+        sections=tuple(
+            Section(
+                start_s=float(section["start_s"]),
+                end_s=seconds(section.get("end_s")),
+                words=tuple(str(word) for word in section.get("words") or ()),
+            )
+            for section in raw.get("sections") or ()
+        ),
+        server_sections_unread=bool(raw.get("server_sections_unread", False)),
     )
 
 
@@ -507,6 +516,7 @@ def find_credits(
     gpu_worker: bool = False,
     on_cpu: Callable[[str], None] | None = None,
     online_starts_s: Sequence[float] = (),
+    server_sections_s: Sequence[tuple[float, float | None]] = (),
 ) -> CreditsTextResult:
     """``markers.credits.detector.find_credits`` on the node, with the node's own text-detection pool.
 
@@ -535,6 +545,10 @@ def find_credits(
     }
     if online_starts_s:
         params["online_starts_s"] = [float(start_s) for start_s in online_starts_s]
+    if server_sections_s:
+        params["server_sections_s"] = [
+            [float(start_s), None if end_s is None else float(end_s)] for start_s, end_s in server_sections_s
+        ]
     try:
         result = run_on_node(
             protocol.OP_CREDITS_FIND,

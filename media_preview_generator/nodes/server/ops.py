@@ -396,6 +396,10 @@ def credits_find(ctx: TaskContext, node_path: str, params: dict) -> dict:
                 phase=reporter.phase,
                 earliest_start_s=_optional_float(params, "earliest_start_s"),
                 online_starts_s=[float(start_s) for start_s in params.get("online_starts_s") or ()],
+                server_sections_s=[
+                    (float(start_s), None if end_s is None else float(end_s))
+                    for start_s, end_s in params.get("server_sections_s") or ()
+                ],
                 pause_check=ctx.pause_check,
                 ffmpeg_threads=None if threads is None else int(threads),
                 progress_callback=reporter.worker_progress if params.get("progress") else None,

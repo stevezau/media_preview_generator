@@ -78,6 +78,24 @@ class TestCommand:
                        "-vf", "hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12,showinfo",
                        "-f", "rawvideo", "-"]  # fmt: skip
 
+    def test_the_dense_section_decode_skips_non_reference_frames(self):
+        cmd, _ = frames.decode_command(
+            FF, MOVIE, start_s=7000.0, length_s=300.0, keyframes_only=False, fps=0.5, gpu=None, gpu_device_path=None,
+            skip_non_ref=True,
+        )  # fmt: skip
+        assert cmd == [FF, "-nostdin", "-hide_banner", "-loglevel", "info", "-skip_frame", "noref",
+                       "-ss", "7000.000", "-t", "300.000", "-copyts", "-i", MOVIE, *TAIL,
+                       "-vf", "fps=0.5,scale=320:180:flags=neighbor,format=nv12,showinfo",
+                       "-f", "rawvideo", "-"]  # fmt: skip
+
+    def test_the_keyframe_pass_keeps_nokey_whatever_skip_non_ref_says(self):
+        cmd, _ = frames.decode_command(
+            FF, MOVIE, start_s=5100.0, length_s=None, keyframes_only=True, fps=None, gpu=None, gpu_device_path=None,
+            skip_non_ref=True,
+        )  # fmt: skip
+        assert cmd[cmd.index("-skip_frame") + 1] == "nokey"
+        assert cmd.count("-skip_frame") == 1
+
     def test_vaapi_refine_window_at_1_fps_of_a_10_bit_stream(self):
         # fps=1 picks the frames while they are still GPU surfaces: only those are downloaded, in the stream's own
         # format (P010 for 10-bit), and the scaler converts to the 8-bit luma text detection reads. On VAAPI a GPU
@@ -130,6 +148,9 @@ class TestCommand:
             # Frames ffmpeg downloads itself are never surfaces in the graph: no VAAPI filter could take them.
             ("INTEL", RENDER, None, None, "scale=320:180:flags=neighbor,format=nv12"),
             ("INTEL", RENDER, None, 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
+            ("INTEL", RENDER, None, 0.5, "fps=0.5,scale=320:180:flags=neighbor,format=nv12"),
+            ("NVIDIA", "cuda:0", "nv12", 0.5,
+             "fps=0.5,hwdownload,format=nv12,scale=320:180:flags=neighbor,format=nv12"),
             ("AMD", RENDER, None, 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
             ("ARM", RENDER, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
             ("INTEL", None, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
@@ -137,7 +158,7 @@ class TestCommand:
             (None, None, "nv12", 1, "fps=1,scale=320:180:flags=neighbor,format=nv12"),
         ],
         ids=["cuda-keyframes", "cuda-refine", "cuda-end-picture-10-bit", "intel-unknown-format-keyframes",
-             "intel-unknown-format", "amd-unknown-format", "other-vaapi-node", "intel-without-device", "apple", "cpu"],
+             "intel-unknown-format", "intel-sections", "cuda-sections", "amd-unknown-format", "other-vaapi-node", "intel-without-device", "apple", "cpu"],
     )  # fmt: skip
     def test_no_vaapi_copy_anywhere_else(self, gpu, device, download_format, fps, video_filter):
         cmd, _ = frames.decode_command(FF, MOVIE, start_s=5680.5, length_s=21.0, keyframes_only=fps is None, fps=fps,

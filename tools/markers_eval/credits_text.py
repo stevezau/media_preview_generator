@@ -24,12 +24,13 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 from loguru import logger
 
 from media_preview_generator.markers import credits as credits_package
-from media_preview_generator.markers.credits import rule_j
+from media_preview_generator.markers.credits import detector, rule_j
 from media_preview_generator.markers.credits.detector import CREDITS_TEXT_VERSION, CreditsTextResult, find_credits
 from media_preview_generator.markers.credits.frames import FRAME_H, FRAME_W, GpuDecodeError
 from media_preview_generator.markers.decide import (
@@ -41,12 +42,13 @@ from media_preview_generator.markers.decide import (
 )
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
+from media_preview_generator.nodes.remote_ops import credits_result
 
 from .cache import ProbeCache
 from .credits import _name, _truth, judge_credits
 from .data import evidence_dir
 from .decisions import ORDER
-from .decode_cache import DecodeCache, ffmpeg_build, rows_from_json, rows_to_json
+from .decode_cache import DecodeCache, ffmpeg_build, rows_from_json, rows_to_json, script_models_key
 from .online import SETTINGS, case_file, case_key, load_online, online_verdicts, tally
 from .plex import PlexMarker, first_marker, load_baseline, server_candidates
 
@@ -73,6 +75,7 @@ PACKAGE_ROOT = Path(credits_package.__file__).parents[2]
 # ``markers/decide.py`` is here for ``earliest_credits_start_ms``, which bounds the steps before the tail.
 DETECTOR_SOURCES = (
     "markers/credits/*.py",
+    "markers/credits/everyday_words.txt.gz",
     "markers/probe.py",
     "processing/hwaccel.py",
     "display_rotation.py",
@@ -82,6 +85,7 @@ DETECTOR_SOURCES = (
 # but never what a decode of a given command returns: :func:`decode_digest` leaves them out.
 RULE_FILES = (
     "markers/credits/rule_j.py",
+    "markers/credits/credit_words.py",
     "markers/credits/detector.py",
     "markers/decide.py",
     "markers/credits/cards.py",
@@ -214,6 +218,30 @@ def text_candidates(start_s: float | None, end_s: float | None = None) -> list[C
         return []
     end_ms = None if end_s is None else int(round(end_s * 1000))
     return [Candidate(MarkerType.CREDITS, int(round(start_s * 1000)), end_ms, Source.CREDITS_TEXT)]
+
+
+def reader_candidates(answer: Mapping[str, Any]) -> list[Candidate]:
+    """What the pipeline hands ``decide()`` for a cached reader answer: one candidate per section, the roll flagged
+    (``detector._section_candidates``, so the harness decides from what the product stores).
+
+    Args:
+        answer: :meth:`CreditsTextCache.result`'s answer; its ``sections`` rows are ``[start, end]`` or
+            ``[start, end, words]``.
+
+    Returns:
+        The candidates, empty without an answer.
+    """
+    if answer["start_s"] is None:
+        return []
+    stored = {
+        "start_s": answer["start_s"],
+        "end_s": answer["end_s"],
+        "sections": [
+            {"start_s": row[0], "end_s": row[1], "words": row[2] if len(row) > 2 else []}
+            for row in answer.get("sections") or ()
+        ],
+    }
+    return list(detector._section_candidates(credits_result(stored), ""))
 
 
 def epilogue_like(
@@ -572,10 +600,17 @@ class CreditsTextCache:
         self._detect_boxes, self._backend, self._probe, self._decodes = detect_boxes, backend, probe, decodes
         self._read_text = read_text
         self._build: str | None = None
-        self.detector_digest = detector_digest()
+        self.detector_digest = detector_digest() + script_models_key()
         self.gpu_fallbacks: set[str] = set()
 
-    def _find(self, path: str, *, is_episode: bool, gpu: str | None) -> CreditsTextResult:
+    def _find(
+        self,
+        path: str,
+        *,
+        is_episode: bool,
+        gpu: str | None,
+        server_sections: Sequence[tuple[float, float | None]] = (),
+    ) -> CreditsTextResult:
         serving = self._decodes.serving() if self._decodes is not None else contextlib.nullcontext()
         with serving:
             duration_ms = self._probe(path).duration_ms
@@ -583,14 +618,19 @@ class CreditsTextCache:
                 path, duration_ms=duration_ms, is_episode=is_episode, ffmpeg=self._ffmpeg,
                 detect_boxes=self._detect_boxes, gpu=gpu, gpu_device_path=self._gpu_device if gpu else None,
                 earliest_start_s=_earliest_start_s(duration_ms, is_episode=is_episode), read_text=self._read_text,
+                server_sections_s=server_sections,
             )  # fmt: skip
 
-    def result(self, path: str, *, is_episode: bool) -> dict:
+    def result(
+        self, path: str, *, is_episode: bool, server_sections: Sequence[tuple[float, float | None]] = ()
+    ) -> dict:
         """The app's own answer for one file.
 
         Args:
             path: The media file (only read).
             is_episode: The file is a TV episode (a 450 s tail, T-R4).
+            server_sections: The server's credits sections the reader checks (``find_credits``' ``server_sections_s``),
+                part of the cache key.
 
         Returns:
             ``{"start_s", "end_s", "key", "fine", "end", "overlays", "scale", "runs"}`` (from the cache when this
@@ -609,6 +649,8 @@ class CreditsTextCache:
             f"{path}|{st.st_size}|{st.st_mtime_ns}|{CREDITS_TEXT_VERSION}|{self.detector_digest}|{self._build}|"
             f"{self._decode}|{device}|{backend}|{is_episode}"
         )
+        if server_sections:
+            key += f"|{[list(section) for section in server_sections]}"
         cached = self._root / (hashlib.sha1(key.encode(), usedforsecurity=False).hexdigest() + ".json")
         fell_back = cached.with_suffix(".cpu")
         if cached.exists():
@@ -617,18 +659,19 @@ class CreditsTextCache:
             return json.loads(cached.read_text())
         gpu = "NVIDIA" if self._decode == "gpu" else None
         try:
-            found = self._find(path, is_episode=is_episode, gpu=gpu)
+            found = self._find(path, is_episode=is_episode, gpu=gpu, server_sections=server_sections)
         except GpuDecodeError as exc:
             logger.warning(
                 "{} wouldn't decode on the GPU, reading it on the CPU as a worker does: {}", _name(path), exc
             )
-            found = self._find(path, is_episode=is_episode, gpu=None)
+            found = self._find(path, is_episode=is_episode, gpu=None, server_sections=server_sections)
             fell_back.write_text("")
             self.gpu_fallbacks.add(_name(path))
         data = {"start_s": found.start_s, "end_s": found.end_s, "key": rows_to_json(found.key_rows),
                 "fine": rows_to_json(found.fine_rows), "end": rows_to_json(found.end_rows),
                 "overlays": [list(box) for box in found.overlays], "scale": found.scale,
-                "runs": rows_to_json(found.run_rows), "prose_start_s": found.prose_start_s}  # fmt: skip
+                "runs": rows_to_json(found.run_rows), "prose_start_s": found.prose_start_s,
+                "sections": [[section.start_s, section.end_s, list(section.words)] for section in found.sections]}  # fmt: skip
         if self._backend() == backend:
             cached.write_text(json.dumps(data))
         return data
@@ -650,6 +693,37 @@ class TextDetection:
     backend: Callable[[], str | None]
     close: Callable[[], None]
     read_text: Callable[[np.ndarray], list[list[str]]] | None = None
+
+
+def cached_read_text(
+    read_text: Callable[[np.ndarray], list[list[str]]], root: Path, backend: Callable[[], str | None]
+) -> Callable[[np.ndarray], list[list[str]]]:
+    """``read_text`` with its answers kept on disk by the planes' bytes, the reading backend and the script models, so a rerun after a
+    rule change reads no card twice (the model is pinned in the detector's sources, which key the reader's answers).
+
+    Args:
+        read_text: The words on luma planes.
+        root: The harness cache folder (never under /data*).
+        backend: What reads the text right now.
+
+    Returns:
+        The same reader, cached.
+    """
+    folder = root / "read_text"
+    folder.mkdir(parents=True, exist_ok=True)
+    models = script_models_key()
+
+    def read(planes: np.ndarray) -> list[list[str]]:
+        key = str(planes.shape).encode() + str(backend()).encode() + models.encode()
+        digest = hashlib.sha256(key + planes.tobytes()).hexdigest()
+        cached = folder / f"{digest[:40]}.json"
+        if cached.exists():
+            return json.loads(cached.read_text())
+        lines = read_text(planes)
+        cached.write_text(json.dumps(lines))
+        return lines
+
+    return read
 
 
 def _detection_on(decode: str, gpu_device: str) -> TextDetection:
@@ -825,7 +899,8 @@ def run_credits_text(
         decodes = DecodeCache(cache_root, digest=decode_digest(), backend=detection.backend)
         cache = CreditsTextCache(
             cache_root, ffmpeg=ffmpeg, decode=decode, gpu_device=gpu_device, detect_boxes=detect_boxes,
-            backend=detection.backend, probe=probes.probe, decodes=decodes, read_text=detection.read_text,
+            backend=detection.backend, probe=probes.probe, decodes=decodes,
+            read_text=cached_read_text(detection.read_text, cache_root, detection.backend),
         )  # fmt: skip
         summary: dict = {"decode": decode, "detector_version": CREDITS_TEXT_VERSION,
                          "detector_digest": cache.detector_digest, "decode_digest": decodes.digest,
@@ -914,7 +989,7 @@ def _online(evidence: Path, baseline: Mapping[str, list[PlexMarker]], cache: Cre
     for key, path in found.items():
         if path and on_disk(path):
             answer = cache.result(path, is_episode=True)
-            texts[key] = text_candidates(answer["start_s"], answer["end_s"])
+            texts[key] = reader_candidates(answer)
     # A case file gone from disk (replaced since the baseline was dumped) is read without credit text.
     summary: dict = {"cases": len(results), "files_found": sum(1 for p in found.values() if p),
                      "files_on_disk": len(texts)}  # fmt: skip

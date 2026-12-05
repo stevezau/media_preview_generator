@@ -83,3 +83,16 @@ def test_recording_a_timeout_forgets_entries_that_stopped_counting_for_any_path(
     assert store.credits_text_timed_out_at(gone) is None
     assert store.credits_text_timed_out_at(recent) == AT + timedelta(hours=12)
     assert store._count("credits_text_timeouts") == 2
+
+
+def test_the_roll_flag_survives_the_evidence_round_trip(store):
+    rec = store.upsert_file(FileIdentity("/m/Movie.mkv", 100, 1), duration_ms=6_000_000, season_key=None, is_movie=True)
+    sections = [
+        Candidate(MarkerType.CREDITS, 4_000_000, 4_100_000, Source.CREDITS_TEXT, origin="Cast"),
+        Candidate(MarkerType.CREDITS, 5_000_000, None, Source.CREDITS_TEXT, origin="", credit_roll=True),
+    ]
+    store.replace_evidence(rec.id, Source.CREDITS_TEXT, sections)
+
+    stored = sorted(store.get_evidence(rec.id), key=lambda c: c.start_ms)
+
+    assert [(c.origin, c.credit_roll) for c in stored] == [("Cast", False), ("", True)]

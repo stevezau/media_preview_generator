@@ -27,9 +27,9 @@ RUN chmod +x /tmp/ffmpeg-loudness/build.sh && \
     FFMPEG_LOUDNESS_JOBS="$FFMPEG_LOUDNESS_JOBS" /tmp/ffmpeg-loudness/build.sh
 
 # Credit text models (Intro & Credits, spec §5.4): PP-OCRv4 detection from the pinned rapidocr_onnxruntime 1.4.4 wheel
-# and PP-OCRv5 Latin recognition from RapidOCR's model repository at a pinned tag, the wheel and both models verified
-# by sha256 (scripts/fetch_textdet_model.py). A stage of its own, so an edit to the fetch script never invalidates the
-# dependency wheel cache (Layer A), and BuildKit fetches it while the wheels build.
+# and PP-OCRv5 Latin, Chinese/Japanese and Korean recognition from RapidOCR's model repository at a pinned tag, all
+# verified by sha256 (scripts/fetch_textdet_model.py). A stage of its own, so an edit to the fetch script never
+# invalidates the dependency wheel cache (Layer A), and BuildKit fetches it while the wheels build.
 FROM toolchain AS model
 COPY scripts/fetch_textdet_model.py /tmp/fetch_textdet_model.py
 RUN python3 /tmp/fetch_textdet_model.py --out /models
@@ -163,6 +163,8 @@ RUN /opt/ffmpeg-loudness/bin/ffmpeg -version >/dev/null
 # Loaded only by the credit text detection helper process (markers/credits/textdet_helper.py).
 COPY --from=model /models/ch_PP-OCRv4_det_infer.onnx /app/models/ch_PP-OCRv4_det_infer.onnx
 COPY --from=model /models/latin_PP-OCRv5_rec_mobile.onnx /app/models/latin_PP-OCRv5_rec_mobile.onnx
+COPY --from=model /models/ch_PP-OCRv5_rec_mobile.onnx /app/models/ch_PP-OCRv5_rec_mobile.onnx
+COPY --from=model /models/korean_PP-OCRv5_rec_mobile.onnx /app/models/korean_PP-OCRv5_rec_mobile.onnx
 
 # Replace init-adduser with clean version (no branding)
 COPY docker-init-user.sh /etc/s6-overlay/s6-rc.d/init-adduser/run

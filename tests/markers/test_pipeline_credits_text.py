@@ -51,6 +51,8 @@ def find(monkeypatch):
         calls.append({"path": path, **kwargs})
         if isinstance(fake.answer, BaseException):
             raise fake.answer
+        if isinstance(fake.answer, detector.CreditsTextResult):
+            return fake.answer
         start, end = fake.answer if isinstance(fake.answer, tuple) else (fake.answer, None)
         return detector.CreditsTextResult(start, end, (), (), ())
 
@@ -83,7 +85,9 @@ class TestWorkerHandOff:
         assert (call["path"], call["duration_ms"], call["is_episode"], call["ffmpeg"], call["gpu"], call["gpu_device_path"]) == (
             media, DUR, True, "/usr/lib/jellyfin-ffmpeg/ffmpeg", "NVIDIA", "cuda:0")  # fmt: skip
         rec = store.get_file(media)
-        assert store.get_evidence(rec.id) == [Candidate(T.CREDITS, 1_290_250, None, Source.CREDITS_TEXT)]
+        assert store.get_evidence(rec.id) == [
+            Candidate(T.CREDITS, 1_290_250, None, Source.CREDITS_TEXT, credit_roll=True)
+        ]
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
         assert out.outcome_key == FileOutcome.PUBLISHED.value  # credit text decides credits alone (rule 6)
 
@@ -98,7 +102,7 @@ class TestWorkerHandOff:
         plex = ready_publisher()
         out, _ = _run(ctx_for(store, media), media, {"plex-1": plex}, stage="process")
         assert store.get_evidence(store.get_file(media).id) == [
-            Candidate(T.CREDITS, 1_200_000, 1_260_000, Source.CREDITS_TEXT)
+            Candidate(T.CREDITS, 1_200_000, 1_260_000, Source.CREDITS_TEXT, credit_roll=True)
         ]
         assert plex.write.call_args.args == (
             "item-plex-1",
@@ -143,6 +147,39 @@ class TestWorkerHandOff:
         assert plex.write.call_args.args == ("item-plex-1", [decided])
         assert list(_rows_by_server(out)) == ["plex-1"]  # nothing is written to the evidence-only server
 
+    def test_the_reader_is_handed_the_servers_credits_sections_on_its_first_read(self, store, media, find):
+        # Credit text comes before the servers' markers in the order: the servers are read first all the same, so the
+        # reader can check their sections on the file's first read.
+        ctx = ctx_for(store, media, server_markers=True)
+        ctx.registry.configs_by_id["jellyfin-1"] = server_config(
+            "jellyfin-1",
+            ServerType.JELLYFIN,
+            root=pipeline_helpers._media_root(media),
+            markers={"enabled": False, "library_ids": None},
+        )
+        ctx.registry.get("jellyfin-1").get_media_segments.return_value = [
+            {"Type": "Outro", "StartTicks": 1_200_000 * 10_000, "EndTicks": 1_230_000 * 10_000}
+        ]
+        _run(ctx, media, pubs(), stage="process")
+        (call,) = find.calls
+        assert call["server_sections_s"] == [(1_200.0, 1_230.0)]
+
+    @pytest.mark.parametrize(("unread", "due"), [(False, False), (True, True)])
+    def test_a_nothing_found_that_didnt_check_the_servers_sections_is_read_again(self, store, media, find, unread, due):
+        ctx = ctx_for(store, media, server_markers=True)
+        ctx.registry.configs_by_id["jellyfin-1"] = server_config(
+            "jellyfin-1",
+            ServerType.JELLYFIN,
+            root=pipeline_helpers._media_root(media),
+            markers={"enabled": False, "library_ids": None},
+        )
+        ctx.registry.get("jellyfin-1").get_media_segments.return_value = [
+            {"Type": "Outro", "StartTicks": 1_200_000 * 10_000, "EndTicks": 1_230_000 * 10_000}
+        ]
+        find.answer = detector.CreditsTextResult(None, None, (), (), (), server_sections_unread=unread)
+        _run(ctx, media, pubs(), stage="process")
+        assert detector.credits_text_due(store.get_file(media), ctx) is due
+
     def test_it_publishes_with_an_agreeing_online_source(self, store, media, find):
         clients = _clients(skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_295_000, None, Source.SKIPDB),)))
         # SkipDB alone never decides credits (rule 6); with the text agreeing it does, and as the first of the two in
@@ -156,21 +193,140 @@ class TestWorkerHandOff:
             [Marker(T.CREDITS, 1_295_000, DUR, ("skipdb", "credits_text"))],
         )
 
-    def test_credits_decided_by_other_sources_never_take_a_worker(self, store, media, find):
-        clients = _clients(skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_291_000, None, Source.SKIPDB),)),
-                           introdb=LookupResult("ok", (Candidate(T.CREDITS, 1_289_000, None, Source.INTRODB),)))  # fmt: skip
-        out, _ = _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="check")
-        assert out is not None and out.outcome_key == FileOutcome.PUBLISHED.value
+    def _online_pair(self):
+        return _clients(
+            skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_291_000, None, Source.SKIPDB),)),
+            introdb=LookupResult("ok", (Candidate(T.CREDITS, 1_289_000, None, Source.INTRODB),)),
+        )
+
+    def test_reader_runs_when_online_and_plex_agree(self, store, media, find):
+        # Sources that agree decide the start, but only the file's own frames give its sections and first card: the
+        # credits are read on a worker once, whoever decided them (The Winter Soldier: SkipDB and Plex agreed first).
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True, server_markers=True)
+        ctx.registry.get("plex-1").get_media_segments.return_value = [
+            {"Type": "Outro", "StartTicks": 1_290_000 * 10_000, "EndTicks": DUR * 10_000}
+        ]
+        handed_on, _ = _run(ctx, media, pubs(), stage="check")
+        assert handed_on is None
         assert find.calls == []
+        out, _ = _run(ctx, media, pubs(), stage="process")
+        assert out is not None
+        assert (
+            out.outcome_key == FileOutcome.PUBLISHED.value
+        )  # the check stage already published what the sources decided
+        (call,) = find.calls
+        assert call["path"] == media
+
+    def test_reader_runs_when_only_online_sources_agree(self, store, media, find):
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True)
+        handed_on, _ = _run(ctx, media, pubs(), stage="check")
+        assert handed_on is None
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        rec = store.get_file(media)
+        assert any(c.source is Source.CREDITS_TEXT for c in store.get_evidence(rec.id))
+
+    def test_reader_never_runs_on_a_locked_credits_answer(self, store, media, find):
+        # A lock is the user's whole answer: never re-decided, never read again, forced runs included.
+        clients = self._online_pair()
+        handed_on, _ = _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs())
+        assert handed_on is None
+        rec = store.get_file(media)
+        locked = (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),)
+        store.lock_marker(rec.id, locked)
+        for force in (False, True):
+            ctx = ctx_for(store, media, clients=clients, force=force, skipdb=True, introdb=True)
+            out, _ = _run(ctx, media, pubs(), stage="check")
+            assert out is not None  # decided here, no worker needed
+        assert find.calls == []
+        assert store.get_markers(rec.id)[T.CREDITS] == locked
+
+    def test_reader_never_runs_on_a_locked_answer_from_an_older_version(self, monkeypatch, store, media, find):
+        clients = self._online_pair()
+        with monkeypatch.context() as patched:
+            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION - 1)
+            _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="process")
+        rec = store.get_file(media)
+        find.calls.clear()
+        store.lock_marker(rec.id, (Marker(T.CREDITS, 1_300_000, DUR, ("user",), locked=True),))
+        out, _ = _run(ctx_for(store, media, clients=clients, skipdb=True, introdb=True), media, pubs(), stage="check")
+        assert out is not None
+        assert find.calls == []
+
+    def test_reader_runs_once_per_version(self, store, media, find):
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True)
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        again, _ = _run(ctx, media, pubs(), stage="check")
+        assert again is not None
+        assert len(find.calls) == 1
+
+    def test_reader_does_not_ask_again_after_it_failed_on_the_file(self, store, media, find):
+        find.answer = frames.FrameDecodeError("ffmpeg exited 1")
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True)
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        again, _ = _run(ctx, media, pubs(), stage="check")
+        assert again is not None
+        assert len(find.calls) == 1
+
+    @staticmethod
+    def _forget_timeouts(store, ctx):
+        """What a later file's timeout does to ours a day on: ``forget_before`` drops every entry older than it."""
+        later = ctx.now() + detector.TIMEOUT_RETRY * 2
+        store.record_credits_text_timeout(
+            FileIdentity("/media/other.mkv", 1, 1), later, forget_before=later - detector.TIMEOUT_RETRY
+        )
+
+    @pytest.mark.parametrize(
+        "error",
+        [frames.DecodeTimeoutError("decoding timed out after 600 s"), frames.ReadStalledError("mount is stuck")],
+        ids=["timeout", "stalled"],
+    )
+    def test_a_decided_file_whose_check_read_timed_out_or_stalled_is_not_asked_again_this_version(
+        self, monkeypatch, store, media, find, error
+    ):
+        # The reader only checks a file others decided; a read that can't finish isn't worth a worker every run, or
+        # every day once the timeout is forgotten. A new reader version asks again.
+        find.answer = error
+        ctx = ctx_for(store, media, clients=self._online_pair(), skipdb=True, introdb=True)
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        self._forget_timeouts(store, ctx)
+
+        again, _ = _run(ctx, media, pubs(), stage="check")
+
+        assert again is not None and len(find.calls) == 1
+        with monkeypatch.context() as patched:
+            patched.setattr(detector, "CREDITS_TEXT_VERSION", detector.CREDITS_TEXT_VERSION + 1)
+            newer, _ = _run(ctx, media, pubs(), stage="check")
+        assert newer is None  # handed to a worker to read at the new version
+
+    @pytest.mark.parametrize(
+        "error",
+        [frames.DecodeTimeoutError("decoding timed out after 600 s"), frames.ReadStalledError("mount is stuck")],
+        ids=["timeout", "stalled"],
+    )
+    def test_a_file_only_the_reader_decides_is_asked_again_after_a_timeout_or_stall(self, store, media, find, error):
+        find.answer = error
+        ctx = ctx_for(store, media)
+        _run(ctx, media, pubs(), stage="process")
+        assert len(find.calls) == 1
+        self._forget_timeouts(store, ctx)
+
+        again, _ = _run(ctx, media, pubs(), stage="check")
+
+        assert again is None  # handed to a worker to read again, as before
 
     def test_credits_a_chapter_decided_are_read_on_a_worker_against_the_chapter(self, store, media, find):
         # Credit text reads a file whose credits a chapter decided alone (``checks_chapters``): a
         # release's "Credits" chapter is often off the first card, and the frames move its start when they show it.
         chapters = _probe((Chapter(0, 1_290_000, "Episode"), Chapter(1_290_000, None, "Credits")))
-        out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
+        ctx, publishers = ctx_for(store, media), pubs()  # one job: the worker stage carries on from the check stage
+        out, _ = _run(ctx, media, publishers, probe=chapters, stage="check")
         assert out is None and find.calls == []
-        out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="process")
-        assert out is not None and out.outcome_key == FileOutcome.PUBLISHED.value
+        out, _ = _run(ctx, media, publishers, probe=chapters, stage="process")
+        assert out is not None and out.outcome_key == FileOutcome.PUBLISHED.value  # sent by the check stage
         (call,) = find.calls
         assert call["path"] == media
         rec = store.get_file(media)

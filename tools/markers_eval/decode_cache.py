@@ -70,6 +70,28 @@ def ffmpeg_build(ffmpeg: str) -> str:
     return result.stdout.splitlines()[0]
 
 
+def _gpu_failure(exc: frames.GpuDecodeError) -> dict:
+    """A GPU failure as stored: its message, and whether the GPU gave no frames (the detector handles that one apart)."""
+    return {"gpu_error": str(exc), "read_nothing": isinstance(exc, frames.GpuReadNothingError)}
+
+
+def _stored_gpu_failure(stored: dict) -> frames.GpuDecodeError:
+    """The GPU failure a stored entry holds, of the class it was raised as."""
+    # Entries stored before the flag existed say it by the class's own message.
+    if stored.get("read_nothing", stored["gpu_error"] == str(frames.GpuReadNothingError())):
+        return frames.GpuReadNothingError(stored["gpu_error"])
+    return frames.GpuDecodeError(stored["gpu_error"])
+
+
+def script_models_key() -> str:
+    """The script models the reader has (optional files, not source, so outside :func:`detector_digest`): "" without
+    any, so caches made before they existed still match."""
+    from media_preview_generator.markers.credits import textdet_helper
+
+    paths = textdet_helper.script_model_paths(textdet_helper.script_model_dir())
+    return str(sorted(os.path.basename(path) for path in paths)) if paths else ""
+
+
 class DecodeCache:
     """``decode_rows``, ``container_start_s`` and ``keyframe_thinning`` with :mod:`frames`' own signatures, answered
     from disk when this exact decode or probe of this exact file was run before by the same decode code and ffmpeg
@@ -169,7 +191,7 @@ class DecodeCache:
         start_s: float,
         length_s: float | None,
         keyframes_only: bool,
-        fps: int | None,
+        fps: float | None,
         gpu: str | None,
         gpu_device_path: str | None,
         detect_boxes: Callable[[np.ndarray], list[tuple[frames.Box, ...]]],
@@ -178,6 +200,7 @@ class DecodeCache:
         start_time_s: float | None = None,
         keep_every: int | None = None,
         drop_non_key: bool = False,
+        skip_non_ref: bool = False,
         scale: int = 1,
         download_format: str | None = None,
         pause_check: Callable[[], bool] | Freeze | None = None,
@@ -201,8 +224,8 @@ class DecodeCache:
         """
         command, _ = frames.decode_command(
             ffmpeg, path, start_s=start_s, length_s=length_s, keyframes_only=keyframes_only, fps=fps, gpu=gpu,
-            gpu_device_path=gpu_device_path, keep_every=keep_every, drop_non_key=drop_non_key, scale=scale,
-            download_format=download_format, ffmpeg_threads=ffmpeg_threads,
+            gpu_device_path=gpu_device_path, keep_every=keep_every, drop_non_key=drop_non_key,
+            skip_non_ref=skip_non_ref, scale=scale, download_format=download_format, ffmpeg_threads=ffmpeg_threads,
         )  # fmt: skip
         if start_time_s is None:
             start_time_s = self.container_start_s(path, ffmpeg, cancel_check=cancel_check)
@@ -214,7 +237,7 @@ class DecodeCache:
                 stored = json.loads(entry.read_text())
                 if "gpu_error" in stored:
                     self.reused += 1
-                    raise frames.GpuDecodeError(stored["gpu_error"])
+                    raise _stored_gpu_failure(stored)
                 try:
                     rows = rows_from_json(stored["rows"])
                 except (TypeError, ValueError) as exc:
@@ -230,11 +253,12 @@ class DecodeCache:
                 path, ffmpeg=ffmpeg, start_s=start_s, length_s=length_s, keyframes_only=keyframes_only, fps=fps,
                 gpu=gpu, gpu_device_path=gpu_device_path, detect_boxes=detect_boxes, cancel_check=cancel_check,
                 timeout_s=timeout_s, start_time_s=start_time_s, keep_every=keep_every, drop_non_key=drop_non_key,
-                scale=scale, download_format=download_format, pause_check=pause_check, ffmpeg_threads=ffmpeg_threads,
+                skip_non_ref=skip_non_ref, scale=scale, download_format=download_format, pause_check=pause_check,
+                ffmpeg_threads=ffmpeg_threads,
                 progress_callback=progress_callback, duration_s=duration_s,
             )  # fmt: skip
         except frames.GpuDecodeError as exc:
-            self._keep(path, ffmpeg, what, before, {"gpu_error": str(exc)})
+            self._keep(path, ffmpeg, what, before, _gpu_failure(exc))
             raise
         self._keep(path, ffmpeg, what, before, {"rows": rows_to_json(rows)})
         return rows
@@ -257,8 +281,8 @@ class DecodeCache:
         ffmpeg_threads: int | None = None,
         progress_callback: WorkerProgress | None = None,
     ) -> list[str]:
-        """:func:`frames.read_text_at`, once per file identity, exact command, start time and text detection backend
-        (the words are kept as rows are, under the backend that read them).
+        """:func:`frames.read_text_at`, once per file identity, exact command, start time, text detection backend and
+        script models (the words are kept as rows are, under the backend that read them).
 
         Raises:
             frames.GpuDecodeError: This GPU decode failed, now or on an earlier run.
@@ -271,7 +295,7 @@ class DecodeCache:
         )  # fmt: skip
         if start_time_s is None:
             start_time_s = self.container_start_s(path, ffmpeg, cancel_check=cancel_check)
-        what = f"text|{start_time_s!r}|{json.dumps(command)}"
+        what = f"text|{start_time_s!r}|{json.dumps(command)}{script_models_key()}"
         before = self._backend()
         if before is not None:
             entry = self._entry(path, ffmpeg, f"rows|{before}|{what}")
@@ -279,7 +303,7 @@ class DecodeCache:
                 stored = json.loads(entry.read_text())
                 self.reused += 1
                 if "gpu_error" in stored:
-                    raise frames.GpuDecodeError(stored["gpu_error"])
+                    raise _stored_gpu_failure(stored)
                 return [str(line) for line in stored["text"]]
         self.decoded += 1
         try:
@@ -290,7 +314,7 @@ class DecodeCache:
                 progress_callback=progress_callback,
             )  # fmt: skip
         except frames.GpuDecodeError as exc:
-            self._keep(path, ffmpeg, what, before, {"gpu_error": str(exc)})
+            self._keep(path, ffmpeg, what, before, _gpu_failure(exc))
             raise
         self._keep(path, ffmpeg, what, before, {"text": text})
         return text

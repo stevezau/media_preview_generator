@@ -210,6 +210,9 @@ A file of any set that is gone from disk (Sonarr or Radarr replaced it) is left 
 
 ```bash
 export MEDIA_PREVIEW_TEXTDET_MODEL="$MARKERS_BENCH_DIR/textdet-model/ch_PP-OCRv4_det_infer.onnx"
+# The Chinese/Japanese and Korean models (scripts/fetch_textdet_model.py fetches them): without this folder, off Docker,
+# credits are read in Latin script only, and the cache keys say so.
+export MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR="$MARKERS_BENCH_DIR/textdet-model"
 nice -n 19 python -m tools.markers_eval credits-text --decode gpu --sets 80,205 --online \
   --sheets "$HOME/.cache/markers_eval/sheets-phase3" \
   --json $MARKERS_EVAL_EVIDENCE/eval/phase3_credits_gpu.json

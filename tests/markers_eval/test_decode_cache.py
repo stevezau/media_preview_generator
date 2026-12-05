@@ -115,20 +115,21 @@ def test_a_decode_runs_once_per_file_command_and_decode_code(tmp_path, monkeypat
     )
     assert len(decoder.decodes) == 1
     # Every part of the command is in the key: the window, the frame choice, the decode path.
-    for changed in ({"start_s": 5101.0}, {"length_s": 21.0}, {"keyframes_only": False, "fps": 1}, {"gpu": None},
+    for changed in ({"start_s": 5101.0}, {"length_s": 21.0}, {"keyframes_only": False, "fps": 1},
+                    {"keyframes_only": False, "fps": 1, "skip_non_ref": True}, {"gpu": None},
                     {"start_time_s": 30000.0}, {"keep_every": 48}, {"drop_non_key": True},
                     {"keep_every": 48, "drop_non_key": True}, {"download_format": "p010le"},
                     {"scale": 2}):  # fmt: skip
         cache.decode_rows(str(media), **_kwargs(**changed))
-    assert len(decoder.decodes) == 11
+    assert len(decoder.decodes) == 12
     assert decoder.decodes[-2]["download_format"] == "p010le"  # 10-bit surfaces downloaded as such: another command
     assert decoder.decodes[-1]["scale"] == 2  # the 640x360 read of a tail is its own decode, never the 320x180 rows
     DecodeCache(tmp_path / "cache", digest="code-2", backend=lambda: "gpu cuda:0").decode_rows(str(media), **_kwargs())
-    assert len(decoder.decodes) == 12
+    assert len(decoder.decodes) == 13
     os.utime(media, ns=(1, 1))  # a replaced file is another file
     cache.decode_rows(str(media), **_kwargs())
-    assert len(decoder.decodes) == 13
-    assert (cache.decoded, cache.reused) == (12, 1)
+    assert len(decoder.decodes) == 14
+    assert (cache.decoded, cache.reused) == (13, 1)
 
 
 def test_a_reused_decode_gives_back_the_boxes_it_stored(tmp_path, monkeypatch, media):
@@ -303,6 +304,22 @@ def test_a_gpu_read_failure_is_kept_and_raised_again_without_decoding(tmp_path, 
     assert len(decoder.reads) == 1
 
 
+def test_a_gpu_read_of_no_frames_is_raised_again_as_one(tmp_path, monkeypatch, media):
+    # The detector treats "no frame there" apart from a failed decode: a replay must keep the difference.
+    decoder = _Decoder(monkeypatch)
+
+    def nothing(path, **kwargs):
+        decoder.reads.append(kwargs["at_s"])
+        raise frames.GpuReadNothingError()
+
+    monkeypatch.setattr(frames, "read_text_at", nothing)
+    cache = DecodeCache(tmp_path / "cache", digest="d", backend=lambda: "gpu cuda:0")
+    for _ in range(2):
+        with pytest.raises(frames.GpuReadNothingError):
+            cache.read_text_at(str(media), **_read())
+    assert len(decoder.reads) == 1
+
+
 def test_the_probes_take_exactly_the_arguments_the_real_ones_take():
     for name in ("container_start_s", "keyframe_thinning", "read_text_at"):
         real = inspect.signature(getattr(frames, name)).parameters
@@ -348,6 +365,7 @@ def test_the_real_decode_gets_every_argument_it_was_asked_for(tmp_path, monkeypa
             timeout_s=90.0,
             keep_every=48,
             drop_non_key=True,
+            skip_non_ref=True,
             scale=2,
             download_format="p010le",
             pause_check=paused,
@@ -360,7 +378,7 @@ def test_the_real_decode_gets_every_argument_it_was_asked_for(tmp_path, monkeypa
     assert kwargs == {"ffmpeg": "/ff", "start_s": 5680.0, "length_s": 21.0, "keyframes_only": False, "fps": 1,
                       "gpu": "NVIDIA", "gpu_device_path": "cuda:0", "detect_boxes": detect_boxes, "cancel_check": None,
                       "timeout_s": 90.0, "start_time_s": 12.5, "keep_every": 48, "drop_non_key": True,
-                      "scale": 2, "download_format": "p010le", "pause_check": paused, "ffmpeg_threads": 3,
+                      "skip_non_ref": True, "scale": 2, "download_format": "p010le", "pause_check": paused, "ffmpeg_threads": 3,
                       "progress_callback": progress, "duration_s": 5701.0}  # fmt: skip
 
 

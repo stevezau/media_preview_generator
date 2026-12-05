@@ -26,6 +26,7 @@ from loguru import logger
 
 from .decide import DecisionStatus, TypeDecision
 from .models import (
+    CREDITS_ROLL_DETAIL,
     SERVER_SOURCES,
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,
@@ -417,6 +418,15 @@ UNLOCKED_PENDING = "unlocked; the next job decides this type again"
 # but old databases still hold such rows: kept so they load, read as no evidence (``_status``) until the file is
 # decided again.
 LEGACY_NEEDS_REVIEW = "needs_review"
+
+
+def _row_detail(candidate: Candidate, detail: str) -> str:
+    """The detail one evidence row stores: a flag a candidate carries is its detail, else the call's."""
+    if candidate.stale:
+        return STALE_SERVER_MARKERS_DETAIL
+    if candidate.credit_roll:
+        return CREDITS_ROLL_DETAIL
+    return detail
 
 
 def _status(raw: str) -> DecisionStatus:
@@ -1556,7 +1566,7 @@ class MarkerStore:
                     c.start_ms,
                     c.end_ms,
                     c.confidence,
-                    STALE_SERVER_MARKERS_DETAIL if c.stale else detail,
+                    _row_detail(c, detail),
                     now,
                 ),
             )
@@ -1638,6 +1648,7 @@ class MarkerStore:
                 r["label"] or r["origin"],
                 importer_database(r["detail"]) if r["source"] == Source.SERVER_MARKERS_IMPORTED.value else "",
                 r["detail"] == STALE_SERVER_MARKERS_DETAIL,
+                r["detail"] == CREDITS_ROLL_DETAIL,
             )
             for r in self._evidence_query(file_id)
             if r["type"] is not None and r["start_ms"] is not None

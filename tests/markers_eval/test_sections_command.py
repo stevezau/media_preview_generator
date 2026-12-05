@@ -16,8 +16,10 @@ THREE = ((5000.0, 5100.0), (5200.0, 5600.0), (5700.0, None))
 class FakeCache:
     def __init__(self, results: dict[str, dict]) -> None:
         self._results = results
+        self.server_sections: dict[str, tuple] = {}
 
-    def result(self, path: str, *, is_episode: bool) -> dict:
+    def result(self, path: str, *, is_episode: bool, server_sections: tuple = ()) -> dict:
+        self.server_sections[path] = tuple(server_sections)
         return self._results[path]
 
 
@@ -49,6 +51,14 @@ def test_plex_row_reads_every_credits_marker():
     assert summary["rows"]["plex"]["movie"]["found"] == 3
     assert summary["rows"]["text"]["movie"]["found"] == 1
     assert summary["rows"]["text"]["movie"]["missed_sections"] == 2
+
+
+def test_the_reader_is_handed_plexs_credits_sections_to_check():
+    cache = FakeCache({FILM: {"start_s": 5700.0, "end_s": None}})
+    sc.run_credits_sections(
+        {FILM: truth("dev")}, half="dev", cache=cache, baseline={FILM: three_markers()}, probe=probe
+    )
+    assert cache.server_sections[FILM] == THREE
 
 
 def test_text_row_reads_sections_when_the_reader_has_them():
@@ -93,3 +103,15 @@ def test_dev_half_never_gates():
     summary = worse_than_plex("dev")
     assert not sc.gate_passed(summary)
     assert sc.exit_code(summary) == 0
+
+
+def test_reader_answer_reaches_decide_as_one_flagged_candidate_per_section():
+    from tools.markers_eval.credits_text import reader_candidates
+
+    answer = {"start_s": 5287.0, "end_s": None, "sections": [[5191.0, 5249.0, ["Directed by"]], [5287.0, None]]}
+    found = reader_candidates(answer)
+    assert [(c.start_ms, c.end_ms, c.origin, c.credit_roll) for c in found] == [
+        (5_191_000, 5_249_000, "Directed by", False),
+        (5_287_000, None, "", True),
+    ]
+    assert reader_candidates({"start_s": None, "end_s": None, "sections": []}) == []

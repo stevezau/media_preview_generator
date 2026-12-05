@@ -201,6 +201,32 @@ def _nothing_found(ctx, rec, basis: str | None) -> None:
     )
 
 
+class TestServerCreditsSections:
+    def test_every_server_section_made_for_the_file_in_start_order(self, ctx) -> None:
+        rec = _episode(ctx)
+        ctx.store.replace_evidence(rec.id, Source.SERVER_MARKERS, [
+            Candidate(MarkerType.CREDITS, 1_400_000, DURATION_MS, Source.SERVER_MARKERS),
+            Candidate(MarkerType.CREDITS, 1_300_000, 1_330_000, Source.SERVER_MARKERS),
+            Candidate(MarkerType.CREDITS, 1_200_000, 1_230_000, Source.SERVER_MARKERS, stale=True),
+            Candidate(MarkerType.INTRO, 10_000, 40_000, Source.SERVER_MARKERS),
+        ])  # fmt: skip
+        assert detector.server_credits_sections_ms(rec, ctx) == ((1_300_000, 1_330_000), (1_400_000, None))
+
+    def test_none_when_the_server_markers_are_off(self, ctx) -> None:
+        rec = _episode(ctx)
+        ctx.settings.off = {"server_markers"}
+        _online(ctx, rec, Source.SERVER_MARKERS, 1_300_000)
+        assert detector.server_credits_sections_ms(rec, ctx) == ()
+
+    def test_a_nothing_found_is_read_again_once_a_server_gives_sections(self, ctx) -> None:
+        rec = _episode(ctx)
+        _nothing_found(ctx, rec, detector.LOOK_BACK_BASIS)
+        _online(ctx, rec, Source.SERVER_MARKERS, 1_300_000)
+        assert detector.credits_text_due(rec, ctx) is True
+        _nothing_found(ctx, rec, detector._nothing_found_basis((), ((1_300_000, None),)))
+        assert detector.credits_text_due(rec, ctx) is False
+
+
 class TestOnlineCreditsStart:
     def test_the_middle_answer_when_the_sources_agree(self, ctx) -> None:
         rec = _episode(ctx)
@@ -376,7 +402,8 @@ class TestDetect:
         _online(ctx, rec, Source.INTRODB, 1_346_000)
         result, _ = self._detect(monkeypatch, ctx, rec, 1351.0)
         assert result == DetectorAnswer(
-            (Candidate(MarkerType.CREDITS, 1_351_000, None, Source.CREDITS_TEXT),), detector.LOOK_BACK_BASIS
+            (Candidate(MarkerType.CREDITS, 1_351_000, None, Source.CREDITS_TEXT, credit_roll=True),),
+            detector.LOOK_BACK_BASIS,
         )
 
 

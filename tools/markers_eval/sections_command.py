@@ -25,9 +25,10 @@ from .credits_text import (
     CreditsTextCache,
     _decided,
     _detection_on,
+    cached_read_text,
     decode_digest,
     on_disk,
-    text_candidates,
+    reader_candidates,
 )
 from .decode_cache import DecodeCache
 from .plex import PlexMarker, credits_sections, load_baseline, server_candidates
@@ -41,7 +42,9 @@ KINDS = ("movie", "episode")
 class SectionsReader(Protocol):
     """What the command needs of ``CreditsTextCache``."""
 
-    def result(self, path: str, *, is_episode: bool) -> dict: ...
+    def result(
+        self, path: str, *, is_episode: bool, server_sections: Sequence[tuple[float, float | None]] = ()
+    ) -> dict: ...
 
 
 def _row_summary(verdicts: Sequence[SectionsVerdict]) -> dict[str, Any]:
@@ -61,7 +64,7 @@ def _row_summary(verdicts: Sequence[SectionsVerdict]) -> dict[str, Any]:
 
 def _text_spans(result: Mapping[str, Any]) -> tuple[Span, ...]:
     if result.get("sections"):
-        return tuple((float(s), None if e is None else float(e)) for s, e in result["sections"])
+        return tuple((float(row[0]), None if row[1] is None else float(row[1])) for row in result["sections"])
     start = result["start_s"]
     return () if start is None else ((float(start), result["end_s"]),)
 
@@ -96,10 +99,8 @@ def run_credits_sections(
         kind = "movie" if entry.kind == "movie" else "episode"
         duration_ms = probe(path).duration_ms or 0
         markers = baseline.get(path, [])
-        result = cache.result(path, is_episode=kind == "episode")
-        candidates = text_candidates(result["start_s"], result["end_s"]) + server_candidates(
-            markers, MarkerType.CREDITS
-        )
+        result = cache.result(path, is_episode=kind == "episode", server_sections=credits_sections(markers))
+        candidates = reader_candidates(result) + server_candidates(markers, MarkerType.CREDITS)
         spans: dict[str, tuple[Span, ...]] = {"plex": credits_sections(markers), "text": _text_spans(result)}
         reasons: dict[str, str] = {}
         for level in GATED_ROWS:
@@ -171,7 +172,8 @@ def measure_credits_sections(
         decodes = DecodeCache(cache_root, digest=decode_digest(), backend=detection.backend)
         cache = CreditsTextCache(
             cache_root, ffmpeg=ffmpeg, decode=decode, gpu_device=gpu_device, detect_boxes=detection.detect_boxes,
-            backend=detection.backend, probe=probes.probe, decodes=decodes, read_text=detection.read_text,
+            backend=detection.backend, probe=probes.probe, decodes=decodes,
+            read_text=cached_read_text(detection.read_text, cache_root, detection.backend),
         )  # fmt: skip
         summary = run_credits_sections(
             truth, half=half, cache=cache, baseline=load_baseline(baseline_path), probe=probes.probe
