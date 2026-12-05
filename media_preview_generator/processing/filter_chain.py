@@ -116,10 +116,12 @@ def build_dv5_vf(
             f"hwdownload,format=nv12,format=yuv420p,{base_scale}"
         )
     if path_kind == DV5_PATH_NVIDIA_CUDA:
+        # No ``peak``: the RPU gives the signal peak, and any override here (100, 10 and 4 measured the same) makes the
+        # thumbnails about half as bright as libplacebo's.
         return (
             f"{fps},"
             f"tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap={tonemap_algorithm}"
-            ":peak=100:desat=0:apply_dovi=1,"
+            ":desat=0:apply_dovi=1,"
             f"hwdownload,format=nv12,format=yuv420p,{base_scale}"
         )
     libplacebo_opts = f"libplacebo=tonemapping={tonemap_algorithm}:format=yuv420p:contrast=1.3:saturation=1.3"

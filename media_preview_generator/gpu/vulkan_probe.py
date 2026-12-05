@@ -53,11 +53,11 @@ DV5_NO_VULKAN_EFFECT = (
     "Dolby Vision Profile 5 thumbnails will have the wrong colors, a green and purple tint (no tone mapping); "
     "everything else (regular previews, HDR10, other Dolby Vision) is unaffected."
 )
-# The same for a container whose only GPUs are NVIDIA and whose FFmpeg has tonemap_cuda: Profile 5 doesn't need Vulkan,
-# only its retry does.
+# The same for a container whose only GPUs are NVIDIA and whose FFmpeg has tonemap_cuda: on the GPU, Profile 5 doesn't
+# need Vulkan, only its retry does. A CPU worker still does.
 DV5_NO_VULKAN_EFFECT_CUDA = (
-    "Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry if that fails for a file; credits text is "
-    "read on the CPU."
+    "The NVIDIA GPU tone-maps Dolby Vision Profile 5 with CUDA, without a Vulkan retry if that fails for a file. "
+    "Profile 5 thumbnails made by a CPU worker get a green and purple tint. Credits text is read on the CPU."
 )
 
 

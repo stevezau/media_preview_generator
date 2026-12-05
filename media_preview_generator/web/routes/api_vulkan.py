@@ -309,6 +309,21 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
 _loader_rejected_logged = False
 
 
+def _cpu_workers_configured() -> bool:
+    """Whether any CPU worker is configured: it tone-maps Dolby Vision Profile 5 on Vulkan whatever the GPUs use.
+
+    Returns:
+        True when there is one, or when the settings can't be read (so the warning stays).
+    """
+    try:
+        from ..settings_manager import get_settings_manager
+
+        return get_settings_manager().cpu_threads > 0
+    except Exception as exc:  # noqa: BLE001 - a warning that can't read settings must still show
+        logger.debug("Vulkan warning: couldn't read the CPU worker count ({}); assuming there is one.", exc)
+        return True
+
+
 def _get_vulkan_info() -> dict:
     """Return Vulkan device info and warn when DV5 thumbnails will have the wrong colours.
 
@@ -364,9 +379,11 @@ def _get_vulkan_info() -> dict:
 
     from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
 
-    if gpus and all(dv5_uses_cuda(g.get("type")) for g in gpus):
-        # Every GPU is NVIDIA and tone-maps Profile 5 with tonemap_cuda: Vulkan is only its retry, so there is no
-        # Dolby Vision warning to give. The per-GPU check still says why Vulkan is missing (credits text).
+    # Every GPU is NVIDIA and tone-maps Profile 5 with tonemap_cuda, so Vulkan is only its retry. A CPU worker still
+    # needs Vulkan for Profile 5, so the warning stays while one is configured, worded for the CPU.
+    gpus_use_cuda = bool(gpus) and all(dv5_uses_cuda(g.get("type")) for g in gpus)
+    if gpus_use_cuda and not _cpu_workers_configured():
+        # The per-GPU check still says why Vulkan is missing (credits text).
         _loader_rejected_logged = False
         logger.debug("Vulkan warning: device={!r} is software, but NVIDIA tone-maps DV5 with CUDA; no warning.", device)
         return result
@@ -401,16 +418,20 @@ def _get_vulkan_info() -> dict:
     )
 
     header = (
-        "Dolby Vision Profile 5 previews need the GPU to tone map them "
-        "(convert the HDR picture to normal colors and brightness). Your container "
-        "does not have a working hardware Vulkan driver for this step, so "
-        "those previews are made without tone mapping and come out "
-        "with a green and purple tint."
-        "<br><br>"
-        "All other content (standard video, HDR10, Dolby Vision Profile "
-        "7 and 8) is not affected."
-        "<br><br>"
-    )
+        (
+            "Dolby Vision Profile 5 previews made by a CPU worker come out with a green and purple tint. "
+            "A CPU worker tone maps them (converts the HDR picture to normal colors and brightness) with a "
+            "hardware Vulkan driver, and your container does not have one. Your NVIDIA GPU tone maps them with CUDA."
+        )
+        if gpus_use_cuda
+        else (
+            "Dolby Vision Profile 5 previews need the GPU to tone map them "
+            "(convert the HDR picture to normal colors and brightness). Your container "
+            "does not have a working hardware Vulkan driver for this step, so "
+            "those previews are made without tone mapping and come out "
+            "with a green and purple tint."
+        )
+    ) + ("<br><br>All other content (standard video, HDR10, Dolby Vision Profile 7 and 8) is not affected.<br><br>")
     footer = (
         '<div class="small text-muted mt-2">You can dismiss this '
         "warning if you have no Dolby Vision Profile 5 content, or if tinted "

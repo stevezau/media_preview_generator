@@ -16,7 +16,7 @@ If you stay on a server's built-in generator, HDR thumbnails can come out washed
 
 ## NVIDIA and Dolby Vision Profile 5
 
-NVIDIA tone-maps Dolby Vision Profile 5 with CUDA, which works with the common `compute,video,utility` setting. If that fails for a file, the app retries it with Vulkan. NVIDIA's container toolkit only loads its Vulkan driver when the container asks for the `graphics` capability, so without it the retry is skipped and the file gets a green and purple tint. An FFmpeg without CUDA tone mapping (one you installed yourself) needs Vulkan for every Profile 5 file.
+NVIDIA tone-maps Dolby Vision Profile 5 with CUDA, which works with the common `compute,video,utility` setting. If that fails for a file, the app retries it with Vulkan. NVIDIA's container toolkit only loads its Vulkan driver when the container asks for the `graphics` capability, so without it the retry is skipped and the file gets a green and purple tint. An FFmpeg without CUDA tone mapping (one you installed yourself) needs Vulkan for every Profile 5 file. So does a CPU worker: without `graphics`, the Profile 5 files a CPU worker takes get the tint.
 
 ```bash
 docker run -d \
@@ -64,7 +64,7 @@ The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping`. After 
 
 ### NVIDIA on Windows (WSL2)
 
-Under Docker Desktop on Windows, NVIDIA's driver gives the container CUDA but no Vulkan. Dolby Vision Profile 5 is tone-mapped with CUDA, so it needs nothing more. If CUDA tone mapping fails for a file, it gets a green and purple tint, because there is no Vulkan to retry with.
+Under Docker Desktop on Windows, NVIDIA's driver gives the container CUDA but no Vulkan. Dolby Vision Profile 5 is tone-mapped with CUDA, so it needs nothing more. A file gets a green and purple tint when CUDA tone mapping fails for it or a CPU worker takes it, because there is no Vulkan to use.
 
 Credit text detection for Intro & Credits runs on Vulkan, and on the CPU without it. Mesa's Dozen driver runs Vulkan on the GPU through Direct3D 12. The image doesn't include it. These steps come from a user's working setup and aren't tested by this app. Dozen can't take Dolby Vision frames from CUDA, so Profile 5 keeps using CUDA with it.
 

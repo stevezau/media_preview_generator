@@ -2471,10 +2471,10 @@ def generate_images(
 
     # Set once a run's frames were discarded, or a run was interrupted (stopped from outside: a SIGTERM, SIGINT, SIGHUP
     # or SIGKILL, FFmpeg's 255, the stall watchdog, or an I/O error with no GPU error; see ``_was_interrupted``) whatever
-    # it wrote. The software-libplacebo and DV-safe tiers are for runs that ended on the file having written nothing (a
-    # filter chain the GPU or file can't take, or a crash), so they're skipped: a DV-safe rerun would turn a stalled disk
-    # into a full-length wrong-colour preview. A GPU run goes to the CPU fallback instead; a CPU run fails and is retried
-    # later.
+    # it wrote. The libplacebo tiers (NVIDIA's after tonemap_cuda, and software decode) and the DV-safe tier are for runs
+    # that ended on the file having written nothing (a filter chain the GPU or file can't take, or a crash), so they're
+    # skipped: a DV-safe rerun would turn a stalled disk into a full-length wrong-colour preview. A GPU run goes to the
+    # CPU fallback instead; a CPU run fails and is retried later.
     partial_discarded = False
     expected_frames = _expected_frame_count(media_info, config.plex_bif_frame_interval)
 
@@ -2829,8 +2829,8 @@ def generate_images(
                     )
 
     # Check for codec errors or crash signals after every prior retry tier
-    # has had a chance: skip-frame retry, software-libplacebo retry, and
-    # DV-safe fps+scale retry. If this is still a GPU context and a
+    # has had a chance: skip-frame retry, libplacebo retry (NVIDIA's after
+    # tonemap_cuda, or software decode), and DV-safe fps+scale retry. If this is still a GPU context and a
     # codec/crash error is detected, raise CodecNotSupportedError so the
     # worker retries the file on the CPU itself (jobs/worker.py).
 
