@@ -1,0 +1,189 @@
+"""Rules for the workflows that run Claude, each learned from a real failure in a sibling repo.
+
+- An empty `--tools ""` is dropped by claude-code-action's argument parser, which left the triage model with
+  every built-in tool and no structured answer. Write `--tools=`.
+- A Claude run that a stranger's text can reach must either be started only by the owner or have no tools.
+- The triage model reads a stranger's issue, so it runs once, when the issue is opened, and the code that writes
+  to the issue does so as the bot app, never as the job's own token.
+- Every job that runs Claude holds a token or a subscription secret, so its network is limited to a short list.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).parents[1]
+WORKFLOW_DIR = ROOT / ".github" / "workflows"
+WORKFLOWS = sorted(WORKFLOW_DIR.glob("*.yml"))
+BOT_WORKFLOWS = [WORKFLOW_DIR / name for name in ("claude.yml", "triage.yml", "stale.yml")]
+# Events whose payload or target can carry text from someone without write access.
+UNTRUSTED_EVENTS = {"issues", "issue_comment", "pull_request_review_comment", "pull_request_review", "discussion"}
+
+
+def _load(name: str) -> dict:
+    data = yaml.safe_load((WORKFLOW_DIR / name).read_text())
+    # YAML 1.1 reads the bare key `on` as True.
+    data["on"] = data.pop(True, data.get("on"))
+    return data
+
+
+def _runs_claude(job: dict) -> list[str]:
+    """The text of every step in the job that runs Claude: the action's args or a `claude -p` command."""
+    found = []
+    for step in job.get("steps", []):
+        if "anthropics/claude-code-action" in str(step.get("uses", "")):
+            found.append(str(step.get("with", {}).get("claude_args", "")))
+        elif 'claude" -p' in str(step.get("run", "")) or "claude -p" in str(step.get("run", "")):
+            found.append(str(step["run"]))
+    return found
+
+
+def _claude_jobs() -> list[tuple[str, str, dict]]:
+    return [
+        (path.name, name, job)
+        for path in WORKFLOWS
+        for name, job in _load(path.name)["jobs"].items()
+        if _runs_claude(job)
+    ]
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_no_workflow_passes_an_empty_tools_value(path):
+    assert not re.search(r"""--tools[ =]*(""|'')""", path.read_text()), (
+        "write --tools= : the action drops an empty value"
+    )
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_claude_on_untrusted_events_is_owner_only_or_has_no_tools(path):
+    workflow = _load(path.name)
+    triggers = set(workflow["on"]) if isinstance(workflow["on"], dict) else {workflow["on"]}
+    if not triggers & UNTRUSTED_EVENTS:
+        return
+    for name, job in workflow["jobs"].items():
+        for invocation in _runs_claude(job):
+            owner_only = "author_association == 'OWNER'" in str(job.get("if", ""))
+            assert owner_only or "--tools=" in invocation.split(), f"{path.name}:{name} runs Claude with tools"
+
+
+def test_the_owners_agent_starts_only_from_the_owners_comments():
+    job = _load("claude.yml")["jobs"]["claude"]
+    condition = " ".join(str(job["if"]).split())
+
+    for event, body in (
+        ("issue_comment", "comment"),
+        ("pull_request_review_comment", "comment"),
+        ("pull_request_review", "review"),
+    ):
+        clause = condition.split(f"github.event_name == '{event}'")[1].split("||")[0]
+        assert f"github.event.{body}.author_association == 'OWNER'" in clause, event
+    assert condition.count("author_association == 'OWNER'") == 3
+    assert "pull_request_target" not in _load("claude.yml")["on"]
+
+
+def test_the_owners_agent_runs_without_secrets_in_subprocesses_and_cannot_finish_unreviewed():
+    job = _load("claude.yml")["jobs"]["claude"]
+
+    assert job["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
+    assert job["env"]["MPG_REQUIRE_REVIEWERS"] == "1"
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    (invocation,) = _runs_claude(job)
+    assert "--model sonnet" in invocation
+    assert "--allowedTools" in invocation
+
+
+def test_the_triage_model_runs_only_when_an_issue_is_opened():
+    # The workflow also fires on comments and on close; a model run there would spend the subscription and post
+    # a second first reply.
+    jobs = _load("triage.yml")["jobs"]
+
+    for name in ("classify", "apply"):
+        assert "github.event.action == 'opened'" in jobs[name]["if"]
+    assert "action == 'opened'" not in jobs["closed"]["if"]
+    assert "action == 'opened'" not in jobs["comment"]["if"]
+    assert [name for name, job in jobs.items() if _runs_claude(job)] == ["classify"]
+
+
+def test_the_triage_model_has_no_tools_and_no_project_settings():
+    (classify,) = [job for job in _load("triage.yml")["jobs"].values() if _runs_claude(job)]
+
+    for invocation in _runs_claude(classify):
+        words = invocation.split()
+        assert "--tools=" in words
+        assert "--strict-mcp-config" in words
+        assert "--setting-sources" in words
+
+
+def test_the_issue_bot_writes_as_its_app_and_the_job_token_cannot():
+    triage = _load("triage.yml")["jobs"]
+    stale = _load("stale.yml")["jobs"]
+
+    for job in (triage["apply"], triage["comment"], triage["closed"], stale["stale"]):
+        assert "issues" not in (job.get("permissions") or {})
+        mint = next(step for step in job["steps"] if step.get("id") == "bot")
+        assert mint["uses"].startswith("actions/create-github-app-token@")
+        assert mint["with"]["permission-issues"] == "write"
+        assert mint["with"]["private-key"] == "${{ secrets.TRIAGE_APP_PRIVATE_KEY }}"
+
+
+def test_the_model_job_cannot_write_to_issues_and_holds_the_secret_only_when_it_runs_the_model():
+    classify = _load("triage.yml")["jobs"]["classify"]
+
+    assert classify["permissions"] == {"contents": "read", "issues": "read"}
+    for step in classify["steps"]:
+        holds_secret = "CLAUDE_CODE_OAUTH_TOKEN" in str(step.get("env", {}))
+        runs_model = bool(_runs_claude({"steps": [step]}))
+        if holds_secret and step.get("id") != "secret":
+            assert runs_model, f"step {step.get('name') or step.get('id')} holds the secret without running Claude"
+
+
+def test_the_cli_installs_from_the_lockfile_without_install_scripts_and_without_the_secret():
+    classify = _load("triage.yml")["jobs"]["classify"]
+    install = next(step for step in classify["steps"] if "npm ci" in str(step.get("run", "")))
+
+    assert "--ignore-scripts" in install["run"]
+    assert "env" not in install
+    assert (ROOT / ".github" / "issue-bot" / "package-lock.json").is_file()
+
+
+@pytest.mark.parametrize(("workflow", "name", "job"), _claude_jobs(), ids=lambda v: v if isinstance(v, str) else "")
+def test_every_job_that_runs_claude_has_harden_runner_in_block_mode(workflow, name, job):
+    first = job["steps"][0]
+
+    assert first["uses"].startswith("step-security/harden-runner@"), f"{workflow}:{name}"
+    assert first["with"]["egress-policy"] == "block"
+    assert first["with"]["allowed-endpoints"].strip()
+
+
+@pytest.mark.parametrize("path", BOT_WORKFLOWS, ids=lambda p: p.name)
+def test_every_job_in_the_bot_workflows_has_harden_runner_in_block_mode(path):
+    for name, job in _load(path.name)["jobs"].items():
+        first = job["steps"][0]
+        assert first["uses"].startswith("step-security/harden-runner@"), f"{path.name}:{name}"
+        assert first["with"]["egress-policy"] == "block"
+
+
+@pytest.mark.parametrize("path", BOT_WORKFLOWS, ids=lambda p: p.name)
+def test_every_action_in_the_bot_workflows_is_pinned_to_a_commit(path):
+    for name, job in _load(path.name)["jobs"].items():
+        for step in job["steps"]:
+            if "uses" in step:
+                ref = step["uses"].split("@", 1)[1]
+                assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), f"{path.name}:{name} {step['uses']}"
+
+
+def test_the_bot_workflows_start_with_no_permissions_and_grant_them_per_job():
+    for path in BOT_WORKFLOWS:
+        assert _load(path.name)["permissions"] == {}, path.name
+
+
+def test_stale_touches_only_issues_waiting_for_a_response():
+    stale = _load("stale.yml")["jobs"]["stale"]
+    action = next(step for step in stale["steps"] if "actions/stale@" in str(step.get("uses", "")))["with"]
+
+    assert action["only-labels"] == "waiting response"
+    assert (action["days-before-issue-stale"], action["days-before-issue-close"]) == (14, 7)
+    assert action["days-before-pr-stale"] == -1
+    assert action["days-before-pr-close"] == -1
