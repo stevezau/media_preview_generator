@@ -409,6 +409,30 @@ class TestListItems:
         assert "Test Movie" in titles
         assert any("S01E01" in t for t in titles)
 
+    def test_a_movies_original_title_is_listed_when_it_differs(self, emby):
+        with patch.object(EmbyServer, "_request") as req:
+            response = MagicMock()
+            response.json.return_value = {
+                "Items": [
+                    {
+                        "Id": "1",
+                        "Type": "Movie",
+                        "Name": "Ms. President",
+                        "OriginalTitle": "PREZIDENTKA",
+                        "Path": "/m/a.mkv",
+                    },
+                    {"Id": "2", "Type": "Movie", "Name": "Same", "OriginalTitle": "same", "Path": "/m/b.mkv"},
+                    {"Id": "3", "Type": "Movie", "Name": "None", "Path": "/m/c.mkv"},
+                ]
+            }
+            response.raise_for_status.return_value = None
+            req.return_value = response
+
+            items = list(emby.list_items("lib-1"))
+
+        assert [i.original_title for i in items] == ["PREZIDENTKA", None, None]
+        assert "OriginalTitle" in req.call_args.kwargs["params"]["Fields"]
+
     def test_skips_items_without_paths(self, emby):
         with patch.object(EmbyServer, "_request") as req:
             response = MagicMock()

@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers.credits import detector, rule_j
+from media_preview_generator.markers.credits import credit_words, detector, rule_j
 from media_preview_generator.markers.credits.detector import CreditsTextResult, Section
 from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
@@ -695,13 +695,55 @@ class TestServerSections:
 
         assert [s.start_s for s in result.sections] == [760.0]
 
-    def _titled(self, monkeypatch: pytest.MonkeyPatch, words: Callable[[float], list[str]]) -> CreditsTextResult:
+    def test_a_card_in_the_films_original_title_is_kept_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
+        titles = credit_words.title_keys_of("PREZIDENTKA")
+        result = self._titled(monkeypatch, spoken((600, 608, ["PREZIDENTKA"]), (608, 660, epilogue)), titles=titles)
+
+        (title, _) = result.sections
+        assert 598.0 <= title.start_s <= 601.0 and 605.0 <= title.end_s < 612.0
+
+    def test_a_card_in_another_word_is_no_title_card_for_an_original_title(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        titles = credit_words.title_keys_of("PREZIDENTKA")
+        result = self._titled(monkeypatch, spoken((600, 608, ["PREZIDENT"])), titles=titles)
+
+        assert [s.start_s for s in result.sections] == [760.0]
+
+    def test_find_credits_adds_the_original_title_to_a_films_title_keys(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: dict[str, frozenset[str]] = {}
+        monkeypatch.setattr(detector.frames, "container_start_s", lambda *a, **k: 0.0)
+        monkeypatch.setattr(detector.frames, "keyframe_thinning", lambda *a, **k: MagicMock())
+        monkeypatch.setattr(detector, "_the_roll", lambda path, read: CreditsTextResult(None, None, (), (), ()))
+        monkeypatch.setattr(
+            detector, "_with_server_sections", lambda path, found, **kw: seen.update(titles=kw["titles"]) or found
+        )
+
+        def run(is_episode: bool, original_title: str | None) -> frozenset[str]:
+            detector.find_credits(
+                "/media/Ms. President (2024)/Ms. President (2024).mkv", duration_ms=7_000_000,
+                is_episode=is_episode, ffmpeg="ffmpeg", detect_boxes=lambda planes: [], gpu=None,
+                gpu_device_path=None, read_text=lambda planes: [], original_title=original_title,
+            )  # fmt: skip
+            return seen["titles"]
+
+        assert run(False, "PREZIDENTKA") == {"mspresident", "prezidentka"}
+        assert run(False, None) == {"mspresident"}
+        assert run(True, "PREZIDENTKA") == frozenset()
+
+    def _titled(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        words: Callable[[float], list[str]],
+        titles: frozenset[str] = frozenset({"themovie"}),
+    ) -> CreditsTextResult:
         fake = Fake(video_of(), words)
         monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
         found = CreditsTextResult(760.0, None, (), (), (), sections=(detector.Section(760.0, None, ("cast",)),))
         return detector._proven_server_sections(
             "/media/The Movie (2020)/The Movie (2020).mkv", found, [(598.0, 660.0)], decode=decode_arguments(),
-            read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None, titles=frozenset({"themovie"}),
+            read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None, titles=titles,
         )  # fmt: skip
 
     def test_the_films_own_title_card_before_an_epilogue_is_kept_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -37,6 +37,7 @@ from .base import (
     ServerConfig,
     ServerType,
     WebhookEvent,
+    different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
@@ -1609,6 +1610,7 @@ class PlexServer(MediaServer):
                 bundle_md = _extract_plex_bundle_metadata(m)
                 item_id = _plex_item_id(m)
                 title = _build_episode_title(m) if kind == "episode" else str(getattr(m, "title", "") or "")
+                original_title = different_title(getattr(m, "originalTitle", None), title) if kind == "movie" else None
                 for location in locations:
                     yield MediaItem(
                         id=item_id,
@@ -1621,6 +1623,7 @@ class PlexServer(MediaServer):
                         series_id=metadata_id(getattr(m, "grandparentRatingKey", None)),
                         season_number=metadata_integer(getattr(m, "parentIndex", None)),
                         year=metadata_integer(getattr(m, "year", None), minimum=1),
+                        original_title=original_title,
                     )
             logger.info("Plex library {!r}: received {} {}(s) from the server.", target.title, listed, kind)
         except Exception as exc:

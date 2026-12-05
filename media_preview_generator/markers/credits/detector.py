@@ -268,6 +268,7 @@ def find_credits(
     progress_callback: WorkerProgress | None = None,
     online_starts_s: Sequence[float] = (),
     server_sections_s: Sequence[tuple[float, float | None]] = (),
+    original_title: str | None = None,
 ) -> CreditsTextResult:
     """Decode the tail, find the roll, refine its start and, when a scene follows it, its end.
 
@@ -360,6 +361,8 @@ def find_credits(
         server_sections_s: The servers' own credits sections (start, end or None for the file's end), in seconds; the
             ones the answer's sections don't cover are read and kept when their words prove them credits
             (:func:`_proven_server_sections`), the answer's only sections when the tail held no roll. Empty for none.
+        original_title: A film's title in its original language, as its server gives it; its end title card may read it
+            instead of the name the file carries (:func:`credit_words.title_keys_of`). None for none.
 
     Returns:
         The start, the end, and the rows they came from, with the scale they were read at.
@@ -406,7 +409,7 @@ def find_credits(
     if read_text is None:
         return found
     # A show puts its own title on screen mid-episode as often as at its end: only a film's title card is credits.
-    titles = frozenset() if is_episode else credit_words.title_keys(path)
+    titles = frozenset() if is_episode else credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
     check = functools.partial(_with_server_sections, path, server_sections_s=server_sections_s, decode=decode,
                               read_text=read_text, show=show, earliest_start_s=earliest_start_s,
                               titles=titles)  # fmt: skip
@@ -1752,6 +1755,8 @@ def detect_credits_text(
             "ffmpeg_threads": threads,
             "progress_callback": progress_callback,
         }
+        if rec.original_title:
+            common["original_title"] = rec.original_title
         if online_starts_ms:
             common["online_starts_s"] = [start_ms / 1000.0 for start_ms in online_starts_ms]
         if server_sections_ms:

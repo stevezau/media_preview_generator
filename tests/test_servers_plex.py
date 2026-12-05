@@ -413,6 +413,25 @@ class TestListItems:
         # prefix in PlexBundleAdapter and reports skipped_not_indexed.
         assert items[0].id == "54321"
 
+    @pytest.mark.parametrize(
+        ("original", "expected"), [("PREZIDENTKA", "PREZIDENTKA"), ("test movie", None), ("", None), (None, None)]
+    )
+    def test_a_movies_original_title_is_listed_when_it_differs(self, mock_config, mock_plex_movie, original, expected):
+        mock_plex_movie.originalTitle = original
+        wrapper = PlexServer(mock_config)
+        section = MagicMock()
+        section.key = 1
+        section.title = "Movies"
+        section.METADATA_TYPE = "movie"
+        section.search.return_value = [mock_plex_movie]
+        plex = MagicMock()
+        plex.library.sections.return_value = [section]
+        wrapper._plex = plex
+
+        (item,) = list(wrapper.list_items("1"))
+
+        assert item.original_title == expected
+
     def test_yields_episodes_with_formatted_title(self, mock_config, mock_plex_episode):
         wrapper = PlexServer(mock_config)
         section = MagicMock()

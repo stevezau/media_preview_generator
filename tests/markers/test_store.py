@@ -1007,7 +1007,7 @@ def test_a_schema_2_database_gains_the_missing_mark_and_keeps_its_rows(tmp_path)
 
     s = MarkerStore(path)
     try:
-        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
+        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "5"
         # The database as it was before, for a downgrade: copied once, next to it.
         backup = sqlite3.connect(path + store_mod.BACKUP_SUFFIX)
         try:

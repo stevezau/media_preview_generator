@@ -38,6 +38,7 @@ from .base import (
     MediaSuggestion,
     ServerConfig,
     ServerType,
+    different_title,
 )
 from .connection_messages import ssl_failed_message, timed_out_message, unreachable_message
 
@@ -999,7 +1000,7 @@ class EmbyApiClient(MediaServer):
         they're real and need processing; the re-raise only flags that
         the **library is incomplete**.
         """
-        fields = "Path,MediaSourceCount,DateCreated"
+        fields = "Path,MediaSourceCount,DateCreated,OriginalTitle"
         if self.type is ServerType.EMBY:
             # Emby omits release years unless requested; Jellyfin includes
             # them in the base DTO and does not define this ItemFields value.
@@ -1135,6 +1136,8 @@ class EmbyApiClient(MediaServer):
                 # versions (alternate/merged versions), each a distinct file.
                 # Emit one MediaItem per version so every version gets a
                 # preview; single-version items pay no extra round-trip.
+                media_type = str(raw.get("Type") or "").lower() or None
+                original_title = different_title(raw.get("OriginalTitle"), title) if media_type == "movie" else None
                 for version_id, version_path in self.media_item_versions(raw):
                     yield MediaItem(
                         id=version_id,
@@ -1142,10 +1145,11 @@ class EmbyApiClient(MediaServer):
                         title=title,
                         remote_path=version_path,
                         added_at=parse_added_at(raw.get("DateCreated"), naive_is_utc=True),
-                        media_type=str(raw.get("Type") or "").lower() or None,
+                        media_type=media_type,
                         series_id=metadata_id(raw.get("SeriesId")),
                         season_number=metadata_integer(raw.get("ParentIndexNumber")),
                         year=metadata_integer(raw.get("ProductionYear"), minimum=1),
+                        original_title=original_title,
                     )
 
             if len(raw_items) < _LIST_ITEMS_PAGE_SIZE:

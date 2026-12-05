@@ -3193,6 +3193,7 @@ def _attempt(
         duration_ms=probe.duration_ms if probe else None,
         season_key=os.path.dirname(path) if ids.is_episode else None,
         is_movie=ids.kind == "movie",
+        original_title=item.original_title,
     )
     if confirmed_kind is not None:
         ctx.store.set_server_kind(rec.id, confirmed_kind)
