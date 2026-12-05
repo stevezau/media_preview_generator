@@ -562,8 +562,8 @@ class TestCandidates:
         )
 
 
-def test_version_is_ten() -> None:
-    assert detector.CREDITS_TEXT_VERSION == 10
+def test_version_is_eleven() -> None:
+    assert detector.CREDITS_TEXT_VERSION == 11
 
 
 class TestServerSections:

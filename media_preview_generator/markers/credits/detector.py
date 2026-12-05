@@ -70,7 +70,9 @@ if TYPE_CHECKING:
 # roll is read at ``SECTION_FPS``, stretches of text split by scenes (``rule_j.stretches``) are read for credit words
 # (``credit_words``), and each stretch a role over a name, or two credit cards, proves is a section starting at its
 # first credit card. Every file whose answer is not locked is read once more at version 10, whoever decided it.
-CREDITS_TEXT_VERSION = 10
+# Version 11 joins sections whose gap reads as more credits (:func:`_bridged`: small or faint credits the 320x180 decode
+# misses) and reads a card of mostly names as a credit card (``cards.ROLL_NAME_LINES``); every file is read once more.
+CREDITS_TEXT_VERSION = 11
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
