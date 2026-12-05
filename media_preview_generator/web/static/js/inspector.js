@@ -2683,7 +2683,7 @@
                 rest: spans(t).slice(1).map(function (x) { return { start_ms: x.start_ms, end_ms: x.end_ms }; }),
             };
         });
-        state.adjust = { model: model, saving: false, error: '' };
+        state.adjust = { model: model, saving: false, error: '', suggest: null };
         state.confirmLock = false;
         state.confirmUnlock = false;
         render();
@@ -2879,6 +2879,8 @@
         const set = function (edge) { return function (ms) { m.sel = i; setEdge('credits', edge, ms, s); }; };
         top.appendChild(timeField('start', s.start, `Credits section ${i + 1} start time`, set('start'), bad));
         if (!s.toEnd) top.appendChild(timeField('end', s.end, `Credits section ${i + 1} end time`, set('end'), bad));
+        const sugg = suggestionsControl('credits', i, `credits-${i}`);
+        if (sugg) top.appendChild(sugg);
         if (i === m.sections.length - 1) top.appendChild(toEndSwitch('credits', s, dur));
         const remove = button('Remove', 'btn insp-btn btn-sm insp-sec-remove', function () { removeSection(i); });
         remove.prepend(el('i', 'bi bi-x-lg'));
@@ -2916,6 +2918,8 @@
         const head = el('div', 'insp-adjust-type-head');
         const range = m.sections ? m.sections.map(adjustRange).join(', ') : adjustRange(m);
         head.append(dot(tone(type)), el('span', '', TYPE_LABELS[type]), el('span', 'insp-mono insp-adjust-range insp-t-' + tone(type), range));
+        const introSugg = m.sections ? null : suggestionsControl(type, 0, type);
+        if (introSugg) head.appendChild(introSugg);
         sec.appendChild(head);
         if (m.sections) {
             creditsSections(sec, dur);
@@ -3093,6 +3097,117 @@
         } catch (e) {
             showFailure('go back to automatic', e);
         }
+    }
+
+    // ---------------------------------------------------------------- suggestions
+
+    const SUGGEST_TYPES = ['intro', 'credits'];
+
+    function sourceName(row) {
+        if (row.source === 'server_markers') return `${originName(row)}'s own`;
+        if (row.source === 'server_markers_imported') return `${originName(row)}'s imported`;
+        return (SOURCES[row.source] || [row.source])[0];
+    }
+
+    // What the decision did with a candidate, in the words of the "How it was decided" card.
+    function suggestionStatus(row, dur) {
+        if (/earlier file/i.test(row.detail || '')) return 'Not used';
+        const m = spanNear(row.type, row.start_ms);
+        if (!m) return 'Not used';
+        if ((m.decided_by || []).indexOf(row.source) !== -1) {
+            if (row.type !== 'credits') return 'Used';
+            const start = Math.abs(m.start_ms - row.start_ms) <= SAME_EDGE_MS;
+            const end = row.end_ms === null || row.end_ms === undefined ? toEnd(m, dur) : Math.abs(segmentEnd(m, dur) - row.end_ms) <= SAME_EDGE_MS;
+            if (start && end) return 'Used for the credits start and end';
+            return start ? 'Used for the credits start' : end ? 'Used for the credits end' : 'Used';
+        }
+        const gap = Math.abs(row.start_ms - m.start_ms);
+        const agrees = gap <= (START_TYPES.indexOf(row.type) !== -1 ? 5000 : 10000);
+        return agrees ? 'Used' : `Not used: ${Math.round(gap / 1000)} s from the decision`;
+    }
+
+    // The stored evidence of one marker type that carries times, in the order of the "How it was decided" card.
+    function suggestions(type) {
+        const dur = duration();
+        const rows = ((state.item && state.item.evidence) || []).filter(function (r) {
+            return r.type === type && r.start_ms !== null && r.start_ms !== undefined;
+        });
+        rows.sort(function (a, b) {
+            const ia = SOURCE_ORDER.indexOf(a.source);
+            const ib = SOURCE_ORDER.indexOf(b.source);
+            return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.start_ms - b.start_ms;
+        });
+        return rows.map(function (r) {
+            const open = r.end_ms === null || r.end_ms === undefined;
+            return {
+                name: sourceName(r),
+                start: r.start_ms,
+                end: open ? null : r.end_ms,
+                times: `${clock(r.start_ms)} → ${open ? 'end of file' : clock(r.end_ms)}`,
+                status: suggestionStatus(r, dur),
+                earlier: /earlier file/i.test(r.detail || ''),
+            };
+        });
+    }
+
+    // Puts a candidate's times in one span through the same path as typing them. A start-only candidate keeps the end.
+    function pickSuggestion(type, index, cand) {
+        const dur = duration();
+        const m = state.adjust.model[type];
+        const span = m.sections ? m.sections[index] : m;
+        state.adjust.suggest = null;
+        if (m.sections) m.sel = index;
+        if (cand.end !== null) {
+            const lastSpan = !m.sections || index === m.sections.length - 1;
+            span.toEnd = TO_END_TYPES.indexOf(type) !== -1 && lastSpan && cand.end >= dur - END_OF_FILE_MS;
+            if (!span.toEnd) setEdge(type, 'end', cand.end, span);
+        }
+        setEdge(type, 'start', cand.start, span);
+        if (!span.toEnd && span.end <= span.start) setEdge(type, 'end', dur, span);
+    }
+
+    function suggestionRow(cand, onPick) {
+        const row = button('', 'insp-sugg-row', onPick);
+        row.append(el('span', 'insp-sugg-source', cand.name), el('span', 'insp-mono insp-sugg-times', cand.times));
+        const status = el('span', 'insp-sugg-status', cand.status);
+        if (cand.earlier) status.appendChild(el('span', 'insp-small insp-sugg-earlier', 'From an earlier version of this file'));
+        row.appendChild(status);
+        return row;
+    }
+
+    // The "Suggestions (N)" button of one span and, while open, the popover of its candidates. ``key`` names the span.
+    function suggestionsControl(type, index, key) {
+        const found = SUGGEST_TYPES.indexOf(type) !== -1 ? suggestions(type) : [];
+        if (!found.length) return null;
+        const open = state.adjust.suggest === key;
+        const wrap = el('div', 'insp-sugg');
+        const toggle = button(`Suggestions (${found.length})`, 'btn insp-btn btn-sm insp-sugg-btn', function () {
+            state.adjust.suggest = open ? null : key;
+            render();
+            const again = document.querySelector(`[data-suggest="${key}"] .insp-sugg-btn`);
+            if (again) again.focus();
+        });
+        toggle.setAttribute('aria-expanded', String(open));
+        wrap.dataset.suggest = key;
+        wrap.appendChild(toggle);
+        if (open) {
+            const pop = el('div', 'insp-sugg-pop');
+            pop.setAttribute('role', 'dialog');
+            pop.setAttribute('aria-label', `${TYPE_LABELS[type]} times found for this file`);
+            const where = type === 'credits' ? `Section ${index + 1}` : 'the intro';
+            pop.append(el('div', 'insp-sugg-title', `${TYPE_LABELS[type]} times found for this file`),
+                el('div', 'insp-small insp-sugg-hint', `Pick one to put its times in ${where}. Nothing is sent until you save.`));
+            found.forEach(function (cand) { pop.appendChild(suggestionRow(cand, function () { pickSuggestion(type, index, cand); })); });
+            wrap.appendChild(pop);
+        }
+        return wrap;
+    }
+
+    function closeSuggestions() {
+        if (!state.adjust || !state.adjust.suggest) return false;
+        state.adjust.suggest = null;
+        render();
+        return true;
     }
 
     // ---------------------------------------------------------------- evidence
@@ -3647,6 +3762,13 @@
                 if (timeline) timeline.relayout();
                 tidyAxes($('inspFile'));
             }, 150);
+        });
+        // mousedown, not click: a click that re-renders has already replaced its target when it reaches here.
+        document.addEventListener('mousedown', function (e) {
+            if (state.adjust && state.adjust.suggest && !e.target.closest('.insp-sugg')) closeSuggestions();
+        });
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && closeSuggestions()) e.preventDefault();
         });
         tooltips(document.getElementById('inspSearch'));
         loadServers();

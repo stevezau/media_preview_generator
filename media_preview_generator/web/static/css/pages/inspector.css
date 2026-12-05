@@ -3101,3 +3101,74 @@ button.insp-row:focus-visible,
 .insp-servers-head + .insp-server {
     border-top: 0;
 }
+
+.insp-sugg {
+    position: relative;
+}
+
+.insp-adjust-type-head .insp-sugg {
+    margin-left: auto;
+}
+
+.insp-sugg-pop {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 20;
+    width: 520px;
+    max-width: calc(100vw - 48px);
+    padding: 12px 0 4px;
+    background: var(--insp-card);
+    border: 1px solid var(--insp-control);
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.insp-adjust-type-head .insp-sugg-pop {
+    left: auto;
+    right: 0;
+}
+
+.insp-sugg-title {
+    padding: 0 14px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--insp-text);
+}
+
+.insp-sugg-hint {
+    padding: 2px 14px 10px;
+}
+
+.insp-sugg-row {
+    display: grid;
+    grid-template-columns: 90px 170px 1fr;
+    gap: 12px;
+    width: 100%;
+    padding: 8px 14px;
+    background: none;
+    border: 0;
+    border-top: 1px solid var(--insp-line);
+    color: var(--insp-text-2);
+    font-size: 13px;
+    text-align: left;
+}
+
+.insp-sugg-row:hover,
+.insp-sugg-row:focus-visible {
+    background: var(--insp-hover);
+}
+
+.insp-sugg-source {
+    font-weight: 600;
+    color: var(--insp-text);
+}
+
+.insp-sugg-status {
+    display: flex;
+    flex-direction: column;
+}
+
+.insp-sugg-earlier {
+    color: var(--insp-muted-2);
+}
