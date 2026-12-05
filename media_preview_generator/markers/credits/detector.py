@@ -598,14 +598,16 @@ def _uncovered(start_s: float, stop_s: float, sections: Sequence[Section]) -> li
 
 
 def _joined(sections: Sequence[Section], added: Sequence[Section]) -> list[Section]:
-    """``sections`` (time order) with each added part joined to a section it touches (within ``JOIN_GAP_S``)."""
+    """``sections`` (time order) with each added part joined to a section less than ``SCENE_MIN_S`` from it: a shorter
+    gap is a cut or a blank between cards, not a scene (no two frame-checked credits sections of the truth sets are
+    closer than 12 s; Turning Red, Bound by Honor and Incantation were split at 4-9 s gaps Plex covers)."""
     joined: list[Section] = []
     for section in sections:
         before = joined[-1] if joined else None
         if (
             before is not None
             and before.end_s is not None
-            and section.start_s - before.end_s <= JOIN_GAP_S
+            and section.start_s - before.end_s < SCENE_MIN_S
             and (before in added or section in added)
         ):
             words = tuple(dict.fromkeys((*before.words, *section.words)))[:SECTION_WORDS]

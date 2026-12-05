@@ -607,7 +607,7 @@ class TestServerSections:
         cast = ["Russian Soldier", "JORG ELLMER", "Agent 47", "RUPERT FRIEND"]
         fake = Fake(video_of(), spoken((704, 760, cast)))
         monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
-        found = CreditsTextResult(640.0, 700.0, (), (), (), sections=(detector.Section(640.0, 700.0, ("cast",)),))
+        found = CreditsTextResult(640.0, 690.0, (), (), (), sections=(detector.Section(640.0, 690.0, ("cast",)),))
         result = detector._proven_server_sections(
             "/media/Movie.mkv", found, [(630.0, 760.0)], decode=decode_arguments(), read_text=lambda planes: [],
             show=lambda text: None, earliest_start_s=None,
@@ -615,6 +615,22 @@ class TestServerSections:
 
         (_, cast_section) = result.sections
         assert 703.0 <= cast_section.start_s <= 706.0 and cast_section.end_s == 760.0
+
+    @pytest.mark.parametrize(("gap_s", "sections"), [(6.0, 1), (12.0, 2)])
+    def test_a_proven_part_closer_than_a_scene_joins_the_section_before(
+        self, monkeypatch: pytest.MonkeyPatch, gap_s: float, sections: int
+    ) -> None:
+        # Turning Red: the roll's section ends, a blank, then the server's section goes on with more credits.
+        fake = Fake(video_of(), spoken((600 + gap_s, 660, DARK_ROLE)))
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(540.0, 600.0, (), (), (), sections=(detector.Section(540.0, 600.0, ("cast",)),))
+        result = detector._proven_server_sections(
+            "/media/Movie.mkv", found, [(540.0, 660.0)], decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=None,
+        )  # fmt: skip
+
+        assert len(result.sections) == sections
+        assert result.sections[0].start_s == 540.0 and result.sections[-1].end_s == 660.0
 
     def test_running_out_of_time_keeps_what_was_proven_and_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = Fake(video_of(), spoken((600, 660, DARK_ROLE)))
