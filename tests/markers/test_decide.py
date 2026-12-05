@@ -2300,11 +2300,11 @@ def _ref_decide_type(mtype, cands, x):
             if abs(_ref_marker_value(marker) - _ref_marker_value(result)) > tol:
                 against.append((members, marker))
         if against:
-            # Rule 3 for credits: sets that each hold credit text and a non-server source of another group decide,
-            # at credit text's start, as rule 4 would decide them.
+            # Rule 3 for credits: sets that each hold credit text and a source of another group (a server's own
+            # marker included) decide, at credit text's start, as rule 4 would decide them.
             paired = credits_chapter and all(
                 any(c.source is S.CREDITS_TEXT for c in members)
-                and any(c.source not in _REF_SERVER and _ref_group(c) != "credits_text" for c in members)
+                and any(_ref_group(c) != "credits_text" for c in members)
                 for members, _ in against
             )
             if paired:
@@ -4363,7 +4363,7 @@ class TestSkipDbAgainstACreditsChapter:
     40-70 s after the credits do; SkipDB (and Plex's marker, made for an earlier file) say so within 2 s. One source
     never overrides a chapter, but SkipDB's times are this file's (its duration matches), so its disagreement has credit
     text read the file's frames: until it answers nothing is decided for the credits; credit text agreeing with SkipDB (or
-    another source that isn't a server's marker) outvotes the chapter, with credit text's start; agreeing with the
+    another source, Plex's own marker included) outvotes the chapter, with credit text's start; agreeing with the
     chapter, the chapter stands."""
 
     DUR = 1_638_304  # Somebody Somewhere S03E05
@@ -4445,14 +4445,10 @@ class TestSkipDbAgainstACreditsChapter:
             T.CREDITS, 1_565_000, 1_638_272, ("skipdb", "credits_text", "server_markers")
         )
 
-    def test_credit_text_with_only_a_server_marker_still_leaves_the_chapter_undecided(self):
+    def test_credit_text_agreeing_with_plexs_own_marker_outvotes_the_chapter(self):
         d = self._decide([self.CHAPTER, self.PLEX, credits(S.CREDITS_TEXT, 1_560_000)])
-        assert (d.status, next(iter(d.markers), None), d.reason) == (
-            DecisionStatus.NO_EVIDENCE,
-            None,
-            "chapters contradicted by agreeing sources: credits_text, server_markers",
-        )
-        assert d.proposed == Marker(T.CREDITS, 1_620_243, 1_638_304, ("chapters",))
+        assert (d.status, d.reason) == (DecisionStatus.DECIDED, _text_wins("credits_text, server_markers"))
+        assert (d.markers[0].start_ms, set(d.markers[0].decided_by)) == (1_560_000, {"credits_text", "server_markers"})
 
     def test_an_intro_chapter_skipdb_contradicts_still_decides(self):
         cands = [intro(S.CHAPTERS, 60_000, 90_000), intro(S.SKIPDB, 150_000, 200_000)]

@@ -381,13 +381,16 @@ class TestWithChapters:
             decided_by,
         )
 
-    def test_text_and_a_servers_marker_agreeing_against_the_chapter_leave_it_undecided(self):
-        # The text is 60 s off the chapter, so it doesn't confirm it; and only text plus an independent non-server
-        # answer may outvote a chapter (rule 3), which a server's marker isn't.
+    def test_text_and_a_servers_marker_agreeing_against_the_chapter_outvote_it_at_the_text_start(self):
+        # A chapter starting on the closing scene, 60 s before the roll: the file's frames and the server's own reading
+        # of them agree, so they outvote it (rule 3) instead of leaving the file without credits.
         d = credits([chapter(5_640_000), text(5_700_000), plex(5_703_000)])[T.CREDITS]
-        assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
-        assert d.reason == "chapters contradicted by agreeing sources: credits_text, server_markers"
-        assert (d.proposed.start_ms, d.proposed.end_ms, d.proposed.decided_by) == (5_640_000, MOVIE_MS, ("chapters",))
+        assert (d.status, d.reason) == (
+            DecisionStatus.DECIDED,
+            "credit text and agreeing sources contradict the chapters: credits_text, server_markers",
+        )
+        assert (d.markers[0].start_ms, d.markers[0].end_ms) == (5_700_000, MOVIE_MS)
+        assert set(d.markers[0].decided_by) == {"credits_text", "server_markers"}
 
     def test_text_and_skipdb_agreeing_against_the_chapter_outvote_it_at_the_text_start(self):
         # Rule 3 (Somebody Somewhere S03: HMAX chapters 40-70 s late): the file's own frames and an
