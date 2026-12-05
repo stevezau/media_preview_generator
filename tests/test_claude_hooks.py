@@ -1,0 +1,497 @@
+"""The Claude Code hooks in .claude/hooks/, driven as subprocesses with hand-built hook JSON."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+HOOKS = REPO / ".claude" / "hooks"
+
+BIN_DIR = str(Path(sys.executable).parent)
+RUFF = shutil.which("ruff", path=os.pathsep.join([BIN_DIR, os.environ.get("PATH", "")]))
+needs_ruff = pytest.mark.skipif(RUFF is None, reason="ruff is not installed")
+
+
+def run_hook(name: str, payload: dict, project: Path, tmp: Path, **env_extra: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "MPG_STOP_GATE")) and k != "PYTHONPATH"}
+    env["PATH"] = os.pathsep.join([BIN_DIR, env.get("PATH", "")])
+    env["CLAUDE_PROJECT_DIR"] = str(project)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    (tmp / "tmp").mkdir(exist_ok=True)
+    env["TMPDIR"] = str(tmp / "tmp")
+    env.update(env_extra)
+    return subprocess.run(
+        [sys.executable, str(HOOKS / f"{name}.py")],
+        input=json.dumps(payload),
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=project,
+        timeout=120,
+    )
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    return root
+
+
+class TestRuffAfterEdit:
+    def edit_payload(self, file: Path) -> dict:
+        return {"tool_name": "Edit", "tool_input": {"file_path": str(file)}}
+
+    @needs_ruff
+    def test_a_badly_formatted_file_is_formatted_and_the_hook_exits_zero(self, project, tmp_path):
+        file = project / "mod.py"
+        file.write_text("x   =  {'a':1}\n")
+
+        result = run_hook("ruff_after_edit", self.edit_payload(file), project, tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert file.read_text() == 'x = {"a": 1}\n'
+
+    @needs_ruff
+    def test_a_lint_error_ruff_cannot_fix_is_reported_with_exit_two(self, project, tmp_path):
+        file = project / "mod.py"
+        file.write_text("x = undefined_name\n")
+
+        result = run_hook("ruff_after_edit", self.edit_payload(file), project, tmp_path)
+
+        assert result.returncode == 2
+        assert "F821" in result.stderr
+
+    @needs_ruff
+    def test_an_unused_import_stays_in_the_file(self, project, tmp_path):
+        file = project / "mod.py"
+        file.write_text("import os\n\nx = 1\n")
+
+        done = run_hook("ruff_after_edit", self.edit_payload(file), project, tmp_path)
+
+        assert "import os" in file.read_text()
+        assert done.returncode == 0
+
+    @needs_ruff
+    def test_a_noqa_for_an_ignored_rule_survives_the_fix(self, project, tmp_path):
+        # The hook ignores F401, so RUF100 would call this noqa unused and delete it on every edit.
+        (project / "pyproject.toml").write_text('[tool.ruff.lint]\nextend-select = ["RUF100"]\n')
+        file = project / "mod.py"
+        file.write_text("import os  # noqa: F401\n\nx = 1\n")
+
+        done = run_hook("ruff_after_edit", self.edit_payload(file), project, tmp_path)
+
+        assert "# noqa: F401" in file.read_text()
+        assert done.returncode == 0
+
+    @needs_ruff
+    def test_a_python_file_outside_the_repo_is_left_alone(self, project, tmp_path):
+        file = tmp_path / "elsewhere.py"
+        file.write_text("x   =  1\n")
+
+        result = run_hook("ruff_after_edit", self.edit_payload(file), project, tmp_path)
+
+        assert result.returncode == 0
+        assert file.read_text() == "x   =  1\n"
+
+    def test_a_markdown_file_is_ignored(self, project, tmp_path):
+        file = project / "notes.md"
+        file.write_text("x   =  1\n")
+
+        result = run_hook("ruff_after_edit", self.edit_payload(file), project, tmp_path)
+
+        assert result.returncode == 0
+        assert result.stderr == ""
+        assert file.read_text() == "x   =  1\n"
+
+
+MODULE = "VALUE = 1\n"
+PASSING_TEST = "from media_preview_generator import mod\n\n\ndef test_value():\n    assert mod.VALUE == 1\n"
+FAILING_TEST = "from media_preview_generator import mod\n\n\ndef test_value():\n    assert mod.VALUE == 2\n"
+GATE_ENV = {
+    # The passing and failing test files are the same size, so a rewrite within the same second left a .pyc
+    # that still looked current and the old test ran (1 in 3 runs flaked).
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "MPG_STOP_GATE_PYTEST_ARGS": "-p no:xdist",
+    "PYTEST_XDIST_AUTO_NUM_WORKERS": "0",
+    "MPG_STOP_GATE_BUSY_WAIT_S": "0",
+}
+
+
+class TestStopGate:
+    @pytest.fixture
+    def repo(self, project: Path) -> Path:
+        (project / "media_preview_generator").mkdir()
+        (project / "media_preview_generator" / "__init__.py").write_text("")
+        (project / "media_preview_generator" / "mod.py").write_text(MODULE)
+        (project / "tests").mkdir(parents=True)
+        (project / "conftest.py").write_text("")
+        (project / "tests" / "test_mod.py").write_text(PASSING_TEST)
+        return project
+
+    def transcript(self, tmp_path: Path, *edited: Path) -> Path:
+        lines = [{"type": "user", "message": {"role": "user", "content": "hi"}}]
+        for file in edited:
+            block = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(file)}}
+            lines.append({"type": "assistant", "message": {"role": "assistant", "content": [block]}})
+        path = tmp_path / "transcript.jsonl"
+        path.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+        return path
+
+    def stop(self, repo: Path, tmp_path: Path, *edited: Path, **env: str):
+        payload = {
+            "session_id": "s1",
+            "transcript_path": str(self.transcript(tmp_path, *edited)),
+            "hook_event_name": "Stop",
+            "stop_hook_active": False,
+        }
+        return run_hook("stop_gate", payload, repo, tmp_path, **{**GATE_ENV, **env})
+
+    def subagent_stop(self, repo: Path, tmp_path: Path, *edited: Path):
+        agent_transcript = self.transcript(tmp_path, *edited).rename(tmp_path / "agent.jsonl")
+        payload = {
+            "session_id": "s1",
+            "agent_id": "a1",
+            "agent_type": "implementer",
+            "transcript_path": str(self.transcript(tmp_path)),
+            "agent_transcript_path": str(agent_transcript),
+            "hook_event_name": "SubagentStop",
+            "stop_hook_active": False,
+        }
+        return run_hook("stop_gate", payload, repo, tmp_path, **GATE_ENV)
+
+    def test_a_subagent_is_gated_on_its_own_edits(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+
+        result = self.subagent_stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
+
+        assert result.returncode == 2
+        assert "pytest failed" in result.stderr
+
+    def test_a_subagent_without_python_edits_stops_at_once(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+
+        assert self.subagent_stop(repo, tmp_path).returncode == 0
+
+    def test_a_session_without_python_edits_exits_zero_at_once(self, repo, tmp_path):
+        result = self.stop(repo, tmp_path)
+
+        assert result.returncode == 0
+        assert result.stderr == ""
+
+    def test_a_failing_mapped_test_blocks_the_stop(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
+
+        assert result.returncode == 2
+        assert "pytest failed" in result.stderr
+        assert "test_value" in result.stderr
+
+    def test_a_passing_test_lets_the_stop_through(self, repo, tmp_path):
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
+
+        assert result.returncode == 0, result.stderr
+
+    def test_a_passing_scoped_run_is_not_failed_by_the_coverage_floor(self, repo, tmp_path):
+        """The real pyproject measures coverage on every run and fails one under 70%, which a scoped run
+        never reaches: every stop after a Python edit was blocked with all of its tests passing."""
+        (repo / "pyproject.toml").write_text(
+            '[tool.pytest.ini_options]\naddopts = "--cov=media_preview_generator"\n\n[tool.coverage.report]\nfail_under = 70\n'
+        )
+        (repo / "media_preview_generator" / "untested.py").write_text("".join(f"V{n} = {n}\n" for n in range(40)))
+
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
+
+        assert result.returncode == 0, result.stderr
+
+    def test_an_edited_test_file_is_run_directly(self, repo, tmp_path):
+        test_file = repo / "tests" / "test_mod.py"
+        test_file.write_text(FAILING_TEST)
+
+        result = self.stop(repo, tmp_path, test_file)
+
+        assert result.returncode == 2
+
+    def test_the_gate_gives_up_after_three_blocks(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+        edited = repo / "media_preview_generator" / "mod.py"
+
+        codes = [self.stop(repo, tmp_path, edited).returncode for _ in range(3)]
+        fourth = self.stop(repo, tmp_path, edited)
+
+        assert codes == [2, 2, 2]
+        assert fourth.returncode == 0
+        assert "gave up" in fourth.stderr
+
+    @needs_ruff
+    def test_the_next_turn_is_gated_again_after_the_gate_gives_up(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+        edited = repo / "media_preview_generator" / "mod.py"
+        for _ in range(4):
+            self.stop(repo, tmp_path, edited)
+
+        assert self.stop(repo, tmp_path, edited).returncode == 2
+
+    def test_a_passing_run_resets_the_block_count(self, repo, tmp_path):
+        test_file = repo / "tests" / "test_mod.py"
+        edited = repo / "media_preview_generator" / "mod.py"
+        test_file.write_text(FAILING_TEST)
+        for _ in range(2):
+            assert self.stop(repo, tmp_path, edited).returncode == 2
+        test_file.write_text(PASSING_TEST)
+        assert self.stop(repo, tmp_path, edited).returncode == 0
+        test_file.write_text(FAILING_TEST)
+
+        codes = [self.stop(repo, tmp_path, edited).returncode for _ in range(3)]
+
+        assert codes == [2, 2, 2]
+
+    def test_the_opt_out_variable_skips_every_check(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py", MPG_STOP_GATE="0")
+
+        assert result.returncode == 0
+
+    @pytest.mark.skipif(shutil.which("pgrep") is None, reason="pgrep is not installed")
+    def test_another_running_pytest_blocks_without_running_tests(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "pytest"], cwd=repo)
+        try:
+            result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+
+        assert result.returncode == 2
+        assert "Another pytest is running" in result.stderr
+        assert "pytest failed" not in result.stderr
+
+    @pytest.mark.skipif(shutil.which("pgrep") is None, reason="pgrep is not installed")
+    def test_a_pytest_that_never_finishes_cannot_trap_the_session(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+        edited = repo / "media_preview_generator" / "mod.py"
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "pytest"], cwd=repo)
+        try:
+            codes = [self.stop(repo, tmp_path, edited).returncode for _ in range(3)]
+            fourth = self.stop(repo, tmp_path, edited)
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+
+        assert codes == [2, 2, 2]
+        assert fourth.returncode == 0
+        assert "gave up" in fourth.stderr
+
+    @pytest.mark.skipif(shutil.which("pgrep") is None, reason="pgrep is not installed")
+    def test_the_gate_waits_for_another_pytest_then_runs_the_tests(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+        sleeper = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)", "pytest"], cwd=repo)
+        try:
+            result = self.stop(
+                repo, tmp_path, repo / "media_preview_generator" / "mod.py", MPG_STOP_GATE_BUSY_WAIT_S="30"
+            )
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+
+        assert result.returncode == 2
+        assert "pytest failed" in result.stderr
+
+    def test_a_module_in_an_area_folder_runs_the_area_tests(self, repo, tmp_path):
+        (repo / "media_preview_generator" / "area").mkdir()
+        (repo / "media_preview_generator" / "area" / "thing.py").write_text("VALUE = 1\n")
+        (repo / "tests" / "area").mkdir()
+        (repo / "tests" / "area" / "test_thing.py").write_text("def test_it():\n    assert False\n")
+
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "area" / "thing.py")
+
+        assert result.returncode == 2
+        assert "pytest failed" in result.stderr
+
+    def test_a_module_named_in_a_suffixed_test_file_runs_it(self, repo, tmp_path):
+        (repo / "tests" / "test_mod_extra.py").write_text(FAILING_TEST)
+
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
+
+        assert result.returncode == 2
+        assert "pytest failed" in result.stderr
+
+    def test_a_module_without_tests_passes_on_ruff_alone(self, repo, tmp_path):
+        (repo / "media_preview_generator" / "lonely.py").write_text("VALUE = 1\n")
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "lonely.py")
+
+        assert result.returncode == 0, result.stderr
+
+    def test_an_edited_e2e_test_is_not_run(self, repo, tmp_path):
+        (repo / "tests" / "e2e").mkdir()
+        e2e = repo / "tests" / "e2e" / "test_page.py"
+        e2e.write_text("import pytest\n\n\n@pytest.mark.e2e\ndef test_page():\n    assert False\n")
+
+        result = self.stop(repo, tmp_path, e2e)
+
+        assert result.returncode == 0, result.stderr
+
+    @needs_ruff
+    def test_a_ruff_failure_blocks_the_stop(self, repo, tmp_path):
+        (repo / "media_preview_generator" / "mod.py").write_text("VALUE   = 1\n")
+
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
+
+        assert result.returncode == 2
+        assert "ruff format --check failed" in result.stderr
+
+
+REVIEW_ENV = {**GATE_ENV, "MPG_REQUIRE_REVIEWERS": "1", "MPG_STOP_GATE_BASE": "dev"}
+
+
+class TestStopGateReviewers:
+    """On GitHub (MPG_REQUIRE_REVIEWERS=1) a run may not finish a code change its reviewers never saw."""
+
+    @pytest.fixture
+    def repo(self, project: Path) -> Path:
+        def git(*args: str) -> None:
+            subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
+
+        git("init", "-q", "-b", "dev")
+        git("config", "user.email", "t@example.com")
+        git("config", "user.name", "t")
+        (project / "README.md").write_text("base\n")
+        git("add", ".")
+        git("commit", "-qm", "base")
+        git("switch", "-qc", "agent/issue-1")
+        return project
+
+    def commit(self, repo: Path, relative: str, text: str) -> None:
+        path = repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        subprocess.run(["git", "add", relative], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "change"], cwd=repo, check=True)
+
+    def stop(self, repo: Path, tmp_path: Path, *agents: str, env: dict[str, str] | None = None):
+        lines = [{"type": "user", "message": {"role": "user", "content": "go"}}]
+        for agent in agents:
+            block = {"type": "tool_use", "name": "Agent", "input": {"description": "review", "subagent_type": agent}}
+            lines.append({"type": "assistant", "message": {"role": "assistant", "content": [block]}})
+        transcript = tmp_path / "transcript.jsonl"
+        transcript.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+        payload = {"session_id": "r1", "transcript_path": str(transcript), "hook_event_name": "Stop"}
+        return run_hook("stop_gate", payload, repo, tmp_path, **(env or REVIEW_ENV))
+
+    def test_a_publisher_change_without_reviewers_blocks(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
+
+        result = self.stop(repo, tmp_path)
+
+        assert result.returncode == 2
+        assert "test-lens" in result.stderr
+        assert "library-lens" in result.stderr
+        assert "docs-lens" not in result.stderr
+
+    def test_a_publisher_change_with_its_reviewers_stops(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
+
+        assert self.stop(repo, tmp_path, "test-lens", "library-lens").returncode == 0
+
+    def test_a_change_outside_the_library_paths_does_not_need_library_lens(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/jobs/x.py", "X = 1\n")
+
+        blocked = self.stop(repo, tmp_path)
+
+        assert blocked.returncode == 2
+        assert "test-lens" in blocked.stderr
+        assert "library-lens" not in blocked.stderr
+        assert self.stop(repo, tmp_path, "test-lens").returncode == 0
+
+    def test_a_template_change_needs_docs_lens(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/web/templates/x.html", "words\n")
+
+        blocked = self.stop(repo, tmp_path)
+
+        assert blocked.returncode == 2
+        assert "docs-lens" in blocked.stderr
+        assert "test-lens" not in blocked.stderr
+
+    def test_a_docs_change_needs_only_docs_lens(self, repo, tmp_path):
+        self.commit(repo, "docs/guide.md", "words\n")
+
+        blocked = self.stop(repo, tmp_path)
+
+        assert blocked.returncode == 2
+        assert "docs-lens" in blocked.stderr
+        assert "test-lens" not in blocked.stderr
+        assert self.stop(repo, tmp_path, "docs-lens").returncode == 0
+
+    def test_a_run_with_no_changes_stops(self, repo, tmp_path):
+        assert self.stop(repo, tmp_path).returncode == 0
+
+    def test_without_the_switch_nothing_is_required(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
+
+        assert self.stop(repo, tmp_path, env=GATE_ENV).returncode == 0
+
+
+class TestPytestSerialize:
+    """A pytest run is refused only while another pytest process works in the same repo."""
+
+    PAYLOAD = json.dumps({"tool_name": "Bash", "tool_input": {"command": "pytest tests/test_x.py"}})
+
+    def _hook(self, project: Path) -> str:
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project), "PYTHONDONTWRITEBYTECODE": "1"}
+        done = subprocess.run(
+            ["bash", str(HOOKS / "pytest-serialize.sh")],
+            input=self.PAYLOAD,
+            capture_output=True,
+            text=True,
+            env=env,
+            cwd=project,
+            timeout=30,
+        )
+        return done.stdout
+
+    def _start(self, project: Path, argv: list[str]) -> subprocess.Popen[bytes]:
+        return subprocess.Popen(argv, cwd=project)
+
+    def test_a_python_pytest_in_the_repo_blocks(self, project: Path) -> None:
+        proc = self._start(project, [sys.executable, "-c", "import time; time.sleep(30)", "pytest"])
+        try:
+            assert '"deny"' in self._hook(project)
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_a_non_python_process_naming_pytest_does_not_block(self, project: Path) -> None:
+        # The Claude CLI on GitHub carries `--allowedTools "Bash(pytest *)"` in its argv; it is not a test run.
+        # `; :` stops bash from exec'ing into sleep, which would drop that argv.
+        proc = self._start(project, ["bash", "-c", "sleep 30; :", "claude", "--allowedTools", "Bash(pytest *)"])
+        try:
+            assert self._hook(project) == ""
+        finally:
+            proc.kill()
+            proc.wait()
+
+    def test_a_pytest_in_another_repo_does_not_block(self, project: Path, tmp_path: Path) -> None:
+        other = tmp_path / "other"
+        other.mkdir()
+        proc = self._start(other, [sys.executable, "-c", "import time; time.sleep(30)", "pytest"])
+        try:
+            assert self._hook(project) == ""
+        finally:
+            proc.kill()
+            proc.wait()
+
+
+def test_every_hook_script_compiles():
+    for script in HOOKS.glob("*.py"):
+        compile(script.read_text(), str(script), "exec")
