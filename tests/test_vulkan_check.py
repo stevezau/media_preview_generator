@@ -375,6 +375,27 @@ class TestCacheAndLogs:
         monkeypatch.setattr(vc, "get_vulkan_checks", boom)
         vc.log_vulkan_warnings([INTEL])
 
+    def test_a_failing_dolby_vision_path_line_still_logs_the_vulkan_warnings(self, monkeypatch):
+        from media_preview_generator.gpu import ffmpeg_capabilities
+
+        def boom(gpus):
+            raise RuntimeError("probe broke")
+
+        monkeypatch.setattr(ffmpeg_capabilities, "log_nvidia_dv5_path", boom)
+        monkeypatch.setattr(ffmpeg_capabilities, "dv5_uses_cuda", lambda gpu_type: False)
+        failing = vc.VulkanCheck(False, "x", "Title", "Why.", "Fix.")
+        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus, diag=None: [failing])
+        messages = []
+        sink = logger.add(lambda m: messages.append((m.record["level"].name, m.record["message"])), level="DEBUG")
+        try:
+            vc.log_vulkan_warnings([AMD])
+        finally:
+            logger.remove(sink)
+        assert ("DEBUG", "Couldn't check which Dolby Vision path NVIDIA takes: probe broke") in messages
+        warnings = [m for level, m in messages if level == "WARNING"]
+        assert len(warnings) == 1
+        assert warnings[0].startswith("Vulkan: AMD Radeon RX 6600")
+
 
 class TestLoaderLine:
     def test_last_matching_line_or_none(self):

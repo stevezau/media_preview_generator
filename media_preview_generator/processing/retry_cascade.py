@@ -13,7 +13,9 @@ The tiers (from first to last):
                        keyframe-only pass produced nothing.
 2. ``SW_LIBPLACEBO`` — fall back from hardware DV5 paths (Intel OpenCL
                        or VAAPI → Vulkan) to software decode + libplacebo
-                       when the hardware pipeline fails.
+                       when the hardware pipeline fails, or from NVIDIA's
+                       tonemap_cuda to NVIDIA's libplacebo chain when a
+                       hardware Vulkan device exists.
 3. ``DV_SAFE_FILTER`` — swap the zscale/tonemap/libplacebo chain for a
                         plain fps+scale chain on HDR/DV-specific errors.
 4. ``CPU_FALLBACK``   — raise :class:`CodecNotSupportedError` so the GPU
@@ -36,6 +38,7 @@ def classify_dv_safe_retry_reason(
     stderr_lines_all: list[str],
     *,
     use_libplacebo: bool,
+    tone_mapper: str = "libplacebo",
 ) -> str | None:
     """Decide whether to retry with the DV-safe fps+scale filter chain.
 
@@ -44,14 +47,17 @@ def classify_dv_safe_retry_reason(
 
     * Dolby Vision RPU parsing error (detected via stderr signature).
     * zscale colorspace-conversion error (same).
-    * Catch-all ``libplacebo`` failure when libplacebo was active and
-      neither of the above matched — this covers Vulkan init failures,
-      driver issues, etc., where swapping to the simple fps+scale
-      chain lets us still produce usable thumbnails.
+    * Catch-all tone-mapper failure when a DV5 GPU tone mapper was
+      active and neither of the above matched — this covers Vulkan init
+      failures, driver issues, etc., where swapping to the simple
+      fps+scale chain lets us still produce usable thumbnails.
 
     Args:
         stderr_lines_all: Combined stderr from every attempt so far.
-        use_libplacebo: Whether the previous pass used libplacebo.
+        use_libplacebo: Whether the previous pass used a DV5 GPU tone
+            mapper (libplacebo, OpenCL or CUDA).
+        tone_mapper: The tone mapper the last DV5 pass ran, named in the
+            catch-all reason (``"CUDA"`` after a tonemap_cuda run).
 
     Returns:
         A human-readable reason string when the DV-safe retry should
@@ -65,7 +71,7 @@ def classify_dv_safe_retry_reason(
     if is_zscale:
         return "zscale colorspace conversion error"
     if is_libplacebo_fail:
-        return "libplacebo tone mapping error"
+        return f"{tone_mapper} tone mapping error"
     return None
 
 

@@ -50,7 +50,8 @@ def _gpu_entry(raw: object) -> dict[str, Any]:
 
 
 def _vulkan_checks(gpus: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
-    """Each GPU's Vulkan check (``VulkanCheck.to_dict()``) from this node's own probe, None where unknown.
+    """Each GPU's Vulkan check (``VulkanCheck.to_dict()``, plus ``dv5_uses_cuda`` from this node's FFmpeg) from this
+    node's own probe, None where unknown.
 
     Never raises: the check is a detail on the GPU list, which must still answer.
     """
@@ -61,7 +62,12 @@ def _vulkan_checks(gpus: list[dict[str, Any]]) -> list[dict[str, Any] | None]:
     except Exception as exc:  # noqa: BLE001 - see docstring
         logger.debug("Couldn't check why Vulkan is unavailable on this node: {}", exc)
         return [None] * len(gpus)
-    return [check.to_dict() if check else None for check in checks]
+    from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
+
+    return [
+        {**check.to_dict(), "dv5_uses_cuda": dv5_uses_cuda(gpu.get("type"))} if check else None
+        for gpu, check in zip(gpus, checks, strict=True)
+    ]
 
 
 def _credit_text(gpu_type: str, device: str) -> dict[str, Any] | None:

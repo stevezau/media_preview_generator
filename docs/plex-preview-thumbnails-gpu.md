@@ -31,7 +31,7 @@ Media Preview Generator decodes each video with FFmpeg on the GPU and writes the
 
 Pass the GPU through to the container:
 
-- NVIDIA: `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES=all`. Use `all`, not `compute,video,utility`: Dolby Vision Profile 5 thumbnails need the `graphics` capability that `all` includes ([HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md)).
+- NVIDIA: `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES=all`. Use `all`: it includes the `graphics` capability that Dolby Vision Profile 5 falls back on ([HDR and Dolby Vision thumbnails](hdr-dolby-vision-thumbnails.md)).
 - Intel or AMD: `--device /dev/dri`.
 
 The full `docker run` and Compose files, Unraid, `/dev/dri` permissions, and what works on Windows, macOS and with no GPU are in [Getting started](getting-started.md#gpu-acceleration). A GPU in another machine joins as a [worker node](remote-nodes.md). You can also run the whole app there, if it can reach Plex over the network and has the Plex config folder mounted read-write.

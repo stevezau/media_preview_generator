@@ -589,8 +589,8 @@ def _detect_linux_gpus() -> list[tuple[str, str, dict]]:
                         "This GPU is not used and the CPU is used instead. Fix: "
                         "start the container with the NVIDIA runtime (docker run --gpus all, or the NVIDIA Container "
                         "Toolkit runtime). "
-                        "Set NVIDIA_DRIVER_CAPABILITIES=all (the 'graphics' capability is also needed for Dolby Vision "
-                        "profile 5 thumbnails). "
+                        "Set NVIDIA_DRIVER_CAPABILITIES=all (its 'graphics' capability adds the Vulkan driver that "
+                        "credits text and Dolby Vision profile 5 can use). "
                         "Then run nvidia-smi inside the container. If it fails, the toolkit isn't set up.",
                         idx,
                         g["name"],

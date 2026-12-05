@@ -247,7 +247,7 @@ Add these to the Step 1 command:
   -e NVIDIA_DRIVER_CAPABILITIES=all \
 ```
 
-Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. Without it, Dolby Vision Profile 5 thumbnails come out green and purple. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md#the-one-setup-step-nvidia-and-dolby-vision-profile-5).
+Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. It gives the container NVIDIA's Vulkan driver, which Dolby Vision Profile 5 falls back on. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md#nvidia-and-dolby-vision-profile-5).
 
 Use `--gpus all` or the NVIDIA runtime (`runtime: nvidia` in Compose). Passing `/dev/nvidia*` as devices gives the container the GPU but not the driver, so the GPU isn't detected and the log warns that the NVIDIA driver isn't in the container.
 
@@ -286,7 +286,7 @@ The host needs its VAAPI drivers (Mesa). The container finds the GPU's device gr
 2. A current NVIDIA Windows driver with WSL2 GPU support.
 3. An up-to-date WSL2 kernel. Run `wsl --update`.
 
-Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). Don't add `--device /dev/dri:/dev/dri` on Windows. Under WSL2 it isn't a real GPU. Check **Settings → Processing options → GPU device tuning**: your card should be listed with CUDA acceleration. WSL2 GPU detection is less reliable than on a Linux host. If GPU jobs misbehave, run the container on a Linux host. Dolby Vision Profile 5 needs [an extra Vulkan driver](hdr-dolby-vision-thumbnails.md#nvidia-on-windows-wsl2) on Windows.
+Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](#nvidia-gpu). Don't add `--device /dev/dri:/dev/dri` on Windows. Under WSL2 it isn't a real GPU. Check **Settings → Processing options → GPU device tuning**: your card should be listed with CUDA acceleration. WSL2 GPU detection is less reliable than on a Linux host. If GPU jobs misbehave, run the container on a Linux host. Dolby Vision Profile 5 is tone-mapped with CUDA there ([NVIDIA on Windows](hdr-dolby-vision-thumbnails.md#nvidia-on-windows-wsl2)).
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](remote-nodes.md) on a Linux machine with the GPU.
 

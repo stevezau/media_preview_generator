@@ -69,7 +69,12 @@ def gpus_with_vulkan(gpus: list[dict]) -> list[dict]:
             exc,
         )
         checks = [None] * len(gpus)
-    return [{**gpu, "vulkan": check.to_dict() if check else None} for gpu, check in zip(gpus, checks, strict=True)]
+    from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
+
+    return [
+        {**gpu, "vulkan": {**check.to_dict(), "dv5_uses_cuda": dv5_uses_cuda(gpu.get("type"))} if check else None}
+        for gpu, check in zip(gpus, checks, strict=True)
+    ]
 
 
 def _in_icd_regression_range(driver_version: str) -> bool:
@@ -356,6 +361,15 @@ def _get_vulkan_info() -> dict:
             exc,
         )
         gpus = []
+
+    from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
+
+    if gpus and all(dv5_uses_cuda(g.get("type")) for g in gpus):
+        # Every GPU is NVIDIA and tone-maps Profile 5 with tonemap_cuda: Vulkan is only its retry, so there is no
+        # Dolby Vision warning to give. The per-GPU check still says why Vulkan is missing (credits text).
+        _loader_rejected_logged = False
+        logger.debug("Vulkan warning: device={!r} is software, but NVIDIA tone-maps DV5 with CUDA; no warning.", device)
+        return result
 
     vendors = {g["type"] for g in gpus if g.get("type")}
     has_nvidia = "NVIDIA" in vendors
