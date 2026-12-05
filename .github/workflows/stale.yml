@@ -1,0 +1,44 @@
+name: Stale
+
+# Closes issues where the bot asked the author for details and nobody answered: a nudge after 14 days, closed 7
+# days later. Only `waiting response` issues are touched; the author's reply removes that label
+# (scripts/issue_bot.py). No model runs here.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+      - id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23liGtQRaD8nQ6uMRn # stevezau-bot, the owner's GitHub App, Issues access only
+          private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          permission-issues: write
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          repo-token: ${{ steps.bot.outputs.token }}
+          only-labels: waiting response
+          days-before-issue-stale: 14
+          days-before-issue-close: 7
+          days-before-pr-stale: -1
+          days-before-pr-close: -1
+          stale-issue-label: stale
+          stale-issue-message: >-
+            No reply for two weeks. This issue closes in a week unless someone comments.
+          close-issue-message: >-
+            Closing, since the details didn't arrive. Comment with them and it can be reopened.
+          close-issue-reason: not_planned

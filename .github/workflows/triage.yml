@@ -1,0 +1,257 @@
+name: Triage
+
+# The issue bot. Every write comes from scripts/issue_bot.py: allow-listed labels, duplicate numbers that exist,
+# and a reply that passed its filter (short, links only to this repo and its docs, no mentions, code blocks,
+# commands, HTML or token-like strings). Fixed text replaces a reply that fails.
+#
+# - A new issue: two calls to the Claude Code CLI, each with NO tools (`--tools=`), so the model can't read files,
+#   run commands or reach the network, and the job holds nothing it could reveal. The first classifies the issue
+#   and names repo files to read; scripts/issue_context.py reads them (tracked public files only) for the second,
+#   which writes the reply. The owner's issues get labels only. Past 2 issues from one account or 15 from
+#   non-owners in a day, no model runs at all. The CLI installs from a lockfile, in a step without the secret.
+# - A comment: no model. Someone other than the owner adds `needs reply`; the owner's comment clears it. The
+#   issue author's comment also clears `waiting response`.
+#   `.github/workflows/stale.yml` closes issues left in `waiting response`.
+# - A closed issue: no model. `needs reply` comes off, since the comment job skips closed issues.
+#
+# Runs on the maintainer's Claude subscription (secret CLAUDE_CODE_OAUTH_TOKEN, made with `claude setup-token`).
+# Without the secret, new issues only get `needs reply`.
+
+on:
+  issues:
+    types: [opened, closed]
+  issue_comment: # zizmor: ignore[dangerous-triggers] no model on comments; runs only the default branch script, writes labels from a fixed list
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: Issue number to triage as if it had just been opened
+        required: true
+      as_stranger:
+        description: "Test: treat the author as someone other than the owner (reply and needs reply)"
+        type: boolean
+        default: false
+
+permissions: {}
+
+# One run per issue at a time, so label moves land in order. A queued run reads the labels afresh.
+concurrency:
+  group: triage-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: false
+
+jobs:
+  classify:
+    if: github.event_name == 'workflow_dispatch' || github.event.action == 'opened'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      result: ${{ steps.answer.outputs.result }}
+    steps:
+      # The model job reaches only GitHub, npm (the locked CLI) and the Anthropic API.
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.anthropic.com:443
+            api.github.com:443
+            github.com:443
+            registry.npmjs.org:443
+      - id: secret
+        env:
+          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not set; skipping the model."; fi
+      - if: steps.secret.outputs.present == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - id: gather
+        if: steps.secret.outputs.present == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || inputs.issue }}
+          AS_STRANGER: ${{ inputs.as_stranger }}
+        run: |
+          set -euo pipefail
+          [[ "$NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::not an issue number"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/bot"
+          gh issue view "$NUMBER" -R "$REPO" --json title,body \
+            --jq '"Title: " + .title + "\n\n" + ((.body // "") | .[0:6000])' > "$RUNNER_TEMP/bot/issue.txt"
+          gh issue list -R "$REPO" --state all --limit 500 --json number,title,state \
+            --jq ".[] | select(.number != $NUMBER) | \"#\(.number) [\(.state | ascii_downcase)] \(.title[0:120])\"" \
+            > "$RUNNER_TEMP/bot/others.txt"
+          assoc=$(gh api "repos/$REPO/issues/$NUMBER" --jq .author_association)
+          author=$(gh api "repos/$REPO/issues/$NUMBER" --jq .user.login)
+          # Model calls spend the subscription, so cap them before the first one. The REST list is read live
+          # (search lags), and `since` filters on update time, a superset of issues opened in the last day.
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          gh api --paginate "repos/$REPO/issues?state=all&since=$since&per_page=100" \
+            --jq ".[] | select(.pull_request == null and .created_at >= \"$since\" and .author_association != \"OWNER\") | .user.login" \
+            > "$RUNNER_TEMP/bot/recent.txt"
+          by_author=$(grep -cxF -- "$author" "$RUNNER_TEMP/bot/recent.txt" || true)
+          by_anyone=$(wc -l < "$RUNNER_TEMP/bot/recent.txt")
+          if [ "$AS_STRANGER" = true ]; then assoc=NONE; fi
+          if [ "$assoc" = OWNER ]; then
+            echo "model=true" >> "$GITHUB_OUTPUT"
+          elif [ "$by_author" -le 2 ] && [ "$by_anyone" -le 15 ]; then
+            echo "model=true" >> "$GITHUB_OUTPUT"
+            echo "reply=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Rate limit: $by_author issues from this account, $by_anyone from non-owners in 24h. No model."
+          fi
+          python3 scripts/issue_context.py first "$RUNNER_TEMP/bot/issue.txt" "$RUNNER_TEMP/bot/others.txt" > "$RUNNER_TEMP/bot/first.txt"
+          python3 scripts/issue_context.py schema first > "$RUNNER_TEMP/bot/first.schema"
+          python3 scripts/issue_context.py schema second > "$RUNNER_TEMP/bot/second.schema"
+      - name: Install the Claude Code CLI (no secret in this step)
+        if: steps.gather.outputs.model == 'true'
+        # The lockfile pins every package by integrity hash. No dependency's install script runs; only the CLI's
+        # own installer, which fetches nothing (its platform binary is already a locked dependency).
+        run: |
+          set -euo pipefail
+          npm ci --prefix .github/issue-bot --ignore-scripts --no-audit --no-fund
+          node .github/issue-bot/node_modules/@anthropic-ai/claude-code/install.cjs
+          .github/issue-bot/node_modules/.bin/claude --version
+      - name: Classify and pick files (no tools)
+        if: steps.gather.outputs.model == 'true'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: |
+          set -euo pipefail
+          # An empty working directory, so no project settings, hooks or CLAUDE.md load.
+          cd "$(mktemp -d)"
+          "$GITHUB_WORKSPACE/.github/issue-bot/node_modules/.bin/claude" -p --model sonnet --max-turns 3 --tools= --strict-mcp-config --setting-sources "" \
+            --no-session-persistence --output-format json --json-schema "$(cat "$RUNNER_TEMP/bot/first.schema")" \
+            < "$RUNNER_TEMP/bot/first.txt" | jq -c '.structured_output // {}' > "$RUNNER_TEMP/bot/first.json"
+      - name: Write the reply (no tools)
+        if: steps.gather.outputs.reply == 'true'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: |
+          set -euo pipefail
+          python3 scripts/issue_context.py second "$RUNNER_TEMP/bot/issue.txt" "$RUNNER_TEMP/bot/first.json" > "$RUNNER_TEMP/bot/second.txt"
+          cd "$(mktemp -d)"
+          "$GITHUB_WORKSPACE/.github/issue-bot/node_modules/.bin/claude" -p --model sonnet --max-turns 3 --tools= --strict-mcp-config --setting-sources "" \
+            --no-session-persistence --output-format json --json-schema "$(cat "$RUNNER_TEMP/bot/second.schema")" \
+            < "$RUNNER_TEMP/bot/second.txt" | jq -c '.structured_output // {}' > "$RUNNER_TEMP/bot/second.json"
+      - id: answer
+        if: steps.gather.outputs.model == 'true'
+        run: |
+          set -euo pipefail
+          [ -s "$RUNNER_TEMP/bot/second.json" ] || echo '{}' > "$RUNNER_TEMP/bot/second.json"
+          # The reply is untrusted text: a random delimiter keeps it from ending the value early.
+          delim="EOF_$(openssl rand -hex 16)"
+          { echo "result<<$delim"; jq -c -s '.[0] + .[1]' "$RUNNER_TEMP/bot/first.json" "$RUNNER_TEMP/bot/second.json"; echo "$delim"; } \
+            >> "$GITHUB_OUTPUT"
+
+  apply:
+    needs: classify
+    # Also after a model failure: the issue still gets `needs reply`, just no labels.
+    if: >-
+      always() && (github.event_name == 'workflow_dispatch' || github.event.action == 'opened') &&
+      contains(fromJSON('["success","failure"]'), needs.classify.result)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+      - id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23liGtQRaD8nQ6uMRn # stevezau-bot, the owner's GitHub App, Issues access only
+          private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          permission-issues: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/issue_bot.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || inputs.issue }}
+          RESULT: ${{ needs.classify.outputs.result }}
+          AS_STRANGER: ${{ inputs.as_stranger }}
+        run: |
+          set -euo pipefail
+          [[ "$NUMBER" =~ ^[0-9]+$ ]] || exit 1
+          AUTHOR_ASSOCIATION=$(gh api "repos/$REPO/issues/$NUMBER" --jq .author_association)
+          if [ "$AS_STRANGER" = true ]; then AUTHOR_ASSOCIATION=NONE; fi
+          export AUTHOR_ASSOCIATION
+          python3 scripts/issue_bot.py new | tee -a "$GITHUB_STEP_SUMMARY"
+
+  comment:
+    if: >-
+      github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+      - id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23liGtQRaD8nQ6uMRn # stevezau-bot, the owner's GitHub App, Issues access only
+          private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          permission-issues: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/issue_bot.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          AUTHOR_ASSOCIATION: ${{ github.event.comment.author_association }}
+          ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+        run: python3 scripts/issue_bot.py comment
+
+  closed:
+    if: github.event_name == 'issues' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+      - id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: Iv23liGtQRaD8nQ6uMRn # stevezau-bot, the owner's GitHub App, Issues access only
+          private-key: ${{ secrets.TRIAGE_APP_PRIVATE_KEY }}
+          permission-issues: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/issue_bot.py
+          sparse-checkout-cone-mode: false
+      - env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: python3 scripts/issue_bot.py closed
