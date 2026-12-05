@@ -1,22 +1,22 @@
 ---
 title: HDR and Dolby Vision preview thumbnails for Plex, Jellyfin and Emby
 heading: HDR and Dolby Vision preview thumbnails without washed-out or green frames
-description: Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Dolby Vision Profile 5 needs a Vulkan GPU.
+description: Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Dolby Vision Profile 5 needs an NVIDIA GPU or a Vulkan GPU.
 ---
 
-Media Preview Generator tone-maps HDR to SDR automatically, so thumbnails come out in normal colour. The one thing to set up is Dolby Vision Profile 5 on NVIDIA, which needs `NVIDIA_DRIVER_CAPABILITIES=all` ([below](#the-one-setup-step-nvidia-and-dolby-vision-profile-5)). Nothing needs to be set per library.
+Media Preview Generator tone-maps HDR to SDR automatically, so thumbnails come out in normal colour. Nothing needs to be set per library. On NVIDIA, set `NVIDIA_DRIVER_CAPABILITIES=all` ([below](#nvidia-and-dolby-vision-profile-5)) so Dolby Vision Profile 5 has Vulkan to fall back on.
 
 - HDR10, HLG and HDR10+ are tone-mapped to SDR. The algorithm is set in **Settings → Processing options → Thumbnails → HDR tone mapping**. The default is `hable`. The others are `reinhard`, `mobius`, `clip`, `gamma` and `linear`.
 - Dolby Vision Profiles 7 and 8 carry an HDR10 layer, which is tone-mapped the same way.
-- Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU with a hardware Vulkan driver in the container. Intel, NVIDIA and AMD each have a supported path. More in [HDR & Dolby Vision](guides.md#hdr--dolby-vision).
+- Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU that reads its Dolby Vision metadata. NVIDIA does it with CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Otherwise NVIDIA, Intel and AMD need a hardware Vulkan driver in the container. More in [HDR & Dolby Vision](guides.md#hdr--dolby-vision).
 
 A Dolby Vision file that also carries an HDR10 or HLG layer is tone-mapped through that layer. A file with neither is treated as Profile 5.
 
 If you stay on a server's built-in generator, HDR thumbnails can come out washed out or green. The [comparison](comparison.md) lists what each server does and links the sources. Jellyfin only tone-maps trickplay when tone mapping is on in its transcoding settings, so turn that on first.
 
-## The one setup step: NVIDIA and Dolby Vision Profile 5
+## NVIDIA and Dolby Vision Profile 5
 
-NVIDIA's container toolkit only loads its Vulkan driver when the container asks for the `graphics` capability. The common `compute,video,utility` setting leaves it out, and Dolby Vision Profile 5 then fails. Everything else works.
+NVIDIA tone-maps Dolby Vision Profile 5 with CUDA, which works with the common `compute,video,utility` setting. If that fails for a file, the app retries it with Vulkan. NVIDIA's container toolkit only loads its Vulkan driver when the container asks for the `graphics` capability, so without it the retry is skipped and the file gets a green and purple tint. An FFmpeg without CUDA tone mapping (one you installed yourself) needs Vulkan for every Profile 5 file.
 
 ```bash
 docker run -d \
@@ -29,7 +29,7 @@ docker run -d \
 
 In Docker Compose, set `NVIDIA_DRIVER_CAPABILITIES=all` under `environment:`. `compute,video,utility,graphics` also works. Restart the container after changing it.
 
-If thumbnails are still tinted, the Dashboard says what is missing, and **Settings → Processing options → GPU device tuning** shows the detail.
+If Vulkan is still missing, the Dashboard says what is missing, and **Settings → Processing options → GPU device tuning** shows the detail.
 
 ### NVIDIA graphics files missing from the container
 
@@ -64,7 +64,9 @@ The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping`. After 
 
 ### NVIDIA on Windows (WSL2)
 
-Under Docker Desktop on Windows, NVIDIA's driver gives the container CUDA but no Vulkan, so `NVIDIA_DRIVER_CAPABILITIES=all` and the steps above don't help. Mesa's Dozen driver runs Vulkan on the GPU through Direct3D 12. The image doesn't include it. These steps come from a user's working setup and aren't tested by this app.
+Under Docker Desktop on Windows, NVIDIA's driver gives the container CUDA but no Vulkan. Dolby Vision Profile 5 is tone-mapped with CUDA, so it needs nothing more. If CUDA tone mapping fails for a file, it gets a green and purple tint, because there is no Vulkan to retry with.
+
+Credit text detection for Intro & Credits runs on Vulkan, and on the CPU without it. Mesa's Dozen driver runs Vulkan on the GPU through Direct3D 12. The image doesn't include it. These steps come from a user's working setup and aren't tested by this app. Dozen can't take Dolby Vision frames from CUDA, so Profile 5 keeps using CUDA with it.
 
 Save this as `Dockerfile` next to your compose file:
 
@@ -95,11 +97,11 @@ services:
       - /usr/lib/wsl:/usr/lib/wsl:ro
 ```
 
-Mount all of `/usr/lib/wsl`. With only `/usr/lib/wsl/lib`, Dozen fails with `ID3D12DeviceFactory::CreateDevice failed`. Start it with `docker compose up -d --build`. The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping: Microsoft Direct3D12 (NVIDIA ...)`. To update the app, run `docker compose build --pull` and then `docker compose up -d`.
+Mount all of `/usr/lib/wsl`. With only `/usr/lib/wsl/lib`, Dozen fails with `ID3D12DeviceFactory::CreateDevice failed`. Start it with `docker compose up -d --build`. The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping: Microsoft Direct3D12 (NVIDIA ...)`, which means Vulkan works. To update the app, run `docker compose build --pull` and then `docker compose up -d`.
 
 Intel and AMD need no extra step beyond passing `/dev/dri`, which also brings the Mesa Vulkan driver.
 
-Without a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
+Without CUDA tone mapping or a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
 
 ## Checking the result
 
@@ -109,8 +111,8 @@ Without a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a wa
 
 ## Limits
 
-- Dolby Vision Profile 5 on NVIDIA needs the `graphics` capability, as above.
-- Without a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, macOS, AMD or Intel on Windows, NVIDIA on Windows without [Dozen](#nvidia-on-windows-wsl2), and NVIDIA without the `graphics` capability.
+- Dolby Vision Profile 5 on NVIDIA falls back to Vulkan only with the `graphics` capability, as above.
+- Without CUDA tone mapping or a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, macOS, AMD or Intel on Windows, and NVIDIA with an FFmpeg that lacks CUDA tone mapping and has no Vulkan driver.
 - Thumbnails are SDR JPEGs.
 - Dolby Vision Profile 5 is the slowest format to process ([FAQ](faq.md#why-is-cpu-usage-high-when-i-have-a-gpu-configured)).
 

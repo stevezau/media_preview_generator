@@ -89,7 +89,7 @@ No. Emby's built-in BIF extraction has no GPU option. This app makes Emby BIF fi
 Yes. Add a webhook in Sonarr or Radarr for import and upgrade. The app waits for a quiet period (60 seconds by default), makes the previews, and retries while the media server is still indexing the new file. [More](https://mediapreviewgenerator.dev/sonarr-radarr-preview-thumbnails/)
 
 **Why are my HDR or Dolby Vision preview thumbnails washed out or green?**
-The frames were grabbed without tone mapping, so HDR colours land in an ordinary picture. This app tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision profiles 7 and 8. Profile 5 needs a GPU with a hardware Vulkan driver in the container. [More](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)
+The frames were grabbed without tone mapping, so HDR colours land in an ordinary picture. This app tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision profiles 7 and 8. Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver in the container. [More](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)
 
 **Do I need a GPU to use Media Preview Generator?**
 No. Without one it runs on CPU workers; set how many in Settings → Workers. Remove the GPU devices from your worker groups, or turn off the groups that use them. With a GPU, decoding moves off the CPU. A file one GPU can't decode goes to your other GPUs first, then the CPU.
@@ -347,7 +347,7 @@ Add these to the Step 1 command:
   -e NVIDIA_DRIVER_CAPABILITIES=all \
 ```
 
-Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. Without it, Dolby Vision Profile 5 thumbnails come out green and purple. See [HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#the-one-setup-step-nvidia-and-dolby-vision-profile-5).
+Use `all` for `NVIDIA_DRIVER_CAPABILITIES`. It gives the container NVIDIA's Vulkan driver, which Dolby Vision Profile 5 falls back on. See [HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-and-dolby-vision-profile-5).
 
 Use `--gpus all` or the NVIDIA runtime (`runtime: nvidia` in Compose). Passing `/dev/nvidia*` as devices gives the container the GPU but not the driver, so the GPU isn't detected and the log warns that the NVIDIA driver isn't in the container.
 
@@ -386,7 +386,7 @@ The host needs its VAAPI drivers (Mesa). The container finds the GPU's device gr
 2. A current NVIDIA Windows driver with WSL2 GPU support.
 3. An up-to-date WSL2 kernel. Run `wsl --update`.
 
-Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](https://mediapreviewgenerator.dev/getting-started/#nvidia-gpu). Don't add `--device /dev/dri:/dev/dri` on Windows. Under WSL2 it isn't a real GPU. Check **Settings → Processing options → GPU device tuning**: your card should be listed with CUDA acceleration. WSL2 GPU detection is less reliable than on a Linux host. If GPU jobs misbehave, run the container on a Linux host. Dolby Vision Profile 5 needs [an extra Vulkan driver](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-on-windows-wsl2) on Windows.
+Then use the Step 1 command with `--gpus all`, as in [NVIDIA GPU](https://mediapreviewgenerator.dev/getting-started/#nvidia-gpu). Don't add `--device /dev/dri:/dev/dri` on Windows. Under WSL2 it isn't a real GPU. Check **Settings → Processing options → GPU device tuning**: your card should be listed with CUDA acceleration. WSL2 GPU detection is less reliable than on a Linux host. If GPU jobs misbehave, run the container on a Linux host. Dolby Vision Profile 5 is tone-mapped with CUDA there ([NVIDIA on Windows](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-on-windows-wsl2)).
 
 **AMD and Intel** GPUs are not used under Docker on Windows, so processing runs on the CPU. Add CPU workers in **Settings → Workers**, or run a [worker node](https://mediapreviewgenerator.dev/remote-nodes/) on a Linux machine with the GPU.
 
@@ -576,7 +576,7 @@ If none of these apply, keep the built-in.
 | **Where it runs** | Its own container, on the media server's host or another machine. Other machines can join as [worker nodes](https://mediapreviewgenerator.dev/remote-nodes/). | Inside Plex Media Server | Inside Jellyfin. By default FFmpeg runs at below-normal priority with 1 thread. [J1][j1] | Inside Emby Server |
 | **When it runs** | Per file on a webhook (Sonarr, Radarr, Plex, Emby, Jellyfin, Tdarr, custom). Also Recently Added polling, cron/interval schedules, or manual. | During scheduled maintenance, and optionally when media is added [P2][p2] | A scheduled task, and optionally during library scans [J1][j1] [J2][j2] | A scheduled task and library scans [E2][e2] |
 | **Servers covered** | Plex, Emby and Jellyfin, any mix and number. One decode per file. | Plex | Jellyfin | Emby |
-| **HDR / Dolby Vision** | Tone-maps HDR10, HLG, HDR10+. Dolby Vision Profiles 7 and 8 use the HDR10 layer. Dolby Vision Profile 5 needs a GPU with a hardware Vulkan driver; on NVIDIA that means the `graphics` capability. | Plex staff: not tone-mapped on all systems. Users report washed-out HDR and green Dolby Vision. [P3][p3] | Tone-mapped only if transcoding tone mapping is on. [J3][j3] Green Dolby Vision is still user-reported in 2026. [J4][j4] | Tone mapping is done in Emby's core (user reports). [E3][e3] |
+| **HDR / Dolby Vision** | Tone-maps HDR10, HLG, HDR10+. Dolby Vision Profiles 7 and 8 use the HDR10 layer. Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver. | Plex staff: not tone-mapped on all systems. Users report washed-out HDR and green Dolby Vision. [P3][p3] | Tone-mapped only if transcoding tone mapping is on. [J3][j3] Green Dolby Vision is still user-reported in 2026. [J4][j4] | Tone mapping is done in Emby's core (user reports). [E3][e3] |
 | **Output location** | Each server's own location: Plex config folder; Emby BIF next to the video; Jellyfin tiles next to the video, or in Jellyfin's data folder with the plugin | BIF files in the Plex config folder [P4][p4] [P2][p2] | Jellyfin's data folder, or next to the video when "save with media" is on [J1][j1] | Next to the video or in Emby's metadata folder [E4][e4] |
 | **Skip Intro / Skip Credits** | Plex, Emby and Jellyfin, detected once per file. Plex needs Plex Pass on the server and for viewers. Emby and Jellyfin need this app's plugin. Emby Skip Intro needs Premiere. [Requirements](https://mediapreviewgenerator.dev/skip-intro-credits/) | TV intros, and credits on episodes and movies. Needs Plex Pass for the server's admin and for each viewer (or their Plex Home). [P7][p7] [P8][p8] | No detection of its own. Jellyfin 10.10 and later store skip segments that a plugin makes, and its web player offers to skip them. Jellyfin's own plugin makes them from chapter names. [J6][j6] | Detects TV intros, one season at a time. Skip Intro is an Emby Premiere feature. [E7][e7] [E5][e5] |
 | **Setup** | Docker container, GPU passthrough, mounts, path mappings if paths differ, server sign-in | One setting | Per-library setting plus trickplay options | Per-library setting |
@@ -714,7 +714,7 @@ Media Preview Generator decodes each video with FFmpeg on the GPU and writes the
 
 Pass the GPU through to the container:
 
-- NVIDIA: `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES=all`. Use `all`, not `compute,video,utility`: Dolby Vision Profile 5 thumbnails need the `graphics` capability that `all` includes ([HDR and Dolby Vision thumbnails](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
+- NVIDIA: `--gpus all` with `NVIDIA_DRIVER_CAPABILITIES=all`. Use `all`: it includes the `graphics` capability that Dolby Vision Profile 5 falls back on ([HDR and Dolby Vision thumbnails](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
 - Intel or AMD: `--device /dev/dri`.
 
 The full `docker run` and Compose files, Unraid, `/dev/dri` permissions, and what works on Windows, macOS and with no GPU are in [Getting started](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration). A GPU in another machine joins as a [worker node](https://mediapreviewgenerator.dev/remote-nodes/). You can also run the whole app there, if it can reach Plex over the network and has the Plex config folder mounted read-write.
@@ -895,7 +895,7 @@ Emby's thumbnail extraction is a per-library setting and is not on its [Premiere
 
 - It runs only in Docker and is used through its web UI. There is no command line ([Getting started](https://mediapreviewgenerator.dev/getting-started/#prerequisites)).
 - Write access to the media folders is required for Emby output.
-- Dolby Vision Profile 5 needs a hardware Vulkan driver in the container ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
+- Dolby Vision Profile 5 needs an NVIDIA GPU or a hardware Vulkan driver in the container ([HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)).
 - It doesn't make chapter thumbnails.
 - Platform limits for GPUs are in [Getting started](https://mediapreviewgenerator.dev/getting-started/#gpu-acceleration).
 
@@ -975,21 +975,21 @@ See also [Plex previews and GPUs](https://mediapreviewgenerator.dev/plex-preview
 # HDR and Dolby Vision preview thumbnails for Plex, Jellyfin and Emby
 Source: https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/
 
-Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Dolby Vision Profile 5 needs a Vulkan GPU.
+Fix washed-out or green HDR previews. This app tone-maps HDR10, HLG and Dolby Vision. Dolby Vision Profile 5 needs an NVIDIA GPU or a Vulkan GPU.
 
-Media Preview Generator tone-maps HDR to SDR automatically, so thumbnails come out in normal colour. The one thing to set up is Dolby Vision Profile 5 on NVIDIA, which needs `NVIDIA_DRIVER_CAPABILITIES=all` ([below](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#the-one-setup-step-nvidia-and-dolby-vision-profile-5)). Nothing needs to be set per library.
+Media Preview Generator tone-maps HDR to SDR automatically, so thumbnails come out in normal colour. Nothing needs to be set per library. On NVIDIA, set `NVIDIA_DRIVER_CAPABILITIES=all` ([below](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-and-dolby-vision-profile-5)) so Dolby Vision Profile 5 has Vulkan to fall back on.
 
 - HDR10, HLG and HDR10+ are tone-mapped to SDR. The algorithm is set in **Settings → Processing options → Thumbnails → HDR tone mapping**. The default is `hable`. The others are `reinhard`, `mobius`, `clip`, `gamma` and `linear`.
 - Dolby Vision Profiles 7 and 8 carry an HDR10 layer, which is tone-mapped the same way.
-- Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU with a hardware Vulkan driver in the container. Intel, NVIDIA and AMD each have a supported path. More in [HDR & Dolby Vision](https://mediapreviewgenerator.dev/guides/#hdr--dolby-vision).
+- Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU that reads its Dolby Vision metadata. NVIDIA does it with CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Otherwise NVIDIA, Intel and AMD need a hardware Vulkan driver in the container. More in [HDR & Dolby Vision](https://mediapreviewgenerator.dev/guides/#hdr--dolby-vision).
 
 A Dolby Vision file that also carries an HDR10 or HLG layer is tone-mapped through that layer. A file with neither is treated as Profile 5.
 
 If you stay on a server's built-in generator, HDR thumbnails can come out washed out or green. The [comparison](https://mediapreviewgenerator.dev/comparison/) lists what each server does and links the sources. Jellyfin only tone-maps trickplay when tone mapping is on in its transcoding settings, so turn that on first.
 
-## The one setup step: NVIDIA and Dolby Vision Profile 5
+## NVIDIA and Dolby Vision Profile 5
 
-NVIDIA's container toolkit only loads its Vulkan driver when the container asks for the `graphics` capability. The common `compute,video,utility` setting leaves it out, and Dolby Vision Profile 5 then fails. Everything else works.
+NVIDIA tone-maps Dolby Vision Profile 5 with CUDA, which works with the common `compute,video,utility` setting. If that fails for a file, the app retries it with Vulkan. NVIDIA's container toolkit only loads its Vulkan driver when the container asks for the `graphics` capability, so without it the retry is skipped and the file gets a green and purple tint. An FFmpeg without CUDA tone mapping (one you installed yourself) needs Vulkan for every Profile 5 file.
 
 ```bash
 docker run -d \
@@ -1002,7 +1002,7 @@ docker run -d \
 
 In Docker Compose, set `NVIDIA_DRIVER_CAPABILITIES=all` under `environment:`. `compute,video,utility,graphics` also works. Restart the container after changing it.
 
-If thumbnails are still tinted, the Dashboard says what is missing, and **Settings → Processing options → GPU device tuning** shows the detail.
+If Vulkan is still missing, the Dashboard says what is missing, and **Settings → Processing options → GPU device tuning** shows the detail.
 
 ### NVIDIA graphics files missing from the container
 
@@ -1037,7 +1037,9 @@ The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping`. After 
 
 ### NVIDIA on Windows (WSL2)
 
-Under Docker Desktop on Windows, NVIDIA's driver gives the container CUDA but no Vulkan, so `NVIDIA_DRIVER_CAPABILITIES=all` and the steps above don't help. Mesa's Dozen driver runs Vulkan on the GPU through Direct3D 12. The image doesn't include it. These steps come from a user's working setup and aren't tested by this app.
+Under Docker Desktop on Windows, NVIDIA's driver gives the container CUDA but no Vulkan. Dolby Vision Profile 5 is tone-mapped with CUDA, so it needs nothing more. If CUDA tone mapping fails for a file, it gets a green and purple tint, because there is no Vulkan to retry with.
+
+Credit text detection for Intro & Credits runs on Vulkan, and on the CPU without it. Mesa's Dozen driver runs Vulkan on the GPU through Direct3D 12. The image doesn't include it. These steps come from a user's working setup and aren't tested by this app. Dozen can't take Dolby Vision frames from CUDA, so Profile 5 keeps using CUDA with it.
 
 Save this as `Dockerfile` next to your compose file:
 
@@ -1068,11 +1070,11 @@ services:
       - /usr/lib/wsl:/usr/lib/wsl:ro
 ```
 
-Mount all of `/usr/lib/wsl`. With only `/usr/lib/wsl/lib`, Dozen fails with `ID3D12DeviceFactory::CreateDevice failed`. Start it with `docker compose up -d --build`. The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping: Microsoft Direct3D12 (NVIDIA ...)`. To update the app, run `docker compose build --pull` and then `docker compose up -d`.
+Mount all of `/usr/lib/wsl`. With only `/usr/lib/wsl/lib`, Dozen fails with `ID3D12DeviceFactory::CreateDevice failed`. Start it with `docker compose up -d --build`. The log then says `Vulkan ready for Dolby Vision Profile 5 tone-mapping: Microsoft Direct3D12 (NVIDIA ...)`, which means Vulkan works. To update the app, run `docker compose build --pull` and then `docker compose up -d`.
 
 Intel and AMD need no extra step beyond passing `/dev/dri`, which also brings the Mesa Vulkan driver.
 
-Without a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
+Without CUDA tone mapping or a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a warning and extracts those frames untouched, so their thumbnails come out with a green and purple tint. If only a software Vulkan driver is found (the usual case on NVIDIA without the `graphics` capability), the bell menu also shows a notification. With no Vulkan at all, the log is the only sign. To report a problem, attach the output of `GET /api/system/vulkan/debug`. The Vulkan warning has a **Copy diagnostic bundle** button for it.
 
 ## Checking the result
 
@@ -1082,8 +1084,8 @@ Without a hardware Vulkan driver, the app can't tone-map Profile 5. It logs a wa
 
 ## Limits
 
-- Dolby Vision Profile 5 on NVIDIA needs the `graphics` capability, as above.
-- Without a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, macOS, AMD or Intel on Windows, NVIDIA on Windows without [Dozen](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/#nvidia-on-windows-wsl2), and NVIDIA without the `graphics` capability.
+- Dolby Vision Profile 5 on NVIDIA falls back to Vulkan only with the `graphics` capability, as above.
+- Without CUDA tone mapping or a GPU that provides hardware Vulkan, Profile 5 thumbnails come out with a green and purple tint. That covers CPU-only hosts, macOS, AMD or Intel on Windows, and NVIDIA with an FFmpeg that lacks CUDA tone mapping and has no Vulkan driver.
 - Thumbnails are SDR JPEGs.
 - Dolby Vision Profile 5 is the slowest format to process ([FAQ](https://mediapreviewgenerator.dev/faq/#why-is-cpu-usage-high-when-i-have-a-gpu-configured)).
 
@@ -2824,7 +2826,7 @@ layer). The one setup step you may need is on NVIDIA; see the warning below.
 |--------|--------------|
 | HDR10, HLG, HDR10+ (without Dolby Vision) | Tone-mapped to SDR with the algorithm you choose (default: Hable). |
 | Dolby Vision Profile 7/8 (with HDR10 fallback) | The HDR10 fallback layer is tone-mapped with hardware decode. No Vulkan needed. |
-| Dolby Vision Profile 5 (no fallback layer) | Handled per GPU vendor (see below). Software fallback uses libplacebo, which needs a working Vulkan driver. |
+| Dolby Vision Profile 5 (no fallback layer) | Handled per GPU vendor (see below). NVIDIA uses CUDA; the other paths and the fallbacks use a working Vulkan driver. |
 
 ### Tone-map algorithm
 
@@ -2840,7 +2842,7 @@ your GPU:
 | Vendor | Notes |
 |---|---|
 | Intel iGPU / Arc | Uses Jellyfin's Dolby Vision patch. |
-| NVIDIA | Needs a Vulkan driver. See the warning below. |
+| NVIDIA | Uses CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Falls back to Vulkan. See the warning below. |
 | AMD Radeon | Untested. |
 | CPU only | No hardware Vulkan, so previews come out with a green and purple tint. |
 
@@ -2850,10 +2852,10 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 > [!IMPORTANT]
 > NVIDIA users: set `NVIDIA_DRIVER_CAPABILITIES=all` (or include `graphics`).
 >
-> Dolby Vision Profile 5 needs the NVIDIA Vulkan driver inside the container, and NVIDIA's container toolkit loads it only
-> when the `graphics` capability is declared. The common `compute,video,utility` setting is fine for everything else but
-> not for Profile 5. Without `graphics`, the app can't tone-map those files and their previews come out with a green and
-> purple tint.
+> When CUDA tone mapping fails for a Dolby Vision Profile 5 file, the app retries it with the NVIDIA Vulkan driver, and
+> NVIDIA's container toolkit loads that driver only when the `graphics` capability is declared. An FFmpeg without CUDA
+> tone mapping needs it for every Profile 5 file. Without `graphics`, those files can't be tone-mapped and their previews
+> come out with a green and purple tint.
 >
 > To fix it, add `-e NVIDIA_DRIVER_CAPABILITIES=all` to your `docker run` command (or the `environment:` block of your
 > compose file) and restart the container. For minimum privilege, `compute,video,utility,graphics` also works.
@@ -5579,7 +5581,7 @@ Yes. Add a webhook in Sonarr or Radarr for import and upgrade. The app waits for
 
 ### Why are my HDR or Dolby Vision preview thumbnails washed out or green?
 
-Frames grabbed without tone mapping carry HDR colours into an ordinary picture. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs a GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)
+Frames grabbed without tone mapping carry HDR colours into an ordinary picture. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/)
 
 ---
 
@@ -5661,7 +5663,7 @@ The one you already have. Any GPU the container can reach decodes the video. Wit
 
 ### Does it handle HDR and Dolby Vision?
 
-Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs a GPU with a hardware Vulkan driver, and on NVIDIA `NVIDIA_DRIVER_CAPABILITIES=all`. Without that, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/).
+Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver. Without one, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnails/).
 
 ---
 

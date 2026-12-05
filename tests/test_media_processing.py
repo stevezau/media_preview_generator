@@ -19,6 +19,7 @@ from media_preview_generator.gpu import VulkanProbeResult
 from media_preview_generator.processing import (
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
+    DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
     FFMPEG_STALL_TIMEOUT_SEC,
     CancellationError,
@@ -2627,6 +2628,298 @@ class TestLibplaceboFallback:
         assert "scale=w=320:h=240:force_original_aspect_ratio=decrease" in vf2_value
 
 
+class TestDV5NvidiaTonemapCuda:
+    """DV Profile 5 path selection on NVIDIA by whether FFmpeg has ``tonemap_cuda`` with ``apply_dovi``, and the
+    retries after a failed tonemap_cuda run."""
+
+    _SCALE = "scale=w=320:h=240:force_original_aspect_ratio=decrease"
+    _HW_VULKAN = VulkanProbeResult(device="NVIDIA GeForce RTX 3080 (discrete) (0x2206)", is_software=False)
+    _DOZEN = VulkanProbeResult(device="Microsoft Direct3D12 (NVIDIA GeForce RTX 3080)", is_software=False)
+    _SW_VULKAN = VulkanProbeResult(device="llvmpipe (LLVM 18.1.3, 256 bits) (software)", is_software=True)
+    _NO_VULKAN = VulkanProbeResult(device=None, is_software=False)
+
+    def _vf(self, kind: str, turn: str | None = None) -> str:
+        return build_dv5_vf(
+            path_kind=kind,
+            tonemap_algorithm="hable",
+            fps_value=0.2,
+            base_scale=f"{turn},{self._SCALE}" if turn else self._SCALE,
+        )
+
+    def _run(
+        self,
+        temp_dir,
+        mock_config,
+        *,
+        gpu: str | None,
+        device: str | None,
+        vulkan: VulkanProbeResult,
+        tonemap_cuda: bool,
+        returncodes: tuple[int, ...] = (0,),
+        turn: str | None = None,
+    ):
+        """Run ``generate_images`` on a DV5 file; each FFmpeg run exits with the next code in ``returncodes`` and
+        writes one thumbnail when it exits 0, none otherwise.
+
+        Returns:
+            (success, list of (argv, Popen kwargs) per FFmpeg run, log messages, tonemap_cuda probe mock)
+        """
+        info = MagicMock()
+        info.video_tracks = [MagicMock(hdr_format="Dolby Vision", transfer_characteristics=None)]
+        procs = []
+        for rc in returncodes:
+            proc = MagicMock(returncode=rc)
+            proc.poll.side_effect = [None, rc]
+            procs.append(proc)
+
+        def fake_glob(pattern: str) -> list[str]:
+            last_rc = returncodes[popen.call_count - 1] if popen.call_count else 1
+            if "img*.jpg" in pattern:
+                return [f"{temp_dir}/img-000001.jpg"] if last_rc == 0 else []
+            if pattern.endswith("*.jpg"):
+                return [f"{temp_dir}/0000000000.jpg"]
+            return []
+
+        messages: list[str] = []
+        sink = logger.add(messages.append, format="{level} - {message}", level="DEBUG")
+        try:
+            with (
+                patch("media_preview_generator.processing.generator.MediaInfo") as mediainfo,
+                patch("subprocess.Popen", side_effect=procs) as popen,
+                patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="")),
+                patch("media_preview_generator.processing.generator.os.rename"),
+                patch("media_preview_generator.processing.generator.os.remove"),
+                patch("os.path.exists", return_value=True),
+                patch("builtins.open", new_callable=mock_open),
+                patch("time.sleep"),
+                patch("media_preview_generator.processing.generator.glob.glob", side_effect=fake_glob),
+                patch("media_preview_generator.processing.generator._detect_codec_error", return_value=False),
+                patch("media_preview_generator.processing.generator._thumbnails_lost_their_colour", return_value=False),
+                patch("media_preview_generator.processing.generator.display_turn", return_value=turn),
+                patch("media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info", return_value=vulkan),
+                patch(
+                    "media_preview_generator.gpu.ffmpeg_capabilities.ffmpeg_has_tonemap_cuda_dovi",
+                    return_value=tonemap_cuda,
+                ) as probe,
+            ):
+                mediainfo.parse.return_value = info
+                success, *_ = generate_images("/test/dv5.mkv", temp_dir, gpu, device, mock_config)
+        finally:
+            logger.remove(sink)
+        runs = [(c.args[0], c.kwargs) for c in popen.call_args_list]
+        return success, runs, messages, probe
+
+    @staticmethod
+    def _after(args: list[str], flag: str) -> str:
+        return args[args.index(flag) + 1]
+
+    # --- path selection --------------------------------------------------------------------------------------------
+
+    @pytest.mark.parametrize(
+        "vulkan",
+        [_HW_VULKAN, _DOZEN, _SW_VULKAN, _NO_VULKAN],
+        ids=["hardware_vulkan", "dozen", "software_vulkan", "no_vulkan"],
+    )
+    def test_nvidia_uses_tonemap_cuda_when_ffmpeg_has_it(self, temp_dir, mock_config, vulkan):
+        success, runs, messages, probe = self._run(
+            temp_dir, mock_config, gpu="NVIDIA", device="cuda:0", vulkan=vulkan, tonemap_cuda=True
+        )
+
+        assert success is True
+        assert len(runs) == 1
+        args, kwargs = runs[0]
+        assert self._after(args, "-hwaccel") == "cuda"
+        assert self._after(args, "-hwaccel_device") == "0"
+        assert self._after(args, "-hwaccel_output_format") == "cuda"
+        assert args.index("-hwaccel") < args.index("-i")
+        assert self._after(args, "-threads:v") == "1"
+        assert "-init_hw_device" not in args
+        assert "-filter_hw_device" not in args
+        assert "-skip_frame:v" not in args
+        assert self._after(args, "-vf") == self._vf(DV5_PATH_NVIDIA_CUDA)
+        assert kwargs["env"] is None
+        probe.assert_called_once_with()
+        assert any("Using CUDA tone mapping" in m for m in messages)
+        assert not any("No working Vulkan device" in m for m in messages)
+
+    def test_nvidia_keeps_its_gpu_index_on_tonemap_cuda(self, temp_dir, mock_config):
+        _, runs, _, _ = self._run(
+            temp_dir, mock_config, gpu="NVIDIA", device="cuda:1", vulkan=self._NO_VULKAN, tonemap_cuda=True
+        )
+
+        args = runs[0][0]
+        assert self._after(args, "-hwaccel_device") == "1"
+        assert self._after(args, "-hwaccel_output_format") == "cuda"
+
+    def test_nvidia_turns_frames_after_download_on_tonemap_cuda(self, temp_dir, mock_config):
+        _, runs, _, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="NVIDIA",
+            device="cuda:0",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=True,
+            turn="transpose=clock",
+        )
+
+        assert self._after(runs[0][0], "-vf") == self._vf(DV5_PATH_NVIDIA_CUDA, turn="transpose=clock")
+
+    @pytest.mark.parametrize("turn", [None, "transpose=clock"], ids=["upright", "turned"])
+    def test_nvidia_uses_libplacebo_when_ffmpeg_lacks_tonemap_cuda(self, temp_dir, mock_config, turn):
+        success, runs, messages, probe = self._run(
+            temp_dir, mock_config, gpu="NVIDIA", device="cuda:0", vulkan=self._HW_VULKAN, tonemap_cuda=False, turn=turn
+        )
+
+        assert success is True
+        assert len(runs) == 1
+        args, _ = runs[0]
+        assert self._after(args, "-hwaccel") == "cuda"
+        assert "-hwaccel_output_format" not in args
+        assert self._after(args, "-init_hw_device") == "vulkan=vk"
+        assert self._after(args, "-filter_hw_device") == "vk"
+        # FFmpeg turns the downloaded frames before hwupload, so the chain carries no turn of its own.
+        assert self._after(args, "-vf") == self._vf(DV5_PATH_LIBPLACEBO)
+        probe.assert_called_once_with()
+        assert any("Using libplacebo tone mapping" in m for m in messages)
+
+    @pytest.mark.parametrize("vulkan", [_SW_VULKAN, _NO_VULKAN], ids=["software_vulkan", "no_vulkan"])
+    def test_nvidia_warns_and_skips_tone_mapping_when_no_tonemap_cuda_and_no_vulkan(
+        self, temp_dir, mock_config, vulkan
+    ):
+        success, runs, messages, _ = self._run(
+            temp_dir, mock_config, gpu="NVIDIA", device="cuda:0", vulkan=vulkan, tonemap_cuda=False
+        )
+
+        assert success is True
+        assert len(runs) == 1
+        args, _ = runs[0]
+        assert "-init_hw_device" not in args
+        vf = self._after(args, "-vf")
+        assert "tonemap_cuda" not in vf
+        assert "libplacebo" not in vf
+        assert vf.startswith("fps=fps=")
+        assert any("No working Vulkan device" in m for m in messages)
+
+    @pytest.mark.parametrize(
+        ("gpu", "device", "kind"),
+        [
+            ("INTEL", "/dev/dri/renderD128", DV5_PATH_INTEL_OPENCL),
+            ("AMD", "/dev/dri/renderD129", DV5_PATH_VAAPI_VULKAN),
+            (None, None, DV5_PATH_LIBPLACEBO),
+        ],
+        ids=["intel", "amd", "cpu"],
+    )
+    def test_other_workers_ignore_tonemap_cuda(self, temp_dir, mock_config, gpu, device, kind):
+        _, runs, _, probe = self._run(
+            temp_dir, mock_config, gpu=gpu, device=device, vulkan=self._HW_VULKAN, tonemap_cuda=True
+        )
+
+        args = runs[0][0]
+        assert self._after(args, "-vf") == self._vf(kind)
+        assert "-init_hw_device" in args
+        probe.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("gpu", "device"), [("INTEL", "/dev/dri/renderD128"), ("AMD", "/dev/dri/renderD129")], ids=["intel", "amd"]
+    )
+    def test_other_gpus_still_warn_without_vulkan_when_ffmpeg_has_tonemap_cuda(
+        self, temp_dir, mock_config, gpu, device
+    ):
+        _, runs, messages, _ = self._run(
+            temp_dir, mock_config, gpu=gpu, device=device, vulkan=self._NO_VULKAN, tonemap_cuda=True
+        )
+
+        assert "-init_hw_device" not in runs[0][0]
+        assert any("No working Vulkan device" in m for m in messages)
+
+    # --- retries after a failed tonemap_cuda run -------------------------------------------------------------------
+
+    @pytest.mark.parametrize("turn", [None, "transpose=clock"], ids=["upright", "turned"])
+    def test_failed_tonemap_cuda_retries_on_libplacebo_when_vulkan_is_hardware(self, temp_dir, mock_config, turn):
+        success, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="NVIDIA",
+            device="cuda:1",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=True,
+            returncodes=(1, 0),
+            turn=turn,
+        )
+
+        assert success is True
+        assert len(runs) == 2
+        first, _ = runs[0]
+        assert self._after(first, "-vf") == self._vf(DV5_PATH_NVIDIA_CUDA, turn=turn)
+        retry, _ = runs[1]
+        # The NVIDIA libplacebo chain: CUDA decode into system memory, uploaded to a Vulkan device.
+        assert self._after(retry, "-hwaccel") == "cuda"
+        assert self._after(retry, "-hwaccel_device") == "1"
+        assert "-hwaccel_output_format" not in retry
+        assert self._after(retry, "-init_hw_device") == "vulkan=vk"
+        assert self._after(retry, "-filter_hw_device") == "vk"
+        assert self._after(retry, "-threads:v") == "1"
+        assert "-skip_frame:v" not in retry
+        assert self._after(retry, "-vf") == self._vf(DV5_PATH_LIBPLACEBO)
+        assert "hwupload" in self._after(retry, "-vf")
+        assert any("CUDA tone mapping failed" in m and m.startswith("WARNING - ") for m in messages)
+        assert any("(libplacebo retry)" in m for m in messages)
+
+    @pytest.mark.parametrize("vulkan", [_SW_VULKAN, _NO_VULKAN], ids=["software_vulkan", "no_vulkan"])
+    def test_failed_tonemap_cuda_goes_to_dv_safe_retry_without_hardware_vulkan(self, temp_dir, mock_config, vulkan):
+        success, runs, messages, _ = self._run(
+            temp_dir, mock_config, gpu="NVIDIA", device="cuda:0", vulkan=vulkan, tonemap_cuda=True, returncodes=(1, 0)
+        )
+
+        assert success is True
+        assert len(runs) == 2
+        retry, _ = runs[1]
+        assert "-init_hw_device" not in retry
+        vf = self._after(retry, "-vf")
+        assert "tonemap_cuda" not in vf
+        assert "libplacebo" not in vf
+        assert vf.startswith("fps=fps=0.2:round=up:start_time=0,scale_cuda=")
+        assert not any("CUDA tone mapping failed" in m for m in messages)
+        assert any(m.startswith("WARNING - CUDA tone mapping error for /test/dv5.mkv. Retrying") for m in messages)
+
+    def test_failed_libplacebo_retry_goes_to_dv_safe_retry(self, temp_dir, mock_config):
+        success, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="NVIDIA",
+            device="cuda:0",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=True,
+            returncodes=(1, 1, 0),
+        )
+
+        assert success is True
+        assert [self._after(args, "-vf") for args, _ in runs[:2]] == [
+            self._vf(DV5_PATH_NVIDIA_CUDA),
+            self._vf(DV5_PATH_LIBPLACEBO),
+        ]
+        dv_safe, _ = runs[2]
+        assert "-init_hw_device" not in dv_safe
+        assert "libplacebo" not in self._after(dv_safe, "-vf")
+        assert any(m.startswith("WARNING - libplacebo tone mapping error for /test/dv5.mkv") for m in messages)
+
+    def test_failed_libplacebo_first_run_has_no_libplacebo_retry(self, temp_dir, mock_config):
+        """Without tonemap_cuda the first run already is the libplacebo chain: a failure goes straight to DV-safe."""
+        _, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="NVIDIA",
+            device="cuda:0",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=False,
+            returncodes=(1, 0),
+        )
+
+        assert len(runs) == 2
+        assert "libplacebo" not in self._after(runs[1][0], "-vf")
+        assert any(m.startswith("WARNING - libplacebo tone mapping error") for m in messages)
+
+
 class TestZscaleErrorRetry:
     """M6: Test that zscale colorspace errors trigger the DV-safe retry path."""
 
@@ -4671,6 +4964,31 @@ class TestBuildDV5Vf:
             f"hwdownload,format=yuv420p,{self._BASE_SCALE}"
         )
 
+    def test_nvidia_cuda_chain_tone_maps_on_the_gpu_without_vulkan(self):
+        got = build_dv5_vf(
+            path_kind=DV5_PATH_NVIDIA_CUDA,
+            tonemap_algorithm="reinhard",
+            fps_value=0.5,
+            base_scale=self._BASE_SCALE,
+        )
+        assert got == (
+            "fps=fps=0.5:round=up:start_time=0,"
+            "tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=reinhard"
+            ":peak=100:desat=0:apply_dovi=1,"
+            f"hwdownload,format=nv12,format=yuv420p,{self._BASE_SCALE}"
+        )
+
+    def test_nvidia_cuda_chain_turns_after_download_when_turn_given(self):
+        # The caller puts the turn at the front of base_scale; it must land after hwdownload (CPU frames).
+        got = build_dv5_vf(
+            path_kind=DV5_PATH_NVIDIA_CUDA,
+            tonemap_algorithm="hable",
+            fps_value=0.5,
+            base_scale=f"transpose=clock,{self._BASE_SCALE}",
+        )
+        assert got.endswith(f"hwdownload,format=nv12,format=yuv420p,transpose=clock,{self._BASE_SCALE}")
+        assert got.index("tonemap_cuda=") < got.index("hwdownload") < got.index("transpose=clock")
+
     def test_unknown_path_kind_raises(self):
         with pytest.raises(ValueError, match="Unknown DV5 path_kind"):
             build_dv5_vf(
@@ -4688,6 +5006,7 @@ class TestBuildDV5Vf:
             DV5_PATH_INTEL_OPENCL,
             DV5_PATH_VAAPI_VULKAN,
             DV5_PATH_LIBPLACEBO,
+            DV5_PATH_NVIDIA_CUDA,
         ):
             got = build_dv5_vf(
                 path_kind=path,

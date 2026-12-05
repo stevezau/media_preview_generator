@@ -50,6 +50,22 @@ class TestClassifyDvSafeRetryReason:
         ]
         assert classify_dv_safe_retry_reason(stderr, use_libplacebo=True) == "Dolby Vision RPU parsing error"
 
+    def test_catchall_names_cuda_when_tonemap_cuda_ran(self):
+        stderr = ["[Parsed_tonemap_cuda_1 @ 0x5600] Failed to configure output pad", "Conversion failed"]
+        assert (
+            classify_dv_safe_retry_reason(stderr, use_libplacebo=True, tone_mapper="CUDA") == "CUDA tone mapping error"
+        )
+
+    def test_tone_mapper_name_ignored_without_a_dv5_tone_mapper(self):
+        assert classify_dv_safe_retry_reason(["Conversion failed"], use_libplacebo=False, tone_mapper="CUDA") is None
+
+    def test_specific_labels_win_over_cuda_catchall(self):
+        stderr = ["[Parsed_zscale_1 @ 0x55eb] no path between colorspaces"]
+        assert (
+            classify_dv_safe_retry_reason(stderr, use_libplacebo=True, tone_mapper="CUDA")
+            == "zscale colorspace conversion error"
+        )
+
 
 class TestClassifyCpuFallbackReason:
     @pytest.fixture

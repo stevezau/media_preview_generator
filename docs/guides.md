@@ -1516,7 +1516,7 @@ layer). The one setup step you may need is on NVIDIA; see the warning below.
 |--------|--------------|
 | HDR10, HLG, HDR10+ (without Dolby Vision) | Tone-mapped to SDR with the algorithm you choose (default: Hable). |
 | Dolby Vision Profile 7/8 (with HDR10 fallback) | The HDR10 fallback layer is tone-mapped with hardware decode. No Vulkan needed. |
-| Dolby Vision Profile 5 (no fallback layer) | Handled per GPU vendor (see below). Software fallback uses libplacebo, which needs a working Vulkan driver. |
+| Dolby Vision Profile 5 (no fallback layer) | Handled per GPU vendor (see below). NVIDIA uses CUDA; the other paths and the fallbacks use a working Vulkan driver. |
 
 ### Tone-map algorithm
 
@@ -1532,7 +1532,7 @@ your GPU:
 | Vendor | Notes |
 |---|---|
 | Intel iGPU / Arc | Uses Jellyfin's Dolby Vision patch. |
-| NVIDIA | Needs a Vulkan driver. See the warning below. |
+| NVIDIA | Uses CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Falls back to Vulkan. See the warning below. |
 | AMD Radeon | Untested. |
 | CPU only | No hardware Vulkan, so previews come out with a green and purple tint. |
 
@@ -1542,10 +1542,10 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 > [!IMPORTANT]
 > NVIDIA users: set `NVIDIA_DRIVER_CAPABILITIES=all` (or include `graphics`).
 >
-> Dolby Vision Profile 5 needs the NVIDIA Vulkan driver inside the container, and NVIDIA's container toolkit loads it only
-> when the `graphics` capability is declared. The common `compute,video,utility` setting is fine for everything else but
-> not for Profile 5. Without `graphics`, the app can't tone-map those files and their previews come out with a green and
-> purple tint.
+> When CUDA tone mapping fails for a Dolby Vision Profile 5 file, the app retries it with the NVIDIA Vulkan driver, and
+> NVIDIA's container toolkit loads that driver only when the `graphics` capability is declared. An FFmpeg without CUDA
+> tone mapping needs it for every Profile 5 file. Without `graphics`, those files can't be tone-mapped and their previews
+> come out with a green and purple tint.
 >
 > To fix it, add `-e NVIDIA_DRIVER_CAPABILITIES=all` to your `docker run` command (or the `environment:` block of your
 > compose file) and restart the container. For minimum privilege, `compute,video,utility,graphics` also works.

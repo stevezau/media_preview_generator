@@ -281,6 +281,17 @@ def _no_real_vulkan_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_tonemap_cuda_probe(monkeypatch):
+    """The ``tonemap_cuda`` probe runs FFmpeg; no test wants the host's answer. Every test starts with it answered
+    "not available", so NVIDIA Dolby Vision Profile 5 takes the libplacebo path unless the test patches
+    ``ffmpeg_has_tonemap_cuda_dovi``. Tests of the probe itself call ``_reset_tonemap_cuda_dovi_cache`` first."""
+    from media_preview_generator.gpu import ffmpeg_capabilities
+
+    monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", False)
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _reset_plex_partial_scan_throttle():
     """Forget which Plex folders were just scanned: the throttle is process-wide and tests reuse the same folders."""
     from media_preview_generator import plex_client

@@ -1,7 +1,7 @@
 """FFmpeg version and hardware-acceleration capability probes.
 
-Small, stateless helpers that shell out to ``ffmpeg -version`` and
-``ffmpeg -hwaccels`` and cache/parse the output.  Separated from the
+Small helpers that shell out to ``ffmpeg -version``, ``ffmpeg -hwaccels``
+and ``ffmpeg -h filter=...`` and cache/parse the output.  Separated from the
 GPU enumeration and Vulkan probing code because every other module
 needs these facts and they have no dependency on device state.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import threading
 
 from loguru import logger
 
@@ -191,3 +192,52 @@ def _is_hwaccel_available(hwaccel: str) -> bool:
         logger.debug("✗ {} hardware acceleration is not available", hwaccel)
 
     return is_available
+
+
+# Cached answer of :func:`ffmpeg_has_tonemap_cuda_dovi`; None until the first probe. The FFmpeg binary is fixed for
+# the process's lifetime, so one probe answers for every job.
+_TONEMAP_CUDA_DOVI: bool | None = None
+_TONEMAP_CUDA_DOVI_LOCK = threading.Lock()
+
+
+def ffmpeg_has_tonemap_cuda_dovi() -> bool:
+    """Whether the FFmpeg jobs run has ``tonemap_cuda`` with the ``apply_dovi`` option (jellyfin-ffmpeg's patch).
+
+    That filter reads the Dolby Vision RPU on an NVIDIA GPU, so Profile 5 can be tone-mapped from CUDA frames with no
+    Vulkan device. Probed once with ``ffmpeg -h filter=tonemap_cuda`` and cached; concurrent first callers wait for the
+    one probe.
+
+    Returns:
+        True when the filter and its option are listed; False when they aren't, or FFmpeg can't be run.
+    """
+    global _TONEMAP_CUDA_DOVI
+    if _TONEMAP_CUDA_DOVI is None:
+        with _TONEMAP_CUDA_DOVI_LOCK:
+            if _TONEMAP_CUDA_DOVI is None:
+                _TONEMAP_CUDA_DOVI = _probe_tonemap_cuda_dovi()
+    return _TONEMAP_CUDA_DOVI
+
+
+def _probe_tonemap_cuda_dovi() -> bool:
+    try:
+        result = subprocess.run(
+            [ffmpeg_binary(), "-hide_banner", "-h", "filter=tonemap_cuda"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=5,
+        )
+    except Exception as e:
+        logger.debug("Error probing FFmpeg for tonemap_cuda: {}", e)
+        return False
+    # An FFmpeg without the filter prints "Unknown filter 'tonemap_cuda'." and still exits 0.
+    available = result.returncode == 0 and "apply_dovi" in (result.stdout or "")
+    logger.debug("FFmpeg tonemap_cuda with apply_dovi: {}", "available" if available else "not available")
+    return available
+
+
+def _reset_tonemap_cuda_dovi_cache() -> None:
+    """Testing hook: forget the cached ``tonemap_cuda`` probe answer."""
+    global _TONEMAP_CUDA_DOVI
+    _TONEMAP_CUDA_DOVI = None

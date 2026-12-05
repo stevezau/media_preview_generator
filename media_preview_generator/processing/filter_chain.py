@@ -15,6 +15,7 @@ from collections.abc import Sequence
 DV5_PATH_INTEL_OPENCL = "opencl_dv5_intel"
 DV5_PATH_VAAPI_VULKAN = "libplacebo_vaapi"
 DV5_PATH_LIBPLACEBO = "libplacebo_dv5"
+DV5_PATH_NVIDIA_CUDA = "cuda_dv5_nvidia"
 
 
 def build_fps_filter(fps_value: float) -> str:
@@ -61,7 +62,7 @@ def build_dv5_vf(
 ) -> str:
     """Return the ``-vf`` filter string for a DV Profile 5 thumbnail run.
 
-    Three vendor variants share the same high-level shape:
+    Four vendor variants share the same high-level shape:
 
         fps-drop → upload-to-GPU → tonemap → hwdownload → format → scale
 
@@ -73,9 +74,19 @@ def build_dv5_vf(
     * ``libplacebo_vaapi``   – VAAPI → Vulkan hwmap (DMA-BUF), libplacebo.
       Used for AMD Radeon and (historically) Intel before we moved Intel
       to OpenCL because Mesa ANV's Vulkan interop is broken on DV5.
+    * ``cuda_dv5_nvidia``    – NVDEC frames stay CUDA surfaces,
+      ``tonemap_cuda`` with ``apply_dovi`` (Jellyfin's patch) reads the RPU
+      on the GPU.  No GPU hop and no Vulkan device, so it also works where
+      the only Vulkan driver can't take CUDA frames (Mesa Dozen under WSL2).
+      Used for NVIDIA when the FFmpeg build has the filter.
     * ``libplacebo_dv5``     – CPU → Vulkan hwupload, libplacebo.  Used
-      for NVIDIA (where CUDA→Vulkan interop is not available in FFmpeg)
-      and for the software-decode + libplacebo retry fallback.
+      for NVIDIA without ``tonemap_cuda`` (CUDA→Vulkan interop is not
+      available in FFmpeg), for the NVIDIA retry after ``tonemap_cuda``
+      fails, and for the software-decode + libplacebo retry fallback.
+
+    The paths whose frames stay on the GPU until ``hwdownload`` (all but
+    ``libplacebo_dv5``) need the caller to put the stream's turn filters
+    at the front of ``base_scale``: FFmpeg only turns frames in memory.
 
     ``fps`` is placed first across all variants, which is:
       * required on NVIDIA Turing (fps-inside-libplacebo exhausts the
@@ -102,6 +113,13 @@ def build_dv5_vf(
             f"tonemap_opencl=format=nv12:p=bt709:t=bt709:"
             f"m=bt709:tonemap={tonemap_algorithm}"
             f":peak=100:desat=0,"
+            f"hwdownload,format=nv12,format=yuv420p,{base_scale}"
+        )
+    if path_kind == DV5_PATH_NVIDIA_CUDA:
+        return (
+            f"{fps},"
+            f"tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap={tonemap_algorithm}"
+            ":peak=100:desat=0:apply_dovi=1,"
             f"hwdownload,format=nv12,format=yuv420p,{base_scale}"
         )
     libplacebo_opts = f"libplacebo=tonemapping={tonemap_algorithm}:format=yuv420p:contrast=1.3:saturation=1.3"

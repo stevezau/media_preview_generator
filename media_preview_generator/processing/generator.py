@@ -6,7 +6,8 @@ holds that role (`run_processing` scans libraries and dispatches items
 to a worker pool). This module handles the per-item leaf operation:
 take a single media file, extract frames via FFmpeg with HDR/HW-decode
 support, retry through a 4-tier fallback ladder (skip-frame → libplacebo
-software → DV-safe filter → CPU), then pack the JPGs into a BIF file.
+(software decode, or NVIDIA after tonemap_cuda) → DV-safe filter → CPU), then
+pack the JPGs into a BIF file.
 
 Public API consumed elsewhere:
 
@@ -69,6 +70,7 @@ from .ffmpeg_runner import (
 from .filter_chain import (
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
+    DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
     build_dv5_vf,
     build_fps_filter,
@@ -2068,7 +2070,7 @@ def generate_images(
 
     Selects hardware acceleration based on ``gpu`` / ``gpu_device_path``
     and runs the 4-tier retry cascade on failure (skip-frame →
-    sw-libplacebo → DV-safe filter → CPU fallback). On codec-level GPU
+    libplacebo → DV-safe filter → CPU fallback). On codec-level GPU
     failure, raises :class:`CodecNotSupportedError` so the worker can
     retry the whole item on CPU in-place.
 
@@ -2121,7 +2123,10 @@ def generate_images(
     # by _run_ffmpeg.  Possible values:
     #   "sdr"               — fps + scale (or GPU-scale segment)
     #   "hdr10_zscale"      — HDR10 / PQ / HLG / DV P7+8: zscale tonemap chain
-    #   "libplacebo_dv5"    — DV Profile 5 with libplacebo (CPU/NVIDIA input)
+    #   "libplacebo_dv5"    — DV Profile 5 with libplacebo (CPU input, or
+    #                         NVIDIA when FFmpeg lacks tonemap_cuda)
+    #   "cuda_dv5_nvidia"   — DV Profile 5 on NVIDIA: NVDEC + tonemap_cuda
+    #                         apply_dovi, frames stay on the GPU, no Vulkan
     #   "libplacebo_vaapi"  — DV Profile 5 on AMD: VAAPI→Vulkan DMA-BUF
     #   "opencl_dv5_intel"  — DV Profile 5 on Intel: VAAPI→OpenCL tonemap
     #                         (Intel VAAPI + Vulkan libplacebo has an upstream
@@ -2136,8 +2141,14 @@ def generate_images(
     # rewriting).
     libplacebo_vf: str | None = None
 
-    # Track whether the filter chain requires Vulkan (libplacebo) or OpenCL.
+    # True for every DV5 GPU tone-map chain (libplacebo, OpenCL or CUDA):
+    # the runs pass it as ``init_vulkan``, which also turns off keyframe skip.
     use_libplacebo = False
+    # True when DV5 on NVIDIA uses tonemap_cuda (FFmpeg has it with apply_dovi).
+    use_cuda_dv5_path = False
+    # Whether a hardware Vulkan device exists: the libplacebo retry after a
+    # failed tonemap_cuda run needs one.
+    dv5_vulkan_is_hardware = False
     # True when DV5 uses AMD's VAAPI→Vulkan DMA-BUF libplacebo path.
     use_vaapi_dv5_path = False
     # True when DV5 uses Intel's VAAPI→OpenCL tonemap_opencl path (Jellyfin
@@ -2164,11 +2175,13 @@ def generate_images(
         if hdr_fmt != "None" and hdr_fmt is not None:
             if is_dv_no_backward_compat(hdr_fmt, transfer):
                 # Dolby Vision Profile 5 (no HDR10 base layer).
-                # Only libplacebo can handle these — there is no
-                # backward-compat HDR10 stream for zscale/tonemap to
-                # read.  libplacebo's apply_dolbyvision (enabled by
+                # Only an RPU-aware tone mapper can handle these — there
+                # is no backward-compat HDR10 stream for zscale/tonemap
+                # to read.  libplacebo's apply_dolbyvision (enabled by
                 # default) applies DV RPU reshaping, outputs BT.2020+PQ,
-                # then tonemapping converts to SDR.
+                # then tonemapping converts to SDR; jellyfin-ffmpeg's
+                # tonemap_opencl (Intel) and tonemap_cuda apply_dovi
+                # (NVIDIA) read the RPU themselves.
                 #
                 # Constraints for correct output:
                 #  - No expensive pixel-touching filters before hwupload.
@@ -2177,9 +2190,9 @@ def generate_images(
                 #    fps inside libplacebo makes FFmpeg hwupload every
                 #    decoded frame (24 fps × 4K p010) before libplacebo
                 #    drops them, which exhausts the Vulkan allocator with
-                #    VK_ERROR_OUT_OF_DEVICE_MEMORY.  All three libplacebo
-                #    paths (Intel OpenCL, AMD VAAPI→Vulkan, NVIDIA/software)
-                #    put the fps filter first.
+                #    VK_ERROR_OUT_OF_DEVICE_MEMORY.  Every DV5 path
+                #    (Intel OpenCL, AMD VAAPI→Vulkan, NVIDIA CUDA,
+                #    NVIDIA/software libplacebo) puts the fps filter first.
                 #  - No forced colorspace (apply_dolbyvision sets it)
                 #  - No -skip_frame (RPU has inter-frame dependencies)
                 #  - HW decode: NVDEC and VAAPI (Intel, AMD) are used;
@@ -2188,13 +2201,19 @@ def generate_images(
                 #  - Vulkan MUST be hardware.  libplacebo on a software
                 #    rasterizer (llvmpipe/lavapipe) produces a green
                 #    overlay on DV5 output.  Probe the Vulkan state
-                #    first and drop to the DV-safe filter when software.
+                #    first and drop to the DV-safe filter when software,
+                #    unless NVIDIA can use tonemap_cuda, which needs no
+                #    Vulkan (Docker Desktop's WSL2 has only Mesa Dozen,
+                #    whose hwupload can't take p010 frames).
+                from ..gpu.ffmpeg_capabilities import ffmpeg_has_tonemap_cuda_dovi
                 from ..gpu.vulkan_probe import dv5_no_vulkan_fix, get_vulkan_device_info
 
                 vulkan_info = get_vulkan_device_info()
                 vk_device = vulkan_info.device
                 vk_is_software = vulkan_info.is_software
-                if vk_is_software or vk_device is None:
+                dv5_vulkan_is_hardware = not vk_is_software and vk_device is not None
+                use_cuda_dv5_path = gpu == "NVIDIA" and ffmpeg_has_tonemap_cuda_dovi()
+                if not dv5_vulkan_is_hardware and not use_cuda_dv5_path:
                     # A node has no dashboard: the fix is for its own container, so it is said here.
                     how_to_fix = (
                         (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
@@ -2214,10 +2233,11 @@ def generate_images(
                     dv5_software_fallback = True
                 else:
                     logger.info(
-                        "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using libplacebo tone mapping.",
+                        "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
                         video_file,
                         hdr_fmt,
                         transfer,
+                        "CUDA" if use_cuda_dv5_path else "libplacebo",
                     )
                     use_libplacebo = True
                     # Pick the DV5 filter chain based on GPU vendor.
@@ -2238,8 +2258,14 @@ def generate_images(
                     #   discrete AMD cards; untested locally but FFmpeg
                     #   flags are vendor-agnostic.
                     #
-                    # NVIDIA: CUDA decode (set in _run_ffmpeg) + Vulkan
-                    #   libplacebo via hwupload of CPU frames.
+                    # NVIDIA with tonemap_cuda apply_dovi in FFmpeg: CUDA
+                    #   decode with frames kept on the GPU (set in
+                    #   _run_ffmpeg) + tonemap_cuda, no Vulkan.  A failed
+                    #   run retries on libplacebo below when Vulkan is
+                    #   hardware.
+                    #
+                    # NVIDIA without it: CUDA decode (set in _run_ffmpeg)
+                    #   + Vulkan libplacebo via hwupload of CPU frames.
                     #
                     # Other / no device path: software decode + libplacebo
                     #   via plain vulkan=vk + hwupload.
@@ -2247,7 +2273,9 @@ def generate_images(
                     # in :func:`build_dv5_vf` at module top.  The reasoning
                     # about fps-first placement, contrast/saturation, and
                     # per-vendor hwmap/hwupload choices is documented there.
-                    if gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/"):
+                    if use_cuda_dv5_path:
+                        path_kind = DV5_PATH_NVIDIA_CUDA
+                    elif gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/"):
                         use_intel_opencl_dv5_path = True
                         path_kind = DV5_PATH_INTEL_OPENCL
                     else:
@@ -2258,8 +2286,8 @@ def generate_images(
                             and gpu_device_path.startswith("/dev/dri/")
                         )
                         path_kind = DV5_PATH_VAAPI_VULKAN if use_vaapi_dv5_path else DV5_PATH_LIBPLACEBO
-                    # The VAAPI paths' frames stay on the GPU until their download, which FFmpeg doesn't turn
-                    # upright; the libplacebo path uploads frames FFmpeg has already turned.
+                    # The VAAPI and CUDA paths' frames stay on the GPU until their download, which FFmpeg doesn't
+                    # turn upright; the libplacebo path uploads frames FFmpeg has already turned.
                     turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
                     libplacebo_vf = build_dv5_vf(
                         path_kind=path_kind,
@@ -2605,6 +2633,49 @@ def generate_images(
     # Likewise a file FFmpeg couldn't open or parse: another device reads the same bytes.
     input_unreadable = video_input_unreadable(rc, stderr_lines, frames_written=image_count > 0 or partial_discarded)
 
+    # NVIDIA's tonemap_cuda DV5 run failed: retry with the NVIDIA libplacebo
+    # chain (CUDA decode to system memory + hwupload to Vulkan), the path
+    # NVIDIA takes when FFmpeg lacks tonemap_cuda.  Needs a hardware Vulkan
+    # device; without one the DV-safe retry below takes the file.
+    did_cuda_libplacebo_retry = False
+    if (
+        rc != 0
+        and image_count == 0
+        and not partial_discarded
+        and not no_decoder
+        and not input_unreadable
+        and use_cuda_dv5_path
+        and dv5_vulkan_is_hardware
+    ):
+        if cancel_check and cancel_check():
+            raise CancellationError(f"Processing cancelled for {video_file}")
+        did_cuda_libplacebo_retry = True
+        logger.warning(
+            "CUDA tone mapping failed for Dolby Vision file {} (exit code {}). Retrying with libplacebo tone mapping "
+            "on Vulkan. This is automatic. No action needed.",
+            video_file,
+            rc,
+        )
+        stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
+        logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
+        _clean_output_images(output_folder)
+        # FFmpeg turns these frames itself before hwupload, so no turn filters.
+        nvidia_libplacebo_vf = build_dv5_vf(
+            path_kind=DV5_PATH_LIBPLACEBO,
+            tonemap_algorithm=config.tonemap_algorithm,
+            fps_value=fps_value,
+            base_scale=base_scale,
+        )
+        rc, seconds, speed, stderr_lines = _run_ffmpeg(
+            use_skip=False,
+            init_vulkan=True,
+            vf_override=nvidia_libplacebo_vf,
+            path_kind_override=DV5_PATH_LIBPLACEBO,
+        )
+        if stderr_lines:
+            stderr_lines_all.extend(stderr_lines)
+        image_count = _count_usable_frames(rc, stderr_lines)
+
     # Hardware DV5 path unavailable — retry with software decode + libplacebo.
     #
     # Two known upstream scenarios trigger this:
@@ -2648,7 +2719,7 @@ def generate_images(
         stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
         logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
         _clean_output_images(output_folder)
-        # Same filter shape as the NVIDIA/software primary DV5 path; run
+        # Same filter shape as the NVIDIA libplacebo / software DV5 path; run
         # here without hardware decode so it works on any host with a
         # hardware Vulkan device.
         sw_libplacebo_vf = build_dv5_vf(
@@ -2677,7 +2748,11 @@ def generate_images(
     if rc != 0 and image_count == 0 and not partial_discarded and not no_decoder and not input_unreadable:
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
-        diag_label = classify_dv_safe_retry_reason(stderr_lines_all, use_libplacebo=use_libplacebo)
+        diag_label = classify_dv_safe_retry_reason(
+            stderr_lines_all,
+            use_libplacebo=use_libplacebo,
+            tone_mapper="CUDA" if use_cuda_dv5_path and not did_cuda_libplacebo_retry else "libplacebo",
+        )
         if diag_label is not None:
             did_dv_safe_retry = True
             stderr_excerpt_source = stderr_lines_all if stderr_lines_all else stderr_lines
@@ -2828,11 +2903,14 @@ def generate_images(
     error_summary = ""
 
     if success:
-        fallback_suffix = (
-            " (DV-safe retry)"
-            if did_dv_safe_retry
-            else (" (sw libplacebo retry)" if did_sw_libplacebo_retry else (" (retry no-skip)" if did_retry else ""))
-        )
+        if did_dv_safe_retry:
+            fallback_suffix = " (DV-safe retry)"
+        elif did_sw_libplacebo_retry:
+            fallback_suffix = " (sw libplacebo retry)"
+        elif did_cuda_libplacebo_retry:
+            fallback_suffix = " (libplacebo retry)"
+        else:
+            fallback_suffix = " (retry no-skip)" if did_retry else ""
         # K2: prefix with server name (when this Config view was derived per-server)
         # so multi-server installs see which server the preview was generated for.
         _server_prefix = f"[{config.server_display_name}] " if getattr(config, "server_display_name", None) else ""
@@ -2847,11 +2925,14 @@ def generate_images(
             fallback_suffix,
         )
     else:
-        fallback_suffix = (
-            " after DV-safe retry"
-            if did_dv_safe_retry
-            else (" after sw libplacebo retry" if did_sw_libplacebo_retry else (" after retry" if did_retry else ""))
-        )
+        if did_dv_safe_retry:
+            fallback_suffix = " after DV-safe retry"
+        elif did_sw_libplacebo_retry:
+            fallback_suffix = " after sw libplacebo retry"
+        elif did_cuda_libplacebo_retry:
+            fallback_suffix = " after libplacebo retry"
+        else:
+            fallback_suffix = " after retry" if did_retry else ""
         # The FFmpeg run already logged the one line for a video no device can decode; any other file gets its one here.
         error_summary = NO_DECODER_SUMMARY if no_decoder else _extract_ffmpeg_error_summary(stderr_lines_all)
         # A file that went away under FFmpeg isn't a failed file: the caller ends it as replaced or not found. A node
