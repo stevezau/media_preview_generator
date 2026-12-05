@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "The Claude Code CLI for .github/workflows/triage.yml, pinned with integrity hashes. Bump by hand.",
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.337"
+  }
+}
