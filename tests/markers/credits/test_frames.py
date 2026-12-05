@@ -381,6 +381,21 @@ class TestCommand:
         assert frames.tail_length_s(is_episode=True) == 450.0
         assert frames.tail_length_s(is_episode=False) == 900.0
 
+    @pytest.mark.parametrize(
+        ("is_episode", "duration_min", "expected"),
+        [
+            (False, 120, 900.0),  # a tenth is 12 min: 15 min stays
+            (False, 180, 1080.0),  # a tenth is 18 min, longer than 15
+            (True, 22, 450.0),
+            (True, 90, 540.0),  # a tenth is 9 min, longer than 7.5
+        ],
+    )
+    def test_automatic_tail_is_at_least_a_tenth_of_the_file(self, is_episode, duration_min, expected):
+        assert frames.tail_length_s(is_episode=is_episode, duration_ms=duration_min * 60_000) == expected
+
+    def test_a_chosen_window_ignores_the_files_length(self):
+        assert frames.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
+
 
 # What _detector answers for a bright frame: three boxes, each at its own place in the 320x180 frame.
 BRIGHT_BOXES = ((40, 24, 128, 44), (41, 55, 130, 75), (44, 85, 133, 105))

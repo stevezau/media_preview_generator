@@ -391,7 +391,8 @@ def find_credits(
               "ffmpeg_threads": ffmpeg_threads, "progress_callback": progress_callback,
               "duration_s": duration_ms / 1000.0}  # fmt: skip
     tail_start = frames.tail_start_s(
-        duration_ms, tail_s=frames.tail_length_s(is_episode=is_episode) if tail_s is None else tail_s
+        duration_ms,
+        tail_s=frames.tail_length_s(is_episode=is_episode, duration_ms=duration_ms) if tail_s is None else tail_s,
     )
     read = functools.partial(_read_credits, path, duration_ms=duration_ms, tail_start=tail_start, decode=decode,
                              thinning=thinning, earliest_start_s=earliest_start_s, show=show)  # fmt: skip
@@ -2032,10 +2033,13 @@ def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int
 
 
 def _tail_s(rec: FileRecord, ctx: PipelineContext) -> float:
-    """The tail length for a file: the user's window for its kind, else the default. A file whose path names no
+    """The tail length for a file: the user's window for its kind, else the default (:func:`frames.tail_length_s`). A file whose path names no
     episode (``season_key`` None) is a movie, as it is everywhere else."""
     return frames.tail_length_s(
-        is_episode=rec.season_key is not None, tv_s=ctx.settings.credits_tv_s, movie_s=ctx.settings.credits_movie_s
+        is_episode=rec.season_key is not None,
+        duration_ms=rec.duration_ms,
+        tv_s=ctx.settings.credits_tv_s,
+        movie_s=ctx.settings.credits_movie_s,
     )
 
 

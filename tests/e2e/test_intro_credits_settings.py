@@ -614,10 +614,10 @@ class TestIntroCreditsSettings:
         expect(tv).to_have_value("")
         expect(movie).to_have_value("")
         assert tv.locator("option").all_inner_texts() == [
-            "Automatic (last 7½ min)", "5 min", "10 min", "15 min", "20 min", "30 min",
+            "Automatic (at least 7½ min)", "5 min", "10 min", "15 min", "20 min", "30 min",
         ]  # fmt: skip
         assert movie.locator("option").all_inner_texts() == [
-            "Automatic (last 15 min)", "5 min", "10 min", "15 min", "20 min", "30 min",
+            "Automatic (at least 15 min)", "5 min", "10 min", "15 min", "20 min", "30 min",
         ]  # fmt: skip
         assert tv.locator("option").evaluate_all("els => els.map((el) => el.value)") == [
             "", "300", "600", "900", "1200", "1800",
@@ -629,7 +629,7 @@ class TestIntroCreditsSettings:
         tooltip = icon.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
         assert tooltip == (
             # frames.EPISODE_TAIL_S / MOVIE_TAIL_S, and detector.find_credits's steps of rule_j.READ_BEFORE_TAIL_S.
-            "Automatic checks the last 7½ minutes of an episode and the last 15 of a film. If credits already roll at "
+            "Automatic checks the last 7½ minutes of an episode and the last 15 of a film, or the last tenth of a longer file. If credits already roll at "
             "the start of that window, it reads back 2 minutes at a time."
         )
 
