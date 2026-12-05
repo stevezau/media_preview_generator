@@ -2205,14 +2205,14 @@ def generate_images(
                 #    unless NVIDIA can use tonemap_cuda, which needs no
                 #    Vulkan (Docker Desktop's WSL2 has only Mesa Dozen,
                 #    whose hwupload can't take p010 frames).
-                from ..gpu.ffmpeg_capabilities import ffmpeg_has_tonemap_cuda_dovi
+                from ..gpu.ffmpeg_capabilities import dv5_uses_cuda
                 from ..gpu.vulkan_probe import dv5_no_vulkan_fix, get_vulkan_device_info
 
                 vulkan_info = get_vulkan_device_info()
                 vk_device = vulkan_info.device
                 vk_is_software = vulkan_info.is_software
                 dv5_vulkan_is_hardware = not vk_is_software and vk_device is not None
-                use_cuda_dv5_path = gpu == "NVIDIA" and ffmpeg_has_tonemap_cuda_dovi()
+                use_cuda_dv5_path = dv5_uses_cuda(gpu)
                 if not dv5_vulkan_is_hardware and not use_cuda_dv5_path:
                     # A node has no dashboard: the fix is for its own container, so it is said here.
                     how_to_fix = (
@@ -2638,6 +2638,8 @@ def generate_images(
     # NVIDIA takes when FFmpeg lacks tonemap_cuda.  Needs a hardware Vulkan
     # device; without one the DV-safe retry below takes the file.
     did_cuda_libplacebo_retry = False
+    # Like the tiers below, only for a run that wrote nothing: a stalled or stopped run (partial_discarded) points at
+    # the disk or a signal, which another filter chain doesn't fix and would wait out again.
     if (
         rc != 0
         and image_count == 0
@@ -2652,7 +2654,7 @@ def generate_images(
         did_cuda_libplacebo_retry = True
         logger.warning(
             "CUDA tone mapping failed for Dolby Vision file {} (exit code {}). Retrying with libplacebo tone mapping "
-            "on Vulkan. This is automatic. No action needed.",
+            "on Vulkan, which is slower. If this happens for every Dolby Vision file, check the NVIDIA driver.",
             video_file,
             rc,
         )

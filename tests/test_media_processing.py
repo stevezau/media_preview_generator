@@ -5,6 +5,7 @@ Tests BIF generation, FFmpeg execution, progress parsing, path mapping,
 HDR detection, and the complete processing pipeline.
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -2657,12 +2658,19 @@ class TestDV5NvidiaTonemapCuda:
         tonemap_cuda: bool,
         returncodes: tuple[int, ...] = (0,),
         turn: str | None = None,
+        cancel_after_first_run: bool = False,
+        generator_patches: dict[str, object] | None = None,
     ):
         """Run ``generate_images`` on a DV5 file; each FFmpeg run exits with the next code in ``returncodes`` and
         writes one thumbnail when it exits 0, none otherwise.
 
+        Args:
+            cancel_after_first_run: ``cancel_check`` turns True once the first run's thumbnails have been counted.
+            generator_patches: Return values for ``processing.generator`` functions, by name.
+
         Returns:
-            (success, list of (argv, Popen kwargs) per FFmpeg run, log messages, tonemap_cuda probe mock)
+            (success, or the exception generate_images raised; list of (argv, Popen kwargs) per FFmpeg run; log
+            messages; tonemap_cuda probe mock)
         """
         info = MagicMock()
         info.video_tracks = [MagicMock(hdr_format="Dolby Vision", transfer_characteristics=None)]
@@ -2672,9 +2680,13 @@ class TestDV5NvidiaTonemapCuda:
             proc.poll.side_effect = [None, rc]
             procs.append(proc)
 
+        cancelled = [False]
+
         def fake_glob(pattern: str) -> list[str]:
             last_rc = returncodes[popen.call_count - 1] if popen.call_count else 1
             if "img*.jpg" in pattern:
+                if cancel_after_first_run and popen.call_count >= 1:
+                    cancelled[0] = True
                 return [f"{temp_dir}/img-000001.jpg"] if last_rc == 0 else []
             if pattern.endswith("*.jpg"):
                 return [f"{temp_dir}/0000000000.jpg"]
@@ -2682,8 +2694,12 @@ class TestDV5NvidiaTonemapCuda:
 
         messages: list[str] = []
         sink = logger.add(messages.append, format="{level} - {message}", level="DEBUG")
+        extra = contextlib.ExitStack()
+        for name, value in (generator_patches or {}).items():
+            extra.enter_context(patch(f"media_preview_generator.processing.generator.{name}", return_value=value))
         try:
             with (
+                extra,
                 patch("media_preview_generator.processing.generator.MediaInfo") as mediainfo,
                 patch("subprocess.Popen", side_effect=procs) as popen,
                 patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="")),
@@ -2703,7 +2719,12 @@ class TestDV5NvidiaTonemapCuda:
                 ) as probe,
             ):
                 mediainfo.parse.return_value = info
-                success, *_ = generate_images("/test/dv5.mkv", temp_dir, gpu, device, mock_config)
+                try:
+                    success, *_ = generate_images(
+                        "/test/dv5.mkv", temp_dir, gpu, device, mock_config, cancel_check=lambda: cancelled[0]
+                    )
+                except (CodecNotSupportedError, CancellationError) as exc:
+                    success = exc
         finally:
             logger.remove(sink)
         runs = [(c.args[0], c.kwargs) for c in popen.call_args_list]
@@ -2902,6 +2923,72 @@ class TestDV5NvidiaTonemapCuda:
         assert "-init_hw_device" not in dv_safe
         assert "libplacebo" not in self._after(dv_safe, "-vf")
         assert any(m.startswith("WARNING - libplacebo tone mapping error for /test/dv5.mkv") for m in messages)
+
+    @pytest.mark.parametrize(
+        "generator_patches",
+        [
+            {"_was_interrupted": True},
+            {"video_has_no_decoder": True},
+            {"video_input_unreadable": True},
+        ],
+        ids=["stalled_or_stopped", "no_decoder", "input_unreadable"],
+    )
+    def test_failed_tonemap_cuda_gets_no_libplacebo_retry_when_another_chain_cant_help(
+        self, temp_dir, mock_config, generator_patches
+    ):
+        result, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="NVIDIA",
+            device="cuda:0",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=True,
+            returncodes=(1, 0),
+            generator_patches=generator_patches,
+        )
+
+        assert result is not True
+        assert len(runs) == 1
+        assert self._after(runs[0][0], "-vf") == self._vf(DV5_PATH_NVIDIA_CUDA)
+        assert not any("CUDA tone mapping failed" in m for m in messages)
+
+    def test_cancel_before_the_libplacebo_retry_stops_the_file(self, temp_dir, mock_config):
+        result, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="NVIDIA",
+            device="cuda:0",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=True,
+            returncodes=(1, 0),
+            cancel_after_first_run=True,
+        )
+
+        assert isinstance(result, CancellationError)
+        assert len(runs) == 1
+        assert not any("CUDA tone mapping failed" in m for m in messages)
+
+    def test_every_tier_failing_hands_the_file_to_another_gpu_or_the_cpu(self, temp_dir, mock_config):
+        result, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="NVIDIA",
+            device="cuda:0",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=True,
+            returncodes=(1, 1, 1),
+        )
+
+        assert isinstance(result, CodecNotSupportedError)
+        assert [self._after(args, "-vf") for args, _ in runs[:2]] == [
+            self._vf(DV5_PATH_NVIDIA_CUDA),
+            self._vf(DV5_PATH_LIBPLACEBO),
+        ]
+        assert len(runs) == 3
+        assert "libplacebo" not in self._after(runs[2][0], "-vf")
+        assert any(
+            m.startswith("WARNING - CUDA tone mapping failed") and "check the NVIDIA driver" in m for m in messages
+        )
 
     def test_failed_libplacebo_first_run_has_no_libplacebo_retry(self, temp_dir, mock_config):
         """Without tonemap_cuda the first run already is the libplacebo chain: a failure goes straight to DV-safe."""

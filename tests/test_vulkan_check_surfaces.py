@@ -65,6 +65,14 @@ def _software_vulkan():
     _gpu_cache["result"] = None
 
 
+@pytest.fixture
+def tonemap_cuda(monkeypatch):
+    """This FFmpeg has tonemap_cuda with apply_dovi, so NVIDIA tone-maps Dolby Vision Profile 5 without Vulkan."""
+    from media_preview_generator.gpu import ffmpeg_capabilities
+
+    monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", True)
+
+
 def _card(monkeypatch, gpus, checks):
     from media_preview_generator.web.notifications import _build_vulkan_software_fallback_notification
 
@@ -130,6 +138,27 @@ class TestBellCard:
         assert card["title"] == "Dolby Vision Profile 5 previews will have the wrong colors"
         assert "action" not in card
 
+    def test_no_card_when_every_gpu_is_nvidia_on_tonemap_cuda(self, monkeypatch, tonemap_cuda):
+        assert _card(monkeypatch, [NVIDIA], [NVIDIA_NO_CAPS]) is None
+        assert _card(monkeypatch, [NVIDIA, dict(NVIDIA, device="cuda:1")], [NVIDIA_NO_CAPS, None]) is None
+
+    def test_no_card_when_only_nvidia_on_tonemap_cuda_lacks_vulkan(self, monkeypatch, tonemap_cuda):
+        assert _card(monkeypatch, [NVIDIA, INTEL], [NVIDIA_NO_CAPS, READY]) is None
+
+    def test_nvidia_without_tonemap_cuda_keeps_the_card(self, monkeypatch):
+        card = _card(monkeypatch, [NVIDIA], [NVIDIA_NO_CAPS])
+        assert card["title"] == "RTX 3060 can't use Vulkan: no NVIDIA Vulkan driver"
+
+    @pytest.mark.parametrize(("gpu", "check"), [(INTEL, OLD_KERNEL), (AMD, NO_NODE)], ids=["intel", "amd"])
+    def test_intel_and_amd_keep_the_card_with_tonemap_cuda(self, monkeypatch, tonemap_cuda, gpu, check):
+        card = _card(monkeypatch, [NVIDIA, gpu], [NVIDIA_NO_CAPS, check])
+        assert card["title"] == "Vulkan isn't working on 2 GPUs"
+        assert "Dolby Vision Profile 5 previews get a green and purple tint." in card["body_html"]
+
+    def test_general_card_stays_for_a_cpu_only_host_with_tonemap_cuda(self, monkeypatch, tonemap_cuda):
+        card = _card(monkeypatch, [], [])
+        assert card["title"] == "Dolby Vision Profile 5 previews will have the wrong colors"
+
     def test_no_card_when_vulkan_is_fine(self, monkeypatch):
         from media_preview_generator.web.notifications import _build_vulkan_software_fallback_notification
 
@@ -149,6 +178,20 @@ class TestGpuListApi:
         assert gpus[0]["vulkan"]["fix"] == OLD_KERNEL.fix
         assert gpus[1]["vulkan"] is None
         assert all("vulkan" not in gpu for gpu in _gpu_cache["result"])
+
+    @pytest.mark.parametrize("has_filter", [True, False], ids=["tonemap_cuda", "no_tonemap_cuda"])
+    def test_vulkan_says_whether_the_gpu_tone_maps_dolby_vision_with_cuda(
+        self, client, auth_headers, monkeypatch, has_filter
+    ):
+        from media_preview_generator.gpu import ffmpeg_capabilities
+        from media_preview_generator.web.routes import api_vulkan
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
+        _gpu_cache["result"] = [NVIDIA, INTEL]
+        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus, diag=None: [NVIDIA_NO_CAPS, OLD_KERNEL])
+        gpus = client.get("/api/system/status", headers=auth_headers).get_json()["gpus"]
+        assert gpus[0]["vulkan"]["dv5_uses_cuda"] is has_filter
+        assert gpus[1]["vulkan"]["dv5_uses_cuda"] is False
 
     def test_rescan_clears_the_check_cache_and_includes_vulkan(self, client, auth_headers, monkeypatch):
         from media_preview_generator.web.routes import api_vulkan
@@ -275,3 +318,88 @@ class TestProbeWarnings:
         text = next(m for m in messages if "couldn't be detected" in m)
         assert ("NVIDIA-specific fixes" in text) is expected
         assert "Settings → Processing options → GPU device tuning" in text
+
+
+class TestStartupWarningDolbyVisionClause:
+    @pytest.mark.parametrize(
+        ("gpu", "check", "has_filter", "tinted"),
+        [
+            (NVIDIA, NVIDIA_NO_CAPS, True, False),
+            (NVIDIA, NVIDIA_NO_CAPS, False, True),
+            (INTEL, OLD_KERNEL, True, True),
+            (AMD, NO_NODE, True, True),
+        ],
+        ids=["nvidia_tonemap_cuda", "nvidia_no_tonemap_cuda", "intel", "amd"],
+    )
+    def test_names_the_dolby_vision_effect_per_gpu(self, monkeypatch, gpu, check, has_filter, tinted):
+        from media_preview_generator.gpu import ffmpeg_capabilities
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
+        line = vc.startup_warning(gpu, check)
+        assert ("Dolby Vision Profile 5 thumbnails get a green and purple tint" in line) is tinted
+        assert ("Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry" in line) is not tinted
+        assert "previews still use the GPU." in line
+
+
+class TestProbeDolbyVisionEffect:
+    """The probe's own log lines know the container's GPUs only from its device files."""
+
+    @pytest.mark.parametrize(
+        ("wsl2", "nvidia_node", "render_nodes", "has_filter", "uses_cuda"),
+        [
+            (True, False, ["/dev/dri/renderD128"], True, True),
+            (False, True, [], True, True),
+            (False, True, [], False, False),
+            (False, True, ["/dev/dri/renderD128"], True, False),
+            (False, False, ["/dev/dri/renderD128"], True, False),
+            (False, False, [], True, False),
+        ],
+        ids=["wsl2", "nvidia_only", "nvidia_no_filter", "nvidia_and_render_node", "intel_or_amd", "no_gpu"],
+    )
+    def test_effect_drops_the_tint_only_for_an_nvidia_only_container_on_tonemap_cuda(
+        self, monkeypatch, wsl2, nvidia_node, render_nodes, has_filter, uses_cuda
+    ):
+        from media_preview_generator.gpu import ffmpeg_capabilities, vulkan_probe
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
+        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: wsl2)
+        monkeypatch.setattr(vulkan_probe.os.path, "exists", lambda path: nvidia_node and path == "/dev/nvidiactl")
+        monkeypatch.setattr(vulkan_probe.glob, "glob", lambda pattern: render_nodes)
+        assert vulkan_probe.dv5_uses_cuda_here() is uses_cuda
+        expected = vulkan_probe.DV5_NO_VULKAN_EFFECT_CUDA if uses_cuda else vulkan_probe.DV5_NO_VULKAN_EFFECT
+        assert vulkan_probe.dv5_no_vulkan_effect() == expected
+
+    @pytest.mark.parametrize("has_filter", [True, False], ids=["tonemap_cuda", "no_tonemap_cuda"])
+    def test_wsl2_fix_offers_dozen_for_credits_only_when_dolby_vision_uses_cuda(self, monkeypatch, has_filter):
+        from media_preview_generator.gpu import ffmpeg_capabilities, vulkan_probe
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
+        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: True)
+        fix = vulkan_probe.dv5_no_vulkan_fix()
+        assert "Dozen" in fix and vulkan_probe.NVIDIA_WSL2_DOCS in fix
+        assert fix.startswith("To read credits text on the GPU") is has_filter
+        assert fix.startswith("To fix:") is not has_filter
+
+    def test_software_probe_warning_says_dolby_vision_uses_cuda_on_wsl2(self, monkeypatch):
+        from loguru import logger
+
+        from media_preview_generator.gpu import ffmpeg_capabilities, vulkan_probe
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", True)
+        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: True)
+        messages: list[str] = []
+        sink = logger.add(lambda m: messages.append(m.record["message"]), level="WARNING")
+        _reset_vulkan_device_cache()
+        try:
+            with (
+                patch.object(vulkan_probe, "_probe_vulkan_device", return_value=SOFTWARE_DEVICE),
+                patch.object(vulkan_probe, "is_node_mode", return_value=False),
+            ):
+                vulkan_probe.get_vulkan_device_info()
+        finally:
+            logger.remove(sink)
+            _reset_vulkan_device_cache()
+        (warning,) = [m for m in messages if "software rasterizer" in m]
+        assert vulkan_probe.DV5_NO_VULKAN_EFFECT_CUDA in warning
+        assert "green and purple" not in warning
+        assert vulkan_probe.NVIDIA_WSL2_CREDITS_FIX in warning

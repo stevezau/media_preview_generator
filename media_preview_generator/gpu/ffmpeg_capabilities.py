@@ -194,31 +194,38 @@ def _is_hwaccel_available(hwaccel: str) -> bool:
     return is_available
 
 
-# Cached answer of :func:`ffmpeg_has_tonemap_cuda_dovi`; None until the first probe. The FFmpeg binary is fixed for
-# the process's lifetime, so one probe answers for every job.
+# Cached answer of :func:`ffmpeg_has_tonemap_cuda_dovi`; None until a probe gets a definite answer. The FFmpeg binary is
+# fixed for the process's lifetime, so one answer serves every job.
 _TONEMAP_CUDA_DOVI: bool | None = None
 _TONEMAP_CUDA_DOVI_LOCK = threading.Lock()
+# Set once the NVIDIA Dolby Vision path has been logged at INFO (:func:`log_nvidia_dv5_path`).
+_NVIDIA_DV5_PATH_LOGGED = False
 
 
 def ffmpeg_has_tonemap_cuda_dovi() -> bool:
     """Whether the FFmpeg jobs run has ``tonemap_cuda`` with the ``apply_dovi`` option (jellyfin-ffmpeg's patch).
 
     That filter reads the Dolby Vision RPU on an NVIDIA GPU, so Profile 5 can be tone-mapped from CUDA frames with no
-    Vulkan device. Probed once with ``ffmpeg -h filter=tonemap_cuda`` and cached; concurrent first callers wait for the
-    one probe.
+    Vulkan device. Probed with ``ffmpeg -h filter=tonemap_cuda``; concurrent first callers wait for the one probe. Only a
+    definite answer (FFmpeg exited 0, listing the option or not) is cached: a probe that couldn't run FFmpeg, timed out
+    or exited non-zero answers False this time and the next call probes again.
 
     Returns:
-        True when the filter and its option are listed; False when they aren't, or FFmpeg can't be run.
+        True when the filter and its option are listed; False when they aren't, or FFmpeg couldn't answer.
     """
     global _TONEMAP_CUDA_DOVI
     if _TONEMAP_CUDA_DOVI is None:
         with _TONEMAP_CUDA_DOVI_LOCK:
             if _TONEMAP_CUDA_DOVI is None:
-                _TONEMAP_CUDA_DOVI = _probe_tonemap_cuda_dovi()
+                answer = _probe_tonemap_cuda_dovi()
+                if answer is None:
+                    return False
+                _TONEMAP_CUDA_DOVI = answer
     return _TONEMAP_CUDA_DOVI
 
 
-def _probe_tonemap_cuda_dovi() -> bool:
+def _probe_tonemap_cuda_dovi() -> bool | None:
+    """One probe: True or False when FFmpeg answered, None when it couldn't (logged at WARNING)."""
     try:
         result = subprocess.run(
             [ffmpeg_binary(), "-hide_banner", "-h", "filter=tonemap_cuda"],
@@ -229,15 +236,61 @@ def _probe_tonemap_cuda_dovi() -> bool:
             timeout=5,
         )
     except Exception as e:
-        logger.debug("Error probing FFmpeg for tonemap_cuda: {}", e)
-        return False
+        logger.warning(
+            "Couldn't check whether FFmpeg has CUDA tone mapping for Dolby Vision ({}). Dolby Vision Profile 5 on "
+            "NVIDIA uses libplacebo on Vulkan until a later check gets an answer.",
+            e,
+        )
+        return None
+    if result.returncode != 0:
+        logger.warning(
+            "Couldn't check whether FFmpeg has CUDA tone mapping for Dolby Vision (FFmpeg exited with code {}). Dolby "
+            "Vision Profile 5 on NVIDIA uses libplacebo on Vulkan until a later check gets an answer.",
+            result.returncode,
+        )
+        return None
     # An FFmpeg without the filter prints "Unknown filter 'tonemap_cuda'." and still exits 0.
-    available = result.returncode == 0 and "apply_dovi" in (result.stdout or "")
+    available = "apply_dovi" in (result.stdout or "")
     logger.debug("FFmpeg tonemap_cuda with apply_dovi: {}", "available" if available else "not available")
     return available
 
 
+def dv5_uses_cuda(gpu_type: str | None) -> bool:
+    """Whether Dolby Vision Profile 5 on a GPU of this type is tone-mapped with ``tonemap_cuda``, so needs no Vulkan.
+
+    Args:
+        gpu_type: The GPU's type (``NVIDIA``, ``INTEL``, ``AMD``...), None for the CPU.
+
+    Returns:
+        True for an NVIDIA GPU when this FFmpeg has ``tonemap_cuda`` with ``apply_dovi``. The probe runs only for NVIDIA.
+    """
+    return gpu_type == "NVIDIA" and ffmpeg_has_tonemap_cuda_dovi()
+
+
+def log_nvidia_dv5_path(gpus: list[dict]) -> None:
+    """Log once, at INFO, which Dolby Vision Profile 5 path the NVIDIA GPUs take; nothing without an NVIDIA GPU.
+
+    Also warms the ``tonemap_cuda`` probe, so the first Dolby Vision job doesn't wait for it.
+
+    Args:
+        gpus: The detected GPUs (dicts with ``type``).
+    """
+    global _NVIDIA_DV5_PATH_LOGGED
+    if _NVIDIA_DV5_PATH_LOGGED or not any(gpu.get("type") == "NVIDIA" for gpu in gpus):
+        return
+    if ffmpeg_has_tonemap_cuda_dovi():
+        logger.info("Dolby Vision Profile 5 on NVIDIA: tone-mapped with CUDA, with libplacebo on Vulkan as the retry.")
+    else:
+        logger.info(
+            "Dolby Vision Profile 5 on NVIDIA: tone-mapped with libplacebo on Vulkan (this FFmpeg has no CUDA tone "
+            "mapping for Dolby Vision)."
+        )
+    # A probe that couldn't answer is tried (and logged) again next time.
+    _NVIDIA_DV5_PATH_LOGGED = _TONEMAP_CUDA_DOVI is not None
+
+
 def _reset_tonemap_cuda_dovi_cache() -> None:
-    """Testing hook: forget the cached ``tonemap_cuda`` probe answer."""
-    global _TONEMAP_CUDA_DOVI
+    """Testing hook: forget the cached ``tonemap_cuda`` probe answer and that the NVIDIA path was logged."""
+    global _TONEMAP_CUDA_DOVI, _NVIDIA_DV5_PATH_LOGGED
     _TONEMAP_CUDA_DOVI = None
+    _NVIDIA_DV5_PATH_LOGGED = False

@@ -165,7 +165,9 @@ def _paragraph_or_list(items: list[str]) -> str:
 def _build_vulkan_software_fallback_notification() -> dict[str, Any] | None:
     """Return a notification dict when the Vulkan probe fell back to software.
 
-    Returns ``None`` when Vulkan is healthy (no warning needed).  When a GPU's check says why it can't use Vulkan, the
+    Returns ``None`` when Vulkan is healthy, or when every GPU that can't use it is NVIDIA and tone-maps Dolby Vision
+    Profile 5 with ``tonemap_cuda``: the card is about Profile 5, and those GPUs lose only its retry (their own Vulkan
+    line in GPU device tuning still says why).  When a GPU's check says why it can't use Vulkan, the
     card names that GPU and the cause. Otherwise (no GPU known to fail) it keeps the general Dolby Vision text from
     ``api_vulkan._get_vulkan_info``.
     """
@@ -187,7 +189,11 @@ def _build_vulkan_software_fallback_notification() -> dict[str, Any] | None:
         "source": "vulkan_probe",
         "device": info.get("device"),
     }
+    from ..gpu.ffmpeg_capabilities import dv5_uses_cuda
+
     failures = _vulkan_failures()
+    if failures and all(dv5_uses_cuda(gpu.get("type")) for gpu, _ in failures):
+        return None
     if not failures:
         return card
     if len(failures) == 1:
