@@ -75,7 +75,9 @@ def _known(store: MarkerStore, path: str, status: DecisionStatus | str = Decisio
         store._conn.commit()
         return store.get_file(path)
     shown = (
-        {"marker": INTRO, "proposed": None} if status is DecisionStatus.DECIDED else {"marker": None, "proposed": INTRO}
+        {"markers": (INTRO,), "proposed": None}
+        if status is DecisionStatus.DECIDED
+        else {"markers": (), "proposed": INTRO}
     )
     store.save_decisions(rec.id, {MarkerType.INTRO: TypeDecision(MarkerType.INTRO, status, reason="x", **shown)},
                          settings_fingerprint="s")  # fmt: skip
@@ -94,7 +96,7 @@ def library(tmp_path, store):
     ]
     for path in [kept, *deleted]:
         _known(store, path, LEGACY_NEEDS_REVIEW)
-    store.lock_marker(store.get_file(deleted[0]).id, LOCK)
+    store.lock_marker(store.get_file(deleted[0]).id, (LOCK,))
     configs = [_config("/data/tv", mapping=("/data", str(mount)))]
     return SimpleNamespace(mount=mount, tv=tv, kept=kept, deleted=deleted, configs=configs)
 
@@ -153,7 +155,7 @@ class TestSweep:
         assert MISSING_4 in loguru_caplog.text
         for path, rec in before.items():  # the rows, their decisions and the user's lock all stay
             assert store.get_file(path).id == rec.id and store.get_decisions(rec.id)
-        assert store.get_locked(before[library.deleted[0]].id) == {MarkerType.CREDITS: LOCK}
+        assert store.get_locked(before[library.deleted[0]].id) == {MarkerType.CREDITS: (LOCK,)}
         assert os.path.exists(library.kept)  # only markers.db changes: the media are never touched
 
     def test_a_file_replaced_by_an_upgrade_marks_the_old_name_only(self, store, library):
@@ -231,7 +233,7 @@ class TestSweep:
             os.symlink(remote / "Show", lib / "Show")
             link = lib / "Show" / "Season 01" / "Show - S01E01.mkv"
         rec = _known(store, str(link))
-        store.lock_marker(rec.id, LOCK)
+        store.lock_marker(rec.id, (LOCK,))
         configs = [_config("/data/tv", mapping=("/data", str(tmp_path / "mnt")))]
         os.rename(remote, tmp_path / "rclone" / "gone")  # every symlink into it dangles
         assert not os.path.exists(link)
@@ -239,7 +241,7 @@ class TestSweep:
         assert missing.sweep_missing_files(store, configs) == 0
         assert missing.mark_if_missing(store, store.get_file(str(link)), configs) is False
         assert _marked(store, [str(link)]) == [False]
-        assert store.get_locked(rec.id) == {MarkerType.CREDITS: LOCK}
+        assert store.get_locked(rec.id) == {MarkerType.CREDITS: (LOCK,)}
 
     def test_a_file_a_job_is_running_is_skipped(self, store, library):
         _delete_series(library)
@@ -357,7 +359,7 @@ class TestAJobFindsTheFileMissing:
         self._run(store, library.configs, path)  # its run stops at the probe, but saw the file on disk
 
         assert _marked(store, [path]) == [False]
-        assert store.get_locked(rec.id) == {MarkerType.CREDITS: LOCK}
+        assert store.get_locked(rec.id) == {MarkerType.CREDITS: (LOCK,)}
 
     def test_the_same_identity_stored_again_clears_the_mark(self, store, library):
         rec = store.get_file(library.kept)
@@ -376,7 +378,7 @@ class TestAJobFindsTheFileMissing:
         new = store.upsert_file(FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=1, season_key=None,
                                 is_movie=False)  # fmt: skip
         assert new.id == rec.id and new.missing_since is None
-        assert store.get_locked(new.id) == {MarkerType.CREDITS: LOCK}
+        assert store.get_locked(new.id) == {MarkerType.CREDITS: (LOCK,)}
 
 
 class TestAFileStoredAgainWhileChecked:

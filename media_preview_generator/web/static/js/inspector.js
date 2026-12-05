@@ -798,9 +798,29 @@
         return ((state.item && state.item.decisions) || {})[type] || {};
     }
 
-    function decided(type) {
+    // Every span of a decided type, in start order (a type has one span except credits, which can have several).
+    function spans(type) {
         const d = decision(type);
-        return d.status === 'decided' && d.marker ? d.marker : null;
+        return d.status === 'decided' && Array.isArray(d.markers) ? d.markers : [];
+    }
+
+    // The first span: what the single-time views show and the editor edits.
+    function decided(type) {
+        return spans(type)[0] || null;
+    }
+
+    function rangesText(type, dur) {
+        return spans(type).map(function (m) { return rangeText(m, dur); }).join(', ');
+    }
+
+    // The key a span's band, edge lines and chip share on the timeline: the type for its first span.
+    function spanKey(type, i) {
+        return i ? `${type}-${i}` : type;
+    }
+
+    // The span of a type whose start is nearest to a time.
+    function spanNear(type, start) {
+        return spans(type).slice().sort(function (a, b) { return Math.abs(a.start_ms - start) - Math.abs(b.start_ms - start); })[0] || null;
     }
 
     function decidedTypes() {
@@ -869,7 +889,7 @@
         const dur = duration();
         const wanted = decidedTypes().filter(function (t) { return (s.can_show || []).indexOf(t) !== -1; });
         if (wanted.length && s.plan === 'will_add') {
-            return `Nothing yet · the next job adds ${joinWith(wanted.map(function (t) { return `${TYPE_WORDS[t]} ${rangeText(decided(t), dur)}`; }), 'and')}`;
+            return `Nothing yet · the next job adds ${joinWith(wanted.map(function (t) { return `${TYPE_WORDS[t]} ${rangesText(t, dur)}`; }), 'and')}`;
         }
         return 'Nothing yet';
     }
@@ -1089,10 +1109,12 @@
     async function lockNow() {
         const dur = duration();
         const types = lockableTypes();
-        const markers = types.map(function (t) {
-            const m = decided(t);
-            const runsToEnd = TO_END_TYPES.indexOf(t) !== -1 && toEnd(m, dur);
-            return { type: t, start_ms: m.start_ms, end_ms: runsToEnd ? null : segmentEnd(m, dur) };
+        const markers = [];
+        types.forEach(function (t) {
+            spans(t).forEach(function (m) {
+                const runsToEnd = TO_END_TYPES.indexOf(t) !== -1 && toEnd(m, dur);
+                markers.push({ type: t, start_ms: m.start_ms, end_ms: runsToEnd ? null : segmentEnd(m, dur) });
+            });
         });
         const path = state.path;
         state.locking = true;
@@ -1127,7 +1149,7 @@
         const types = lockableTypes();
         const dur = duration();
         const names = receivers(types);
-        const listed = types.map(function (t) { return `${TYPE_LABELS[t]} ${rangeText(decided(t), dur)}`; }).join(' · ');
+        const listed = types.map(function (t) { return `${TYPE_LABELS[t]} ${rangesText(t, dur)}`; }).join(' · ');
         const to = names.length ? joinWith(names, 'and') : 'your servers';
         const yes = button(`Lock and send to ${to}`, 'btn insp-btn-primary', lockNow);
         yes.id = 'inspLockConfirm';
@@ -1350,12 +1372,15 @@
         const dur = duration();
         const lines = el('div', 'insp-stat-lines');
         types.forEach(function (t) {
-            const m = decided(t);
             const line = el('div');
             line.dataset.type = t;
-            line.append(`${TYPE_LABELS[t]} `, timeSpan(t, m.start_ms));
-            if (toEnd(m, dur)) line.append(' → end');
-            else line.append('-', timeSpan(t, segmentEnd(m, dur)));
+            line.append(`${TYPE_LABELS[t]} `);
+            spans(t).forEach(function (m, i) {
+                if (i) line.append(', ');
+                line.append(timeSpan(t, m.start_ms));
+                if (toEnd(m, dur)) line.append(' → end');
+                else line.append('-', timeSpan(t, segmentEnd(m, dur)));
+            });
             lines.appendChild(line);
         });
         const locked = lockedTypes();
@@ -1365,9 +1390,11 @@
         } else {
             const names = [];
             types.filter(function (t) { return locked.indexOf(t) === -1; }).forEach(function (t) {
-                (decided(t).decided_by || []).forEach(function (s) {
-                    const name = (SOURCES[s] || [s])[0];
-                    if (names.indexOf(name) === -1) names.push(name);
+                spans(t).forEach(function (m) {
+                    (m.decided_by || []).forEach(function (s) {
+                        const name = (SOURCES[s] || [s])[0];
+                        if (names.indexOf(name) === -1) names.push(name);
+                    });
                 });
             });
             sub = names.length ? `From ${joinWith(names, 'and')}` : '';
@@ -1464,7 +1491,7 @@
             p: p ? [p.path, p.kind, p.frame_count, p.interval_ms, p.server_id] : null,
             item: !!state.item,
             checked: isChecked(),
-            d: TYPES.map(function (t) { const m = decided(t); return m ? [m.start_ms, m.end_ms] : null; }),
+            d: TYPES.map(function (t) { const m = decided(t); return m ? spans(t).map(function (x) { return [x.start_ms, x.end_ms]; }) : null; }),
             s: servers().map(function (s) { return [s.server_id, s.server_name, s.error, s.markers_enabled, s.plan, s.can_show, s.current]; }),
         });
     }
@@ -1500,10 +1527,12 @@
         } else if (!decidedTypes().length) {
             lane.note = { text: 'Nothing found', cls: 'is-muted' };
         } else {
-            lane.bands = decidedTypes().map(function (t) {
-                const m = decided(t);
-                const text = `${TYPE_LABELS[t]} ${rangeText(m, dur)}`;
-                return { start: m.start_ms, end: segmentEnd(m, dur), text: text, aria: `Found by this app: ${text}`, cls: `is-ours is-${tone(t)}`, key: t };
+            lane.bands = [];
+            decidedTypes().forEach(function (t) {
+                spans(t).forEach(function (m, i) {
+                    const text = `${TYPE_LABELS[t]} ${rangeText(m, dur)}`;
+                    lane.bands.push({ start: m.start_ms, end: segmentEnd(m, dur), text: text, aria: `Found by this app: ${text}`, cls: `is-ours is-${tone(t)}`, key: spanKey(t, i) });
+                });
             });
         }
         return lane;
@@ -1541,10 +1570,12 @@
         const lines = [];
         if (isChecked()) {
             decidedTypes().forEach(function (t) {
-                const m = decided(t);
-                const cls = `is-ours is-${tone(t)}`;
-                lines.push({ t: m.start_ms, label: `${TYPE_LABELS[t]} start · ${clock(m.start_ms)}`, cls: cls, key: t });
-                if (!toEnd(m, dur)) lines.push({ t: m.end_ms, label: `${TYPE_LABELS[t]} end · ${clock(m.end_ms)}`, cls: cls, key: t });
+                spans(t).forEach(function (m, i) {
+                    const cls = `is-ours is-${tone(t)}`;
+                    const key = spanKey(t, i);
+                    lines.push({ t: m.start_ms, label: `${TYPE_LABELS[t]} start · ${clock(m.start_ms)}`, cls: cls, key: key });
+                    if (!toEnd(m, dur)) lines.push({ t: m.end_ms, label: `${TYPE_LABELS[t]} end · ${clock(m.end_ms)}`, cls: cls, key: key });
+                });
             });
         }
         const ours = lines.slice();
@@ -1568,8 +1599,12 @@
                     chips.push({ disabled: true, label: `No ${TYPE_WORDS[t]}`, dot: tone(t), title: `No ${TYPE_WORDS[t]} in this ${fileWord()}` });
                 }
             });
-            decidedTypes().slice().sort(function (a, b) { return decided(a).start_ms - decided(b).start_ms; }).forEach(function (t) {
-                chips.push({ key: t, label: TYPE_LABELS[t], time: decided(t).start_ms, dot: tone(t) });
+            const found = [];
+            decidedTypes().forEach(function (t) {
+                spans(t).forEach(function (m, i) { found.push({ key: spanKey(t, i), type: t, start: m.start_ms }); });
+            });
+            found.sort(function (a, b) { return a.start - b.start; }).forEach(function (x) {
+                chips.push({ key: x.key, label: TYPE_LABELS[x.type], time: x.start, dot: tone(x.type) });
             });
         }
         ownMarkers().forEach(function (x) {
@@ -1588,7 +1623,7 @@
         if (state.bifOnly || !state.item) return ['', ''];
         const dur = duration();
         if (isChecked()) {
-            const type = decidedTypes().find(function (ty) { const m = decided(ty); return t >= m.start_ms && t < segmentEnd(m, dur); });
+            const type = decidedTypes().find(function (ty) { return spans(ty).some(function (m) { return t >= m.start_ms && t < segmentEnd(m, dur); }); });
             if (type) return [oursTag(type, t, dur), 'is-' + tone(type)];
         }
         const own = ownTagAt(t, dur);
@@ -1725,11 +1760,12 @@
         bar.appendChild(thumbs);
         if (!numbered && isChecked()) {
             decidedTypes().forEach(function (t) {
-                const m = decided(t);
-                const band = el('span', 'insp-ov-band is-' + tone(t));
-                band.style.left = `${pct(m.start_ms, dur)}%`;
-                band.style.width = `${Math.max(0.3, pct(segmentEnd(m, dur), dur) - pct(m.start_ms, dur))}%`;
-                bar.appendChild(band);
+                spans(t).forEach(function (m) {
+                    const band = el('span', 'insp-ov-band is-' + tone(t));
+                    band.style.left = `${pct(m.start_ms, dur)}%`;
+                    band.style.width = `${Math.max(0.3, pct(segmentEnd(m, dur), dur) - pct(m.start_ms, dur))}%`;
+                    bar.appendChild(band);
+                });
             });
         }
         const box = el('span', 'insp-ov-box');
@@ -2298,7 +2334,13 @@
 
     function seasonCell(ep, type) {
         const d = ep[type] || {};
-        if (d.status === 'decided' && d.marker) return el('div', `insp-mono insp-season-time insp-t-${tone(type)}`, rangeText(d.marker, ep.duration_ms));
+        if (d.status === 'decided' && (d.markers || []).length) {
+            const cell = el('div', 'insp-season-time');
+            d.markers.forEach(function (m) {
+                cell.appendChild(el('div', `insp-mono insp-t-${tone(type)}`, rangeText(m, ep.duration_ms)));
+            });
+            return cell;
+        }
         const cell = el('div', 'insp-season-time insp-state-muted', '—');
         if (d.reason) cell.title = d.reason;
         return cell;
@@ -2315,13 +2357,14 @@
         lane.appendChild(track);
         ['intro', 'credits'].forEach(function (t) {
             const d = ep[t] || {};
-            if (d.status !== 'decided' || !d.marker) return;
-            const m = d.marker;
-            const bar = el('div', 'insp-bar insp-bar-' + t);
-            bar.style.left = `${pct(m.start_ms, scale)}%`;
-            bar.style.width = `${Math.max(0.4, pct(segmentEnd(m, ep.duration_ms) - m.start_ms, scale))}%`;
-            bar.title = `${TYPE_LABELS[t]} ${rangeText(m, ep.duration_ms)}`;
-            lane.appendChild(bar);
+            if (d.status !== 'decided') return;
+            (d.markers || []).forEach(function (m) {
+                const bar = el('div', 'insp-bar insp-bar-' + t);
+                bar.style.left = `${pct(m.start_ms, scale)}%`;
+                bar.style.width = `${Math.max(0.4, pct(segmentEnd(m, ep.duration_ms) - m.start_ms, scale))}%`;
+                bar.title = `${TYPE_LABELS[t]} ${rangeText(m, ep.duration_ms)}`;
+                lane.appendChild(bar);
+            });
         });
         return lane;
     }
@@ -2345,7 +2388,7 @@
         } else if (!decidedAny) {
             chips.appendChild(el('span', 'insp-mini-chip is-muted', 'Nothing found'));
         }
-        if (['intro', 'credits'].some(function (t) { return ep[t] && ep[t].marker && ep[t].marker.locked; })) {
+        if (['intro', 'credits'].some(function (t) { return ep[t] && (ep[t].markers || []).some(function (m) { return m.locked; }); })) {
             const lock = el('span', 'insp-mini-chip is-locked');
             lock.append(icon('lock-fill'), document.createTextNode('Locked by you'));
             chips.appendChild(lock);
@@ -2618,7 +2661,14 @@
         const model = {};
         decidedTypes().filter(function (t) { return enabledOwners(t).length > 0; }).forEach(function (t) {
             const m = decided(t);
-            model[t] = { start: m.start_ms, end: segmentEnd(m, dur), toEnd: TO_END_TYPES.indexOf(t) !== -1 && toEnd(m, dur), changed: false };
+            // The spans after the first are shown as they are and sent back untouched: this editor changes the first.
+            model[t] = {
+                start: m.start_ms,
+                end: segmentEnd(m, dur),
+                toEnd: TO_END_TYPES.indexOf(t) !== -1 && toEnd(m, dur),
+                changed: false,
+                rest: spans(t).slice(1).map(function (x) { return { start_ms: x.start_ms, end_ms: x.end_ms }; }),
+            };
         });
         state.adjust = { model: model, saving: false, error: '' };
         state.confirmLock = false;
@@ -2746,6 +2796,10 @@
         if (!m.toEnd) endBody.appendChild(edgeRow(type, 'end'));
         ends.append(el('div', 'insp-adjust-label', 'Ends'), endBody);
         sec.appendChild(ends);
+        if (m.rest && m.rest.length) {
+            sec.appendChild(el('div', 'insp-small insp-adjust-rest',
+                `Other ${TYPE_WORDS[type]} kept as they are: ${m.rest.map(function (x) { return rangeText(x, dur); }).join(', ')}`));
+        }
         return sec;
     }
 
@@ -2775,7 +2829,7 @@
         row.dataset.cantAdjust = type;
         const text = el('div');
         const title = el('div', 'insp-adjust-note-title');
-        title.append(dot(tone(type)), `${TYPE_LABELS[type]} · ${rangeText(decided(type), duration())}`);
+        title.append(dot(tone(type)), `${TYPE_LABELS[type]} · ${rangesText(type, duration())}`);
         text.append(title, el('div', 'insp-small', `No server with Intro & Credits on for this file shows ${TYPE_PLURALS[type]}. Nothing to adjust.`));
         row.appendChild(text);
         return row;
@@ -2867,9 +2921,11 @@
 
     async function saveAdjust() {
         const dur = duration();
-        const markers = adjustTypes().map(function (t) {
+        const markers = [];
+        adjustTypes().forEach(function (t) {
             const m = state.adjust.model[t];
-            return { type: t, start_ms: m.start, end_ms: m.toEnd ? null : Math.min(m.end, dur) };
+            markers.push({ type: t, start_ms: m.start, end_ms: m.toEnd ? null : Math.min(m.end, dur) });
+            (m.rest || []).forEach(function (x) { markers.push({ type: t, start_ms: x.start_ms, end_ms: x.end_ms }); });
         });
         // Another file may be open by the time the answer arrives: only this edit's own state is touched then.
         const adj = state.adjust;
@@ -2928,7 +2984,7 @@
         }
         if (/earlier file/i.test(row.detail || '')) return { icon: 'warn', text: 'Made for an earlier version of this file, so not used' };
         const d = decision(row.type);
-        const m = decided(row.type);
+        const m = spanNear(row.type, row.start_ms);
         const extra = [];
         if (row.source === 'season_audio' || row.source === 'season_audio_previous') {
             const match = /^(\d+)\s*\/\s*(\d+)$/.exec(row.label || '');
@@ -2977,8 +3033,7 @@
         const found = el('div', 'insp-ev-found');
         locked.forEach(function (t, i) {
             if (i) found.append(' · ');
-            const m = decided(t);
-            found.append(`${TYPE_LABELS[t]} `, el('span', 'insp-mono insp-t-' + tone(t), rangeText(m, dur)));
+            found.append(`${TYPE_LABELS[t]} `, el('span', 'insp-mono insp-t-' + tone(t), rangesText(t, dur)));
         });
         const row = evidenceRow('you', 'locked', 'bi-lock-fill', 'You', at ? `Set by you on ${day(at)}` : 'Set by you', found,
             `Locked · later checks keep ${locked.length === 1 && locked[0] !== 'credits' ? 'it' : 'them'}`);

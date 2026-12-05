@@ -1537,9 +1537,9 @@ class TestRestart:
                 is_movie=True,
             )
             decisions = {
-                mtype: TypeDecision(mtype, DecisionStatus.DECIDED, Marker(mtype, 0, 30_000, sources), None, "")
+                mtype: TypeDecision(mtype, DecisionStatus.DECIDED, (Marker(mtype, 0, 30_000, sources),), None, "")
                 if sources
-                else TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, None, None, "sources disagree: skipdb, theintrodb")
+                else TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, "sources disagree: skipdb, theintrodb")
                 for mtype, sources in decided.items()
             }
             store.save_decisions(rec.id, decisions, settings_fingerprint="fp")
@@ -2606,7 +2606,7 @@ class TestCheckServersUsesChecksAsFilesRun:
         # Credits decided; Jellyfin had no markers of its own two days ago: its answer is due to be read again.
         recheck, rec = on_disk("recheck.mkv")
         credits = Marker(MarkerType.CREDITS, 900_000, 1_000_000, ("introdb", "skipdb"))
-        decided = TypeDecision(MarkerType.CREDITS, DecisionStatus.DECIDED, credits, None, "introdb")
+        decided = TypeDecision(MarkerType.CREDITS, DecisionStatus.DECIDED, (credits,), None, "introdb")
         store.save_decisions(rec.id, {MarkerType.CREDITS: decided}, settings_fingerprint="f")
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, [], origin="jf-1")
         # Plex item 7's last publish failed two days ago: its retry is due.

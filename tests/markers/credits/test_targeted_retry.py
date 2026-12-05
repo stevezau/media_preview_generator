@@ -464,4 +464,8 @@ def test_a_roll_found_at_the_start_on_the_files_clock_agrees_with_the_online_ans
         Candidate(MarkerType.CREDITS, 1_291_000, None, Source.CREDITS_TEXT),
     ]
     decision = decide(evidence, ctx, {})[MarkerType.CREDITS]
-    assert (decision.status, decision.marker.start_ms, decision.reason) == (DecisionStatus.DECIDED, 1_291_000, reason)
+    assert (decision.status, decision.markers[0].start_ms, decision.reason) == (
+        DecisionStatus.DECIDED,
+        1_291_000,
+        reason,
+    )

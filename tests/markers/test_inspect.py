@@ -742,11 +742,11 @@ def _registry(*configs):
 
 
 def _decided(marker):
-    return TypeDecision(marker.type, DecisionStatus.DECIDED, marker, None, "agreed")
+    return TypeDecision(marker.type, DecisionStatus.DECIDED, (marker,), None, "agreed")
 
 
 def _none(mtype, status=DecisionStatus.NO_EVIDENCE, reason="nothing found"):
-    return TypeDecision(mtype, status, None, None, reason)
+    return TypeDecision(mtype, status, (), None, reason)
 
 
 def _known_file(store, decisions=None):
@@ -819,7 +819,7 @@ def test_unknown_file_lists_every_owning_server(store, factory):
     assert payload["duration_ms"] is None and payload["is_movie"] is None
     assert payload["evidence"] == []
     assert payload["decisions"] == {
-        t.value: {"status": None, "reason": "", "marker": None, "proposed": None, "shortened_by": None}
+        t.value: {"status": None, "reason": "", "markers": [], "proposed": None, "shortened_by": None}
         for t in MarkerType
     }
     assert payload["servers"] == [
@@ -941,7 +941,9 @@ def test_decisions_name_the_servers_whose_own_markers_shortened_them(store, fact
     marker = CREDITS if status is DecisionStatus.DECIDED else None
     proposed = None if marker else CREDITS
     store.save_decisions(
-        rec.id, {T.CREDITS: TypeDecision(T.CREDITS, status, marker, proposed, reason)}, settings_fingerprint="f"
+        rec.id,
+        {T.CREDITS: TypeDecision(T.CREDITS, status, ((marker,) if marker is not None else ()), proposed, reason)},
+        settings_fingerprint="f",
     )
     registry = _registry(server_config("plex", ServerType.PLEX))
     payload = inspect.item_payload(PATH, registry=registry, store=store)
@@ -956,7 +958,7 @@ def test_known_file_decisions_and_evidence(store, factory):
         rec.id,
         {
             T.RECAP: TypeDecision(
-                T.RECAP, DecisionStatus.NO_EVIDENCE, None, Marker(T.RECAP, 1_000, 8_000, ("x",)), "disagree"
+                T.RECAP, DecisionStatus.NO_EVIDENCE, (), Marker(T.RECAP, 1_000, 8_000, ("x",)), "disagree"
             )
         },
         settings_fingerprint="f",
@@ -968,42 +970,46 @@ def test_known_file_decisions_and_evidence(store, factory):
         "intro": {
             "status": "decided",
             "reason": "agreed",
-            "marker": {
-                "type": "intro",
-                "start_ms": 11_000,
-                "end_ms": 37_000,
-                "decided_by": ["chapters", "theintrodb"],
-                "locked": False,
-                "locked_at": None,
-            },
+            "markers": [
+                {
+                    "type": "intro",
+                    "start_ms": 11_000,
+                    "end_ms": 37_000,
+                    "decided_by": ["chapters", "theintrodb"],
+                    "locked": False,
+                    "locked_at": None,
+                }
+            ],
             "proposed": None,
             "shortened_by": None,
         },
         "credits": {
             "status": "decided",
             "reason": "agreed",
-            "marker": {
-                "type": "credits",
-                "start_ms": 1_290_000,
-                "end_ms": DURATION,
-                "decided_by": ["chapters"],
-                "locked": False,
-                "locked_at": None,
-            },
+            "markers": [
+                {
+                    "type": "credits",
+                    "start_ms": 1_290_000,
+                    "end_ms": DURATION,
+                    "decided_by": ["chapters"],
+                    "locked": False,
+                    "locked_at": None,
+                }
+            ],
             "proposed": None,
             "shortened_by": None,
         },
         "recap": {
             "status": "no_evidence",
             "reason": "disagree",
-            "marker": None,
+            "markers": [],
             "proposed": {"start_ms": 1_000, "end_ms": 8_000, "decided_by": ["x"]},
             "shortened_by": None,
         },
         "preview": {
             "status": "disabled",
             "reason": "not detected",
-            "marker": None,
+            "markers": [],
             "proposed": None,
             "shortened_by": None,
         },
@@ -1034,11 +1040,26 @@ def test_known_file_decisions_and_evidence(store, factory):
     ]
 
 
+def test_decision_lists_every_span(store, factory):
+    rec = _known_file(store, {t: _none(t) for t in MarkerType})
+    store.save_user_markers(
+        rec.id,
+        [Marker(T.CREDITS, 1_000_000, 1_050_000, ("user",)), Marker(T.CREDITS, 1_200_000, 1_300_000, ("user",))],
+        settings_fingerprint="f",
+    )
+    payload = inspect.item_payload(PATH, registry=_registry(server_config("plex", ServerType.PLEX)), store=store)
+    spans = payload["decisions"]["credits"]["markers"]
+    assert [(m["start_ms"], m["end_ms"], m["locked"]) for m in spans] == [
+        (1_000_000, 1_050_000, True),
+        (1_200_000, 1_300_000, True),
+    ]
+
+
 def test_locked_marker_shows_as_locked_and_is_published(store, factory):
     rec = _known_file(store, {t: _none(t) for t in MarkerType})
     store.save_user_markers(rec.id, [Marker(T.INTRO, 5_000, 30_000, ("user",))], settings_fingerprint="f")
     payload = inspect.item_payload(PATH, registry=_registry(server_config("plex", ServerType.PLEX)), store=store)
-    marker = payload["decisions"]["intro"]["marker"]
+    marker = payload["decisions"]["intro"]["markers"][0]
     locked_at = marker.pop("locked_at")
     assert marker == {
         "type": "intro",
@@ -1060,7 +1081,7 @@ def test_a_proposal_carries_the_sources_the_editor_would_override(store, factory
             T.CREDITS: TypeDecision(
                 T.CREDITS,
                 DecisionStatus.NO_EVIDENCE,
-                None,
+                (),
                 Marker(T.CREDITS, 1_290_000, DURATION, ("chapters", "skipdb")),
                 "sources disagree",
             )
@@ -1129,7 +1150,7 @@ def test_plex_a_locked_nudge_inside_the_version_tolerance_reads_as_will_replace(
 
     assert row["plan"] == "will_replace"
     # ... and the times it will replace with are the user's, not the ones the item already shows.
-    assert payload["decisions"]["credits"]["marker"]["start_ms"] == 1_291_500
+    assert payload["decisions"]["credits"]["markers"][0]["start_ms"] == 1_291_500
     assert row["current"] == [{"type": "credits", "start_ms": 1_290_000, "end_ms": None, "ours": True, "stale": False}]
 
 
@@ -2012,7 +2033,7 @@ def _keeping_plex(redetect="keep_plex"):
 
 def _left_to_plex(payload, mtype=T.CREDITS):
     decision = payload["decisions"][mtype.value]
-    return (decision["status"], decision["reason"], decision["marker"]) == ("disabled", KEPT_REASON, None)
+    return (decision["status"], decision["reason"], decision["markers"]) == ("disabled", KEPT_REASON, [])
 
 
 @pytest.mark.parametrize(
@@ -2046,10 +2067,10 @@ def test_an_older_answer_no_run_reads_again_reads_as_left_to_the_server(store, f
     assert _left_to_plex(payload) is left
     if not left:
         assert payload["decisions"]["credits"]["status"] == "decided"
-        assert payload["decisions"]["credits"]["marker"]["start_ms"] == CREDITS_TEXT.start_ms
+        assert payload["decisions"]["credits"]["markers"][0]["start_ms"] == CREDITS_TEXT.start_ms
     # Only how the page reads it: the stored decision, its marker and the answer are what a publish goes on using.
     assert store.get_decisions(rec.id)[T.CREDITS].status is DecisionStatus.DECIDED
-    assert store.get_markers(rec.id)[T.CREDITS].start_ms == CREDITS_TEXT.start_ms
+    assert store.get_markers(rec.id)[T.CREDITS][0].start_ms == CREDITS_TEXT.start_ms
     assert [e["source"] for e in payload["evidence"] if e["type"] == "credits"] == ["credits_text"]
 
 
@@ -2058,7 +2079,7 @@ def test_a_file_left_to_the_server_reads_exactly_like_one_stored_that_way(store,
     stale = inspect.item_payload(PATH, registry=_keeping_plex(), store=store)
     peer_store = MarkerStore(str(tmp_path / "peer.db"), clock=lambda: datetime(2026, 9, 14, tzinfo=UTC))
     try:
-        kept = TypeDecision(T.CREDITS, DecisionStatus.DISABLED, None, None, KEPT_REASON)
+        kept = TypeDecision(T.CREDITS, DecisionStatus.DISABLED, (), None, KEPT_REASON)
         rec = _known_file(peer_store, {T.CREDITS: kept, T.INTRO: _none(T.INTRO)})
         _published(peer_store, rec, "plex", "rk-1", [], basis_for=[], message="Keeping Plex's credits")
         peer = inspect.item_payload(PATH, registry=_keeping_plex(), store=peer_store)
@@ -2091,8 +2112,8 @@ def test_only_a_type_the_server_still_shows_reads_as_left_to_it(store, factory, 
     assert _row(payload, "plex")["plan"] == plan
     if not left:
         assert payload["decisions"]["credits"]["status"] == "decided"
-        assert payload["decisions"]["credits"]["marker"]["start_ms"] == CREDITS_TEXT.start_ms
-    assert store.get_markers(rec.id)[T.CREDITS].start_ms == CREDITS_TEXT.start_ms
+        assert payload["decisions"]["credits"]["markers"][0]["start_ms"] == CREDITS_TEXT.start_ms
+    assert store.get_markers(rec.id)[T.CREDITS][0].start_ms == CREDITS_TEXT.start_ms
 
 
 def test_season_audios_older_answer_for_a_kept_intro_reads_as_left_to_the_server_too(store, factory):
@@ -2123,9 +2144,9 @@ def test_a_marker_that_doesnt_rest_on_the_older_answer_stays_decided(store, fact
 
 def test_a_marker_the_user_locked_stays_theirs(store, factory):
     rec = _file_decided_by_a_file_detector(store)
-    store.lock_marker(rec.id, Marker(T.CREDITS, 1_290_000, DURATION, ("credits_text",), locked=True))
+    store.lock_marker(rec.id, (Marker(T.CREDITS, 1_290_000, DURATION, ("credits_text",), locked=True),))
     payload = inspect.item_payload(PATH, registry=_keeping_plex(), store=store)
-    assert payload["decisions"]["credits"]["marker"]["locked"] is True
+    assert payload["decisions"]["credits"]["markers"][0]["locked"] is True
 
 
 @pytest.mark.parametrize(
@@ -2153,7 +2174,7 @@ def test_emby_keeping_its_own_names_emby(store, factory):
     registry = _registry(server_config("emby", ServerType.EMBY, markers=markers))
     registry.get("emby").get_chapter_markers.return_value = _emby_rows(PLEX_CREDITS)
     decision = inspect.item_payload(PATH, registry=registry, store=store)["decisions"]["credits"]
-    assert (decision["status"], decision["reason"], decision["marker"]) == ("disabled", "kept Emby's own marker", None)
+    assert (decision["status"], decision["reason"], decision["markers"]) == ("disabled", "kept Emby's own marker", [])
 
 
 def test_a_file_never_published_keeps_its_decision(store, factory):
@@ -2659,7 +2680,7 @@ class TestSeasonPayload:
         server = [c for c in evidence if c.source is Source.SERVER_MARKERS]
         store.replace_evidence(rec.id, Source.SERVER_MARKERS, server, origin="plex-1")
         credits = (
-            TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, None, Marker(T.CREDITS, 1_296_000, DURATION, ("skipdb",)), "disagree")
+            TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), Marker(T.CREDITS, 1_296_000, DURATION, ("skipdb",)), "disagree")
             if credits_proposed
             else _none(T.CREDITS)
         )  # fmt: skip
@@ -2698,7 +2719,7 @@ class TestSeasonPayload:
         assert eps[0]["intro"] == {
             "status": "decided",
             "reason": "agreed",
-            "marker": {"type": "intro", "start_ms": 127_000, "end_ms": 157_000, "decided_by": ["season_audio", "skipdb"], "locked": False, "locked_at": None},
+            "markers": [{"type": "intro", "start_ms": 127_000, "end_ms": 157_000, "decided_by": ["season_audio", "skipdb"], "locked": False, "locked_at": None}],
             "proposed": None,
         }  # fmt: skip
         assert (eps[0]["known"], eps[0]["duration_ms"]) == (True, DURATION)
@@ -2717,12 +2738,12 @@ class TestSeasonPayload:
         assert eps[1]["credits"] == {
             "status": "no_evidence",
             "reason": "disagree",
-            "marker": None,
+            "markers": [],
             "proposed": {"start_ms": 1_296_000, "end_ms": DURATION, "decided_by": ["skipdb"]},
         }
         assert eps[1]["servers"]["plex-1"] == {"state": "waiting", "message": "Not in this server's library yet"}
         assert (eps[2]["known"], eps[2]["duration_ms"], eps[2]["evidence"]) == (False, None, [])
-        assert eps[2]["intro"] == {"status": None, "reason": "", "marker": None, "proposed": None}
+        assert eps[2]["intro"] == {"status": None, "reason": "", "markers": [], "proposed": None}
         assert eps[2]["servers"]["plex-1"] == {"state": "none", "message": ""}
         # E02's decided intro is published whatever its credits came to: it counts as ready.
         assert payload["counts"] == {"episodes": 3, "total_episodes": 3, "ready": 2}
@@ -2758,9 +2779,7 @@ class TestSeasonPayload:
             if state == "decided":
                 stored[mtype] = _decided(markers[mtype])
             elif state == "proposed":
-                stored[mtype] = TypeDecision(
-                    mtype, DecisionStatus.NO_EVIDENCE, None, markers[mtype], "sources disagree"
-                )
+                stored[mtype] = TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), markers[mtype], "sources disagree")
             else:
                 stored[mtype] = _none(mtype)
         season.store.save_decisions(rec.id, stored, settings_fingerprint="f")
@@ -2772,7 +2791,7 @@ class TestSeasonPayload:
         for mtype in (T.INTRO, T.CREDITS):
             if decisions.get(mtype) == "proposed":
                 assert first[mtype.value]["status"] == "no_evidence"
-                assert first[mtype.value]["marker"] is None
+                assert first[mtype.value]["markers"] == []
                 assert first[mtype.value]["proposed"]["start_ms"] == markers[mtype].start_ms
 
     @pytest.mark.parametrize(
@@ -2835,9 +2854,9 @@ class TestSeasonPayload:
         credits = payload["episodes"][0]["credits"]
         assert credits["status"] == status
         if status == "disabled":
-            assert (credits["reason"], credits["marker"]) == (KEPT_REASON, None)
+            assert (credits["reason"], credits["markers"]) == (KEPT_REASON, [])
         else:
-            assert credits["marker"]["start_ms"] == CREDITS_TEXT.start_ms
+            assert credits["markers"][0]["start_ms"] == CREDITS_TEXT.start_ms
         assert payload["counts"]["ready"] == ready
 
     @pytest.mark.parametrize(("readable", "asked"), [(True, ["rk-1", "rk-2", "rk-3"]), (False, ["rk-1"])])

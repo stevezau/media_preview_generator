@@ -174,7 +174,7 @@ class TestStoredAnswers:
         spec = _spec(detector, stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}), due=is_due)
         ctx = _ctx(store, reg, detectors=(spec,), settings_raw=INTRO_ONLY, clients=clients)
         _run(ctx, media, _pubs(), stage="process")
-        marker = store.get_markers(store.get_file(media).id)[T.INTRO]
+        marker = store.get_markers(store.get_file(media).id)[T.INTRO][0]
         assert marker.decided_by == ("theintrodb", answer.source.value)
         is_due.return_value = due
         out, _ = _run(ctx, media, _pubs())
@@ -190,7 +190,7 @@ class TestStoredAnswers:
         detector = MagicMock(return_value=[AUDIO_INTRO])
         ctx = _ctx(store, reg, detectors=(_spec(detector, due=lambda _r, _c: True),), settings_raw=INTRO_ONLY)
         _run(ctx, media, _pubs(), stage="process")
-        store.lock_marker(store.get_file(media).id, Marker(T.INTRO, 126_000, 158_000, ("season_audio",)))
+        store.lock_marker(store.get_file(media).id, (Marker(T.INTRO, 126_000, 158_000, ("season_audio",)),))
         out, _ = _run(ctx, media, _pubs())
         assert out is not None and detector.call_count == 1
 
@@ -250,7 +250,7 @@ class TestStoredAnswers:
         assert out.message.endswith("; Couldn't read the intro's audio: fingerprint failed")
         assert out.message.startswith("intro: none")
         assert [r["status"] for r in out.publisher_rows] == [ServerStatus.WRITTEN.value]
-        assert store.get_markers(store.get_file(media).id)[T.CREDITS].decided_by == ("credits_text",)
+        assert store.get_markers(store.get_file(media).id)[T.CREDITS][0].decided_by == ("credits_text",)
 
 
 class TestWhereItRuns:
@@ -660,7 +660,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         )
         out, _ = _run(ctx, media, _pubs(), probe=_probe(self.CHAPTERS))
         rec = store.get_file(media)
-        return out, store.get_decisions(rec.id)[T.INTRO], store.get_markers(rec.id).get(T.INTRO)
+        return out, store.get_decisions(rec.id)[T.INTRO], next(iter(store.get_markers(rec.id).get(T.INTRO, ())), None)
 
     def test_season_audio_agreeing_with_the_online_answer_overrules_the_chapter(self, store, media):
         detect = MagicMock(return_value=[Candidate(T.INTRO, 126_900, 145_600, Source.SEASON_AUDIO, 1.0, "5/6")])

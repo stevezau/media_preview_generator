@@ -89,10 +89,6 @@ class TestSaveRefusals:
             ([{"start_ms": 0, "end_ms": 5}], "type must be one of intro, credits, recap, preview"),
             ([{"type": "chapter", "start_ms": 0, "end_ms": 5}], "type must be one of intro, credits, recap, preview"),
             (
-                [{"type": "intro", "start_ms": 0, "end_ms": 5}, {"type": "intro", "start_ms": 1, "end_ms": 6}],
-                "markers has intro twice",
-            ),
-            (
                 [{"type": "intro", "start_ms": "0", "end_ms": 5}],
                 "intro: start_ms must be a whole number of milliseconds",
             ),
@@ -177,7 +173,7 @@ class TestSaveAccepts:
     ):
         resp = _save(client, episode, markers)
         assert resp.status_code == 200, kind
-        assert resp.get_json()["markers"][markers[0]["type"]]["locked"] is True
+        assert resp.get_json()["markers"][markers[0]["type"]][0]["locked"] is True
 
     @pytest.mark.parametrize("end", [None, "missing"])
     def test_no_end_means_the_marker_runs_to_the_end_of_the_file(self, client, servers, known, episode, published, end):
@@ -186,14 +182,59 @@ class TestSaveAccepts:
             entry["end_ms"] = None
         resp = _save(client, episode, [entry])
         assert resp.status_code == 200
-        assert resp.get_json()["markers"]["credits"]["end_ms"] == DUR
+        assert resp.get_json()["markers"]["credits"][0]["end_ms"] == DUR
 
     def test_an_end_a_couple_of_seconds_past_the_file_is_clamped_like_any_candidate(
         self, client, servers, known, episode, published
     ):
         resp = _save(client, episode, [{"type": "credits", "start_ms": 1_290_000, "end_ms": DUR + 2_000}])
         assert resp.status_code == 200
-        assert resp.get_json()["markers"]["credits"]["end_ms"] == DUR
+        assert resp.get_json()["markers"]["credits"][0]["end_ms"] == DUR
+
+
+class TestSeveralSpansOfOneType:
+    def test_post_two_credits_spans_saves_both(self, client, servers, known, episode, published):
+        resp = _save(
+            client,
+            episode,
+            [
+                {"type": "credits", "start_ms": 1_000_000, "end_ms": 1_100_000},
+                {"type": "credits", "start_ms": 1_200_000, "end_ms": None},
+            ],
+        )
+        assert resp.status_code == 200
+        spans = resp.get_json()["markers"]["credits"]
+        assert [(s["start_ms"], s["end_ms"], s["locked"]) for s in spans] == [
+            (1_000_000, 1_100_000, True),
+            (1_200_000, DUR, True),
+        ]
+        stored = get_marker_store().get_markers(known.id)[T.CREDITS]
+        assert [(m.start_ms, m.end_ms) for m in stored] == [(1_000_000, 1_100_000), (1_200_000, DUR)]
+
+    def test_post_overlapping_credits_is_400(self, client, servers, known, episode, published):
+        resp = _save(
+            client,
+            episode,
+            [
+                {"type": "credits", "start_ms": 1_000_000, "end_ms": 1_150_000},
+                {"type": "credits", "start_ms": 1_100_000, "end_ms": 1_200_000},
+            ],
+        )
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "Couldn't save the markers: credits sections overlap"
+        assert T.CREDITS not in get_marker_store().get_locked(known.id)
+
+    def test_post_two_intros_is_still_400(self, client, servers, known, episode, published):
+        resp = _save(
+            client,
+            episode,
+            [
+                {"type": "intro", "start_ms": 0, "end_ms": 5_000},
+                {"type": "intro", "start_ms": 10_000, "end_ms": 20_000},
+            ],
+        )
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "Couldn't save the markers: intro can have only one section"
 
 
 class TestSaveStoresAndPublishes:
@@ -212,14 +253,14 @@ class TestSaveStoresAndPublishes:
         monkeypatch.setattr(pipeline, "publish_now", capture)
         resp = _save(client, episode, [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}])
         assert resp.status_code == 200
-        assert seen["locked"] == {T.INTRO: Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True)}
+        assert seen["locked"] == {T.INTRO: (Marker(T.INTRO, 5_000, 35_000, ("user",), locked=True),)}
         assert seen["reason"] == LOCKED_BY_USER
 
     def test_adjusting_is_locking(self, client, servers, known, episode, published):
         """There is no adjusted-but-unlocked state."""
         _save(client, episode, [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}])
         store = get_marker_store()
-        assert store.get_markers(known.id)[T.INTRO].locked is True
+        assert store.get_markers(known.id)[T.INTRO][0].locked is True
         assert store.get_decisions(known.id)[T.INTRO].status is DecisionStatus.DECIDED
 
     def test_the_publish_runs_on_a_registry_whose_servers_cannot_hold_the_request(
@@ -238,14 +279,16 @@ class TestSaveStoresAndPublishes:
         resp = _save(client, episode, [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}])
         assert resp.status_code == 200
         body = resp.get_json()
-        assert body["markers"]["intro"] == {
-            "type": "intro",
-            "start_ms": 5_000,
-            "end_ms": 35_000,
-            "locked": True,
-            "locked_at": body["markers"]["intro"]["locked_at"],
-        }
-        assert body["markers"]["intro"]["locked_at"]
+        assert body["markers"]["intro"] == [
+            {
+                "start_ms": 5_000,
+                "end_ms": 35_000,
+                "decided_by": ["user"],
+                "locked": True,
+                "locked_at": body["markers"]["intro"][0]["locked_at"],
+            }
+        ]
+        assert body["markers"]["intro"][0]["locked_at"]
         assert body["servers"][0]["result"] == "failed"
 
     def test_the_editors_words_cover_every_publish_outcome_there_is(self):
@@ -404,7 +447,7 @@ class TestUnlock:
         resp = client.delete(
             "/api/markers/item/markers", headers=_api_headers(), json={"path": episode, "types": ["intro"]}
         )
-        assert resp.get_json()["markers"]["credits"]["locked"] is True
+        assert resp.get_json()["markers"]["credits"][0]["locked"] is True
         assert set(get_marker_store().get_locked(known.id)) == {T.CREDITS}
 
     @pytest.mark.parametrize("types", [None, [], "intro", ["chapter"], [1]])
@@ -479,12 +522,12 @@ class TestAddAMarkerByHand:
         assert resp.status_code == 200
 
         end = DUR if entry["end_ms"] is None else entry["end_ms"]
-        stored = store.get_markers(known.id)[T(mtype)]
+        stored = store.get_markers(known.id)[T(mtype)][0]
         assert (stored.start_ms, stored.end_ms, stored.locked) == (entry["start_ms"], end, True)
         decision = store.get_decisions(known.id)[T(mtype)]
         assert decision.status is DecisionStatus.DECIDED
         assert decision.reason == LOCKED_BY_USER
-        answered = resp.get_json()["markers"][mtype]
+        answered = resp.get_json()["markers"][mtype][0]
         assert (answered["start_ms"], answered["end_ms"], answered["locked"]) == (entry["start_ms"], end, True)
 
     def test_the_request_body_is_the_same_one_an_adjusted_marker_sends(
@@ -495,7 +538,7 @@ class TestAddAMarkerByHand:
         [call] = published.calls
         assert call["path"] == episode
         assert get_marker_store().get_locked(known.id) == {
-            T.CREDITS: Marker(T.CREDITS, DUR - 60_000, DUR, ("user",), locked=True)
+            T.CREDITS: (Marker(T.CREDITS, DUR - 60_000, DUR, ("user",), locked=True),)
         }
 
     def test_adding_one_type_leaves_a_type_already_decided_alone(self, client, servers, known, episode, published):
@@ -505,7 +548,7 @@ class TestAddAMarkerByHand:
         resp = _save(client, episode, [_seed(DUR, "credits")])
         assert resp.status_code == 200
         markers = store.get_markers(known.id)
-        assert (markers[T.INTRO].start_ms, markers[T.INTRO].end_ms) == (11_000, 37_000)
+        assert (markers[T.INTRO][0].start_ms, markers[T.INTRO][0].end_ms) == (11_000, 37_000)
         # Every stored marker comes back, not only the one just sent, so the Inspector keeps the untouched type.
         assert set(resp.get_json()["markers"]) == {"intro", "credits"}
 
@@ -529,7 +572,7 @@ class TestAddAMarkerByHand:
 
         resp = _save(client, path, [entry])
         assert resp.status_code == 200
-        stored = get_marker_store().get_markers(rec.id)[T(mtype)]
+        stored = get_marker_store().get_markers(rec.id)[T(mtype)][0]
         assert (stored.start_ms, stored.end_ms) == (entry["start_ms"], 40_000)
 
     def test_without_the_clamp_the_same_seed_would_be_refused(self, client, servers, shorter_than_the_seed):

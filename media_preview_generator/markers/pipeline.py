@@ -1040,7 +1040,7 @@ def build_context(
     )
 
 
-def markers_for_path(store: MarkerStore, canonical_path: str) -> dict[MarkerType, Marker] | None:
+def markers_for_path(store: MarkerStore, canonical_path: str) -> dict[MarkerType, tuple[Marker, ...]] | None:
     """Decided markers for another local file (Plex multi-version agreement).
 
     Args:
@@ -1432,9 +1432,11 @@ def _keep_published_before_rule_change(
     known = ctx._answers_before.get(rec.canonical_path, frozenset())
     out = dict(decisions)
     for mtype in undecided:
-        row, marker = stored.get(mtype), markers.get(mtype)
-        if row is None or row.status is not DecisionStatus.DECIDED or marker is None:
+        row, spans = stored.get(mtype), markers.get(mtype, ())
+        # Keeping a published answer is a rule of the start (one span); a type with several sections isn't re-kept.
+        if row is None or row.status is not DecisionStatus.DECIDED or len(spans) != 1:
             continue
+        marker = spans[0]
         if not kept_before_rule_change(row.reason):
             if not older_rules:
                 continue
@@ -1492,19 +1494,19 @@ def _decisions_changed(
             return True
         if row.settings_fingerprint != fingerprint:
             return True
-        current = markers.get(mtype)
-        if current is not None and current.locked:
+        current = markers.get(mtype, ())
+        if any(m.locked for m in current):
             continue
-        if current != (d.marker if d.status is DecisionStatus.DECIDED else None):
+        if current != (d.markers if d.status is DecisionStatus.DECIDED else ()):
             return True
     return False
 
 
 def _rests_only_on(decision: TypeDecision, sources: frozenset[str]) -> bool:
     """Whether a decided type's marker was decided by these sources alone."""
-    if decision.status is not DecisionStatus.DECIDED or decision.marker is None:
+    if decision.status is not DecisionStatus.DECIDED or not decision.markers:
         return False
-    return set(decision.marker.decided_by) <= sources
+    return {source for marker in decision.markers for source in marker.decided_by} <= sources
 
 
 def _decided_beyond_chapters(decision: TypeDecision) -> bool:
@@ -1515,7 +1517,7 @@ def _decided_beyond_chapters(decision: TypeDecision) -> bool:
     A chapter or season audio answer that markers already on servers shortened or confirmed still stands alone: server
     markers never decide on their own (rule 7).
     """
-    if decision.status is not DecisionStatus.DECIDED or is_carried_over(decision.marker):
+    if decision.status is not DecisionStatus.DECIDED or any(is_carried_over(m) for m in decision.markers):
         return False
     return not (_rests_only_on(decision, _CHAPTERS_AND_SERVERS) or _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS))
 
@@ -1584,9 +1586,7 @@ def _rests_on_detector(
     answers = {source.value for source in spec.stored_sources}
     return any(
         decisions[t].status is DecisionStatus.DECIDED
-        and (marker := decisions[t].marker) is not None
-        and not marker.locked
-        and not answers.isdisjoint(marker.decided_by)
+        and any(not marker.locked and not answers.isdisjoint(marker.decided_by) for marker in decisions[t].markers)
         for t in wanted
     )
 
@@ -1630,7 +1630,9 @@ def _detector_pending(
 def _decided_by_chapters_alone(decision: TypeDecision) -> bool:
     """Decided by chapters (markers already on servers may have confirmed or shortened it), not locked."""
     return (
-        decision.marker is not None and not decision.marker.locked and _rests_only_on(decision, _CHAPTERS_AND_SERVERS)
+        bool(decision.markers)
+        and not any(marker.locked for marker in decision.markers)
+        and _rests_only_on(decision, _CHAPTERS_AND_SERVERS)
     )
 
 
@@ -2485,7 +2487,7 @@ def _busy_wording(ctx: PipelineContext, message: str, path: str) -> str:
 def _publish_to(
     owner: _Owning,
     rec: FileRecord,
-    markers: dict[MarkerType, Marker],
+    markers: dict[MarkerType, tuple[Marker, ...]],
     servers: _ItemServers,
     ctx: PipelineContext,
     phase: Callable[[str], None],
@@ -2593,7 +2595,7 @@ def _publish_to(
         known = last is not None and last.item_id == item_id and (last.status == "written" or last.markers)
         notes.sent_before[cfg.id] = tuple(last.markers) if last is not None and known else None
 
-    wanted = publisher.project(markers.values())
+    wanted = publisher.project([m for spans in markers.values() for m in spans])
     decided_hash = MarkerStore.markers_hash(wanted)
     basis = store.get_publish_basis(rec.id, cfg.id)
     # After a merge or split the file's part still carries what it published on its old item.
@@ -2915,11 +2917,13 @@ def _summary(
     parts = []
     for mtype in MarkerType:
         d = decisions[mtype]
-        if mtype not in types and not (d.marker and d.marker.locked):
+        if mtype not in types and not any(m.locked for m in d.markers):
             continue
-        if d.status is DecisionStatus.DECIDED and d.marker:
-            by = ", ".join(d.marker.decided_by)
-            parts.append(f"{mtype.value} {clock(d.marker.start_ms)}{TIME_RANGE_DASH}{clock(d.marker.end_ms)} ({by})")
+        if d.status is DecisionStatus.DECIDED and d.markers:
+            spans = ", ".join(
+                f"{clock(m.start_ms)}{TIME_RANGE_DASH}{clock(m.end_ms)} ({', '.join(m.decided_by)})" for m in d.markers
+            )
+            parts.append(f"{mtype.value} {spans}")
         elif d.status is DecisionStatus.DISABLED:
             # Only a type every server keeps its own of is off among the enabled types (``kept_own_reason``).
             parts.append(f"{mtype.value}: {d.reason}")
@@ -3443,7 +3447,7 @@ def _attempt(
         reason = kept_own_reason(owner.config.type.value.capitalize() for owner in owners)
         decisions = {
             **decisions,
-            **{t: TypeDecision(t, DecisionStatus.DISABLED, None, None, reason) for t in kept_own},
+            **{t: TypeDecision(t, DecisionStatus.DISABLED, (), None, reason) for t in kept_own},
         }
     decisions = _keep_published_before_rule_change(ctx, rec, decisions)
     decisions = _carry_over(ctx, rec, servers, owners, decisions)

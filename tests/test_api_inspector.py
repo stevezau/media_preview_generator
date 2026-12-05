@@ -173,11 +173,11 @@ CREDITS_DECIDED = {
     MarkerType.CREDITS: TypeDecision(
         MarkerType.CREDITS,
         DecisionStatus.DECIDED,
-        Marker(MarkerType.CREDITS, 90_000, 100_000, ("chapters",)),
+        (Marker(MarkerType.CREDITS, 90_000, 100_000, ("chapters",)),),
         None,
         "agreed",
     ),
-    MarkerType.INTRO: TypeDecision(MarkerType.INTRO, DecisionStatus.NO_EVIDENCE, None, None, "nothing found"),
+    MarkerType.INTRO: TypeDecision(MarkerType.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "nothing found"),
 }
 
 

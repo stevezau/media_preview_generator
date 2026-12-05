@@ -62,7 +62,9 @@ def export_sql(folders: list[str]) -> str:
 
 
 def _final(extra: str | None) -> bool:
-    return '"pv:final":"1"' in (extra or "")
+    text = extra or ""
+    # The scale dump holds Plex's extra_data as JSON; a direct read of Plex's database holds it URL-encoded.
+    return '"pv:final":"1"' in text or "pv%3Afinal=1" in text or "pv:final=1" in text
 
 
 def parse_export(lines: Iterable[str]) -> dict[str, list[PlexMarker]]:
@@ -140,6 +142,19 @@ def server_candidates(markers: list[PlexMarker], mtype: MarkerType | None = None
         end = None if found is MarkerType.CREDITS and m.final else m.end_ms
         out.append(Candidate(found, m.start_ms, end, Source.SERVER_MARKERS, origin="plex"))
     return out
+
+
+def credits_sections(markers: list[PlexMarker]) -> tuple[tuple[float, float | None], ...]:
+    """Every credits marker on a file as ``(start_s, end_s)`` in start order; the ``final`` one has no end.
+
+    Args:
+        markers: One file's markers.
+
+    Returns:
+        Plex's credits sections.
+    """
+    found = sorted((m for m in markers if m.type == MarkerType.CREDITS.value), key=lambda m: m.start_ms)
+    return tuple((m.start_ms / 1000, None if m.final else m.end_ms / 1000) for m in found)
 
 
 def first_marker(markers: list[PlexMarker], mtype: MarkerType) -> PlexMarker | None:

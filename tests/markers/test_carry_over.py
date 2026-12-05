@@ -31,25 +31,25 @@ NOTHING = {"sources": [{"id": "theintrodb", "enabled": False}], "detect": {"intr
 
 
 def _none(mtype, reason=NO_EVIDENCE_REASON):
-    return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, None, None, reason)
+    return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
 
 
 def _decided(mtype, start, end, by=("chapters",), locked=False, reason="chapters"):
-    return TypeDecision(mtype, DecisionStatus.DECIDED, Marker(mtype, start, end, by, locked), None, reason)
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (Marker(mtype, start, end, by, locked),), None, reason)
 
 
 def _decisions(**by_type):
-    out = {mtype: TypeDecision(mtype, DecisionStatus.DISABLED, None, None, "detection off") for mtype in T}
+    out = {mtype: TypeDecision(mtype, DecisionStatus.DISABLED, (), None, "detection off") for mtype in T}
     out.update({T(name): decision for name, decision in by_type.items()})
     return out
 
 
 def _previous(mtype, marker, duration_ms=DUR, seen_at=EARLIER, decided_by=("chapters",)):
-    return PreviousDecision(mtype, marker, duration_ms, seen_at, decided_by if marker else ())
+    return PreviousDecision(mtype, (marker,) if marker else (), duration_ms, seen_at, decided_by if marker else ())
 
 
 def _carried(mtype, start, end):
-    return TypeDecision(mtype, DecisionStatus.DECIDED, Marker(mtype, start, end, (co.CARRIED_OVER,)), None,
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (Marker(mtype, start, end, (co.CARRIED_OVER,)),), None,
                         co.CARRIED_OVER_REASON)  # fmt: skip
 
 
@@ -66,6 +66,22 @@ class TestCarryOver:
             t: d for t, d in decisions.items() if t is not mtype
         }
 
+    def test_three_credits_spans_carry_over_fitted(self):
+        # The new file is 1 s shorter (the most a carry-over allows): the span that no longer fits is dropped and a
+        # span running to the old end is clamped to the new one.
+        held = PreviousDecision(
+            T.CREDITS, ((100_000, 110_000), (130_000, 160_000), (178_800, 180_000)), 180_000, EARLIER, ("chapters",)
+        )
+        decisions = _decisions(credits=_none(T.CREDITS))
+        out = co.carry_over(decisions, 179_000, lambda wanted: {T.CREDITS: held})
+        assert [(m.start_ms, m.end_ms) for m in out[T.CREDITS].markers] == [(100_000, 110_000), (130_000, 160_000)]
+        assert out[T.CREDITS].reason == co.CARRIED_OVER_REASON
+
+    def test_a_span_running_to_the_old_end_is_clamped_to_the_new_one(self):
+        held = PreviousDecision(T.CREDITS, ((100_000, 110_000), (130_000, 180_000)), 180_000, EARLIER, ("chapters",))
+        out = co.carry_over(_decisions(credits=_none(T.CREDITS)), 179_500, lambda wanted: {T.CREDITS: held})
+        assert [(m.start_ms, m.end_ms) for m in out[T.CREDITS].markers] == [(100_000, 110_000), (130_000, 179_500)]
+
     @pytest.mark.parametrize(("length_change_ms", "carried"), [(408, True), (1_000, True), (1_001, False),
                                                                (-1_000, True), (-1_001, False)])  # fmt: skip
     def test_only_within_a_second_of_the_replaced_files_length(self, length_change_ms, carried):
@@ -81,14 +97,14 @@ class TestCarryOver:
             TypeDecision(
                 T.INTRO,
                 DecisionStatus.NO_EVIDENCE,
-                None,
+                (),
                 Marker(T.INTRO, 5_000, 30_000, ("skipdb",)),
                 "sources disagree",
             ),  # fmt: skip
             _none(T.INTRO, "1 candidate(s) failed sanity checks"),
             _decided(T.INTRO, 1_000, 60_000, ("user",), locked=True, reason="locked by user"),
-            TypeDecision(T.INTRO, DecisionStatus.DISABLED, None, None, "detection off"),
-            TypeDecision(T.INTRO, DecisionStatus.DISABLED, None, None, "kept Plex's own marker"),
+            TypeDecision(T.INTRO, DecisionStatus.DISABLED, (), None, "detection off"),
+            TypeDecision(T.INTRO, DecisionStatus.DISABLED, (), None, "kept Plex's own marker"),
         ],
         ids=["decided", "needs-review", "failed-sanity", "locked", "detection-off", "kept-own"],
     )
@@ -132,16 +148,18 @@ class TestCarryOver:
 
     def test_when_it_cant_be_told_now_what_was_carried_stays(self):
         # The replaced file's disk didn't answer in time, or a server couldn't name the item: not "nothing replaced".
-        carried = _carried(T.INTRO, *INTRO).marker
+        carried = _carried(T.INTRO, *INTRO).markers[0]
         decisions = _decisions(intro=_none(T.INTRO), credits=_none(T.CREDITS))
-        out = co.carry_over(decisions, DUR, lambda wanted: dict.fromkeys(wanted), kept={T.INTRO: carried})
+        out = co.carry_over(decisions, DUR, lambda wanted: dict.fromkeys(wanted), kept={T.INTRO: (carried,)})
         assert out[T.INTRO] == _carried(T.INTRO, *INTRO)
         assert out[T.CREDITS] == decisions[T.CREDITS]  # nothing carried before: nothing to keep
 
     @pytest.mark.parametrize("kept", [Marker(T.INTRO, *INTRO, ("chapters",)), None], ids=["own-marker", "none"])
     def test_when_it_cant_be_told_only_a_carried_marker_stays(self, kept):
         decisions = _decisions(intro=_none(T.INTRO))
-        out = co.carry_over(decisions, DUR, lambda wanted: dict.fromkeys(wanted), kept={T.INTRO: kept} if kept else {})
+        out = co.carry_over(
+            decisions, DUR, lambda wanted: dict.fromkeys(wanted), kept={T.INTRO: (kept,)} if kept else {}
+        )
         assert out == decisions
 
     @pytest.mark.parametrize(
@@ -191,7 +209,7 @@ class TestCarryOver:
     ):
         times = INTRO if mtype is T.INTRO else CREDITS
         decisions = _decisions(**{mtype.value: _none(mtype)})
-        held = PreviousDecision(mtype, times, DUR, EARLIER, decided_by, versions)
+        held = PreviousDecision(mtype, (times,), DUR, EARLIER, decided_by, versions)
         out = co.carry_over(
             decisions, DUR, lambda wanted: {mtype: held}, read_by=lambda asked: read_by if asked is mtype else {}
         )
@@ -231,17 +249,17 @@ class TestReplacedInPlace:
         new = _stored(store, "/tv/S01E12.mkv", size=200, mtime=2, duration_ms=None)
         kept = {d.type: d for d in store.replaced_in_place(new.id)}
         assert set(kept) == {T.INTRO, T.CREDITS}  # detection-off types were no decision of ours
-        assert kept[T.INTRO].marker == INTRO and kept[T.INTRO].duration_ms == DUR
-        assert kept[T.CREDITS].marker is None
+        assert kept[T.INTRO].spans == (INTRO,) and kept[T.INTRO].duration_ms == DUR
+        assert kept[T.CREDITS].spans == ()
         assert store.get_markers(new.id) == {}  # the new identity's own decisions start empty, as before
 
     def test_a_lock_survives_as_before_and_is_kept_aside_too(self, store):
         rec = _stored(store, "/tv/S01E12.mkv")
-        store.lock_marker(rec.id, Marker(T.INTRO, *INTRO, ("user",), True))
+        store.lock_marker(rec.id, (Marker(T.INTRO, *INTRO, ("user",), True),))
         store.save_decisions(rec.id, _decisions(intro=_decided(T.INTRO, *INTRO, ("user",), locked=True,
                                                                reason="locked by user")), settings_fingerprint="f")  # fmt: skip
         new = _stored(store, "/tv/S01E12.mkv", size=200, mtime=2)
-        assert {d.type: d.marker for d in store.replaced_in_place(new.id)}[T.INTRO] == INTRO
+        assert {d.type: d.spans for d in store.replaced_in_place(new.id)}[T.INTRO] == (INTRO,)
         assert T.INTRO in store.get_locked(new.id)  # the lock still wins the new identity's decision (rule 1)
 
     def test_an_identity_never_decided_keeps_the_earlier_snapshot(self, store):
@@ -249,7 +267,7 @@ class TestReplacedInPlace:
         store.save_decisions(rec.id, _decisions(intro=_decided(T.INTRO, *INTRO)), settings_fingerprint="f")
         _stored(store, "/tv/S01E12.mkv", size=200, mtime=2)  # replaced again before its run decided anything
         new = _stored(store, "/tv/S01E12.mkv", size=300, mtime=3)
-        assert [(d.type, d.marker, d.duration_ms) for d in store.replaced_in_place(new.id)] == [(T.INTRO, INTRO, DUR)]
+        assert [(d.type, d.spans, d.duration_ms) for d in store.replaced_in_place(new.id)] == [(T.INTRO, (INTRO,), DUR)]
 
     def test_the_versions_that_decided_each_marker_are_kept_aside_too(self, store):
         rec = _stored(store, "/tv/S01E12.mkv")
@@ -275,7 +293,7 @@ class TestReplacedInPlace:
         store._conn.execute("UPDATE replaced_decisions SET seen_at='2026-09-29T00:00:00+00:00' WHERE file_id=?",
                             (new.id,))  # fmt: skip
         (kept,) = [d for d in store.replaced_in_place(new.id) if d.type is T.INTRO]
-        assert kept.marker == INTRO and kept.versions is None
+        assert kept.spans == (INTRO,) and kept.versions is None
 
     def test_an_identity_of_unknown_length_keeps_nothing_aside(self, store):
         rec = _stored(store, "/tv/S01E12.mkv", duration_ms=None)
@@ -299,7 +317,7 @@ class TestReplacedInPlaceEdges:
         half = _stored(store, "/tv/S01E12.mkv", size=150, mtime=2, duration_ms=300_000)
         store.save_decisions(half.id, _decisions(intro=_none(T.INTRO)), settings_fingerprint="f")
         new = _stored(store, "/tv/S01E12.mkv", size=200, mtime=3)
-        assert [(d.marker, d.duration_ms) for d in store.replaced_in_place(new.id)] == [(INTRO, DUR)]
+        assert [(d.spans, d.duration_ms) for d in store.replaced_in_place(new.id)] == [((INTRO,), DUR)]
 
     def test_a_no_marker_of_the_same_length_does_replace_it(self, store):
         rec = _stored(store, "/tv/S01E12.mkv")
@@ -307,7 +325,7 @@ class TestReplacedInPlaceEdges:
         same = _stored(store, "/tv/S01E12.mkv", size=150, mtime=2, duration_ms=DUR + 400)
         store.save_decisions(same.id, _decisions(intro=_none(T.INTRO)), settings_fingerprint="f")
         new = _stored(store, "/tv/S01E12.mkv", size=200, mtime=3)
-        assert [d.marker for d in store.replaced_in_place(new.id)] == [None]
+        assert [d.spans for d in store.replaced_in_place(new.id)] == [()]
 
     def test_a_file_moved_here_from_another_path_carries_nothing_of_this_paths_file(self, store):
         # Anime renumbered: E05's file is moved to E04's path (same length to the second). It is E05, not E04's
@@ -337,7 +355,7 @@ class TestPreviousDecisions:
         self._published(store, "/tv/b.mkv", None)  # which found no intro: that was our last decision
         new = _stored(store, "/tv/c.mkv")
         found = co.previous_decisions(store, new, [("plex-1", "item-1")], wanted=WANTED, gone=lambda rec: True)
-        assert found[T.INTRO].marker is None
+        assert found[T.INTRO].spans == ()
 
     def test_a_gone_files_decision_carries_the_versions_of_its_deciding_answers(self, store):
         old = _stored(store, "/tv/a.mkv")
@@ -349,7 +367,7 @@ class TestPreviousDecisions:
         store.set_publish_state(old.id, "plex-1", item_id="item-1", markers=[], status="written")
         new = _stored(store, "/tv/c.mkv")
         found = co.previous_decisions(store, new, [("plex-1", "item-1")], wanted=WANTED, gone=lambda rec: True)
-        assert found[T.INTRO].marker == INTRO
+        assert found[T.INTRO].spans == (INTRO,)
         assert dict(found[T.INTRO].versions) == {"season_audio": 2009}
 
     def test_a_file_still_on_disk_is_another_version_not_a_replaced_one(self, store):
@@ -398,7 +416,7 @@ class TestPreviousDecisions:
             return rec.id == older.id
 
         found = co.previous_decisions(store, new, [("plex-1", "item-1")], wanted=WANTED, gone=gone)
-        assert found[T.INTRO].marker == INTRO
+        assert found[T.INTRO].spans == (INTRO,)
         assert sorted(asked) == sorted([older.id, newer.id])  # never the file with only credits
 
     def test_the_same_paths_earlier_identity_counts(self, store):
@@ -406,7 +424,7 @@ class TestPreviousDecisions:
         store.save_decisions(rec.id, _decisions(intro=_decided(T.INTRO, *INTRO)), settings_fingerprint="f")
         new = _stored(store, "/tv/c.mkv", size=200, mtime=2)
         found = co.previous_decisions(store, new, [], wanted=WANTED, gone=lambda rec: True)
-        assert found[T.INTRO].marker == INTRO and found[T.INTRO].duration_ms == DUR
+        assert found[T.INTRO].spans == (INTRO,) and found[T.INTRO].duration_ms == DUR
 
 
 def _episode(tmp_path, name):
@@ -446,7 +464,7 @@ class TestPipeline:
         assert first.outcome_key == FileOutcome.PUBLISHED.value
         intro = store.get_decisions(rec.id)[T.INTRO]
         assert (intro.status, intro.reason) == (DecisionStatus.DECIDED, co.CARRIED_OVER_REASON)
-        assert store.get_markers(rec.id)[T.INTRO] == Marker(T.INTRO, *INTRO, (co.CARRIED_OVER,))
+        assert store.get_markers(rec.id)[T.INTRO][0] == Marker(T.INTRO, *INTRO, (co.CARRIED_OVER,))
         # The item still shows the intro we sent for the old file: nothing to remove, nothing to write.
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
         assert store.get_decisions(rec.id)[T.CREDITS].status is DecisionStatus.NO_EVIDENCE  # the old file had none
@@ -463,8 +481,8 @@ class TestPipeline:
         ctx = _ctx(store, _registry(new, ServerType.PLEX), settings_raw=NOTHING)
         _run(ctx, new, {"plex-1": ready_publisher()}, probe=_probe(new_chapters, 4_085_632), stage="process")
         markers = store.get_markers(store.get_file(new).id)
-        assert markers[T.INTRO] == Marker(T.INTRO, 285_000, 306_000, (co.CARRIED_OVER,))
-        assert markers[T.CREDITS] == Marker(T.CREDITS, 4_055_000, 4_085_632, ("chapters",))  # its own evidence
+        assert markers[T.INTRO] == (Marker(T.INTRO, 285_000, 306_000, (co.CARRIED_OVER,)),)
+        assert markers[T.CREDITS] == (Marker(T.CREDITS, 4_055_000, 4_085_632, ("chapters",)),)  # its own evidence
 
     def test_a_length_change_over_a_second_carries_nothing(self, tmp_path, store):
         _first, _out, rec = _replace(tmp_path, store, new_duration=DUR + 1_001)
@@ -474,11 +492,11 @@ class TestPipeline:
     def test_the_new_files_own_evidence_wins(self, tmp_path, store):
         own = (Chapter(0, 88_000, "Opening"), Chapter(88_000, None, "Chapter 2"))
         _first, _out, rec = _replace(tmp_path, store, new_chapters=own)
-        assert store.get_markers(rec.id)[T.INTRO] == Marker(T.INTRO, 0, 88_000, ("chapters",))
+        assert store.get_markers(rec.id)[T.INTRO][0] == Marker(T.INTRO, 0, 88_000, ("chapters",))
 
     def test_a_carried_intro_gives_way_once_the_new_file_has_evidence(self, tmp_path, store):
         _first, _out, rec = _replace(tmp_path, store)
-        assert store.get_markers(rec.id)[T.INTRO].decided_by == (co.CARRIED_OVER,)
+        assert store.get_markers(rec.id)[T.INTRO][0].decided_by == (co.CARRIED_OVER,)
         # SkipDB, asked again after its "no entry" went stale, now matches this file's length: its own evidence. SkipDB
         # never decides alone (rule 6), so the intro stays undecided on it; the carried marker is gone either way.
         own = LookupResult("ok", (Candidate(T.INTRO, 300, 89_200, Source.SKIPDB, origin="exact"),))
@@ -504,7 +522,7 @@ class TestPipeline:
             f.write(b"transcoded")
         _run(_ctx(store, _registry(path, ServerType.PLEX), settings_raw=NOTHING), path,
              {"plex-1": ready_publisher()}, probe=_probe(), stage="process")  # fmt: skip
-        assert store.get_markers(store.get_file(path).id)[T.INTRO] == Marker(T.INTRO, *INTRO, (co.CARRIED_OVER,))
+        assert store.get_markers(store.get_file(path).id)[T.INTRO][0] == Marker(T.INTRO, *INTRO, (co.CARRIED_OVER,))
 
     def test_an_older_file_still_on_disk_is_another_version_and_carries_nothing(self, tmp_path, store):
         old = _episode(tmp_path, OLD_NAME)
@@ -556,7 +574,7 @@ class TestContentDetectorsReadingTheNewFile:
         path = _episode(tmp_path, NEW_NAME)
         self._run_with(path, store, self._spec(case, [[found]], old_version, version_of=old_version_of))
         rec = store.get_file(path)
-        assert store.get_markers(rec.id)[mtype].decided_by == (source.value,)
+        assert store.get_markers(rec.id)[mtype][0].decided_by == (source.value,)
         with open(path, "ab") as f:
             f.write(b"replaced")
         if legacy:
@@ -584,7 +602,7 @@ class TestContentDetectorsReadingTheNewFile:
         # Rule 15's own case: another encode of the same episode that today's detector doesn't read the same way.
         _source, mtype, _found, carried_marker = self.CASES[case]
         rec, _out = self._replaced_in_place(tmp_path, store, case, old_version=7, new_spec=self._spec(case, [[]], 7))
-        assert store.get_markers(rec.id)[mtype] == carried_marker
+        assert store.get_markers(rec.id)[mtype][0] == carried_marker
         assert store.get_decisions(rec.id)[mtype].reason == co.CARRIED_OVER_REASON
 
     @pytest.mark.parametrize(
@@ -599,7 +617,7 @@ class TestContentDetectorsReadingTheNewFile:
         rec, _out = self._replaced_in_place(tmp_path, store, "credit-text", old_version=old_version or 8,
                                             new_spec=spec, legacy=legacy)  # fmt: skip
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == 300_008
-        assert store.get_markers(rec.id)[T.CREDITS] == carried_marker
+        assert store.get_markers(rec.id)[T.CREDITS][0] == carried_marker
 
     def test_credit_texts_spec_compares_below_the_window(self):
         from media_preview_generator.markers.credits import detector
@@ -632,7 +650,7 @@ class TestContentDetectorsReadingTheNewFile:
         # Season audio finds nothing whatever the file holds without another episode to match: no verdict on it.
         spec = self._spec("season-audio", [[]], 7, compared=False)
         rec, _out = self._replaced_in_place(tmp_path, store, "season-audio", old_version=6, new_spec=spec)
-        assert store.get_markers(rec.id)[T.INTRO] == self.CASES["season-audio"][3]
+        assert store.get_markers(rec.id)[T.INTRO][0] == self.CASES["season-audio"][3]
 
     @pytest.mark.parametrize("case", ["season-audio", "credit-text"])
     def test_a_read_that_fails_keeps_it_carried(self, tmp_path, store, case):
@@ -641,7 +659,7 @@ class TestContentDetectorsReadingTheNewFile:
         _source, mtype, _found, carried_marker = self.CASES[case]
         spec = self._spec(case, [DetectorUnavailableError("the season's disk can't be read")], 7)
         rec, _out = self._replaced_in_place(tmp_path, store, case, old_version=6, new_spec=spec)
-        assert store.get_markers(rec.id)[mtype] == carried_marker
+        assert store.get_markers(rec.id)[mtype][0] == carried_marker
 
     def test_an_answer_due_again_whose_read_fails_keeps_it_carried(self, tmp_path, store):
         # Season audio stored "nothing" while no other episode had a fingerprint (carried); a sibling is fingerprinted
@@ -651,11 +669,11 @@ class TestContentDetectorsReadingTheNewFile:
 
         spec = self._spec("season-audio", [[]], 7, compared=False)
         rec, _out = self._replaced_in_place(tmp_path, store, "season-audio", old_version=6, new_spec=spec)
-        assert store.get_markers(rec.id)[T.INTRO] == self.CASES["season-audio"][3]
+        assert store.get_markers(rec.id)[T.INTRO][0] == self.CASES["season-audio"][3]
         again = self._spec("season-audio", [DetectorUnavailableError("a stalled mount")], 7, compared=True,
                            due=lambda rec, ctx: True)  # fmt: skip
         self._run_with(rec.canonical_path, store, again)
-        assert store.get_markers(rec.id)[T.INTRO] == self.CASES["season-audio"][3]
+        assert store.get_markers(rec.id)[T.INTRO][0] == self.CASES["season-audio"][3]
         assert store.evidence_version(rec.id, Source.SEASON_AUDIO) == 7
 
     def test_a_cancel_during_the_read_changes_nothing(self, tmp_path, store):
@@ -664,7 +682,7 @@ class TestContentDetectorsReadingTheNewFile:
         rec, _out = self._replaced_in_place(tmp_path, store, "season-audio", old_version=7,
                                             new_spec=self._spec("season-audio", [[]], 7))  # fmt: skip
         before = (store.get_markers(rec.id), store.get_decisions(rec.id)[T.INTRO])
-        assert before[0][T.INTRO] == self.CASES["season-audio"][3]
+        assert before[0][T.INTRO] == (self.CASES["season-audio"][3],)
         cancel = {"on": False}
 
         def cancelled_part_way(rec, **_kwargs):
@@ -682,7 +700,7 @@ class TestContentDetectorsReadingTheNewFile:
         rec, _out = self._replaced_in_place(tmp_path, store, "season-audio", old_version=7,
                                             new_spec=self._spec("season-audio", [[]], 7))  # fmt: skip
         before = (store.get_markers(rec.id), store.get_decisions(rec.id)[T.INTRO])
-        assert before[0][T.INTRO] == self.CASES["season-audio"][3]
+        assert before[0][T.INTRO] == (self.CASES["season-audio"][3],)
         out = self._run_with(rec.canonical_path, store, self._spec("season-audio", [[]], 8), cancel_check=lambda: True)
         assert out.outcome_key == FileOutcome.FAILED.value
         assert (store.get_markers(rec.id), store.get_decisions(rec.id)[T.INTRO]) == before
@@ -704,7 +722,7 @@ class TestCantTell:
         with patch.object(pipeline, "gone_now", return_value=None):
             _run(_ctx(store, reg, settings_raw=NOTHING, force=True), new, {"plex-1": plex}, probe=_probe(),
                  stage="process")  # fmt: skip
-        assert store.get_markers(rec.id)[T.INTRO] == Marker(T.INTRO, *INTRO, (co.CARRIED_OVER,))
+        assert store.get_markers(rec.id)[T.INTRO][0] == Marker(T.INTRO, *INTRO, (co.CARRIED_OVER,))
         assert all(call.args[1] for call in plex.write.call_args_list)  # never written empty
 
     def test_the_replaced_files_disk_answers_in_three_ways(self, tmp_path, store):

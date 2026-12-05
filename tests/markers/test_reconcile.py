@@ -574,7 +574,9 @@ def _decided_credits(store, path, *, status=DecisionStatus.DECIDED, mtype=T.CRED
     rec = store.upsert_file(FileIdentity(path, 1, 1), duration_ms=1_000_000, season_key=None, is_movie=True)
     marker = Marker(mtype, 900_000, 1_000_000, ("introdb", "skipdb")) if status is DecisionStatus.DECIDED else None
     store.save_decisions(
-        rec.id, {mtype: TypeDecision(mtype, status, marker, None, "introdb")}, settings_fingerprint="f"
+        rec.id,
+        {mtype: TypeDecision(mtype, status, ((marker,) if marker is not None else ()), None, "introdb")},
+        settings_fingerprint="f",
     )
     return rec
 

@@ -301,12 +301,12 @@ def _earliest_start_s(duration_ms: int, *, is_episode: bool) -> float:
 
 def _decided(
     candidates: list[Candidate], duration_ms: int, is_movie: bool, level: str
-) -> tuple[tuple[float, float] | None, tuple[str, ...], str]:
+) -> tuple[tuple[tuple[float, float], ...], tuple[str, ...], str]:
     decision = decide(candidates, DecisionContext(duration_ms, is_movie, level, CREDITS, ORDER), {})[MarkerType.CREDITS]
     if decision.status is not DecisionStatus.DECIDED:
-        return None, (), decision.reason
-    marker = decision.marker
-    return (marker.start_ms / 1000, marker.end_ms / 1000), marker.decided_by, decision.reason
+        return (), (), decision.reason
+    spans = tuple((m.start_ms / 1000, m.end_ms / 1000) for m in decision.markers)
+    return spans, decision.markers[0].decided_by, decision.reason
 
 
 def compare_text(
@@ -346,7 +346,8 @@ def compare_text(
         rows.text[judge_credits(start_s, truth)] += 1
         rows.ends_found += end_s is not None
         for level in ("high", "medium"):
-            segment, decided_by, reason = _decided(text + servers, duration, is_movie, level)
+            spans, decided_by, reason = _decided(text + servers, duration, is_movie, level)
+            segment = spans[0] if spans else None
             getattr(rows, level)[judge_credits(segment[0] if segment else None, truth)] += 1
             detail[level], detail[f"{level}_reason"] = segment, reason
             if segment is not None and segment[1] * 1000 < duration:

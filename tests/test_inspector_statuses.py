@@ -36,11 +36,11 @@ def store(tmp_path):
 
 
 def _decided(marker: Marker) -> TypeDecision:
-    return TypeDecision(marker.type, DecisionStatus.DECIDED, marker, None, "agreed")
+    return TypeDecision(marker.type, DecisionStatus.DECIDED, (marker,), None, "agreed")
 
 
 def _not_decided(mtype: MarkerType, status: DecisionStatus) -> TypeDecision:
-    return TypeDecision(mtype, status, None, None, status.value)
+    return TypeDecision(mtype, status, (), None, status.value)
 
 
 def _known(store: MarkerStore, path: str, decisions: dict | None = None, *, is_movie: bool = False):

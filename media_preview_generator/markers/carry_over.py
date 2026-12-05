@@ -156,7 +156,7 @@ def carry_over(
     duration_ms: int,
     previous: Callable[[frozenset[MarkerType]], Previous],
     *,
-    kept: Mapping[MarkerType, Marker] | None = None,
+    kept: Mapping[MarkerType, tuple[Marker, ...]] | None = None,
     enabled: Collection[str] | None = None,
     read_by: Callable[[MarkerType], Mapping[str, ReadNow]] | None = None,
 ) -> dict[MarkerType, TypeDecision]:
@@ -191,19 +191,20 @@ def carry_over(
             continue
         held = known[mtype]
         if held is None:
-            marker = (kept or {}).get(mtype)
-            marker = marker if is_carried_over(marker) and not marker.locked else None
+            stored = (kept or {}).get(mtype, ())
+            markers = stored if all(is_carried_over(m) and not m.locked for m in stored) else ()
         elif (
-            held.marker is None
+            not held.spans
             or abs(held.duration_ms - duration_ms) > MAX_LENGTH_CHANGE_MS
             or not _sources_on(held.decided_by, enabled)
             or (read_by is not None and _passed_over_by_a_newer_version(held, read_by(mtype)))
         ):
             continue
         else:
-            marker = _fitted(mtype, held.marker, duration_ms)
-        if marker is not None and not _overlaps(marker, out):
-            out[mtype] = TypeDecision(mtype, DecisionStatus.DECIDED, marker, None, CARRIED_OVER_REASON)
+            markers = tuple(m for times in held.spans if (m := _fitted(mtype, times, duration_ms)) is not None)
+        markers = tuple(m for m in markers if not _overlaps(m, out))
+        if markers:
+            out[mtype] = TypeDecision(mtype, DecisionStatus.DECIDED, markers, None, CARRIED_OVER_REASON)
     return out
 
 
@@ -243,7 +244,8 @@ def _overlaps(marker: Marker, decisions: Mapping[MarkerType, TypeDecision]) -> b
     it) more than decide's cross-type checks allow."""
     other_type, allowed_ms = _PAIRED[marker.type]
     other = decisions.get(other_type)
-    if other is None or other.status is not DecisionStatus.DECIDED or other.marker is None:
+    if other is None or other.status is not DecisionStatus.DECIDED:
         return False
-    overlap = min(marker.end_ms, other.marker.end_ms) - max(marker.start_ms, other.marker.start_ms)
-    return overlap > allowed_ms
+    return any(
+        min(marker.end_ms, span.end_ms) - max(marker.start_ms, span.start_ms) > allowed_ms for span in other.markers
+    )

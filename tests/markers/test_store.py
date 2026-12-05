@@ -21,13 +21,17 @@ def _ident(path="/m/Show/Season 01/S01E01.mkv", size=100, mtime_ns=1):
 
 
 def _decided(mtype, start, end, by=("chapters",)):
-    return TypeDecision(mtype, DecisionStatus.DECIDED, Marker(mtype, start, end, by), None, "chapters")
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (Marker(mtype, start, end, by),), None, "chapters")
 
 
 def _locked_decision(mtype=T.INTRO, start=1000, end=30_000):
     """What `decide()` returns for a type the user locked."""
     return TypeDecision(
-        mtype, DecisionStatus.DECIDED, Marker(mtype, start, end, ("user",), locked=True), None, store_mod.LOCKED_BY_USER
+        mtype,
+        DecisionStatus.DECIDED,
+        (Marker(mtype, start, end, ("user",), locked=True),),
+        None,
+        store_mod.LOCKED_BY_USER,
     )
 
 
@@ -102,7 +106,7 @@ def test_identity_change_invalidates_evidence_decisions_and_unlocked_markers(sto
     rec = store.upsert_file(_ident(), duration_ms=1_000_000, season_key=None, is_movie=True)
     store.replace_evidence(rec.id, Source.SKIPDB, [Candidate(T.CREDITS, 900_000, None, Source.SKIPDB)], version=1)
     store.save_decisions(rec.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
-    store.lock_marker(rec.id, Marker(T.INTRO, 1000, 30_000, ("user",), locked=True))
+    store.lock_marker(rec.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
     published = [Marker(T.CREDITS, 900_000, 1_000_000, ("chapters",))]
     store.set_publish_state(rec.id, "plex-1", item_id="7", markers=published, status="written")
     store.set_publish_basis(rec.id, "plex-1", decided_hash="h", item_version=1)
@@ -121,7 +125,7 @@ def test_identity_change_invalidates_evidence_decisions_and_unlocked_markers(sto
     assert store.get_evidence(rec.id) == []
     assert store.evidence_version(rec.id, Source.SKIPDB) is None
     assert store.get_decisions(rec.id) == {}
-    assert store.get_markers(rec.id) == {T.INTRO: Marker(T.INTRO, 1000, 30_000, ("user",), locked=True)}
+    assert store.get_markers(rec.id) == {T.INTRO: (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),)}
     kept = store.get_publish_state(rec.id, "plex-1")  # markers/status kept, so the next publish knows what to
     # replace; the basis is cleared so an in-place rewrite landing on identical times still re-publishes.
     assert kept.markers == tuple(published) and kept.status == "written"
@@ -166,6 +170,70 @@ def test_never_looked_up_source_has_no_fetched_at(store):
     assert store.evidence_fetched_at(rec.id, Source.THEINTRODB) is None
 
 
+def test_two_credits_spans_round_trip(store):
+    rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
+    two = TypeDecision(
+        T.CREDITS,
+        DecisionStatus.DECIDED,
+        (Marker(T.CREDITS, 100_000, 160_000, ("credits_text",)), Marker(T.CREDITS, 200_000, 1_320_000, ("chapters",))),
+        None,
+        "x",
+    )
+    store.save_decisions(rec.id, {T.CREDITS: two}, settings_fingerprint="f")
+    assert store.get_markers(rec.id)[T.CREDITS] == two.markers
+    store.save_decisions(rec.id, {T.CREDITS: _decided(T.CREDITS, 300_000, 400_000)}, settings_fingerprint="f")
+    assert [(m.start_ms, m.end_ms) for m in store.get_markers(rec.id)[T.CREDITS]] == [(300_000, 400_000)]
+
+
+def test_save_decisions_refuses_spans_that_break_the_rules_and_saves_nothing(store):
+    rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
+    same_start = TypeDecision(
+        T.CREDITS,
+        DecisionStatus.DECIDED,
+        (Marker(T.CREDITS, 100_000, 160_000, ("credits_text",)), Marker(T.CREDITS, 100_000, 200_000, ("chapters",))),
+        None,
+        "x",
+    )
+    with pytest.raises(ValueError, match="credits sections overlap"):
+        store.save_decisions(
+            rec.id, {T.INTRO: _decided(T.INTRO, 0, 60_000), T.CREDITS: same_start}, settings_fingerprint="f"
+        )
+    assert store.get_markers(rec.id) == {}
+
+
+def test_lock_marker_refuses_no_spans_and_broken_spans(store):
+    rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
+    with pytest.raises(ValueError, match="no spans given"):
+        store.lock_marker(rec.id, ())
+    two_intros = (Marker(T.INTRO, 0, 10_000, ("user",)), Marker(T.INTRO, 20_000, 30_000, ("user",)))
+    with pytest.raises(ValueError, match="intro can have only one section"):
+        store.lock_marker(rec.id, two_intros)
+    assert store.get_markers(rec.id) == {}
+
+
+def test_save_user_markers_rejects_overlap(store):
+    rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
+    overlapping = [Marker(T.CREDITS, 100, 300, ("user",)), Marker(T.CREDITS, 200, 400, ("user",))]
+    with pytest.raises(ValueError, match="credits sections overlap"):
+        store.save_user_markers(rec.id, overlapping, settings_fingerprint="f")
+    assert store.get_markers(rec.id) == {}
+
+
+def test_save_user_markers_keeps_every_span_of_a_type_locked(store):
+    rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
+    spans = [Marker(T.CREDITS, 900_000, 1_000_000, ("user",)), Marker(T.CREDITS, 100_000, 200_000, ("user",))]
+    saved = store.save_user_markers(rec.id, spans, settings_fingerprint="f")
+    assert [(m.start_ms, m.locked) for m in saved[T.CREDITS]] == [(100_000, True), (900_000, True)]
+    assert store.get_locked(rec.id)[T.CREDITS] == saved[T.CREDITS]
+
+
+def test_saving_one_type_keeps_the_others(store):
+    rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=True)
+    store.save_decisions(rec.id, {T.INTRO: _decided(T.INTRO, 11_000, 37_000)}, settings_fingerprint="f")
+    store.save_user_markers(rec.id, [Marker(T.CREDITS, 1_000_000, 1_100_000, ("user",))], settings_fingerprint="f")
+    assert set(store.get_markers(rec.id)) == {T.INTRO, T.CREDITS}
+
+
 def test_open_ended_candidate_round_trips(store):
     rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=False)
     c = Candidate(T.CREDITS, 1_298_000, None, Source.THEINTRODB, confidence=0.5)
@@ -185,13 +253,13 @@ def test_save_decisions_matrix(store):
         rec.id,
         {
             T.INTRO: _decided(T.INTRO, 12_000, 38_000, ("theintrodb", "skipdb")),
-            T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, None, proposed, "sources don't agree yet"),
-            T.RECAP: TypeDecision(T.RECAP, DecisionStatus.DISABLED, None, None, "detection off"),
+            T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), proposed, "sources don't agree yet"),
+            T.RECAP: TypeDecision(T.RECAP, DecisionStatus.DISABLED, (), None, "detection off"),
         },
         settings_fingerprint="f2",
     )
     markers = store.get_markers(rec.id)
-    assert markers == {T.INTRO: Marker(T.INTRO, 12_000, 38_000, ("theintrodb", "skipdb"))}
+    assert markers == {T.INTRO: (Marker(T.INTRO, 12_000, 38_000, ("theintrodb", "skipdb")),)}
     d = store.get_decisions(rec.id)
     assert d[T.CREDITS].status is DecisionStatus.NO_EVIDENCE
     assert (d[T.CREDITS].proposed_start_ms, d[T.CREDITS].proposed_end_ms) == (1_290_000, 1_320_000)
@@ -220,7 +288,7 @@ def test_a_legacy_needs_review_row_reads_as_no_evidence_and_is_listed_for_decidi
     store._conn.commit()
     store.save_decisions(
         other.id,
-        {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, None, None, "no evidence")},
+        {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "no evidence")},
         settings_fingerprint="fp",
     )
     store.mark_missing(gone)
@@ -239,10 +307,10 @@ def test_a_legacy_needs_review_row_reads_as_no_evidence_and_is_listed_for_decidi
 def test_save_decisions_never_overwrites_locked_marker(store):
     rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=False)
     locked = Marker(T.INTRO, 1000, 30_000, ("user",), locked=True)
-    store.lock_marker(rec.id, locked)
+    store.lock_marker(rec.id, (locked,))
     store.save_decisions(rec.id, {T.INTRO: _decided(T.INTRO, 11_000, 37_000)}, settings_fingerprint="f")
-    assert store.get_markers(rec.id)[T.INTRO] == locked
-    assert store.get_locked(rec.id) == {T.INTRO: locked}
+    assert store.get_markers(rec.id)[T.INTRO][0] == locked
+    assert store.get_locked(rec.id) == {T.INTRO: (locked,)}
 
 
 class TestUserMarkers:
@@ -252,7 +320,7 @@ class TestUserMarkers:
         rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=False)
         store.save_decisions(
             rec.id,
-            {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, None, Marker(T.INTRO, 5, 6, ("skipdb",)), "x")},
+            {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), Marker(T.INTRO, 5, 6, ("skipdb",)), "x")},
             settings_fingerprint="old",
         )
         saved = store.save_user_markers(
@@ -261,8 +329,8 @@ class TestUserMarkers:
             settings_fingerprint="fp-now",
         )
         assert saved == {
-            T.INTRO: Marker(T.INTRO, 1_000, 30_000, ("user",), locked=True),
-            T.CREDITS: Marker(T.CREDITS, 1_290_000, 1_320_000, ("user",), locked=True),
+            T.INTRO: (Marker(T.INTRO, 1_000, 30_000, ("user",), locked=True),),
+            T.CREDITS: (Marker(T.CREDITS, 1_290_000, 1_320_000, ("user",), locked=True),),
         }
         assert store.get_locked(rec.id) == saved
         for mtype in (T.INTRO, T.CREDITS):
@@ -279,7 +347,7 @@ class TestUserMarkers:
 
         locked = Marker(T.INTRO, 1_000, 30_000, ("user",), locked=True)
         ctx = DecisionContext(1_320_000, False, "high", frozenset({T.INTRO}), ("chapters",), None)
-        assert decide([], ctx, {T.INTRO: locked})[T.INTRO].reason == store_mod.LOCKED_BY_USER
+        assert decide([], ctx, {T.INTRO: (locked,)})[T.INTRO].reason == store_mod.LOCKED_BY_USER
 
     def test_a_save_whose_decision_write_fails_leaves_no_marker_either(self, store):
         """The save is all or nothing -- a half-saved edit (locked, but still undecided) is worse than
@@ -311,7 +379,7 @@ class TestUserMarkers:
         store.save_user_markers(rec.id, [Marker(T.INTRO, 1_000, 30_000, ("user",))], settings_fingerprint="fp")
         assert not _decisions_changed(store, rec.id, {T.INTRO: _locked_decision()}, "fp")  # a run changes nothing
         store.unlock_markers(rec.id, [T.INTRO])
-        same = {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, None, None, store_mod.UNLOCKED_PENDING)}
+        same = {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, store_mod.UNLOCKED_PENDING)}
         assert _decisions_changed(store, rec.id, same, "fp")
 
     def test_unlock_leaves_an_unlocked_marker_and_its_decision_alone(self, store):
@@ -319,7 +387,7 @@ class TestUserMarkers:
         rec = store.upsert_file(_ident(), duration_ms=1_320_000, season_key=None, is_movie=False)
         store.save_decisions(rec.id, {T.CREDITS: _decided(T.CREDITS, 1_290_000, 1_320_000)}, settings_fingerprint="f")
         assert store.unlock_markers(rec.id, [T.CREDITS]) == frozenset()
-        assert store.get_markers(rec.id)[T.CREDITS].start_ms == 1_290_000
+        assert store.get_markers(rec.id)[T.CREDITS][0].start_ms == 1_290_000
         assert store.get_decisions(rec.id)[T.CREDITS].status is DecisionStatus.DECIDED
 
     def test_unlock_only_touches_the_types_it_was_given(self, store):
@@ -340,8 +408,8 @@ def test_save_decisions_stores_the_proposals_own_sources(store):
     store.save_decisions(
         rec.id,
         {
-            T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, None, proposed, "sources disagree"),
-            T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, None, None, "nothing found"),
+            T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), proposed, "sources disagree"),
+            T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "nothing found"),
         },
         settings_fingerprint="f",
     )
@@ -432,7 +500,7 @@ def test_identity_change_leaves_other_files_alone(store):
     for r in (rec, other):
         store.replace_evidence(r.id, Source.SKIPDB, [Candidate(T.CREDITS, 900_000, None, Source.SKIPDB)])
         store.save_decisions(r.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
-        store.lock_marker(r.id, Marker(T.INTRO, 1000, 30_000, ("user",), locked=True))
+        store.lock_marker(r.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
         # No public writer for fingerprints yet -- insert directly under the store's own lock.
         with store._lock:
             store._conn.execute("INSERT INTO fingerprints VALUES (?, 'intro', 0, 10, 1, x'00')", (r.id,))
@@ -442,7 +510,7 @@ def test_identity_change_leaves_other_files_alone(store):
     assert store._conn.execute("SELECT COUNT(*) FROM fingerprints WHERE file_id=?", (rec.id,)).fetchone()[0] == 0
     assert store.get_evidence(rec.id) == []
     assert store.get_decisions(rec.id) == {}
-    assert store.get_markers(rec.id) == {T.INTRO: Marker(T.INTRO, 1000, 30_000, ("user",), locked=True)}
+    assert store.get_markers(rec.id) == {T.INTRO: (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),)}
 
     assert len(store.get_evidence(other.id)) == 1
     assert T.CREDITS in store.get_decisions(other.id)
@@ -799,6 +867,28 @@ _V1_DECISIONS = """CREATE TABLE decisions (
     PRIMARY KEY (file_id, type))"""
 
 
+# The tables before schema 4 keyed ``markers`` by type alone and kept one ``replaced_decisions`` marker per type.
+_PRE_V4_MARKERS = """CREATE TABLE markers (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    decided_by TEXT NOT NULL,
+    locked INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL,
+    locked_at TEXT,
+    PRIMARY KEY (file_id, type))"""
+_PRE_V4_REPLACED = """CREATE TABLE replaced_decisions (
+    file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    start_ms INTEGER,
+    end_ms INTEGER,
+    decided_by TEXT NOT NULL DEFAULT '[]',
+    duration_ms INTEGER NOT NULL,
+    seen_at TEXT NOT NULL,
+    PRIMARY KEY (file_id, type))"""
+
+
 # `files` before schema 3 added `missing_since`.
 _PRE_V3_FILES = """CREATE TABLE files (
     id INTEGER PRIMARY KEY,
@@ -812,11 +902,17 @@ _PRE_V3_FILES = """CREATE TABLE files (
 
 
 def _schema_1_database(path, version="1"):
-    """A markers.db as schema 1 left it: no `markers.locked_at`, no `decisions.decided_by`."""
+    """A markers.db as schema 1 left it: no `markers.locked_at`, no `decisions.decided_by`, and none of the tables
+    added later without a version bump (`replaced_decisions`, `replaced_versions`)."""
     raw = sqlite3.connect(path)
     for stmt in store_mod._SCHEMA:
-        if stmt.startswith("CREATE TABLE IF NOT EXISTS markers ") or stmt.startswith(
-            "CREATE TABLE IF NOT EXISTS decisions "
+        if stmt.startswith(
+            (
+                "CREATE TABLE IF NOT EXISTS markers ",
+                "CREATE TABLE IF NOT EXISTS decisions ",
+                "CREATE TABLE IF NOT EXISTS replaced_decisions ",
+                "CREATE TABLE IF NOT EXISTS replaced_versions ",
+            )
         ):
             continue
         raw.execute(_PRE_V3_FILES if stmt.startswith("CREATE TABLE IF NOT EXISTS files ") else stmt)
@@ -864,7 +960,7 @@ def test_a_schema_1_database_gains_the_lock_and_proposal_columns_and_keeps_its_r
     try:
         version = s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"]
         assert version == str(store_mod.SCHEMA_VERSION)
-        assert s.get_locked(1) == {T.INTRO: Marker(T.INTRO, 1000, 30000, ("user",), locked=True)}
+        assert s.get_locked(1) == {T.INTRO: (Marker(T.INTRO, 1000, 30000, ("user",), locked=True),)}
         assert s.locked_at(1) == {}  # a lock from before the column has no date, and that must not read as "today"
         decision = s.get_decisions(1)[T.CREDITS]
         assert (decision.proposed_start_ms, decision.proposed_end_ms) == (500000, 600000)
@@ -876,7 +972,7 @@ def test_a_schema_1_database_gains_the_lock_and_proposal_columns_and_keeps_its_r
             1,
             {
                 T.PREVIEW: TypeDecision(
-                    T.PREVIEW, DecisionStatus.NO_EVIDENCE, None, Marker(T.PREVIEW, 1, 2, ("skipdb",)), "r"
+                    T.PREVIEW, DecisionStatus.NO_EVIDENCE, (), Marker(T.PREVIEW, 1, 2, ("skipdb",)), "r"
                 )
             },
             settings_fingerprint="fp",
@@ -891,6 +987,10 @@ def test_a_schema_2_database_gains_the_missing_mark_and_keeps_its_rows(tmp_path)
     path = str(tmp_path / "markers.db")
     raw = sqlite3.connect(path)
     for stmt in store_mod._SCHEMA:
+        if stmt.startswith("CREATE TABLE IF NOT EXISTS markers "):
+            stmt = _PRE_V4_MARKERS
+        elif stmt.startswith("CREATE TABLE IF NOT EXISTS replaced_decisions "):
+            stmt = _PRE_V4_REPLACED
         raw.execute(_PRE_V3_FILES if stmt.startswith("CREATE TABLE IF NOT EXISTS files ") else stmt)
     raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '2')")
     raw.execute(
@@ -907,7 +1007,7 @@ def test_a_schema_2_database_gains_the_missing_mark_and_keeps_its_rows(tmp_path)
 
     s = MarkerStore(path)
     try:
-        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "3"
+        assert s._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
         # The database as it was before, for a downgrade: copied once, next to it.
         backup = sqlite3.connect(path + store_mod.BACKUP_SUFFIX)
         try:
@@ -924,10 +1024,10 @@ def test_a_schema_2_database_gains_the_missing_mark_and_keeps_its_rows(tmp_path)
         s.close()
 
 
-def test_the_pre_v3_copy_is_made_once_and_never_for_a_new_or_current_database(tmp_path):
+def test_the_pre_v4_copy_is_made_once_and_never_for_a_new_or_current_database(tmp_path):
     fresh = str(tmp_path / "fresh" / "markers.db")
     MarkerStore(fresh).close()
-    MarkerStore(fresh).close()  # schema 3 already
+    MarkerStore(fresh).close()  # schema 4 already
     assert not os.path.exists(fresh + store_mod.BACKUP_SUFFIX)
 
     path = str(tmp_path / "old" / "markers.db")
@@ -1064,9 +1164,9 @@ def test_locked_marker_on_one_file_does_not_block_decisions_for_another(store):
     look like it also covers B, silently dropping B's decided marker."""
     a = store.upsert_file(_ident("/m/a.mkv"), duration_ms=1_000_000, season_key=None, is_movie=False)
     b = store.upsert_file(_ident("/m/b.mkv"), duration_ms=1_000_000, season_key=None, is_movie=False)
-    store.lock_marker(a.id, Marker(T.INTRO, 1000, 30_000, ("user",), locked=True))
+    store.lock_marker(a.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
     store.save_decisions(b.id, {T.INTRO: _decided(T.INTRO, 5_000, 25_000)}, settings_fingerprint="f")
-    assert store.get_markers(b.id) == {T.INTRO: Marker(T.INTRO, 5_000, 25_000, ("chapters",))}
+    assert store.get_markers(b.id) == {T.INTRO: (Marker(T.INTRO, 5_000, 25_000, ("chapters",)),)}
 
 
 def test_no_evidence_decision_on_one_file_does_not_delete_another_files_marker(store):
@@ -1077,10 +1177,10 @@ def test_no_evidence_decision_on_one_file_does_not_delete_another_files_marker(s
     store.save_decisions(b.id, {T.INTRO: _decided(T.INTRO, 5_000, 25_000)}, settings_fingerprint="f")
     store.save_decisions(
         a.id,
-        {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, None, None, "no agreement")},
+        {T.INTRO: TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "no agreement")},
         settings_fingerprint="f",
     )
-    assert store.get_markers(b.id) == {T.INTRO: Marker(T.INTRO, 5_000, 25_000, ("chapters",))}
+    assert store.get_markers(b.id) == {T.INTRO: (Marker(T.INTRO, 5_000, 25_000, ("chapters",)),)}
 
 
 def test_migration_runs_and_bumps_version(tmp_path, monkeypatch):
@@ -1666,7 +1766,7 @@ class TestServerRechecks:
             answers = {"jf-1": [Candidate(MarkerType.CREDITS, 950_000, None, Source.SERVER_MARKERS)]}
         elif change == "credits-no-evidence":
             proposed = Marker(MarkerType.CREDITS, 900_000, 1_000_000, ("chapters",))
-            review = TypeDecision(MarkerType.CREDITS, DecisionStatus.NO_EVIDENCE, None, proposed, "x")
+            review = TypeDecision(MarkerType.CREDITS, DecisionStatus.NO_EVIDENCE, (), proposed, "x")
             decisions = {MarkerType.CREDITS: review}
         elif change == "intro-decided-only":
             decisions = {MarkerType.INTRO: _decided(MarkerType.INTRO, 10_000, 40_000)}

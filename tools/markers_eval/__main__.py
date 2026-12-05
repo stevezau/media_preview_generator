@@ -18,6 +18,14 @@ from .data import evidence_dir, load_v3_results
 from .intros import SPEC_SEASON_STEP, SPEC_V3, DecodedEndPictures, reproduce, season_truth
 from .plex import export_sql
 from .report import DEFAULT_BASELINE, full_report
+from .sections_sample import (
+    DEFAULT_SEED,
+    cmd_sections_detail,
+    cmd_sections_sample,
+    cmd_sections_sheets,
+    cmd_sections_strips,
+)
+from .sections_truth import cmd_sections_truth
 
 
 def _cache(args: argparse.Namespace) -> FingerprintCache:
@@ -164,6 +172,25 @@ def cmd_credits_text(args: argparse.Namespace) -> int:
     return 0 if passed else 1
 
 
+def cmd_credits_sections(args: argparse.Namespace) -> int:
+    from .sections_command import exit_code, measure_credits_sections
+
+    ffmpeg = args.ffmpeg or shutil.which("ffmpeg")
+    if ffmpeg is None:
+        sys.exit("No ffmpeg found (pass --ffmpeg)")
+    root = Path(args.cache or os.environ.get("MARKERS_EVAL_CACHE") or Path.home() / ".cache/markers_eval")
+    evidence = evidence_dir()
+    summary = measure_credits_sections(
+        truth_path=args.truth or str(evidence / "credits/sections_truth.json"), half=args.half, decode=args.decode,
+        gpu_device=args.gpu_device, cache_root=root, ffmpeg=ffmpeg, ffprobe=ffprobe_path_for(ffmpeg),
+        baseline_path=Path(args.plex_baseline) if args.plex_baseline else evidence / DEFAULT_BASELINE,
+    )  # fmt: skip
+    print(json.dumps({key: value for key, value in summary.items() if key != "files"}, indent=2))
+    if args.json:
+        Path(args.json).write_text(json.dumps(summary, indent=1, default=str))
+    return exit_code(summary)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tools.markers_eval")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -227,6 +254,46 @@ def main(argv: list[str] | None = None) -> int:
     text.add_argument("--plex-baseline", help=f"Plex's markers (default: evidence/{DEFAULT_BASELINE})")
     text.add_argument("--json", help="write details (local-only: holds file paths)")
     text.set_defaults(func=cmd_credits_text)
+    sections = sub.add_parser(
+        "credits-sections", help="every credits section of a file: Plex, the credits reader and the app vs the truth"
+    )
+    sections.add_argument("--half", choices=("dev", "held"), required=True, help="held gates (exit 1); dev never does")
+    sections.add_argument("--decode", choices=("gpu", "cpu"), default="gpu")
+    sections.add_argument("--gpu-device", default="cuda:0")
+    sections.add_argument("--truth", help="the sections truth (default: evidence/credits/sections_truth.json)")
+    sections.add_argument("--ffmpeg")
+    sections.add_argument("--cache")
+    sections.add_argument("--plex-baseline", help=f"Plex's markers (default: evidence/{DEFAULT_BASELINE})")
+    sections.add_argument("--json", help="write details with per-file verdicts (local-only: holds file paths)")
+    sections.set_defaults(func=cmd_credits_sections)
+    pick = sub.add_parser(
+        "sections-sample", help="pick the files to label for the credits sections truth set (two read-only databases)"
+    )
+    pick.add_argument("--plex-db", required=True, help="a copy of Plex's com.plexapp.plugins.library.db")
+    pick.add_argument("--markers-db", required=True, help="a copy of the app's markers.db")
+    pick.add_argument("--out", required=True, help="the sample TSV to write (local-only: holds paths)")
+    pick.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    pick.set_defaults(func=cmd_sections_sample)
+    sheets = sub.add_parser("sections-sheets", help="one contact sheet per file of a sections-sample TSV")
+    sheets.add_argument("sample", help="the sample TSV")
+    sheets.add_argument("out_dir", help="where to write the sheets (local-only)")
+    sheets.set_defaults(func=cmd_sections_sheets)
+    strips = sub.add_parser("sections-strips", help="one timed strip of frames around the first credits start per file")
+    strips.add_argument("sample")
+    strips.add_argument("out_dir")
+    strips.set_defaults(func=cmd_sections_strips)
+    detail = sub.add_parser("sections-detail", help="a timed strip of one sampled file between two times")
+    detail.add_argument("sample")
+    detail.add_argument("sheet", type=int)
+    detail.add_argument("start", type=float, help="seconds")
+    detail.add_argument("end", type=float, help="seconds")
+    detail.add_argument("out_dir")
+    detail.set_defaults(func=cmd_sections_detail)
+    truth = sub.add_parser("sections-truth", help="the sections truth file from a labelled sample")
+    truth.add_argument("--sample", required=True)
+    truth.add_argument("--labels", required=True, help="folder of part-*.jsonl, strips-*.jsonl and manual.json")
+    truth.add_argument("--out", required=True)
+    truth.set_defaults(func=cmd_sections_truth)
     args = parser.parse_args(argv)
     return args.func(args)
 

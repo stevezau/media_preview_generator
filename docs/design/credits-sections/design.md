@@ -1,0 +1,285 @@
+# Credits sections: every credits section, starting at the first credit card (#449)
+
+Status: approved by the owner 2026-12-03 ("do it all": design and the three decisions as proposed). Branch `stevezau/feature-credit-detection-is-incomplete`.
+Evidence and scripts (local-only, real library paths): `/home/data/.cache/markers_eval/issue449/`.
+
+## Start here
+
+The app keeps one credits marker per file and starts it at the rolling credits. Plex keeps every stretch of on-screen
+text as its own credits section. That makes the app worse than Plex on two things: films with a scene inside the
+credits (#449: The Winter Soldier has three sections), and films whose credits open with designed title cards or names
+over the last scenes (the app starts 1 to 5 minutes late on about 22% of the films it decides). Plex is worse than the
+app on one thing: it marks any on-screen text as credits, so it often skips story (signs, scoreboards, lower thirds,
+epilogue cards).
+
+This design makes the app find every credits section, start each at its first credit card, and keep story out by
+reading the words, which Plex can't. It turns "one marker per type" into "a list of spans per type" through the whole
+stack, so the change is one concept applied everywhere, not a second credits concept bolted on.
+
+## Intent
+
+The owner's goal: the app's Intro & Credits must be the best and most reliable, better than Plex, with everything Plex
+does and more. For credits that means:
+
+- Every credits section is skippable, and a scene inside the credits (mid- or post-credits) is never skipped.
+- The Skip credits button appears at the first credit card, including designed end titles and names shown over or
+  beside the last scenes.
+- Story is skipped less often than Plex skips it.
+- It works with no Plex at all (Jellyfin, Emby), because it reads the file itself.
+
+## How Plex does it (measured, not assumed)
+
+Observed by running Plex's own scanner (`Plex Media Scanner -C`, PMS 1.43.6) under `strace` in a throwaway container,
+and by scoring Plex's own frames with Plex's own model. Nothing was decompiled.
+
+- FFmpeg job: `Plex Transcoder -skip_frame noref -ss <0.9 x duration> -i <file> -vf fps=0.5,scale=w=320:h=320:
+  force_original_aspect_ratio=increase -f image2 thumb-%05d.jpeg`. Last 10% of the file only, one frame every 2 s.
+- Model: `Scanners/Credits Detection/model_v1.pb` (96 MB, Feb 2023). It is EAST, a 2017 text-box detector (ResNet-50;
+  `input_images` to `feature_fusion/Conv_7/Sigmoid` and `concat_3`), run through OpenCV DNN. It finds boxes and reads
+  no words.
+- Every stretch of frames with text becomes a section. Across 4,715 gaps between Plex sections on sflix, the shortest
+  served gap is 16 s (about 12 s stored), the median 44 s. Some sections are 2 s long.
+- Consequences: Plex can't see credits that start before the last 10%, and it can't tell credits from story text.
+
+## Where the app stands today (measured on sflix, 2026-12-03)
+
+- Plex found 2+ credits sections on 1,380 of 9,385 films (15%) and 2,804 of 80,257 episodes (3.5%).
+- On films the app decided, its credits start is more than 30 s later than Plex's first section on 729 of 2,612 (28%);
+  episodes 1,882 of 32,118 (6%).
+- Frame checks (contact sheets, `issue449/sheets*`):
+  - Plex's first section at least 60 s long and earlier than the app: Plex right on 13 of 14 (designed end titles,
+    names over footage, credits beside clips). About 571 films and 1,062 episodes are in this group.
+  - Plex's early section shorter than 60 s: story on 11 of 12 (scoreboards, lower thirds, signs, epilogue cards).
+    Restoring Plex's sections blindly would mostly add wrong skips. That idea is dropped.
+- The app's credits reader (`markers/credits/rule_j.py`) sees the missed titles but throws them away: on Big Hero 6,
+  78 keyframes inside the missed window have text and 43 pass its credit-frame test, yet `coarse_start` keeps only the
+  last run (`runs[-1]`). A bright frame needs 3+ boxes (`RuleParams.dense`), so name cards over footage rarely count.
+- The Winter Soldier: the reader would answer 2:10:05 to 2:15:00; it never ran, because SkipDB (2:15:36) and Plex's
+  last section agreed first, so the app published a 17 s marker at the very end.
+- Why the harness said the app beat Plex: its truth is the **last** credits chapter (`tools/markers_eval/credits.py`),
+  so Plex's correct earlier starts scored as early (wrong).
+
+## Feasibility experiment: words tell credits from story
+
+`issue449/ocr_windows.py` read 214 frames in 29 hand-labeled windows (15 credits that the app missed, 14 story text
+Plex marked) with the app's own OCR path (`frames.read_text_at`, PP-OCRv5 Latin at 1280x720). Rule: a window is
+credits when one frame has a credit role word or phrase (multilingual list in `issue449/score_words.py`), or two frames
+show two or more name lines.
+
+- Result: 28 of 29 right. All 14 story windows rejected (lower thirds, scoreboards, signs, logos, epilogue sentences).
+- The miss: a Spanish film where OCR read "DIRECCIÓN" as "DIREGCIÓN" and "ESPECIAL" as "ESPEGIAL". Fuzzy matching
+  (one edit) and a wider vocabulary fix it.
+- Caveat: the vocabulary was written after seeing these windows. The real gate is a held-out truth set (Phase 0).
+
+Second experiment (`issue449/keyframe_windows.py`, the app's own `find_credits` on the same files, 26 of 29 read):
+
+- In 14 of 15 missed credits windows the keyframe pass already saw text. The exception is Rise of the Planet of the
+  Apes: its 22 s of cards on black hold only 2 keyframes, neither with text. Keyframes alone can miss a short card
+  section, so stretch finding needs a denser reading (below).
+- Rule J's frame test also fires inside story windows (Top Gear 14 frames, Whakaari 13, Atropia 12): boxes alone can't
+  tell credits from story; the words must.
+- Time per file (CPU, 6 threads): median 33 s, worst 143 s.
+
+Cost: the reader takes 45 to 90 s per 4K film on 6 CPU threads. It ran on 2,341 of 10,454 films and 54,200 of
+121,028 episodes on sflix, because today it only runs when other sources leave credits undecided.
+
+## Goals, non-goals, anti-goals
+
+Goals:
+1. Find every credits section in the file's ending, split where a story scene plays.
+2. Start each section at its first credit card: role cards, cast name cards (also over or beside footage), cards on
+   black, designed titles.
+3. Keep story out: no section without credit words.
+4. Carry several credits markers end to end: decision, storage, Plex and Jellyfin (all sections), Emby (one start),
+   the editor, Inspector, Season view, job log, remote nodes.
+5. Prove it: a section-level truth set and a gate against Plex.
+
+Non-goals: several intros; non-Latin OCR (Latin model only, as today); changing Emby's plugin model (Emby has one
+credits start per item).
+
+Anti-goals (a failure even if it works): skipping story more often than Plex; a second credits concept beside
+`MarkerType.CREDITS`; special cases per file or per library; locks or user edits lost in the migration.
+
+## Approaches considered
+
+1. **Spans per type, everywhere (chosen).** A type's answer becomes an ordered list of non-overlapping markers.
+   `MarkerType` says how many a type may have (credits: many; the rest: one). Every layer handles a list. Largest
+   change, one concept, reusable for any future multi-span type.
+2. **One credits marker plus "extra sections" beside it.** A new table and field for extra sections, published only
+   by Plex and Jellyfin. Smaller diff, but two concepts for one thing: every consumer must remember both, the editor
+   edits them differently, and drift between them becomes a new bug class. Rejected as ad hoc.
+3. **Better start only, still one marker.** Fix the late start, keep one span from first card to end. Skips mid-credits
+   scenes (worse than Plex on The Winter Soldier), so it fails #449. Rejected.
+
+## Design
+
+### Concept: a type's answer is a list of spans
+
+- `markers/models.py`: `MarkerType.max_spans` (credits: unlimited within a cap, see below; intro, recap, preview: 1).
+  A helper `spans(markers)` validates an answer: same type, sorted by start, non-overlapping, within `max_spans`.
+  Every producer of an answer goes through it, so the invariant has one home.
+- `Marker` stays one span. "Runs to the end" stays derived (end within `FINAL_TOLERANCE_MS` of the duration), as the
+  Plex writer already does with `_is_final`.
+- `decide.TypeDecision.marker` becomes `markers: tuple[Marker, ...]` (empty means none). `proposed` stays one span (proposals come
+  from the start rules, which run before the sections stage; builder's call). No
+  compatibility property: every caller moves (listed in the plan).
+- Cap: at most 8 credits spans per file (Plex's own maximum seen on sflix is 9, from noise; Jellyfin's plugin accepts
+  64 segments). Measured on the truth set before it is fixed.
+
+### Storage (`markers/store.py`, schema v4)
+
+- `markers` primary key `(file_id, type, start_ms)`. `locked` stays per row and is written for all spans of a type
+  together (a lock covers the type's whole answer).
+- `decisions` stays one row per type and unchanged.
+- `replaced_decisions` (carry over across a replaced file) keeps one row per type with its spans as JSON
+  (`spans`, `[[start_ms, end_ms], ...]`) in place of `start_ms`/`end_ms` (builder's call: it is a per-type snapshot).
+- Readers return `dict[MarkerType, tuple[Marker, ...]]`. `publish_state.markers_json` and `markers_hash` already hold
+  lists and do not change.
+- Migration through the existing path (`_MIGRATIONS`, `_backup_before_migrating`, one `BEGIN IMMEDIATE`): copy rows,
+  rebuild tables, keep locks. Architecture Review required (schema change).
+
+### Detection: the credits reader returns sections
+
+All in `markers/credits/`, reusing what is there.
+
+1. **Stretches.** Read the part of the tail before the roll at 0.5 fps (Plex's rate) through the existing decode path
+   (`frames.decode_command` with `fps`, the same scaler and device), since keyframes can be 10 s apart and miss a
+   short card section; the roll itself keeps its keyframe rows. Remove overlays (`rule_j.overlay_boxes`) and group
+   frames with any text into stretches. A stretch breaks only on a **scene**: lit frames without text lasting at
+   least `SCENE_MIN_S` (to calibrate; Plex's ~12 s splits too eagerly, its 2 s sections are noise). Dark textless
+   frames never break a stretch (the rule J already follows, `credit_runs`).
+2. **Words decide.** A new card classifier in `cards.py`, next to `is_prose`: `card_kind(lines) -> CREDIT | PROSE |
+   OTHER`. CREDIT when the lines hold a credit role (multilingual vocabulary, matched with one edit of tolerance for
+   OCR misreads) or name lines. Each stretch reads a few frames at full size (`frames.read_text_at`, the path
+   `_past_prose` already uses). A stretch is a credits section when it holds at least one role card, or two name
+   cards; name-only cards are joined to a neighbouring role card in the same stretch.
+3. **Boundaries.** Each section's start and end are refined at 1 fps with the existing `refine_start` and `refine_end`
+   (the roll's start walk and end walk), per section.
+4. **The roll stays the anchor.** Rule J's run is still found as today, so nothing it gets right today is lost; the
+   sections around it are added and its start can move to an earlier card of the same section.
+5. **Result.** `CreditsTextResult.sections: tuple[Section, ...]` (start, end or None, and the words that proved it for
+   the job log). `start_s`/`end_s` go away in favour of the sections. Each section becomes one `Candidate`
+   (`Source.CREDITS_TEXT`); the evidence table already stores several candidates per source.
+6. **Version and nodes.** `CREDITS_TEXT_VERSION` 9 to 10 (every stored answer is asked again). The remote worker's
+   `credits.find` result changes shape, so `NODE_PROTOCOL` 1 to 2; the app refuses an older node with its existing
+   message. Worker nodes run the app's own image, so they upgrade with the app. The Plex database node
+   (`marker-agent`) is not affected: its write format is already a list.
+7. **Constants.** `SCENE_MIN_S`, the span cap and the vocabulary are set on the development half of the truth set
+   and reported with their numbers; no constant is tuned on the held-out half.
+
+### When the reader runs
+
+Today it runs only when other sources leave credits undecided (`pipeline._should_run`). Sections and the true first
+card can only come from reading the file, so the rule becomes: **every credits answer is read once by the credits
+reader**, unless the user locked it. It is cached per file and version like today, so this is a one-time catch-up
+spread over the normal jobs, on the workers the user configured (GPU workers on GPU, CPU workers on CPU). Cost to
+state in the release notes: about a minute per film on CPU, less on GPU and for episodes.
+
+### Decision: sources set the start, the reader sets the sections
+
+`markers/decide.py` keeps its rules for the start (chapters, agreement, online, rule 7) with three changes, then adds
+one final stage.
+
+- Final stage `_credit_sections(decision, candidates, ctx)`, run after the existing post-decision rules (where
+  `_shorten_to_server_markers` runs today): when the reader gave sections, the answer is those sections; the section
+  that overlaps the decided start keeps the decided start unless the reader's own section starts earlier on a credit
+  card (the reader is the only source that read this file's words). Sections before and after it stay. With no
+  sections, the answer is the decided span, as today.
+- Chapters: several credits chapters become several candidates already; the choice of the **last** credits chapter
+  (`_chapter_choice_key`) is revisited against the new truth set, never changed blind.
+- Rule 7 (a server's later start shortens ours) never moves a start past a section the reader proved with words.
+- Agreement with a server's **last** section no longer counts as agreeing on the start when that server has earlier
+  sections (The Winter Soldier case).
+
+Precise rules for that stage (calls made in this design, checked by the gate):
+
+- **Earlier start.** The reader may move the start earlier only inside one section: contiguous credit cards with no
+  scene between them and the decided start, proven by at least one role card. No distance cap beyond the existing
+  earliest-credits floor (`earliest_credits_start_ms`). This replaces chapters and online starts alike, because they
+  don't read this file's frames; the existing "credit text over chapter" path (`TEXT_OVER_CHAPTER_REASON`) is where it
+  lives.
+- **Decided start inside a scene the reader saw** (lit frames with no text between two sections): the decided start
+  is dropped and the reader's sections stand. A start the reader can't place (after its last section, or where it read
+  nothing) stays as its own span.
+- **No sections** (no credits text found, non-Latin credits read at low confidence, reader failed): the answer is the
+  decided span, exactly as today. Such files keep today's single marker.
+- **Locks.** A locked type is the user's answer, all of its spans, and is never re-decided (as today). The editor
+  saves the whole list and locks it. The v4 migration turns each existing locked marker into a one-span locked answer.
+  The reader does not run for a type the user locked.
+- **Sources.** Source readers already return one candidate per span (`sources/server_markers.py`: Plex and Jellyfin
+  give every section; Emby gives one credits start). The "last section" rule applies to any server that gave several.
+
+New reason wording for the job log and Inspector names the sections and the words, for example "credits: 3 sections
+from credit text (Directed by, Cast)". Anything parsing reasons (`shortened_by`, `took_start_from_text`) is kept in
+step.
+
+### Publishing
+
+- Plex (local database and the Plex database node): already writes one taggings row and one `pv:credits` entry per
+  marker, with `final` only on the one reaching the end (`plex_db._stored_row`, `_part_payload`); a test already
+  covers several credits (`test_plex_db_publisher.py::test_several_credits_...`). `agreed_across_versions` takes
+  sibling versions' answers as lists. The node's wire format is already a list; no node change for writing.
+- Jellyfin: the plugin stores a list (cap 64) and its segment provider emits every stored segment; Jellyfin's
+  `MediaSegmentManager` keeps several segments of one type. The web client (jellyfin-web
+  `apps/legacy/features/playback/utils/mediaSegments.ts` `findCurrentSegment`, `mediaSegmentManager.ts`) walks the
+  whole list and prompts or skips each segment, seeking to its end (no end: next item). It ignores segments under 3 s
+  for prompts. Other clients (Android TV, Roku, Swiftfin) are checked in the lab in Phase 3.
+- Emby: one `CreditsStart` per item. It gets the first section's start, as today. `projection_note` says Emby shows
+  one credits start.
+
+### Editor, Inspector, API, job log
+
+- API: `POST /api/markers/item/markers` accepts several credits entries (validated by the same `spans` helper; today
+  it rejects a repeated type). `GET` returns each type's list.
+- Editor (`static/js/inspector.js`): credits becomes a list of sections with add and remove; the last may run to the
+  end. **UX checkpoint**: mockup and wording to the owner before building.
+- Inspector timeline and Season view draw every section. Job log lines list each section.
+
+### Measuring: truth set and gate (`tools/markers_eval`)
+
+- Truth format: per file, every credits section `[[start, end or null], ...]` plus a note, by frame check.
+- Selection: about 150 files from sflix: where the app and Plex disagree by more than 30 s (stratified by the groups
+  above), where Plex has several sections, and a random slice where they agree. Split into a development half (for
+  tuning the vocabulary and `SCENE_MIN_S`) and a held-out half (for the gate only).
+- Adjudication: contact sheets (`issue449/sheets.py`) for every disagreement, labelled by the builder; the owner
+  spot-checks a sample of 20. Truth files stay local-only like every existing set (`$MARKERS_EVAL_EVIDENCE`, real
+  paths); the scripts that build and judge them move into `tools/markers_eval/` with tests.
+- Verdicts per file: start (useful, early, late, missed, as `judge_credits` today) and per section: found, missed,
+  story section (time of story skipped).
+- Gate on the held-out half, films and episodes separately, with the existing gate's style (no tolerance): app useful
+  starts at least Plex's; app files with story skipped at most Plex's; app sections found at least Plex's; no
+  regression on files the app gets right today (per file, on the whole truth set; the old 80, 205,
+  Accused and I Survived truth files are no longer on disk, so their series are sampled first). A failing check is reported as measured, never
+  tuned away on the held-out half.
+- The harness gains a `sections` mode beside the existing rows; `judge_credits` stays for the scalar rows.
+
+## Phases (each its own PR to `dev`, each green on its own)
+
+0. Truth set and harness `sections` mode. No product change. Produces the baseline numbers for app and Plex.
+1. Spans data model end to end with behaviour unchanged (still one credits span): models, store v4 migration, decide,
+   pipeline, publishers, API, Inspector, job log, carry over, reconcile. Architecture Review (schema).
+2. Reader sections and the card classifier, the run rule, the decision stage, the version and node protocol bumps.
+   Gate on the held-out truth set before merge. Architecture Review (worker concurrency, node protocol).
+3. Editor for several sections (after the mockup checkpoint). Jellyfin client check in the lab.
+4. Ship: PR, CI, sflix, live audit (sweep the live database for the groups above), node release with the app release.
+
+## Risks and how they are handled
+
+- Vocabulary overfits the 29 windows: tuning on the development half, gate on the held-out half.
+- Non-Latin credits: read as low-confidence and dropped (as today); those files keep today's behaviour.
+- Documentary lower thirds with role words ("Executive Producer" under an interviewee): a section needs its credit
+  frames in a stretch that is not interleaved with long lit footage; measured on the truth set, and the documentary
+  files on sflix are in the selection.
+- Reading every file costs worker time once: stated in the release notes; the catch-up runs at the jobs' normal
+  priority.
+- The 0.5 fps reading decodes every frame of up to 15 minutes (Plex does the same on CPU: about 4 minutes for a 4K
+  film on 10 threads). Measured per worker type in Phase 2 before the run rule ships; if CPU cost is too high, the
+  dense reading is limited to the window between the first keyframe with text and the roll.
+- Schema migration: existing backup path, Architecture Review, a migration test from a v3 database with locks.
+
+## Owner decisions (2026-12-03)
+
+1. Names shown over the final scenes count as credits. Epilogue sentences and dedications stay story.
+2. Every credits answer is read once by the credits reader (one-time catch-up), unless the user locked it.
+3. Emby gets the first section's start (Emby has only `CreditsStart`, no credits end, so it can't keep a mid-credits
+   scene; unchanged behaviour).

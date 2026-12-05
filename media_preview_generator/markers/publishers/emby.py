@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 TICKS_PER_MS = 10_000
 MARKERS_FEATURE = "markers"
 CREDITS_BEFORE_END_NOTE = "Emby skips to the end of the file"
+ONE_CREDITS_START_NOTE = "Emby shows one credits start: the first."
 CREDENTIALS_REJECTED = "Emby rejected this server's credentials; reconnect it"
 # Emby's chapter MarkerType values for each type we write (intro start and end come as a pair).
 _ROW_TYPES: dict[MarkerType, tuple[str, ...]] = {
@@ -51,16 +52,32 @@ _ROW_TYPES: dict[MarkerType, tuple[str, ...]] = {
 }
 
 
+def _first_credits(markers: Iterable[Marker]) -> Marker | None:
+    """The credits span by start: Emby keeps one credits start per item, so only this one is written."""
+    return min((m for m in markers if m.type is MarkerType.CREDITS), key=lambda m: m.start_ms, default=None)
+
+
+def _as_shown(markers: Iterable[Marker]) -> list[Marker]:
+    """``markers`` as Emby can show them: every span of another type, and the first credits span only."""
+    markers = list(markers)
+    first = _first_credits(markers)
+    return [m for m in markers if m.type is not MarkerType.CREDITS or m is first]
+
+
 def credits_note(markers: Iterable[Marker], duration_ms: int | None) -> str:
-    """Row and Inspector wording for credits that end more than 2 s before the file does.
+    """Row and Inspector wording for credits Emby shows differently from how they were decided.
 
     Args:
         markers: Markers Emby shows (or will show) as ours.
         duration_ms: File duration; None when unknown (then nothing can be said).
 
     Returns:
-        ``CREDITS_BEFORE_END_NOTE``, or "" when every credits marker runs to the end.
+        ``ONE_CREDITS_START_NOTE`` when there is more than one credits span, ``CREDITS_BEFORE_END_NOTE`` when credits
+        end more than 2 s before the file does, or "" when every credits marker runs to the end.
     """
+    markers = list(markers)
+    if sum(m.type is MarkerType.CREDITS for m in markers) > 1:
+        return ONE_CREDITS_START_NOTE
     if duration_ms is None:
         return ""
     early = any(m.type is MarkerType.CREDITS and m.end_ms < duration_ms - EOF_CLAMP_MS for m in markers)
@@ -94,7 +111,8 @@ def _served(rows: list[dict[str, Any]], ours: Iterable[Marker]) -> dict[MarkerTy
     served: dict[MarkerType, list[tuple[int, int]]] = {}
     if len(starts.get("IntroStart", [])) == 1 and len(starts.get("IntroEnd", [])) == 1:
         served[MarkerType.INTRO] = [(starts["IntroStart"][0], starts["IntroEnd"][0])]
-    credits_end = next((m.end_ms for m in ours if m.type is MarkerType.CREDITS), None)
+    first = _first_credits(ours)
+    credits_end = first.end_ms if first else None
     # credits_end is None only when ours holds no credits, and then compare_shown never reads this entry.
     served[MarkerType.CREDITS] = [(start, cast(int, credits_end)) for start in starts.get("CreditsStart", [])]
     return served
@@ -102,7 +120,7 @@ def _served(rows: list[dict[str, Any]], ours: Iterable[Marker]) -> dict[MarkerTy
 
 def _shows(rows: list[dict[str, Any]], markers: Sequence[Marker], mtype: MarkerType) -> bool:
     """Whether the item's rows of ``mtype`` are exactly ``markers`` of that type (credits by start)."""
-    mine = [m for m in markers if m.type is mtype]
+    mine = _as_shown(m for m in markers if m.type is mtype)
     return bool(mine) and compare_shown(mine, _served(rows, mine), others_alongside=False) is Shown.OURS
 
 
@@ -206,7 +224,7 @@ def without_plugin_rows(rows: list[dict[str, Any]], state: dict[str, Any]) -> li
 
 def _post_body(wanted: list[Marker], file_size: int | None) -> dict[str, int | None]:
     intro = next((m for m in wanted if m.type is MarkerType.INTRO), None)
-    credits = next((m for m in wanted if m.type is MarkerType.CREDITS), None)
+    credits = _first_credits(wanted)
     return {
         "intro_start_ticks": intro.start_ms * TICKS_PER_MS if intro else None,
         "intro_end_ticks": intro.end_ms * TICKS_PER_MS if intro else None,
@@ -509,7 +527,7 @@ class EmbyMarkerPublisher(MarkerPublisher):
                 return None
             if any(_shows(rows, _stored_markers(state), mtype) for mtype in kept_types):
                 return Shown.MISSING
-        return compare_shown(self.project(ours), _served(rows, ours), others_alongside=False)
+        return compare_shown(_as_shown(self.project(ours)), _served(rows, ours), others_alongside=False)
 
     def _post(self, item_id: str, body: dict[str, int | None], *, replace_own: bool) -> dict[str, Any]:
         """POST ``body``; raises on an error answer, and (after removing it again) on a Stale one."""

@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
+
+# Plex's own maximum seen on a real library is 9 (from noise); Jellyfin's plugin accepts 64 segments.
+MAX_CREDITS_SPANS = 8
 
 
 class MarkerType(str, Enum):
@@ -14,6 +18,11 @@ class MarkerType(str, Enum):
     CREDITS = "credits"
     RECAP = "recap"
     PREVIEW = "preview"
+
+    @property
+    def max_spans(self) -> int:
+        """How many spans one file may hold of this type."""
+        return MAX_CREDITS_SPANS if self is MarkerType.CREDITS else 1
 
 
 class Source(str, Enum):
@@ -85,6 +94,38 @@ class Marker:
     end_ms: int
     decided_by: tuple[str, ...]
     locked: bool = False
+
+
+def ordered_spans(markers: Iterable[Marker]) -> tuple[Marker, ...]:
+    """Return ``markers`` sorted by start."""
+    return tuple(sorted(markers, key=lambda marker: marker.start_ms))
+
+
+def spans_problem(mtype: MarkerType, markers: Sequence[Marker]) -> str | None:
+    """Say what is wrong with a type's answer, or None when it is valid.
+
+    The text reaches the API error, so it reads as a sentence.
+
+    Args:
+        mtype: The type every span must have.
+        markers: The type's spans.
+
+    Returns:
+        One short problem, or None when the spans are of ``mtype``, within ``max_spans``, each ending after it
+        starts, and not overlapping (touching is fine).
+    """
+    if any(marker.type is not mtype for marker in markers):
+        return f"a section of another type is among the {mtype.value} sections"
+    if len(markers) > mtype.max_spans:
+        if mtype.max_spans == 1:
+            return f"{mtype.value} can have only one section"
+        return f"{mtype.value} can have at most {mtype.max_spans} sections"
+    if any(marker.end_ms <= marker.start_ms for marker in markers):
+        return f"a {mtype.value} section ends before it starts"
+    ordered = ordered_spans(markers)
+    if any(after.start_ms < before.end_ms for before, after in zip(ordered, ordered[1:], strict=False)):
+        return f"{mtype.value} sections overlap"
+    return None
 
 
 @dataclass(frozen=True)

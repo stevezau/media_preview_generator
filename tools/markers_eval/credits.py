@@ -185,7 +185,7 @@ def compare_credits_with_plex(
                                        ("medium", with_plex, "medium")):  # fmt: skip
             ctx = DecisionContext(media.duration_ms or 0, is_movie, level, frozenset({MarkerType.CREDITS}), ORDER)
             d = decide(candidates, ctx, {})[MarkerType.CREDITS]
-            start = d.marker.start_ms / 1000 if d.status is DecisionStatus.DECIDED else None
+            start = d.markers[0].start_ms / 1000 if d.status is DecisionStatus.DECIDED else None
             getattr(rows, row)[judge_credits(start, truth)] += 1
             detail[row] = start
             detail[f"{row}_reason"] = d.reason

@@ -1118,7 +1118,7 @@ class TestEvidenceAndDecisions:
                 DecisionStatus.DECIDED,
                 f"sources agree: {source.value}, season_audio",
             )
-            assert store.get_markers(store.get_file(media).id)[T.INTRO] == marker
+            assert store.get_markers(store.get_file(media).id)[T.INTRO][0] == marker
         else:
             assert (decision.status, decision.reason) == (
                 DecisionStatus.NO_EVIDENCE,
@@ -1312,7 +1312,7 @@ class TestEvidenceAndDecisions:
             FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
         )
         locked = Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)
-        store.lock_marker(rec.id, locked)
+        store.lock_marker(rec.id, (locked,))
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         out, _ = _run(
             _ctx(store, reg, clients=clients, settings_raw={**INTRO_ONLY, **old_setting}),
@@ -1330,7 +1330,7 @@ class TestEvidenceAndDecisions:
         ctx = _ctx(store, reg)
         _run(ctx, media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         locked = Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)
-        store.lock_marker(store.get_file(media).id, locked)
+        store.lock_marker(store.get_file(media).id, (locked,))
         out, _ = _run(ctx, media, {"plex-1": plex})
         assert plex.write.call_args.args[1] == [locked, CREDITS_CH]
         os.utime(media, ns=(4, 4))
@@ -2202,7 +2202,7 @@ class TestServerMarkersFromVendors:
             ctx = _ctx(store, reg, clients=clients, settings_raw=raw, now=lambda: clock["t"])
             ctx.priority = lambda: 3
             _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe(chapters))
-            assert store.get_markers(store.get_file(media).id)[T.CREDITS] == marker
+            assert store.get_markers(store.get_file(media).id)[T.CREDITS][0] == marker
             clock["t"] += pipeline.no_data_retry(store.get_file(media).id) + timedelta(seconds=1)
         assert (len(clients["introdb"].calls), len(clients["skipdb"].calls)) == (2, 2)
         assert clients["theintrodb"].calls == []
@@ -2246,14 +2246,14 @@ class TestServerMarkersFromVendors:
         )
         ctx = _ctx(store, reg, clients=clients, settings_raw=CREDITS_DEFAULTS, now=lambda: clock["t"])
         _run(ctx, media, {"jellyfin-1": jellyfin})
-        first = store.get_markers(store.get_file(media).id)[T.CREDITS]
+        first = store.get_markers(store.get_file(media).id)[T.CREDITS][0]
         clock["t"] += later
         plex_server.get_markers.return_value = plex_credits  # Plex detected its credits since
         ctx = _ctx(store, reg, clients=clients, settings_raw=CREDITS_DEFAULTS, now=lambda: clock["t"])
         ctx.recheck_empty_server_markers = recheck
         _run(ctx, media, {"jellyfin-1": jellyfin})
         assert plex_server.get_markers.call_count == (2 if read_again else 1)
-        credits = store.get_markers(store.get_file(media).id)[T.CREDITS]
+        credits = store.get_markers(store.get_file(media).id)[T.CREDITS][0]
         if read_again:
             assert first.start_ms < 1_255_500 and credits.start_ms == 1_255_500
             assert "server_markers" in credits.decided_by
@@ -2279,7 +2279,7 @@ class TestServerMarkersFromVendors:
         jellyfin = ready_publisher("jellyfin_bridge")
         ctx = _ctx(store, reg, clients=_clients(), settings_raw=CREDITS_DEFAULTS, now=lambda: clock["t"])
         _run(ctx, media, {"jellyfin-1": jellyfin})
-        assert store.get_markers(store.get_file(media).id).get(T.CREDITS) is None
+        assert next(iter(store.get_markers(store.get_file(media).id).get(T.CREDITS, ())), None) is None
         clock["t"] += timedelta(hours=12)
         ctx = _ctx(store, reg, clients=_clients(), settings_raw=CREDITS_DEFAULTS, now=lambda: clock["t"])
         ctx.recheck_empty_server_markers = recheck
@@ -2503,7 +2503,9 @@ class TestServerMarkersFromVendors:
         assert decision.status is expected
         stored = [c for c in store.get_evidence(rec.id) if c.source is Source.SERVER_MARKERS]
         if expected is DecisionStatus.DECIDED:
-            assert store.get_markers(rec.id)[T.INTRO] == Marker(T.INTRO, 24_500, 114_105, ("introdb", "server_markers"))
+            assert store.get_markers(rec.id)[T.INTRO][0] == Marker(
+                T.INTRO, 24_500, 114_105, ("introdb", "server_markers")
+            )
             assert stored == [Candidate(T.INTRO, 24_500, 113_900, Source.SERVER_MARKERS, origin=sid)]
         else:
             assert stored == []  # nothing stored, so the next run reads the server again
@@ -2571,7 +2573,9 @@ class TestServerMarkersFromVendors:
         server.get_chapters_and_versions.assert_called_once_with("item-emby-1")
         stored = [c for c in store.get_evidence(rec.id) if c.source is Source.SERVER_MARKERS]
         if expected is DecisionStatus.DECIDED:
-            assert store.get_markers(rec.id)[T.INTRO] == Marker(T.INTRO, 24_500, 114_105, ("introdb", "server_markers"))
+            assert store.get_markers(rec.id)[T.INTRO][0] == Marker(
+                T.INTRO, 24_500, 114_105, ("introdb", "server_markers")
+            )
             assert stored == [Candidate(T.INTRO, 24_500, 113_900, Source.SERVER_MARKERS, origin="emby-1")]
         else:
             # The other cut's markers never reach decide(): nothing is stored for them, and the read counts as one
@@ -2934,7 +2938,7 @@ class TestRulesVersions:
         out, probe_mock = _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=probe)
         assert probe_mock.call_count == 1
         assert store.evidence_version(rec.id, Source.CHAPTERS) == pipeline.CHAPTER_RULES_VERSION
-        assert store.get_markers(rec.id)[T.INTRO] == Marker(T.INTRO, 274_700, 363_900, ("chapters",))
+        assert store.get_markers(rec.id)[T.INTRO][0] == Marker(T.INTRO, 274_700, 363_900, ("chapters",))
         # With the current version stored nothing is probed again.
         _, probe_mock = _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=probe)
         assert probe_mock.call_count == 0
@@ -2981,7 +2985,7 @@ class TestRulesVersions:
         _, probe_mock = _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=probe)
         assert probe_mock.call_count == 1
         assert store.evidence_version(rec.id, Source.CHAPTERS) == pipeline.CHAPTER_RULES_VERSION
-        assert store.get_markers(rec.id)[T.CREDITS] == Marker(T.CREDITS, 1_323_000, 1_413_000, ("chapters",))
+        assert store.get_markers(rec.id)[T.CREDITS][0] == Marker(T.CREDITS, 1_323_000, 1_413_000, ("chapters",))
         # And the other half of why the bump is needed: at the current version the file is never read
         # again, so a rule change that forgot to bump would never reach a file the app had seen.
         store.replace_evidence(rec.id, Source.CHAPTERS, [], version=pipeline.CHAPTER_RULES_VERSION)
@@ -3006,7 +3010,7 @@ class TestRulesVersions:
             (T.INTRO, "Opening"),
             (T.PREVIEW, "Preview"),
         ]
-        assert store.get_markers(rec.id).get(T.CREDITS) is None
+        assert next(iter(store.get_markers(rec.id).get(T.CREDITS, ())), None) is None
 
     @pytest.mark.parametrize("source", [Source.THEINTRODB, Source.INTRODB, Source.SKIPDB], ids=lambda s: s.value)
     def test_online_answers_from_an_older_parser_are_asked_again(self, store, media, source):
@@ -3664,7 +3668,7 @@ class TestPublishFanOut:
             check_item(_item(media), ctx=_ctx(store, reg))
         assert factory.call_args.args == (reg.get("plex-1"), reg.get_config("plex-1"))
         lookup = factory.call_args.kwargs["sibling_markers"]
-        assert lookup(media) == {T.INTRO: INTRO_CH, T.CREDITS: CREDITS_CH}
+        assert lookup(media) == {T.INTRO: (INTRO_CH,), T.CREDITS: (CREDITS_CH,)}
         assert lookup("/elsewhere/never-decided.mkv") is None
 
     def test_locked_marker_is_published_even_when_detection_is_off(self, store, media):
@@ -3675,7 +3679,7 @@ class TestPublishFanOut:
         rec = store.upsert_file(
             FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
         )
-        store.lock_marker(rec.id, Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True))
+        store.lock_marker(rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
         ctx = _ctx(store, reg, settings_raw=raw)
         out, _ = _run(ctx, media, {"plex-1": plex})
         assert plex.write.call_args.args[1] == [Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)]
@@ -4409,7 +4413,7 @@ class TestDecideRulesVersion:
             plex.capability.return_value = CapabilityReport(Capability.READY, "ok")
         rec = store.get_file(media)
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
-        assert store.get_markers(rec.id) == {T.INTRO: self.SKIPDB_MARKER}
+        assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
         assert out.outcome_key == (FileOutcome.PUBLISHED.value if published else FileOutcome.SKIPPED.value)
         return reg, rec
 
@@ -4436,7 +4440,7 @@ class TestDecideRulesVersion:
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.status is DecisionStatus.DECIDED
         assert decision.reason.startswith("kept: published before a rule change")
-        assert store.get_markers(rec.id) == {T.INTRO: self.SKIPDB_MARKER}
+        assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
         assert all(c.args[1] != [] for c in plex.write.call_args_list)  # never taken off Plex
         assert _state(store, media, "plex-1").markers == (self.SKIPDB_MARKER,)
@@ -4446,7 +4450,7 @@ class TestDecideRulesVersion:
 
         # Later runs, under today's rules all along, keep it too.
         assert self._run(store, reg, plex, clients).outcome_key == FileOutcome.UP_TO_DATE.value
-        assert store.get_markers(rec.id) == {T.INTRO: self.SKIPDB_MARKER}
+        assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
 
     @pytest.mark.parametrize(
         ("audio", "compared", "outcome"),
@@ -4486,12 +4490,14 @@ class TestDecideRulesVersion:
         if outcome == "kept":
             assert decision.status is DecisionStatus.DECIDED
             assert decision.reason.startswith("kept: published before a rule change")
-            assert store.get_markers(rec.id) == {T.INTRO: self.SKIPDB_MARKER}
+            assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
             assert all(c.args[1] != [] for c in plex.write.call_args_list)
         elif outcome == "agrees":
             # Agreeing, season audio makes SkipDB's intro a decision of today's rules: no keep needed.
             assert (decision.status, decision.reason) == (DecisionStatus.DECIDED, "sources agree: skipdb, season_audio")
-            assert store.get_markers(rec.id)[T.INTRO] == Marker(T.INTRO, 128_000, 156_824, ("skipdb", "season_audio"))
+            assert store.get_markers(rec.id)[T.INTRO][0] == Marker(
+                T.INTRO, 128_000, 156_824, ("skipdb", "season_audio")
+            )
         else:
             assert (decision.status, decision.reason) == (
                 DecisionStatus.NO_EVIDENCE,
@@ -4528,7 +4534,7 @@ class TestDecideRulesVersion:
         with_audio = {**self.SKIPDB_ONLY, "sources": [{"id": "skipdb", "enabled": True},
                                                       {"id": "season_audio", "enabled": True}]}  # fmt: skip
         _run(_ctx(store, reg, clients=clients, settings_raw=with_audio, detectors=(spec,)), media, {"plex-1": plex})
-        assert store.get_markers(rec.id) == {T.INTRO: self.SKIPDB_MARKER}
+        assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
         assert store.evidence_fetched_at(rec.id, Source.SEASON_AUDIO) is not None
 
         state.update(compared=True, due=True)
@@ -4537,7 +4543,7 @@ class TestDecideRulesVersion:
         assert answers == []  # read again, and it failed
         decision = store.get_decisions(rec.id)[T.INTRO]
         assert decision.reason.startswith("kept: published before a rule change")
-        assert store.get_markers(rec.id) == {T.INTRO: self.SKIPDB_MARKER}
+        assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
         assert all(c.args[1] != [] for c in plex.write.call_args_list)
 
     @pytest.mark.parametrize("arrives", ["with-the-rule-change", "on-a-later-run"])
@@ -4549,7 +4555,7 @@ class TestDecideRulesVersion:
         reg, rec = self._publish_under_older_rules(store, media, monkeypatch, plex, clients)
         if arrives == "on-a-later-run":
             self._run(store, reg, plex, clients)
-            assert store.get_markers(rec.id) == {T.INTRO: self.SKIPDB_MARKER}
+            assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
 
         out = self._run(store, reg, plex, clients, settings_raw=self.SKIPDB_AND_THEINTRODB)
 
@@ -4623,7 +4629,7 @@ class TestDecideRulesVersion:
             out = real_decide(candidates, dctx, locked)
             if {c.source for c in candidates} < {Source.SKIPDB, Source.THEINTRODB}:
                 return out  # both are asked and stored before the older rules decide
-            decided = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, self.SKIPDB_MARKER, None, "single source")
+            decided = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (self.SKIPDB_MARKER,), None, "single source")
             return {**out, T.INTRO: decided}
 
         def run(**kw):
@@ -4635,13 +4641,13 @@ class TestDecideRulesVersion:
         rec = store.get_file(media)
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
         run()
-        assert store.get_markers(rec.id) == {T.INTRO: self.SKIPDB_MARKER}
+        assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
 
         run(force=True)
 
         assert [len(c.calls) for c in (clients["skipdb"], clients["theintrodb"])] == [2, 2]
         assert store.get_decisions(rec.id)[T.INTRO].reason.startswith("kept: published before a rule change")
-        assert store.get_markers(rec.id) == {T.INTRO: self.SKIPDB_MARKER}
+        assert store.get_markers(rec.id) == {T.INTRO: (self.SKIPDB_MARKER,)}
         assert all(c.args[1] != [] for c in plex.write.call_args_list)
 
     def test_an_intro_whose_last_times_never_reached_a_server_isnt_kept(self, store, media, monkeypatch):
@@ -4659,7 +4665,7 @@ class TestDecideRulesVersion:
         )
         store.save_decisions(
             rec.id,
-            {T.INTRO: decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, moved, None, "single source (skipdb)")},
+            {T.INTRO: decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (moved,), None, "single source (skipdb)")},
             settings_fingerprint=self._settings().detection_fingerprint(),
         )
         assert _state(store, media, "plex-1").markers == (self.SKIPDB_MARKER,)
@@ -4696,18 +4702,21 @@ class TestDecideRulesVersion:
 
         def older_rules(candidates, dctx, locked):
             out = real_decide(candidates, dctx, locked)
-            return {**out, T.INTRO: decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, older_intro, None, "chapters")}
+            return {
+                **out,
+                T.INTRO: decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (older_intro,), None, "chapters"),
+            }
 
         ctx_raw = {"sources": [{"id": "chapters", "enabled": True}], "detect": {"intro": True, "credits": False}}
         with patch.object(pipeline, "decide", older_rules):
             _run(_ctx(store, reg, settings_raw=ctx_raw), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
         rec = store.get_file(media)
-        assert store.get_markers(rec.id) == {T.INTRO: older_intro}
+        assert store.get_markers(rec.id) == {T.INTRO: (older_intro,)}
         store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
 
         out, _ = _run(_ctx(store, reg, settings_raw=ctx_raw), media, {"plex-1": plex}, probe=_probe(CHAPTERS_BOTH))
 
-        assert store.get_markers(rec.id) == {T.INTRO: INTRO_CH}
+        assert store.get_markers(rec.id) == {T.INTRO: (INTRO_CH,)}
         assert not store.get_decisions(rec.id)[T.INTRO].reason.startswith("kept")
         assert plex.write.call_args.args[1] == [INTRO_CH]
         assert out.outcome_key == FileOutcome.PUBLISHED.value
@@ -5294,7 +5303,7 @@ class TestForce:
         )
         _run(_ctx(store, reg, force=True), media, {"plex-1": plex}, probe=_probe(moved))
         moved_intro = Marker(T.INTRO, 130_000, 160_000, ("chapters",))
-        assert store.get_markers(store.get_file(media).id)[T.INTRO] == moved_intro
+        assert store.get_markers(store.get_file(media).id)[T.INTRO][0] == moved_intro
         assert plex.write.call_args.args == ("item-plex-1", [moved_intro, CREDITS_CH])
 
     def test_forced_run_hands_detector_sources_to_the_worker_even_when_decided(self, store, media):
@@ -5961,7 +5970,7 @@ class TestRealPlexPublisher:
 
         if release == "locked":
             store.lock_marker(
-                store.get_file(media).id, Marker(T.INTRO, INTRO_CH.start_ms, INTRO_CH.end_ms, ("user",), locked=True)
+                store.get_file(media).id, (Marker(T.INTRO, INTRO_CH.start_ms, INTRO_CH.end_ms, ("user",), locked=True),)
             )
         else:
             cfg.markers["plex"]["on_plex_redetect"] = "restore"
@@ -5981,8 +5990,10 @@ def test_markers_for_path(store, media):
     reg = _registry(media, ServerType.PLEX)
     _run(_ctx(store, reg), media, {"plex-1": ready_publisher()})
     assert pipeline.markers_for_path(store, media) == {}  # decided: nothing to show
-    store.lock_marker(rec.id, Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True))
-    assert pipeline.markers_for_path(store, media) == {T.INTRO: Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True)}
+    store.lock_marker(rec.id, (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),))
+    assert pipeline.markers_for_path(store, media) == {
+        T.INTRO: (Marker(T.INTRO, 5_000, 30_000, ("user",), locked=True),)
+    }
 
 
 @pytest.mark.parametrize("change", ["replaced", "removed"])
@@ -5990,7 +6001,7 @@ def test_markers_for_path_of_a_version_changed_on_disk_since_it_was_decided_is_u
     # Its stored decisions describe the old file, so they must not help another version's publish agree.
     reg = _registry(media, ServerType.PLEX)
     _run(_ctx(store, reg), media, {"plex-1": ready_publisher()}, probe=_probe(CHAPTERS_BOTH))
-    assert pipeline.markers_for_path(store, media) == {T.INTRO: INTRO_CH, T.CREDITS: CREDITS_CH}
+    assert pipeline.markers_for_path(store, media) == {T.INTRO: (INTRO_CH,), T.CREDITS: (CREDITS_CH,)}
     if change == "replaced":
         with open(media, "wb") as f:
             f.write(b"z" * 300)

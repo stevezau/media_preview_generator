@@ -25,11 +25,21 @@ from typing import NamedTuple, cast
 from loguru import logger
 
 from .decide import DecisionStatus, TypeDecision
-from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Candidate, FileIdentity, Marker, MarkerType, Source
+from .models import (
+    SERVER_SOURCES,
+    STALE_SERVER_MARKERS_DETAIL,
+    Candidate,
+    FileIdentity,
+    Marker,
+    MarkerType,
+    Source,
+    ordered_spans,
+    spans_problem,
+)
 from .outcomes import VERSIONS_WAITING, is_kept_own
 from .sources.server_markers import importer_database
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
 # A file Check servers took for a server isn't taken for it again sooner (it may not have run: gone from disk, cancelled).
 _RECHECK_TAKEN_AGAIN = timedelta(days=1)
@@ -39,10 +49,10 @@ _FINGERPRINT_CHECKED_UP_TO = "fingerprint_checked_up_to"
 # (``file_checks``).
 _FILES_CHECKED_UP_TO = "files_checked_up_to"
 _MISSING_CHECKED_UP_TO = "missing_files_checked_up_to"
-# The schema whose migration first copies markers.db aside (``files.missing_since``), and the copy's suffix: an older
+# The schema whose migration first copies markers.db aside (several spans per type), and the copy's suffix: an older
 # build refuses the new schema, and the copy is what a downgrade puts back.
-_BACKUP_BEFORE_SCHEMA = 3
-BACKUP_SUFFIX = ".pre-v3.bak"
+_BACKUP_BEFORE_SCHEMA = 4
+BACKUP_SUFFIX = ".pre-v4.bak"
 # A pair's cached runs are versioned ``PAIR_RUNS_VERSION + step × speeds`` (``audio.season.SeasonClock``, which
 # takes the step from here): caching a pair drops its rows of another runs version, which nothing reads again.
 PAIR_VERSION_STEP = 1_000
@@ -132,7 +142,7 @@ _SCHEMA = (
         locked INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL,
         locked_at TEXT,
-        PRIMARY KEY (file_id, type))""",
+        PRIMARY KEY (file_id, type, start_ms))""",
     # ``decided_by`` holds the PROPOSED marker's sources (JSON list, ``[]`` when there is no proposal): a proposal has
     # no row in ``markers``, and the editor shows what it was based on before the user overrides it.
     """CREATE TABLE IF NOT EXISTS decisions (
@@ -252,14 +262,13 @@ _SCHEMA = (
         mtime_ns INTEGER NOT NULL,
         frame_rate REAL)""",
     # What a file's decisions were before a new file replaced it at its path (a transcode, a same-named upgrade), per
-    # type we had decided, needed review for or found nothing for: its marker (NULL: none decided) and the sources
-    # that decided it, the replaced file's length and when it was last stored. A new identity clears the file's decisions; the carry-over
-    # (``carry_over``) reads this instead. A separate table, so a markers.db from before it only gains it.
+    # type we had decided, needed review for or found nothing for: its spans (JSON ``[[start_ms, end_ms], ...]``,
+    # ``[]``: none decided) and the sources that decided them, the replaced file's length and when it was last stored. A new identity clears the file's decisions; the carry-over
+    # (``carry_over``) reads this instead. Migration 3 creates it for a markers.db from before it.
     """CREATE TABLE IF NOT EXISTS replaced_decisions (
         file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
         type TEXT NOT NULL,
-        start_ms INTEGER,
-        end_ms INTEGER,
+        spans TEXT NOT NULL DEFAULT '[]',
         decided_by TEXT NOT NULL DEFAULT '[]',
         duration_ms INTEGER NOT NULL,
         seen_at TEXT NOT NULL,
@@ -355,6 +364,48 @@ _MIGRATIONS: dict[int, tuple[str, ...]] = {
         "ALTER TABLE decisions ADD COLUMN decided_by TEXT NOT NULL DEFAULT '[]'",
     ),
     2: ("ALTER TABLE files ADD COLUMN missing_since TEXT",),
+    # A type's answer is a list of spans: ``markers`` is keyed by start too, ``replaced_decisions`` keeps its spans as
+    # JSON. SQLite can't change a primary key in place, so both tables are rebuilt and their rows (locks included) are
+    # copied. ``replaced_decisions`` joined schema 3 without a version bump, through ``_SCHEMA`` (which runs after
+    # these steps), so a database from before it gains the old shape first and the copy below has a table to read.
+    3: (
+        """CREATE TABLE IF NOT EXISTS replaced_decisions (
+            file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+            type TEXT NOT NULL,
+            start_ms INTEGER,
+            end_ms INTEGER,
+            decided_by TEXT NOT NULL DEFAULT '[]',
+            duration_ms INTEGER NOT NULL,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (file_id, type))""",
+        """CREATE TABLE markers_v4 (
+            file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+            type TEXT NOT NULL,
+            start_ms INTEGER NOT NULL,
+            end_ms INTEGER NOT NULL,
+            decided_by TEXT NOT NULL,
+            locked INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            locked_at TEXT,
+            PRIMARY KEY (file_id, type, start_ms))""",
+        "INSERT INTO markers_v4 (file_id, type, start_ms, end_ms, decided_by, locked, updated_at, locked_at) "
+        "SELECT file_id, type, start_ms, end_ms, decided_by, locked, updated_at, locked_at FROM markers",
+        "DROP TABLE markers",
+        "ALTER TABLE markers_v4 RENAME TO markers",
+        """CREATE TABLE replaced_decisions_v4 (
+            file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+            type TEXT NOT NULL,
+            spans TEXT NOT NULL DEFAULT '[]',
+            decided_by TEXT NOT NULL DEFAULT '[]',
+            duration_ms INTEGER NOT NULL,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY (file_id, type))""",
+        "INSERT INTO replaced_decisions_v4 (file_id, type, spans, decided_by, duration_ms, seen_at) "
+        "SELECT file_id, type, CASE WHEN start_ms IS NULL THEN '[]' ELSE json_array(json_array(start_ms, end_ms)) END, "
+        "decided_by, duration_ms, seen_at FROM replaced_decisions",
+        "DROP TABLE replaced_decisions",
+        "ALTER TABLE replaced_decisions_v4 RENAME TO replaced_decisions",
+    ),
 }
 
 # The reason stored (and shown) for a type the user locked in the Inspector. `decide.decide()` writes the same words
@@ -489,7 +540,8 @@ class PreviousDecision(NamedTuple):
 
     Attributes:
         type: The marker type.
-        marker: ``(start_ms, end_ms)`` of its decided marker; None when it needed review or had no evidence.
+        spans: ``(start_ms, end_ms)`` of each decided marker, in start order; empty when it needed review or had no
+            evidence.
         duration_ms: The replaced file's length.
         seen_at: When the replaced file was last stored (``files.updated_at``, an ISO time): the latest one counts.
         decided_by: The sources that decided the marker (empty without one).
@@ -498,7 +550,7 @@ class PreviousDecision(NamedTuple):
     """
 
     type: MarkerType
-    marker: tuple[int, int] | None
+    spans: tuple[tuple[int, int], ...]
     duration_ms: int
     seen_at: str
     decided_by: tuple[str, ...] = ()
@@ -690,10 +742,10 @@ class MarkerStore:
             )
 
     def _backup_before_migrating(self) -> None:
-        """Copy markers.db to ``<db>.pre-v3.bak`` once, before the migration to schema 3 runs.
+        """Copy markers.db to ``<db>.pre-v4.bak`` once, before the migration to schema 4 runs.
 
         SQLite's backup API copies a consistent snapshot, whatever is still in the WAL. An existing copy is kept (the
-        first one is the database before any schema-3 build touched it). A copy that fails is logged, and the
+        first one is the database before any schema-4 build touched it). A copy that fails is logged, and the
         migration goes on: without it only a downgrade loses its way back.
         """
         backup = self.db_path + BACKUP_SUFFIX
@@ -1021,20 +1073,22 @@ class MarkerStore:
         return self._file(row) if row else None
 
     @staticmethod
-    def _judged(conn: sqlite3.Connection, file_id: int) -> list[tuple[str, tuple[int, int] | None, tuple[str, ...]]]:
-        """A file's decisions of ours per type: its decided marker's times and sources, or None and no sources
-        (no evidence)."""
-        markers = {r["type"]: r for r in conn.execute("SELECT * FROM markers WHERE file_id=?", (file_id,)).fetchall()}
-        judged: list[tuple[str, tuple[int, int] | None, tuple[str, ...]]] = []
+    def _judged(
+        conn: sqlite3.Connection, file_id: int
+    ) -> list[tuple[str, tuple[tuple[int, int], ...], tuple[str, ...]]]:
+        """A file's decisions of ours per type: its decided markers' times and the sources that decided them, or no
+        spans and no sources (no evidence)."""
+        markers: dict[str, list[sqlite3.Row]] = {}
+        for r in conn.execute("SELECT * FROM markers WHERE file_id=? ORDER BY start_ms", (file_id,)).fetchall():
+            markers.setdefault(r["type"], []).append(r)
+        judged: list[tuple[str, tuple[tuple[int, int], ...], tuple[str, ...]]] = []
         for r in conn.execute("SELECT type, status FROM decisions WHERE file_id=?", (file_id,)).fetchall():
             if r["status"] not in _JUDGED:
                 continue
-            marker = markers.get(r["type"]) if r["status"] == DecisionStatus.DECIDED.value else None
-            if marker is None:
-                judged.append((r["type"], None, ()))
-            else:
-                times = (marker["start_ms"], marker["end_ms"])
-                judged.append((r["type"], times, tuple(json.loads(marker["decided_by"]))))
+            rows = markers.get(r["type"], []) if r["status"] == DecisionStatus.DECIDED.value else []
+            spans = tuple((m["start_ms"], m["end_ms"]) for m in rows)
+            decided_by = tuple(dict.fromkeys(source for m in rows for source in json.loads(m["decided_by"])))
+            judged.append((r["type"], spans, decided_by))
         return judged
 
     def _keep_replaced_decisions(self, conn: sqlite3.Connection, row: sqlite3.Row) -> None:
@@ -1046,19 +1100,25 @@ class MarkerStore:
         if not row["duration_ms"]:
             return
         stored = self._answer_versions(conn, row["id"])
-        for mtype, marker, decided_by in self._judged(conn, row["id"]):
-            if marker is None:
+        for mtype, spans, decided_by in self._judged(conn, row["id"]):
+            if not spans:
                 held = conn.execute(
-                    "SELECT duration_ms FROM replaced_decisions WHERE file_id=? AND type=? AND start_ms IS NOT NULL",
+                    "SELECT duration_ms FROM replaced_decisions WHERE file_id=? AND type=? AND spans != '[]'",
                     (row["id"], mtype),
                 ).fetchone()
                 if held is not None and abs(held["duration_ms"] - row["duration_ms"]) > REPLACED_LENGTH_TOLERANCE_MS:
                     continue
-            start, end = marker if marker else (None, None)
             conn.execute(
-                "INSERT OR REPLACE INTO replaced_decisions (file_id, type, start_ms, end_ms, decided_by, duration_ms, "
-                "seen_at) VALUES (?,?,?,?,?,?,?)",
-                (row["id"], mtype, start, end, json.dumps(list(decided_by)), row["duration_ms"], row["updated_at"]),
+                "INSERT OR REPLACE INTO replaced_decisions (file_id, type, spans, decided_by, duration_ms, seen_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (
+                    row["id"],
+                    mtype,
+                    json.dumps([list(span) for span in spans]),
+                    json.dumps(list(decided_by)),
+                    row["duration_ms"],
+                    row["updated_at"],
+                ),
             )
             versions = {source: stored[source] for source in decided_by if source in stored}
             conn.execute(
@@ -1148,7 +1208,7 @@ class MarkerStore:
         """
         with self._reading() as conn:
             rows = conn.execute(
-                "SELECT r.type, r.start_ms, r.end_ms, r.decided_by, r.duration_ms, r.seen_at, v.versions "
+                "SELECT r.type, r.spans, r.decided_by, r.duration_ms, r.seen_at, v.versions "
                 "FROM replaced_decisions r LEFT JOIN replaced_versions v "
                 "ON v.file_id = r.file_id AND v.type = r.type AND v.seen_at = r.seen_at "
                 "WHERE r.file_id=? ORDER BY r.type",
@@ -1157,7 +1217,7 @@ class MarkerStore:
         return [
             PreviousDecision(
                 MarkerType(r["type"]),
-                None if r["start_ms"] is None else (r["start_ms"], r["end_ms"]),
+                tuple((start, end) for start, end in json.loads(r["spans"])),
                 r["duration_ms"],
                 r["seen_at"],
                 tuple(json.loads(r["decided_by"])),
@@ -1206,13 +1266,13 @@ class MarkerStore:
         return [
             PreviousDecision(
                 MarkerType(mtype),
-                marker,
+                spans,
                 row["duration_ms"],
                 row["updated_at"],
                 decided_by,
                 MappingProxyType({source: stored[source] for source in decided_by if source in stored}),
             )
-            for mtype, marker, decided_by in sorted(judged, key=lambda j: j[0])
+            for mtype, spans, decided_by in sorted(judged, key=lambda j: j[0])
         ]
 
     def files_in_season(self, season_key: str) -> list[FileRecord]:
@@ -1586,7 +1646,14 @@ class MarkerStore:
     def save_decisions(
         self, file_id: int, decisions: dict[MarkerType, TypeDecision], *, settings_fingerprint: str
     ) -> None:
-        """Store decisions; DECIDED writes the marker, anything else removes an unlocked marker of that type."""
+        """Store decisions; DECIDED writes the type's spans, anything else removes its unlocked spans.
+
+        Raises:
+            ValueError: A decided type's spans fail :func:`spans_problem`; nothing of the file is saved.
+        """
+        for mtype, d in decisions.items():
+            if d.status is DecisionStatus.DECIDED and (problem := spans_problem(mtype, d.markers)):
+                raise ValueError(f"Couldn't store the {mtype.value} decision: {problem}")
         now = self._now()
         with self._tx() as conn:
             for mtype, d in decisions.items():
@@ -1611,64 +1678,68 @@ class MarkerStore:
                 )
                 if locked:
                     continue
-                if d.status is DecisionStatus.DECIDED and d.marker is not None:
-                    conn.execute(
-                        "INSERT OR REPLACE INTO markers (file_id, type, start_ms, end_ms, decided_by, locked, updated_at) "
+                conn.execute("DELETE FROM markers WHERE file_id=? AND type=? AND locked=0", (file_id, mtype.value))
+                if d.status is DecisionStatus.DECIDED:
+                    conn.executemany(
+                        "INSERT INTO markers (file_id, type, start_ms, end_ms, decided_by, locked, updated_at) "
                         "VALUES (?,?,?,?,?,0,?)",
-                        (
-                            file_id,
-                            mtype.value,
-                            d.marker.start_ms,
-                            d.marker.end_ms,
-                            json.dumps(list(d.marker.decided_by)),
-                            now,
-                        ),
+                        [
+                            (file_id, mtype.value, m.start_ms, m.end_ms, json.dumps(list(m.decided_by)), now)
+                            for m in d.markers
+                        ],
                     )
-                else:
-                    conn.execute("DELETE FROM markers WHERE file_id=? AND type=? AND locked=0", (file_id, mtype.value))
 
-    def _markers(self, file_id: int, locked_only: bool) -> dict[MarkerType, Marker]:
-        sql = "SELECT * FROM markers WHERE file_id=?" + (" AND locked=1" if locked_only else "")
+    def _markers(self, file_id: int, locked_only: bool) -> dict[MarkerType, tuple[Marker, ...]]:
+        sql = "SELECT * FROM markers WHERE file_id=?" + (" AND locked=1" if locked_only else "") + " ORDER BY start_ms"
         with self._reading() as conn:
             rows = conn.execute(sql, (file_id,)).fetchall()
-        return {
-            MarkerType(r["type"]): Marker(
-                MarkerType(r["type"]), r["start_ms"], r["end_ms"], tuple(json.loads(r["decided_by"])), bool(r["locked"])
-            )
-            for r in rows
-        }
+        out: dict[MarkerType, list[Marker]] = {}
+        for r in rows:
+            mtype = MarkerType(r["type"])
+            marker = Marker(mtype, r["start_ms"], r["end_ms"], tuple(json.loads(r["decided_by"])), bool(r["locked"]))
+            out.setdefault(mtype, []).append(marker)
+        return {mtype: tuple(spans) for mtype, spans in out.items()}
 
-    def get_markers(self, file_id: int) -> dict[MarkerType, Marker]:
-        """Desired markers (decided + locked) for a file."""
+    def get_markers(self, file_id: int) -> dict[MarkerType, tuple[Marker, ...]]:
+        """Desired markers (decided + locked) for a file, each type's spans in start order."""
         return self._markers(file_id, locked_only=False)
 
     @read_memoised
-    def get_locked(self, file_id: int) -> dict[MarkerType, Marker]:
-        """User-locked markers for a file."""
+    def get_locked(self, file_id: int) -> dict[MarkerType, tuple[Marker, ...]]:
+        """User-locked markers for a file, each type's spans in start order."""
         return self._markers(file_id, locked_only=True)
 
-    def lock_marker(self, file_id: int, marker: Marker) -> None:
-        """Store one user-locked marker; detection never replaces it.
+    def lock_marker(self, file_id: int, markers: tuple[Marker, ...]) -> None:
+        """Lock a type's whole answer; detection never replaces it.
 
-        The low-level primitive: it writes the ``markers`` row only. The Inspector editor calls
+        The low-level primitive: it writes the ``markers`` rows only (every span must be of one type). The Inspector editor calls
         :meth:`save_user_markers`, which also records the decision so the file doesn't keep its old answer
         until the next run.
+
+        Raises:
+            ValueError: ``markers`` is empty or fails :func:`spans_problem`.
         """
+        if not markers:
+            raise ValueError("Couldn't lock the markers: no spans given")
+        if problem := spans_problem(markers[0].type, markers):
+            raise ValueError(f"Couldn't lock the markers: {problem}")
         now = self._now()
         with self._tx() as conn:
-            self._write_lock(conn, file_id, marker, now)
+            self._write_lock(conn, file_id, markers, now)
 
     @staticmethod
-    def _write_lock(conn: sqlite3.Connection, file_id: int, marker: Marker, now: str) -> None:
-        conn.execute(
-            "INSERT OR REPLACE INTO markers (file_id, type, start_ms, end_ms, decided_by, locked, updated_at, "
-            "locked_at) VALUES (?,?,?,?,?,1,?,?)",
-            (file_id, marker.type.value, marker.start_ms, marker.end_ms, json.dumps(list(marker.decided_by)), now, now),
+    def _write_lock(conn: sqlite3.Connection, file_id: int, markers: Sequence[Marker], now: str) -> None:
+        """Replace every row of the spans' type with them, locked."""
+        conn.execute("DELETE FROM markers WHERE file_id=? AND type=?", (file_id, markers[0].type.value))
+        conn.executemany(
+            "INSERT INTO markers (file_id, type, start_ms, end_ms, decided_by, locked, updated_at, locked_at) "
+            "VALUES (?,?,?,?,?,1,?,?)",
+            [(file_id, m.type.value, m.start_ms, m.end_ms, json.dumps(list(m.decided_by)), now, now) for m in markers],
         )
 
     def save_user_markers(
         self, file_id: int, markers: Iterable[Marker], *, settings_fingerprint: str
-    ) -> dict[MarkerType, Marker]:
+    ) -> dict[MarkerType, tuple[Marker, ...]]:
         """Lock the user's own markers and record each type as decided by them, in one transaction.
 
         The whole save lands or none of it does, and it lands before any server is contacted so a
@@ -1680,18 +1751,28 @@ class MarkerStore:
 
         Args:
             file_id: The file's row id.
-            markers: The markers to lock (one per type; a repeated type keeps the last).
+            markers: The markers to lock: every span of each type the user saved, which replaces all of that type's
+                stored spans.
             settings_fingerprint: ``GlobalMarkersSettings.detection_fingerprint()`` right now, so the next run doesn't
                 rewrite these rows only because their fingerprint was stale.
 
         Returns:
-            The locked markers by type, as stored.
+            The locked spans by type, as stored, each type's in start order.
+
+        Raises:
+            ValueError: A type's spans fail :func:`spans_problem` (the message says how); nothing is saved.
         """
-        saved = {m.type: replace(m, locked=True) for m in markers}
+        grouped: dict[MarkerType, list[Marker]] = {}
+        for m in markers:
+            grouped.setdefault(m.type, []).append(replace(m, locked=True))
+        saved = {mtype: ordered_spans(spans) for mtype, spans in grouped.items()}
+        for mtype, spans in saved.items():
+            if problem := spans_problem(mtype, spans):
+                raise ValueError(problem)
         now = self._now()
         with self._tx() as conn:
-            for mtype, marker in saved.items():
-                self._write_lock(conn, file_id, marker, now)
+            for mtype, spans in saved.items():
+                self._write_lock(conn, file_id, spans, now)
                 conn.execute(
                     "INSERT OR REPLACE INTO decisions (file_id, type, status, reason, proposed_start_ms, "
                     "proposed_end_ms, settings_fingerprint, decided_at, decided_by) VALUES (?,?,?,?,NULL,NULL,?,?,'[]')",

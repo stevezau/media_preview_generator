@@ -158,9 +158,9 @@ def online_verdicts(
             decided = d.status is DecisionStatus.DECIDED
             out.append({"key": case_key(case), "show": case["show"], "season": case["season"],
                         "episode": case["episode"], "type": mtype.value,
-                        "verdict": judge_online(mtype, d.marker, case) if decided else "missed",
-                        "segment": (d.marker.start_ms / 1000, d.marker.end_ms / 1000) if decided else None,
-                        "decided_by": d.marker.decided_by if decided else (), "reason": d.reason})  # fmt: skip
+                        "verdict": judge_online(mtype, d.markers[0], case) if decided else "missed",
+                        "segment": (d.markers[0].start_ms / 1000, d.markers[0].end_ms / 1000) if decided else None,
+                        "decided_by": d.markers[0].decided_by if decided else (), "reason": d.reason})  # fmt: skip
     return out
 
 

@@ -176,7 +176,11 @@ def compare_with_plex(
                                   frame_rate=rate)  # fmt: skip
             with g3_rule(g3):
                 d = decide(candidates, ctx, {})[MarkerType.INTRO]
-            decided = (d.marker.start_ms / 1000, d.marker.end_ms / 1000) if d.status is DecisionStatus.DECIDED else None
+            decided = (
+                (d.markers[0].start_ms / 1000, d.markers[0].end_ms / 1000)
+                if d.status is DecisionStatus.DECIDED
+                else None
+            )
             detail[level] = _add(rows, level, decided, e.truth_intro)
             detail[f"{level}_segment"], detail[f"{level}_reason"] = decided, d.reason
         rows.episodes.append(detail)

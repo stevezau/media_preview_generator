@@ -1622,7 +1622,7 @@ against them rather than lose data. To revert from a release that changed the se
 > `schedules.json` backup from before that change, or the schedules come back.
 >
 > An older version can't open the Intro & Credits database after it was upgraded and logs "markers.db was created by a newer
-> version". Your settings and previews are unaffected. Before upgrading it, the app copies it once to `markers.db.pre-v3.bak`
+> version". Your settings and previews are unaffected. Before upgrading it, the app copies it once to `markers.db.pre-v4.bak`
 > in `/config`. To roll back, stop the container and put that copy back as `markers.db`. What Intro & Credits stored since the
 > upgrade is lost with it.
 

@@ -505,7 +505,7 @@ def test_a_same_length_replacement_without_chapters_keeps_what_the_item_shows(pl
     assert _outcomes(item.run("1080p"), item.run("1080p")) == ["up_to_date", "up_to_date"]
     assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS] and item.commits == 1
     markers = item.store.get_markers(item.store.get_file(path).id)
-    assert {m.decided_by for m in markers.values()} == {("carried_over",)}
+    assert {m.decided_by for spans in markers.values() for m in spans} == {("carried_over",)}
 
 
 def test_a_version_added_later_that_disagrees_keeps_the_first_versions_credits(plex_item):
@@ -1797,7 +1797,7 @@ class TestKeepPlexsPerType:
         rec = item.store.upsert_file(
             FileIdentity(path, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
         )
-        kept = TypeDecision(MarkerType.CREDITS, DecisionStatus.DISABLED, None, None, kept_own_reason(["Plex"]))
+        kept = TypeDecision(MarkerType.CREDITS, DecisionStatus.DISABLED, (), None, kept_own_reason(["Plex"]))
         item.store.save_decisions(rec.id, {MarkerType.CREDITS: kept}, settings_fingerprint="x")
         text, detectors = _credit_text()
 
@@ -2168,10 +2168,10 @@ class TestSeasonAudioAnswerLost:
         path, name = item.paths["1080p"], os.path.basename(item.paths["1080p"])
         item.run("1080p", detectors=(_season_audio(4, LOGO_INTRO),))
         rec = item.store.get_file(path)
-        item.store.lock_marker(rec.id, Marker(T.INTRO, 0, 9_400, (Source.USER.value,), locked=True))
+        item.store.lock_marker(rec.id, (Marker(T.INTRO, 0, 9_400, (Source.USER.value,), locked=True),))
         assert item.store.files_with_season_audio_intro() == []  # the decide-again job doesn't list it
 
         item.run("1080p", detectors=(_season_audio(5),))
 
         assert item.served() == [("intro", 0, 9_400)] and item.part_types() == {name: ["pv:intros"]}
-        assert item.store.get_markers(rec.id)[T.INTRO].locked is True
+        assert item.store.get_markers(rec.id)[T.INTRO][0].locked is True

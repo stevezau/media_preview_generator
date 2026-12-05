@@ -76,17 +76,17 @@ class TestSourceGroup:
 class TestDecidedGroups:
     def test_only_decided_types_count(self):
         decisions = {
-            T.INTRO: TypeDecision(T.INTRO, DecisionStatus.DECIDED, _marker("skipdb", mtype=T.INTRO), None, ""),
-            T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, None, _marker("theintrodb"), "one"),
-            T.RECAP: TypeDecision(T.RECAP, DecisionStatus.NO_EVIDENCE, None, None, ""),
-            T.PREVIEW: TypeDecision(T.PREVIEW, DecisionStatus.DISABLED, None, None, ""),
+            T.INTRO: TypeDecision(T.INTRO, DecisionStatus.DECIDED, (_marker("skipdb", mtype=T.INTRO),), None, ""),
+            T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), _marker("theintrodb"), "one"),
+            T.RECAP: TypeDecision(T.RECAP, DecisionStatus.NO_EVIDENCE, (), None, ""),
+            T.PREVIEW: TypeDecision(T.PREVIEW, DecisionStatus.DISABLED, (), None, ""),
         }
 
         assert decided_groups(decisions) == {T.INTRO: "skipdb"}
 
     def test_a_locked_marker_of_a_type_turned_off_still_counts(self):
         lock = _marker("chapters", mtype=T.RECAP, locked=True)
-        decisions = {T.RECAP: TypeDecision(T.RECAP, DecisionStatus.DECIDED, lock, None, "locked by user")}
+        decisions = {T.RECAP: TypeDecision(T.RECAP, DecisionStatus.DECIDED, (lock,), None, "locked by user")}
 
         assert decided_groups(decisions) == {T.RECAP: "user"}
 
@@ -143,8 +143,8 @@ class TestStoredGroups:
         store.save_decisions(
             rec.id,
             {
-                T.INTRO: TypeDecision(T.INTRO, DecisionStatus.DECIDED, _marker("chapters", mtype=T.INTRO), None, ""),
-                T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, None, None, "one source"),
+                T.INTRO: TypeDecision(T.INTRO, DecisionStatus.DECIDED, (_marker("chapters", mtype=T.INTRO),), None, ""),
+                T.CREDITS: TypeDecision(T.CREDITS, DecisionStatus.NO_EVIDENCE, (), None, "one source"),
             },
             settings_fingerprint="fp",
         )

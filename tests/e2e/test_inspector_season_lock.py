@@ -29,7 +29,7 @@ def _open(page: Page, app_url: str, path: str, *, view: str = "") -> None:
 def _locked_episode() -> fx.InspectorApi:
     api = fx.InspectorApi()
     file, item = fx.checked_episode()
-    item["decisions"]["credits"]["marker"].update(locked=True, decided_by=["user"])
+    item["decisions"]["credits"]["markers"][0].update(locked=True, decided_by=["user"])
     api.add(file, item, fx.default_kinds(fx.EPISODE))
     return api
 
@@ -189,7 +189,9 @@ class TestLock:
         item["decisions"]["recap"] = {
             "status": "decided",
             "reason": "",
-            "marker": {"type": "recap", "start_ms": 0, "end_ms": 60_000, "decided_by": ["chapters"], "locked": False},
+            "markers": [
+                {"type": "recap", "start_ms": 0, "end_ms": 60_000, "decided_by": ["chapters"], "locked": False}
+            ],
             "proposed": None,
             "shortened_by": None,
         }

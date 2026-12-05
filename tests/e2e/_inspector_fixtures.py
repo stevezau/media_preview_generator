@@ -88,7 +88,13 @@ def frame_jpeg(kind: str, seed: int, width: int = 320) -> bytes:
 
 
 def _type(status: str | None, marker: dict | None = None, *, reason: str = "", proposed: dict | None = None) -> dict:
-    return {"status": status, "reason": reason, "marker": marker, "proposed": proposed, "shortened_by": None}
+    return {
+        "status": status,
+        "reason": reason,
+        "markers": [marker] if marker else [],
+        "proposed": proposed,
+        "shortened_by": None,
+    }
 
 
 def _marker(mtype: str, start: int, end: int, decided_by: list[str], *, locked: bool = False) -> dict:
