@@ -49,6 +49,7 @@ from media_preview_generator.processing.hdr_detection import (
 from media_preview_generator.processing.hdr_detection import is_dolby_vision as _is_dolby_vision
 from media_preview_generator.processing.hdr_detection import is_dv_no_backward_compat as _is_dv_no_backward_compat
 from media_preview_generator.processing.hdr_detection import is_hdr_transfer
+from media_preview_generator.utils import FFMPEG_LOG_PREFIX
 
 
 @pytest.fixture(autouse=True)
@@ -2660,6 +2661,8 @@ class TestDV5NvidiaTonemapCuda:
         turn: str | None = None,
         cancel_after_first_run: bool = False,
         generator_patches: dict[str, object] | None = None,
+        writes_thumbnails: bool = True,
+        stderr_by_run: tuple[str, ...] = (),
     ):
         """Run ``generate_images`` on a DV5 file; each FFmpeg run exits with the next code in ``returncodes`` and
         writes one thumbnail when it exits 0, none otherwise.
@@ -2667,6 +2670,8 @@ class TestDV5NvidiaTonemapCuda:
         Args:
             cancel_after_first_run: ``cancel_check`` turns True once the first run's thumbnails have been counted.
             generator_patches: Return values for ``processing.generator`` functions, by name.
+            writes_thumbnails: False makes every run write nothing, even one that exits 0.
+            stderr_by_run: The stderr text each FFmpeg run writes, by run; runs past its end write none.
 
         Returns:
             (success, or the exception generate_images raised; list of (argv, Popen kwargs) per FFmpeg run; log
@@ -2687,10 +2692,16 @@ class TestDV5NvidiaTonemapCuda:
             if "img*.jpg" in pattern:
                 if cancel_after_first_run and popen.call_count >= 1:
                     cancelled[0] = True
-                return [f"{temp_dir}/img-000001.jpg"] if last_rc == 0 else []
+                return [f"{temp_dir}/img-000001.jpg"] if last_rc == 0 and writes_thumbnails else []
             if pattern.endswith("*.jpg"):
                 return [f"{temp_dir}/0000000000.jpg"]
             return []
+
+        def fake_open(file, mode="r", *args, **kwargs):
+            run = popen.call_count - 1
+            if FFMPEG_LOG_PREFIX in str(file) and "w" not in mode and 0 <= run < len(stderr_by_run):
+                return mock_open(read_data=stderr_by_run[run])()
+            return mock_open()()
 
         messages: list[str] = []
         sink = logger.add(messages.append, format="{level} - {message}", level="DEBUG")
@@ -2706,7 +2717,7 @@ class TestDV5NvidiaTonemapCuda:
                 patch("media_preview_generator.processing.generator.os.rename"),
                 patch("media_preview_generator.processing.generator.os.remove"),
                 patch("os.path.exists", return_value=True),
-                patch("builtins.open", new_callable=mock_open),
+                patch("builtins.open", side_effect=fake_open),
                 patch("time.sleep"),
                 patch("media_preview_generator.processing.generator.glob.glob", side_effect=fake_glob),
                 patch("media_preview_generator.processing.generator._detect_codec_error", return_value=False),
@@ -2923,6 +2934,71 @@ class TestDV5NvidiaTonemapCuda:
         assert "-init_hw_device" not in dv_safe
         assert "libplacebo" not in self._after(dv_safe, "-vf")
         assert any(m.startswith("WARNING - libplacebo tone mapping error for /test/dv5.mkv") for m in messages)
+
+    def test_the_libplacebo_retry_stderr_reaches_the_dv_safe_retry(self, temp_dir, mock_config):
+        _, _, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="NVIDIA",
+            device="cuda:0",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=True,
+            returncodes=(1, 1, 0),
+            stderr_by_run=("cuda run line\n", "libplacebo run line\n"),
+        )
+
+        excerpts = [m.rstrip("\n") for m in messages if m.startswith("DEBUG - FFmpeg stderr excerpt")]
+        # The CUDA run's excerpt, then the DV-safe retry's, which holds the libplacebo retry's line too.
+        assert excerpts == [
+            "DEBUG - FFmpeg stderr excerpt (last 5 lines): cuda run line",
+            "DEBUG - FFmpeg stderr excerpt (last 5 lines): cuda run line\nlibplacebo run line",
+        ]
+
+    def test_a_libplacebo_retry_that_writes_nothing_says_so_in_the_failure(self, temp_dir, mock_config):
+        result, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="NVIDIA",
+            device="cuda:0",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=True,
+            returncodes=(1, 0),
+            writes_thumbnails=False,
+        )
+
+        assert result is False
+        assert [self._after(args, "-vf") for args, _ in runs] == [
+            self._vf(DV5_PATH_NVIDIA_CUDA),
+            self._vf(DV5_PATH_LIBPLACEBO),
+        ]
+        assert any(
+            m.startswith("ERROR - FFmpeg produced no preview frames for /test/dv5.mkv: 0 images after libplacebo retry")
+            for m in messages
+        )
+
+    def test_a_sw_libplacebo_retry_that_writes_nothing_says_so_in_the_failure(self, temp_dir, mock_config):
+        result, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="INTEL",
+            device="/dev/dri/renderD128",
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=False,
+            returncodes=(1, 0),
+            writes_thumbnails=False,
+        )
+
+        assert result is False
+        assert [self._after(args, "-vf") for args, _ in runs] == [
+            self._vf(DV5_PATH_INTEL_OPENCL),
+            self._vf(DV5_PATH_LIBPLACEBO),
+        ]
+        assert any(
+            m.startswith(
+                "ERROR - FFmpeg produced no preview frames for /test/dv5.mkv: 0 images after sw libplacebo retry"
+            )
+            for m in messages
+        )
 
     @pytest.mark.parametrize(
         "generator_patches",

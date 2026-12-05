@@ -946,6 +946,45 @@ class TestPrewarmCaches:
         mock_gpu.assert_called_once()
         mock_version.assert_called_once()
 
+    @pytest.mark.real_prewarm
+    @patch(
+        "media_preview_generator.gpu.ffmpeg_capabilities.ffmpeg_has_tonemap_cuda_dovi",
+        side_effect=RuntimeError("ffmpeg broke"),
+    )
+    @patch(
+        "media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info",
+        return_value=None,
+    )
+    @patch(
+        "media_preview_generator.web.routes.api_system._get_version_info",
+        return_value={"current_version": "1.0.0"},
+    )
+    @patch("media_preview_generator.web.routes._helpers._ensure_gpu_cache")
+    def test_a_failing_tonemap_cuda_probe_still_warms_the_other_caches(
+        self, mock_gpu, mock_version, mock_vulkan, mock_tonemap_cuda
+    ):
+        """A tonemap_cuda probe that raises is logged at DEBUG and the GPU and version caches still warm."""
+        import threading
+
+        from loguru import logger
+
+        from media_preview_generator.web.app import _prewarm_caches
+
+        messages: list[str] = []
+        sink = logger.add(lambda m: messages.append(m.record["message"]), level="DEBUG")
+        try:
+            _prewarm_caches()
+            for t in threading.enumerate():
+                if t.name in ("prewarm-gpu", "prewarm-version"):
+                    t.join(timeout=5)
+        finally:
+            logger.remove(sink)
+
+        mock_tonemap_cuda.assert_called_once()
+        assert "tonemap_cuda probe pre-warm failed (non-fatal): ffmpeg broke" in messages
+        mock_gpu.assert_called_once()
+        mock_version.assert_called_once()
+
 
 class TestNoAutomaticMarkerJobsOnStart:
     @pytest.mark.parametrize("due", [None, "2000-01-01T00:00:00+00:00"])
