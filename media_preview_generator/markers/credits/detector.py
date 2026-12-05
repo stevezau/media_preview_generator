@@ -604,18 +604,21 @@ def _joined(sections: Sequence[Section], added: Sequence[Section]) -> list[Secti
     gap is a cut or a blank between cards, not a scene (no two frame-checked credits sections of the truth sets are
     closer than 12 s; Turning Red, Bound by Honor and Incantation were split at 4-9 s gaps Plex covers)."""
     joined: list[Section] = []
+    holds_added: list[bool] = []  # a section joined to an added part goes on joining what touches it
     for section in sections:
         before = joined[-1] if joined else None
         if (
             before is not None
             and before.end_s is not None
             and section.start_s - before.end_s < SCENE_MIN_S
-            and (before in added or section in added)
+            and (holds_added[-1] or section in added)
         ):
             words = tuple(dict.fromkeys((*before.words, *section.words)))[:SECTION_WORDS]
             joined[-1] = Section(before.start_s, section.end_s, words)
+            holds_added[-1] = True
         else:
             joined.append(section)
+            holds_added.append(section in added)
     return joined
 
 

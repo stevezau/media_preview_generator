@@ -649,6 +649,16 @@ class TestServerSections:
         assert len(result.sections) == sections
         assert result.sections[0].start_s == 540.0 and result.sections[-1].end_s == 660.0
 
+    def test_a_section_touching_a_joined_part_joins_it_too(self) -> None:
+        # Bound by Honor: the roll, a proven part of the server's section 9 s on running into the answer's next section.
+        roll = detector.Section(11134.0, 11316.0, ("produccion",))
+        part = detector.Section(11325.0, 11371.0, ("songs",))
+        studio = detector.Section(11371.0, None, ("HOLLYWOOD PICTURES",))
+
+        assert detector._joined([roll, part, studio], [part]) == [
+            detector.Section(11134.0, None, ("produccion", "songs", "HOLLYWOOD PICTURES"))
+        ]
+
     def test_running_out_of_time_keeps_what_was_proven_and_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = Fake(video_of(), spoken((600, 660, DARK_ROLE)))
 
