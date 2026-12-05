@@ -35,7 +35,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        abi: ["4.9", "4.10"]
+        abi: ["4.9", "4.10", "4.11"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -44,3 +44,8 @@ jobs:
       - name: Build
         working-directory: emby-plugin
         run: dotnet build -c Release -p:EmbyAbi=${{ matrix.abi }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: MediaPreviewBridge.Emby-${{ matrix.abi }}
+          path: emby-plugin/bin/Release/netstandard2.0/MediaPreviewBridge.Emby.dll
+          if-no-files-found: error

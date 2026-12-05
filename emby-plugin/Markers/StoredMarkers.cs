@@ -2,7 +2,7 @@ using System;
 
 namespace MediaPreviewBridge.Emby.Markers
 {
-    /// <summary>What Media Preview Generator sent for one item (ticks). Emby has no credits end.</summary>
+    /// <summary>What Media Preview Generator sent for one item (ticks).</summary>
     public class StoredMarkers
     {
         public long? IntroStartTicks { get; set; }
@@ -10,6 +10,8 @@ namespace MediaPreviewBridge.Emby.Markers
         public long? IntroEndTicks { get; set; }
 
         public long? CreditsStartTicks { get; set; }
+
+        public long? CreditsEndTicks { get; set; }
 
         /// <summary>Gets or sets the size in bytes of the file the markers were detected on (null: not sent).</summary>
         public long? FileSize { get; set; }
@@ -34,6 +36,8 @@ namespace MediaPreviewBridge.Emby.Markers
             if (m.IntroStartTicks.HasValue && (m.IntroStartTicks.Value < 0 || m.IntroEndTicks.Value <= m.IntroStartTicks.Value))
                 return "intro start must be 0 or more and less than intro end";
             if (m.CreditsStartTicks.HasValue && m.CreditsStartTicks.Value < 0) return "credits start must be 0 or more";
+            if (m.CreditsEndTicks.HasValue && (!m.CreditsStartTicks.HasValue || m.CreditsEndTicks.Value <= m.CreditsStartTicks.Value))
+                return "credits end must be greater than credits start";
             if (m.FileSize.HasValue && m.FileSize.Value <= 0) return "fileSize must be greater than 0";
             if (!HasMarkers(m)) return "no markers; use DELETE to clear";
             return null;
@@ -47,7 +51,7 @@ namespace MediaPreviewBridge.Emby.Markers
         {
             if (m?.Replacing == null) return Problem(m);
             if (m.Replacing.Replacing != null || Problem(m.Replacing) != null) return "invalid replaced markers";
-            return (HasMarkers(m) || m.IntroEndTicks.HasValue) ? Problem(m) : null;
+            return (HasMarkers(m) || m.IntroEndTicks.HasValue || m.CreditsEndTicks.HasValue) ? Problem(m) : null;
         }
 
         /// <summary>Whether the set holds an intro or credits.</summary>
@@ -65,6 +69,7 @@ namespace MediaPreviewBridge.Emby.Markers
                 IntroStartTicks = markers?.IntroStartTicks,
                 IntroEndTicks = markers?.IntroEndTicks,
                 CreditsStartTicks = markers?.CreditsStartTicks,
+                CreditsEndTicks = markers?.CreditsEndTicks,
                 FileSize = markers?.FileSize,
                 Path = markers?.Path,
                 Replacing = HasMarkers(replacing) ? replacing : null,
