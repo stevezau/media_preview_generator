@@ -25,9 +25,7 @@ on:
 #      still lists the new versions. Requires Pages → "Build and deployment"
 #      set to "GitHub Actions" once in the repo settings.
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 # Stops two tag pushes / dispatches from racing each other's release uploads.
 # The Pages deploy itself is serialised with docs-only deploys by the
@@ -40,7 +38,11 @@ concurrency:
 jobs:
   build-release:
     name: Build for Jellyfin ${{ matrix.abi }}
+    # Only the owner publishes a release; publish-site needs this job.
+    if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     strategy:
       # Rows run one at a time: both attach to the same GitHub release, and two
       # parallel "create release" calls race each other.
@@ -58,10 +60,12 @@ jobs:
       release_version: ${{ steps.ver.outputs.release_version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup .NET ${{ matrix.dotnet }}
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ matrix.dotnet }}
 
@@ -128,7 +132,7 @@ jobs:
           echo "$ZIP → MD5 $CHECKSUM"
 
       - name: Create / update GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: plugin-v${{ steps.ver.outputs.release_version }}
           # A manual run creates the tag; without this GitHub puts it on the default branch's head, not on the

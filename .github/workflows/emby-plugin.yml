@@ -21,6 +21,8 @@ concurrency:
 jobs:
   build-release:
     name: Build for Emby 4.9, 4.10 and 4.11
+    # Only the owner publishes a release.
+    if: github.actor == github.repository_owner
     runs-on: ubuntu-latest
     steps:
       - name: Resolve tag
@@ -38,9 +40,10 @@ jobs:
 
       # A manual run builds the tag it names, never the branch it was started from; checkout fails if the tag doesn't exist.
       - name: Checkout the tag
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ steps.ver.outputs.tag }}
+          persist-credentials: false
 
       - name: Check the build is the tag
         env:
@@ -53,7 +56,7 @@ jobs:
           fi
 
       - name: Setup .NET 9
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "9.0.x"
 
@@ -71,7 +74,7 @@ jobs:
           done
 
       - name: Create / update GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           # The app's update check reads /releases/latest; a plugin release must never become "latest".

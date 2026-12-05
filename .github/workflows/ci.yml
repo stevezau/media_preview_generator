@@ -48,10 +48,12 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
         with:
           python-version: "3.12"
           # Pip cache keyed on this lint job's only dep (ruff). cache-hits
@@ -81,16 +83,21 @@ jobs:
       - name: actionlint (all workflows)
         run: actionlint -color
 
+      - name: Workflow security lint (zizmor)
+        # --offline: the online audits need a token and only cross-check action refs. Medium and above fail the job.
+        run: pip install zizmor==1.33.1 && zizmor --offline --min-severity medium .github
+
   typecheck:
     # The package is mypy-clean: a new error turns this check red.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # setuptools-scm needs full history
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
         with:
           python-version: "3.12"
           cache: pip
@@ -118,12 +125,13 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # setuptools-scm needs full history
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
         with:
           python-version: "3.12"
           # Pip cache keyed on pyproject.toml — invalidated whenever a
@@ -132,7 +140,7 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Set up Ruby (tests/test_docs_site.py builds the Jekyll site)
-        uses: ruby/setup-ruby@v1
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
         with:
           working-directory: docs
           bundler-cache: true
@@ -169,7 +177,7 @@ jobs:
           --cov-fail-under=0
 
       - name: Upload coverage data (shard ${{ matrix.shard }}/3)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-unit-${{ matrix.shard }}
           path: .coverage.unit-${{ matrix.shard }}
@@ -196,10 +204,12 @@ jobs:
           echo "::error::unit tests did not pass (result: ${{ needs.unit.result }}) — see the unit (n/3) jobs"
           exit 1
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
         with:
           python-version: "3.12"
           cache: pip
@@ -211,7 +221,7 @@ jobs:
         run: pip install coverage
 
       - name: Download shard coverage data
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: coverage-unit-*
           merge-multiple: true
@@ -232,7 +242,7 @@ jobs:
         # at a time and PR diff-coverage comments never ran. v4 of the
         # action handles fork PRs gracefully — without a token it uses
         # tokenless OIDC; with one, same-repo PRs still authenticate.
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         # Bootstrap/TLS failures can escape fail_ci_if_error; the upload is optional.
         continue-on-error: true
         with:
@@ -257,12 +267,13 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # setuptools-scm needs full history
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
         with:
           python-version: "3.12"
           cache: pip
@@ -307,7 +318,7 @@ jobs:
         run: pip install -e ".[test]"
 
       - name: Cache Playwright browsers
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
@@ -359,7 +370,7 @@ jobs:
 
       - name: Upload Playwright traces on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           # Shard suffix prevents collision when multiple shards fail
           # in the same run — actions/upload-artifact@v7 errors on
@@ -391,12 +402,13 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       contains(github.event.pull_request.labels.*.name, 'e2e-real-vendors')
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
         with:
           python-version: "3.12"
           cache: pip
@@ -518,12 +530,12 @@ jobs:
     env:
       CHECK_IMAGE: media-preview-generator-arm64-check:local
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # This job doesn't log in to Docker Hub, so base images come through Google's Docker Hub mirror: anonymous
           # pulls from shared runners hit Docker Hub's rate limit (429). BuildKit falls back to Docker Hub on a miss.
@@ -534,7 +546,7 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Build linux/arm64 (loaded locally, never pushed)
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/arm64
@@ -633,12 +645,12 @@ jobs:
       CHECK_IMAGE: plex-marker-agent:ci
       CONTAINER: plex-marker-agent-ci
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # This job doesn't log in to Docker Hub, so base images come through Google's Docker Hub mirror: anonymous
           # pulls from shared runners hit Docker Hub's rate limit (429). BuildKit falls back to Docker Hub on a miss.
@@ -649,7 +661,7 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Build the agent image (loaded locally, never pushed)
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           # The repository root: the image installs the app's own source, which is what the agent runs.
           context: .
@@ -753,7 +765,12 @@ jobs:
     needs: lint
     # Only publish on push to main/dev/tags or manual dispatch. PR runs stop
     # after lint/test so opening a PR never publishes a Docker image.
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    # Only the owner's push or dispatch publishes: `build`, `merge` and the description sync all need this job,
+    # so skipping it skips the whole publish path. `dev` takes pull requests, so a token with write access could
+    # merge one; that merge must not deploy. `owner-pushes-only` below fails loudly when it happens.
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.actor == github.repository_owner
     outputs:
       head_branch: ${{ steps.ctx.outputs.head_branch }}
       head_sha: ${{ steps.ctx.outputs.head_sha }}
@@ -802,13 +819,14 @@ jobs:
           fi
 
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # Full history for setuptools-scm versioning
           ref: ${{ needs.context.outputs.head_sha }}
+          persist-credentials: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # BuildKit's image and Docker Hub base images come through Google's Docker Hub mirror: setup-buildx pulls
           # BuildKit before any login, and anonymous pulls from shared runners hit Docker Hub's rate limit (429).
@@ -818,7 +836,7 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
@@ -870,7 +888,7 @@ jobs:
 
       - name: Build and push by digest
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: ${{ matrix.platform }}
@@ -891,7 +909,7 @@ jobs:
           touch "/tmp/digests/${digest#sha256:}"
 
       - name: Upload digest
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: digest-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}-${{ matrix.image_flavour }}
           path: /tmp/digests/*
@@ -908,20 +926,21 @@ jobs:
     needs: [context, build, test, e2e]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # Full history for setuptools-scm versioning
           ref: ${{ needs.context.outputs.head_sha }}
+          persist-credentials: false
 
       - name: Download canonical digests
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: /tmp/digests/canonical
           pattern: digest-*-canonical
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           # BuildKit's image and Docker Hub base images come through Google's Docker Hub mirror: setup-buildx pulls
           # BuildKit before any login, and anonymous pulls from shared runners hit Docker Hub's rate limit (429).
@@ -931,7 +950,7 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKER_PASSWORD }}
@@ -951,6 +970,24 @@ jobs:
             ${{ needs.context.outputs.docker_tags_canonical }} \
             $(printf '${{ env.DOCKER_IMAGE }}@sha256:%s ' *)
 
+  owner-pushes-only:
+    # A push to dev or a release tag, or a manual run, by anyone but the owner publishes nothing (see `context`).
+    # Fail, so the owner gets the failure email and can look at what landed.
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.actor != github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Fail loudly
+        env:
+          ACTOR: ${{ github.actor }}
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::$ACTOR triggered CI on $REF. Only the repository owner's pushes publish an image, so nothing was published. Check what landed."
+          exit 1
+
   update-dockerhub-description:
     runs-on: ubuntu-latest
     needs: context
@@ -958,7 +995,9 @@ jobs:
     if: needs.context.outputs.is_tag == 'true'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # pyproject's description is the single source for the one-line pitch;
       # Docker Hub rejects short descriptions over 100 characters.
@@ -973,7 +1012,7 @@ jobs:
           echo "short=$short" >> "$GITHUB_OUTPUT"
 
       - name: Update canonical Docker Hub description
-        uses: peter-evans/dockerhub-description@v5
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
         with:
           username: ${{ secrets.DOCKER_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
