@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -363,8 +364,14 @@ class TestProbeDolbyVisionEffect:
 
         monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
         monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: wsl2)
-        monkeypatch.setattr(vulkan_probe.os.path, "exists", lambda path: nvidia_node and path == "/dev/nvidiactl")
-        monkeypatch.setattr(vulkan_probe.glob, "glob", lambda pattern: render_nodes)
+        # Stand-ins for the probe module's own ``os`` and ``glob`` names: patching ``os.path.exists`` or ``glob.glob``
+        # themselves would change them for every module until teardown.
+        monkeypatch.setattr(
+            vulkan_probe,
+            "os",
+            SimpleNamespace(path=SimpleNamespace(exists=lambda path: nvidia_node and path == "/dev/nvidiactl")),
+        )
+        monkeypatch.setattr(vulkan_probe, "glob", SimpleNamespace(glob=lambda pattern: render_nodes))
         assert vulkan_probe.dv5_uses_cuda_here() is uses_cuda
         expected = vulkan_probe.DV5_NO_VULKAN_EFFECT_CUDA if uses_cuda else vulkan_probe.DV5_NO_VULKAN_EFFECT
         assert vulkan_probe.dv5_no_vulkan_effect() == expected
