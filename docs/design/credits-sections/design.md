@@ -1,7 +1,7 @@
 # Credits sections: every credits section, starting at the first credit card (#449)
 
 Status: approved by the owner 2026-12-03 ("do it all": design and the three decisions as proposed). Branch `stevezau/feature-credit-detection-is-incomplete`.
-Evidence and scripts (local-only, real library paths): `/home/data/.cache/markers_eval/issue449/`.
+Evidence and scripts are local-only (real library paths): the `markers_eval` cache on the dev host.
 
 ## Start here
 
@@ -37,11 +37,11 @@ and by scoring Plex's own frames with Plex's own model. Nothing was decompiled.
 - Model: `Scanners/Credits Detection/model_v1.pb` (96 MB, Feb 2023). It is EAST, a 2017 text-box detector (ResNet-50;
   `input_images` to `feature_fusion/Conv_7/Sigmoid` and `concat_3`), run through OpenCV DNN. It finds boxes and reads
   no words.
-- Every stretch of frames with text becomes a section. Across 4,715 gaps between Plex sections on sflix, the shortest
+- Every stretch of frames with text becomes a section. Across 4,715 gaps between Plex sections on a production server, the shortest
   served gap is 16 s (about 12 s stored), the median 44 s. Some sections are 2 s long.
 - Consequences: Plex can't see credits that start before the last 10%, and it can't tell credits from story text.
 
-## Where the app stands today (measured on sflix, 2026-12-03)
+## Where the app stands today (measured on a production server, 2026-12-03)
 
 - Plex found 2+ credits sections on 1,380 of 9,385 films (15%) and 2,804 of 80,257 episodes (3.5%).
 - On films the app decided, its credits start is more than 30 s later than Plex's first section on 729 of 2,612 (28%);
@@ -81,7 +81,7 @@ Second experiment (`issue449/keyframe_windows.py`, the app's own `find_credits` 
 - Time per file (CPU, 6 threads): median 33 s, worst 143 s.
 
 Cost: the reader takes 45 to 90 s per 4K film on 6 CPU threads. It ran on 2,341 of 10,454 films and 54,200 of
-121,028 episodes on sflix, because today it only runs when other sources leave credits undecided.
+121,028 episodes on a production server, because today it only runs when other sources leave credits undecided.
 
 ## Goals, non-goals, anti-goals
 
@@ -123,7 +123,7 @@ Anti-goals (a failure even if it works): skipping story more often than Plex; a 
 - `decide.TypeDecision.marker` becomes `markers: tuple[Marker, ...]` (empty means none). `proposed` stays one span (proposals come
   from the start rules, which run before the sections stage; builder's call). No
   compatibility property: every caller moves (listed in the plan).
-- Cap: at most 8 credits spans per file (Plex's own maximum seen on sflix is 9, from noise; Jellyfin's plugin accepts
+- Cap: at most 8 credits spans per file (Plex's own maximum seen on a production server is 9, from noise; Jellyfin's plugin accepts
   64 segments). Measured on the truth set before it is fixed.
 
 ### Storage (`markers/store.py`, schema v4)
@@ -244,7 +244,7 @@ step.
 ### Measuring: truth set and gate (`tools/markers_eval`)
 
 - Truth format: per file, every credits section `[[start, end or null], ...]` plus a note, by frame check.
-- Selection: about 150 files from sflix: where the app and Plex disagree by more than 30 s (stratified by the groups
+- Selection: about 150 files from a production server: where the app and Plex disagree by more than 30 s (stratified by the groups
   above), where Plex has several sections, and a random slice where they agree. Split into a development half (for
   tuning the vocabulary and `SCENE_MIN_S`) and a held-out half (for the gate only).
 - Adjudication: contact sheets (`issue449/sheets.py`) for every disagreement, labelled by the builder; the owner
@@ -267,7 +267,7 @@ step.
 2. Reader sections and the card classifier, the run rule, the decision stage, the version and node protocol bumps.
    Gate on the held-out truth set before merge. Architecture Review (worker concurrency, node protocol).
 3. Editor for several sections (after the mockup checkpoint). Jellyfin client check in the lab.
-4. Ship: PR, CI, sflix, live audit (sweep the live database for the groups above), node release with the app release.
+4. Ship: PR, CI, production server, live audit (sweep the live database for the groups above), node release with the app release.
 
 ## Risks and how they are handled
 
@@ -275,7 +275,7 @@ step.
 - Non-Latin credits: read as low-confidence and dropped (as today); those files keep today's behaviour.
 - Documentary lower thirds with role words ("Executive Producer" under an interviewee): a section needs its credit
   frames in a stretch that is not interleaved with long lit footage; measured on the truth set, and the documentary
-  files on sflix are in the selection.
+  files on a production server are in the selection.
 - Reading every file costs worker time once: stated in the release notes; the catch-up runs at the jobs' normal
   priority.
 - The 0.5 fps reading decodes every frame of up to 15 minutes (Plex does the same on CPU: about 4 minutes for a 4K

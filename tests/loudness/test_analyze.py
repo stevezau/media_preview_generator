@@ -145,7 +145,7 @@ def test_silent_and_short_streams_preserve_plexs_verified_sentinels(peak):
 
 
 def test_a_near_silent_stream_gets_plexs_infinite_gain_offset():
-    # Deep Impact's mute AC3 track, as the bundled analyser measured it on sflix.
+    # Deep Impact's mute AC3 track, as the bundled analyser measured it on a production server.
     report = {
         **analyze.parse(REPORT),
         "input_i": "-inf",
