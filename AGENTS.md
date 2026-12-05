@@ -43,7 +43,8 @@ tests/            flat tests/test_<topic>.py plus one folder per area; tests/e2e
 ```
 
 Data flow: Web UI -> `settings_manager` (settings.json) -> `load_config()` -> `job_runner` builds workers from
-`gpu_config` -> `WorkerPool` -> `process_item()` -> FFmpeg -> a publisher in `output/` writes the preview.
+`gpu_config` -> `WorkerPool` -> `process_canonical_path()` (`processing/multi_server.py`) -> FFmpeg -> a
+publisher in `output/` writes the preview.
 
 - `servers/` talks to Plex, Emby and Jellyfin. `output/` writes previews. `processing/` routes a file to the servers
   that own it (`find_owning_servers`, then the per-item pin) and runs FFmpeg.
