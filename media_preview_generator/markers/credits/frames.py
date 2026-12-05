@@ -47,8 +47,6 @@ FRAME_W = 320
 FRAME_H = 180
 MOVIE_TAIL_S = 900.0
 EPISODE_TAIL_S = 450.0
-# Plex reads the last tenth of a file for credits; Automatic never reads less than that on a long file.
-TAIL_FRACTION = 0.10
 CHUNK_FRAMES = 64
 DECODE_TIMEOUT_S = 600.0
 PROBE_TIMEOUT_S = 30.0
@@ -215,15 +213,12 @@ def surface_format(pix_fmt: str | None, *, turned: bool) -> str | None:
     return None if turned else DOWNLOAD_FORMATS.get(pix_fmt or "")
 
 
-def tail_length_s(
-    *, is_episode: bool, duration_ms: int | None = None, tv_s: int | None = None, movie_s: int | None = None
-) -> float:
-    """How much of the end is the tail: the last 450 s of an episode, the last 900 s of anything else, or the last
-    ``TAIL_FRACTION`` of the file when that is longer, unless the user chose a window in Settings.
+def tail_length_s(*, is_episode: bool, tv_s: int | None = None, movie_s: int | None = None) -> float:
+    """How much of the end is the tail: the last 450 s of an episode, the last 900 s of anything else, unless
+    the user chose a window in Settings.
 
     Args:
         is_episode: The file is a TV episode (a file of unknown kind is not).
-        duration_ms: The file's duration, None when unknown (the default length then).
         tv_s: The user's window for episodes, None for Automatic.
         movie_s: The user's window for movies and files of unknown kind, None for Automatic.
 
@@ -233,10 +228,7 @@ def tail_length_s(
     chosen = tv_s if is_episode else movie_s
     if chosen is not None:
         return float(chosen)
-    default_s = EPISODE_TAIL_S if is_episode else MOVIE_TAIL_S
-    if duration_ms is None:
-        return default_s
-    return max(default_s, duration_ms / 1000.0 * TAIL_FRACTION)
+    return EPISODE_TAIL_S if is_episode else MOVIE_TAIL_S
 
 
 def tail_start_s(duration_ms: int, *, tail_s: float) -> float:

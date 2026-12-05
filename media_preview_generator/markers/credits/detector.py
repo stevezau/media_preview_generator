@@ -157,6 +157,8 @@ SERVER_START_HALVINGS = 3
 # A part of a server's section starting this close to the end of one of the answer's sections goes on from it: it joins
 # it when most of its frames read as credit cards, proven or not.
 JOIN_GAP_S = 1.0
+# Plex reads the last tenth of a file for credits; Automatic never reads less than that on a long file.
+TAIL_FRACTION = 0.10
 SERVER_SECTIONS_TIMEOUT_S = 60.0
 READING_SERVER_SECTIONS_PHASE = "Checking the server's credits sections…"
 READING_PHASE = "Reading the credits…"
@@ -392,7 +394,7 @@ def find_credits(
               "duration_s": duration_ms / 1000.0}  # fmt: skip
     tail_start = frames.tail_start_s(
         duration_ms,
-        tail_s=frames.tail_length_s(is_episode=is_episode, duration_ms=duration_ms) if tail_s is None else tail_s,
+        tail_s=tail_length_s(is_episode=is_episode, duration_ms=duration_ms) if tail_s is None else tail_s,
     )
     read = functools.partial(_read_credits, path, duration_ms=duration_ms, tail_start=tail_start, decode=decode,
                              thinning=thinning, earliest_start_s=earliest_start_s, show=show)  # fmt: skip
@@ -2034,10 +2036,34 @@ def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int
     return tuple(ms for ms in candidates if earliest_ms <= ms < rec.duration_ms)
 
 
+def tail_length_s(
+    *, is_episode: bool, duration_ms: int | None = None, tv_s: int | None = None, movie_s: int | None = None
+) -> float:
+    """How much of the end is read: the user's window for the file's kind, else :func:`frames.tail_length_s`'s default
+    or the last ``TAIL_FRACTION`` of the file when that is longer.
+
+    Args:
+        is_episode: The file is a TV episode (a file of unknown kind is not).
+        duration_ms: The file's duration, None when unknown (the default length then).
+        tv_s: The user's window for episodes, None for Automatic.
+        movie_s: The user's window for movies and files of unknown kind, None for Automatic.
+
+    Returns:
+        Seconds.
+    """
+    chosen = tv_s if is_episode else movie_s
+    if chosen is not None:
+        return float(chosen)
+    default_s = frames.tail_length_s(is_episode=is_episode)
+    if duration_ms is None:
+        return default_s
+    return max(default_s, duration_ms / 1000.0 * TAIL_FRACTION)
+
+
 def _tail_s(rec: FileRecord, ctx: PipelineContext) -> float:
-    """The tail length for a file: the user's window for its kind, else the default (:func:`frames.tail_length_s`). A file whose path names no
-    episode (``season_key`` None) is a movie, as it is everywhere else."""
-    return frames.tail_length_s(
+    """The tail length for a file (:func:`tail_length_s`). A file whose path names no episode (``season_key`` None) is a
+    movie, as it is everywhere else."""
+    return tail_length_s(
         is_episode=rec.season_key is not None,
         duration_ms=rec.duration_ms,
         tv_s=ctx.settings.credits_tv_s,

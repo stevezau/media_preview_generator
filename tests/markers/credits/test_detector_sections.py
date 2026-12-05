@@ -562,6 +562,23 @@ class TestCandidates:
         )
 
 
+@pytest.mark.parametrize(
+    ("is_episode", "duration_min", "expected"),
+    [
+        (False, 120, 900.0),  # a tenth is 12 min: 15 min stays
+        (False, 180, 1080.0),  # a tenth is 18 min, longer than 15
+        (True, 22, 450.0),
+        (True, 90, 540.0),  # a tenth is 9 min, longer than 7.5
+    ],
+)
+def test_automatic_tail_is_at_least_a_tenth_of_the_file(is_episode: bool, duration_min: int, expected: float) -> None:
+    assert detector.tail_length_s(is_episode=is_episode, duration_ms=duration_min * 60_000) == expected
+
+
+def test_a_chosen_window_ignores_the_files_length() -> None:
+    assert detector.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
+
+
 def test_version_is_eleven() -> None:
     assert detector.CREDITS_TEXT_VERSION == 11
 
