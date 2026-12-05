@@ -302,6 +302,43 @@ class TestSections:
         assert (second.start_s, second.end_s) == (760.0, None)
         assert (result.start_s, result.end_s) == (760.0, None)
 
+    def test_credits_too_faint_for_the_decode_between_two_sections_join_them(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A roll beside bloopers: the 320x180 decode boxes nothing from 680 s to 760 s, the larger read sees the names.
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken(
+            (600, 680, DARK_ROLE), (680, 760, ["Second Unit", "Jane Doe", "John Roe"]), (760, 1000, ["Cast"])
+        )
+
+        result, fake = run(monkeypatch, video, words, roll_s=760.0)
+
+        [section] = result.sections
+        assert 598.0 <= section.start_s <= 600.0
+        assert section.end_s is None
+        gap_reads = [at for at in fake.reads if 680 < at < 760]
+        assert len(gap_reads) == 7
+        assert (
+            max(b - a for a, b in zip([680.0, *gap_reads], [*gap_reads, 760.0], strict=True)) < detector.BRIDGE_STEP_S
+        )
+
+    def test_a_scene_inside_a_gap_of_credits_keeps_the_sections_apart(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, DARK_ROLE), (680, 710, ["Second Unit", "Jane Doe"]), (722, 760, ["Second Unit", "Jane Doe"]),
+                       (760, 1000, ["Cast"]))  # fmt: skip
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert len(result.sections) == 2
+
+    def test_story_text_between_two_sections_keeps_them_apart(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, DARK_ROLE), (680, 760, ["OPEN 24 HOURS"]), (760, 1000, ["Cast"]))
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert len(result.sections) == 2
+
     def test_the_roll_keeps_its_end_and_a_section_after_it_is_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((700, 760, (3, 10.0)), (860, 940, (2, 10.0)))
         words = spoken((700, 760, ["Cast", "Chris Evans"]), (860, 940, DARK_ROLE))

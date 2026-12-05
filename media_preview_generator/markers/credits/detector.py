@@ -135,6 +135,11 @@ SECTION_MAX_STRETCHES = 6
 SECTION_WORDS = 3
 # The roll's start may sit this much after its stretch's first text frame (the fade in before it).
 ROLL_LEAD_S = 5.0
+# The frames between two sections are read every this many seconds, at most BRIDGE_MAX_READS of them (gaps longer than
+# that stay): the 320x180 decode that split them misses small or faint credits (a roll beside bloopers, names over a
+# textured background), which the larger read sees. A mid-credits scene shows no text on a read, so it stays a gap.
+BRIDGE_STEP_S = 12.0
+BRIDGE_MAX_READS = 24
 # A server's credits section the reader's sections don't cover is read at this many frames, spread across it, and kept
 # when their words prove it (:func:`_proven_server_sections`); every read shares one time limit.
 SERVER_SECTION_READS = 5
@@ -1275,7 +1280,7 @@ def _sections(
         sections.append(Section(start_s, end_s, proof.words))
     if not holds_roll:
         sections.append(Section(roll_start, found.end_s))
-    sections = _kept(sections)
+    sections = _bridged(_kept(sections), read, name)
     roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
     if roll is None:
         return found
@@ -1286,6 +1291,47 @@ def _sections(
         sections[-1] = roll
     logger.debug("{}: credits sections {}", name, [(s.start_s, s.end_s, s.words) for s in sections])
     return dataclasses.replace(found, start_s=roll.start_s, end_s=roll.end_s, sections=tuple(sections))
+
+
+def _bridged(sections: list[Section], read: Callable[[float], list[str]], name: str) -> list[Section]:
+    """``sections`` (time order, from :func:`_kept`) with each pair joined when the frames between them read as more
+    credits: every read shows text and most of them are credit cards (:func:`_is_card`). Pairs that touch (within
+    ``JOIN_GAP_S``) join unread. The reads are ``BRIDGE_STEP_S`` apart and evenly spread, so a scene of that length
+    always falls on one; a gap needing more than ``BRIDGE_MAX_READS`` stays. The sections' time limit running out stops
+    the joining and keeps what is joined so far.
+    """
+    joined: list[Section] = []
+    for i, section in enumerate(sections):
+        before = joined[-1] if joined else None
+        try:
+            bridges = before is not None and before.end_s is not None and _bridges(before.end_s, section.start_s, read)
+        except frames.DecodeTimeoutError as exc:
+            logger.warning("Kept the credits sections of {} without joining the rest: {}", name, exc)
+            return [*joined, *sections[i:]]
+        if bridges and before is not None:
+            words = tuple(dict.fromkeys((*before.words, *section.words)))[:SECTION_WORDS]
+            joined[-1] = Section(before.start_s, section.end_s, words)
+        else:
+            joined.append(section)
+    return joined
+
+
+def _bridges(end_s: float, start_s: float, read: Callable[[float], list[str]]) -> bool:
+    """Whether the frames from one section's end to the next one's start read as more credits (:func:`_bridged`)."""
+    gap_s = start_s - end_s
+    if gap_s <= JOIN_GAP_S:
+        return True
+    reads = math.ceil(gap_s / BRIDGE_STEP_S)
+    if reads > BRIDGE_MAX_READS:
+        return False
+    step_s = gap_s / (reads + 1)
+    cards_read = 0
+    for k in range(1, reads + 1):
+        lines = read(end_s + step_s * k)
+        if not lines:
+            return False
+        cards_read += _is_card(lines)
+    return cards_read > reads / 2
 
 
 def _ends_before(end_s: float | None, other_s: float | None) -> bool:
