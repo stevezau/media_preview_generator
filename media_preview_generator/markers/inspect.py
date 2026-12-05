@@ -688,6 +688,9 @@ def _expected(
     expected: list[dict[str, Any]] = []
     for mtype in dict.fromkeys(m.type for m in wanted):
         want = [m for m in wanted if m.type is mtype]
+        if server_type is ServerType.EMBY and mtype is MarkerType.CREDITS:
+            # Emby keeps one credits span per item: the first.
+            want = sorted(want, key=lambda m: m.start_ms)[:1]
         kept = [m for m in ours if m.type is mtype]
         locked = any(m.locked for m in want)
         if server_type is ServerType.PLEX and other_versions and not locked and kept and versions_agree(kept, want):

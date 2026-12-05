@@ -31,7 +31,7 @@ Every JSON field is PascalCase, and Emby leaves out fields that are null (treat 
 
 | Endpoint | Auth | What it does |
 |---|---|---|
-| `GET /MediaPreviewBridge/Ping` | anonymous | `{"Ok": true, "Version": "<plugin version>", "Features": ["markers"]} (plus `"credits_end"` on supported Emby servers)`. Use `Ok` to detect that the plugin is installed. |
+| `GET /MediaPreviewBridge/Ping` | anonymous | `{"Ok": true, "Version": "<plugin version>", "Features": ["markers"]}`, with `"credits_end"` added to `Features` on supported Emby servers. Use `Ok` to detect that the plugin is installed. |
 | `GET /MediaPreviewBridge/Markers/{Id}` | admin | The item's stored markers as a `MarkersResponse` (`Stored` is 0). |
 | `POST /MediaPreviewBridge/Markers/{Id}` | admin | Replaces the item's stored markers and writes them into Emby's chapters straight away. Returns a `MarkersResponse`; `Stored` is the number of marker rows from this plugin the item now shows. |
 | `DELETE /MediaPreviewBridge/Markers/{Id}` | admin | Removes the rows the plugin wrote for the item and its stored markers. Returns a `MarkersResponse` with `Stored` 0. With nothing stored, no row changes. |

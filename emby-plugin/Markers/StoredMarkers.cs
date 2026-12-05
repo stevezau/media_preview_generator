@@ -34,10 +34,10 @@ namespace MediaPreviewBridge.Emby.Markers
             if (m == null) return "body is required";
             if (m.IntroStartTicks.HasValue != m.IntroEndTicks.HasValue) return "intro start and end must be sent together";
             if (m.IntroStartTicks.HasValue && (m.IntroStartTicks.Value < 0 || m.IntroEndTicks.Value <= m.IntroStartTicks.Value))
-                return "invalid intro ticks";
-            if (m.CreditsStartTicks.HasValue && m.CreditsStartTicks.Value < 0) return "invalid credits ticks";
                 return "intro start must be 0 or more and less than intro end";
             if (m.CreditsStartTicks.HasValue && m.CreditsStartTicks.Value < 0) return "credits start must be 0 or more";
+            if (m.CreditsEndTicks.HasValue && (!m.CreditsStartTicks.HasValue || m.CreditsEndTicks.Value <= m.CreditsStartTicks.Value))
+                return "credits end must be greater than credits start";
             if (m.FileSize.HasValue && m.FileSize.Value <= 0) return "fileSize must be greater than 0";
             if (!HasMarkers(m)) return "no markers; use DELETE to clear";
             return null;
