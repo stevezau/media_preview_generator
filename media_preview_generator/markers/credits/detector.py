@@ -1087,7 +1087,7 @@ def _dense_rows(
     """
     if to_s - from_s < 1.0 / SECTION_FPS:
         return ()
-    limit = {} if timeout_s is None else {"timeout_s": timeout_s}
+    limit: dict[str, Any] = {} if timeout_s is None else {"timeout_s": timeout_s}
     rows = frames.decode_rows(path, **decode, start_s=from_s, length_s=to_s - from_s, keyframes_only=False,
                               skip_non_ref=True, fps=SECTION_FPS, scale=scale, **limit)  # fmt: skip
     return tuple(rows if scale == 1 else _small_text(rows, {}))
