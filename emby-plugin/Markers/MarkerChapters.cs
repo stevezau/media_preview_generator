@@ -15,7 +15,16 @@ namespace MediaPreviewBridge.Emby.Markers
     public static class MarkerChapters
     {
         private static readonly MarkerType[] IntroTypes = { MarkerType.IntroStart, MarkerType.IntroEnd };
-        private static readonly MarkerType[] CreditsTypes = { MarkerType.CreditsStart };
+        // Require the actual server enum and the minimum server version documented for skip credits.
+        private static readonly MarkerType? CreditsEndType =
+            Enum.TryParse<MarkerType>("CreditsEnd", out var end) && Enum.IsDefined(typeof(MarkerType), end)
+                ? (MarkerType?)end : null;
+        public static bool SupportsCreditsEnd => CreditsEndType.HasValue
+            && Plugin.Instance?.ServerVersion != null
+            && Plugin.Instance.ServerVersion >= new Version(4, 11, 0, 14);
+        private static readonly MarkerType[] CreditsTypes = CreditsEndType.HasValue
+            ? new[] { MarkerType.CreditsStart, CreditsEndType.Value }
+            : new[] { MarkerType.CreditsStart };
 
         /// <summary>The chapter rows this plugin writes for <paramref name="markers"/> (none when null).</summary>
         public static List<ChapterInfo> RowsFor(StoredMarkers markers)
@@ -31,6 +40,8 @@ namespace MediaPreviewBridge.Emby.Markers
             if (markers.CreditsStartTicks.HasValue)
             {
                 rows.Add(new ChapterInfo { Name = "Credits", StartPositionTicks = markers.CreditsStartTicks.Value, MarkerType = MarkerType.CreditsStart });
+                if (SupportsCreditsEnd && markers.CreditsEndTicks.HasValue)
+                    rows.Add(new ChapterInfo { Name = "Credits End", StartPositionTicks = markers.CreditsEndTicks.Value, MarkerType = CreditsEndType.Value });
             }
 
             return rows;
@@ -73,6 +84,7 @@ namespace MediaPreviewBridge.Emby.Markers
                 if (!shown.CreditsStartTicks.HasValue && HasRowOf(rows, setRows, CreditsTypes))
                 {
                     shown.CreditsStartTicks = set.CreditsStartTicks;
+                    shown.CreditsEndTicks = set.CreditsEndTicks;
                 }
             }
 

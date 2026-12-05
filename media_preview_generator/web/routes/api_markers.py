@@ -567,7 +567,9 @@ _EDITOR_RESULTS = {
 }
 
 
-def _editor_server_row(row: dict, *, saved: list[Any], duration_ms: int, enabled_ids: set[str]) -> dict:
+def _editor_server_row(
+    row: dict, *, saved: list[Any], duration_ms: int, enabled_ids: set[str], registry: Any = None
+) -> dict:
     """One publish row in the editor's words, with what this server can't show and its per-field notes.
 
     Args:
@@ -579,7 +581,7 @@ def _editor_server_row(row: dict, *, saved: list[Any], duration_ms: int, enabled
     from ...markers.inspect import CAN_SHOW
     from ...markers.models import MarkerType
     from ...markers.outcomes import REPLACED_OWN, ServerStatus
-    from ...markers.publishers.emby import credits_note
+    from ...markers.publishers.emby import credits_note, native_credits_supported
     from ...servers.base import ServerType
 
     server_type = ServerType(row["server_type"])
@@ -592,10 +594,15 @@ def _editor_server_row(row: dict, *, saved: list[Any], duration_ms: int, enabled
         result = "failed"
     notes = []
     # A note describes what the server will do with the marker, so it is only true of a server that took it.
+    native = (
+        server_type is ServerType.EMBY
+        and registry is not None
+        and native_credits_supported(registry.get(row["server_id"]))
+    )
     if server_type is ServerType.EMBY and result not in ("not_enabled", "nothing_to_publish"):
-        # D8: an edited credits END is accepted on Emby and published start-only — never silently dropped, so the
-        # editor says what Emby will do with it. `can_show` is type-level and can't carry this.
-        note = credits_note(saved, duration_ms)
+        # On legacy Emby an edited credits END is accepted but published start-only, and Emby shows one credits span,
+        # so the editor says what Emby will do with it. `can_show` is type-level and can't carry this.
+        note = credits_note(saved, duration_ms, native=native)
         if note:
             notes.append({"type": MarkerType.CREDITS.value, "field": "end", "note": note})
     return {
@@ -691,7 +698,8 @@ def marker_item_save():
     except FileChangedError:
         return jsonify({"error": FILE_CHANGED_SINCE_CHECK, "reason": "file_changed"}), 409
     server_rows = [
-        _editor_server_row(row, saved=saved, duration_ms=rec.duration_ms, enabled_ids=enabled_ids) for row in rows
+        _editor_server_row(row, saved=saved, duration_ms=rec.duration_ms, enabled_ids=enabled_ids, registry=registry)
+        for row in rows
     ]
     payload = {
         "canonical_path": safe,
