@@ -18,6 +18,8 @@ from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PRE
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
 from ...processing.retry_queue import scaled_backoff_delay
+from ...results_versions.registry import redo_scope
+from ...results_versions.state import read_state
 from ...scan_filters import FILTER_CONFIG_KEYS
 from ..job_gate import format_wait_message, release_slot
 from ..jobs import (
@@ -974,6 +976,11 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         config.library_ids_by_server = by_server or None
                     elif key == "force_generate":
                         config.regenerate_thumbnails = bool(value)
+                    elif key == "redo_older":
+                        config.redo_older = frozenset(redo_scope(value))
+                        config.redo_previews_since = (
+                            _previews_since_epoch() if "previews" in config.redo_older else None
+                        )
                     elif key == "webhook_paths":
                         config.webhook_paths = [str(path).strip() for path in value if str(path).strip()]
                     elif key == "regenerated_paths":
@@ -1817,7 +1824,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             retry_async_config["source"] = current_job.config["source"]
                         # What the job asked for: a Regenerate job's retry regenerates too (bar the files it already
                         # regenerated), and an upgrade's retry still removes the replaced release's previews.
-                        for key in ("force_generate", "regenerate_thumbnails", "webhook_deleted_paths"):
+                        for key in ("force_generate", "regenerate_thumbnails", "webhook_deleted_paths", "redo_older"):
                             if job_config.get(key):
                                 retry_async_config[key] = job_config[key]
                         if regenerated_paths and (
@@ -2304,6 +2311,18 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
         with _inflight_lock:
             _inflight_jobs.discard(job_id)
         raise
+
+
+def _previews_since_epoch() -> float | None:
+    """When the previews version was last bumped, as epoch seconds; None when it is not recorded or unreadable."""
+    entry = read_state().get("previews")
+    if entry is None:
+        return None
+    try:
+        since = datetime.fromisoformat(entry.since)
+    except ValueError:
+        return None
+    return (since if since.tzinfo else since.replace(tzinfo=UTC)).timestamp()
 
 
 def _recently_added_since(job, lookback_hours) -> datetime | None:

@@ -3256,6 +3256,36 @@ class TestARetryKeepsWhatTheJobAskedFor:
 
         assert self._dispatches(app, {"webhook_deleted_paths": replaced}) == [(False, replaced)] * 3
 
+    def test_each_retry_of_a_redo_older_job_redoes_the_same_features(self, app, owned_movies, no_retry_wait):
+        from media_preview_generator.web.jobs import get_job_manager
+
+        scopes: list[frozenset[str]] = []
+
+        def failing_dispatch(pairs, **kwargs):
+            from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
+
+            scopes.append(kwargs["config"].redo_older)
+            paths = [item.canonical_path for _, item in pairs]
+            for failed in paths:
+                _notify_file_result(failed, ProcessingResult.FAILED, "not visible on NAS", "NAS CPU 1")
+            return {"completed": 0, "failed": len(paths), "cancelled": False, "outcome": {"failed": len(paths)},
+                    "failed_paths": [], "node_failures": {p: "not visible on NAS" for p in paths}}  # fmt: skip
+
+        from media_preview_generator.web.routes.job_runner import _start_job_async
+
+        overrides = {"webhook_paths": [self.PATH], "redo_older": ["chapter_thumbnails"]}
+        with (
+            app.app_context(),
+            patch(
+                "media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=failing_dispatch
+            ),
+        ):
+            jm = get_job_manager()
+            job = jm.create_job(library_name="Manual: Film (2024).mkv", config=dict(overrides))
+            _start_job_async(job.id, config_overrides={**overrides, "webhook_retry_count": 2})
+
+        assert scopes == [frozenset({"chapter_thumbnails"})] * 3
+
 
 class TestARegenerateRetryRegeneratesOnlyFilesWithoutOutput:
     """Review of the fix above: a Regenerate job's retry also carries the files that were regenerated and only wait on

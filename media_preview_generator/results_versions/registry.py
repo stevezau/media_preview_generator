@@ -16,6 +16,23 @@ LOUDNESS_VERSION = 1
 
 Version = tuple[int, ...]
 
+#: The features whose job option ``redo_older`` is a list of feature keys (the others have their own option).
+REDO_SCOPE_KEYS = ("previews", "chapter_thumbnails")
+
+
+def redo_scope(value: object) -> list[str]:
+    """Clean a job's ``redo_older`` list.
+
+    Args:
+        value: What a request or a saved job config holds.
+
+    Returns:
+        The known feature keys in it, in order and without repeats; empty for anything that is not a list.
+    """
+    if not isinstance(value, list | tuple | set | frozenset):
+        return []
+    return [key for key in REDO_SCOPE_KEYS if key in value]
+
 
 @dataclass(frozen=True)
 class Feature:

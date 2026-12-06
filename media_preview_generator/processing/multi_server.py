@@ -60,9 +60,11 @@ from ..output.journal import (
     describe_source_change,
     outputs_fresh_for_source,
     outputs_have_content,
+    outputs_older,
     write_meta,
 )
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
+from ..results_versions.registry import PREVIEWS_VERSION
 from ..servers.base import LibraryNotYetIndexedError, MediaServer, ServerConfig, ServerType
 from ..servers.ownership import find_library_matches
 from ..servers.plex_scheduled_jobs import (
@@ -2013,6 +2015,21 @@ def _process_canonical_path_previews(
                 )
                 all_fresh = False
                 break
+            if "previews" in getattr(config, "redo_older", ()) and outputs_older(
+                paths,
+                content_addressed=adapter.content_addressed,
+                since_epoch=getattr(config, "redo_previews_since", None),
+                current_version=PREVIEWS_VERSION,
+            ):
+                logger.log(
+                    breadcrumb_level,
+                    "Redoing an older preview: {}. {} made it with an earlier version.",
+                    canonical_path,
+                    server.name,
+                )
+                regenerate = True
+                all_fresh = False
+                break
             fresh_checks.append((server, adapter, item_id, paths))
         if all_fresh:
             if _source_changed():
@@ -2114,8 +2131,8 @@ def _process_canonical_path_previews(
                 frame_count=0,
                 message=fast_message,
             )
-    else:
-        # Regenerate: drop stale ``.meta`` sidecars so a partial failure
+    if regenerate:
+        # Regenerate (asked for, or an older preview being redone): drop stale ``.meta`` sidecars so a partial failure
         # mid-pipeline can't leave a fingerprint that misleads the next
         # short-circuit check. Best-effort.
         for server, adapter, item_id_hint in publishers:
