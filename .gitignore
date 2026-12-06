@@ -56,7 +56,6 @@ docs/superpowers/
 CLAUDE.local.md
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
-.claude/stop-gate.jsonl
 
 # Playwright MCP session artifacts (snapshots, console logs)
 .playwright-mcp/
