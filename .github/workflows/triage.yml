@@ -12,7 +12,8 @@ name: Triage
 # - A comment: no model. Someone other than the owner adds `needs reply`; the owner's comment clears it. The
 #   issue author's comment also clears `waiting response`.
 #   `.github/workflows/stale.yml` closes issues left in `waiting response`.
-# - A closed issue: no model. `needs reply` comes off, since the comment job skips closed issues.
+# - A closed issue: no model. `needs reply` comes off, since the comment job skips closed issues, except those
+#   the stale job closed: a late reply there gets `needs reply` (the issue stays closed).
 #
 # Runs on the maintainer's Claude subscription (secret CLAUDE_CODE_OAUTH_TOKEN, made with `claude setup-token`).
 # Without the secret, new issues only get `needs reply`.
@@ -103,8 +104,10 @@ jobs:
           python3 scripts/issue_context.py schema second > "$RUNNER_TEMP/bot/second.schema"
       - name: Install the Claude Code CLI (no secret in this step)
         if: steps.gather.outputs.model == 'true'
-        # The lockfile pins every package by integrity hash. No dependency's install script runs; only the CLI's
-        # own installer, which fetches nothing (its platform binary is already a locked dependency).
+        # The lockfile pins every package by integrity hash, and that hash is the defence: npm refuses a package
+        # that differs. No dependency's install script runs; only the CLI's own installer, which fetches nothing
+        # (its platform binary is already a locked dependency). This step holding no secret does not isolate the
+        # binary from the next step, which runs it with the secret.
         run: |
           set -euo pipefail
           npm ci --prefix .github/issue-bot --ignore-scripts --no-audit --no-fund
@@ -194,7 +197,8 @@ jobs:
   comment:
     if: >-
       github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
-      github.event.issue.state == 'open' && github.event.comment.user.type != 'Bot'
+      (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
+      github.event.comment.user.type != 'Bot'
     runs-on: ubuntu-latest
     # One run per event kind and issue at a time, so label moves land in order; a queued run reads the labels
     # afresh. At job level, so a skipped run (a bot's comment) never takes the pending slot of a real one.

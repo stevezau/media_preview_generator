@@ -180,6 +180,64 @@ def test_triage_serializes_label_moves_per_job_not_per_workflow():
         assert concurrency["cancel-in-progress"] is False
 
 
+def test_apply_and_comment_can_overlap_so_apply_checks_for_the_authors_reply_itself():
+    # Their groups differ (the event name is in the key) and classify runs for minutes, so a reporter's comment can
+    # land first. The script must then see it rather than add `waiting response` over details already given.
+    script = (ROOT / "scripts" / "issue_bot.py").read_text()
+
+    assert "author_replied=not is_owner and _author_commented(repo, number)" in script
+    assert 'asking = "bug" in labels and bool(missing) and not author_replied' in script
+
+
+COMMENT_GATE = _normalized(
+    """
+    github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+    (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
+    github.event.comment.user.type != 'Bot'
+    """
+)
+
+
+def test_the_comment_job_runs_on_open_issues_and_on_ones_the_stale_job_closed():
+    job = _load("triage.yml")["jobs"]["comment"]
+
+    assert _gate_is_exact(job, COMMENT_GATE)
+    assert not _gate_is_exact({"if": job["if"] + " || true"}, COMMENT_GATE)
+
+
+def _gather_script() -> str:
+    classify = _load("triage.yml")["jobs"]["classify"]
+    return next(step for step in classify["steps"] if step.get("id") == "gather")["run"]
+
+
+def test_the_rate_limits_are_in_the_gather_step():
+    script = _gather_script()
+
+    assert '"$by_author" -le 2' in script
+    assert '"$by_anyone" -le 15' in script
+    assert "elif" in script and "No model." in script
+
+
+def test_both_model_calls_load_no_settings_and_run_in_an_empty_directory():
+    classify = _load("triage.yml")["jobs"]["classify"]
+    steps = [step for step in classify["steps"] if _runs_claude({"steps": [step]})]
+
+    assert len(steps) == 2
+    for step in steps:
+        assert '--setting-sources ""' in step["run"]
+        assert 'cd "$(mktemp -d)"' in step["run"]
+        assert step["run"].index('cd "$(mktemp -d)"') < step["run"].index("--setting-sources")
+
+
+def test_the_model_job_checks_out_without_keeping_credentials():
+    classify = _load("triage.yml")["jobs"]["classify"]
+    checkouts = [step for step in classify["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
+
+    assert checkouts
+    for step in checkouts:
+        assert step["with"]["persist-credentials"] is False
+
+
 def test_the_triage_model_runs_only_when_an_issue_is_opened():
     # The workflow also fires on comments and on close; a model run there would spend the subscription and post
     # a second first reply.
@@ -200,6 +258,7 @@ def test_the_triage_model_has_no_tools_and_no_project_settings():
         assert "--tools=" in words
         assert "--strict-mcp-config" in words
         assert "--setting-sources" in words
+        assert '--setting-sources ""' in invocation
 
 
 def test_the_issue_bot_writes_as_its_app_and_the_job_token_cannot():
