@@ -369,8 +369,9 @@ class TestEndPictureCheck:
                 _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
             checked_before = sorted(audio.compared)
             audio.compared.clear()
-            ctx = _season_ctx(store, e1)
             rec = store.get_file(e1)
+            assert pipeline._detector_due(_season_ctx(store, e1), rec, season_spec()) is False  # held until a redo
+            ctx = _season_ctx(store, e1, redo_older=True)
             assert pipeline._detector_due(ctx, rec, season_spec()) is True
             assert season.season_audio_needs_worker(rec, ctx) is True  # its end picture is unchecked again
             assert _detect_and_store(ctx, rec)
@@ -393,6 +394,8 @@ class TestEndPictureCheck:
                 monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", season.SEASON_AUDIO_ANSWER_VERSION + 1)
             held = _season_ctx(store, e1)
             assert pipeline._answer_from_another_version(held, store.get_file(e1), season_spec()) is False
+            # A normal run holds it: the season's files are the same, only the code is newer.
+            assert pipeline._detector_due(held, store.get_file(e1), season_spec()) is False
             ctx = _season_ctx(store, e1, redo_older=True)
             rec = store.get_file(e1)
             assert pipeline._detector_due(ctx, rec, season_spec()) is True
