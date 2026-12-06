@@ -151,7 +151,7 @@ def _release_entries(release: dict, fetch_bytes: Callable[[str], bytes], require
             _warn(f"{tag}: {asset['name']} is {asset.get('state')!r}, not uploaded yet; left out of this deploy.")
             continue
         if not _trusted_asset(asset):
-            _warn(f"{tag}: {asset['name']} was not uploaded by {sorted(TRUSTED_LOGINS)}; left out of the manifest.")
+            _warn(f"{tag}: {asset['name']} was not uploaded by the owner or CI; left out of the manifest.")
             continue
         data = _verified_bytes(asset, fetch_bytes)
         entries.append(
@@ -199,7 +199,7 @@ def _check_required_release(releases: list[dict], tag: str) -> None:
     if any(release.get("draft") for release in matching):
         raise ManifestError(f"required release {tag} is a draft")
     if not all(_trusted_release(release) for release in matching):
-        raise ManifestError(f"required release {tag} was not created by {sorted(TRUSTED_LOGINS)}")
+        raise ManifestError(f"required release {tag} was not created by the owner or CI")
 
 
 def build_manifest(
@@ -232,7 +232,7 @@ def build_manifest(
         if release.get("draft") or not PLUGIN_TAG.fullmatch(release.get("tag_name") or ""):
             continue
         if not _trusted_release(release):
-            _warn(f"{release['tag_name']} was not created by {sorted(TRUSTED_LOGINS)}; left out of the manifest.")
+            _warn(f"{release['tag_name']} was not created by the owner or CI; left out of the manifest.")
             continue
         entries = _release_entries(release, fetch_bytes, required=release["tag_name"] == require_tag)
         if entries:
