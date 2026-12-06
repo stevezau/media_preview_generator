@@ -39,6 +39,23 @@ ROLE_WORDS: tuple[str, ...] = (
     "regie", "drehbuch", "kamera", "schnitt", "musik", "produzent", "darsteller",
     "regia", "sceneggiatura", "fotografia", "prodotto", "realizacao", "argumento", "producao", "com as vozes",
     "un film di", "un film de", "ein film von", "una pelicula de", "um filme de", "een film van",
+    "translation", "translated by", "subtitles", "subtitled by", "dubbing", "dubbing director", "voice director",
+    # Polish, Czech and Slovak, Croatian and Serbian
+    "rezyseria", "zdjecia", "scenariusz", "montaz", "muzyka", "obsada", "w rolach", "scenografia", "kostiumy",
+    "charakteryzacja", "dzwiek", "kierownik produkcji", "operator kamery", "wersja polska", "dialogi",
+    "rezie", "scenar", "strih", "hudba", "hraji", "produkce", "vyprava", "kostymy", "zvuk", "dramaturgie",
+    "ceska verze", "preklad", "dialogy", "vedouci vyroby", "rezia", "slovenska verzia",
+    "rezija", "scenarij", "glazba", "montaza", "uloge", "prijevod",
+    # Swedish, Danish, Norwegian, Finnish, Dutch
+    "regi", "manus", "klippning", "i rollerna", "scenografi", "oversattning", "regissor",
+    "instruktor", "instruktør", "manuskript", "medvirkende", "klipper",
+    "ohjaus", "kasikirjoitus", "kuvaus", "leikkaus", "musiikki", "tuottaja", "rooleissa", "lavastus", "suomennos",
+    "muziek", "vertaling", "ondertiteling",
+    # Turkish, Hungarian, Romanian, Indonesian
+    "yonetmen", "senaryo", "goruntu yonetmeni", "kurgu", "oyuncular", "yapimci", "ceviri",
+    "rendezo", "forgatokonyv", "vago", "szereplok", "forditas", "magyar szoveg",
+    "scenariul", "imaginea", "montaj", "producator", "distributia",
+    "sutradara", "penulis skenario", "produser", "pemeran", "penata musik",
 )  # fmt: skip
 # Roles in Japanese, Chinese (simplified and traditional) and Korean. These scripts run a role into the name beside
 # it with no space ("脚本金日一士"), so a role matches anywhere in a line. Two characters or more: one ("歌", "音")
@@ -50,6 +67,7 @@ CJK_ROLE_WORDS: tuple[str, ...] = (
     "导演", "導演", "编剧", "編劇", "制片", "製片", "监制", "監製", "摄影", "攝影", "剪辑", "剪輯", "美术", "主演",
     "出品", "作词", "演唱", "配音", "原著", "策划", "策劃", "统筹", "統籌", "灯光", "燈光", "录音", "后期", "後期",
     "감독", "연출", "극본", "각본", "제작", "프로듀서", "촬영", "편집", "음악", "미술", "조명", "출연", "원작", "기획",
+    "キャスト", "スタッフ", "声優", "エンディングテーマ", "オープニングテーマ", "演员", "演員", "配音演员", "출연진", "스태프",
 )  # fmt: skip
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 # A word at least this long also matches with one letter misread (the detector reads "DIRECCIÓN" as "DIREGCIÓN" and

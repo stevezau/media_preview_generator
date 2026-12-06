@@ -54,11 +54,30 @@ class TestRuns:
     def test_dark_empty_frames_never_break_a_run_but_bright_ones_do(self):
         bridged = [dark(0, 1), dark(10, 1), dark(20, 1), dark(30), dark(40), dark(50, 1), dark(60, 1)]
         assert rule_j.credit_runs(bridged) == [(0, 6)]
-        broken = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), dark(40), dark(50, 1), dark(60, 1)]
+        broken = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), dark(40), dark(50, 1), dark(60, 1), bright(90)]
         assert rule_j.credit_runs(broken) == [(0, 2)]  # 50–60 s is only 10 s long
 
+    def test_a_short_run_to_the_end_of_the_rows_is_kept(self):
+        # Teen Wolf: a 13 s roll in the episode's last seconds, then the file ends.
+        rows = [bright(0), bright(20), dark(30, 2), dark(35, 5), dark(43, 1)]
+        assert rule_j.credit_runs(rows) == [(2, 4)]
+        assert rule_j.credit_runs([*rows, bright(80)]) == []  # a scene follows: 13 s is too short
+        assert rule_j.credit_runs([bright(0), dark(30, 2), dark(35, 1)]) == []  # 5 s is too short anywhere
+        # One Piece: a full roll, then a 13 s card at the end. The roll stays the last run.
+        roll = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), bright(60)]
+        assert rule_j.credit_runs([*roll, dark(70, 2), dark(75, 5), dark(83, 1)]) == [(0, 2)]
+
     def test_an_empty_frame_at_luma_30_is_bright_and_breaks_a_run(self):
-        rows = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30, 0, 30.0), dark(40), dark(50, 1), dark(60, 1)]
+        rows = [
+            dark(0, 1),
+            dark(10, 1),
+            dark(20, 1),
+            bright(30, 0, 30.0),
+            dark(40),
+            dark(50, 1),
+            dark(60, 1),
+            bright(90),
+        ]
         assert rule_j.credit_runs(rows) == [(0, 2)]
 
     def test_a_lit_frame_at_the_same_time_as_the_runs_last_credit_frame_ends_the_dark_bridge(self):
@@ -70,7 +89,7 @@ class TestRuns:
 
     @pytest.mark.parametrize(("length", "kept"), [(14.9, False), (15.0, True)])
     def test_runs_shorter_than_15_s_are_dropped(self, length, kept):
-        rows = [dark(100, 1), dark(100 + length, 1)]
+        rows = [dark(100, 1), dark(100 + length, 1), bright(150)]
         assert rule_j.credit_runs(rows) == ([(0, 1)] if kept else [])
 
 
@@ -1167,6 +1186,10 @@ def _rows(raw: list) -> list[tuple[float, int, float]]:
 # same way -- closer to the truth -- and no other file moves. The fixture keeps
 # the prototype's numbers as they were, so both sides are pinned here; ``tools/markers_eval/credits_fixture.py``
 # repeats the id list for its rebuild guard and the two have to agree.
+# Files the prototype had no answer for that a short run to the end of the rows (``end_run_s``) answers: id -> error.
+# movie-15's 30 s roll shows text only in its last 8 s at 320 px; late beats none.
+END_RUN_ANSWERS = {"movie-15": 19.755}
+
 PORT_DIVERGENCES = {
     # id:        prototype, port,     why
     "movie-03": (71.717, 5.55),  # the step crossed 65 s of dark empties, past the 24 s join: the roll's first card kept
@@ -1224,7 +1247,7 @@ class TestEightyFiles:
             if abs(error) > 30:
                 tally["early" if error < 0 else "late"] += 1
         assert len(_fixture()["items"]) == 80
-        assert (tally["within_10s"], tally["early"], tally["late"], tally["none"]) == (65, 1, 7, 4)
+        assert (tally["within_10s"], tally["early"], tally["late"], tally["none"]) == (65, 1, 7, 3)
 
     def test_every_divergence_from_the_prototype_is_closer_to_the_truth(self):
         # The one property that separates this from tuning against a fixture: no file was traded away for another.
@@ -1241,11 +1264,15 @@ class TestEightyFiles:
                 assert expected == pytest.approx(prototype, abs=0.0015), item["id"]
                 assert start is not None and (start - item["truth_s"]) == pytest.approx(port, abs=0.0015), item["id"]
                 seen.add(item["id"])
+            elif item["id"] in END_RUN_ANSWERS:
+                assert expected is None and start is not None, item["id"]
+                assert start - item["truth_s"] == pytest.approx(END_RUN_ANSWERS[item["id"]], abs=0.0015), item["id"]
+                seen.add(item["id"])
             elif expected is None:
                 assert start is None, item["id"]
             else:
                 assert start is not None and abs((start - item["truth_s"]) - expected) <= 0.0015, item["id"]
-        assert seen == set(PORT_DIVERGENCES)
+        assert seen == set(PORT_DIVERGENCES) | set(END_RUN_ANSWERS)
 
     def test_the_anchor_walks_on_exactly_these_files_and_lands_here(self):
         walked = {}
@@ -2199,3 +2226,11 @@ class TestStretches:
 
     def test_no_text_is_no_stretch(self) -> None:
         assert rule_j.stretches([bright(t) for t in range(0, 30, 2)], scene_min_s=12.0) == []
+
+
+def test_only_a_short_run_at_the_end_is_flagged_for_the_larger_reading() -> None:
+    short = [bright(0), bright(20), dark(30, 2), dark(35, 5), dark(43, 1)]
+    assert rule_j.short_end_run_only(short)
+    long = [dark(0, 1), dark(10, 1), dark(20, 1), bright(30), bright(40)]
+    assert not rule_j.short_end_run_only(long)
+    assert not rule_j.short_end_run_only([bright(0), bright(10)])

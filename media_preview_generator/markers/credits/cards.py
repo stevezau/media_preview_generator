@@ -53,6 +53,9 @@ ROLL_NAME_LINES = 8
 # Letters and full stops in turn, at least twice: "p.g.a.", "U.S.", "D.C." (an ellipsis, "KIDNAPPED...DAILY.", isn't).
 _INITIALISM = re.compile(r"^(?:[^\W\d_]{1,2}\.){2,}$")
 _CLOSERS = "\"'”’»)]"
+# Words a credit line ends in with a full stop that ends no sentence: a name's suffix ("N. OWEN TAYLOR, JR.") and a
+# company's ("PARADISE FX, INC.").
+NAME_SUFFIXES: frozenset[str] = frozenset({"jr.", "sr.", "inc.", "ltd.", "co.", "corp.", "bros.", "llc.", "plc."})
 
 
 @dataclass(frozen=True)
@@ -139,7 +142,9 @@ def is_prose(lines: Sequence[str]) -> bool:
         sentence += len(tokens)
         sentence_lines += 1
         if tokens and _ends_a_sentence(tokens[-1]):
-            if sentence >= SENTENCE_WORDS and sentence >= SENTENCE_WORDS_PER_LINE * sentence_lines:
+            # A list line ending in a name's suffix ends the lines counted so far, and no sentence.
+            suffix = tokens[-1].rstrip(_CLOSERS).lower() in NAME_SUFFIXES
+            if not suffix and sentence >= SENTENCE_WORDS and sentence >= SENTENCE_WORDS_PER_LINE * sentence_lines:
                 return True
             sentence = sentence_lines = 0
         words = _WORD.findall(line)
