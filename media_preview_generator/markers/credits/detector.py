@@ -644,10 +644,12 @@ def _is_story(lines: list[str]) -> bool:
 
 
 def _starts_section(lines: list[str]) -> bool:
-    """Whether a card can start a server's section: a credit card holding a role, a billing card, or characters beside
-    their actors. Names alone, a title or a dedication ("EN MEMORIA DE") come before credits as often as on them."""
+    """Whether a card can start a server's section: a credit card holding a role, a billing card, characters beside
+    their actors, or a roll of names (Society of the Snow's cast, character and actor read as one line). A few names, a
+    title or a dedication ("EN MEMORIA DE", however many names it lists) come before credits as often as on them."""
     is_role_card = cards.card_kind(lines) is cards.CardKind.CREDIT and credit_words.has_role(lines)
-    return is_role_card or cards.is_billing(lines) or credit_words.is_cast_list(lines)
+    is_roll = cards.is_roll(lines) and not credit_words.is_dedication(lines)
+    return is_role_card or is_roll or cards.is_billing(lines) or credit_words.is_cast_list(lines)
 
 
 def _title_card(

@@ -906,3 +906,20 @@ class TestServerSections:
         )  # fmt: skip
 
         assert len(result.sections) == 2 and 729.0 <= result.sections[1].start_s <= 733.0
+
+
+ROLL_OF_NAMES = ["Eduardo Strauch RAFAEL FEDERMAN", "VALENTINO ALONSO", "TOMÁS WOLF", "AGUSTIN DELLA CORTE",
+                 "ESTEBAN BIGLIARDI", "MATÍAS RECALT", "ENZO VOGRINCIC", "AGUSTÍN PARDELLA", "SOFÍA LARA",
+                 "CAMILA GIANNOTTI"]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("lines", "starts"),
+    [
+        (ROLL_OF_NAMES, True),  # Society of the Snow's cast: a roll of names
+        (["EN MEMORIA DE", *ROLL_OF_NAMES], False),  # a dedication, however many names it lists
+    ],
+)
+def test_a_roll_of_names_can_start_a_servers_section(lines: list[str], starts: bool) -> None:
+    assert detector.cards.is_roll(ROLL_OF_NAMES)
+    assert detector._starts_section(lines) is starts

@@ -197,6 +197,12 @@ def is_billing(lines: Sequence[str]) -> bool:
     )
 
 
+def is_roll(lines: Sequence[str]) -> bool:
+    """Whether a card is a roll of names: ``ROLL_NAME_LINES`` or more name lines, and most of its lines."""
+    names = credit_words.name_lines(lines)
+    return names >= ROLL_NAME_LINES and 2 * names > len(lines)
+
+
 def card_kind(lines: Sequence[str]) -> CardKind:
     """What a card is by its words: a roll (``ROLL_NAME_LINES``) first, then prose (an epilogue's sentences), then a
     credit (a role on it, or two or more name lines), else something else (a title, a logo, a document: ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign:
@@ -209,7 +215,7 @@ def card_kind(lines: Sequence[str]) -> CardKind:
         The card's kind.
     """
     names = credit_words.name_lines(lines)
-    if names >= ROLL_NAME_LINES and 2 * names > len(lines):
+    if is_roll(lines):
         return CardKind.CREDIT
     if is_prose(lines):
         return CardKind.PROSE
