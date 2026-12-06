@@ -1,7 +1,7 @@
 name: Build PR Docker Image
 
 on:
-  # zizmor: ignore[dangerous-triggers] needs write access to push the PR image; the build-docker label gate below means a maintainer reviews the diff first
+  # zizmor: ignore[dangerous-triggers] needs a write token to push the PR image; the build job removes the build-docker label before it checks anything out, so every build needs a maintainer to label the exact head they reviewed
   pull_request_target:
     types: [labeled, synchronize, reopened]
     branches: [main, dev]
@@ -36,6 +36,22 @@ jobs:
       packages: write
       pull-requests: write
     steps:
+      # First, before any PR code is fetched: a later push to the PR finds no label and builds nothing until a
+      # maintainer labels the new head. The label's own event carries the head SHA that was reviewed.
+      - name: Consume the build-docker label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          code="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$REPO/issues/$PR_NUMBER/labels/build-docker")"
+          if [[ "$code" != "200" && "$code" != "404" ]]; then
+            echo "::error::Couldn't remove the build-docker label from #$PR_NUMBER (HTTP $code), so nothing was built."
+            exit 1
+          fi
+
       - name: Checkout PR head
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +61,7 @@ jobs:
           fetch-depth: 0  # Full history for setuptools-scm versioning
           # checkout v7 refuses fork code under pull_request_target without this; the build-docker label gate above is
           # the maintainer review that makes it safe.
-          # zizmor: ignore[unsafe-checkout] the build-docker label gate is the maintainer review of this code
+          # zizmor: ignore[unsafe-checkout] the head SHA is the one the maintainer labelled: the label is removed before this checkout, so a later push is not built until it is labelled again
           allow-unsafe-pr-checkout: true
           persist-credentials: false
 

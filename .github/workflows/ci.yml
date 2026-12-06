@@ -53,7 +53,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           python-version: "3.12"
           # Pip cache keyed on this lint job's only dep (ruff). cache-hits
@@ -97,7 +97,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           python-version: "3.12"
           cache: pip
@@ -131,7 +131,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           python-version: "3.12"
           # Pip cache keyed on pyproject.toml — invalidated whenever a
@@ -140,7 +140,7 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Set up Ruby (tests/test_docs_site.py builds the Jekyll site)
-        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
+        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           working-directory: docs
           bundler-cache: true
@@ -209,7 +209,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           python-version: "3.12"
           cache: pip
@@ -273,7 +273,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           python-version: "3.12"
           cache: pip
@@ -318,7 +318,7 @@ jobs:
         run: pip install -e ".[test]"
 
       - name: Cache Playwright browsers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
@@ -408,7 +408,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job, publishes nothing and the publish jobs restore no cache
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           python-version: "3.12"
           cache: pip
@@ -556,9 +556,8 @@ jobs:
           build-args: |
             GIT_BRANCH=pr-${{ github.event.pull_request.number }}
             GIT_SHA=${{ github.sha }}
-          # Reads the arm64 layers dev's `build` job saved (a PR into dev may read its base branch's cache) and
-          # writes none: every PR's full arm64 layers would crowd those publishing caches out of the repo's 10 GB.
-          cache-from: type=gha,scope=linux/arm64
+          # Reads the arm64 layers the `build` job saved to Docker Hub (a public pull, no login) and writes none.
+          cache-from: type=registry,ref=${{ env.DOCKER_IMAGE }}:buildcache-arm64
 
       - name: The image is linux/arm64
         run: |
@@ -771,6 +770,7 @@ jobs:
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && github.actor == github.repository_owner
+      && github.triggering_actor == github.repository_owner
     outputs:
       head_branch: ${{ steps.ctx.outputs.head_branch }}
       head_sha: ${{ steps.ctx.outputs.head_sha }}
@@ -899,8 +899,10 @@ jobs:
             DOCKER_IMAGE_NAME=${{ steps.image.outputs.name }}
             SETUPTOOLS_SCM_PRETEND_VERSION=${{ steps.pkgver.outputs.version }}
           outputs: type=image,name=${{ steps.image.outputs.name }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ matrix.platform }}
-          cache-to: type=gha,scope=${{ matrix.platform }},mode=max
+          # A registry cache, not the Actions cache: any run on dev (a write token's merge included) can write the
+          # Actions cache, and the next publish would read it. Only this owner-gated job holds the Docker Hub login.
+          cache-from: type=registry,ref=${{ env.DOCKER_IMAGE }}:buildcache-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }}
+          cache-to: type=registry,ref=${{ env.DOCKER_IMAGE }}:buildcache-${{ matrix.platform == 'linux/amd64' && 'amd64' || 'arm64' }},mode=max
 
       - name: Export digest
         run: |
@@ -971,21 +973,21 @@ jobs:
             $(printf '${{ env.DOCKER_IMAGE }}@sha256:%s ' *)
 
   owner-pushes-only:
-    # A push to dev or a release tag, or a manual run, by anyone but the owner publishes nothing (see `context`).
-    # Fail, so the owner gets the failure email and can look at what landed.
+    # A push, tag or manual run by anyone but the owner publishes nothing (see `context`). Fail, so the owner gets the
+    # failure email and can look at what landed. A re-run keeps the original actor, so the re-runner counts too.
     if: >-
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-      && github.actor != github.repository_owner
+      && (github.actor != github.repository_owner || github.triggering_actor != github.repository_owner)
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
     steps:
       - name: Fail loudly
         env:
-          ACTOR: ${{ github.actor }}
+          ACTOR: ${{ github.triggering_actor }}
           REF: ${{ github.ref }}
         run: |
-          echo "::error::$ACTOR triggered CI on $REF. Only the repository owner's pushes publish an image, so nothing was published. Check what landed."
+          echo "::error::$ACTOR started this workflow on $REF. Only the repository owner publishes, so nothing was published. Check what landed."
           exit 1
 
   update-dockerhub-description:

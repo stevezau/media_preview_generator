@@ -44,7 +44,9 @@ permissions: {}
 jobs:
   deploy:
     # Only the owner deploys Pages, including when jellyfin-plugin.yml calls this workflow.
-    if: github.actor == github.repository_owner
+    if: >-
+      github.actor == github.repository_owner
+      && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -74,11 +76,16 @@ jobs:
           python-version: "3.12"
 
       - name: Setup Ruby
-        # Ruby version from docs/.ruby-version; gems from docs/Gemfile.lock, cached.
+        # Ruby version from docs/.ruby-version. No bundler cache: a non-owner run on dev could write it and this
+        # job deploys the public site, so the gems install fresh from docs/Gemfile.lock.
         uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           working-directory: docs
-          bundler-cache: true
+          bundler-cache: false
+
+      - name: Install gems
+        working-directory: docs
+        run: bundle install --jobs 4 --retry 3
 
       - name: Build site
         working-directory: docs
@@ -129,3 +136,21 @@ jobs:
             echo "- Site: $PAGE_URL"
             echo "- Jellyfin manifest: $count version(s) from the plugin-v* releases, newest $newest"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  owner-pushes-only:
+    # A push, tag or manual run by anyone but the owner publishes nothing (see `deploy`). Fail, so the owner gets the
+    # failure email and can look at what landed. A re-run keeps the original actor, so the re-runner counts too.
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && (github.actor != github.repository_owner || github.triggering_actor != github.repository_owner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Fail loudly
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::$ACTOR started this workflow on $REF. Only the repository owner publishes, so nothing was published. Check what landed."
+          exit 1

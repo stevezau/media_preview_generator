@@ -53,20 +53,3 @@ updates:
       docker-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
-
-  # The Claude Code CLI the issue bot runs, pinned by its lockfile.
-  - package-ecosystem: npm
-    directory: /.github/issue-bot
-    target-branch: dev
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 2
-    cooldown:
-      default-days: 7
-    commit-message:
-      prefix: "chore(deps)"
-    groups:
-      issue-bot-minor-patch:
-        patterns: ["*"]
-        update-types: ["minor", "patch"]

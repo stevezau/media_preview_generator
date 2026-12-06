@@ -28,7 +28,9 @@ jobs:
   resolve:
     name: Resolve and check the version
     # Only the owner publishes: build, publish, the Windows and macOS builds and the release all need this job.
-    if: github.actor == github.repository_owner
+    if: >-
+      github.actor == github.repository_owner
+      && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.ver.outputs.tag }}
@@ -416,3 +418,21 @@ jobs:
             echo "- Release: https://github.com/$REPOSITORY/releases/tag/$TAG (not marked latest)"
             echo "- Assets: \`PlexDbNode-windows.zip\`, \`PlexDbNode-macos.tar.gz\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  owner-pushes-only:
+    # A push, tag or manual run by anyone but the owner publishes nothing (see `resolve`). Fail, so the owner gets the
+    # failure email and can look at what landed. A re-run keeps the original actor, so the re-runner counts too.
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && (github.actor != github.repository_owner || github.triggering_actor != github.repository_owner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Fail loudly
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::$ACTOR started this workflow on $REF. Only the repository owner publishes, so nothing was published. Check what landed."
+          exit 1
