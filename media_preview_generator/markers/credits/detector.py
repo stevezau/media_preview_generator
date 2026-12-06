@@ -74,9 +74,9 @@ if TYPE_CHECKING:
 # first credit card. Every file whose answer is not locked is read once more at version 10, whoever decided it.
 # Version 11 joins sections whose gap reads as more credits (:func:`_bridged`: small or faint credits the 320x180 decode
 # misses) and reads a card of mostly names as a credit card (``cards.ROLL_NAME_LINES``); every file is read once more.
-# Version 12 reads credit cards in more languages and between bullets, follows a roll past where the 320x180 decode
-# lost it, starts at the file's own title card, and reads the end of each episode of a file holding several
-# (:func:`decide.episode_parts`); every file is read once more.
+# Version 12 reads the end of each episode of a file holding several (:func:`decide.episode_parts`). It also covers
+# the reader changes made at version 11 without a bump: credit cards in more languages and between bullets, a roll
+# followed past where the 320x180 decode lost it, a start at the file's own title card. Every file is read once more.
 CREDITS_TEXT_VERSION = 12
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
@@ -159,9 +159,11 @@ SERVER_PART_MIN_S = 5.0
 # director's card between an epilogue and a dedication) shows for a few seconds.
 SERVER_SECTION_STEP_S = 3.0
 SERVER_SECTION_MAX_READS = 20
-# An episode's edge in a file holding several (:func:`decide.part_edges_ms`) is read every this many seconds, however
-# long: no server says where in it the staff cards are, and each shows for 2 to 4 s.
+# An episode's edge in a file holding several (:func:`decide.part_edges_ms`) is read every this many seconds, at most
+# EDGE_MAX_READS times (a read takes about 1 s, inside SERVER_SECTIONS_TIMEOUT_S): no server says where in it the staff
+# cards are, and each shows for 2 to 4 s.
 EDGE_STEP_S = 2.0
+EDGE_MAX_READS = 50
 # A proven server section starts at its first credit card: the frames between the server's start and the first card
 # read are halved this many times to find it.
 SERVER_START_HALVINGS = 3
@@ -374,6 +376,8 @@ def find_credits(
         server_sections_s: The servers' own credits sections (start, end or None for the file's end), in seconds; the
             ones the answer's sections don't cover are read and kept when their words prove them credits
             (:func:`_proven_server_sections`), the answer's only sections when the tail held no roll. Empty for none.
+            An episode file holding several episodes (:func:`decide.episode_parts`) has the end of each but the last
+            read the same way, each with a time limit of its own.
         original_title: A film's title in its original language, as its server gives it; its end title card may read it
             instead of the name the file carries (:func:`credit_words.title_keys_of`). None for none.
 
@@ -424,8 +428,9 @@ def find_credits(
                 break
     if read_text is None:
         return found
+    own_titles = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
     # A show puts its own title on screen mid-episode as often as at its end: only a film's title card is credits.
-    titles = frozenset() if is_episode else credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
+    titles = frozenset() if is_episode else own_titles
     # A file holding several episodes ends each but the last with credits of its own, around where it ends: each such
     # edge is read like a server's section, and kept only where credit words prove it.
     edges_s = (
@@ -435,11 +440,14 @@ def find_credits(
                                     earliest_start_s=earliest_start_s, titles=titles, edges_s=edges_s)  # fmt: skip
 
     def check(found: CreditsTextResult) -> CreditsTextResult:
-        # The edges have a time limit of their own: the servers' sections may use all of theirs.
-        return sections_of(sections_of(found, server_sections_s=server_sections_s), server_sections_s=edges_s)
+        checked = sections_of(found, server_sections_s=server_sections_s)
+        # Each edge has a time limit of its own, and one running out leaves the servers' sections read.
+        for edge in edges_s:
+            unread = checked.server_sections_unread
+            checked = dataclasses.replace(sections_of(checked, server_sections_s=[edge]), server_sections_unread=unread)
+        return checked
 
     # Right before its credits, a show's logo card is the ending's as much as a film's title card is.
-    own_titles = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
 
     def finish(found: CreditsTextResult) -> CreditsTextResult:
         return _read_on(path, check(found), decode=decode, read_text=read_text, show=show, picture_end=picture_end,
@@ -603,8 +611,11 @@ def _proven_server_sections(
     first role, billing or cast-list card (:func:`_first_card_s`) to a step past its last card
     (:func:`_last_card_end_s`), or to the server's end when it runs into an answer section. A part going on from an
     answer section joins it when most of its frames are credit cards (a cast list of names beside characters holds no
-    role). A part nothing proves keeps only the file's own title card (:func:`_title_card`). Every read shares ``SERVER_SECTIONS_TIMEOUT_S``; running past it keeps what was proven and flags the result
-    ``server_sections_unread``. With no roll, the proven sections are the answer, its start the first's.
+    role). A part nothing proves keeps only the file's own title card (:func:`_title_card`). An episode's edge in
+    ``edges_s`` is read every ``EDGE_STEP_S`` (at most ``EDGE_MAX_READS`` frames) before the earliest start too, and
+    ends a step past its last card. Every read shares ``SERVER_SECTIONS_TIMEOUT_S``; running past it keeps what was
+    proven and flags the result ``server_sections_unread``. With no roll, the proven sections are the answer, its start
+    the first's.
 
     Args:
         path: The media file.
@@ -660,7 +671,7 @@ def _proven_server_sections(
                 reads = int(min(SERVER_SECTION_MAX_READS,
                                 max(SERVER_SECTION_READS, (piece_stop_s - piece_s) // SERVER_SECTION_STEP_S)))  # fmt: skip
                 if is_edge:
-                    reads = max(SERVER_SECTION_READS, int((piece_stop_s - piece_s) // EDGE_STEP_S))
+                    reads = min(EDGE_MAX_READS, max(SERVER_SECTION_READS, int((piece_stop_s - piece_s) // EDGE_STEP_S)))
                 step_s = (piece_stop_s - piece_s) / (reads + 1)
                 picks = [piece_s + step_s * (k + 1) for k in range(reads)]
                 piece_end_s = None if end_s is None and piece_stop_s >= stop_s else piece_stop_s
@@ -686,9 +697,12 @@ def _proven_server_sections(
                 else:
                     card_s = _first_card_s(piece_s, picks, read, _starts_section)
                 if is_edge:
-                    # An edge is no server's section: nothing but its cards says where it ends.
+                    # An edge is no server's section: nothing but its cards says where it ends, and with no card
+                    # read in it nothing does.
                     cards_at = [at_s for at_s in picks if _is_card(read(at_s))]
-                    piece_end_s = cards_at[-1] + step_s if cards_at else piece_end_s
+                    if not cards_at:
+                        continue
+                    piece_end_s = cards_at[-1] + step_s
                 elif piece_end_s is not None and not runs_into_answer:
                     piece_end_s = _last_card_end_s(piece_end_s, picks, step_s, read)
                 added.append(Section(card_s, piece_end_s, proof.words))

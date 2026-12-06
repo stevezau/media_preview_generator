@@ -648,6 +648,32 @@ class TestServerSections:
         assert 420.0 <= result.sections[0].end_s <= 425.0
         assert result.start_s == 760.0
 
+    def test_an_edge_proven_without_a_card_read_is_left_out(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cast = ["Russian Soldier", "JORG ELLMER", "Agent 47", "RUPERT FRIEND"]
+        fake = Fake(video_of(), spoken((380, 440, cast)))
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        monkeypatch.setattr(detector, "_is_card", lambda lines: False)
+        found = CreditsTextResult(760.0, None, (), (), (), sections=(detector.Section(760.0, None, ("cast",)),))
+        edges = [(380.0, 440.0)]
+        result = detector._proven_server_sections(
+            "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=600.0, edges_s=edges,
+        )  # fmt: skip
+
+        assert [s.start_s for s in result.sections] == [760.0]
+
+    def test_a_long_edge_is_read_at_most_edge_max_reads_times(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        fake = Fake(video_of(), spoken())
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(760.0, None, (), (), (), sections=(detector.Section(760.0, None, ("cast",)),))
+        edges = [(300.0, 600.0)]
+        detector._proven_server_sections(
+            "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=700.0, edges_s=edges,
+        )  # fmt: skip
+
+        assert 0 < len(set(fake.reads)) <= detector.EDGE_MAX_READS
+
     def test_a_section_before_the_earliest_start_away_from_an_edge_is_cut(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
