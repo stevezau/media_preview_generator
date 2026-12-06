@@ -101,6 +101,22 @@ class TestInfoIconRule:
         expect(authed_page.locator("#globalInfoTitle")).to_have_text("Loudness analysis priority")
         expect(authed_page.locator("#globalInfoBody")).to_contain_text("about 10%")
 
+    def test_the_routing_rules_icon_says_when_rules_apply_and_where_waits_show(
+        self, authed_page: Page, app_url: str
+    ) -> None:
+        _open(authed_page, app_url, "/settings")
+        icon = authed_page.locator("#routing-rules .info-icon")
+        expect(icon).to_have_attribute(
+            "data-bs-original-title",
+            "Send files a CPU handles badly to a GPU worker. Click for more.",
+        )
+        icon.click()
+        expect(authed_page.locator("#globalInfoModal")).to_be_visible(timeout=5000)
+        expect(authed_page.locator("#globalInfoTitle")).to_have_text("Routing rules")
+        body = authed_page.locator("#globalInfoBody")
+        expect(body).to_contain_text("only change anything when you have both GPU and CPU workers making previews")
+        expect(body).to_contain_text("the job card shows how many and why")
+
     def test_a_hover_only_icon_opens_nothing(self, authed_page: Page, app_url: str) -> None:
         _open(authed_page, app_url, "/settings")
         icon = authed_page.locator('label[for="frameReuseEnabled"] .info-icon')

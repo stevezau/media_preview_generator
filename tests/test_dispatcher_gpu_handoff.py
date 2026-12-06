@@ -709,7 +709,7 @@ class TestClaimCost:
 
         intel._pending_removal = True
         assert dispatcher._claim_worker(tracker, []) is None  # within GPU_WAIT_RECHECK_S of the last sweep
-        tracker.all_waiting_at -= GPU_WAIT_RECHECK_S
+        tracker.all_waiting[False].at -= GPU_WAIT_RECHECK_S
         worker, item = dispatcher._claim_worker(tracker, [])
 
         assert (worker, item.canonical_path) == (pool.workers[0], "/m/a.mkv")  # the Quadro, for its CPU rerun

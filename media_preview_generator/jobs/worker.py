@@ -2154,6 +2154,7 @@ class WorkerPool:
         kind: str = "previews",
         exclude_nodes: Collection[str] = (),
         exclude_gpus: Collection[str] = (),
+        gpu_only: bool = False,
     ) -> Optional["Worker"]:
         """Find an available worker.
 
@@ -2171,6 +2172,7 @@ class WorkerPool:
                 (:meth:`mark_node_suspect`) are skipped too.
             exclude_gpus: GPUs (``group_resource``) that couldn't run the item. When given, only a worker on another
                 GPU is found: the CPU waits until no other GPU runs the kind (:meth:`runs_kind_on_other_gpu`).
+            gpu_only: Only a GPU worker, for a file a routing rule sends to a GPU (``jobs.routing``).
 
         Returns:
             An available worker matching criteria, GPU workers before CPU workers, or None
@@ -2185,6 +2187,8 @@ class WorkerPool:
                 if node_id is not None and (node_id in exclude_nodes or self._is_suspect(node_id, now)):
                     continue
                 if exclude_gpus and (worker.worker_type != "GPU" or worker.group_resource in exclude_gpus):
+                    continue
+                if gpu_only and worker.worker_type != "GPU":
                     continue
                 if worker.is_available() and self._worker_supports_kind(worker, kind):
                     if claim:
