@@ -1,0 +1,71 @@
+"""The current results version of each feature.
+
+A developer bumps a version here (or at its owner, for Intro & Credits) when a change makes finished results better
+enough that a user may want them redone. Nothing else in the app redoes a finished file for a version reason.
+
+The module top level imports nothing heavy so the owners of a version can import its constant.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+PREVIEWS_VERSION = 1
+CHAPTER_THUMBNAILS_VERSION = 1
+LOUDNESS_VERSION = 1
+
+Version = tuple[int, ...]
+
+
+@dataclass(frozen=True)
+class Feature:
+    """A feature whose finished results can be older than the app's code.
+
+    Attributes:
+        key: Its name in settings and in the API.
+        label: Its name as a user reads it.
+        improvement: What the latest bump improves, as a sentence fragment without a final period (card text).
+        baseline: The version at which ``improvement`` may be empty; None when it may never be empty.
+    """
+
+    key: str
+    label: str
+    improvement: str
+    baseline: Version | None
+
+
+FEATURES: dict[str, Feature] = {
+    feature.key: feature
+    for feature in (
+        Feature("previews", "Previews", "", (1,)),
+        Feature("chapter_thumbnails", "Chapter thumbnails", "", (1,)),
+        Feature("intro_credits", "Intro & Credits", "better credits detection", None),
+        Feature("loudness", "Loudness analysis", "", (1,)),
+    )
+}
+
+
+def current_version(key: str) -> Version:
+    """Return a feature's version in this build.
+
+    Args:
+        key: A key of :data:`FEATURES`.
+
+    Returns:
+        Its version, one number per part that can be bumped on its own.
+
+    Raises:
+        KeyError: When ``key`` is not a feature.
+    """
+    if key == "previews":
+        return (PREVIEWS_VERSION,)
+    if key == "chapter_thumbnails":
+        return (CHAPTER_THUMBNAILS_VERSION,)
+    if key == "loudness":
+        return (LOUDNESS_VERSION,)
+    if key == "intro_credits":
+        from ..markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
+        from ..markers.credits.detector import CREDITS_TEXT_VERSION
+
+        return (CREDITS_TEXT_VERSION, SEASON_AUDIO_ANSWER_VERSION)
+    raise KeyError(key)

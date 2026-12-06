@@ -810,6 +810,13 @@ def create_app(config_dir: str | None = None) -> Flask:
 
     run_migrations(sm)
 
+    try:
+        from ..results_versions.state import sync_versions
+
+        sync_versions()
+    except Exception as exc:
+        logger.warning("Couldn't record the results versions: {}", exc)
+
     # Create the SocketIO log broadcaster so the live /logs page can stream
     # log messages in real time.  Must be registered before setup_logging().
     from ..logging_config import (
