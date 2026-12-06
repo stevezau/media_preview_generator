@@ -13,7 +13,7 @@ surface from the findings files, then a lost-facts pass and a complete line-by-l
 Playwright e2e.
 
 **Spec:** the owner's request (2026-12-02) plus the Shortlist precedent:
-`/home/data/workspace/shortlist/.claude/docs/plans/ai-slop-cleanup.md`. Research and findings:
+`.claude/docs/plans/ai-slop-cleanup.md` in the Shortlist repo. Research and findings:
 `.claude/docs/local/slop-review/` (gitignored): `research.md`, `rubric.md`, and ten `review-*.md` files, each
 listing `path:line | severity | category | quote | fix` plus duplicated explanations, glossary candidates, wrong
 facts, must-keep facts, matched strings and server writes.

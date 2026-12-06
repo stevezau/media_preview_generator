@@ -1,0 +1,38 @@
+---
+name: scoped-tests
+description: Use when you need to know which tests to run for a change, before running pytest, and before saying a change is done.
+---
+
+# Run the tests that cover a change
+
+The full suite (about 19,000 tests) runs on GitHub, never locally. Locally you run only what covers your change,
+which takes seconds.
+
+## Pick the files
+
+1. Test files you changed: run them.
+2. For each changed module `media_preview_generator/<area>/<name>.py` (or `<name>.py` at the top level), run what
+   exists of:
+   - `tests/test_<name>.py` and `tests/test_<name>_*.py`
+   - `tests/<area>/test_<name>.py` and `tests/<area>/test_<name>_*.py`
+
+   Tests are mostly flat `tests/test_<topic>.py`, plus folders for `markers`, `loudness`, `nodes`,
+   `library_health`, `e2e` and others. `.claude/hooks/stop_gate.py` uses this same mapping.
+3. If nothing matches by name, find the tests that import the module:
+   `rg -l "media_preview_generator\.<area>\.<name>|from \.<name> import" tests/`.
+4. User-facing text (README, `docs/`, templates, UI strings): `python scripts/check_prose.py`. After editing
+   `docs/`, also `python scripts/generate_llms_full.py --check`.
+5. If nothing covers the change, say so; write the test.
+
+## Run them
+
+- `pytest --no-cov <files> -q`, or `-k <name>` while iterating on one test. `--no-cov` because the coverage floor
+  can't pass on a scoped run.
+- One pytest at a time on a shared host, at most 8 workers (`PYTEST_XDIST_AUTO_NUM_WORKERS=8`). A hook denies a
+  second run; wait and retry.
+- Never `-m e2e` unless the change is in a page or flow e2e covers, and then `-n 8` at most, never `-n auto`.
+- Then `ruff check . && ruff format --check .`, and `mypy` when you changed type-annotated code.
+
+## When it's enough
+
+A green scoped run is the bar for a branch. CI runs the full suite on the pull request.

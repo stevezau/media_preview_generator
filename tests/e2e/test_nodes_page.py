@@ -674,7 +674,7 @@ class TestThisAppRow:
     def test_an_lspci_gpu_name_shows_its_model_and_keeps_the_full_name_as_a_tip(
         self, authed_page: Page, app_url: str
     ) -> None:
-        # Linux names Intel/AMD GPUs the lspci way; the whole name ran over the status column on sflix.
+        # Linux names Intel/AMD GPUs the lspci way; the whole name ran over the status column on a production server.
         full = "Intel Corporation Raptor Lake-S GT1 [UHD Graphics 770] (rev 04)"
         api = NodesApi(authed_page, _four_nodes())
         api.this_app["gpus"] = [{"device": "/dev/dri/renderD128", "name": full, "type": "INTEL", "status": "ok"}]

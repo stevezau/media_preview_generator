@@ -71,8 +71,8 @@ _ANALYZE_RETRY_DELAY_S = 2.0
 _LIST_ITEMS_PAGE_SIZE = 1000
 
 # A bulk scan reads every part's bundle hash from Plex's database at once instead of asking /tree once per file: Plex
-# answers those one at a time (70-150 ms each under a scan's load, against 0.4 s to read a 117k-file library, sflix
-# 2026-10-15). The same read gives each part's preview flag to any job that skips an existing BIF. Read again once
+# answers those one at a time (70-150 ms each under a scan's load, against 0.4 s to read a 117k-file library, measured
+# on a production server 2026-10-15). The same read gives each part's preview flag to any job that skips an existing BIF. Read again once
 # older than this, so a file Plex re-hashes during a long job is seen within that time.
 _BUNDLE_PARTS_READ_TTL_S = 300.0
 # Short: /tree answers while the database is busy (a marker write holding it), so nothing waits on it for long.

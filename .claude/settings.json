@@ -19,5 +19,60 @@
       "Read(.env.*)",
       "Read(./secrets/**)"
     ]
+  },
+  "env": {
+    "PYTEST_XDIST_AUTO_NUM_WORKERS": "8"
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/pytest-serialize.sh",
+            "timeout": 10,
+            "statusMessage": "Checking for a concurrent pytest"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/ruff_after_edit.py\"",
+            "timeout": 60,
+            "statusMessage": "Formatting with ruff"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop_gate.py\"",
+            "timeout": 600,
+            "statusMessage": "Checking ruff and tests on edited files"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/stop_gate.py\"",
+            "timeout": 600,
+            "statusMessage": "Checking ruff and tests on the subagent's edits"
+          }
+        ]
+      }
+    ]
   }
 }

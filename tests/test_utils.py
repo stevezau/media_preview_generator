@@ -1072,7 +1072,7 @@ class TestCauseChain:
         assert list(cause_chain(top)) == [top, middle, root]
 
     def test_stops_where_the_chain_loops_back(self):
-        # A loop made a plain __cause__ walk spin forever while holding the GIL (sflix, 2026-10-28).
+        # A loop made a plain __cause__ walk spin forever while holding the GIL (a production server, 2026-10-28).
         itself = RuntimeError("raised from itself")
         itself.__cause__ = itself
         first, second = ValueError("a"), ValueError("b")

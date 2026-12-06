@@ -273,6 +273,8 @@ Open pull requests against `dev`.
    - Delete your feature branch
    - Update your fork
 
+Using an AI tool? Read [AI_POLICY.md](AI_POLICY.md) first.
+
 ## Releases
 
 The maintainer cuts releases from `dev`: `main` is fast-forwarded to `dev`, then a GitHub release is published. Its tag is the bare version (`5.2.3`, no `v`), and `setuptools-scm` reads the package version from it. GitHub Actions builds and pushes the Docker image from the tag. The release notes follow the "Release notes" rules in `.claude/rules/writing.md` and appear in the app's "What's new" popup.

@@ -1,12 +1,12 @@
-# Lab servers on `storage`
+# Lab servers on a lab host
 
-Throwaway Plex, Emby and Jellyfin servers on `storage`, used for proofs during development. Never prove
-server behaviour on the production Plex on `plex`. `docs/design/` is excluded from the site build, so this
+Throwaway Plex, Emby and Jellyfin servers on a lab host, used for proofs during development. Never prove
+server behaviour on the production Plex. `docs/design/` is excluded from the site build, so this
 page never ships.
 
 ## Current state (2026-12-03)
 
-The long-lived lab is gone: no `mlab-*` containers and no `mlab_*` volumes are left on `storage`, so the
+The long-lived lab is gone: no `mlab-*` containers and no `mlab_*` volumes are left on the lab host, so the
 claimed lab Plex, the plugin installs and the "Open Films" libraries no longer exist. Only the empty
 `mlab` Docker network remains. To see what the old lab had (containers, ports, volumes), read this file
 before commit 75ef6e55: `git show 75ef6e55:docs/design/lab-servers.md`.
@@ -19,7 +19,7 @@ clean up.
 - **Ports:** bind to `127.0.0.1` only. Avoid 8096, 8097 and 32401, which `tests/integration` uses.
 - **Media:** mount single season or movie folders from `/data_16tb*` with `:ro`. Never write under
   `/data*`. For Emby BIFs or Jellyfin trickplay next to the video, use a writable copy of a sample film
-  under `/home/data/lab-media/`.
+  under a lab media folder on the lab host.
 - **Plex:** `plexinc/pms-docker:latest` answers API calls unclaimed, but only for requests that come from
   its own network namespace. Anything that needs Plex Pass (marker settings, serving markers) needs a
   claim: ask the owner for a https://plex.tv/claim token, `POST /myplex/claim?token=...`, and remove the
