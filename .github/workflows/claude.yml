@@ -92,6 +92,20 @@ jobs:
       # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB runs Bash in a bubblewrap sandbox that needs socat. The action installs
       # both only for workflows that set allowed_non_write_users; without them every Bash call fails.
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat
+      # `@claude deliver` (the plan) and `@claude review` get no edit, commit or test tools, so the plan gate holds
+      # by tooling rather than by the prompt. Any other owner request may edit.
+      - name: Read-only for deliver and review
+        id: mode
+        env:
+          BODY: ${{ github.event.comment.body || github.event.review.body }}
+        run: |
+          set -euo pipefail
+          deny="Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Grep(./.git/config),Glob(//proc/**),Glob(//sys/**),Glob(./.git/config),Bash(pip install *),Bash(python -m *)"
+          if printf '%s' "$BODY" | grep -qiE '@claude[[:space:]]+(deliver|review)([^[:alnum:]_]|$)'; then
+            deny="$deny,Edit,Write,MultiEdit,NotebookEdit,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Bash(git commit *),Bash(git push *),Bash(pytest *)"
+            echo "::notice::Read-only run: plan or review only."
+          fi
+          echo "deny=$deny" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@79726e053e92242dd7646f03bbe761ca2a2a6aa6 # v1.0.293
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -99,7 +113,7 @@ jobs:
           show_full_output: false
           claude_args: >-
             --model sonnet
-            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Grep(./.git/config),Glob(//proc/**),Glob(//sys/**),Glob(./.git/config),Bash(pip install *),Bash(python -m *)"
+            --disallowedTools "${{ steps.mode.outputs.deny }}"
             --allowedTools "Bash(pytest *),Bash(python scripts/check_prose.py*),Bash(python scripts/generate_llms_full.py*),Bash(ruff *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr diff *),Bash(gh run view *),Bash(git diff *),Bash(git log *),Bash(git status*),Bash(git show *)"
             --append-system-prompt "You are running in GitHub Actions for the repository owner. To build or fix
             an issue, use the skill at .agents/skills/deliver-issue and its On GitHub section. To review a pull

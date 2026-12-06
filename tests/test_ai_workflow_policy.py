@@ -8,7 +8,9 @@
 - Every job that runs Claude holds a token or a subscription secret, so its network is limited to a short list.
 """
 
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -137,15 +139,74 @@ def test_the_owners_agent_runs_without_secrets_in_subprocesses_and_cannot_finish
     assert "--allowedTools" in invocation
 
 
-def test_the_owners_agent_cannot_read_the_token_or_install_code():
+def _denied_tools(body: str, tmp_path: Path) -> set[str]:
+    """Run claude.yml's mode step for a comment body and return the tools it denies."""
+    job = _load("claude.yml")["jobs"]["claude"]
+    (step,) = [s for s in job["steps"] if s.get("id") == "mode"]
+    out = tmp_path / "out"
+    subprocess.run(
+        ["bash", "-c", step["run"]],
+        env={**os.environ, "BODY": body, "GITHUB_OUTPUT": str(out)},
+        check=True,
+        capture_output=True,
+    )
+    (line,) = out.read_text().splitlines()
+    return set(line.removeprefix("deny=").split(","))
+
+
+def test_the_agents_deny_list_comes_only_from_the_mode_step():
     (invocation,) = _runs_claude(_load("claude.yml")["jobs"]["claude"])
-    denied = invocation.split("--disallowedTools", 1)[1].split("--allowedTools")[0]
+    assert '--disallowedTools "${{ steps.mode.outputs.deny }}"' in invocation
+
+
+@pytest.mark.parametrize("body", ["@claude go", "@claude deliver", "@claude review", "@claude fix the typo"])
+def test_the_owners_agent_cannot_read_the_token_or_install_code(body, tmp_path):
+    denied = _denied_tools(body, tmp_path)
 
     for tool in ("Read", "Grep", "Glob"):
         for target in ("//proc/**", "//sys/**", "./.git/config"):
             assert f"{tool}({target})" in denied
     assert "Bash(pip install *)" in denied
     assert "Bash(python -m *)" in denied
+
+
+READ_ONLY = {
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "mcp__github_file_ops__commit_files",
+    "Bash(git commit *)",
+    "Bash(git push *)",
+    "Bash(pytest *)",
+}
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "@claude deliver",
+        "@Claude Deliver",
+        "@claude deliver\nplease",
+        "@claude review",
+        "Thanks. @claude review this one",
+    ],
+)
+def test_deliver_and_review_runs_cannot_edit_commit_or_run_tests(body, tmp_path):
+    assert READ_ONLY <= _denied_tools(body.replace("\\n", "\n"), tmp_path)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "@claude go",
+        "@claude go, answers: 1 yes",
+        "@claude deliverables are wrong here",
+        "@claude fix the review comments",
+    ],
+)
+def test_go_and_other_requests_may_edit(body, tmp_path):
+    assert not READ_ONLY & _denied_tools(body, tmp_path)
 
 
 def test_the_owners_agent_reaches_only_the_hosts_it_needs():
