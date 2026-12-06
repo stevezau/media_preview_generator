@@ -665,13 +665,21 @@ def _install_csrf_protection(app: Flask) -> None:
     Args:
         app: The app.
     """
-    from flask import jsonify, redirect, render_template, request, url_for
+    from flask import abort, jsonify, redirect, render_template, request, url_for
     from flask_wtf.csrf import CSRFError
 
-    from .auth import _check_token_headers, is_cross_site_request
+    from .auth import _check_token_headers, is_authenticated, is_cross_site_request
 
     @app.before_request
     def _require_csrf_for_browser_requests():
+        if request.path == "/api/settings/full-backup/restore" and is_authenticated():
+            # Checking the CSRF token reads the upload's form, which the 1 MiB cap above would refuse. Only a signed-in
+            # browser gets the higher cap, so nobody else can make this app read a large body.
+            from .config_backup import MAX_UPLOAD_BYTES
+
+            if (request.content_length or 0) > MAX_UPLOAD_BYTES:
+                abort(413)
+            request.max_content_length = MAX_UPLOAD_BYTES
         if not app.config["WTF_CSRF_ENABLED"] or request.method not in app.config["WTF_CSRF_METHODS"]:
             return
         if _check_token_headers():

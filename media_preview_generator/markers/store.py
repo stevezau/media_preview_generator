@@ -3098,6 +3098,79 @@ class MarkerStore:
         return hashlib.sha1(json.dumps(payload).encode(), usedforsecurity=False).hexdigest()
 
 
+RESTORE_PENDING_SUFFIX = ".restore-pending"
+PRE_RESTORE_SUFFIX = ".pre-restore.bak"
+
+
+def backup_database(db_path: str, dest_path: str) -> None:
+    """Copy a database to ``dest_path`` as one consistent snapshot, whatever is still in its WAL.
+
+    Uses its own connection, so it never waits on the store's lock. The copy is written beside ``dest_path`` and
+    renamed into place, so a failure leaves no half-written file there.
+
+    Args:
+        db_path: The database to copy; it must exist.
+        dest_path: Where the copy goes.
+
+    Raises:
+        OSError: The copy couldn't be written or renamed.
+        sqlite3.Error: The database couldn't be read.
+    """
+    partial = dest_path + ".partial"
+    source = sqlite3.connect(db_path, timeout=30)
+    try:
+        target = sqlite3.connect(partial)
+        try:
+            source.backup(target)
+        finally:
+            target.close()
+        os.replace(partial, dest_path)
+    finally:
+        source.close()
+        if os.path.exists(partial):
+            os.remove(partial)
+
+
+def apply_pending_restore(db_path: str) -> bool:
+    """Swap in a restored database left beside ``db_path``, keeping the live one as a snapshot.
+
+    Run before the store opens: nothing holds the file then, so the swap can't race a job or a read connection.
+
+    Args:
+        db_path: The live ``markers.db`` path.
+
+    Returns:
+        True when the restored database went in. False when none was waiting, or when the snapshot of the live one
+        failed (the live database and the waiting file stay, and the next start tries again).
+    """
+    pending = db_path + RESTORE_PENDING_SUFFIX
+    if not os.path.exists(pending):
+        return False
+    try:
+        if os.path.exists(db_path):
+            backup_database(db_path, db_path + PRE_RESTORE_SUFFIX)
+    except (OSError, sqlite3.Error) as exc:
+        logger.error("Couldn't put the restored markers.db in place; the current one stays: {}", exc)
+        return False
+    # The live WAL and SHM belong to the database being replaced. They move aside first and go only once the swap
+    # worked, so a failed swap leaves the live database whole.
+    aside = [(db_path + s, f"{db_path}.pre-restore{s}") for s in ("-wal", "-shm") if os.path.exists(db_path + s)]
+    try:
+        for source, target in aside:
+            os.replace(source, target)
+        os.replace(pending, db_path)
+    except OSError as exc:
+        logger.error("Couldn't put the restored markers.db in place; the current one stays: {}", exc)
+        for source, target in aside:
+            if os.path.exists(target):
+                os.replace(target, source)
+        return False
+    for _source, target in aside:
+        os.remove(target)
+    logger.info("Restored markers.db from a backup; the previous one is kept as {}", PRE_RESTORE_SUFFIX.lstrip("."))
+    return True
+
+
 _store: MarkerStore | None = None
 _store_lock = threading.Lock()
 
@@ -3108,7 +3181,9 @@ def get_marker_store(config_dir: str | None = None) -> MarkerStore:
     with _store_lock:
         if _store is None:
             base = config_dir or os.environ.get("CONFIG_DIR", "/config")
-            _store = MarkerStore(os.path.join(base, "markers.db"))
+            db_path = os.path.join(base, "markers.db")
+            apply_pending_restore(db_path)
+            _store = MarkerStore(db_path)
         return _store
 
 

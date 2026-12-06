@@ -1,12 +1,15 @@
 """Settings and setup wizard API routes."""
 
 import os
+import shutil
+import sqlite3
+import tempfile
 import uuid
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
-from flask import jsonify, request
+from flask import jsonify, request, send_file
 from loguru import logger
 
 from ...config import MAX_CPU_THREADS, VALID_TONEMAP_ALGORITHMS, validate_processing_thread_totals
@@ -14,7 +17,9 @@ from ...markers.settings import mask_global
 from ...processing.retry_queue import DEFAULT_RETRY_COUNT
 from ...utils import is_docker_environment
 from ...worker_groups import legacy_group_view
-from ..auth import api_token_required, setup_or_auth_required
+from .. import auth
+from ..auth import api_token_required, login_required, setup_or_auth_required
+from ..config_backup import BackupRejected, extract_full_backup, write_full_backup
 from ..jobs import PRIORITY_FROM_LABEL, PRIORITY_HIGH, PRIORITY_LABELS, parse_priority
 from . import api
 from ._helpers import (
@@ -1698,6 +1703,8 @@ _BACKUP_SHAPES: dict[str, Callable[[Any], bool]] = {
     "schedules.json": lambda data: isinstance(data, dict) and isinstance(data.get("schedules", {}), dict),
     "webhook_history.json": lambda data: isinstance(data, list),
     "setup_state.json": lambda data: isinstance(data, dict),
+    # Without a token, the app would make a new one and every script holding the old one would stop working.
+    "auth.json": lambda data: isinstance(data, dict) and isinstance(data.get("token"), str) and bool(data["token"]),
 }
 
 _UNREADABLE_BACKUP = (
@@ -1805,7 +1812,11 @@ def _backup_inventory() -> list[dict]:
 @setup_or_auth_required
 def list_backups():
     """List per-file backup status for the Settings > Backups panel."""
-    return jsonify({"files": _backup_inventory()})
+    from ...markers.store import RESTORE_PENDING_SUFFIX
+    from ..settings_manager import get_settings_manager
+
+    pending = os.path.join(str(get_settings_manager().config_dir), "markers.db" + RESTORE_PENDING_SUFFIX)
+    return jsonify({"files": _backup_inventory(), "markers_restore_pending": os.path.exists(pending)})
 
 
 def _live_plex_server_id(live_servers: Any, restored_plex_url: Any) -> str | None:
@@ -1987,6 +1998,77 @@ def _snapshot_before_restore(live: str) -> None:
         logger.debug("Pre-restore snapshot of {} failed: {}", live, exc)
 
 
+def _put_back(name: str, src_path: str, live: str, settings: Any) -> tuple[bool, str | None, str | None]:
+    """Copy ``src_path`` over the live file ``live``, after saving the live one as a backup, and make everything that
+    read the old file read the new one.
+
+    Each file's owner keeps it in memory, so it must re-read the restored file (under its lock where it has one);
+    otherwise the next save would write the old in-memory content back over the restore.
+
+    Args:
+        name: The managed file: one of ``_BACKUP_FILES`` or ``auth.json``.
+        src_path: The file to put back. It is copied, not moved.
+        live: The live file to replace.
+        settings: The settings manager.
+
+    Returns:
+        ``(replaced, failure, warning)``: whether the live file now holds the backup, what went wrong (None when
+        nothing did; a file can be replaced and still fail to reload), and a warning to show beside a success.
+    """
+    from contextlib import nullcontext
+
+    from ..scheduler import get_schedule_manager
+    from ..webhooks import _load_history_from_disk
+
+    # settings.json too: its pre-v4 upgrade creates a schedule, under this same order.
+    schedules = get_schedule_manager() if name in ("schedules.json", "settings.json") else None
+    tmp_path = f"{live}.restore.tmp"
+    replaced = False
+    paused_before = False
+    failure = None
+    try:
+        # The schedules lock first: a schedule save takes it, then the settings lock.
+        with schedules.locked() if schedules is not None else nullcontext(), settings.locked():
+            live_revisions = (settings.worker_groups_revision, settings.nodes_revision)
+            setup_finished = settings.is_setup_complete()
+            paused_before = settings.processing_paused
+            live_servers = settings.get("media_servers")
+            # Copied before the snapshot: trimming the backups to the number kept (or by age) can delete this one.
+            shutil.copy2(src_path, tmp_path)
+            os.chmod(tmp_path, 0o600)
+            _snapshot_before_restore(live)
+            os.replace(tmp_path, live)
+            replaced = True
+            if name == "settings.json":
+                settings.reload()
+                _bring_restored_settings_up_to_date(
+                    settings, live_revisions, setup_finished=setup_finished, live_servers=live_servers
+                )
+            elif name == "setup_state.json":
+                settings.reload_setup_state()
+            elif name == "schedules.json":
+                assert schedules is not None
+                schedules.reload_schedules()
+            elif name == "webhook_history.json":
+                _load_history_from_disk()
+    except Exception as exc:
+        if not replaced:
+            failure = str(exc)
+            logger.warning("Couldn't restore {} from {}: {}", live, src_path, exc)
+        else:
+            failure = f"Restored, but couldn't update it to this version: {exc}. Check the Logs page."
+            logger.exception("Restored {} from {}, but updating it to this version failed", live, src_path)
+    finally:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+    # Whenever the file was replaced, even with its update failed: what read the old file must read this one.
+    warning = _settings_replaced(settings) if replaced and name == "settings.json" else None
+    if replaced and name == "settings.json" and not settings.load_failed:
+        # Outside the locks: a resume starts the waiting jobs.
+        _restored_pause_applied(settings, paused_before)
+    return replaced, failure, warning
+
+
 @api.route("/settings/backups/restore", methods=["POST"])
 @api_token_required
 def restore_backup():
@@ -2004,12 +2086,6 @@ def restore_backup():
     For backwards compatibility, ``backup`` is optional — if omitted, the
     newest available backup (timestamped or legacy) is restored.
     """
-    import shutil
-    from contextlib import nullcontext
-
-    from ..scheduler import get_schedule_manager
-    from ..webhooks import _load_history_from_disk
-
     data = _json_object()
     name = (data.get("file") or "").strip()
     backup_filename = (data.get("backup") or "").strip()
@@ -2039,57 +2115,12 @@ def restore_backup():
         if readable is None:
             return jsonify({"success": False, "error": f"No backup of {name} can be read"}), 409
         bak_path = readable["path"]
-    # Each file's owner keeps it in memory, so it must re-read the restored file (under its lock where it has one);
-    # otherwise the next save would write the old in-memory content back over the restore.
     settings = get_settings_manager()
     refusal = _restore_refusal(name, bak_path, settings)
     if refusal:
         return jsonify({"success": False, "error": refusal}), 409
 
-    # settings.json too: its pre-v4 upgrade creates a schedule, under this same order.
-    schedules = get_schedule_manager() if name in ("schedules.json", "settings.json") else None
-    tmp_path = f"{live}.restore.tmp"
-    replaced = False
-    paused_before = False
-    failure = None
-    try:
-        # The schedules lock first: a schedule save takes it, then the settings lock.
-        with schedules.locked() if schedules is not None else nullcontext(), settings.locked():
-            live_revisions = (settings.worker_groups_revision, settings.nodes_revision)
-            setup_finished = settings.is_setup_complete()
-            paused_before = settings.processing_paused
-            live_servers = settings.get("media_servers")
-            # Copied before the snapshot: trimming the backups to the number kept (or by age) can delete this one.
-            shutil.copy2(bak_path, tmp_path)
-            _snapshot_before_restore(live)
-            os.replace(tmp_path, live)
-            replaced = True
-            if name == "settings.json":
-                settings.reload()
-                _bring_restored_settings_up_to_date(
-                    settings, live_revisions, setup_finished=setup_finished, live_servers=live_servers
-                )
-            elif name == "setup_state.json":
-                settings.reload_setup_state()
-            elif name == "schedules.json":
-                schedules.reload_schedules()
-            elif name == "webhook_history.json":
-                _load_history_from_disk()
-    except Exception as exc:
-        if not replaced:
-            failure = str(exc) if isinstance(exc, OSError) else f"Restore failed: {exc}"
-            logger.warning("Couldn't restore {} from {}: {}", live, bak_path, exc)
-        else:
-            failure = f"Restored, but updating it to this version failed: {exc}"
-            logger.exception("Restored {} from {}, but updating it to this version failed", live, bak_path)
-    finally:
-        if os.path.exists(tmp_path):
-            os.unlink(tmp_path)
-    # Whenever the file was replaced, even with its update failed: what read the old file must read this one.
-    warning = _settings_replaced(settings) if replaced and name == "settings.json" else None
-    if replaced and name == "settings.json" and not settings.load_failed:
-        # Outside the locks: a resume starts the waiting jobs.
-        _restored_pause_applied(settings, paused_before)
+    replaced, failure, warning = _put_back(name, bak_path, live, settings)
     if failure:
         return jsonify({"success": False, "error": failure}), 500
 
@@ -2098,3 +2129,118 @@ def restore_backup():
     if warning:
         body["warning"] = warning
     return jsonify(body)
+
+
+# Settings first: the others are read against it. auth.json last, so a restore that stops early keeps the token the
+# script or browser in use already has.
+_FULL_RESTORE_ORDER = ("settings.json", "schedules.json", "webhook_history.json", "auth.json")
+
+
+@api.route("/settings/full-backup/download", methods=["POST"])
+@login_required
+def download_full_backup():
+    """Download one zip of the config files and the Intro & Credits database.
+
+    A form POST (not a fetch) so the browser streams the file to disk. Signed-in browser sessions only: the zip
+    holds the access token, so a script's token header is not enough.
+    """
+    from datetime import UTC, datetime
+
+    from ..settings_manager import get_settings_manager
+
+    config_dir = str(get_settings_manager().config_dir)
+    archive = tempfile.TemporaryFile()
+    try:
+        names = write_full_backup(config_dir, auth.AUTH_FILE, archive)
+    except (OSError, sqlite3.Error) as exc:
+        archive.close()
+        logger.warning("Couldn't make the full backup: {}", exc)
+        return jsonify({"success": False, "error": f"Couldn't make the backup: {exc}"}), 500
+    archive.seek(0)
+    logger.info("Full backup downloaded: {}", ", ".join(names))
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    return send_file(
+        archive,
+        mimetype="application/zip",
+        as_attachment=True,
+        download_name=f"media-preview-generator-backup-{stamp}.zip",
+    )
+
+
+@api.route("/settings/full-backup/restore", methods=["POST"])
+@login_required
+def restore_full_backup():
+    """Restore the files in an uploaded full backup (multipart field ``backup``).
+
+    Everything is checked before anything is replaced. Each live file is saved as a backup first. The Intro & Credits
+    database is staged beside the live one and swapped in at the next start.
+    """
+    from ..settings_manager import get_settings_manager
+
+    upload = request.files.get("backup")
+    if upload is None:
+        return jsonify(
+            {"success": False, "error": "Couldn't restore the backup: no file was sent. Nothing was changed."}
+        ), 400
+    settings = get_settings_manager()
+    config_dir = str(settings.config_dir)
+    staging = tempfile.mkdtemp(dir=config_dir, prefix=".restore-")
+    try:
+        try:
+            staged = extract_full_backup(upload.stream, staging)
+        except BackupRejected as exc:
+            return jsonify({"success": False, "error": str(exc)}), 400
+        return _restore_staged(staged, config_dir, settings)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def _restore_staged(staged: dict[str, str], config_dir: str, settings: Any):
+    from ...markers.store import RESTORE_PENDING_SUFFIX
+
+    todo: list[str] = []
+    for name in _FULL_RESTORE_ORDER:
+        if name not in staged:
+            continue
+        refusal = _restore_refusal(name, staged[name], settings)
+        if refusal:
+            return jsonify({"success": False, "error": refusal}), 409
+        todo.append(name)
+
+    restored: list[str] = []
+    warnings: list[str] = []
+    for name in todo:
+        live = auth.AUTH_FILE if name == "auth.json" else os.path.join(config_dir, name)
+        replaced, failure, warning = _put_back(name, staged[name], live, settings)
+        if replaced:
+            restored.append(name)
+        if warning:
+            warnings.append(warning)
+        if failure:
+            return jsonify({"success": False, "error": _partial_failure(name, failure, restored)}), 500
+
+    markers_pending = False
+    if "markers.db" in staged:
+        try:
+            os.replace(staged["markers.db"], os.path.join(config_dir, "markers.db" + RESTORE_PENDING_SUFFIX))
+        except OSError as exc:
+            return jsonify({"success": False, "error": _partial_failure("markers.db", str(exc), restored)}), 500
+        markers_pending = True
+
+    logger.info("Restored from a full backup: {}", ", ".join([*restored, *(["markers.db"] if markers_pending else [])]))
+    body: dict[str, Any] = {
+        "success": True,
+        "restored": restored,
+        "markers_restore_pending": markers_pending,
+        "token_from_env": auth.is_token_env_controlled(),
+    }
+    if warnings:
+        body["warning"] = " ".join(warnings)
+    return jsonify(body)
+
+
+def _partial_failure(name: str, reason: str, restored: list[str]) -> str:
+    message = f"Couldn't restore {name}: {reason.rstrip('.')}."
+    if not restored:
+        return f"{message} Nothing was changed."
+    return f"{message} Restored: {', '.join(restored)}. Each replaced file has a backup in the list below."

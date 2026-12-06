@@ -4648,12 +4648,73 @@ function _formatBackupLabel(b) {
     return _formatBackupTime(b.mtime);
 }
 
+// A form POST, not a fetch: the browser streams the zip to disk and the page keeps its state.
+function downloadFullBackup() {
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = '/api/settings/full-backup/download';
+    const field = document.createElement('input');
+    field.type = 'hidden';
+    field.name = 'csrf_token';
+    field.value = getCsrfToken();
+    form.appendChild(field);
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
+}
+
+async function restoreFullBackup(file) {
+    if (!await appConfirm(`Replace your settings, schedules, webhook history and access token with the ones in ${file.name}? The current files are backed up first, so you can restore them from the list below.`, { title: 'Restore from backup', confirmText: 'Restore', variant: 'warning' })) return;
+    const btn = document.getElementById('restoreFullBackupBtn');
+    const origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span>Restoring…';
+    try {
+        const body = new FormData();
+        body.append('backup', file);
+        const response = await fetch('/api/settings/full-backup/restore', { method: 'POST', body });
+        if (!response.ok) throw new Error(await _extractApiError(response));
+        const result = await response.json();
+        const restored = (result.restored || []).join(', ');
+        const notes = [`Restored ${restored || 'nothing'}. Reload this page to see the values.`];
+        if ((result.restored || []).includes('auth.json')) {
+            notes.push(result.token_from_env
+                ? 'WEB_AUTH_TOKEN is set, so the access token stays the same.'
+                : 'Scripts and webhooks need the access token from the backup.');
+        }
+        if (result.warning) notes.push(result.warning);
+        showToast('Backup restored', notes.join(' '), result.warning ? 'warning' : 'success');
+        refreshBackupsPanel();
+    } catch (e) {
+        showFailure('restore the backup', e);
+    } finally {
+        btn.disabled = false;
+        btn.innerHTML = origHtml;
+    }
+}
+
+function _initFullBackupControls() {
+    const download = document.getElementById('downloadFullBackupBtn');
+    const restore = document.getElementById('restoreFullBackupBtn');
+    const input = document.getElementById('fullBackupFile');
+    if (!download || !restore || !input) return;
+    download.addEventListener('click', downloadFullBackup);
+    restore.addEventListener('click', () => input.click());
+    input.addEventListener('change', () => {
+        const file = input.files && input.files[0];
+        input.value = '';
+        if (file) restoreFullBackup(file);
+    });
+}
+
 async function refreshBackupsPanel() {
     const panel = document.getElementById('backupRestorePanel');
     if (!panel) return;
     panel.innerHTML = '<div class="text-muted small"><span class="spinner-border spinner-border-sm me-1"></span>Checking for backups…</div>';
     try {
         const data = await apiGet('/api/settings/backups');
+        const pending = document.getElementById('fullBackupPending');
+        if (pending) pending.hidden = !data.markers_restore_pending;
         const files = data.files || [];
         if (!files.length) {
             panel.innerHTML = '<div class="text-muted small">No config files to back up yet.</div>';
@@ -4773,6 +4834,7 @@ async function _initBackupRetentionControls() {
 document.addEventListener('DOMContentLoaded', () => {
     if (document.getElementById('backupRestorePanel')) {
         refreshBackupsPanel();
+        _initFullBackupControls();
         const btn = document.getElementById('refreshBackupsBtn');
         if (btn) btn.addEventListener('click', refreshBackupsPanel);
         _initBackupRetentionControls();
