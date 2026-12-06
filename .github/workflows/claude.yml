@@ -39,16 +39,19 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      pull-requests: read # the fork check below
       id-token: write # the action trades it for the Claude app's token
     env:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      DISABLE_TELEMETRY: "1"
+      DISABLE_ERROR_REPORTING: "1"
       # The stop gate refuses to finish a code change until its reviewers have run (.claude/hooks/stop_gate.py).
       MPG_REQUIRE_REVIEWERS: "1"
       # The box is small and the suite parallelises by default; four workers keep a test run from starving the job.
       PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
     steps:
-      # Only these hosts: apt, PyPI, GitHub, and Anthropic (API, CLI download, OIDC token exchange, telemetry),
-      # ported from the audited list for the sibling repo. A new dependency source needs adding here.
+      # Only these hosts: apt, PyPI, npm (the action runs `bun install --production`), GitHub, and Anthropic (API,
+      # CLI download, OIDC token exchange), ported from the audited list for the sibling repo. A new dependency source needs adding here.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
@@ -61,10 +64,22 @@ jobs:
             esm.ubuntu.com:443
             files.pythonhosted.org:443
             github.com:443
-            http-intake.logs.us5.datadoghq.com:443
             packages.microsoft.com:443
             pypi.org:443
+            registry.npmjs.org:443
             release-assets.githubusercontent.com:443
+      # A fork's pull request holds the fork's code and text: stop before checking it out or running its tests.
+      - name: Refuse fork pull requests
+        if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::not a pull request number"; exit 1; }
+          head=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.repo.full_name)
+          [ "$head" = "$REPO" ] || { echo "::error::pull request head is $head, not $REPO"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
@@ -84,7 +99,8 @@ jobs:
           show_full_output: false
           claude_args: >-
             --model sonnet
-            --allowedTools "Bash(pytest *),Bash(python -m pytest *),Bash(python scripts/check_prose.py*),Bash(python scripts/generate_llms_full.py*),Bash(ruff *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr diff *),Bash(gh run view *),Bash(git diff *),Bash(git log *),Bash(git status*),Bash(git show *)"
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Grep(./.git/config),Glob(//proc/**),Glob(//sys/**),Glob(./.git/config),Bash(pip install *),Bash(python -m *)"
+            --allowedTools "Bash(pytest *),Bash(python scripts/check_prose.py*),Bash(python scripts/generate_llms_full.py*),Bash(ruff *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr diff *),Bash(gh run view *),Bash(git diff *),Bash(git log *),Bash(git status*),Bash(git show *)"
             --append-system-prompt "You are running in GitHub Actions for the repository owner. To build or fix
             an issue, use the skill at .agents/skills/deliver-issue and its On GitHub section. To review a pull
             request, use the skill at .agents/skills/review-pr and its On GitHub section."

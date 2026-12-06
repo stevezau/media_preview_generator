@@ -68,19 +68,60 @@ def test_claude_on_untrusted_events_is_owner_only_or_has_no_tools(path):
             assert owner_only or "--tools=" in invocation.split(), f"{path.name}:{name} runs Claude with tools"
 
 
-def test_the_owners_agent_starts_only_from_the_owners_comments():
-    job = _load("claude.yml")["jobs"]["claude"]
-    condition = " ".join(str(job["if"]).split())
+def _normalized(expression: object) -> str:
+    return " ".join(str(expression).split())
 
-    for event, body in (
-        ("issue_comment", "comment"),
-        ("pull_request_review_comment", "comment"),
-        ("pull_request_review", "review"),
-    ):
-        clause = condition.split(f"github.event_name == '{event}'")[1].split("||")[0]
-        assert f"github.event.{body}.author_association == 'OWNER'" in clause, event
-    assert condition.count("author_association == 'OWNER'") == 3
-    assert "pull_request_target" not in _load("claude.yml")["on"]
+
+# The exact gates. Any extra clause, such as `|| contains(github.event.comment.body, '@claude')`, is a way for a
+# stranger's comment to start a job that holds tools, so a change here has to be a change to this test too.
+CLAUDE_GATE = _normalized(
+    """
+    (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')
+      && github.event.comment.author_association == 'OWNER') ||
+    (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')
+      && github.event.comment.author_association == 'OWNER') ||
+    (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')
+      && github.event.review.author_association == 'OWNER')
+    """
+)
+CLASSIFY_GATE = "github.event_name == 'workflow_dispatch' || github.event.action == 'opened'"
+
+
+def _gate_is_exact(job: dict, expected: str) -> bool:
+    return _normalized(job["if"]) == expected
+
+
+def test_the_owners_agent_starts_only_from_the_owners_comments():
+    workflow = _load("claude.yml")
+
+    assert _gate_is_exact(workflow["jobs"]["claude"], CLAUDE_GATE)
+    assert "pull_request_target" not in workflow["on"]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda gate: gate + " || contains(github.event.comment.body, '@claude')",
+        lambda gate: gate + " || github.event_name == 'issues'",
+        lambda gate: "true || " + gate,
+        lambda gate: gate.replace("== 'OWNER'", "== 'MEMBER'", 1),
+        lambda gate: gate.replace("== 'OWNER'", "!= 'NONE'", 1),
+        lambda gate: gate.replace("&& github.event.review.author_association == 'OWNER'", "", 1),
+        lambda gate: gate.replace("contains(github.event.review.body, '@claude')", "true", 1),
+    ],
+    ids=["or-comment", "or-issues", "or-true", "member", "not-none", "no-review-owner", "no-review-mention"],
+)
+def test_a_loosened_owner_gate_is_caught(mutate):
+    job = {"if": mutate(str(_load("claude.yml")["jobs"]["claude"]["if"]))}
+
+    assert not _gate_is_exact(job, CLAUDE_GATE)
+
+
+def test_the_triage_model_job_runs_only_for_a_new_issue_or_a_dispatch():
+    job = _load("triage.yml")["jobs"]["classify"]
+
+    assert _gate_is_exact(job, CLASSIFY_GATE)
+    assert not _gate_is_exact({"if": job["if"] + " || github.event_name == 'issue_comment'"}, CLASSIFY_GATE)
 
 
 def test_the_owners_agent_runs_without_secrets_in_subprocesses_and_cannot_finish_unreviewed():
@@ -88,10 +129,55 @@ def test_the_owners_agent_runs_without_secrets_in_subprocesses_and_cannot_finish
 
     assert job["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
     assert job["env"]["MPG_REQUIRE_REVIEWERS"] == "1"
-    assert job["permissions"] == {"contents": "read", "id-token": "write"}
+    assert job["env"]["DISABLE_TELEMETRY"] == "1"
+    assert job["env"]["DISABLE_ERROR_REPORTING"] == "1"
+    assert job["permissions"] == {"contents": "read", "pull-requests": "read", "id-token": "write"}
     (invocation,) = _runs_claude(job)
     assert "--model sonnet" in invocation
     assert "--allowedTools" in invocation
+
+
+def test_the_owners_agent_cannot_read_the_token_or_install_code():
+    (invocation,) = _runs_claude(_load("claude.yml")["jobs"]["claude"])
+    denied = invocation.split("--disallowedTools", 1)[1].split("--allowedTools")[0]
+
+    for tool in ("Read", "Grep", "Glob"):
+        for target in ("//proc/**", "//sys/**", "./.git/config"):
+            assert f"{tool}({target})" in denied
+    assert "Bash(pip install *)" in denied
+    assert "Bash(python -m *)" in denied
+
+
+def test_the_owners_agent_reaches_only_the_hosts_it_needs():
+    first = _load("claude.yml")["jobs"]["claude"]["steps"][0]
+    hosts = first["with"]["allowed-endpoints"].split()
+
+    assert not [host for host in hosts if "datadog" in host]
+    assert "registry.npmjs.org:443" in hosts  # the action runs `bun install --production`
+
+
+def test_the_owners_agent_refuses_fork_pull_requests_before_checking_anything_out():
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    index = next(i for i, step in enumerate(steps) if step.get("name") == "Refuse fork pull requests")
+    step = steps[index]
+
+    assert steps[index - 1]["uses"].startswith("step-security/harden-runner@")
+    assert not any("uses" in other and "checkout" in other["uses"] for other in steps[:index])
+    assert "${{" not in step["run"], "pass values through env, not into the script"
+    assert 'gh api "repos/$REPO/pulls/$NUMBER" --jq .head.repo.full_name' in step["run"]
+    assert '[ "$head" = "$REPO" ]' in step["run"] and "exit 1" in step["run"]
+    assert set(step["env"]) == {"GH_TOKEN", "REPO", "NUMBER"}
+
+
+def test_triage_serializes_label_moves_per_job_not_per_workflow():
+    workflow = _load("triage.yml")
+
+    assert "concurrency" not in workflow
+    for name in ("apply", "comment", "closed"):
+        concurrency = workflow["jobs"][name]["concurrency"]
+        assert "github.event_name" in concurrency["group"], name
+        assert "github.event.issue.number" in concurrency["group"], name
+        assert concurrency["cancel-in-progress"] is False
 
 
 def test_the_triage_model_runs_only_when_an_issue_is_opened():
