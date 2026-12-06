@@ -1443,15 +1443,23 @@
             return stat('checked', label, 'Never', own.length
                 ? `${joinWith(own, 'and')} show${own.length === 1 ? 's its' : ' their'} own markers meanwhile` : 'Nothing is shown meanwhile', 'muted');
         }
-        const checkedAt = ((state.item && state.item.evidence) || []).map(function (e) { return e.fetched_at; }).filter(Boolean).sort().pop();
-        const parts = [];
-        // Intro and credits are always named ("No intro · credits found"); a recap or preview only when there is one.
-        TYPES.forEach(function (t) {
-            const d = decision(t);
-            if (d.status === 'decided') parts.push(`${TYPE_WORDS[t]} found`);
-            else if (t === 'intro' || t === 'credits') parts.push(`no ${TYPE_WORDS[t]}`);
+        const evidence = (state.item && state.item.evidence) || [];
+        const checkedAt = evidence.map(function (e) { return e.fetched_at; }).filter(Boolean).sort().pop();
+        return stat('checked', label, checkedAt ? when(checkedAt) : 'Checked', checkedSources(evidence));
+    }
+
+    // Whether the check read the video itself or only asked other sources: a file can be decided from its chapters
+    // or an online database without a frame or a second of audio being read.
+    const VIDEO_SOURCES = ['season_audio', 'season_audio_previous', 'credits_text'];
+
+    function checkedSources(evidence) {
+        const asked = SOURCE_ORDER.filter(function (s) {
+            return s !== 'user' && evidence.some(function (e) { return e.source === s; });
         });
-        return stat('checked', label, checkedAt ? when(checkedAt) : 'Checked', capitalise(parts.join(' · ')));
+        const names = function (list) { return joinWith(list.map(function (s) { return SOURCES[s][0]; }), 'and'); };
+        const read = asked.filter(function (s) { return VIDEO_SOURCES.indexOf(s) !== -1; });
+        if (read.length) return `Video read: ${names(read)}`;
+        return asked.length ? `Video not read · used ${names(asked)}` : 'Video not read';
     }
 
     // --------------------------------------------------------------- timeline
@@ -1522,7 +1530,7 @@
     }
 
     function foundLane(dur) {
-        const lane = { key: 'found', name: 'Found by this app', dot: 'ours', strong: true, bands: [], note: null };
+        const lane = { key: 'found', name: 'This app', dot: 'ours', strong: true, bands: [], note: null };
         if (!state.item) {
             lane.dot = 'bad';
             lane.note = { text: 'Couldn\'t read Intro & Credits for this file', cls: 'is-bad' };

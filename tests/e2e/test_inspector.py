@@ -139,7 +139,9 @@ class TestCheckedEpisode:
         )
         expect(tiles.locator("[data-tile='preview'] .insp-stat-title")).to_have_text("828 frames · every 2 s")
         expect(tiles.locator("[data-tile='preview'] .insp-stat-sub")).to_contain_text("16.6 MB · covers 27:36")
-        expect(tiles.locator("[data-tile='checked'] .insp-stat-sub")).to_have_text("Intro found · credits found")
+        expect(tiles.locator("[data-tile='checked'] .insp-stat-sub")).to_have_text(
+            "Video read: Season audio and Credit text"
+        )
         for label in ("Regenerate preview", "Re-detect Intro & Credits", "Adjust"):
             expect(authed_page.get_by_role("button", name=label, exact=True)).to_be_visible()
 

@@ -84,7 +84,9 @@ class TestCheckedFilm:
         expect(_tile(authed_page, "found").locator(".insp-stat-sub")).to_have_text("From SkipDB")
         expect(_tile(authed_page, "preview").locator(".insp-stat-title")).to_have_text("4,089 frames · every 2 s")
         expect(_tile(authed_page, "preview").locator(".insp-stat-sub")).to_contain_text("16.6 MB · covers 2:16:18")
-        expect(_tile(authed_page, "checked").locator(".insp-stat-sub")).to_have_text("No intro · credits found")
+        expect(_tile(authed_page, "checked").locator(".insp-stat-sub")).to_have_text(
+            "Video not read · used Chapters, SkipDB and Server markers"
+        )
 
         timeline = authed_page.locator("#inspTimeline")
         expect(timeline.locator(".insp-tl-range")).to_have_text("0:00-2:16:18")
@@ -98,9 +100,9 @@ class TestCheckedFilm:
         )
         expect(authed_page.locator("#inspJumps button", has_text="No intro")).to_be_disabled()
         expect(authed_page.locator(".insp-lane-names .insp-lane-name")).to_have_text(
-            ["Found by this app", "Plex", "Jellyfin", "Emby"]
+            ["This app", "Plex", "Jellyfin", "Emby"]
         )
-        # "Found by this app" needs no word of whose it is; each server's band says whose marker it shows.
+        # "This app" needs no word of whose it is; each server's band says whose marker it shows.
         found = _lane(authed_page, "found").locator(".insp-band")
         expect(found).to_have_text(["Credits 2:09:25 → end"])
         expect(found).to_have_class(re.compile(r"\bis-ours\b"))
