@@ -16,6 +16,7 @@ import numpy as np
 
 from media_preview_generator.markers.credits.detector import CREDITS_TEXT_VERSION
 from media_preview_generator.markers.credits.frames import FRAME_H, FRAME_W
+from media_preview_generator.markers.decide import episode_parts
 from media_preview_generator.markers.models import MarkerType
 from media_preview_generator.markers.probe import MediaProbe
 
@@ -114,7 +115,8 @@ def run_credits_sections(
         spans: dict[str, tuple[Span, ...]] = {"plex": credits_sections(markers), "text": _text_spans(result)}
         reasons: dict[str, str] = {}
         for level in GATED_ROWS:
-            decided, _by, reasons[level] = _decided(candidates, duration_ms, kind == "movie", level)
+            parts = 1 if kind == "movie" else episode_parts(path)
+            decided, _by, reasons[level] = _decided(candidates, duration_ms, kind == "movie", level, parts)
             spans[level] = decided
         detail: dict[str, Any] = {"file": path, "name": _name(path), "kind": kind, "half": half,
                                   "duration": duration_ms / 1000, "truth": entry.sections,

@@ -53,6 +53,7 @@ from .decide import (
     TypeDecision,
     credits_limits_ms,
     decide,
+    episode_parts,
     file_clock_may_matter,
     keep_published,
     kept_before_rule_change,
@@ -1307,6 +1308,7 @@ def _decide(
             credits_window_ms=credits_window_ms,
             frame_rate=frame_rate,
             credits_scan_window_ms=credits_scan_window_ms,
+            episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
         )
         return decide([c for c in evidence if c.source.value in enabled], dctx, locked)
 
