@@ -25,9 +25,7 @@ on:
 #      still lists the new versions. Requires Pages → "Build and deployment"
 #      set to "GitHub Actions" once in the repo settings.
 permissions:
-  contents: write
-  pages: write
-  id-token: write
+  contents: read
 
 # Stops two tag pushes / dispatches from racing each other's release uploads.
 # The Pages deploy itself is serialised with docs-only deploys by the
@@ -40,7 +38,13 @@ concurrency:
 jobs:
   build-release:
     name: Build for Jellyfin ${{ matrix.abi }}
+    # Only the owner publishes a release; publish-site needs this job.
+    if: >-
+      github.actor == github.repository_owner
+      && github.triggering_actor == github.repository_owner
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     strategy:
       # Rows run one at a time: both attach to the same GitHub release, and two
       # parallel "create release" calls race each other.
@@ -58,10 +62,12 @@ jobs:
       release_version: ${{ steps.ver.outputs.release_version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Setup .NET ${{ matrix.dotnet }}
-        uses: actions/setup-dotnet@v6
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: ${{ matrix.dotnet }}
 
@@ -128,7 +134,7 @@ jobs:
           echo "$ZIP → MD5 $CHECKSUM"
 
       - name: Create / update GitHub release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: plugin-v${{ steps.ver.outputs.release_version }}
           # A manual run creates the tag; without this GitHub puts it on the default branch's head, not on the
@@ -177,3 +183,21 @@ jobs:
       # The deploy fails unless this release is in the manifest with both zips, so a renamed zip or tag
       # can't let the release go green while Jellyfin users never see it.
       require_tag: plugin-v${{ needs.build-release.outputs.release_version }}
+
+  owner-pushes-only:
+    # A push, tag or manual run by anyone but the owner publishes nothing (see `build-release`). Fail, so the owner gets the
+    # failure email and can look at what landed. A re-run keeps the original actor, so the re-runner counts too.
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && (github.actor != github.repository_owner || github.triggering_actor != github.repository_owner)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Fail loudly
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::$ACTOR started this workflow on $REF. Only the repository owner publishes, so nothing was published. Check what landed."
+          exit 1

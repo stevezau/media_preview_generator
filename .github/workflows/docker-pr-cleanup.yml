@@ -1,6 +1,7 @@
 name: Cleanup PR Docker Image
 
 on:
+  # zizmor: ignore[dangerous-triggers] checks out nothing and runs no PR code; it only deletes the pr-<number> image tag
   pull_request_target:
     types: [closed]
 

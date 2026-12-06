@@ -1,0 +1,332 @@
+"""Policy checks over .github/: pinned actions, and only the owner publishes.
+
+A regression names the file and job so the fix is a one-line look. The publish checks are plain functions over a
+parsed workflow, so the negative cases below break a copy of the real YAML and prove each check notices.
+"""
+
+import copy
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+ACTIONS = sorted((ROOT / ".github" / "actions").glob("*/action.yml"))
+
+OWNER = "github.actor == github.repository_owner && github.triggering_actor == github.repository_owner"
+PUSH_OR_DISPATCH = "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+NOT_OWNER_PUSH = (
+    f"{PUSH_OR_DISPATCH} && (github.actor != github.repository_owner "
+    "|| github.triggering_actor != github.repository_owner)"
+)
+
+# The job that starts each publishing chain, and the exact `if` it must carry. Everything that publishes in the
+# same workflow has to reach one of these through `needs`, so a skipped root skips the rest.
+GATE_ROOTS = {
+    ("ci.yml", "context"): f"{PUSH_OR_DISPATCH} && {OWNER}",
+    ("docs.yml", "deploy"): OWNER,
+    ("emby-plugin.yml", "build-release"): OWNER,
+    ("jellyfin-plugin.yml", "build-release"): OWNER,
+    ("marker-agent.yml", "resolve"): OWNER,
+}
+
+# Jobs that can publish without the owner gate, with the reason each is safe.
+EXEMPT_PUBLISHERS = {
+    ("docker-pr.yml", "build"): (
+        "pushes only the pr-<number> image tag, and consumes the build-docker label a maintainer added before "
+        "it fetches any PR code"
+    ),
+    ("docker-pr-cleanup.yml", "cleanup"): "only deletes the pr-<number> image tag; checks out and runs no PR code",
+}
+
+STATUS_FUNCTION = re.compile(r"\b(always|cancelled|failure|success)\s*\(")
+PINNED = re.compile(r"^[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}$")
+USES_LINE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+)(.*)$")
+PUBLISHING_RUN = re.compile(
+    r"docker\s+(buildx\s+imagetools\s+create|push)|gh\s+release\s+(create|upload|edit)|git\s+push"
+)
+PUBLISHING_USES = {
+    "docker/bake-action",
+    "softprops/action-gh-release",
+    "actions/deploy-pages",
+    "peter-evans/dockerhub-description",
+}
+PUBLISHING_PERMISSIONS = ("contents", "pages", "id-token", "packages")
+
+
+def _load(path: Path) -> dict:
+    return yaml.safe_load(path.read_text())
+
+
+def _rel(path: Path) -> str:
+    return str(path.relative_to(ROOT))
+
+
+def _steps(job: dict) -> list[dict]:
+    return job.get("steps") or []
+
+
+def _normal(expression: object) -> str:
+    return " ".join(str(expression).split())
+
+
+def _publishes_in_steps(steps: list[dict]) -> bool:
+    for step in steps:
+        uses = str(step.get("uses", ""))
+        action = uses.split("@")[0]
+        with_ = step.get("with") or {}
+        if action in PUBLISHING_USES:
+            return True
+        if action == "docker/build-push-action" and (
+            "push=true" in str(with_.get("outputs", "")) or with_.get("push") not in (None, False, "false")
+        ):
+            return True
+        if PUBLISHING_RUN.search(str(step.get("run", ""))):
+            return True
+        if uses.startswith("./.github/actions/"):
+            composite = _load(ROOT / uses.removeprefix("./") / "action.yml")
+            if _publishes_in_steps(_steps(composite.get("runs") or {})):
+                return True
+    return False
+
+
+def _write_permission(permissions: object) -> bool:
+    if permissions == "write-all":
+        return True
+    return isinstance(permissions, dict) and any(permissions.get(name) == "write" for name in PUBLISHING_PERMISSIONS)
+
+
+def _publishing_jobs(doc: dict) -> set[str]:
+    """Jobs that push an image, create a release, deploy Pages, hold a write scope or a Docker secret."""
+    found = set()
+    for name, job in (doc.get("jobs") or {}).items():
+        permissions = job["permissions"] if "permissions" in job else doc.get("permissions")
+        called = str(job.get("uses", ""))
+        calls_publisher = called.startswith("./.github/workflows/") and _publishing_jobs(
+            _load(ROOT / called.removeprefix("./"))
+        )
+        if (
+            _write_permission(permissions)
+            or "secrets.DOCKER" in json.dumps(job)
+            or _publishes_in_steps(_steps(job))
+            or calls_publisher
+        ):
+            found.add(name)
+    return found
+
+
+def _needs(job: dict) -> list[str]:
+    needs = job.get("needs") or []
+    return [needs] if isinstance(needs, str) else list(needs)
+
+
+def _gated(filename: str, jobs: dict, name: str, seen: frozenset = frozenset()) -> bool:
+    """A root carries its exact expected `if`. Any other job needs a gated job and must not override the skip."""
+    if (filename, name) in GATE_ROOTS:
+        return _normal(jobs[name].get("if", "")) == GATE_ROOTS[(filename, name)]
+    if name in seen or STATUS_FUNCTION.search(str(jobs[name].get("if", ""))):
+        return False
+    return any(_gated(filename, jobs, n, seen | {name}) for n in _needs(jobs[name]) if n in jobs)
+
+
+def publish_violations(filename: str, doc: dict) -> list[str]:
+    """One line per publishing job that the owner gate doesn't hold, naming the file and job."""
+    jobs = doc.get("jobs") or {}
+    problems = []
+    for name in sorted(_publishing_jobs(doc)):
+        if (filename, name) in EXEMPT_PUBLISHERS or _gated(filename, jobs, name):
+            continue
+        problems.append(
+            f"{filename} job {name} publishes but isn't owner-gated: its `if` (or the root job it needs) must be "
+            f"exactly the owner expression, and no job on the path may use always()/cancelled()/failure()"
+        )
+    return problems
+
+
+def owner_job_violations(filename: str, doc: dict) -> list[str]:
+    """`owner-pushes-only` must exist, fail the run, hold no permissions and test both actors."""
+    job = (doc.get("jobs") or {}).get("owner-pushes-only")
+    if job is None:
+        return [f"{filename} has no owner-pushes-only job, so a stranger's push is skipped without a failure"]
+    problems = []
+    if _normal(job.get("if", "")) != NOT_OWNER_PUSH:
+        problems.append(f"{filename} job owner-pushes-only has the wrong `if`; expected: {NOT_OWNER_PUSH}")
+    if not any("exit 1" in str(step.get("run", "")) for step in _steps(job)):
+        problems.append(f"{filename} job owner-pushes-only must exit 1")
+    if job.get("permissions") != {}:
+        problems.append(f"{filename} job owner-pushes-only must set `permissions: {{}}`")
+    return problems
+
+
+def _expected_owner_workflows() -> list[str]:
+    return sorted({name for name, _ in GATE_ROOTS})
+
+
+def test_the_policy_finds_what_it_checks():
+    assert len(WORKFLOWS) >= 10
+    assert ACTIONS
+    assert {p.name for p in WORKFLOWS} >= {name for name, _ in GATE_ROOTS} | {name for name, _ in EXEMPT_PUBLISHERS}
+
+
+@pytest.mark.parametrize("path", [*WORKFLOWS, *ACTIONS], ids=_rel)
+def test_every_action_is_pinned_to_a_full_commit_sha(path):
+    refs = []
+    doc = _load(path)
+    if "jobs" in doc:
+        for name, job in doc["jobs"].items():
+            refs += [(name, job.get("uses"))]
+            refs += [(name, s.get("uses")) for s in _steps(job)]
+    else:
+        refs += [("steps", s.get("uses")) for s in _steps(doc.get("runs") or {})]
+    unpinned = [
+        f"{_rel(path)} job {name}: {uses}"
+        for name, uses in refs
+        if uses and not str(uses).startswith("./") and not PINNED.match(str(uses))
+    ]
+    assert not unpinned, "Pin to a full 40-character commit SHA with a `# vX.Y.Z` comment:\n" + "\n".join(unpinned)
+
+
+@pytest.mark.parametrize("path", [*WORKFLOWS, *ACTIONS], ids=_rel)
+def test_every_pinned_action_names_its_release_in_a_comment(path):
+    missing = []
+    for number, line in enumerate(path.read_text().splitlines(), 1):
+        match = USES_LINE.match(line)
+        if match and not match.group(1).startswith("./") and not re.match(r"\s*#\s*v\d", match.group(2)):
+            missing.append(f"{_rel(path)}:{number}: {match.group(1)}")
+    assert not missing, "Add a trailing `# vX.Y.Z` comment naming the release the SHA is:\n" + "\n".join(missing)
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=_rel)
+def test_every_publishing_job_runs_only_for_the_owner(path):
+    problems = publish_violations(path.name, _load(path))
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("filename", _expected_owner_workflows())
+def test_every_workflow_with_a_publisher_fails_loudly_for_anyone_else(filename):
+    problems = owner_job_violations(filename, _load(ROOT / ".github" / "workflows" / filename))
+    assert not problems, "\n".join(problems)
+
+
+def test_the_gate_roots_and_exemptions_are_real_publishers():
+    for filename, name in [*GATE_ROOTS, *EXEMPT_PUBLISHERS]:
+        doc = _load(ROOT / ".github" / "workflows" / filename)
+        if (filename, name) in EXEMPT_PUBLISHERS:
+            assert name in _publishing_jobs(doc), f"{filename} job {name} no longer publishes: drop its exemption"
+        else:
+            assert name in doc["jobs"], f"{filename} has no job {name}: update GATE_ROOTS"
+
+
+def test_the_publish_path_is_found():
+    ci = _publishing_jobs(_load(ROOT / ".github" / "workflows" / "ci.yml"))
+    assert {"build", "merge", "update-dockerhub-description"} <= ci
+    assert "deploy" in _publishing_jobs(_load(ROOT / ".github" / "workflows" / "docs.yml"))
+    jellyfin = _publishing_jobs(_load(ROOT / ".github" / "workflows" / "jellyfin-plugin.yml"))
+    assert {"build-release", "publish-site"} <= jellyfin
+    agent = _publishing_jobs(_load(ROOT / ".github" / "workflows" / "marker-agent.yml"))
+    assert {"build", "publish", "release"} <= agent
+
+
+# Negative cases: each breaks a copy of the real workflow and the check must say so, naming the file and job.
+
+
+def _mutated(filename: str, mutate) -> dict:
+    doc = copy.deepcopy(_load(ROOT / ".github" / "workflows" / filename))
+    mutate(doc["jobs"])
+    return doc
+
+
+def _set_if(job: str, expression: str):
+    return lambda jobs: jobs[job].__setitem__("if", expression)
+
+
+def _add_job(jobs: dict) -> None:
+    jobs["sneaky"] = {"runs-on": "ubuntu-latest", "permissions": {"packages": "write"}, "steps": [{"run": "true"}]}
+
+
+def _add_run(run: str):
+    return lambda jobs: jobs.__setitem__("sneaky", {"runs-on": "ubuntu-latest", "steps": [{"run": run}]})
+
+
+def _add_step(step: dict):
+    return lambda jobs: jobs.__setitem__("sneaky", {"runs-on": "ubuntu-latest", "steps": [step]})
+
+
+GATE_BREAKS = {
+    "or true": ("ci.yml", "build", _set_if("context", f"{PUSH_OR_DISPATCH} && ({OWNER} || true)")),
+    "no triggering_actor": (
+        "ci.yml",
+        "build",
+        _set_if("context", f"{PUSH_OR_DISPATCH} && github.actor == github.repository_owner"),
+    ),
+    "gate removed": ("ci.yml", "build", lambda jobs: jobs["context"].pop("if")),
+    "status function on the root": (
+        "emby-plugin.yml",
+        "build-release",
+        _set_if("build-release", f"always() && {OWNER}"),
+    ),
+    "actor only": ("docs.yml", "deploy", _set_if("deploy", "github.actor == github.repository_owner")),
+    "always() downstream": ("ci.yml", "merge", _set_if("merge", "always()")),
+    "!cancelled() downstream": ("ci.yml", "build", _set_if("build", "!cancelled()")),
+    "failure() on the release": ("marker-agent.yml", "release", _set_if("release", "failure()")),
+    "needs dropped": ("ci.yml", "merge", lambda jobs: jobs["merge"].__setitem__("needs", ["test", "e2e"])),
+    "new write job": ("ci.yml", "sneaky", _add_job),
+    "docker push": ("ci.yml", "sneaky", _add_run("docker push example/image:dev")),
+    "gh release create": ("emby-plugin.yml", "sneaky", _add_run("gh release create v1")),
+    "gh release upload": ("emby-plugin.yml", "sneaky", _add_run("gh release upload v1 file")),
+    "git push": ("docs.yml", "sneaky", _add_run("git push origin HEAD")),
+    "templated push": (
+        "ci.yml",
+        "sneaky",
+        _add_step(
+            {"uses": "docker/build-push-action@" + "a" * 40, "with": {"push": "${{ github.event_name != 'x' }}"}}
+        ),
+    ),
+    "bake": ("ci.yml", "sneaky", _add_step({"uses": "docker/bake-action@" + "a" * 40})),
+    "docker secret": ("ci.yml", "sneaky", _add_step({"run": "true", "env": {"P": "${{ secrets.DOCKER_PASSWORD }}"}})),
+}
+
+
+@pytest.mark.parametrize(("filename", "job", "mutate"), GATE_BREAKS.values(), ids=GATE_BREAKS)
+def test_a_broken_gate_is_reported_with_the_file_and_job(filename, job, mutate):
+    problems = publish_violations(filename, _mutated(filename, mutate))
+    assert any(f"{filename} job {job} " in problem for problem in problems), problems
+
+
+def test_a_publishing_local_composite_action_is_found(tmp_path, monkeypatch):
+    action = tmp_path / ".github" / "actions" / "ship"
+    action.mkdir(parents=True)
+    (action / "action.yml").write_text(
+        "runs:\n  using: composite\n  steps:\n    - run: docker push x\n      shell: bash\n"
+    )
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    doc = {"jobs": {"ship": {"runs-on": "ubuntu-latest", "steps": [{"uses": "./.github/actions/ship"}]}}}
+    assert _publishing_jobs(doc) == {"ship"}
+
+
+OWNER_JOB_BREAKS = {
+    "job missing": ("docs.yml", lambda jobs: jobs.pop("owner-pushes-only")),
+    "actor only": (
+        "emby-plugin.yml",
+        _set_if("owner-pushes-only", f"{PUSH_OR_DISPATCH} && github.actor != github.repository_owner"),
+    ),
+    "never fails": (
+        "jellyfin-plugin.yml",
+        lambda jobs: jobs["owner-pushes-only"]["steps"][0].__setitem__("run", "echo hi"),
+    ),
+    "holds permissions": (
+        "marker-agent.yml",
+        lambda jobs: jobs["owner-pushes-only"].__setitem__("permissions", {"contents": "read"}),
+    ),
+    "ci job weakened": ("ci.yml", _set_if("owner-pushes-only", "github.actor != github.repository_owner")),
+}
+
+
+@pytest.mark.parametrize(("filename", "mutate"), OWNER_JOB_BREAKS.values(), ids=OWNER_JOB_BREAKS)
+def test_a_broken_owner_pushes_only_job_is_reported_with_the_file(filename, mutate):
+    problems = owner_job_violations(filename, _mutated(filename, mutate))
+    assert problems
+    assert all(problem.startswith(filename) for problem in problems)
