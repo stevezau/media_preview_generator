@@ -150,10 +150,23 @@ def test_the_owners_agent_cannot_read_the_token_or_install_code():
 
 def test_the_owners_agent_reaches_only_the_hosts_it_needs():
     first = _load("claude.yml")["jobs"]["claude"]["steps"][0]
-    hosts = first["with"]["allowed-endpoints"].split()
+    hosts = set(first["with"]["allowed-endpoints"].split())
 
-    assert not [host for host in hosts if "datadog" in host]
-    assert "registry.npmjs.org:443" in hosts  # the action runs `bun install --production`
+    # No telemetry host (an exfiltration path). npm stays: the action runs `bun install --production`.
+    assert hosts == {
+        "*.archive.ubuntu.com:80",
+        "api.anthropic.com:443",
+        "api.github.com:443",
+        "claude.ai:443",
+        "downloads.claude.ai:443",
+        "esm.ubuntu.com:443",
+        "files.pythonhosted.org:443",
+        "github.com:443",
+        "packages.microsoft.com:443",
+        "pypi.org:443",
+        "registry.npmjs.org:443",
+        "release-assets.githubusercontent.com:443",
+    }
 
 
 def test_the_owners_agent_refuses_fork_pull_requests_before_checking_anything_out():
