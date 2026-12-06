@@ -2693,6 +2693,7 @@ def process_canonical_path(
         ChapterPlan,
         _failure,
         chapter_work_needed,
+        chapters_older,
         prepare_chapters,
         publish_chapters,
     )
@@ -2779,8 +2780,9 @@ def process_canonical_path(
         prepare(result.canonical_path)
     if plans:
         preparing_chapters()
+    redo_chapters_older = "chapter_thumbnails" in getattr(config, "redo_older", ())
     needs_chapters = any(
-        chapter_work_needed(plan, regenerate=regenerate)
+        chapter_work_needed(plan, regenerate=regenerate, redo_older=redo_chapters_older)
         for item_plans in plans.values()
         for _item_id, plan in item_plans
     )
@@ -2840,7 +2842,9 @@ def process_canonical_path(
                 published.append((_failure(exc), False))
                 continue
             for _each, fresh_plan in fresh:
-                redo = regenerate and not regenerated
+                forced = regenerate and not regenerated
+                # Items sharing a folder see its manifest at the new version once the first one has redone it.
+                redo = forced or (redo_chapters_older and chapters_older(fresh_plan))
                 try:
                     had_work = chapter_work_needed(fresh_plan, regenerate=redo)
                     outcome = publish_chapters(
@@ -2859,7 +2863,7 @@ def process_canonical_path(
                     continue
                 # Only an item with chapters extracts them; one Plex skipped leaves the regeneration to the next.
                 regenerated = regenerated or (
-                    redo and fresh_plan.target is not None and bool(fresh_plan.target.chapters)
+                    forced and fresh_plan.target is not None and bool(fresh_plan.target.chapters)
                 )
                 published.append((outcome, had_work and outcome.status == "ready"))
         return published
