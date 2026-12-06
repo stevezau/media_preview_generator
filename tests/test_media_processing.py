@@ -2833,16 +2833,16 @@ class TestDV5NvidiaTonemapCuda:
         assert any("No working Vulkan device" in m for m in messages)
 
     @pytest.mark.parametrize(
-        ("gpu", "device", "kind"),
+        ("gpu", "device", "kind", "tone_mapper"),
         [
-            ("INTEL", "/dev/dri/renderD128", DV5_PATH_INTEL_OPENCL),
-            ("AMD", "/dev/dri/renderD129", DV5_PATH_VAAPI_VULKAN),
-            (None, None, DV5_PATH_LIBPLACEBO),
+            ("INTEL", "/dev/dri/renderD128", DV5_PATH_INTEL_OPENCL, "OpenCL"),
+            ("AMD", "/dev/dri/renderD129", DV5_PATH_VAAPI_VULKAN, "libplacebo"),
+            (None, None, DV5_PATH_LIBPLACEBO, "libplacebo"),
         ],
         ids=["intel", "amd", "cpu"],
     )
-    def test_other_workers_ignore_tonemap_cuda(self, temp_dir, mock_config, gpu, device, kind):
-        _, runs, _, probe = self._run(
+    def test_other_workers_ignore_tonemap_cuda(self, temp_dir, mock_config, gpu, device, kind, tone_mapper):
+        _, runs, messages, probe = self._run(
             temp_dir, mock_config, gpu=gpu, device=device, vulkan=self._HW_VULKAN, tonemap_cuda=True
         )
 
@@ -2850,6 +2850,10 @@ class TestDV5NvidiaTonemapCuda:
         assert self._after(args, "-vf") == self._vf(kind)
         assert "-init_hw_device" in args
         probe.assert_not_called()
+        assert [m.rstrip("\n") for m in messages if "tone mapping." in m] == [
+            "INFO - Dolby Vision profile 5 detected for /test/dv5.mkv (HDR format: Dolby Vision, transfer: None). "
+            f"Using {tone_mapper} tone mapping."
+        ]
 
     @pytest.mark.parametrize(
         ("gpu", "device"), [("INTEL", "/dev/dri/renderD128"), ("AMD", "/dev/dri/renderD129")], ids=["intel", "amd"]
