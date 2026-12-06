@@ -238,6 +238,7 @@ These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`
 | `thumbnail_interval` | Processing → Thumbnails | `10` | Seconds between preview images. 1-60. |
 | `thumbnail_quality` | Processing → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
 | `tonemap_algorithm` | Processing → Thumbnails → HDR tone mapping | `hable` | `hable`, `reinhard`, `mobius`, `clip`, `gamma` or `linear`. |
+| `routing_rules` | Processing options → Routing rules | `{"dolby_vision": true, "hdr": false}` | Which [routing rules](guides.md#routing-rules) are on, by rule id. GET lists every rule. A POST can name some rules and the others keep their state. An unknown rule id, or a value that isn't `true` or `false`, returns `400`. |
 | `selected_libraries` | Servers → Edit → Libraries | all | Plex library ids. The per-server `libraries[].enabled` switches take precedence. |
 | `log_level` | Logging | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
 | `log_rotation_size` | Logging → Rotation size | `10 MB` | Size at which the log file rotates. |
@@ -1156,6 +1157,7 @@ Current settings. Secrets are masked as `"****"`.
   "thumbnail_interval": 10,
   "thumbnail_quality": 4,
   "tonemap_algorithm": "hable",
+  "routing_rules": {"dolby_vision": true, "hdr": false},
   "log_level": "INFO",
   "log_rotation_size": "10 MB",
   "log_retention_count": 5,

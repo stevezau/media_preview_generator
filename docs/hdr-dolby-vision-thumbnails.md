@@ -109,6 +109,8 @@ Without CUDA tone mapping or a hardware Vulkan driver, the app can't tone-map Pr
 - To redo files after fixing a setting, start a job with **Processing mode → Regenerate all**. Otherwise files with a current preview are skipped.
 - If a file failed on the GPU and was redone on the CPU, the worker's card in the Dashboard **Workers** panel shows a yellow **CPU fallback** badge, and the job log gives the reason.
 
+HDR files take a few times longer on a CPU worker, which tone-maps them in software. A CPU worker without hardware Vulkan also makes tinted Dolby Vision Profile 5 thumbnails. With GPU and CPU workers, the [routing rules](guides.md#routing-rules) send these files to a GPU worker.
+
 ## Limits
 
 - Dolby Vision Profile 5 on NVIDIA falls back to Vulkan only with the `graphics` capability, as above.

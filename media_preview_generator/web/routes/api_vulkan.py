@@ -310,21 +310,31 @@ _loader_rejected_logged = False
 
 
 def _cpu_preview_workers_configured() -> bool:
-    """Whether this app has a CPU worker that makes previews: it tone-maps Dolby Vision Profile 5 on Vulkan whatever
-    the GPUs use.
+    """Whether this app has a CPU worker that makes Dolby Vision Profile 5 previews: it tone-maps them on Vulkan
+    whatever the GPUs use.
 
-    A GPU worker whose GPU run fails also retries the file on the CPU. That retry isn't counted: it is rare, and the
-    file's job log says when it tints a Profile 5 file.
+    With the Profile 5 routing rule on (``jobs.routing.profile5_waits_for_gpu``) and a GPU worker making previews now
+    (here or on a node, inside its hours), those files wait for the GPU. A GPU that isn't detected or is outside its
+    hours leaves them to the CPU, so the warning shows. A GPU worker's own CPU retry after its GPU run fails isn't
+    counted: it is rare, and the file's job log says when it tints a Profile 5 file.
 
     Returns:
         True when there is one, or when the settings can't be read (so the warning stays).
     """
     try:
         from ...job_kinds import JOB_KIND_PREVIEWS
+        from ...jobs.routing import profile5_waits_for_gpu
         from ...worker_groups import configured_cpu_workers_for
         from ..settings_manager import get_settings_manager
+        from .api_jobs import _get_shared_worker_pool
 
-        return configured_cpu_workers_for(get_settings_manager().worker_groups, JOB_KIND_PREVIEWS) > 0
+        settings = get_settings_manager()
+        if configured_cpu_workers_for(settings.worker_groups, JOB_KIND_PREVIEWS) == 0:
+            return False
+        if not profile5_waits_for_gpu(settings.get("routing_rules")):
+            return True
+        pool = _get_shared_worker_pool()
+        return pool is None or not pool.runs_kind_on_other_gpu(JOB_KIND_PREVIEWS, ())
     except Exception as exc:  # noqa: BLE001 - a warning that can't read settings must still show
         logger.debug("Vulkan warning: couldn't read the CPU workers ({}); assuming one makes previews.", exc)
         return True

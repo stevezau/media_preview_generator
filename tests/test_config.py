@@ -1269,6 +1269,55 @@ class TestLoadConfig:
     @patch("subprocess.run")
     @patch("os.path.exists")
     @patch("os.path.isdir")
+    @patch("os.listdir")
+    @patch("os.access")
+    @patch("os.statvfs", create=True)
+    @patch("media_preview_generator.logging_config.setup_logging")
+    def test_load_config_routing_rules_take_each_saved_switch_else_its_default(
+        self,
+        mock_logging,
+        mock_statvfs,
+        mock_access,
+        mock_listdir,
+        mock_isdir,
+        mock_exists,
+        mock_run,
+        mock_which,
+    ):
+        """Config holds every rule's switch: a saved true or false, else the rule's default."""
+        from media_preview_generator.config import clear_config_cache
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        mock_which.return_value = "/usr/bin/ffmpeg"
+        mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
+        mock_exists.side_effect = lambda path: True
+        mock_isdir.return_value = True
+        mock_listdir.side_effect = lambda path: [] if "tmp" in path else ["Cache", "Media", "Metadata"]
+        mock_access.return_value = True
+        mock_statvfs.return_value = MagicMock(f_frsize=4096, f_bavail=1024 * 1024 * 250)
+        base = {
+            "plex_url": "http://localhost:32400",
+            "plex_token": "test_token",
+            "plex_config_folder": "/config/plex/Library/Application Support/Plex Media Server",
+            "cpu_threads": 1,
+        }
+        sm = get_settings_manager()
+
+        defaults = {"dolby_vision": True, "hdr": False}
+        for saved, expected in (
+            (None, defaults),
+            ("hdr", defaults),
+            ({"dolby_vision": False, "hdr": True, "gone": True}, {"dolby_vision": False, "hdr": True}),
+            ({"dolby_vision": "false", "hdr": 1}, defaults),
+        ):
+            sm.apply_changes(dict(base) if saved is None else {**base, "routing_rules": saved})
+            clear_config_cache()
+            assert load_config().routing_rules == expected, saved
+
+    @patch("shutil.which")
+    @patch("subprocess.run")
+    @patch("os.path.exists")
+    @patch("os.path.isdir")
     @patch("os.access")
     @patch("os.statvfs", create=True)
     @patch("media_preview_generator.logging_config.setup_logging")

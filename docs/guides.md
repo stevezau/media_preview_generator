@@ -289,6 +289,25 @@ Three controls decide when work runs:
 A waiting job's row says why: no compatible workers, workers outside their hours, busy workers, or a full job limit. It
 keeps its ID and unfinished files and continues when capacity returns.
 
+### Routing rules
+
+When you have both GPU and CPU workers making previews, routing rules send the files a CPU handles badly to a GPU worker.
+Open **Settings → Processing options → Routing rules** to switch each rule on or off. With only GPU workers, or only CPU
+workers, the rules change nothing.
+
+| Rule | Starts | What happens to a matching file |
+|---|---|---|
+| **Dolby Vision Profile 5 needs a GPU** | On | It waits for a GPU worker, even a busy one. A CPU is much slower on these files and usually gets the colours wrong. |
+| **HDR prefers a GPU** | Off | It waits for a GPU worker while your CPU workers have other files. A CPU worker with nothing else to do takes it, so no worker sits idle. |
+
+A file goes to a CPU worker anyway when no GPU worker can take it: the GPU worker group is switched off or outside its
+hours, or the only GPU worker is on a node that can't see the file. If a GPU can't decode the file, the
+[GPU to CPU fallback](#automatic-gpu--cpu-fallback) still applies.
+
+While files wait, the job card says so, for example `2 files waiting for a GPU (Dolby Vision Profile 5) · 120/340
+completed`. The job log names each file when it starts waiting, and says when a CPU worker took one instead. Changes
+apply to preview jobs started afterwards. Intro & Credits and loudness jobs don't use routing rules.
+
 ### Pause schedule {#pause-schedule}
 
 **Settings → Pause schedule** pauses all processing, including files already running, during weekly windows. Turn on

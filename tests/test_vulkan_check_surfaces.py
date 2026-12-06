@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -278,6 +278,36 @@ class TestDolbyVisionWarningWithCpuWorkers:
         settings.update_worker_groups(groups, expected_revision=0)
         with patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings):
             assert _REAL_CPU_PREVIEW_WORKERS_CONFIGURED() is expected
+
+    @pytest.mark.parametrize(
+        ("saved_rules", "gpu_runs", "expected"),
+        [
+            ({}, True, False),
+            ({"dolby_vision": True}, True, False),
+            ({"dolby_vision": True}, False, True),
+            ({"dolby_vision": True}, None, True),
+            ({"dolby_vision": False}, True, True),
+        ],
+        ids=["rule_on_by_default", "rule_on", "rule_on_gpu_not_running", "rule_on_no_pool", "rule_off"],
+    )
+    def test_cpu_workers_dont_count_while_dolby_vision_waits_for_a_running_gpu(
+        self, tmp_path, saved_rules, gpu_runs, expected
+    ):
+        """A GPU group that isn't running now (outside its hours, GPU not detected) leaves Profile 5 to the CPU."""
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        settings = SettingsManager(str(tmp_path))
+        groups = [_group("gpu", "cuda:0", 1, ["previews"]), _group("cpu", None, 2, ["previews"], gid="cpu-b")]
+        settings.update_worker_groups(groups, expected_revision=0)
+        settings.set("routing_rules", saved_rules)
+        pool = None if gpu_runs is None else MagicMock(**{"runs_kind_on_other_gpu.return_value": gpu_runs})
+        with (
+            patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings),
+            patch("media_preview_generator.web.routes.api_jobs._get_shared_worker_pool", return_value=pool),
+        ):
+            assert _REAL_CPU_PREVIEW_WORKERS_CONFIGURED() is expected
+        if pool is not None and saved_rules.get("dolby_vision", True):
+            pool.runs_kind_on_other_gpu.assert_called_once_with("previews", ())
 
     def test_assumes_one_when_settings_cant_be_read(self):
         with patch(

@@ -6,6 +6,7 @@ from flask import redirect, render_template, request, session, url_for
 from loguru import logger
 
 from ...config import MAX_CPU_THREADS
+from ...jobs import routing
 from ..auth import (
     is_authenticated,
     login_required,
@@ -75,8 +76,8 @@ def logout():
 @main.route("/settings")
 @login_required
 def settings():
-    """Settings page."""
-    return render_template("settings.html", max_cpu_threads=MAX_CPU_THREADS)
+    """Settings page; its Routing rules section lists each rule in ``jobs.routing.RULES``."""
+    return render_template("settings.html", max_cpu_threads=MAX_CPU_THREADS, routing_rules=routing.RULES)
 
 
 @main.route("/logs")

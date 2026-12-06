@@ -1083,6 +1083,8 @@ Without CUDA tone mapping or a hardware Vulkan driver, the app can't tone-map Pr
 - To redo files after fixing a setting, start a job with **Processing mode → Regenerate all**. Otherwise files with a current preview are skipped.
 - If a file failed on the GPU and was redone on the CPU, the worker's card in the Dashboard **Workers** panel shows a yellow **CPU fallback** badge, and the job log gives the reason.
 
+HDR files take a few times longer on a CPU worker, which tone-maps them in software. A CPU worker without hardware Vulkan also makes tinted Dolby Vision Profile 5 thumbnails. With GPU and CPU workers, the [routing rules](https://mediapreviewgenerator.dev/guides/#routing-rules) send these files to a GPU worker.
+
 ## Limits
 
 - Dolby Vision Profile 5 on NVIDIA falls back to Vulkan only with the `graphics` capability, as above.
@@ -1603,6 +1605,25 @@ Three controls decide when work runs:
 
 A waiting job's row says why: no compatible workers, workers outside their hours, busy workers, or a full job limit. It
 keeps its ID and unfinished files and continues when capacity returns.
+
+### Routing rules
+
+When you have both GPU and CPU workers making previews, routing rules send the files a CPU handles badly to a GPU worker.
+Open **Settings → Processing options → Routing rules** to switch each rule on or off. With only GPU workers, or only CPU
+workers, the rules change nothing.
+
+| Rule | Starts | What happens to a matching file |
+|---|---|---|
+| **Dolby Vision Profile 5 needs a GPU** | On | It waits for a GPU worker, even a busy one. A CPU is much slower on these files and usually gets the colours wrong. |
+| **HDR prefers a GPU** | Off | It waits for a GPU worker while your CPU workers have other files. A CPU worker with nothing else to do takes it, so no worker sits idle. |
+
+A file goes to a CPU worker anyway when no GPU worker can take it: the GPU worker group is switched off or outside its
+hours, or the only GPU worker is on a node that can't see the file. If a GPU can't decode the file, the
+[GPU to CPU fallback](https://mediapreviewgenerator.dev/guides/#automatic-gpu--cpu-fallback) still applies.
+
+While files wait, the job card says so, for example `2 files waiting for a GPU (Dolby Vision Profile 5) · 120/340
+completed`. The job log names each file when it starts waiting, and says when a CPU worker took one instead. Changes
+apply to preview jobs started afterwards. Intro & Credits and loudness jobs don't use routing rules.
 
 ### Pause schedule {#pause-schedule}
 
@@ -3623,6 +3644,7 @@ These are the top-level keys `POST /api/settings` accepts, besides `frame_reuse`
 | `thumbnail_interval` | Processing → Thumbnails | `10` | Seconds between preview images. 1-60. |
 | `thumbnail_quality` | Processing → Thumbnails | `4` | Preview quality 1-10, passed to FFmpeg as `-q:v`: lower = better quality and larger files. FFmpeg's JPEG encoder treats 1 as 2, so 2 is the best. |
 | `tonemap_algorithm` | Processing → Thumbnails → HDR tone mapping | `hable` | `hable`, `reinhard`, `mobius`, `clip`, `gamma` or `linear`. |
+| `routing_rules` | Processing options → Routing rules | `{"dolby_vision": true, "hdr": false}` | Which [routing rules](https://mediapreviewgenerator.dev/guides/#routing-rules) are on, by rule id. GET lists every rule. A POST can name some rules and the others keep their state. An unknown rule id, or a value that isn't `true` or `false`, returns `400`. |
 | `selected_libraries` | Servers → Edit → Libraries | all | Plex library ids. The per-server `libraries[].enabled` switches take precedence. |
 | `log_level` | Logging | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. |
 | `log_rotation_size` | Logging → Rotation size | `10 MB` | Size at which the log file rotates. |
@@ -4541,6 +4563,7 @@ Current settings. Secrets are masked as `"****"`.
   "thumbnail_interval": 10,
   "thumbnail_quality": 4,
   "tonemap_algorithm": "hable",
+  "routing_rules": {"dolby_vision": true, "hdr": false},
   "log_level": "INFO",
   "log_rotation_size": "10 MB",
   "log_retention_count": 5,
