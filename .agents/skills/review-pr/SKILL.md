@@ -35,7 +35,7 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
    | `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`, `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py`, `Dockerfile` | `safety-review` (reads only; it runs nothing on a fork PR) |
    | `docs/`, `web/templates/`, `web/static/`, `README.md` | `docs-review` |
 
-   Use `model: opus` for `safety-review` when an Opus trigger in `AGENTS.md` applies.
+   Use `model: opus` for `safety-review` when an Opus trigger in its description applies.
 
 4. **Check every finding yourself** against the diff before reporting it. Drop what doesn't hold up.
 5. **Report** in this shape:
