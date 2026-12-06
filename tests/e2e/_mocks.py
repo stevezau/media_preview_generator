@@ -459,7 +459,9 @@ def capture_settings_save(page: Page) -> list[dict]:
     return captured
 
 
-def mock_settings_backups(page: Page, files: list[dict] | None = None) -> None:
+def mock_settings_backups(
+    page: Page, files: list[dict] | None = None, *, markers_restore_pending: bool = False
+) -> None:
     """GET /api/settings/backups — multi-history shape."""
     if files is None:
         files = [
@@ -500,7 +502,7 @@ def mock_settings_backups(page: Page, files: list[dict] | None = None) -> None:
 
     def handler(route: Route) -> None:
         if route.request.method == "GET":
-            _fulfill_json(route, {"files": files})
+            _fulfill_json(route, {"files": files, "markers_restore_pending": markers_restore_pending})
         else:
             route.continue_()
 
@@ -523,6 +525,29 @@ def capture_settings_backups_restore(page: Page) -> list[dict]:
         )
 
     page.route("**/api/settings/backups/restore", handler)
+    return captured
+
+
+def mock_full_backup_restore(page: Page, *, restored: list[str] | None = None) -> list[dict]:
+    """POST /api/settings/full-backup/restore: records each request's content type and body, answers success."""
+    captured: list[dict] = []
+
+    def handler(route: Route) -> None:
+        request = route.request
+        captured.append(
+            {"content_type": request.headers.get("content-type", ""), "body": request.post_data_buffer or b""}
+        )
+        _fulfill_json(
+            route,
+            {
+                "success": True,
+                "restored": restored if restored is not None else ["settings.json", "auth.json"],
+                "markers_restore_pending": False,
+                "token_from_env": False,
+            },
+        )
+
+    page.route("**/api/settings/full-backup/restore", handler)
     return captured
 
 

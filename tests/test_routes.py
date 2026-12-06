@@ -7278,7 +7278,7 @@ class TestBackupRestore:
             )
 
             assert resp.status_code == 500
-            assert "updating it to this version failed: a migration broke" in resp.get_json()["error"]
+            assert "couldn't update it to this version: a migration broke" in resp.get_json()["error"]
             assert config_mod._cached_config is None
             assert registry.views()[0].url == "http://machine-a:9494"
         finally:

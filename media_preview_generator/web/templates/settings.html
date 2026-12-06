@@ -810,6 +810,15 @@
                 <button type="button" class="btn btn-sm btn-icon ms-auto" id="refreshBackupsBtn" aria-label="Refresh backups" title="Refresh"><i class="bi bi-arrow-clockwise"></i></button>
             </div>
             <div class="card-body">
+                <div class="mb-3" id="fullBackupBlock">
+                    <div class="fw-semibold">Full backup</div>
+                    <div class="text-muted small mb-2">One zip of your settings, schedules, webhook history, access token and Intro &amp; Credits data. Job history, logs and caches aren't in it.</div>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="downloadFullBackupBtn"><i class="bi bi-download me-1" aria-hidden="true"></i>Download backup</button>
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="restoreFullBackupBtn"><i class="bi bi-upload me-1" aria-hidden="true"></i>Restore from backup</button>
+                    <input type="file" id="fullBackupFile" accept=".zip,application/zip" hidden>
+                    <div class="small text-warning mt-2"><i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>This file holds the tokens this app uses to reach your servers, your access token and your webhook secret. Store it where only you can read it.</div>
+                    <div class="small mt-2" id="fullBackupPending" hidden><i class="bi bi-info-circle me-1" aria-hidden="true"></i>Intro &amp; Credits data from the backup goes back in at the next start. Restart the container to finish.</div>
+                </div>
                 <div class="restore-zone">
                     <div class="restore-note"><i class="bi bi-info-circle" aria-hidden="true"></i>Restoring overwrites the live config file.</div>
                     <div class="restore-body">
@@ -935,6 +944,7 @@
 <template id="infoBackupsTpl">
     <p>Each save to a config file (settings, schedules, webhook history) leaves a timestamped <code>.bak</code> next to it, and the newest ones are kept. If the live file is damaged, restore a backup here.</p>
     <p>Job history is not backed up here. To roll it back, restore the whole container and its volumes.</p>
+    <p>Restore from backup takes a zip made by Download backup and replaces the matching files. Each current file is saved as a backup first.</p>
 </template>
 {% endblock %}
 
