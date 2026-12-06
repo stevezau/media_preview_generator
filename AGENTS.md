@@ -76,9 +76,6 @@ publisher in `output/` writes the preview.
 - GPU config is per device in settings (`gpu_config`: enabled, workers, ffmpeg_threads).
 - Errors: custom exceptions, and `retry_plex_call()` with backoff for the Plex API. `CodecNotSupportedError` drives
   the FFmpeg fallback.
-- Logging: `from loguru import logger`, never stdlib `logging`. Type hints on every parameter and return. Google-style
-  docstrings. Max line length 120.
-- Imports: stdlib, third-party, then relative imports within the package.
 - Docker: `utils.is_docker_environment()` for container-specific behaviour.
 - Throwaway lab servers for proofs: `docs/design/lab-servers.md`. Remove them afterwards.
 
@@ -90,20 +87,6 @@ publisher in `output/` writes the preview.
 - Write only preview outputs: Plex BIFs into the Plex config folder; Emby BIFs and default-layout Jellyfin trickplay
   next to the video (so those users need a writable media mount); off-media Jellyfin trickplay into Jellyfin's
   config folder. Never write anything else under media paths. Details: `.claude/rules/library-safety.md`.
-
-## BIF file format
-
-BIF (Base Index Frame) is Roku's format for preview thumbnails, also used by Plex and Emby.
-
-```
-Header (64 bytes): Magic (8) + Version uint32 (4) + Image count uint32 (4) + Frame interval ms uint32 (4) + Reserved (44)
-Index table: 8 bytes per image (timestamp uint32 + offset uint32) + 8-byte terminator (0xffffffff + final offset)
-Image data: Concatenated JPEG files
-```
-
-FFmpeg extracts frames to numbered `.jpg` files and `generate_bif()` packs them into a `.bif`. Plex output:
-`{plex_config}/Media/localhost/{hash}/Indexes/index-sd.bif` (inside the `.bundle` folder; see
-`output/plex_bundle.py`).
 
 ## Rules by area
 
@@ -120,45 +103,13 @@ rule covers, not when it creates one, so open the rule yourself before writing a
 
 ## Team
 
-Work is split across agents in `.claude/agents/`. Each file states the agent's goal, input, output and when it is
-done. In tools that don't read that folder, follow the same split by hand.
-
-- The main session is the orchestrator. It decides, dispatches and reviews; it doesn't do bulk reading, test runs or
-  typing itself. For a whole issue it follows `.agents/skills/deliver-issue/SKILL.md`; to review a pull request,
-  `.agents/skills/review-pr/SKILL.md`, which never runs the pull request's code.
-- `scout` (haiku): facts from the code with `file:line`, no opinions. Use it when an answer needs more than about
-  five files.
-- `planner` (opus): turns an issue and the scout's facts into a plan. The owner approves it before any code.
-- `implementer` (sonnet): writes tests first, then code, from an approved plan. One at a time.
-- `verifier` (haiku): runs tests, linters and builds; returns pass or fail and the failures only.
-- Reviewers, run in parallel after the verifier passes. All three only report; they never edit.
-  - `code-review` (sonnet): every `.py` or `.js` diff. Simplest code, reuse, fit with the architecture, tests that
-    would fail if the code were wrong.
-  - `safety-review` (sonnet, or opus on the triggers below): library safety, secrets, auth, migrations,
-    concurrency, FFmpeg. Runs on `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers,
-    `upgrade.py`, `web/settings_manager.py`, `web/auth.py`, webhooks, `utils.py` and the Dockerfile.
-  - `docs-review` (haiku): user-facing words and docs.
+The agents are in `.claude/agents/`; each file states its goal, input, output and when it is done. In tools that
+don't read that folder, follow the same split by hand. The main session orchestrates: for a whole issue it follows
+`.agents/skills/deliver-issue/SKILL.md`, and to review a pull request `.agents/skills/review-pr/SKILL.md`, which
+never runs the pull request's code. Its description says when `safety-review` runs on Opus.
 
 Never paste raw command output or whole files into the main session. Agents never merge, never push `dev` or
 `main`, and never touch a real media server or the user's library.
-
-### When safety-review runs on Opus
-
-Opus costs about 100k tokens a run, so spend it where bugs are expensive. Dispatch `safety-review` with
-`model: opus` when the diff:
-
-- writes anything to a Plex config directory (BIF output paths, `Media/localhost/**`, index files): a wrong path
-  corrupts someone's library;
-- touches FFmpeg command construction, codec fallback, or HDR detection;
-- touches GPU detection, the worker pool, or anything concurrent: lazy-init races have shipped before;
-- changes the `settings.json` schema or `upgrade.py` migrations;
-- touches auth, tokens, or the `@login_required` and `@api_token_required` decorators;
-- changes path sanitization (`sanitize_path`, `_safe_resolve_within`) or webhook handlers, which take untrusted
-  input;
-- is a release commit or a Dockerfile change, whatever it contains.
-
-Otherwise it runs on sonnet. Skip the Opus run for docs, comments, logging, test-only, template and CSS-only, and
-dependency-bump changes. Block on HIGH; discuss MED before committing; LOW is informational.
 
 ## Where a new rule goes
 

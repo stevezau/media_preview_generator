@@ -11,6 +11,9 @@ On GitHub, the @claude workflow sets MPG_REQUIRE_REVIEWERS=1: the run may not fi
 diff from MPG_STOP_GATE_BASE (origin/dev) needs a reviewer the transcript never dispatched. The skill asks
 for them; this makes it a check.
 
+Each block and each give-up appends one JSON line (time, outcome, which checks failed, main or subagent type) to
+.claude/stop-gate.jsonl, or to MPG_STOP_GATE_LOG, so the checks that never catch anything can be found and pruned.
+
 Opt out with MPG_STOP_GATE=0. MPG_STOP_GATE_PYTEST_ARGS adds pytest arguments and
 MPG_STOP_GATE_BUSY_WAIT_S overrides the wait (tests use both). Without MPG_STOP_GATE_PYTEST_ARGS the run uses
 `-n 0`: a handful of scoped test files doesn't need xdist workers.
@@ -267,6 +270,17 @@ def read_count(path: Path) -> int:
         return 0
 
 
+def log_outcome(repo: Path, outcome: str, checks: list[str], agent: str) -> None:
+    """Append one line to the gate's log; a log that can't be written never changes the gate's answer."""
+    path = Path(os.environ.get("MPG_STOP_GATE_LOG") or repo / ".claude" / "stop-gate.jsonl")
+    row = {"time": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "outcome": outcome, "checks": checks, "agent": agent}
+    try:
+        with path.open("a", encoding="utf-8") as log:
+            log.write(json.dumps(row) + "\n")
+    except OSError:
+        pass
+
+
 def main() -> int:
     if os.environ.get("MPG_STOP_GATE") == "0":
         return 0
@@ -277,12 +291,14 @@ def main() -> int:
     transcript = payload.get("agent_transcript_path" if is_subagent else "transcript_path") or ""
     files = edited_python_files(transcript, repo)
     failures = []
+    checks: list[str] = []
     reviewers_required = os.environ.get("MPG_REQUIRE_REVIEWERS") == "1" and not is_subagent
     if reviewers_required and (missing := missing_reviewers(transcript, repo)):
         failures.append(
             f"Reviewers not run: {', '.join(missing)}. On GitHub they are not optional (deliver-issue, On "
             "GitHub): dispatch them in parallel on this branch's diff, act on their findings, then stop."
         )
+        checks.append("reviewers")
     if not files and not failures:
         return 0
 
@@ -290,7 +306,9 @@ def main() -> int:
     if is_subagent:
         key += "-" + str(payload.get("agent_id") or "agent")
     counter = counter_path(key)
-    failures += ruff_failures(files, repo)
+    if ruff := ruff_failures(files, repo):
+        failures += ruff
+        checks.append("ruff")
     tests = tests_for(files, repo)
     if tests:
         wait_s = float(os.environ.get("MPG_STOP_GATE_BUSY_WAIT_S", BUSY_WAIT_S))
@@ -301,12 +319,14 @@ def main() -> int:
                 f"Another pytest is running in this repo (pid {busy}); only one may run at a time, so the "
                 "edited files' tests did not run. Stop again once it has finished."
             )
+            checks.append("pytest_busy")
         else:
             # The hook has 600s in all; whatever the wait used comes off the test run.
             budget = max(60, int(PYTEST_TIMEOUT_S - (time.monotonic() - started)))
             code, output = run(pytest_command(repo, tests), repo, budget)
             if code not in (0, 5):  # 5: every test deselected, nothing failed
                 failures.append(f"pytest failed:\n{trim(output)}")
+                checks.append("pytest")
 
     if not failures:
         counter.unlink(missing_ok=True)
@@ -314,13 +334,16 @@ def main() -> int:
 
     blocks = read_count(counter) + 1
     counter.write_text(str(blocks))
+    agent = str(payload.get("agent_type") or "subagent") if is_subagent else "main"
     if blocks > MAX_BLOCKS:
+        log_outcome(repo, "gave_up", checks, agent)
         counter.unlink(missing_ok=True)  # the next turn starts with a fresh allowance
         print(
             f"Stop gate gave up after {MAX_BLOCKS} blocks; checks still failing:\n" + "\n\n".join(failures),
             file=sys.stderr,
         )
         return 0
+    log_outcome(repo, "blocked", checks, agent)
     print("\n\n".join(failures), file=sys.stderr)
     return 2
 

@@ -28,7 +28,7 @@ Interfaces: <new or changed signatures, exact names and types>
 Tests: <test file::test name: what it asserts>, written before the code
 Done when: <commands that must pass, and the observable behaviour>
 Out of scope: <what the implementer must not touch>
-Reviewers: <code-review, safety-review, docs-review as relevant; safety-review on opus if an AGENTS.md trigger applies>
+Reviewers: <code-review, safety-review, docs-review as relevant; safety-review on opus if a trigger in its description applies>
 Open questions: <only those the owner must answer before work starts>
 ```
 

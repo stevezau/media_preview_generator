@@ -1,7 +1,16 @@
 """BIF (Base Index Frame) file reader.
 
-Provides random-access reading of Roku BIF files used by Plex for video
-preview thumbnails.  The write side lives in media_processing.generate_bif().
+Provides random-access reading of Roku BIF files used by Plex and Emby for video
+preview thumbnails.  The write side lives in processing.generator.generate_bif().
+
+Layout:
+
+    Header (64 bytes): magic (8) + version uint32 + image count uint32 + frame interval ms uint32 + reserved (44)
+    Index: 8 bytes per image (timestamp uint32 + offset uint32), then an 8-byte terminator (0xffffffff + final offset)
+    Image data: the JPEG files, concatenated
+
+Plex reads ``{plex_config}/Media/localhost/{hash}/Indexes/index-sd.bif`` inside the item's ``.bundle`` folder
+(see ``output/plex_bundle.py``).
 """
 
 import os

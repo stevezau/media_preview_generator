@@ -240,6 +240,27 @@ class TestStopGate:
 
         assert self.stop(repo, tmp_path, edited).returncode == 2
 
+    def test_each_block_and_give_up_is_logged_with_what_failed(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+        edited = repo / "media_preview_generator" / "mod.py"
+        log = tmp_path / "gate.jsonl"
+
+        for _ in range(4):
+            self.stop(repo, tmp_path, edited, MPG_STOP_GATE_LOG=str(log))
+
+        rows = [json.loads(line) for line in log.read_text().splitlines()]
+        assert [row["outcome"] for row in rows] == ["blocked", "blocked", "blocked", "gave_up"]
+        assert all("pytest" in row["checks"] for row in rows)
+        assert rows[0]["agent"] == "main"
+
+    def test_a_passing_stop_writes_no_log_line(self, repo, tmp_path):
+        log = tmp_path / "gate.jsonl"
+
+        result = self.stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py", MPG_STOP_GATE_LOG=str(log))
+
+        assert result.returncode == 0, result.stderr
+        assert not log.exists()
+
     def test_a_passing_run_resets_the_block_count(self, repo, tmp_path):
         test_file = repo / "tests" / "test_mod.py"
         edited = repo / "media_preview_generator" / "mod.py"
