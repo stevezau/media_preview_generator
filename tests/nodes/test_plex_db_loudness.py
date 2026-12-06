@@ -400,7 +400,8 @@ class TestAnOlderHelper:
             ("1.2.0", "1.43.6.11212-fa660d0cd", True),
             ("1.2.1", "1.43.6.11212-fa660d0cd", False),
             ("1.2.0", "1.44.0.1-new", True),
-            ("1.2.1", "1.44.0.1-new", False),
+            ("1.2.1", "1.44.0.1-new", True),
+            ("1.2.2", "1.44.0.1-new", False),
         ],
     )
     def test_plex_1_43_6_and_later_names_the_node_update_it_needs(
@@ -411,9 +412,10 @@ class TestAnOlderHelper:
         if refused:
             with pytest.raises(PublishError) as ei:
                 loudness_db.write_stream(db, 11, FIELDS, deadline=_deadline())
+            needed = "1.2.1" if plex_version.startswith("1.43.6") else "1.2.2"
             assert ei.value.state is Capability.PLUGIN_OUTDATED
             assert str(ei.value).endswith(
-                f"is version {node_version}; loudness analysis for Plex {plex_version[:6]} needs version 1.2.1 or newer. "
+                f"is version {node_version}; loudness analysis for Plex {plex_version[:6]} needs version {needed} or newer. "
                 "Update the node."
             )
             assert "/v1/loudness/write" not in session.paths

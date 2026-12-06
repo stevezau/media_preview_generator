@@ -615,7 +615,8 @@ class TestTheWriterNamesWhatItCantWriteBeforeWhichPlex:
         ("1.2.0", "1.43.6.11212-fa660d0cd", True),
         ("1.2.1", "1.43.6.11212-fa660d0cd", False),
         ("1.2.0", "1.44.0.12-abc", True),
-        ("1.2.1", "1.44.0.12-abc", False),
+        ("1.2.1", "1.44.0.12-abc", True),
+        ("1.2.2", "1.44.0.12-abc", False),
     ],
 )
 def test_remote_names_the_node_update_a_newer_plex_needs(agent_version, pms_version, refused):
@@ -637,7 +638,7 @@ def test_remote_names_the_node_update_a_newer_plex_needs(agent_version, pms_vers
 
     if refused:
         release = ".".join(pms_version.split(".")[:3])
-        needed = "1.1.2" if release == "1.43.5" else "1.2.1"
+        needed = {"1.43.5": "1.1.2", "1.43.6": "1.2.1"}.get(release, "1.2.2")
         with pytest.raises(ChapterError, match=f"for Plex {release} need version {needed} or newer") as caught:
             _remote(Client(), "check", MACHINE, pms_version)
         assert caught.value.state is Capability.PLUGIN_OUTDATED

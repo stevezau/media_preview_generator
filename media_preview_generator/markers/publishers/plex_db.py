@@ -126,9 +126,10 @@ def is_supported_pms_version(version: object) -> bool:
     return release is not None and release >= MIN_PMS_VERSION
 
 
-# The first Plex database node build that accepts Plex releases from this one on. Nodes before 1.2.1 refuse any Plex
-# newer than the ones they were built for, with their own "only verified" message, so the app names the update instead.
-NODE_FOR_PMS = {(1, 43, 5): "1.1.2", (1, 43, 6): "1.2.1"}
+# The first Plex database node build that accepts Plex releases from this one on. Nodes before 1.2.2 refuse any Plex
+# newer than the ones they were built for (1.2.1 stops at 1.43.6), with their own "only verified" message, so the app
+# names the update instead.
+NODE_FOR_PMS = {(1, 43, 5): "1.1.2", (1, 43, 6): "1.2.1", (1, 43, 7): "1.2.2"}
 
 
 def node_needed_for_pms(version: object) -> tuple[str, str]:
@@ -138,7 +139,7 @@ def node_needed_for_pms(version: object) -> tuple[str, str]:
         version: Plex's version as ``/identity`` reports it, e.g. ``1.43.6.11212-fa660d0cd``.
 
     Returns:
-        ``(release, node_version)``, e.g. ``("1.44.0", "1.2.1")``.
+        ``(release, node_version)``, e.g. ``("1.44.0", "1.2.2")``.
     """
     release = _pms_release(version)
     if release is None:
