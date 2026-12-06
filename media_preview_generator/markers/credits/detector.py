@@ -399,6 +399,8 @@ def find_credits(
     read = functools.partial(_read_credits, path, duration_ms=duration_ms, tail_start=tail_start, decode=decode,
                              thinning=thinning, earliest_start_s=earliest_start_s, show=show)  # fmt: skip
     found = _the_roll(path, read)
+    # The tail's rows run to the end of the file (an online start's reading stops at its window).
+    picture_end = picture_end_s(found.key_rows, decode["duration_s"])
     if found.start_s is None and is_episode:
         for online_start_s in online_starts_s:
             at_online_start = (
@@ -430,7 +432,7 @@ def find_credits(
                        os.path.basename(path), found.start_s, exc)  # fmt: skip
     try:
         found = _sections(path, found, decode=decode, read_text=read_text, show=show, tail_start_s=tail_start,
-                          earliest_start_s=earliest_start_s)  # fmt: skip
+                          earliest_start_s=earliest_start_s, picture_end=picture_end)  # fmt: skip
     except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
         # The worker's CPU rerun, a mount that stalled and a reader that can't answer are the file's, as in the main
         # read: the sections are asked again, not stored as missing.
@@ -976,7 +978,7 @@ def _read_credits(
         start_s = rule_j.refine_start(
             rule_rows, coarse, rule_j.without_overlays(fine_rows, overlays), before_s=coarse.pts_s - more_start
         )
-    duration_s = duration_ms / 1000.0
+    duration_s = duration_ms / 1000.0 if window_end_s is not None else picture_end_s(key_rows, duration_ms / 1000.0)
     last_keyframe = rule_j.coarse_end_s(rule_rows, coarse)
     # A reading that stops at ``window_end_s`` saw a scene after the roll only when one fits before it: past it the
     # roll may go on to the end of the file.
@@ -1194,6 +1196,7 @@ def _sections(
     show: Callable[[str], None],
     tail_start_s: float,
     earliest_start_s: float | None,
+    picture_end: float | None = None,
 ) -> CreditsTextResult:
     """The answer with every credits section of the ending: the roll's, and the others the words prove.
 
@@ -1218,6 +1221,7 @@ def _sections(
         show: Shows the step on the worker row.
         tail_start_s: Where the tail starts.
         earliest_start_s: The earliest credits start the decision keeps (nothing before it is read); None for none.
+        picture_end: Where the file's picture ends (:func:`picture_end_s`); None for the file's end.
 
     The dense decode and every later read and refine share ``SECTIONS_TIMEOUT_S``.
 
@@ -1232,7 +1236,7 @@ def _sections(
     roll_start = cast(float, found.start_s)
     floor_s = earliest_start_s if earliest_start_s is not None else 0.0
     name = os.path.basename(path)
-    duration_s = decode["duration_s"]
+    duration_s = decode["duration_s"] if picture_end is None else picture_end
     scale = found.scale
     freeze = Freeze.of(decode["pause_check"])
     deadline = freeze.clock() + SECTIONS_TIMEOUT_S
@@ -1392,6 +1396,25 @@ def _section_start(
     coarse = rule_j.Coarse(index, last, rows[index][0])
     fine = one_fps(max(0.0, coarse.pts_s - rule_j.REFINE_BEFORE_S), coarse.pts_s + rule_j.REFINE_AFTER_S)
     return max(rule_j.refine_start(rows, coarse, fine), rows[first][0] - rule_j.REFINE_GAP_S)
+
+
+def picture_end_s(rows: Sequence[rule_j.Row], duration_s: float) -> float:
+    """Where the file's picture ends, for whether a scene follows the credits: its last decoded frame when the frames
+    stop more than ``rule_j.KEEP_AFTER_CREDITS_S`` before the file does, else the file's end.
+
+    The sound can run on past the last frame (The Prom's credits song plays 82 s over no picture): skipping the credits
+    to the last frame would land on that. A file decoded to its end has a frame within a keyframe of it, so this
+    changes nothing for it.
+
+    Args:
+        rows: Rows read to the end of the file (the tail's, never a window's that stops short of it).
+        duration_s: The file's length.
+
+    Returns:
+        Seconds.
+    """
+    last_s = max((row[0] for row in rows), default=None)
+    return last_s if last_s is not None and rule_j.keeps_a_scene_after(last_s, duration_s) else duration_s
 
 
 def _section_end(

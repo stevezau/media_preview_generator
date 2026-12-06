@@ -923,6 +923,21 @@ class TestFindCredits:
         assert probes.thinning_calls == [{"path": MOVIE.canonical_path, "ffmpeg": "/ff", "cancel_check": cancel}]
         assert phases == ["Reading the credits…", "Refining the credits start…"]
 
+    def test_a_roll_to_the_last_frame_is_open_ended_when_the_sound_plays_on(self, monkeypatch, probes):
+        # The Prom: the credits song plays 82 s past the last frame, and a skip to the last frame lands on no picture.
+        decodes = Decodes(STORY + ROLL, FINE)
+        monkeypatch.setattr(detector.frames, "decode_rows", decodes)
+        result = detector.find_credits(MOVIE.canonical_path, duration_ms=6_000_000, is_episode=False, ffmpeg="/ff",
+                                       detect_boxes=count, gpu=None, gpu_device_path=None)  # fmt: skip
+        assert (result.start_s, result.end_s) == (5690.0, None)
+        assert len(decodes.calls) == 2
+
+    def test_the_picture_ends_at_the_last_frame_only_when_the_file_runs_on_past_it(self):
+        rows = [(t, 0, 0.0) for t in (100.0, 102.0, 104.0)]
+        assert detector.picture_end_s(rows, 120.0) == 120.0  # 16 s on: a keyframe's reach of the end
+        assert detector.picture_end_s(rows, 140.0) == 104.0
+        assert detector.picture_end_s([], 140.0) == 140.0
+
     def test_a_scene_after_the_roll_is_read_for_where_the_credits_end(self, monkeypatch, probes):
         decodes = Decodes(STORY + ROLL + SCENE, FINE, END)
         monkeypatch.setattr(detector.frames, "decode_rows", decodes)
