@@ -22,11 +22,11 @@ The repo carries the configuration its maintainer's agents use, so yours can use
 
 ## Bots on this repository
 
-- A bot reads each new issue. It labels it, links likely duplicates, and posts a short first reply: where a bug
-  likely is, whether a feature already exists, or which details are missing. It has no tools: it can't read
-  files, run commands or reach the network, and it sees only the issue and public repo files. Its reply is checked
-  before posting (no outside links, mentions, commands or code blocks). The maintainer reads every issue.
-- An issue that waited three weeks for details the bot asked for is closed. Comment to reopen it.
+- A bot reads each new issue. It labels it, links likely duplicates, and posts a short first reply: the code a bug
+  most likely involves, a docs page that may help, or which details are missing. Its AI has no tools and writes
+  none of the reply: it picks from lists, and the reply is built from fixed sentences. The maintainer reads every
+  issue.
+- An issue that waited three weeks for details the bot asked for is closed. Comment on it and the maintainer will see it.
 - Code-writing agents run only when the maintainer starts them. An issue alone never starts one.
 - An agent never merges, never pushes to `dev` or `main`, and never touches a real media server. A person reviews
   and merges every change.

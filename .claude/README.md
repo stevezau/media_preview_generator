@@ -54,9 +54,9 @@ Each agent uses the cheapest model that does its job well.
 
 ## On GitHub
 
-- **New issues:** a bot labels each one, links likely duplicates, and posts a short first reply: where a bug
-  likely is, whether a feature already exists, or which details are missing. Its AI has no tools, sees only the
-  issue and public code, and every reply passes a strict filter before it is posted
+- **New issues:** a bot labels each one, links likely duplicates, and posts a short first reply: the code a bug
+  most likely involves, a docs page that may answer it, or which details are missing. Its AI has no tools and
+  writes no text: it picks from lists, code checks each pick, and the reply is built from fixed sentences
   ([triage.yml](../.github/workflows/triage.yml), [scripts/issue_bot.py](../scripts/issue_bot.py)). It writes as
   `stevezau-bot`, the owner's GitHub App, which has Issues access and nothing else; each run gets a one-hour token
   for this repo only.
@@ -67,9 +67,11 @@ Each agent uses the cheapest model that does its job well.
 
 ### What keeps the bots safe
 
-- The issue bot's AI has no tools. Code fetches what it reads and checks what it writes: known labels only, links
-  only to this repo's issues and mediapreviewgenerator.dev, no mentions, commands or hidden characters. The tests in
-  `tests/test_issue_bot.py` hold one case per attack tried.
+- The issue bot's AI has no tools and none of its words are posted. It returns choices (labels, related issues,
+  up to two code files, up to two docs pages, missing details); code keeps only real labels, tracked files, known
+  docs pages and issues the owner has worked on, then writes the reply from fixed sentences. A free-text filter
+  was tried first and failed: harmful plain-English replies passed it. `tests/test_issue_bot.py` feeds every
+  attack tried into every field.
 - `@claude` answers only the owner, can't push `dev`, `main` or tags, can't edit `.claude/`, and has secrets
   scrubbed from what it runs. `tests/test_ai_workflow_policy.py` fails CI if a workflow gives Claude tools on a
   stranger's text.
@@ -78,8 +80,7 @@ Each agent uses the cheapest model that does its job well.
   moves tags. CI publishes images, plugin releases and the docs site only for the owner's own push, and an
   `owner-pushes-only` job fails loudly on anyone else's. `tests/test_workflow_policy.py` pins both.
 - The Jellyfin plugin manifest lists only release files uploaded by the owner or by CI.
-- Still open: plain-English misdirection in a reply (every reply says it's an automatic first look), and a
-  hijacked `@claude` run could still add or replace a file on an existing GitHub release. The manifest ignores
+- Still open: a hijacked `@claude` run could still add or replace a file on an existing GitHub release. The manifest ignores
   such files, but a person downloading from the release page would not know.
 
 Contributing with your own AI tools? See [AI_POLICY.md](../AI_POLICY.md).
