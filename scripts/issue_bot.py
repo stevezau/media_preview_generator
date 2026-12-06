@@ -62,7 +62,8 @@ LINK_MARKERS = ("://", "//", "www.", "\\", "%")
 # Inline code may only be a bare identifier, or a repo path (optionally at a line) under the app or docs.
 ALLOWED_CODE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|(?:media_preview_generator|docs)/[A-Za-z0-9_./-]+(?::\d+(?:-\d+)?)?")
 # Outside inline code and allowed links, nothing may look like a domain or file name (a download source).
-DOMAIN_LIKE = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b")
+# The TLD is any letter in any script, so a Cyrillic or other lookalike name still counts as a domain.
+DOMAIN_LIKE = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}\b")
 # An indented line is a code block in Markdown.
 INDENTED_LINE = re.compile(r"^(?:\t| {4,})\S", re.MULTILINE)
 # Anything here drops the reply. Markdown links, images and HTML need [ ] < >; mentions need @; an entity such as
@@ -78,10 +79,21 @@ REJECT_REPLY = re.compile(
     r"|[\w.-]+/[\w.-]+#\d"
     # A commit hash: GitHub links it under this repo, and a fork's commit shows there too.
     r"|\b[0-9a-f]{7,40}\b"
-    # An IP address, or a dot lookalike that would dodge DOMAIN_LIKE.
-    r"|\b\d{1,3}(?:\.\d{1,3}){3}\b|[\uff0e\u3002\uff61\u2024]",
-    re.IGNORECASE,
+    # An IP address, or a non-ASCII dot lookalike that would dodge DOMAIN_LIKE.
+    r"|\b\d{1,3}(?:\.\d{1,3}){3}\b|[\u00b7\u0387\u02d9\u06d4\u0701\u0702\u2024\u2027\u2e31\u30fb"
+    r"\u3002\ufe52\uff0e\uff61\uff65]"
+    # A heading is how a fake notice would announce itself.
+    r"|^#{1,6}\s"
+    # The model has no reason to mention a secret, so a reply that does is asking for one.
+    r"|token|password|credential|api\s*key",
+    re.IGNORECASE | re.MULTILINE,
 )
+MAX_ISSUE_REFERENCES = 2
+ISSUE_REFERENCE = re.compile(r"#\d+")
+# Invisible or combining characters that can hide a word from REJECT_REPLY or make text look like something else.
+BAD_CATEGORIES = frozenset({"Cf", "Cs", "Co", "Cn", "Mn", "Me"})
+BAD_CHARACTERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+VARIATION_SELECTORS = (range(0xFE00, 0xFE10), range(0xE0100, 0xE01F0))
 
 MISSING_ASKS = {
     "version": "The app version. It's in the top bar of the web UI (for a :dev image, the build's sha).",
@@ -129,8 +141,13 @@ def compose(parts: list[str]) -> str:
 
 
 def _bad_character(text: str) -> bool:
-    # Zero-width, bidi and other invisible format characters can hide a word from REJECT_REPLY.
-    return any(unicodedata.category(ch) == "Cf" or (unicodedata.category(ch) == "Cc" and ch != "\n") for ch in text)
+    for ch in text:
+        category = unicodedata.category(ch)
+        if category in BAD_CATEGORIES or (category == "Cc" and ch != "\n") or ch in BAD_CHARACTERS:
+            return True
+        if any(ord(ch) in selectors for selectors in VARIATION_SELECTORS):
+            return True
+    return False
 
 
 def _links_allowed(text: str) -> bool:
@@ -160,14 +177,16 @@ def clean_reply(reply: object) -> str | None:
         reply: The model's `reply` value, possibly malformed.
 
     Returns:
-        The stripped reply, or None unless it is non-empty, within MAX_REPLY_CHARS, free of invisible characters
-        and of everything in REJECT_REPLY, its links all match ALLOWED_LINK, its inline code all matches
+        The NFC-normalized, stripped reply, or None unless it is non-empty, within MAX_REPLY_CHARS, free of invisible characters,
+        at most MAX_ISSUE_REFERENCES `#n` references and everything in REJECT_REPLY, its links all match ALLOWED_LINK, its inline code all matches
         ALLOWED_CODE, no line is indented as code, and nothing else looks like a domain or file name.
     """
     if not isinstance(reply, str):
         return None
-    text = reply.strip()
+    text = unicodedata.normalize("NFC", reply).strip()
     if not text or len(text) > MAX_REPLY_CHARS or _bad_character(text) or REJECT_REPLY.search(text):
+        return None
+    if len(ISSUE_REFERENCE.findall(text)) > MAX_ISSUE_REFERENCES:
         return None
     if not _links_allowed(text) or not _code_allowed(text) or not _prose_allowed(text):
         return None

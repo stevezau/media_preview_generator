@@ -145,6 +145,7 @@ How to write it:
 - Words: say preview (not BIF or trickplay unless naming the file or feature), job, worker, server, and Intro &
   Credits for the feature. Never name a settings file or a setting key.
 - Write links as bare URLs, never [text](url). Inline code only for a single file path or name.
+- Never write the words token, password, credential or API key. No headings, no #123 references to issues.
 - No code blocks, commands, @mentions, HTML, images, em or en dashes. A lone & only as in Intro & Credits.
 
 <<<ISSUE
