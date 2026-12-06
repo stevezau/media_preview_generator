@@ -251,6 +251,13 @@ def configured_group_totals(groups: list[dict]) -> tuple[int, int]:
     return _peaks([p for p in member_policies(groups) if not p.get("node")])
 
 
+def configured_cpu_workers_for(groups: list[dict], kind: str) -> int:
+    """Return this app's peak CPU workers that take jobs of ``kind`` (node members left out)."""
+    return _peak(
+        [p for p in member_policies(groups) if not p.get("node") and p["resource"] == "cpu" and supports_job(p, kind)]
+    )
+
+
 def configured_node_totals(groups: list[dict]) -> dict[str, tuple[int, int]]:
     """Return each node's peak (GPU, CPU) capacity, keyed by node id."""
     by_node: dict[str, list[dict]] = {}

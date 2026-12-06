@@ -50,6 +50,7 @@ from ..utils import (
 from .filter_chain import (
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
+    DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
 )
 from .hwaccel import hwaccel_decode_args
@@ -254,10 +255,11 @@ def create_ffmpeg_runner(
         means the zscale tonemap chain processes 320x240 frames rather
         than source-resolution frames.
 
-        DV Profile 5 libplacebo / OpenCL chains are pre-assembled and
-        returned as-is — they already contain hwupload/hwmap/hwdownload
-        (and fps for the OpenCL variant) and are not touched by the
-        GPU-scale optimisation.
+        DV Profile 5 libplacebo / OpenCL / CUDA chains are pre-assembled
+        and returned as-is — they already contain fps, their
+        hwupload/hwmap/hwdownload and (for the paths that keep frames on
+        the GPU) the turn, and are not touched by the GPU-scale
+        optimisation.
 
         ``effective_kind`` lets the DV-safe retry collapse the HDR10
         zscale path to an SDR fps+scale chain while preserving the
@@ -268,6 +270,7 @@ def create_ffmpeg_runner(
             DV5_PATH_LIBPLACEBO,
             DV5_PATH_VAAPI_VULKAN,
             DV5_PATH_INTEL_OPENCL,
+            DV5_PATH_NVIDIA_CUDA,
         }:
             assert libplacebo_vf is not None
             return libplacebo_vf
@@ -347,8 +350,10 @@ def create_ffmpeg_runner(
         # Output was pixel-identical (PSNR=inf) across dark, mid, and
         # bright scenes.  So on Linux VAAPI GPUs (Intel iGPU/Arc + AMD
         # Radeon) we now use zero-copy VAAPI→Vulkan DMA-BUF interop.
-        # NVIDIA keeps CUDA.  Non-Linux platforms don't reach the
-        # libplacebo branch and are unaffected.
+        # NVIDIA keeps CUDA decode on both its DV5 paths: libplacebo
+        # downloads the frames and uploads them to Vulkan, tonemap_cuda
+        # keeps them as CUDA surfaces.  Non-Linux platforms don't reach
+        # the libplacebo branch and are unaffected.
         effective_gpu_device_path = (
             gpu_device_path_override if gpu_device_path_override is not None else gpu_device_path
         )
@@ -369,6 +374,11 @@ def create_ffmpeg_runner(
             and effective_gpu_device_path.startswith("/dev/dri/")
             and not disable_vaapi_dv5
         )
+        # The DV5 run on tonemap_cuda: ``init_vulkan`` still marks it as a DV5 run (no keyframe skip), but the filter
+        # works on the decoder's own CUDA frames, so no Vulkan device is opened and none of its env is injected. A
+        # retry that overrides the kind (DV-safe "sdr", or libplacebo after tonemap_cuda failed) builds its own args.
+        effective_kind = path_kind_override or path_kind
+        use_nvidia_cuda_dv5 = init_vulkan and effective_gpu == "NVIDIA" and effective_kind == DV5_PATH_NVIDIA_CUDA
 
         # Device init for the DV5 tone-mapping context.  Intel and non-Intel
         # VAAPI GPUs take different paths because Intel's VAAPI→Vulkan DMA-BUF
@@ -378,8 +388,9 @@ def create_ffmpeg_runner(
         # ffmpeg's DV RPU-aware tonemap_opencl patch).  AMD keeps VAAPI→Vulkan
         # derived from a common DRM device (drm=dr → vaapi=va@dr →
         # vulkan=vk@dr), which is Jellyfin's proven pattern for discrete AMD.
-        # NVIDIA and software fallback use plain vulkan=vk for libplacebo.
-        if init_vulkan:
+        # NVIDIA's libplacebo path and software fallback use plain
+        # vulkan=vk; NVIDIA's tonemap_cuda path needs no device here.
+        if init_vulkan and not use_nvidia_cuda_dv5:
             if use_intel_opencl_dv5:
                 args += [
                     "-init_hw_device",
@@ -403,13 +414,13 @@ def create_ffmpeg_runner(
             else:
                 args += ["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"]
 
-        # Paths that can keep frames on the GPU end-to-end and use
-        # scale_cuda / scale_vaapi.  DV5 libplacebo uses hwupload from
-        # CPU frames (NVIDIA) or hwmap from VAAPI frames (Intel/AMD),
-        # so -hwaccel_output_format is either harmful (NVIDIA — breaks
-        # hwupload) or already set (VAAPI DV5 branch below).
-        effective_kind = path_kind_override or path_kind
-        keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"}
+        # Paths that can keep frames on the GPU end-to-end: scale_cuda /
+        # scale_vaapi, or NVIDIA's tonemap_cuda DV5 chain.  DV5 libplacebo
+        # uses hwupload from CPU frames (NVIDIA) or hwmap from VAAPI
+        # frames (Intel/AMD), so -hwaccel_output_format is either harmful
+        # (NVIDIA — breaks hwupload) or already set (VAAPI DV5 branch
+        # below).
+        keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"} or use_nvidia_cuda_dv5
 
         hw_decode_active = False
         if use_gpu and effective_gpu == "NVIDIA":
@@ -524,7 +535,7 @@ def create_ffmpeg_runner(
         # other path the override dict is empty and we pass env=None so
         # the child process inherits the parent environment unchanged.
         ffmpeg_env: dict | None = None
-        if init_vulkan:
+        if init_vulkan and not use_nvidia_cuda_dv5:
             from ..gpu.vulkan_probe import get_vulkan_env_overrides
 
             vulkan_overrides = get_vulkan_env_overrides()

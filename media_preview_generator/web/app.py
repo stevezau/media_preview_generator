@@ -226,7 +226,7 @@ def get_or_create_flask_secret(config_dir: str) -> str:
 
 
 def _prewarm_caches() -> None:
-    """Pre-warm GPU detection, Vulkan probe, and version caches at startup.
+    """Pre-warm GPU detection, Vulkan probe, ``tonemap_cuda`` probe, and version caches at startup.
 
     GPU detection and the Vulkan probe both run FFmpeg subprocess tests
     and can take a second or two each.  Version checks hit the GitHub
@@ -276,6 +276,14 @@ def _prewarm_caches() -> None:
         get_vulkan_device_info()
     except Exception as exc:
         logger.debug("Vulkan probe pre-warm failed (non-fatal): {}", exc)
+    # Synchronous for the same reason: it picks NVIDIA's Dolby Vision Profile 5 path, and a probe that would answer late
+    # would leave the first jobs waiting on it.
+    try:
+        from ..gpu.ffmpeg_capabilities import ffmpeg_has_tonemap_cuda_dovi
+
+        ffmpeg_has_tonemap_cuda_dovi()
+    except Exception as exc:
+        logger.debug("tonemap_cuda probe pre-warm failed (non-fatal): {}", exc)
 
     threading.Thread(target=_warm_gpu, name="prewarm-gpu", daemon=True).start()
     threading.Thread(target=_warm_version, name="prewarm-version", daemon=True).start()

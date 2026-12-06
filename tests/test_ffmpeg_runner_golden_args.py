@@ -4,6 +4,9 @@ The golden file was written from the runner at 7f86d3d, before the move. It cove
 device path × path kind × Vulkan/DV5 flags × keyframe skip, plus thread caps and the DEBUG log level) and the retries
 ``generator.py`` runs on top of it: the DV-safe retry (``path_kind_override="sdr"``) and the software libplacebo retry
 (``vf_override``). The GPU, device path and thread overrides get one cell per call site.
+
+NVIDIA's tonemap_cuda Dolby Vision Profile 5 path came later: its cells (first run, DV-safe retry, and the libplacebo
+retry after it fails) were added to the fixture without changing any older entry.
 """
 
 from __future__ import annotations
@@ -21,6 +24,7 @@ from media_preview_generator.processing import ffmpeg_runner
 from media_preview_generator.processing.filter_chain import (
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
+    DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
 )
 
@@ -52,6 +56,13 @@ DV_SAFE_RETRY_DEVICES = (
 SW_LIBPLACEBO_VF = (
     "fps=fps=0.1:round=up:start_time=0,hwupload,libplacebo=tonemapping=hable:format=yuv420p:contrast=1.3:saturation=1.3,"
     "hwdownload,format=yuv420p,scale=w=320:h=240:force_original_aspect_ratio=decrease"
+)
+
+NVIDIA_DEVICES = (("NVIDIA", "cuda:0"), ("NVIDIA", "cuda:1"), ("NVIDIA", "cuda:"), ("NVIDIA", None))
+# generator.py's libplacebo retry after a failed tonemap_cuda run: the NVIDIA libplacebo first run's call, with the
+# chain passed in because the runner's own pre-built chain is the tonemap_cuda one.
+NVIDIA_LIBPLACEBO_RETRY: dict = dict(
+    init_vulkan=True, use_skip=False, kind_override=DV5_PATH_LIBPLACEBO, vf_override=SW_LIBPLACEBO_VF
 )
 
 
@@ -98,6 +109,19 @@ def _cases() -> dict[str, dict]:
         "NVIDIA", "cuda:0", "sdr", gpu_override="AMD", device_override="/dev/dri/renderD129"
     )
     cases["NVIDIA|cuda:0|sdr|ffmpeg_threads_override=4"] = _case("NVIDIA", "cuda:0", "sdr", threads_override=4)
+    # NVIDIA's tonemap_cuda DV5 path. generator.py runs it as run(use_skip=False, init_vulkan=True); the DV-safe retry
+    # is the same call as for the other kinds, and the libplacebo retry after it fails is NVIDIA_LIBPLACEBO_RETRY.
+    for gpu, device in NVIDIA_DEVICES:
+        cases[f"{gpu}|{device}|{DV5_PATH_NVIDIA_CUDA}|vulkan=True|skip=False"] = _case(
+            gpu, device, DV5_PATH_NVIDIA_CUDA, init_vulkan=True, use_skip=False
+        )
+    for gpu, device in NVIDIA_DEVICES[:2]:
+        cases[f"{gpu}|{device}|{DV5_PATH_NVIDIA_CUDA}|dv_safe_retry"] = _case(
+            gpu, device, DV5_PATH_NVIDIA_CUDA, use_skip=False, kind_override="sdr"
+        )
+        cases[f"{gpu}|{device}|{DV5_PATH_NVIDIA_CUDA}|libplacebo_retry"] = _case(
+            gpu, device, DV5_PATH_NVIDIA_CUDA, **NVIDIA_LIBPLACEBO_RETRY
+        )
     return cases
 
 
@@ -164,6 +188,20 @@ def test_golden_file_covers_every_case() -> None:
 @pytest.mark.parametrize("case_id", sorted(CASES))
 def test_preview_argv_is_unchanged(case_id: str) -> None:
     assert _argv(CASES[case_id]) == _golden()[case_id]
+
+
+@pytest.mark.parametrize("device", ["cuda:0", "cuda:1"])
+def test_libplacebo_retry_after_tonemap_cuda_is_the_libplacebo_first_run(device: str) -> None:
+    """The retry runs what NVIDIA ran before tonemap_cuda existed: same argv, only the chain is passed in."""
+    retry = _argv(_case("NVIDIA", device, DV5_PATH_NVIDIA_CUDA, **NVIDIA_LIBPLACEBO_RETRY))
+    first_run = _golden()[f"NVIDIA|{device}|{DV5_PATH_LIBPLACEBO}|vulkan=True|skip=False|no_vaapi_dv5=False"]
+    vf_at = first_run["args"].index("-vf") + 1
+    assert first_run["args"][vf_at] == "LIBPLACEBO_VF"
+    assert retry["args"][vf_at] == SW_LIBPLACEBO_VF
+    assert (
+        retry["args"][:vf_at] + retry["args"][vf_at + 1 :] == first_run["args"][:vf_at] + first_run["args"][vf_at + 1 :]
+    )
+    assert retry["vk_driver_files"] == first_run["vk_driver_files"] == "/icd.json"
 
 
 def write_golden_file() -> None:
