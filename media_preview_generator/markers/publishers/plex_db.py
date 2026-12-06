@@ -24,7 +24,7 @@ import threading
 import time
 import urllib.parse
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from types import ModuleType
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -176,6 +176,8 @@ _trust_guard = threading.Lock()
 READ_BACK_PAUSE_S = 0.001
 # SQLite's WAL "dead-man switch": every process with the database open holds a read lock on this byte of <db>-shm.
 _SHM_DMS_BYTE = 128
+# What a Plex database node advertises when it can run ``PlexDatabase.remove_own_rows`` (node 1.2.3 or newer).
+REMOVE_OWN_CAPABILITY = "remove_own_markers"
 _TYPE_TEXT = {MarkerType.INTRO: "intro", MarkerType.CREDITS: "credits"}
 _PART_KEY = {MarkerType.INTRO: "pv:intros", MarkerType.CREDITS: "pv:credits"}
 _WRITTEN_TABLES = ("taggings", "media_parts")
@@ -1119,10 +1121,13 @@ class _Plan(NamedTuple):
     replaced_own: frozenset[MarkerType]  # locked types whose Plex rows this write replaces under "Keep Plex's"
     # Types "Keep Plex's" would have kept but whose Plex rows were made for an earlier file, so ours replace them
     replaced_stale: frozenset[MarkerType] = frozenset()
+    deleted_ids: tuple[
+        int, ...
+    ] = ()  # taggings rows removed one by one (``remove_own_rows``), the rest of their text stays
 
     @property
     def is_noop(self) -> bool:
-        return not (self.replaced_texts or self.reindex or self.part_updates)
+        return not (self.replaced_texts or self.deleted_ids or self.reindex or self.part_updates)
 
 
 def _nothing_to_write(plan: _Plan) -> bool:
@@ -1356,6 +1361,15 @@ class WriteRequest(NamedTuple):
     siblings: tuple[SiblingState, ...] = ()
 
 
+class RemoveOwnRequest(NamedTuple):
+    """Remove Plex's own rows of some types from one item (``PlexDatabase.remove_own_rows``)."""
+
+    rating_key: int
+    parts: list[Part]  # the item's parts when the caller read it; a different set now stops the removal
+    types: frozenset[MarkerType]  # the types to remove Plex's own rows of
+    prior: list[Marker] | None  # what this app last left: rows serving these times are ours and stay; None = no record
+
+
 class WriteResult(NamedTuple):
     """What one write did (see ``MarkerPublisher.write`` for the fields' meaning)."""
 
@@ -1437,6 +1451,20 @@ class PlexDatabase(ABC):
 
         Raises:
             PublishError: Nothing was written.
+        """
+
+    @abstractmethod
+    def remove_own_rows(self, request: RemoveOwnRequest, *, deadline: float) -> frozenset[MarkerType]:
+        """Delete the item's rows of the asked types that aren't provably this app's, in one transaction.
+
+        Rows serving what ``request.prior`` left stay, and so does a whole type that ``request.prior`` holds a locked
+        marker of. The part's ``pv:`` key of a removed type goes too, unless it serves what we left.
+
+        Returns:
+            The types that had rows removed (empty: nothing changed, and Plex's write lock was never taken).
+
+        Raises:
+            PublishError: Nothing was removed.
         """
 
     @abstractmethod
@@ -1856,6 +1884,103 @@ class LocalPlexDb(PlexDatabase):
             tuple(SiblingResult(key, key in written, p.ours, p.kept_types) for key, p in siblings),
         )
 
+    def remove_own_rows(self, request: RemoveOwnRequest, *, deadline: float) -> frozenset[MarkerType]:
+        """Delete Plex's own rows of the asked types, planned on a read-only snapshot, and under Plex's write lock only
+        when there is something to delete (see ``PlexDatabase.remove_own_rows``).
+
+        Args:
+            request: The item, the parts the caller read, the types, and what this app left on it.
+            deadline: When to stop waiting for the database locks.
+
+        Returns:
+            The types that had rows removed.
+
+        Raises:
+            PublishError: Nothing was removed (one transaction), the item's files changed since the caller read it,
+                or ``request.prior`` is None (no record, so nothing is provably this app's). An empty list is a record
+                that this app sent nothing: every row of the asked types is Plex's.
+        """
+        if request.prior is None:
+            raise PublishError(
+                "This app has no record of what it sent Plex for this file, so it can't tell its markers from "
+                "Plex's. Nothing was removed."
+            )
+        try:
+            with self._database(read_only=True, deadline=deadline) as conn:
+                snapshot = self._item_parts(conn, request.rating_key)
+                if _same_files(snapshot, request.parts):
+                    plan, removed = self._removal_plan(conn, request, snapshot)
+                    if not removed:
+                        return frozenset()
+            with self._database(read_only=False, deadline=deadline) as conn:
+                self._begin_write(conn, deadline)
+                try:
+                    self._check_schema(conn)
+                    fresh = self._item_parts(conn, request.rating_key)
+                    if not _same_files(fresh, request.parts):
+                        raise PublishError(
+                            "Plex changed this item's files while this app was removing its markers; try again"
+                        )
+                    plan, removed = self._removal_plan(conn, request, fresh)
+                    if not removed:
+                        conn.execute("ROLLBACK")
+                        return frozenset()
+                    self._apply_plan(conn, request.rating_key, self._marker_tag_id(conn), plan, 0)
+                    conn.execute("COMMIT")
+                except BaseException:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                    raise
+        except sqlite3.Error as exc:
+            raise publish_error_from_sqlite(exc) from exc
+        return removed
+
+    def _removal_plan(
+        self, conn: sqlite3.Connection, request: RemoveOwnRequest, parts: list[Part]
+    ) -> tuple[_Plan, frozenset[MarkerType]]:
+        """What ``remove_own_rows`` deletes: the rows of the asked types that aren't ours, and the keys that served them.
+
+        A type this app holds a locked marker of is skipped whole. The others lose every row not serving one of
+        ``prior``'s times; the item's rows are then numbered again and each part's ``pv:`` key of a removed type is
+        dropped unless it serves what we left.
+        """
+        prior = request.prior or []
+        tag_id = self._marker_tag_id(conn)
+        rows = self._item_rows(conn, request.rating_key, tag_id)
+        removed: set[MarkerType] = set()
+        gone: set[int] = set()
+        for mtype, text in _TYPE_TEXT.items():
+            if mtype not in request.types or any(m.locked and m.type is mtype for m in prior):
+                continue
+            ours = set(_served_of(prior, mtype))
+            foreign = [
+                r.id
+                for r in rows
+                if r.text == text
+                and _served_times(mtype, r.time_offset, r.end_time_offset, _row_is_final(r.extra_data)) not in ours
+            ]
+            if foreign:
+                removed.add(mtype)
+                gone.update(foreign)
+        kept = sorted((r for r in rows if r.id not in gone), key=lambda r: (r.text, r.time_offset, r.end_time_offset))
+        reindex = [(index, r.id) for index, r in enumerate(kept) if r.index != index]
+        part_updates = []
+        for part in parts:
+            fields, url_form = decode_extra_data(part.extra_data)
+            changed = False
+            for mtype in removed:
+                key = _PART_KEY[mtype]
+                if key not in fields:
+                    continue
+                _check_marker_array(key, fields[key])
+                if _part_served(mtype, fields[key]) != _served_of(prior, mtype):
+                    del fields[key]
+                    changed = True
+            if changed:
+                part_updates.append((encode_extra_data(fields, url_form=url_form), part.id))
+        plan = _Plan([], [], reindex, part_updates, [], frozenset(), frozenset(), deleted_ids=tuple(sorted(gone)))
+        return plan, frozenset(removed)
+
     def shown_many(
         self, items: list[ShownAsk], *, timeout_s: float, cancel_check: Callable[[], bool] | None = None
     ) -> ShownBatch:
@@ -2212,6 +2337,10 @@ class LocalPlexDb(PlexDatabase):
                 f"DELETE FROM taggings WHERE metadata_item_id=? AND +tag_id=? AND text IN ({placeholders})",  # noqa: S608
                 (rating_key, tag_id, *plan.replaced_texts),
             )
+        conn.executemany(
+            "DELETE FROM taggings WHERE id=? AND metadata_item_id=? AND +tag_id=?",
+            [(row_id, rating_key, tag_id) for row_id in plan.deleted_ids],
+        )
         for index, text, start, end, extra in plan.inserts:
             conn.execute(
                 "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, "
@@ -2653,6 +2782,62 @@ class PlexMarkerPublisher(MarkerPublisher):
         self.last_replaced_own_types = result.replaced_own
         self.last_siblings = {str(s.rating_key): (s.ours, s.kept_types) for s in result.siblings}
         return result.ours
+
+    def remove_server_markers(
+        self, item_id: str, types: Iterable[MarkerType], *, previous: list[Marker] | None = None
+    ) -> frozenset[MarkerType]:
+        """Delete Plex's own rows of ``types`` from one item. Ours (rows serving ``previous``) and a type we hold a
+        locked marker of are never touched; "Keep Plex's" doesn't stop it, since the user asked.
+
+        Args:
+            item_id: The Plex item's rating key.
+            types: The marker types to remove Plex's own rows of.
+            previous: What this app last left on that item. None reads markers.db's record of the item
+                (``item_record``); without one nothing is provably ours and nothing is removed. An empty list is a record
+                that this app sent nothing.
+
+        Returns:
+            The types that had rows removed (empty when Plex had none that weren't ours).
+
+        Raises:
+            PublishError: Plex's database writes aren't confirmed (``NEEDS_CONFIRMATION``), the database isn't ready,
+                or nothing was removed.
+            ItemNotFoundError: Plex has no such item, or none of its files are live.
+        """
+        if not self._live_settings().db_write_confirmed_at:
+            raise PublishError(
+                "Plex's database writes aren't confirmed. Confirm them on the Servers page first.",
+                state=Capability.NEEDS_CONFIRMATION,
+            )
+        rating_key = _rating_key(item_id)
+        deadline = self._db_deadline()
+        report = self._db.file_checks(deadline=deadline)
+        report = self._another_plexs_agent(report) or report
+        if not report.ready:
+            failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
+            raise failure(report.message, state=report.state)
+        item = self._db.read_item(rating_key, deadline=deadline)
+        if not item.exists:
+            raise ItemNotFoundError(f"Plex item {rating_key} not found in the database")
+        if not item.parts:
+            raise ItemNotFoundError(
+                f"Plex has no live files for this item ({rating_key}): they're deleted or in Plex's trash"
+            )
+        if previous is None:
+            record = self._item_record(item_id) if self._item_record else None
+            previous = list(record.markers) if record else None
+        prior = self.project(previous) if previous is not None else None
+        removed = self._db.remove_own_rows(
+            RemoveOwnRequest(rating_key, item.parts, frozenset(types), prior), deadline=deadline
+        )
+        if removed:
+            logger.info(
+                "Plex {}: item {}: removed Plex's own {}",
+                self._config.name,
+                rating_key,
+                " and ".join(t.value for t in MarkerType if t in removed),
+            )
+        return removed
 
     def _sibling_states(self, keys: tuple[int, ...]) -> tuple[SiblingState, ...]:
         """markers.db's records of the items sharing the written item's files (none for an item without one).

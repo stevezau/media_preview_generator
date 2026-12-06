@@ -585,3 +585,391 @@ class TestAddAMarkerByHand:
         assert resp.status_code == 400
         assert "inside the file" in resp.get_json()["error"]
         assert get_marker_store().get_markers(rec.id) == {}
+
+
+JOB_RUNNING = "A job is working on this file. Try again when it finishes."
+
+
+@pytest.fixture
+def redetects(monkeypatch):
+    """Replaces ``submit_redetect``: records the paths and what the store held for each when it was called."""
+    from media_preview_generator.markers import triggers
+
+    calls = []
+
+    def fake(path):
+        store = get_marker_store()
+        rec = store.get_file(path)
+        calls.append({"path": path, "use_ours": store.is_use_ours(rec.id) if rec else None, "known": rec is not None})
+        return "job-9"
+
+    monkeypatch.setattr(triggers, "submit_redetect", fake)
+    return calls
+
+
+@pytest.fixture
+def busy(monkeypatch):
+    """``active_job_for`` answers with a running job for every path (or None when ``.job`` is cleared)."""
+    from media_preview_generator.web.routes import api_inspector
+
+    state = type("State", (), {"job": {"id": "j1", "kind": "intro_credits", "status": "running"}})()
+    monkeypatch.setattr(api_inspector, "active_job_for", lambda path: state.job)
+    return state
+
+
+def _post(client, url, body):
+    return client.post(url, headers=_api_headers(), json=body)
+
+
+@pytest.mark.parametrize("url", ["/api/markers/item/use-ours", "/api/markers/item/forget"])
+class TestResetRoutesRefuse:
+    def test_a_request_without_a_token_is_401(self, app, url):
+        resp = app.test_client().post(url, json={}, headers={"Content-Type": "application/json"})
+        assert resp.status_code == 401
+
+    @pytest.mark.parametrize("body", [[1], {}, {"path": 5}, {"path": ""}], ids=["list", "no-path", "int", "empty"])
+    def test_a_body_without_a_file_path_is_400(self, client, servers, redetects, url, body):
+        assert _post(client, url, {**body, "on": True} if isinstance(body, dict) else body).status_code == 400
+        assert redetects == []
+
+    def test_a_path_outside_every_library_is_400(self, client, servers, redetects, url, tmp_path):
+        resp = _post(client, url, {"path": str(tmp_path / "outside.mkv"), "on": True})
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "That path isn't a file in any server library."
+
+    def test_a_file_markers_db_doesnt_know_is_409(self, client, servers, redetects, url, episode):
+        resp = _post(client, url, {"path": episode, "on": True})
+        assert resp.status_code == 409
+        assert resp.get_json()["error"] == FILE_NOT_CHECKED_TEXT
+        assert redetects == []
+
+    def test_an_unwritable_config_folder_is_503(self, client, servers, known, redetects, url, episode, monkeypatch):
+        import media_preview_generator.web.config_health as config_health
+
+        monkeypatch.setattr(
+            config_health, "probe_config_health", lambda config_dir: {"writable": False, "detail": "ro", "hint": "fix"}
+        )
+        assert _post(client, url, {"path": episode, "on": True}).status_code == 503
+        assert redetects == []
+        assert get_marker_store().is_use_ours(known.id) is False
+
+    def test_a_file_a_job_is_working_on_is_409_and_changes_nothing(
+        self, client, servers, known, redetects, busy, url, episode
+    ):
+        store = get_marker_store()
+        store.lock_marker(known.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+
+        resp = _post(client, url, {"path": episode, "on": True})
+
+        assert resp.status_code == 409
+        assert resp.get_json()["error"] == JOB_RUNNING
+        assert redetects == []
+        assert store.is_use_ours(known.id) is False
+        assert T.INTRO in store.get_markers(known.id)
+
+
+FILE_NOT_CHECKED_TEXT = "Intro & Credits hasn't checked this file yet. Click Check Intro & Credits now first."
+
+
+class TestUseOursRoute:
+    URL = "/api/markers/item/use-ours"
+
+    @pytest.mark.parametrize("on", [None, "yes", 1, 0, "true"], ids=["none", "str", "one", "zero", "str-true"])
+    def test_on_must_be_true_or_false(self, client, servers, known, redetects, episode, on):
+        resp = _post(client, self.URL, {"path": episode, "on": on})
+        assert resp.status_code == 400
+        assert resp.get_json()["error"] == "on must be true or false"
+        assert get_marker_store().is_use_ours(known.id) is False
+        assert redetects == []
+
+    def test_a_missing_on_is_400_too(self, client, servers, known, redetects, episode):
+        assert _post(client, self.URL, {"path": episode}).status_code == 400
+
+    def test_on_sets_the_flag_before_the_re_detect_is_queued(self, client, servers, known, redetects, episode):
+        resp = _post(client, self.URL, {"path": episode, "on": True})
+
+        assert resp.status_code == 202
+        assert resp.get_json() == {"use_ours": True, "job_id": "job-9"}
+        assert redetects == [{"path": episode, "use_ours": True, "known": True}]
+        assert get_marker_store().is_use_ours(known.id) is True
+
+    def test_off_clears_the_flag_and_starts_no_job(self, client, servers, known, redetects, episode):
+        get_marker_store().set_use_ours(known.id, True)
+
+        resp = _post(client, self.URL, {"path": episode, "on": False})
+
+        assert resp.status_code == 200
+        assert resp.get_json() == {"use_ours": False}
+        assert get_marker_store().is_use_ours(known.id) is False
+        assert redetects == []
+
+    def test_off_is_allowed_while_a_job_is_working_on_the_file(self, client, servers, known, redetects, busy, episode):
+        get_marker_store().set_use_ours(known.id, True)
+
+        resp = _post(client, self.URL, {"path": episode, "on": False})
+
+        assert resp.status_code == 200
+        assert get_marker_store().is_use_ours(known.id) is False
+
+    def test_the_job_is_a_forced_re_detect_of_the_file(self, client, servers, known, created, episode):
+        resp = _post(client, self.URL, {"path": episode, "on": True})
+
+        assert resp.status_code == 202
+        assert [(c["file_paths"], c["force"]) for c in created] == [([episode], True)]
+
+
+class TestForgetRoute:
+    URL = "/api/markers/item/forget"
+
+    def test_it_clears_the_answer_and_queues_a_re_detect(self, client, servers, known, redetects, episode):
+        store = get_marker_store()
+        store.lock_marker(known.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+        store.set_use_ours(known.id, True)
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 202
+        assert resp.get_json() == {"job_id": "job-9"}
+        assert (store.get_markers(known.id), store.get_decisions(known.id)) == ({}, {})
+        # Cleared before the job is queued, and the preference stays.
+        assert redetects == [{"path": episode, "use_ours": True, "known": True}]
+        assert store.get_file(episode) is not None
+
+
+class _FakePublisher:
+    def __init__(self, answer):
+        self.answer = answer
+        self.calls = []
+
+    def remove_server_markers(self, item_id, types, *, previous=None):
+        self.calls.append({"item_id": item_id, "types": list(types), "previous": previous})
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+@pytest.fixture
+def removal(monkeypatch):
+    """Replaces the lookup of Plex servers showing their own markers and the publisher built for each."""
+    from media_preview_generator.markers import inspect
+    from media_preview_generator.markers.publishers import factory
+
+    class Setup:
+        targets = []
+        publishers = {}
+        asked = []
+
+    def fake_targets(path, *, registry, store, server_id=None):
+        Setup.asked.append(server_id)
+        return Setup.targets
+
+    Setup.targets, Setup.publishers, Setup.asked = [], {}, []
+    monkeypatch.setattr(inspect, "own_marker_targets", fake_targets)
+    monkeypatch.setattr(factory, "publisher_for", lambda server, cfg, **kw: Setup.publishers[cfg.id])
+
+    def add(sid, name, answer, *, previous=None, has_record=True):
+        cfg = type("Cfg", (), {"id": sid, "name": name})()
+        Setup.targets.append(
+            inspect.OwnMarkerTarget(cfg, object(), f"item-{sid}", frozenset({T.INTRO}), previous or [], has_record)
+        )
+        Setup.publishers[sid] = _FakePublisher(answer)
+        return Setup.publishers[sid]
+
+    Setup.add = staticmethod(add)
+    return Setup
+
+
+class TestRemoveServerMarkersRoute:
+    URL = "/api/markers/item/remove-server-markers"
+
+    def test_a_request_without_a_token_is_401(self, app):
+        resp = app.test_client().post(self.URL, json={}, headers={"Content-Type": "application/json"})
+        assert resp.status_code == 401
+
+    def test_a_path_outside_every_library_is_400(self, client, servers, removal, tmp_path):
+        assert _post(client, self.URL, {"path": str(tmp_path / "x.mkv")}).status_code == 400
+
+    def test_a_server_id_that_is_not_text_is_400(self, client, servers, known, removal, episode):
+        assert _post(client, self.URL, {"path": episode, "server_id": 5}).status_code == 400
+
+    def test_a_file_never_checked_is_409(self, client, servers, removal, episode):
+        resp = _post(client, self.URL, {"path": episode})
+        assert resp.status_code == 409
+        assert resp.get_json()["error"] == FILE_NOT_CHECKED_TEXT
+
+    def test_a_file_a_job_is_working_on_is_409(self, client, servers, known, removal, busy, redetects, episode):
+        removal.add("plex-1", "Plex", frozenset({T.INTRO}))
+        resp = _post(client, self.URL, {"path": episode})
+        assert resp.status_code == 409
+        assert resp.get_json()["error"] == JOB_RUNNING
+        assert removal.publishers["plex-1"].calls == []
+        assert redetects == []
+
+    def test_a_removal_hands_the_publisher_what_this_app_sent_and_queues_a_job(
+        self, client, servers, known, removal, redetects, episode
+    ):
+        sent = [Marker(T.CREDITS, 5_000, 9_000, ("chapters",))]
+        pub = removal.add("plex-1", "Plex", frozenset({T.INTRO}), previous=sent)
+
+        resp = _post(client, self.URL, {"path": episode, "server_id": "plex-1"})
+
+        assert resp.status_code == 202
+        assert resp.get_json() == {
+            "job_id": "job-9",
+            "results": [
+                {
+                    "server_id": "plex-1",
+                    "server_name": "Plex",
+                    "removed": ["intro"],
+                    "message": "Removed Plex's own intro markers.",
+                }
+            ],
+        }
+        assert pub.calls == [{"item_id": "item-plex-1", "types": [T.INTRO], "previous": sent}]
+        assert removal.asked == ["plex-1"]
+        assert [c["path"] for c in redetects] == [episode]
+
+    def test_a_record_of_sending_nothing_still_removes_and_queues_a_job(
+        self, client, servers, known, removal, redetects, episode
+    ):
+        pub = removal.add("plex-1", "Plex", frozenset({T.INTRO}), previous=[], has_record=True)
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 202
+        assert resp.get_json()["job_id"] == "job-9"
+        assert pub.calls == [{"item_id": "item-plex-1", "types": [T.INTRO], "previous": []}]
+        assert [c["path"] for c in redetects] == [episode]
+
+    def test_a_server_with_no_record_is_skipped_and_nothing_is_asked_of_it(
+        self, client, servers, known, removal, redetects, episode
+    ):
+        pub = removal.add("plex-1", "Plex", frozenset({T.INTRO}), has_record=False)
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 202
+        assert resp.get_json() == {
+            "job_id": None,
+            "results": [
+                {
+                    "server_id": "plex-1",
+                    "server_name": "Plex",
+                    "removed": [],
+                    "message": (
+                        "This app has no record of what it sent Plex for this file, so it can't tell its markers "
+                        "from Plex's. Nothing was removed."
+                    ),
+                }
+            ],
+        }
+        assert pub.calls == []
+        assert redetects == []
+
+    def test_without_a_server_id_every_target_is_asked(self, client, servers, known, removal, redetects, episode):
+        removal.add("plex-1", "Plex", frozenset({T.INTRO}))
+        removal.add("plex-2", "Plex 2", frozenset())
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 202
+        assert removal.asked == [None]
+        assert [r["removed"] for r in resp.get_json()["results"]] == [["intro"], []]
+        assert len(redetects) == 1
+
+    def test_nothing_removed_queues_no_job(self, client, servers, known, removal, redetects, episode):
+        removal.add("plex-1", "Plex", frozenset())
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 202
+        body = resp.get_json()
+        assert body["job_id"] is None
+        assert body["results"][0]["message"] == "Plex had no markers of its own to remove."
+        assert redetects == []
+
+    def test_no_server_showing_its_own_markers_is_an_empty_answer(
+        self, client, servers, known, removal, redetects, episode
+    ):
+        resp = _post(client, self.URL, {"path": episode})
+        assert resp.status_code == 202
+        assert resp.get_json() == {"job_id": None, "results": []}
+
+    def test_unconfirmed_writes_on_the_only_server_is_409(self, client, servers, known, removal, redetects, episode):
+        from media_preview_generator.markers.publishers.base import Capability, PublishError
+
+        text = "Plex's database writes aren't confirmed. Confirm them on the Servers page first."
+        removal.add("plex-1", "Plex", PublishError(text, state=Capability.NEEDS_CONFIRMATION))
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 409
+        assert resp.get_json()["error"] == text
+        assert resp.get_json()["results"][0]["message"] == text
+        assert redetects == []
+
+    def test_unconfirmed_writes_on_one_of_two_servers_is_a_row_message(
+        self, client, servers, known, removal, redetects, episode
+    ):
+        from media_preview_generator.markers.publishers.base import Capability, PublishError
+
+        removal.add("plex-1", "Plex", PublishError("not confirmed", state=Capability.NEEDS_CONFIRMATION))
+        removal.add("plex-2", "Plex 2", frozenset({T.INTRO}))
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 202
+        rows = resp.get_json()["results"]
+        assert (rows[0]["message"], rows[0]["removed"], rows[1]["removed"]) == ("not confirmed", [], ["intro"])
+        assert len(redetects) == 1
+
+    def test_an_old_node_is_told_to_update(self, client, servers, known, removal, redetects, episode):
+        from media_preview_generator.markers.publishers.base import Capability
+        from media_preview_generator.markers.publishers.plex_remote import AgentError
+
+        text = "Update the Plex database node to 1.2.3 to remove Plex's markers."
+        removal.add("plex-1", "Plex", AgentError(text, state=Capability.PLUGIN_OUTDATED))
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 409
+        assert resp.get_json()["results"][0]["message"] == text
+        assert redetects == []
+
+    def test_an_item_plex_doesnt_have_is_a_row_message(self, client, servers, known, removal, redetects, episode):
+        from media_preview_generator.markers.publishers.base import ItemNotFoundError
+
+        removal.add("plex-1", "Plex", ItemNotFoundError("Plex item 7 not found in the database"))
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 409
+        assert resp.get_json()["results"][0]["message"] == "Plex item 7 not found in the database"
+        assert redetects == []
+
+    def test_every_server_failing_is_409_with_the_rows(self, client, servers, known, removal, redetects, episode):
+        from media_preview_generator.markers.publishers.base import Capability, ItemNotFoundError, PublishError
+
+        removal.add("plex-1", "Plex", PublishError("not confirmed", state=Capability.NEEDS_CONFIRMATION))
+        removal.add("plex-2", "Plex 2", ItemNotFoundError("Plex item 7 not found in the database"))
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 409
+        body = resp.get_json()
+        assert [r["message"] for r in body["results"]] == ["not confirmed", "Plex item 7 not found in the database"]
+        assert body["error"]
+        assert redetects == []
+
+    def test_one_failing_and_one_with_nothing_of_its_own_is_still_202(
+        self, client, servers, known, removal, redetects, episode
+    ):
+        from media_preview_generator.markers.publishers.base import ItemNotFoundError
+
+        removal.add("plex-1", "Plex", ItemNotFoundError("Plex item 7 not found in the database"))
+        removal.add("plex-2", "Plex 2", frozenset())
+
+        resp = _post(client, self.URL, {"path": episode})
+
+        assert resp.status_code == 202
+        assert resp.get_json()["job_id"] is None

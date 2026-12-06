@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, cast
 
 from flask import jsonify, request
@@ -456,6 +457,177 @@ def marker_item_redetect():
     if blocked is not None:
         return blocked
     return jsonify({"job_id": submit_redetect(safe)}), 202
+
+
+JOB_WORKING_ON_FILE = "A job is working on this file. Try again when it finishes."
+
+
+@dataclass(frozen=True)
+class _ResetTarget:
+    path: str
+    file_id: int
+
+
+def _reset_target(data: object, *, needs_idle: bool = True) -> _ResetTarget | tuple[Any, int]:
+    """What the Reset menu's routes share: the file and its stored id, or the refusal to answer with.
+
+    Args:
+        data: The parsed request body.
+        needs_idle: Refuse a file a job is working on (switching a preference off is the one exception).
+
+    Returns:
+        The target, or a ``(response, status)`` refusal (the caller returns it as it is).
+    """
+    from ...markers.store import get_marker_store
+    from . import api_inspector
+
+    if not isinstance(data, dict):
+        return (jsonify({"error": "The request body must be a JSON object with a path"}), 400)
+    safe = _library_file(data.get("path"), _registry())
+    if safe is None:
+        return (jsonify({"error": PATH_NOT_IN_LIBRARY}), 400)
+    blocked = _config_unwritable_response()
+    if blocked is not None:
+        return blocked
+    rec = get_marker_store().get_file(safe)
+    if rec is None:
+        return (jsonify({"error": FILE_NOT_CHECKED, "reason": "not_analysed"}), 409)
+    if needs_idle and api_inspector.active_job_for(safe) is not None:
+        return (jsonify({"error": JOB_WORKING_ON_FILE}), 409)
+    return _ResetTarget(safe, rec.id)
+
+
+@api.route("/markers/item/use-ours", methods=["POST"])
+@api_token_required
+def marker_item_use_ours():
+    """Send this app's markers for one file to every server, or go back to each server's own setting for it.
+
+    Body: ``{"path", "on": true|false}``. Turning it on reads the file again as a job, since the servers that keep
+    their own markers were never given an answer to send.
+
+    Returns:
+        202 with ``{"use_ours": true, "job_id"}`` when turned on; 200 with ``{"use_ours": false}`` when turned off
+        (no job: markers already sent stay until the next job); 400 for a body it can't read, a path outside every
+        library or an ``on`` that isn't a boolean; 409 when the file was never checked or (turning on) a job is
+        working on it; 503 when the config directory isn't writable.
+    """
+    from ...markers.store import get_marker_store
+    from ...markers.triggers import submit_redetect
+
+    data = request.get_json(silent=True)
+    on = data.get("on") if isinstance(data, dict) else None
+    if isinstance(data, dict) and not isinstance(on, bool):
+        return jsonify({"error": "on must be true or false"}), 400
+    target = _reset_target(data, needs_idle=on is not False)
+    if not isinstance(target, _ResetTarget):
+        return target
+    get_marker_store().set_use_ours(target.file_id, on)
+    if not on:
+        return jsonify({"use_ours": False})
+    return jsonify({"use_ours": True, "job_id": submit_redetect(target.path)}), 202
+
+
+@api.route("/markers/item/forget", methods=["POST"])
+@api_token_required
+def marker_item_forget():
+    """Clear everything this app found for one file, locked markers included, and read it again as a job.
+
+    Body: ``{"path"}``. The "use this app's markers" choice stays: clearing it would make the re-read skip the file
+    again. Servers keep showing what they show until the job finishes.
+
+    Returns:
+        202 with ``{"job_id"}``; 400 for a body it can't read or a path outside every library; 409 when the file was
+        never checked or a job is working on it; 503 when the config directory isn't writable.
+    """
+    from ...markers.store import get_marker_store
+    from ...markers.triggers import submit_redetect
+
+    target = _reset_target(request.get_json(silent=True))
+    if not isinstance(target, _ResetTarget):
+        return target
+    get_marker_store().forget_file(target.file_id)
+    return jsonify({"job_id": submit_redetect(target.path)}), 202
+
+
+NO_RECORD_TEXT = (
+    "This app has no record of what it sent {name} for this file, so it can't tell its markers from {name}'s. "
+    "Nothing was removed."
+)
+
+
+def _remove_row(target: Any, publisher: Any) -> dict:
+    """Ask one Plex server to drop its own markers of the types it shows; the row for the answer (``error`` is set
+    when the server couldn't be asked or refused)."""
+    from ...markers.models import MarkerType
+    from ...markers.publishers.base import PublishError
+
+    name = target.cfg.name
+    row: dict = {"server_id": target.cfg.id, "server_name": name, "removed": [], "message": ""}
+    if not target.has_record:
+        row["message"] = NO_RECORD_TEXT.format(name=name)
+        return row
+    try:
+        removed = publisher.remove_server_markers(
+            target.item_id, sorted(target.types, key=lambda t: t.value), previous=target.previous
+        )
+    except PublishError as exc:
+        row["message"] = str(exc)
+        row["error"] = True
+        return row
+    except Exception as exc:
+        logger.warning("Removing Plex's own markers on {} failed: {}", name, type(exc).__name__)
+        row["message"] = f"Couldn't remove {name}'s markers: see the container log."
+        row["error"] = True
+        return row
+    row["removed"] = [t.value for t in MarkerType if t in removed]
+    kinds = " and ".join(row["removed"])
+    row["message"] = (
+        f"Removed {name}'s own {kinds} markers." if removed else f"{name} had no markers of its own to remove."
+    )
+    return row
+
+
+@api.route("/markers/item/remove-server-markers", methods=["POST"])
+@api_token_required
+def marker_item_remove_server_markers():
+    """Delete the markers a Plex server shows of its own for one file, then read the file again as a job.
+
+    Body: ``{"path", "server_id"?}``. Every owning Plex server whose item shows markers this app didn't send, or just
+    ``server_id``. Markers this app sent stay. The job is queued only when something was removed.
+
+    Returns:
+        202 with ``{"job_id", "results": [{"server_id", "server_name", "removed", "message"}]}`` (``job_id`` null
+        when nothing was removed); 400 for a body it can't read or a path outside every library; 409 when the file
+        was never checked, a job is working on it, or every server asked failed (the rows are returned);
+        503 when the config directory isn't writable.
+    """
+    from ...markers import inspect
+    from ...markers.publishers.factory import publisher_for
+    from ...markers.store import get_marker_store
+    from ...markers.triggers import submit_redetect
+
+    data = request.get_json(silent=True)
+    target = _reset_target(data)
+    if not isinstance(target, _ResetTarget):
+        return target
+    safe = target.path
+    server_id = data.get("server_id")
+    if server_id is not None and not isinstance(server_id, str):
+        return jsonify({"error": "server_id must be a text id"}), 400
+    registry = _registry()
+    targets = inspect.own_marker_targets(safe, registry=registry, store=get_marker_store(), server_id=server_id)
+    rows = []
+    for target in targets:
+        publisher = publisher_for(target.server, target.cfg, ui_details=False)
+        if publisher is None:
+            continue
+        row = _remove_row(target, publisher)
+        rows.append(row)
+    if rows and all(row.get("error") for row in rows):
+        # Nothing was removed and every server said why not: a failure, whatever the reason.
+        return jsonify({"error": " ".join(row["message"] for row in rows), "results": rows}), 409
+    job_id = submit_redetect(safe) if any(row["removed"] for row in rows) else None
+    return jsonify({"job_id": job_id, "results": rows}), 202
 
 
 def _span_dict(marker: Any, locked_at: str | None = None) -> dict:

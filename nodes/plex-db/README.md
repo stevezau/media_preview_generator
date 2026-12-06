@@ -243,6 +243,7 @@ into its Plex what was meant for that node's.
 | `POST /v1/checks/db` | Is it the tested schema, is its marker data readable, is Plex's marker tag row there? | `result.report` |
 | `POST /v1/item/read` | One item's live parts (schema and tag row checked first). | `result.item` |
 | `POST /v1/item/write` | Write one item's markers, in one transaction. | `result.write` |
+| `POST /v1/item/remove-own` | Delete Plex's own Intro & Credits rows of the asked types from one item, in one transaction (capability `remove_own_markers`, node 1.2.3 or newer). Rows serving what the app left, and a type the app holds a locked marker of, stay. | `result.removed` (the types that lost rows) |
 | `POST /v1/items/shown` | What items show of what the app left on them (a read-back). | `result.batch` |
 | `POST /v1/item/exists` | Does this Plex still have that item? | `result.exists` |
 | `POST /v1/chapters/{check,read,register}` | Chapter thumbnails (capability `chapters_v1`, below). | `result.report` / `result.target` / `result.registered` |
@@ -261,7 +262,7 @@ sides, so they can't disagree about a field.
 ### Optional capabilities
 
 An answer's `agent.capabilities` lists what this build can do beyond markers: `chapters_v1`, `loudness_v1`,
-`library_health_v1`. The app checks for a capability (asking `/v1/ping` when it isn't sure) before it sends one of
+`library_health_v1`, `remove_own_markers`. The app checks for a capability (asking `/v1/ping` when it isn't sure) before it sends one of
 those requests, so an older node gets an "update the node" message from the app instead of a request it
 can't answer, and nothing is written.
 

@@ -39,10 +39,12 @@ from .base import (
     wait_cancelled,
 )
 from .plex_db import (
+    REMOVE_OWN_CAPABILITY,
     ItemRead,
     LocalPlexDb,
     Part,
     PlexDatabase,
+    RemoveOwnRequest,
     ShownAnswer,
     ShownAsk,
     ShownBatch,
@@ -377,6 +379,35 @@ def write_request_from_json(raw: Any) -> WriteRequest:
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"not a write request: {exc}") from exc
+
+
+def remove_request_to_json(request: RemoveOwnRequest) -> dict:
+    """Serialise one item's removal of Plex's own markers."""
+    return {
+        "rating_key": request.rating_key,
+        "parts": [part_to_json(p) for p in request.parts],
+        "types": _types_to_json(request.types),
+        "prior": None if request.prior is None else [marker_to_json(m) for m in request.prior],
+    }
+
+
+def remove_request_from_json(raw: Any) -> RemoveOwnRequest:
+    """Read one item's removal of Plex's own markers.
+
+    Raises:
+        ValueError: The body isn't a removal request.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("remove must be an object")
+    try:
+        return RemoveOwnRequest(
+            rating_key=_as_int(raw["rating_key"]),
+            parts=[part_from_json(p) for p in raw["parts"]],
+            types=_types_from_json(raw["types"]),
+            prior=None if raw.get("prior") is None else _markers_from_json(raw["prior"]),
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"not a remove request: {exc}") from exc
 
 
 def write_result_to_json(result: WriteResult) -> dict:
@@ -1506,6 +1537,36 @@ class RemotePlexDb(PlexDatabase):
             return write_result_from_json(result.get("write"))
         except ValueError as exc:
             raise self._unreadable(exc) from exc
+
+    def remove_own_rows(self, request: RemoveOwnRequest, *, deadline: float) -> frozenset[MarkerType]:
+        """Run one item's removal of Plex's own markers on the agent, in one transaction there.
+
+        Args:
+            request: The item, its parts as read, the types, and what this app left on it.
+            deadline: When to stop waiting.
+
+        Returns:
+            The types that had rows removed.
+
+        Raises:
+            AgentError: The node is older than 1.2.3 (nothing is sent), or couldn't be used.
+            PublishError: Nothing was removed (the agent's own refusal).
+        """
+        try:
+            self._client.require(REMOVE_OWN_CAPABILITY, feature="removing Plex's markers", needs="1.2.3")
+        except AgentError as exc:
+            if exc.state is not Capability.PLUGIN_OUTDATED:
+                raise
+            raise AgentError(
+                "Update the Plex database node to 1.2.3 to remove Plex's markers.", state=Capability.PLUGIN_OUTDATED
+            ) from exc
+        remaining = self._remaining(deadline)
+        body = {"deadline_s": remaining, "remove": remove_request_to_json(request)}
+        result = self._client.post("/v1/item/remove-own", body, timeout=remaining + ANSWER_GRACE_S)
+        try:
+            return _types_from_json(result["removed"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise self._unreadable(ValueError("no removed list in the answer")) from exc
 
     def shown_many(
         self, items: list[ShownAsk], *, timeout_s: float, cancel_check: Callable[[], bool] | None = None

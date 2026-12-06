@@ -712,3 +712,74 @@ def test_frames_tone_map_with_the_previews_setting(authed_client, servers, film,
 
     assert resp.status_code == 200
     assert exact[0][0]["tonemap"] == sent
+
+
+# --------------------------------------------------------------------------- delete preview
+
+
+def _write_sidecar_with_meta(sidecar: str) -> None:
+    _write_bif(sidecar, frames=2)
+    with open(sidecar + ".meta", "w") as f:
+        f.write("{}")
+
+
+def test_delete_preview_is_401_without_auth(client):
+    assert client.post("/api/inspector/delete-preview", json={"path": "/x.mkv"}).status_code == 401
+
+
+@pytest.mark.parametrize("body", [{}, {"path": ""}, {"path": 5}, {"path": "/etc/passwd"}, {"path": "/m\x00x.mkv"}])
+def test_delete_preview_bad_path_is_400(authed_client, servers, body):
+    assert authed_client.post("/api/inspector/delete-preview", json=body).status_code == 400
+
+
+def test_delete_preview_of_a_folder_is_400(authed_client, servers, film):
+    resp = authed_client.post("/api/inspector/delete-preview", json={"path": os.path.dirname(film)})
+
+    assert resp.status_code == 400
+
+
+def test_delete_preview_of_a_file_outside_the_libraries_is_400_and_deletes_nothing(authed_client, servers, media):
+    loose = str(media / "other" / "loose.mkv")
+    stray = loose[: -len(".mkv")] + "-320-10.bif"
+    _write_sidecar_with_meta(stray)
+
+    resp = authed_client.post("/api/inspector/delete-preview", json={"path": loose})
+
+    assert resp.status_code == 400
+    assert os.path.exists(stray)
+
+
+def test_delete_preview_while_a_job_has_the_file_is_409(authed_client, servers, film, sidecar):
+    from media_preview_generator.web.jobs import get_job_manager
+
+    _write_sidecar_with_meta(sidecar)
+    get_job_manager().create_job(library_name="Previews: Film", config={"file_paths": [film]})
+
+    resp = authed_client.post("/api/inspector/delete-preview", json={"path": film})
+
+    assert resp.status_code == 409
+    assert resp.get_json()["error"] == "A job is working on this file. Try again when it finishes."
+    assert os.path.exists(sidecar)
+
+
+def test_delete_preview_removes_this_apps_emby_preview(authed_client, servers, film, sidecar):
+    _write_sidecar_with_meta(sidecar)
+
+    resp = authed_client.post("/api/inspector/delete-preview", json={"path": film})
+
+    assert resp.status_code == 200
+    results = resp.get_json()["results"]
+    assert [(r["server_id"], r["status"]) for r in results] == [("emby-1", "deleted")]
+    assert not os.path.exists(sidecar) and not os.path.exists(sidecar + ".meta")
+    assert os.path.exists(film)
+    assert EMBY_KEY not in resp.get_data(as_text=True)
+
+
+def test_delete_preview_leaves_an_emby_preview_this_app_did_not_make(authed_client, servers, film, sidecar):
+    _write_bif(sidecar, frames=2)
+
+    resp = authed_client.post("/api/inspector/delete-preview", json={"path": film})
+
+    assert resp.status_code == 200
+    assert [r["status"] for r in resp.get_json()["results"]] == ["left"]
+    assert os.path.exists(sidecar)

@@ -306,6 +306,33 @@ def inspector_file() -> Any:
     return jsonify(_without_secrets(payload, registry))
 
 
+@api.route("/inspector/delete-preview", methods=["POST"])
+@api_token_required
+@limiter.limit("30 per minute")
+def inspector_delete_preview() -> Any:
+    """Delete the previews this app made for one file, on every server that owns it.
+
+    Body: ``{"path": the file's local path}``.
+
+    Returns:
+        200 with ``{"results": [{server_id, server_name, server_type, status, message}]}``, one per owning server;
+        ``status`` is ``deleted``, ``none``, ``left`` (not provably this app's) or ``failed``. 400 for a path that
+        isn't a file inside a server library, 409 while a job has the file.
+    """
+    from ...markers.ownership import owning_servers
+    from ...output.delete_preview import delete_file_previews
+
+    data = request.get_json(silent=True)
+    registry = _registry(timeout_s=_SERVER_TIMEOUT_S)
+    path = _library_file(data.get("path") if isinstance(data, dict) else None, registry)
+    if path is None:
+        return jsonify({"error": PATH_NOT_IN_LIBRARY}), 400
+    if active_job_for(path) is not None:
+        return jsonify({"error": "A job is working on this file. Try again when it finishes."}), 409
+    results = delete_file_previews(path, owning_servers(path, registry), plex_config_folder=_get_plex_config_folder())
+    return jsonify(_without_secrets({"results": results}, registry))
+
+
 def _knows(path: str, registry: Any) -> bool:
     """Whether the app already knows ``path``: markers.db has it, or a server holding it lists it (remembered a while)."""
     from ...markers.ownership import owning_servers

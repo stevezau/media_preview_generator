@@ -73,6 +73,26 @@ _IDENTITY_FAILURE_TABLES = (
 )
 
 
+# Tables whose rows go when a file's identity changes (``upsert_file``) and when its answer is forgotten
+# (``forget_file``), by ``file_id``.
+_PER_FILE_ANSWER_TABLES = (
+    "evidence",
+    "evidence_versions",
+    "fingerprints",
+    "decisions",
+    "server_kinds",
+    "publish_basis",
+    "detector_runs",
+    "detector_failures",
+    "intro_chapter_limits",
+    "server_marker_rereads",
+    "frame_rates",
+    "version_reruns",
+)
+# Tables keyed by two files (a matched pair), cleared for either.
+_PAIR_TABLES = ("season_pair_runs", "season_end_pictures")
+
+
 def _identity_failures_table(table: str) -> str:
     """The CREATE TABLE statement of one of the ``_IDENTITY_FAILURE_TABLES``.
 
@@ -354,6 +374,12 @@ _SCHEMA = (
         version INTEGER NOT NULL,
         taken_at TEXT NOT NULL,
         PRIMARY KEY (file_id, detector))""",
+    # Files the user set to send this app's markers to every server whatever its setting ("Keep Plex's" included): a
+    # choice about the path, not an answer, so a new file at the path keeps it and clearing the answer leaves it. A
+    # separate table, so a markers.db from before it only gains it.
+    """CREATE TABLE IF NOT EXISTS file_use_ours (
+        file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        set_at TEXT NOT NULL)""",
 )
 
 # Ordered migrations: _MIGRATIONS[v] holds the statements that take an existing database from schema
@@ -605,7 +631,7 @@ class StoredFingerprint:
 
 
 # Tables a check's cached reads come from (a file's row, its evidence, frame rate, fingerprints, decided and locked
-# markers, detector runs and failures): a write to any of them moves ``MarkerStore.data_generation``.
+# markers, detector runs and failures, the use-ours choice): a write to any of them moves ``MarkerStore.data_generation``.
 _READ_TABLES = frozenset(
     {
         "files",
@@ -616,6 +642,7 @@ _READ_TABLES = frozenset(
         "markers",
         "detector_runs",
         "detector_failures",
+        "file_use_ours",
         *_IDENTITY_FAILURE_TABLES,
     }
 )
@@ -1070,22 +1097,9 @@ class MarkerStore:
                 file_id = row["id"]
                 if (row["size"], row["mtime_ns"]) != (identity.size, identity.mtime_ns):
                     self._keep_replaced_decisions(conn, row)
-                    for table in (
-                        "evidence",
-                        "evidence_versions",
-                        "fingerprints",
-                        "decisions",
-                        "server_kinds",
-                        "publish_basis",
-                        "detector_runs",
-                        "detector_failures",
-                        "intro_chapter_limits",
-                        "server_marker_rereads",
-                        "frame_rates",
-                        "version_reruns",
-                    ):
+                    for table in _PER_FILE_ANSWER_TABLES:
                         conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
-                    for table in ("season_pair_runs", "season_end_pictures"):
+                    for table in _PAIR_TABLES:
                         conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))
                     conn.execute("DELETE FROM markers WHERE file_id=? AND locked=0", (file_id,))
                     conn.execute(
@@ -2415,6 +2429,45 @@ class MarkerStore:
                 "INSERT OR REPLACE INTO intro_chapter_limits (file_id, limit_ms, decided_at) VALUES (?,?,?)",
                 (file_id, limit_ms, self._now()),
             )
+
+    @read_memoised
+    def is_use_ours(self, file_id: int) -> bool:
+        """Whether the file is set to send this app's markers to every server, whatever its setting says."""
+        with self._reading() as conn:
+            return conn.execute("SELECT 1 FROM file_use_ours WHERE file_id=?", (file_id,)).fetchone() is not None
+
+    def set_use_ours(self, file_id: int, on: bool) -> None:
+        """Set or clear a file's "use this app's markers" choice.
+
+        Not cleared when the file is replaced (``upsert_file``): it is a choice about the path, as a lock is.
+        """
+        with self._tx() as conn:
+            if on:
+                conn.execute(
+                    "INSERT OR IGNORE INTO file_use_ours (file_id, set_at) VALUES (?,?)", (file_id, self._now())
+                )
+            else:
+                conn.execute("DELETE FROM file_use_ours WHERE file_id=?", (file_id,))
+
+    def forget_file(self, file_id: int) -> None:
+        """Drop everything this app found for a file, locked markers included, so the next job reads it from scratch.
+
+        Kept: the file's row, what was last sent to each server (``publish_state``, needed to replace or remove it),
+        the per-server item records, and the "use this app's markers" choice. A file that isn't stored does nothing.
+
+        Args:
+            file_id: The file.
+        """
+        with self._tx() as conn:
+            row = conn.execute("SELECT canonical_path FROM files WHERE id=?", (file_id,)).fetchone()
+            if row is None:
+                return
+            for table in (*_PER_FILE_ANSWER_TABLES, "markers", "replaced_decisions", "replaced_versions"):
+                conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))  # noqa: S608
+            for table in _PAIR_TABLES:
+                conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))  # noqa: S608
+            for table in _IDENTITY_FAILURE_TABLES:
+                conn.execute(f"DELETE FROM {table} WHERE canonical_path=?", (row["canonical_path"],))  # noqa: S608
 
     def _record_identity_failure(
         self, table: str, identity: FileIdentity, failed_at: datetime, forget_before: datetime

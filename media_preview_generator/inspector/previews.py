@@ -245,12 +245,18 @@ def _row(cfg: ServerConfig, kind: str) -> dict:
     }
 
 
-def _indexed_plex_hash(parts: list[tuple[str, str]], path: str, mappings: list[dict]) -> str:
+def _indexed_plex_hash(
+    parts: list[tuple[str, str]], path: str, mappings: list[dict], *, exact_only: bool = False
+) -> str:
     """Select the indexed part's hash for reading Plex's existing preview.
 
     The source may have changed since Plex indexed it: the writer's current
     local hash would point at a different preview. Prefer an exact mapped
     path, then preserve the reader's longest-suffix and first-part fallbacks.
+    ``exact_only`` (a delete) takes the exact match or nothing.
+
+    Raises:
+        ValueError: No part has a usable hash (``exact_only``: none matches the path exactly).
     """
     target = path.replace("\\", "/").rstrip("/")
     target_parts = target.split("/")
@@ -263,6 +269,8 @@ def _indexed_plex_hash(parts: list[tuple[str, str]], path: str, mappings: list[d
             if bundle_hash and len(bundle_hash) >= 2:
                 return bundle_hash
             raise ValueError("The indexed part has no bundle hash")
+        if exact_only:
+            continue
         depth = 0
         for left, right in zip(
             reversed(target_parts), reversed(remote.replace("\\", "/").rstrip("/").split("/")), strict=False
@@ -274,6 +282,8 @@ def _indexed_plex_hash(parts: list[tuple[str, str]], path: str, mappings: list[d
             best_depth, best_hash, ties = depth, bundle_hash, 1
         elif depth and depth == best_depth:
             ties += 1
+    if exact_only:
+        raise ValueError("No indexed part matches this file exactly")
     if best_depth:
         if best_hash and len(best_hash) >= 2:
             return best_hash
@@ -285,7 +295,9 @@ def _indexed_plex_hash(parts: list[tuple[str, str]], path: str, mappings: list[d
     raise ValueError("No indexed part has a bundle hash")
 
 
-def _plex_preview(cfg: ServerConfig, server: Any, path: str, matches: list[OwnershipMatch], fallback: str) -> dict:
+def _plex_preview(
+    cfg: ServerConfig, server: Any, path: str, matches: list[OwnershipMatch], fallback: str, *, exact_only: bool = False
+) -> dict:
     from ..output.plex_bundle import PlexBundleAdapter
 
     row = _row(cfg, "bif")
@@ -307,7 +319,7 @@ def _plex_preview(cfg: ServerConfig, server: Any, path: str, matches: list[Owner
                 row["versions"].append(local)
                 break
     try:
-        bundle_hash = _indexed_plex_hash(parts, path, mappings)
+        bundle_hash = _indexed_plex_hash(parts, path, mappings, exact_only=exact_only)
     except ValueError:
         row["note"] = NOT_ANALYSED_NOTE
         return row
@@ -355,6 +367,7 @@ def server_preview(
     *,
     plex_config_folder: str = "",
     with_facts: bool = True,
+    exact_only: bool = False,
 ) -> dict:
     """Where one server keeps a file's preview, whether it is there, and (``with_facts``) what it holds.
 
@@ -366,6 +379,8 @@ def server_preview(
         plex_config_folder: The Plex config folder to use when the server's own isn't set.
         with_facts: Read the preview (frames, interval, size, date); off for the search rows, which only need
             whether it is there and a BIF's frame count.
+        exact_only: Plex: name the preview only of the part whose path is exactly this file's (a delete); without one
+            the row has no path.
 
     Returns:
         ``server_id``, ``server_name``, ``server_type``, ``kind`` (``bif`` or ``trickplay``), ``path``, ``exists``,
@@ -374,7 +389,7 @@ def server_preview(
         ``created_at`` and, for trickplay, ``tile_width``, ``tile_height`` and ``sheets_dir``.
     """
     if cfg.type is ServerType.PLEX:
-        row = _plex_preview(cfg, server, canonical_path, matches, plex_config_folder)
+        row = _plex_preview(cfg, server, canonical_path, matches, plex_config_folder, exact_only=exact_only)
     elif cfg.type is ServerType.EMBY:
         row = _emby_preview(cfg, canonical_path)
     elif cfg.type is ServerType.JELLYFIN:
@@ -406,6 +421,7 @@ def file_previews(
     *,
     plex_config_folder: str = "",
     with_facts: bool = True,
+    exact_only: bool = False,
     timeout_s: float = LOOKUP_TIMEOUT_S,
 ) -> list[dict]:
     """:func:`server_preview` for every owning server at once, in the owners' order.
@@ -415,6 +431,7 @@ def file_previews(
         owners: ``owning_servers(canonical_path, registry)``.
         plex_config_folder: As for :func:`server_preview`.
         with_facts: As for :func:`server_preview`.
+        exact_only: As for :func:`server_preview`.
         timeout_s: The longest to wait for all of them together.
 
     Returns:
@@ -438,6 +455,7 @@ def file_previews(
                     matches,
                     plex_config_folder=plex_config_folder,
                     with_facts=with_facts,
+                    exact_only=exact_only,
                 ),
             )
         )

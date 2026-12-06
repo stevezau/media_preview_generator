@@ -817,7 +817,7 @@ def _left_to_servers(
     Returns:
         ``{type: reason}``; empty when nothing qualifies, or a server's saved settings or markers can't be read.
     """
-    if rec is None:
+    if rec is None or store.is_use_ours(rec.id):
         return {}
     left = {
         mtype
@@ -889,6 +889,7 @@ def _server_row(
     settings = load_server(cfg.markers, cfg.type.value)
     off_reason = _off_reason(cfg, settings, matches)
     can_show = CAN_SHOW.get(cfg.type, ())
+    use_ours = rec is not None and store.is_use_ours(rec.id)
     # ``markers`` are the stored ones: the publish basis below was recorded for all of them. The types read as left to
     # the servers' own markers (``_left_to_servers``) are taken out after it.
     stored = sorted(
@@ -932,7 +933,7 @@ def _server_row(
         waiting_on_versions=waiting_on_versions,
         duration_ms=(rec.duration_ms or 0) if rec else 0,
         # Every job leaves the server's own markers alone, type by type ("Keep Plex's", "Keep Emby's").
-        keep_own=settings.keeps_server_markers,
+        keep_own=settings.keeps_server_markers and not use_ours,
         recorded_kept=item_state.kept_types if item_state is not None else frozenset(),
         kept_own=left_to_servers
         | frozenset(
@@ -1046,6 +1047,62 @@ def _decision_dict(decision: Any, markers: tuple[Marker, ...], locked_at: str | 
     }
 
 
+@dataclasses.dataclass(frozen=True)
+class OwnMarkerTarget:
+    """A Plex server whose item for a file shows markers this app didn't send.
+
+    Attributes:
+        cfg: The server's config.
+        server: Its live client.
+        item_id: The Plex item's rating key.
+        types: The marker types the server shows of its own.
+        previous: What this app last left on that item (its record, else this file's last publish there).
+        has_record: markers.db holds a record of what this app sent that item; without one nothing can be told apart.
+    """
+
+    cfg: ServerConfig
+    server: Any
+    item_id: str
+    types: frozenset[MarkerType]
+    previous: list[Marker]
+    has_record: bool = True
+
+
+def own_marker_targets(
+    canonical_path: str, *, registry: Any, store: MarkerStore, server_id: str | None = None
+) -> list[OwnMarkerTarget]:
+    """The owning Plex servers (or just ``server_id``) whose item for this file shows markers of their own.
+
+    Args:
+        canonical_path: Local path of the file (already validated by the caller).
+        registry: The ``ServerRegistry``.
+        store: The markers store.
+        server_id: Look at this server only.
+
+    Returns:
+        One target per server with at least one marker this app didn't send; servers whose markers couldn't be read
+        are left out.
+    """
+    rec = store.get_file(canonical_path)
+    targets = []
+    for cfg, server, matches in _owners(canonical_path, registry):
+        if cfg.type is not ServerType.PLEX or (server_id is not None and cfg.id != server_id):
+            continue
+        file_state = store.get_publish_state(rec.id, cfg.id) if rec else None
+        item_id = _item_id(server, cfg, canonical_path, file_state.item_id if file_state else None, matches)
+        if not item_id:
+            continue
+        item_state = store.get_item_publish_state(cfg.id, item_id)
+        ours = item_state.markers if item_state is not None else (file_state.markers if file_state else ())
+        current = _current(server, cfg, item_id, CAN_SHOW.get(cfg.type, ()))
+        shown = _labelled(current, tuple(ours), (rec.duration_ms or 0) if rec else 0, cfg.type) or []
+        types = frozenset(MarkerType(m["type"]) for m in shown if not m["ours"])
+        if types:
+            has_record = item_state is not None or file_state is not None
+            targets.append(OwnMarkerTarget(cfg, server, item_id, types, list(ours), has_record))
+    return targets
+
+
 def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> dict:
     """Decisions, evidence and per-server state for one file (the Inspector's Intro & Credits tab).
 
@@ -1055,7 +1112,9 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         store: The markers store.
 
     Returns:
-        ``known``, ``canonical_path``, ``duration_ms``, ``is_movie``, ``decisions`` by type (a type of
+        ``known``, ``canonical_path``, ``duration_ms``, ``is_movie``, ``use_ours`` (the file is set to send this app's
+        markers to servers that keep their own: a type left to the servers reads as decided and plans replace, not
+        keep), ``decisions`` by type (a type of
         ``_left_to_servers`` reads with the kept status, not as decided; ``marker.locked_at`` when
         the user locked it, ``proposed.decided_by`` = the sources behind a proposal the editor would override, and
         ``shortened_by``:
@@ -1089,6 +1148,7 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         "canonical_path": canonical_path,
         "duration_ms": rec.duration_ms if rec else None,
         "is_movie": rec.is_movie if rec else None,
+        "use_ours": bool(rec and store.is_use_ours(rec.id)),
         "decisions": {},
         "evidence": [],
         "servers": [],

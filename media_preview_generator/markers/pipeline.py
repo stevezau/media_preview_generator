@@ -2350,6 +2350,8 @@ def _own_types_now(
 
 def _kept_own_applies(ctx: PipelineContext, cfg: ServerConfig, rec: FileRecord, store: MarkerStore) -> bool:
     """Whether a stored kept status still names this server: it keeps its own now and the last run published there."""
+    if store.is_use_ours(rec.id):
+        return False
     try:
         keeps = _live_markers_settings(ctx, cfg).keeps_server_markers
     except Exception as exc:
@@ -2376,9 +2378,13 @@ def _kept_by_every_destination(
     server losing its marker or a new destination without one reads the file again. Every server's setting is checked
     before any server is asked.
 
+    A file the user set to use this app's markers keeps none: it is read and sent like a locked one.
+
     Returns:
         Those types; empty when any server's settings or markers can't be read.
     """
+    if ctx.store.is_use_ours(rec.id):
+        return frozenset()
     candidates = types - frozenset(ctx.store.get_locked(rec.id))
     for owner in owners:
         # Only a type a server can show can be its own: a recap under Plex asks no server.
@@ -2629,6 +2635,14 @@ def _publish_to(
     if db_timeout_s is None and brief_db_wait:
         db_timeout_s = WORKER_BUSY_TIMEOUT_S
     store = ctx.store
+    if store.is_use_ours(rec.id):
+        # A lock already beats "Keep Plex's" / "Keep Emby's" in every publisher, so the file's markers go out as locked
+        # copies. The stored ones stay unlocked: this is a choice about sending, not a user's edit.
+        # Only the publisher is sent them: what is recorded of the send (below) keeps the markers' real lock state.
+        locked_types = frozenset(mtype for mtype, spans in markers.items() if any(m.locked for m in spans))
+        markers = {mtype: tuple(replace(m, locked=True) for m in spans) for mtype, spans in markers.items()}
+    else:
+        locked_types = None
     last = store.get_publish_state(rec.id, cfg.id)
 
     def _finish(
@@ -2856,6 +2870,10 @@ def _publish_to(
             message = f"{type(exc).__name__}: {exc}"
             return _not_written(ServerStatus.FAILED, message, name=publisher.name, item_id=attempted_item)
 
+        if locked_types is not None:
+            # The use-ours locking was for this send only: recorded as locked, the copies would read back as the user's
+            # lock (``previous``, and the removal of a server's own row of that type).
+            ours = [m if m.type in locked_types else replace(m, locked=False) for m in ours]
         changed = publisher.last_write_changed
         kept = publisher.last_kept_types
         replaced_own = publisher.last_replaced_own_types

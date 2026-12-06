@@ -147,3 +147,22 @@ def test_an_original_title_is_stored_and_a_listing_without_one_keeps_it(tmp_path
         assert replaced.original_title == "PREZIDENTKA"
     finally:
         store.close()
+
+
+def test_a_database_from_before_use_ours_only_gains_its_table(tmp_path):
+    path = str(tmp_path / "markers.db")
+    _schema_4_database_without_original_title(path)
+    raw = sqlite3.connect(path)
+    raw.execute("DROP TABLE file_use_ours")
+    raw.commit()
+    raw.close()
+
+    store = MarkerStore(path)
+    try:
+        assert store.get_file("/m/Film.mkv").id == 1
+        assert store.is_use_ours(1) is False
+        store.set_use_ours(1, True)
+        assert store.is_use_ours(1) is True
+        assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
+    finally:
+        store.close()
