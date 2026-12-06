@@ -2766,8 +2766,8 @@ class PlexMarkerPublisher(MarkerPublisher):
             )
         if result.replaced_own:
             logger.info(
-                "Plex {}: item {} showed Plex's own {}; this server keeps Plex's, but the user locked them, so "
-                "they were replaced",
+                "Plex {}: item {} showed Plex's own {}; this server keeps Plex's, but they were locked or this file "
+                "is set to use this app's markers, so they were replaced",
                 self._config.name,
                 rating_key,
                 " and ".join(t.value for t in MarkerType if t in result.replaced_own),

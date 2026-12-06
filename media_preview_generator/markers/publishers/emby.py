@@ -495,8 +495,8 @@ class EmbyMarkerPublisher(MarkerPublisher):
             rows = self._chapters_after_post(item_id)
         if replaced_own:
             logger.info(
-                "Emby {}: item {} showed Emby's own {}; this server keeps Emby's, but the user locked them, so they "
-                "were replaced",
+                "Emby {}: item {} showed Emby's own {}; this server keeps Emby's, but they were locked or this file "
+                "is set to use this app's markers, so they were replaced",
                 self._config.name,
                 item_id,
                 " and ".join(t.value for t in MarkerType if t in replaced_own),
