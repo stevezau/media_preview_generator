@@ -96,3 +96,6 @@ docs/benchmark/
 
 # Local review scratch (findings, extracted strings)
 .claude/docs/local/
+
+# The issue bot's locked Claude Code CLI, installed by CI only
+.github/issue-bot/node_modules/

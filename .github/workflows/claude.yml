@@ -1,0 +1,106 @@
+name: Claude
+
+# The owner's agent on GitHub: comment "@claude <request>" on an issue or pull request. "@claude deliver" on an
+# issue runs the deliver-issue skill up to its plan; "@claude go" after the plan builds it and replies with a
+# link to open the PR, and opening it starts CI. "@claude review" on a pull request runs the review-pr skill.
+#
+# Only the repository owner can start it (author_association == OWNER), though the issue it reads may hold anyone's
+# text. It acts as the Claude GitHub App (comments show as claude[bot]), whose token the action gets through OIDC;
+# the job's own GITHUB_TOKEN only checks out. Subprocesses get no secrets (CLAUDE_CODE_SUBPROCESS_ENV_SCRUB), and
+# the action's git wrapper pushes only the agent/ branch it created, which starts no workflow. Rulesets keep the
+# app from pushing to dev, the release branch or release tags. The app's token sits in .git/config during the run,
+# so a hijacked run could merge a pull request; the owner reviews every pull request before it merges. It runs on
+# the owner's Claude subscription (CLAUDE_CODE_OAUTH_TOKEN).
+
+on:
+  issue_comment: # zizmor: ignore[dangerous-triggers] the job runs only when author_association is OWNER
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  claude:
+    if: >-
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')
+        && github.event.comment.author_association == 'OWNER') ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')
+        && github.event.comment.author_association == 'OWNER') ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')
+        && github.event.review.author_association == 'OWNER')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Job level, so the skipped runs for everyone else's comments never queue against (and cancel) the owner's.
+    concurrency:
+      group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read # the fork check below
+      id-token: write # the action trades it for the Claude app's token
+    env:
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      DISABLE_TELEMETRY: "1"
+      DISABLE_ERROR_REPORTING: "1"
+      # The stop gate refuses to finish a code change until its reviewers have run (.claude/hooks/stop_gate.py).
+      MPG_REQUIRE_REVIEWERS: "1"
+      # The box is small and the suite parallelises by default; four workers keep a test run from starving the job.
+      PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
+    steps:
+      # Only these hosts: apt, PyPI, npm (the action runs `bun install --production`), GitHub, and Anthropic (API,
+      # CLI download, OIDC token exchange), ported from the audited list for the sibling repo. A new dependency source needs adding here.
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            *.archive.ubuntu.com:80
+            api.anthropic.com:443
+            api.github.com:443
+            claude.ai:443
+            downloads.claude.ai:443
+            esm.ubuntu.com:443
+            files.pythonhosted.org:443
+            github.com:443
+            packages.microsoft.com:443
+            pypi.org:443
+            registry.npmjs.org:443
+            release-assets.githubusercontent.com:443
+      # A fork's pull request holds the fork's code and text: stop before checking it out or running its tests.
+      - name: Refuse fork pull requests
+        if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::not a pull request number"; exit 1; }
+          head=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.repo.full_name)
+          [ "$head" = "$REPO" ] || { echo "::error::pull request head is $head, not $REPO"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false # the action configures its own git credentials
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      # The Stop gate runs ruff and the edited files' tests before Claude may finish, so they must be installed.
+      - run: pip install -e ".[dev]"
+      # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB runs Bash in a bubblewrap sandbox that needs socat. The action installs
+      # both only for workflows that set allowed_non_write_users; without them every Bash call fails.
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat
+      - uses: anthropics/claude-code-action@79726e053e92242dd7646f03bbe761ca2a2a6aa6 # v1.0.293
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          branch_prefix: agent/
+          show_full_output: false
+          claude_args: >-
+            --model sonnet
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Grep(./.git/config),Glob(//proc/**),Glob(//sys/**),Glob(./.git/config),Bash(pip install *),Bash(python -m *)"
+            --allowedTools "Bash(pytest *),Bash(python scripts/check_prose.py*),Bash(python scripts/generate_llms_full.py*),Bash(ruff *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr diff *),Bash(gh run view *),Bash(git diff *),Bash(git log *),Bash(git status*),Bash(git show *)"
+            --append-system-prompt "You are running in GitHub Actions for the repository owner. To build or fix
+            an issue, use the skill at .agents/skills/deliver-issue and its On GitHub section. To review a pull
+            request, use the skill at .agents/skills/review-pr and its On GitHub section."

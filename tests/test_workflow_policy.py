@@ -40,6 +40,10 @@ EXEMPT_PUBLISHERS = {
         "it fetches any PR code"
     ),
     ("docker-pr-cleanup.yml", "cleanup"): "only deletes the pr-<number> image tag; checks out and runs no PR code",
+    ("claude.yml", "claude"): (
+        "holds id-token: write for the Claude app's OIDC token; it runs only on the owner's own comment, and "
+        "tests/test_ai_workflow_policy.py pins that `if` exactly; rulesets keep it off dev, main and tags"
+    ),
 }
 
 STATUS_FUNCTION = re.compile(r"\b(always|cancelled|failure|success)\s*\(")
