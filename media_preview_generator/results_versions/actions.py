@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 from loguru import logger
 
-from . import state
+from . import registry, state
 from .registry import FEATURES, REDO_MARKER
 from .report import build_report
 
@@ -41,6 +41,11 @@ def mark_redone_if_clean(job: Job) -> None:
     if _live_redo_job_id(key, ignore=(job.id, chain_head)):
         return
     state.mark_redone(key)
+    if key == "loudness":
+        # A clean redo reached every stream it could; a record still older belongs to a file or server that is gone.
+        from ..loudness import measured
+
+        measured.forget_older(registry.LOUDNESS_VERSION)
 
 
 def _live_redo_job_id(key: str, ignore: tuple[str | None, ...] = ()) -> str | None:

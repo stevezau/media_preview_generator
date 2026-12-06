@@ -75,6 +75,7 @@ from .plex_db import (
     NotAnalysedError,
     SourceChangedError,
     SourceFingerprint,
+    decode_extra_data,
     has_silent_loudness,
     mark_item,
     needs_analysis,
@@ -153,8 +154,9 @@ class LoudnessContext:
     _silent_lock: threading.Lock = field(default_factory=threading.Lock)
     # Redo the streams this app measured with an earlier results version (and only those).
     redo_older: bool = False
-    # The results version recorded per stream (``measured``), read once per job and kept current as it writes.
-    _measured: dict[tuple[str, int, str], int] | None = None
+    # The results version and fingerprint recorded per stream (``measured``), read once per job and kept current as it
+    # writes.
+    _measured: dict[tuple[str, int, str], tuple[int, str | None]] | None = None
     _measured_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def undecodable_keys(self) -> frozenset[tuple[str, int, str]]:
@@ -194,24 +196,35 @@ class LoudnessContext:
             if self._silent is not None:
                 self._silent = self._silent | {(s.part_hash, s.index, s.codec) for s in streams if s.part_hash}
 
-    def measured_versions(self) -> dict[tuple[str, int, str], int]:
-        """The results version recorded for each ``(part hash, stream index, codec)`` this app measured."""
+    def measured_records(self) -> dict[tuple[str, int, str], tuple[int, str | None]]:
+        """The ``(results version, fingerprint)`` recorded for each ``(part hash, stream index, codec)`` this app
+        measured."""
         with self._measured_lock:
             if self._measured is None:
-                read = measured.read_versions()
+                read = measured.read_records()
                 if read is None:
                     return {}  # unreadable: nothing counts as older, and the next file reads it again
                 self._measured = read
             return self._measured
 
-    def note_measured(self, stream: AudioStream) -> None:
+    def note_measured(self, stream: AudioStream, fingerprint: str | None) -> None:
         """Record that this job measured a stream with the current results version."""
         with self._measured_lock:
             if self._measured is not None and stream.part_hash:
                 self._measured = {
                     **self._measured,
-                    (stream.part_hash, stream.index, stream.codec): results_registry.LOUDNESS_VERSION,
+                    (stream.part_hash, stream.index, stream.codec): (results_registry.LOUDNESS_VERSION, fingerprint),
                 }
+
+    def forget_measured(self, stream: AudioStream) -> None:
+        """Drop a stream's record: it is no longer the app's to redo."""
+        if not stream.part_hash:
+            return
+        key = (stream.part_hash, stream.index, stream.codec)
+        measured.forget([key])
+        with self._measured_lock:
+            if self._measured is not None:
+                self._measured = {k: v for k, v in self._measured.items() if k != key}
 
     def request_plex_scan(self, cfg: ServerConfig, path: str) -> None:
         """Ask Plex to scan the file's folder, once per folder in the job, so a file it hasn't added yet turns up before
@@ -400,15 +413,20 @@ def _remeasure_silent(ctx: LoudnessContext, db: LocalPlexDb | RemoteLoudnessDb, 
 
 
 def _redo_older_stream(ctx: LoudnessContext, db: LocalPlexDb | RemoteLoudnessDb, stream: AudioStream) -> bool:
-    """Whether a ``redo_older`` job measures a stream again: this app measured it with an earlier results version.
-    A stream with no record (Plex's own, or this app's before versions were recorded) is never redone, and neither is
+    """Whether a ``redo_older`` job measures a stream again: this app measured it with an earlier results version and
+    Plex's row still holds what the app wrote. A row Plex measured again since is Plex's: its record is dropped. A
+    stream with no record (Plex's own, or this app's before versions were recorded) is never redone, and neither is
     one on a Plex database node, which can't replace stored loudness."""
-    if not ctx.redo_older or isinstance(db, RemoteLoudnessDb):
+    if not ctx.redo_older or isinstance(db, RemoteLoudnessDb) or not stream.part_hash:
         return False
-    if not stream.part_hash:
+    recorded = ctx.measured_records().get((stream.part_hash, stream.index, stream.codec))
+    if recorded is None:
         return False
-    recorded = ctx.measured_versions().get((stream.part_hash, stream.index, stream.codec))
-    return recorded is not None and recorded < results_registry.LOUDNESS_VERSION
+    version, written = recorded
+    if written is None or written != measured.fingerprint(decode_extra_data(stream.extra_data)[0]):
+        ctx.forget_measured(stream)
+        return False
+    return version < results_registry.LOUDNESS_VERSION
 
 
 def _skip_undecodable(
@@ -681,10 +699,15 @@ def process_item(
                             )
                             written += did_write
                             if did_write and not isinstance(db, RemoteLoudnessDb):
+                                stored_fingerprint = measured.fingerprint(fields)
                                 if measured.record(
-                                    stream.part_hash, stream.index, stream.codec, results_registry.LOUDNESS_VERSION
+                                    stream.part_hash,
+                                    stream.index,
+                                    stream.codec,
+                                    results_registry.LOUDNESS_VERSION,
+                                    fingerprint=stored_fingerprint,
                                 ):
-                                    ctx.note_measured(stream)
+                                    ctx.note_measured(stream, stored_fingerprint)
                     if fields["ln:loudness"] == "-inf" and all(
                         silent.record(s.part_hash, s.index, s.codec) for s in same
                     ):
@@ -702,6 +725,8 @@ def process_item(
                     remembered, text = _skip_undecodable(path, index, same, exc, ctx.ffmpeg)
                     if remembered:
                         ctx.note_undecodable(same)
+                        for undecodable_stream in same:
+                            ctx.forget_measured(undecodable_stream)
                     (skipped if remembered else errors).append(text)
                 except (analyze.LoudnessError, PublishError) as exc:
                     if isinstance(exc, PublishError) and exc.state is Capability.UNREACHABLE:
