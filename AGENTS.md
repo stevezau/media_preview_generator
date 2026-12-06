@@ -106,7 +106,7 @@ rule covers, not when it creates one, so open the rule yourself before writing a
 The agents are in `.claude/agents/`; each file states its goal, input, output and when it is done. In tools that
 don't read that folder, follow the same split by hand. The main session orchestrates: for a whole issue it follows
 `.agents/skills/deliver-issue/SKILL.md`, and to review a pull request `.agents/skills/review-pr/SKILL.md`, which
-never runs the pull request's code. Its description says when `safety-review` runs on Opus.
+never runs the pull request's code. The `safety-review` agent's description says when it runs on Opus.
 
 Never paste raw command output or whole files into the main session. Agents never merge, never push `dev` or
 `main`, and never touch a real media server or the user's library.

@@ -250,8 +250,26 @@ class TestStopGate:
 
         rows = [json.loads(line) for line in log.read_text().splitlines()]
         assert [row["outcome"] for row in rows] == ["blocked", "blocked", "blocked", "gave_up"]
-        assert all("pytest" in row["checks"] for row in rows)
+        assert all(row["checks"] == ["pytest"] for row in rows)
         assert rows[0]["agent"] == "main"
+
+    def test_a_subagent_block_is_logged_with_its_type(self, repo, tmp_path, monkeypatch):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+        log = tmp_path / "gate.jsonl"
+        monkeypatch.setitem(GATE_ENV, "MPG_STOP_GATE_LOG", str(log))
+
+        self.subagent_stop(repo, tmp_path, repo / "media_preview_generator" / "mod.py")
+
+        assert json.loads(log.read_text())["agent"] == "implementer"
+
+    def test_an_unwritable_log_does_not_change_the_answer(self, repo, tmp_path):
+        (repo / "tests" / "test_mod.py").write_text(FAILING_TEST)
+        edited = repo / "media_preview_generator" / "mod.py"
+        log = str(tmp_path / "missing" / "gate.jsonl")
+
+        codes = [self.stop(repo, tmp_path, edited, MPG_STOP_GATE_LOG=log).returncode for _ in range(4)]
+
+        assert codes == [2, 2, 2, 0]
 
     def test_a_passing_stop_writes_no_log_line(self, repo, tmp_path):
         log = tmp_path / "gate.jsonl"
