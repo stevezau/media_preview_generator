@@ -7,7 +7,7 @@ description: Use when a change needs a settings.json schema step (renaming, movi
 
 `settings.json` is the only source of truth for configuration. A schema step in `media_preview_generator/upgrade.py`
 runs once per install, when `_schema_version` is below the step's number. Users on `:dev` get it on their next
-start, so a wrong step ships to real settings files. Touching `upgrade.py` is an Architecture Review trigger.
+start, so a wrong step ships to real settings files. Touching `upgrade.py` is an Opus trigger for `safety-review`.
 
 ## Steps
 

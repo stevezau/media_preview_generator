@@ -25,7 +25,7 @@ The test for every sentence: does the reader need it to decide or do something? 
   the app a control gets a label and at most one of: hint, tooltip, info panel. Never the same sentence in two.
 - **No history or internals.** No "used to", "no longer", "was removed", "older versions", issue or PR numbers,
   function, class, table or column names, setting keys in prose (keys belong in reference tables and config
-  examples), "strategy 2c", or measurements from our own hardware. Those go in `.claude/docs/` or commit messages.
+  examples), "strategy 2c", or measurements from our own hardware. Those go in commit messages.
   A version number belongs only where the reader must check theirs.
 - **Plain statements.** Say what a thing is. No "not X, it's Y", "X rather than Y", "this is deliberate", "this is
   normal", "isn't a bug". Say Y.

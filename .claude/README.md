@@ -8,7 +8,7 @@ the map. For how the app itself works, see [ARCHITECTURE.md](../ARCHITECTURE.md)
 
 ```
 issue -> scout (facts) -> planner (plan) -> owner approves -> implementer (tests first, then code)
-      -> verifier (tests, lint) -> reviewers in parallel -> fixes -> simplifier -> draft PR -> owner merges
+      -> verifier (tests, lint) -> reviewers in parallel -> fixes -> draft PR -> owner merges
 ```
 
 The main session runs these steps by following [deliver-issue](../.agents/skills/deliver-issue/SKILL.md). A person
@@ -23,11 +23,9 @@ and never touch a real media server.
 | [planner](agents/planner.md) | Opus | Turns an issue into a plan an implementer can follow without asking. |
 | [implementer](agents/implementer.md) | Sonnet | Writes the tests first, then the code. |
 | [verifier](agents/verifier.md) | Haiku | Runs tests, linters and builds. Reports pass or fail. |
-| [test-lens](agents/test-lens.md) | Haiku | Would the tests fail if the change were wrong? |
-| [docs-lens](agents/docs-lens.md) | Haiku | Are the user-facing words right? |
-| [library-lens](agents/library-lens.md) | Sonnet | Can this write outside preview outputs, corrupt a library or misroute a file? |
-| [architecture-review](agents/architecture-review.md) | Opus | Deep review, only for risky changes (library writes, FFmpeg, concurrency, settings schema, auth). |
-| [simplifier](agents/simplifier.md) | Sonnet | Removes what a passing change doesn't need. |
+| [code-review](agents/code-review.md) | Sonnet | Is it the simplest code, built from what exists, with tests that would fail if it were wrong? |
+| [safety-review](agents/safety-review.md) | Sonnet (Opus on risky changes) | Library writes, secrets, auth, migrations, concurrency, FFmpeg. |
+| [docs-review](agents/docs-review.md) | Haiku | Are the user-facing words right? |
 
 Each agent uses the cheapest model that does its job well.
 
@@ -39,7 +37,6 @@ Each agent uses the cheapest model that does its job well.
 - `hooks/`: scripts that enforce rules instead of asking. See below.
 - `skills/`: a link to [`.agents/skills/`](../.agents/skills/), step-by-step procedures shared with other AI tools
   (`deliver-issue`, `review-pr`, `scoped-tests`, `settings-migration`, `release`).
-- `docs/`: design records and plans, including the [AI setup plan](docs/plans/ai-setup-plan.md).
 - `settings.json`: wires up the hooks and caps pytest at 8 workers. `CLAUDE.md`: loads AGENTS.md into Claude Code.
 
 ## What's enforced, not just asked
@@ -48,8 +45,9 @@ Each agent uses the cheapest model that does its job well.
 - Only one test run at a time on a machine.
 - A session can't finish while the Python it changed fails ruff or its scoped tests. The gate lets go after three
   tries so a check that can't be fixed never traps a session.
-- On GitHub, `@claude` can't finish a change until its reviewers have run: test-lens for code, library-lens for
-  output, processing, server, publisher, webhook and path code, docs-lens for docs and user text.
+- On GitHub, `@claude` can't finish a change until its reviewers have run: code-review for code, safety-review for
+  output, processing, server, GPU, job, publisher, webhook, auth, migration and Dockerfile changes, docs-review for
+  docs and user text.
 - CI checks the workflows and tests the rules for any job that runs Claude (`tests/test_ai_workflow_policy.py`).
 
 ## On GitHub

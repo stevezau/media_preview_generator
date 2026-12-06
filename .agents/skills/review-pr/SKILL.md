@@ -25,16 +25,17 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
 2. **Check the dangerous paths first.** In the file list, look for anything under `.github/`, `.claude/`,
    `.agents/`, `AGENTS.md`, any `CLAUDE.md`, `scripts/`, `Dockerfile`, `docker/`, `pyproject.toml`, `requirements*`,
    `media_preview_generator/upgrade.py`, `media_preview_generator/web/auth.py`, `nodes/` and the plugin folders.
-   Anything listed goes at the top of the report for the owner to read line by line, whatever the lenses say.
+   Anything listed goes at the top of the report for the owner to read line by line, whatever the reviewers say.
 3. **Dispatch the reviewers the diff needs, in parallel.** Give each the PR number and tell it to read the diff with
    `gh pr diff <n>`; none of them checks out or runs the code. Each uses the model its agent file pins.
 
    | Changed paths | Reviewer |
    |---|---|
-   | any `.py` or `.js` | `test-lens` |
-   | `output/`, `processing/`, `servers/`, markers publishers, `web/webhooks.py`, `utils.py` | `library-lens` |
-   | `docs/`, `web/templates/`, `web/static/`, `README.md` | `docs-lens` |
-   | an Architecture Review trigger in `AGENTS.md` | `Architecture Review` |
+   | any `.py` or `.js` | `code-review` |
+   | `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`, `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py`, `Dockerfile` | `safety-review` (reads only; it runs nothing on a fork PR) |
+   | `docs/`, `web/templates/`, `web/static/`, `README.md` | `docs-review` |
+
+   Use `model: opus` for `safety-review` when an Opus trigger in `AGENTS.md` applies.
 
 4. **Check every finding yourself** against the diff before reporting it. Drop what doesn't hold up.
 5. **Report** in this shape:

@@ -108,8 +108,8 @@ Inside `media_preview_generator/`:
 
 ## Where AI agents fit
 
-The repo is built with a small team of Claude Code agents: a scout, planner, implementer, verifier, reviewers and a
-simplifier. A person approves each plan before code is written and reads and merges every pull request. Agents never
+The repo is built with a small team of Claude Code agents: a scout, planner, implementer, verifier, and three
+reviewers. A person approves each plan before code is written and reads and merges every pull request. Agents never
 merge, never push `dev` or `main`, and never touch a real media server. Hooks enforce the coding rules and the
 tests. The map is in [.claude/README.md](.claude/README.md); the rules agents follow are in [AGENTS.md](AGENTS.md).
 
