@@ -691,3 +691,37 @@ def test_gpu_groups_keep_their_order_and_cpu_only_kinds_still_get_the_cpu():
     assert pool._find_available_worker(kind="previews", claim=True).group_id == "gpu-a"
     assert pool._find_available_worker(kind="previews", claim=True).group_id == "gpu-b"
     assert pool._find_available_worker(kind="previews", claim=True) is None
+
+
+def test_checkpoint_round_trips_an_original_title(tmp_path):
+    from media_preview_generator.jobs.checkpoints import checkpoint_items, item_descriptor
+
+    work = ProcessableItem(str(tmp_path / "Film.mkv"), "plex-1", {}, "Film", None, "PREZIDENTKA")
+
+    (restored,) = checkpoint_items({"items": [item_descriptor(work)]})
+
+    assert restored.original_title == "PREZIDENTKA"
+
+
+def test_checkpoint_from_before_original_titles_restores_none(tmp_path):
+    from media_preview_generator.jobs.checkpoints import checkpoint_items
+
+    old = {
+        "canonical_path": str(tmp_path / "Film.mkv"),
+        "server_id": "plex-1",
+        "item_id_by_server": {},
+        "title": "Film",
+    }
+
+    (restored,) = checkpoint_items({"items": [old]})
+
+    assert restored.original_title is None
+
+
+def test_checkpoint_rejects_a_non_string_original_title(tmp_path):
+    from media_preview_generator.jobs.checkpoints import checkpoint_items
+
+    bad = {"canonical_path": str(tmp_path / "Film.mkv"), "server_id": "plex-1", "original_title": 7}
+
+    with pytest.raises(ValueError, match="Invalid checkpoint work metadata"):
+        checkpoint_items({"items": [bad]})

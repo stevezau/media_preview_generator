@@ -24,7 +24,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 4
+DECIDE_RULES_VERSION = 5
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -729,7 +729,7 @@ def _decide_from_chapters(
     Agreeing clusters that contradict the chapter leave the type undecided, unless credit text (``_WINS_A_DISAGREEMENT``)
     agrees with the chapter: the chapter then stands, credited with it. Credits (rule 3):
     a cluster holding credit text is weighed at credit text's start. When every cluster that contradicts the chapter
-    holds credit text and a source of another group that isn't a server's marker, they decide instead
+    holds credit text and a source of another group, a server's own marker included, they decide instead
     (:func:`_text_over_chapter`). A SkipDB answer contradicting a chapter nothing else agrees with leaves it undecided
     while credit text is among the sources and hasn't answered, so the file's frames are read
     (``TEXT_CHECKS_CHAPTER_REASON``).
@@ -800,10 +800,12 @@ def _decide_from_chapters(
 
 def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: DecisionContext) -> TypeDecision | None:
     """Credits decided by the agreeing clusters that contradict a credits chapter, when each holds credit text and a
-    source of another group that isn't a server's marker (rule 3): the file's own frames and an independent answer
-    outvote the chapter (one season's run of episodes: a streaming release's "Credits" chapters 40-70 s late, credit
-    text and SkipDB within 2 s of the frame-checked start). The start is credit text's; the rest is composed as rule 4
-    composes.
+    source of another group (rule 3): the file's own frames and an independent answer outvote the chapter (one season's
+    run of episodes: a streaming release's "Credits" chapters 40-70 s late, credit text and SkipDB within 2 s of the
+    frame-checked start). A server's own marker counts: Plex and Emby markers are never read back from an item this app
+    published to, so it is the server's own reading of the frames (sflix 2026-12-06: 195 files left without credits,
+    the chapter starting on the closing scene in 4 of 5 frame-checked). The start is credit text's; the rest is
+    composed as rule 4 composes.
 
     Returns:
         The decision, or None when a cluster lacks such a pair or the clusters disagree with each other: the chapter
@@ -812,7 +814,7 @@ def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: 
     for cluster in clusters:
         if not any(c.source is Source.CREDITS_TEXT for c in cluster):
             return None
-        if not any(c.source not in SERVER_SOURCES and _group(c) != Source.CREDITS_TEXT.value for c in cluster):
+        if not any(_group(c) != Source.CREDITS_TEXT.value for c in cluster):
             return None
     decision = _decide_from_cliques(mtype, clusters, ctx, text_start=True)
     if not _agreed(decision):

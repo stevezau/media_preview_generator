@@ -811,6 +811,7 @@ def _one_entry_per_file(listed: list) -> list:
                     },
                     title=next((item.title for _cfg, item in group if item.title), ""),
                     library_id=first.library_id,
+                    original_title=next((item.original_title for _cfg, item in group if item.original_title), None),
                 ),
             )
         )

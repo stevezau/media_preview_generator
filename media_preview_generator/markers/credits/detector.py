@@ -70,7 +70,9 @@ if TYPE_CHECKING:
 # roll is read at ``SECTION_FPS``, stretches of text split by scenes (``rule_j.stretches``) are read for credit words
 # (``credit_words``), and each stretch a role over a name, or two credit cards, proves is a section starting at its
 # first credit card. Every file whose answer is not locked is read once more at version 10, whoever decided it.
-CREDITS_TEXT_VERSION = 10
+# Version 11 joins sections whose gap reads as more credits (:func:`_bridged`: small or faint credits the 320x180 decode
+# misses) and reads a card of mostly names as a credit card (``cards.ROLL_NAME_LINES``); every file is read once more.
+CREDITS_TEXT_VERSION = 11
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
@@ -135,6 +137,11 @@ SECTION_MAX_STRETCHES = 6
 SECTION_WORDS = 3
 # The roll's start may sit this much after its stretch's first text frame (the fade in before it).
 ROLL_LEAD_S = 5.0
+# The frames between two sections are read every this many seconds, at most BRIDGE_MAX_READS of them (gaps longer than
+# that stay): the 320x180 decode that split them misses small or faint credits (a roll beside bloopers, names over a
+# textured background), which the larger read sees. A mid-credits scene shows no text on a read, so it stays a gap.
+BRIDGE_STEP_S = 12.0
+BRIDGE_MAX_READS = 24
 # A server's credits section the reader's sections don't cover is read at this many frames, spread across it, and kept
 # when their words prove it (:func:`_proven_server_sections`); every read shares one time limit.
 SERVER_SECTION_READS = 5
@@ -150,6 +157,8 @@ SERVER_START_HALVINGS = 3
 # A part of a server's section starting this close to the end of one of the answer's sections goes on from it: it joins
 # it when most of its frames read as credit cards, proven or not.
 JOIN_GAP_S = 1.0
+# Plex reads the last tenth of a file for credits; Automatic never reads less than that on a long file.
+TAIL_FRACTION = 0.10
 SERVER_SECTIONS_TIMEOUT_S = 60.0
 READING_SERVER_SECTIONS_PHASE = "Checking the server's credits sections…"
 READING_PHASE = "Reading the credits…"
@@ -261,6 +270,7 @@ def find_credits(
     progress_callback: WorkerProgress | None = None,
     online_starts_s: Sequence[float] = (),
     server_sections_s: Sequence[tuple[float, float | None]] = (),
+    original_title: str | None = None,
 ) -> CreditsTextResult:
     """Decode the tail, find the roll, refine its start and, when a scene follows it, its end.
 
@@ -353,6 +363,8 @@ def find_credits(
         server_sections_s: The servers' own credits sections (start, end or None for the file's end), in seconds; the
             ones the answer's sections don't cover are read and kept when their words prove them credits
             (:func:`_proven_server_sections`), the answer's only sections when the tail held no roll. Empty for none.
+        original_title: A film's title in its original language, as its server gives it; its end title card may read it
+            instead of the name the file carries (:func:`credit_words.title_keys_of`). None for none.
 
     Returns:
         The start, the end, and the rows they came from, with the scale they were read at.
@@ -381,11 +393,14 @@ def find_credits(
               "ffmpeg_threads": ffmpeg_threads, "progress_callback": progress_callback,
               "duration_s": duration_ms / 1000.0}  # fmt: skip
     tail_start = frames.tail_start_s(
-        duration_ms, tail_s=frames.tail_length_s(is_episode=is_episode) if tail_s is None else tail_s
+        duration_ms,
+        tail_s=tail_length_s(is_episode=is_episode, duration_ms=duration_ms) if tail_s is None else tail_s,
     )
     read = functools.partial(_read_credits, path, duration_ms=duration_ms, tail_start=tail_start, decode=decode,
                              thinning=thinning, earliest_start_s=earliest_start_s, show=show)  # fmt: skip
     found = _the_roll(path, read)
+    # The tail's rows run to the end of the file (an online start's reading stops at its window).
+    picture_end = picture_end_s(found.key_rows, duration_ms / 1000.0)
     if found.start_s is None and is_episode:
         for online_start_s in online_starts_s:
             at_online_start = (
@@ -399,7 +414,7 @@ def find_credits(
     if read_text is None:
         return found
     # A show puts its own title on screen mid-episode as often as at its end: only a film's title card is credits.
-    titles = frozenset() if is_episode else credit_words.title_keys(path)
+    titles = frozenset() if is_episode else credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
     check = functools.partial(_with_server_sections, path, server_sections_s=server_sections_s, decode=decode,
                               read_text=read_text, show=show, earliest_start_s=earliest_start_s,
                               titles=titles)  # fmt: skip
@@ -417,7 +432,7 @@ def find_credits(
                        os.path.basename(path), found.start_s, exc)  # fmt: skip
     try:
         found = _sections(path, found, decode=decode, read_text=read_text, show=show, tail_start_s=tail_start,
-                          earliest_start_s=earliest_start_s)  # fmt: skip
+                          earliest_start_s=earliest_start_s, picture_end=picture_end)  # fmt: skip
     except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
         # The worker's CPU rerun, a mount that stalled and a reader that can't answer are the file's, as in the main
         # read: the sections are asked again, not stored as missing.
@@ -489,7 +504,8 @@ def _proven_server_sections(
         read_text: The words on luma planes.
         show: Shows the step on the worker row.
         earliest_start_s: The earliest credits start the decision keeps; None for none.
-        titles: A film's own title (:func:`credit_words.title_keys`); empty for an episode.
+        titles: A film's own title, as its file name and its server's original-language title give it
+            (:func:`credit_words.title_keys`, :func:`credit_words.title_keys_of`); empty for an episode.
 
     Returns:
         ``found``, with the proven sections among its sections.
@@ -586,20 +602,25 @@ def _uncovered(start_s: float, stop_s: float, sections: Sequence[Section]) -> li
 
 
 def _joined(sections: Sequence[Section], added: Sequence[Section]) -> list[Section]:
-    """``sections`` (time order) with each added part joined to a section it touches (within ``JOIN_GAP_S``)."""
+    """``sections`` (time order) with each added part joined to a section less than ``SCENE_MIN_S`` from it: a shorter
+    gap is a cut or a blank between cards, not a scene (no two frame-checked credits sections of the truth sets are
+    closer than 12 s; Turning Red, Bound by Honor and Incantation were split at 4-9 s gaps Plex covers)."""
     joined: list[Section] = []
+    holds_added: list[bool] = []  # a section joined to an added part goes on joining what touches it
     for section in sections:
         before = joined[-1] if joined else None
         if (
             before is not None
             and before.end_s is not None
-            and section.start_s - before.end_s <= JOIN_GAP_S
-            and (before in added or section in added)
+            and section.start_s - before.end_s < SCENE_MIN_S
+            and (holds_added[-1] or section in added)
         ):
             words = tuple(dict.fromkeys((*before.words, *section.words)))[:SECTION_WORDS]
             joined[-1] = Section(before.start_s, section.end_s, words)
+            holds_added[-1] = True
         else:
             joined.append(section)
+            holds_added.append(section in added)
     return joined
 
 
@@ -623,10 +644,12 @@ def _is_story(lines: list[str]) -> bool:
 
 
 def _starts_section(lines: list[str]) -> bool:
-    """Whether a card can start a server's section: a credit card holding a role, a billing card, or characters beside
-    their actors. Names alone, a title or a dedication ("EN MEMORIA DE") come before credits as often as on them."""
+    """Whether a card can start a server's section: a credit card holding a role, a billing card, characters beside
+    their actors, or a roll of names (Society of the Snow's cast, character and actor read as one line). A few names, a
+    title or a dedication ("EN MEMORIA DE", however many names it lists) come before credits as often as on them."""
     is_role_card = cards.card_kind(lines) is cards.CardKind.CREDIT and credit_words.has_role(lines)
-    return is_role_card or cards.is_billing(lines) or credit_words.is_cast_list(lines)
+    is_roll = cards.is_roll(lines) and not credit_words.is_dedication(lines)
+    return is_role_card or is_roll or cards.is_billing(lines) or credit_words.is_cast_list(lines)
 
 
 def _title_card(
@@ -957,7 +980,7 @@ def _read_credits(
         start_s = rule_j.refine_start(
             rule_rows, coarse, rule_j.without_overlays(fine_rows, overlays), before_s=coarse.pts_s - more_start
         )
-    duration_s = duration_ms / 1000.0
+    duration_s = duration_ms / 1000.0 if window_end_s is not None else picture_end_s(key_rows, duration_ms / 1000.0)
     last_keyframe = rule_j.coarse_end_s(rule_rows, coarse)
     # A reading that stops at ``window_end_s`` saw a scene after the roll only when one fits before it: past it the
     # roll may go on to the end of the file.
@@ -1175,6 +1198,7 @@ def _sections(
     show: Callable[[str], None],
     tail_start_s: float,
     earliest_start_s: float | None,
+    picture_end: float | None = None,
 ) -> CreditsTextResult:
     """The answer with every credits section of the ending: the roll's, and the others the words prove.
 
@@ -1199,6 +1223,7 @@ def _sections(
         show: Shows the step on the worker row.
         tail_start_s: Where the tail starts.
         earliest_start_s: The earliest credits start the decision keeps (nothing before it is read); None for none.
+        picture_end: Where the file's picture ends (:func:`picture_end_s`); None for the file's end.
 
     The dense decode and every later read and refine share ``SECTIONS_TIMEOUT_S``.
 
@@ -1213,7 +1238,7 @@ def _sections(
     roll_start = cast(float, found.start_s)
     floor_s = earliest_start_s if earliest_start_s is not None else 0.0
     name = os.path.basename(path)
-    duration_s = decode["duration_s"]
+    duration_s = decode["duration_s"] if picture_end is None else picture_end
     scale = found.scale
     freeze = Freeze.of(decode["pause_check"])
     deadline = freeze.clock() + SECTIONS_TIMEOUT_S
@@ -1275,7 +1300,7 @@ def _sections(
         sections.append(Section(start_s, end_s, proof.words))
     if not holds_roll:
         sections.append(Section(roll_start, found.end_s))
-    sections = _kept(sections)
+    sections = _bridged(_kept(sections), read, name)
     roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
     if roll is None:
         return found
@@ -1286,6 +1311,47 @@ def _sections(
         sections[-1] = roll
     logger.debug("{}: credits sections {}", name, [(s.start_s, s.end_s, s.words) for s in sections])
     return dataclasses.replace(found, start_s=roll.start_s, end_s=roll.end_s, sections=tuple(sections))
+
+
+def _bridged(sections: list[Section], read: Callable[[float], list[str]], name: str) -> list[Section]:
+    """``sections`` (time order, from :func:`_kept`) with each pair joined when the frames between them read as more
+    credits: every read shows text and most of them are credit cards (:func:`_is_card`). Pairs that touch (within
+    ``JOIN_GAP_S``) join unread. The reads are ``BRIDGE_STEP_S`` apart and evenly spread, so a scene of that length
+    always falls on one; a gap needing more than ``BRIDGE_MAX_READS`` stays. The sections' time limit running out stops
+    the joining and keeps what is joined so far.
+    """
+    joined: list[Section] = []
+    for i, section in enumerate(sections):
+        before = joined[-1] if joined else None
+        try:
+            bridges = before is not None and before.end_s is not None and _bridges(before.end_s, section.start_s, read)
+        except frames.DecodeTimeoutError as exc:
+            logger.warning("Kept the credits sections of {} without joining the rest: {}", name, exc)
+            return [*joined, *sections[i:]]
+        if bridges and before is not None:
+            words = tuple(dict.fromkeys((*before.words, *section.words)))[:SECTION_WORDS]
+            joined[-1] = Section(before.start_s, section.end_s, words)
+        else:
+            joined.append(section)
+    return joined
+
+
+def _bridges(end_s: float, start_s: float, read: Callable[[float], list[str]]) -> bool:
+    """Whether the frames from one section's end to the next one's start read as more credits (:func:`_bridged`)."""
+    gap_s = start_s - end_s
+    if gap_s <= JOIN_GAP_S:
+        return True
+    reads = math.ceil(gap_s / BRIDGE_STEP_S)
+    if reads > BRIDGE_MAX_READS:
+        return False
+    step_s = gap_s / (reads + 1)
+    cards_read = 0
+    for k in range(1, reads + 1):
+        lines = read(end_s + step_s * k)
+        if not lines:
+            return False
+        cards_read += _is_card(lines)
+    return cards_read > reads / 2
 
 
 def _ends_before(end_s: float | None, other_s: float | None) -> bool:
@@ -1332,6 +1398,25 @@ def _section_start(
     coarse = rule_j.Coarse(index, last, rows[index][0])
     fine = one_fps(max(0.0, coarse.pts_s - rule_j.REFINE_BEFORE_S), coarse.pts_s + rule_j.REFINE_AFTER_S)
     return max(rule_j.refine_start(rows, coarse, fine), rows[first][0] - rule_j.REFINE_GAP_S)
+
+
+def picture_end_s(rows: Sequence[rule_j.Row], duration_s: float) -> float:
+    """Where the file's picture ends, for whether a scene follows the credits: its last decoded frame when the frames
+    stop more than ``rule_j.KEEP_AFTER_CREDITS_S`` before the file does, else the file's end.
+
+    The sound can run on past the last frame (The Prom's credits song plays 82 s over no picture): skipping the credits
+    to the last frame would land on that. A file decoded to its end has a frame within a keyframe of it, so this
+    changes nothing for it.
+
+    Args:
+        rows: Rows read to the end of the file (the tail's, never a window's that stops short of it).
+        duration_s: The file's length.
+
+    Returns:
+        Seconds.
+    """
+    last_s = max((row[0] for row in rows), default=None)
+    return last_s if last_s is not None and rule_j.keeps_a_scene_after(last_s, duration_s) else duration_s
 
 
 def _section_end(
@@ -1704,6 +1789,8 @@ def detect_credits_text(
             "ffmpeg_threads": threads,
             "progress_callback": progress_callback,
         }
+        if rec.original_title:
+            common["original_title"] = rec.original_title
         if online_starts_ms:
             common["online_starts_s"] = [start_ms / 1000.0 for start_ms in online_starts_ms]
         if server_sections_ms:
@@ -1977,11 +2064,38 @@ def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int
     return tuple(ms for ms in candidates if earliest_ms <= ms < rec.duration_ms)
 
 
+def tail_length_s(
+    *, is_episode: bool, duration_ms: int | None = None, tv_s: int | None = None, movie_s: int | None = None
+) -> float:
+    """How much of the end is read: the user's window for the file's kind, else :func:`frames.tail_length_s`'s default
+    or the last ``TAIL_FRACTION`` of the file when that is longer.
+
+    Args:
+        is_episode: The file is a TV episode (a file of unknown kind is not).
+        duration_ms: The file's duration, None when unknown (the default length then).
+        tv_s: The user's window for episodes, None for Automatic.
+        movie_s: The user's window for movies and files of unknown kind, None for Automatic.
+
+    Returns:
+        Seconds.
+    """
+    chosen = tv_s if is_episode else movie_s
+    if chosen is not None:
+        return float(chosen)
+    default_s = frames.tail_length_s(is_episode=is_episode)
+    if duration_ms is None:
+        return default_s
+    return max(default_s, duration_ms / 1000.0 * TAIL_FRACTION)
+
+
 def _tail_s(rec: FileRecord, ctx: PipelineContext) -> float:
-    """The tail length for a file: the user's window for its kind, else the default. A file whose path names no
-    episode (``season_key`` None) is a movie, as it is everywhere else."""
-    return frames.tail_length_s(
-        is_episode=rec.season_key is not None, tv_s=ctx.settings.credits_tv_s, movie_s=ctx.settings.credits_movie_s
+    """The tail length for a file (:func:`tail_length_s`). A file whose path names no episode (``season_key`` None) is a
+    movie, as it is everywhere else."""
+    return tail_length_s(
+        is_episode=rec.season_key is not None,
+        duration_ms=rec.duration_ms,
+        tv_s=ctx.settings.credits_tv_s,
+        movie_s=ctx.settings.credits_movie_s,
     )
 
 

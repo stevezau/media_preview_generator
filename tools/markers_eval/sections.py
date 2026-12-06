@@ -27,12 +27,14 @@ _EPS = 1e-6
 
 @dataclass(frozen=True)
 class SectionsTruth:
-    """One file's truth: its credits sections, the half of the set it belongs to, its kind and a note."""
+    """One file's truth: its credits sections, the half of the set it belongs to, its kind and a note, and a film's
+    original-language title when its server gives one (``original_title``, for the end title card)."""
 
     sections: tuple[Span, ...]
     half: str
     kind: str
     note: str
+    original_title: str = ""
 
 
 @dataclass(frozen=True)
@@ -87,7 +89,9 @@ def load_sections_truth(path: str) -> dict[str, SectionsTruth]:
             raise ValueError(problem)
         if entry["half"] not in HALVES:
             raise ValueError(f"{media}: half must be one of {sorted(HALVES)}, not {entry['half']!r}")
-        out[media] = SectionsTruth(sections, entry["half"], entry.get("kind", ""), entry.get("note", ""))
+        out[media] = SectionsTruth(
+            sections, entry["half"], entry.get("kind", ""), entry.get("note", ""), entry.get("original_title") or ""
+        )
     return out
 
 

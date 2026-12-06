@@ -184,3 +184,26 @@ def test_a_shop_sign_with_a_role_word_is_no_credit() -> None:
 def test_role_lines_in_capitals_are_no_sign() -> None:
     card = ["DIRECTED BY", "MUSIC BY", "EXECUTIVE PRODUCERS", "JANE DOE"]
     assert cards.card_kind(card) is cards.CardKind.CREDIT
+
+
+@pytest.mark.parametrize(
+    "roll",
+    [
+        # Dancers' groups in capitals read as a sign's everyday words.
+        ["ELIJAH OLIVER", "XAVIER DURMAN", "DANCING DRUMMERS", "EDDIE ESKRIDGE", "CHRISTOPHER Z. HARRIS",
+         "BERNARD BELL", "GET OFF DANCERS", "RACHEL GLADNEY", "TIMARA MELCHOR", "FREESTYLE DANCERS",
+         "JACOBY HUTCHINS", "AYORINDE KEMIT"],
+        # Names ending in a full stop ("SR.", "JR.") read as a sentence's end.
+        ["SET DRESSERS", "JOHN CROWE STEVEN FREEMAN", "ROBERT ROSEGREN DOUGLAS J. STANLEY",
+         "MICHAEL D. HARDEE GREGORY M. GORDON", "SAM CARTER RAFAEL F. MORENO", '"A" FIRST ASSISTANT PHOTOGRAPHER',
+         "BAIRD B. STEPTOE SR.", '"A" SECOND ASSISTANT PHOTOGRAPHER', "BAIRD STEPTOE JR.", "FILM LOADER",
+         "NAJEE RAWLINS", "VIDEO ASSIST", "JAMES GALLIMORE"],
+    ],
+)  # fmt: skip
+def test_a_roll_of_names_is_a_credit_card_whatever_its_lines_look_like(roll: list[str]) -> None:
+    assert cards.card_kind(roll) is cards.CardKind.CREDIT
+
+
+def test_an_epilogue_naming_a_few_people_stays_prose() -> None:
+    epilogue = ["Jane Doe and John Roe were married in 1952.", "They had three children.", "Mary Roe", "Paul Roe"]
+    assert cards.card_kind(epilogue) is cards.CardKind.PROSE

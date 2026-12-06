@@ -100,7 +100,8 @@ _SCHEMA = (
         season_key TEXT,
         is_movie INTEGER NOT NULL DEFAULT 0,
         updated_at TEXT NOT NULL,
-        missing_since TEXT)""",
+        missing_since TEXT,
+        original_title TEXT)""",
     "CREATE INDEX IF NOT EXISTS idx_files_season ON files(season_key)",
     "CREATE INDEX IF NOT EXISTS idx_files_identity ON files(size, mtime_ns)",
     """CREATE TABLE IF NOT EXISTS fingerprints (
@@ -440,7 +441,8 @@ class FileRecord:
 
     ``missing_since`` is when a job or the missing-file sweep found the file gone from disk (``mark_missing``); None
     while it is there. A missing file keeps everything stored about it and is only left out of what lists files to
-    work on, until it is seen again.
+    work on, until it is seen again. ``original_title`` is the film's title in its original language, as a server
+    listing gave it; None until one did.
     """
 
     id: int
@@ -451,6 +453,7 @@ class FileRecord:
     season_key: str | None
     is_movie: bool
     missing_since: str | None = None
+    original_title: str | None = None
 
 
 @dataclass(frozen=True)
@@ -746,10 +749,22 @@ class MarkerStore:
                 current += 1
             for stmt in _SCHEMA:
                 conn.execute(stmt)
+            self._add_original_title_column(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(current),),
             )
+
+    @staticmethod
+    def _add_original_title_column(conn: sqlite3.Connection) -> None:
+        """Add ``files.original_title`` to a database made before it existed.
+
+        It is added on open rather than by a schema bump: a bump would make the previous image refuse the database
+        with no backup to go back to, while that image simply ignores the extra column.
+        """
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
+        if "original_title" not in columns:
+            conn.execute("ALTER TABLE files ADD COLUMN original_title TEXT")
 
     def _backup_before_migrating(self) -> None:
         """Copy markers.db to ``<db>.pre-v4.bak`` once, before the migration to schema 4 runs.
@@ -973,10 +988,17 @@ class MarkerStore:
             season_key=row["season_key"],
             is_movie=bool(row["is_movie"]),
             missing_since=row["missing_since"],
+            original_title=row["original_title"],
         )
 
     def upsert_file(
-        self, identity: FileIdentity, *, duration_ms: int | None, season_key: str | None, is_movie: bool
+        self,
+        identity: FileIdentity,
+        *,
+        duration_ms: int | None,
+        season_key: str | None,
+        is_movie: bool,
+        original_title: str | None = None,
     ) -> FileRecord:
         """Insert or refresh a file; a size/mtime change invalidates derived data (locked markers survive).
 
@@ -988,7 +1010,8 @@ class MarkerStore:
         stored size differs. ``publish_state`` keeps ``markers_json``/``status`` so that publish still knows what to
         replace. ``duration_ms=None`` on a changed identity stores NULL, since the old duration can no longer be
         trusted; on an unchanged identity it keeps the previous value. Either way the file is on disk again, so a
-        ``missing_since`` mark is cleared. What the replaced identity's decisions were is kept aside first
+        ``missing_since`` mark is cleared. ``original_title`` is stored when given and never erased by None (a source
+        that doesn't know it). What the replaced identity's decisions were is kept aside first
         (``replaced_decisions``, :meth:`replaced_in_place`), for the carry-over.
 
         A file already stored exactly like this is returned as it is, with only its ``updated_at`` (when it was last
@@ -1003,7 +1026,8 @@ class MarkerStore:
         with self._tx(cached_reads_unchanged=True) as conn:
             touched = conn.execute(
                 "UPDATE files SET updated_at=? WHERE canonical_path=? AND size=? AND mtime_ns=? "
-                "AND (? IS NULL OR duration_ms=?) AND season_key IS ? AND is_movie=? AND missing_since IS NULL",
+                "AND (? IS NULL OR duration_ms=?) AND season_key IS ? AND is_movie=? AND missing_since IS NULL "
+                "AND (? IS NULL OR original_title IS ?)",
                 (
                     now,
                     identity.canonical_path,
@@ -1013,6 +1037,8 @@ class MarkerStore:
                     duration_ms,
                     season_key,
                     int(is_movie),
+                    original_title,
+                    original_title,
                 ),
             ).rowcount
             held = (
@@ -1026,8 +1052,8 @@ class MarkerStore:
             row = conn.execute("SELECT * FROM files WHERE canonical_path=?", (identity.canonical_path,)).fetchone()
             if row is None:
                 cur = conn.execute(
-                    "INSERT INTO files (canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "
-                    "VALUES (?,?,?,?,?,?,?)",
+                    "INSERT INTO files (canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at, "
+                    "original_title) VALUES (?,?,?,?,?,?,?,?)",
                     (
                         identity.canonical_path,
                         identity.size,
@@ -1036,6 +1062,7 @@ class MarkerStore:
                         season_key,
                         int(is_movie),
                         now,
+                        original_title,
                     ),
                 )
                 file_id = cur.lastrowid
@@ -1063,14 +1090,33 @@ class MarkerStore:
                     conn.execute("DELETE FROM markers WHERE file_id=? AND locked=0", (file_id,))
                     conn.execute(
                         "UPDATE files SET size=?, mtime_ns=?, duration_ms=?, season_key=?, is_movie=?, updated_at=?, "
-                        "missing_since=NULL WHERE id=?",
-                        (identity.size, identity.mtime_ns, duration_ms, season_key, int(is_movie), now, file_id),
+                        "missing_since=NULL, original_title=COALESCE(?, original_title) WHERE id=?",
+                        (
+                            identity.size,
+                            identity.mtime_ns,
+                            duration_ms,
+                            season_key,
+                            int(is_movie),
+                            now,
+                            original_title,
+                            file_id,
+                        ),
                     )
                 else:
                     conn.execute(
                         "UPDATE files SET size=?, mtime_ns=?, duration_ms=COALESCE(?, duration_ms), season_key=?, "
-                        "is_movie=?, updated_at=?, missing_since=NULL WHERE id=?",
-                        (identity.size, identity.mtime_ns, duration_ms, season_key, int(is_movie), now, file_id),
+                        "is_movie=?, updated_at=?, missing_since=NULL, original_title=COALESCE(?, original_title) "
+                        "WHERE id=?",
+                        (
+                            identity.size,
+                            identity.mtime_ns,
+                            duration_ms,
+                            season_key,
+                            int(is_movie),
+                            now,
+                            original_title,
+                            file_id,
+                        ),
                     )
             new_row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
         return self._file(new_row)

@@ -267,6 +267,20 @@ def test_a_title_card_reads_as_the_title_whatever_its_spacing() -> None:
     assert not credit_words.shows_title(["I CAN ONLY IMAGINE 2", "Directed by Andrew Erwin"], keys)
 
 
+@pytest.mark.parametrize(
+    ("title", "keys"),
+    [
+        ("PREZIDENTKA", {"prezidentka"}),
+        ("Amélie Poulain", {"ameliepoulain"}),
+        ("UP", set()),
+        ("", set()),
+        (None, set()),
+    ],
+)
+def test_an_original_title_reads_as_one_key(title: str | None, keys: set[str]) -> None:
+    assert credit_words.title_keys_of(title) == keys
+
+
 class TestCjkRoles:
     @pytest.mark.parametrize(
         ("lines", "roles"),

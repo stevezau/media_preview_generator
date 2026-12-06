@@ -33,6 +33,8 @@ class ProcessableItem:
             "Movie Title").
         library_id: Source library identifier on the originating server, when
             known. Optional; primarily used for log breadcrumbs.
+        original_title: A movie's title in its original language, when the listing gave one (Intro & Credits reads a
+            film's end title card in it); None otherwise.
     """
 
     canonical_path: str
@@ -40,6 +42,7 @@ class ProcessableItem:
     item_id_by_server: dict[str, str] = field(default_factory=dict)
     title: str = ""
     library_id: str | None = None
+    original_title: str | None = None
 
 
 @dataclass

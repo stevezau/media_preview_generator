@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import dataclasses
 import os
 import sqlite3
 import threading
@@ -355,6 +356,16 @@ class TestIdentityAndProbe:
         plex.write.assert_not_called()
         assert store.get_file(media) is None
 
+    def test_an_original_title_from_the_listing_is_stored_with_the_file(self, store, media):
+        reg = _registry(media, ServerType.PLEX)
+        item = dataclasses.replace(pipeline_helpers._item(media), original_title="PREZIDENTKA")
+        with (
+            patch.object(pipeline, "probe_media", return_value=MediaProbe(DUR, ())),
+            patch.object(pipeline, "publisher_for", return_value=ready_publisher()),
+        ):
+            check_item(item, ctx=_ctx(store, reg))
+        assert store.get_file(media).original_title == "PREZIDENTKA"
+
     def test_a_probed_file_keeps_its_frame_rate(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         _run(_ctx(store, reg), media, {"plex-1": ready_publisher()}, probe=MediaProbe(DUR, (), frame_rate=25.0))
@@ -656,6 +667,19 @@ class TestKind:
         assert rec.is_movie is True and rec.season_key is None
         assert store.get_decisions(rec.id)[T.INTRO].status is DecisionStatus.DISABLED
         assert store.get_decisions(rec.id)[T.RECAP].status is DecisionStatus.DISABLED
+
+    @pytest.mark.parametrize(
+        ("answer", "expected"),
+        [
+            ({**MOVIE_IDS, "title": "Ms. President", "original_title": "PREZIDENTKA"}, "PREZIDENTKA"),
+            ({**MOVIE_IDS, "title": "Same", "original_title": "same"}, None),
+            (MOVIE_IDS, None),
+        ],
+        ids=["differs", "same-as-title", "none-given"],
+    )
+    def test_the_original_title_in_the_servers_answer_is_stored_with_the_file(self, store, ambiguous, answer, expected):
+        self._run_kind(store, ambiguous, {"jellyfin-1": answer})
+        assert store.get_file(ambiguous).original_title == expected
 
     def test_server_confirmed_movie_keeps_path_ids_first(self, store, ambiguous):
         clients = _clients()

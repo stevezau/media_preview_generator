@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.markers.credits import detector, rule_j
+from media_preview_generator.markers.credits import credit_words, detector, rule_j
 from media_preview_generator.markers.credits.detector import CreditsTextResult, Section
 from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
@@ -302,6 +302,43 @@ class TestSections:
         assert (second.start_s, second.end_s) == (760.0, None)
         assert (result.start_s, result.end_s) == (760.0, None)
 
+    def test_credits_too_faint_for_the_decode_between_two_sections_join_them(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A roll beside bloopers: the 320x180 decode boxes nothing from 680 s to 760 s, the larger read sees the names.
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken(
+            (600, 680, DARK_ROLE), (680, 760, ["Second Unit", "Jane Doe", "John Roe"]), (760, 1000, ["Cast"])
+        )
+
+        result, fake = run(monkeypatch, video, words, roll_s=760.0)
+
+        [section] = result.sections
+        assert 598.0 <= section.start_s <= 600.0
+        assert section.end_s is None
+        gap_reads = [at for at in fake.reads if 680 < at < 760]
+        assert len(gap_reads) == 7
+        assert (
+            max(b - a for a, b in zip([680.0, *gap_reads], [*gap_reads, 760.0], strict=True)) < detector.BRIDGE_STEP_S
+        )
+
+    def test_a_scene_inside_a_gap_of_credits_keeps_the_sections_apart(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, DARK_ROLE), (680, 710, ["Second Unit", "Jane Doe"]), (722, 760, ["Second Unit", "Jane Doe"]),
+                       (760, 1000, ["Cast"]))  # fmt: skip
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert len(result.sections) == 2
+
+    def test_story_text_between_two_sections_keeps_them_apart(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 680, (2, 10.0)), (760, 1000, (3, 10.0)))
+        words = spoken((600, 680, DARK_ROLE), (680, 760, ["OPEN 24 HOURS"]), (760, 1000, ["Cast"]))
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert len(result.sections) == 2
+
     def test_the_roll_keeps_its_end_and_a_section_after_it_is_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((700, 760, (3, 10.0)), (860, 940, (2, 10.0)))
         words = spoken((700, 760, ["Cast", "Chris Evans"]), (860, 940, DARK_ROLE))
@@ -525,8 +562,25 @@ class TestCandidates:
         )
 
 
-def test_version_is_ten() -> None:
-    assert detector.CREDITS_TEXT_VERSION == 10
+@pytest.mark.parametrize(
+    ("is_episode", "duration_min", "expected"),
+    [
+        (False, 120, 900.0),  # a tenth is 12 min: 15 min stays
+        (False, 180, 1080.0),  # a tenth is 18 min, longer than 15
+        (True, 22, 450.0),
+        (True, 90, 540.0),  # a tenth is 9 min, longer than 7.5
+    ],
+)
+def test_automatic_tail_is_at_least_a_tenth_of_the_file(is_episode: bool, duration_min: int, expected: float) -> None:
+    assert detector.tail_length_s(is_episode=is_episode, duration_ms=duration_min * 60_000) == expected
+
+
+def test_a_chosen_window_ignores_the_files_length() -> None:
+    assert detector.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
+
+
+def test_version_is_eleven() -> None:
+    assert detector.CREDITS_TEXT_VERSION == 11
 
 
 class TestServerSections:
@@ -570,7 +624,7 @@ class TestServerSections:
         cast = ["Russian Soldier", "JORG ELLMER", "Agent 47", "RUPERT FRIEND"]
         fake = Fake(video_of(), spoken((704, 760, cast)))
         monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
-        found = CreditsTextResult(640.0, 700.0, (), (), (), sections=(detector.Section(640.0, 700.0, ("cast",)),))
+        found = CreditsTextResult(640.0, 690.0, (), (), (), sections=(detector.Section(640.0, 690.0, ("cast",)),))
         result = detector._proven_server_sections(
             "/media/Movie.mkv", found, [(630.0, 760.0)], decode=decode_arguments(), read_text=lambda planes: [],
             show=lambda text: None, earliest_start_s=None,
@@ -578,6 +632,32 @@ class TestServerSections:
 
         (_, cast_section) = result.sections
         assert 703.0 <= cast_section.start_s <= 706.0 and cast_section.end_s == 760.0
+
+    @pytest.mark.parametrize(("gap_s", "sections"), [(6.0, 1), (12.0, 2)])
+    def test_a_proven_part_closer_than_a_scene_joins_the_section_before(
+        self, monkeypatch: pytest.MonkeyPatch, gap_s: float, sections: int
+    ) -> None:
+        # Turning Red: the roll's section ends, a blank, then the server's section goes on with more credits.
+        fake = Fake(video_of(), spoken((600 + gap_s, 660, DARK_ROLE)))
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(540.0, 600.0, (), (), (), sections=(detector.Section(540.0, 600.0, ("cast",)),))
+        result = detector._proven_server_sections(
+            "/media/Movie.mkv", found, [(540.0, 660.0)], decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=None,
+        )  # fmt: skip
+
+        assert len(result.sections) == sections
+        assert result.sections[0].start_s == 540.0 and result.sections[-1].end_s == 660.0
+
+    def test_a_section_touching_a_joined_part_joins_it_too(self) -> None:
+        # Bound by Honor: the roll, a proven part of the server's section 9 s on running into the answer's next section.
+        roll = detector.Section(11134.0, 11316.0, ("produccion",))
+        part = detector.Section(11325.0, 11371.0, ("songs",))
+        studio = detector.Section(11371.0, None, ("HOLLYWOOD PICTURES",))
+
+        assert detector._joined([roll, part, studio], [part]) == [
+            detector.Section(11134.0, None, ("produccion", "songs", "HOLLYWOOD PICTURES"))
+        ]
 
     def test_running_out_of_time_keeps_what_was_proven_and_says_so(self, monkeypatch: pytest.MonkeyPatch) -> None:
         fake = Fake(video_of(), spoken((600, 660, DARK_ROLE)))
@@ -658,13 +738,55 @@ class TestServerSections:
 
         assert [s.start_s for s in result.sections] == [760.0]
 
-    def _titled(self, monkeypatch: pytest.MonkeyPatch, words: Callable[[float], list[str]]) -> CreditsTextResult:
+    def test_a_card_in_the_films_original_title_is_kept_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        epilogue = ["He served eight years.", "He was released in 2019 and lives in Ohio."]
+        titles = credit_words.title_keys_of("PREZIDENTKA")
+        result = self._titled(monkeypatch, spoken((600, 608, ["PREZIDENTKA"]), (608, 660, epilogue)), titles=titles)
+
+        (title, _) = result.sections
+        assert 598.0 <= title.start_s <= 601.0 and 605.0 <= title.end_s < 612.0
+
+    def test_a_card_in_another_word_is_no_title_card_for_an_original_title(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        titles = credit_words.title_keys_of("PREZIDENTKA")
+        result = self._titled(monkeypatch, spoken((600, 608, ["PREZIDENT"])), titles=titles)
+
+        assert [s.start_s for s in result.sections] == [760.0]
+
+    def test_find_credits_adds_the_original_title_to_a_films_title_keys(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen: dict[str, frozenset[str]] = {}
+        monkeypatch.setattr(detector.frames, "container_start_s", lambda *a, **k: 0.0)
+        monkeypatch.setattr(detector.frames, "keyframe_thinning", lambda *a, **k: MagicMock())
+        monkeypatch.setattr(detector, "_the_roll", lambda path, read: CreditsTextResult(None, None, (), (), ()))
+        monkeypatch.setattr(
+            detector, "_with_server_sections", lambda path, found, **kw: seen.update(titles=kw["titles"]) or found
+        )
+
+        def run(is_episode: bool, original_title: str | None) -> frozenset[str]:
+            detector.find_credits(
+                "/media/Ms. President (2024)/Ms. President (2024).mkv", duration_ms=7_000_000,
+                is_episode=is_episode, ffmpeg="ffmpeg", detect_boxes=lambda planes: [], gpu=None,
+                gpu_device_path=None, read_text=lambda planes: [], original_title=original_title,
+            )  # fmt: skip
+            return seen["titles"]
+
+        assert run(False, "PREZIDENTKA") == {"mspresident", "prezidentka"}
+        assert run(False, None) == {"mspresident"}
+        assert run(True, "PREZIDENTKA") == frozenset()
+
+    def _titled(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        words: Callable[[float], list[str]],
+        titles: frozenset[str] = frozenset({"themovie"}),
+    ) -> CreditsTextResult:
         fake = Fake(video_of(), words)
         monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
         found = CreditsTextResult(760.0, None, (), (), (), sections=(detector.Section(760.0, None, ("cast",)),))
         return detector._proven_server_sections(
             "/media/The Movie (2020)/The Movie (2020).mkv", found, [(598.0, 660.0)], decode=decode_arguments(),
-            read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None, titles=frozenset({"themovie"}),
+            read_text=lambda planes: [], show=lambda text: None, earliest_start_s=None, titles=titles,
         )  # fmt: skip
 
     def test_the_films_own_title_card_before_an_epilogue_is_kept_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -784,3 +906,20 @@ class TestServerSections:
         )  # fmt: skip
 
         assert len(result.sections) == 2 and 729.0 <= result.sections[1].start_s <= 733.0
+
+
+ROLL_OF_NAMES = ["Eduardo Strauch RAFAEL FEDERMAN", "VALENTINO ALONSO", "TOMÁS WOLF", "AGUSTIN DELLA CORTE",
+                 "ESTEBAN BIGLIARDI", "MATÍAS RECALT", "ENZO VOGRINCIC", "AGUSTÍN PARDELLA", "SOFÍA LARA",
+                 "CAMILA GIANNOTTI"]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("lines", "starts"),
+    [
+        (ROLL_OF_NAMES, True),  # Society of the Snow's cast: a roll of names
+        (["EN MEMORIA DE", *ROLL_OF_NAMES], False),  # a dedication, however many names it lists
+    ],
+)
+def test_a_roll_of_names_can_start_a_servers_section(lines: list[str], starts: bool) -> None:
+    assert detector.cards.is_roll(ROLL_OF_NAMES)
+    assert detector._starts_section(lines) is starts

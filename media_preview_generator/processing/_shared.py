@@ -260,4 +260,5 @@ class _MediaServerProcessor:
                 item_id_by_server={server_config.id: item_id} if item_id else {},
                 title=title,
                 library_id=library.id,
+                original_title=getattr(media_item, "original_title", None),
             )

@@ -46,6 +46,10 @@ DOCUMENT_CODE_LINES = 3
 # A card with this many lines of everyday words in capitals and no role is a sign or a shop window, whatever role word
 # it shows ("BIG THANKS" among "IF YOU PLAN", "TO SHOPLIFT", "MEAT").
 SIGN_LINES = 3
+# A card with this many name lines, more than half its lines, is a roll: a credit card whatever the sign and prose
+# tests say. Those are for cards of a few lines, and a roll of capitals ("TRUMPETS", "PAINT FOREPERSONS") or of names
+# ending in full stops ("ROD K. NUNNALLY, SR.") trips them.
+ROLL_NAME_LINES = 8
 # Letters and full stops in turn, at least twice: "p.g.a.", "U.S.", "D.C." (an ellipsis, "KIDNAPPED...DAILY.", isn't).
 _INITIALISM = re.compile(r"^(?:[^\W\d_]{1,2}\.){2,}$")
 _CLOSERS = "\"'”’»)]"
@@ -193,9 +197,15 @@ def is_billing(lines: Sequence[str]) -> bool:
     )
 
 
+def is_roll(lines: Sequence[str]) -> bool:
+    """Whether a card is a roll of names: ``ROLL_NAME_LINES`` or more name lines, and most of its lines."""
+    names = credit_words.name_lines(lines)
+    return names >= ROLL_NAME_LINES and 2 * names > len(lines)
+
+
 def card_kind(lines: Sequence[str]) -> CardKind:
-    """What a card is by its words: prose (an epilogue's sentences) first, then a credit (a role on it, or two or more
-    name lines), else something else (a title, a logo, a document: ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign:
+    """What a card is by its words: a roll (``ROLL_NAME_LINES``) first, then prose (an epilogue's sentences), then a
+    credit (a role on it, or two or more name lines), else something else (a title, a logo, a document: ``DOCUMENT_CODE_LINES`` lines of bare codes; a sign:
     ``SIGN_LINES`` lines of everyday words in capitals, "IF YOU PLAN" / "TO SHOPLIFT" / "BIG THANKS").
 
     Args:
@@ -204,13 +214,16 @@ def card_kind(lines: Sequence[str]) -> CardKind:
     Returns:
         The card's kind.
     """
+    names = credit_words.name_lines(lines)
+    if is_roll(lines):
+        return CardKind.CREDIT
     if is_prose(lines):
         return CardKind.PROSE
     if sum(bool(_CODE_LINE.fullmatch(line)) for line in lines) >= DOCUMENT_CODE_LINES:
         return CardKind.OTHER
     if credit_words.sign_lines(lines) >= SIGN_LINES:
         return CardKind.OTHER
-    if credit_words.has_role(lines) or credit_words.name_lines(lines) >= SECTION_NAME_LINES:
+    if credit_words.has_role(lines) or names >= SECTION_NAME_LINES:
         return CardKind.CREDIT
     return CardKind.OTHER
 

@@ -98,7 +98,7 @@ def test_filters_reach_real_adapters_before_dispatch(
                     ]
                 }
             else:
-                expected_fields = "Path,MediaSourceCount,DateCreated"
+                expected_fields = "Path,MediaSourceCount,DateCreated,OriginalTitle"
                 if vendor == "emby":
                     expected_fields += ",ProductionYear"
                 assert params["Fields"] == expected_fields

@@ -92,6 +92,12 @@ def script_models_key() -> str:
     return str(sorted(os.path.basename(path) for path in paths)) if paths else ""
 
 
+def _reader_digest() -> str:
+    from . import credits_text  # credits_text imports this module
+
+    return credits_text.reader_digest()
+
+
 class DecodeCache:
     """``decode_rows``, ``container_start_s`` and ``keyframe_thinning`` with :mod:`frames`' own signatures, answered
     from disk when this exact decode or probe of this exact file was run before by the same decode code and ffmpeg
@@ -295,7 +301,7 @@ class DecodeCache:
         )  # fmt: skip
         if start_time_s is None:
             start_time_s = self.container_start_s(path, ffmpeg, cancel_check=cancel_check)
-        what = f"text|{start_time_s!r}|{json.dumps(command)}{script_models_key()}"
+        what = f"text|{start_time_s!r}|{json.dumps(command)}{script_models_key()}|{_reader_digest()}"
         before = self._backend()
         if before is not None:
             entry = self._entry(path, ffmpeg, f"rows|{before}|{what}")

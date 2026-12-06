@@ -130,6 +130,12 @@ class Library:
     kind: str | None = None
 
 
+def different_title(original: object, title: str) -> str | None:
+    """A server's original title when it says something the display title doesn't, else None."""
+    text = original.strip() if isinstance(original, str) else ""
+    return text if text and text.casefold() != title.strip().casefold() else None
+
+
 @dataclass(frozen=True)
 class MediaItem:
     """A single video item discovered via library enumeration or webhook.
@@ -156,6 +162,8 @@ class MediaItem:
         series_id: Stable show identifier; never a title-based grouping.
         season_number: Episode season number; zero denotes specials.
         year: Movie release year from the media server.
+        original_title: A movie's title in its original language, as the server knows it; None when the server has
+            none or it equals ``title``.
     """
 
     id: str
@@ -168,6 +176,7 @@ class MediaItem:
     series_id: str | None = None
     season_number: int | None = None
     year: int | None = None
+    original_title: str | None = None
 
 
 @dataclass(frozen=True)

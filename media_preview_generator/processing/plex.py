@@ -18,8 +18,8 @@ from datetime import UTC, datetime, timedelta
 from loguru import logger
 
 from ..plex_client import _build_episode_title, _extract_item_locations, retry_plex_call
-from ..servers.base import MediaServer, ServerConfig, ServerType
-from ..servers.plex import PlexServer, _plex_item_id
+from ..servers.base import MediaServer, ServerConfig, ServerType, different_title
+from ..servers.plex import PlexServer, _listed_original_title, _plex_item_id
 from ._shared import _MediaServerProcessor, previews_library_ids
 from .registry import register_processor
 from .types import ProcessableItem
@@ -137,6 +137,7 @@ class PlexProcessor(_MediaServerProcessor):
                 # See servers/plex.py::_plex_item_id for the same gotcha on
                 # the full-library scan path.
                 item_id = _plex_item_id(item)
+                original_title = different_title(_listed_original_title(item), title) if libtype == "movie" else None
                 for canonical in self._canonical_paths_for(str(locations[0]), server_config):
                     yield ProcessableItem(
                         canonical_path=canonical,
@@ -144,6 +145,7 @@ class PlexProcessor(_MediaServerProcessor):
                         item_id_by_server={server_config.id: item_id} if item_id else {},
                         title=title,
                         library_id=section_id or None,
+                        original_title=original_title,
                     )
 
 

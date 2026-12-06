@@ -324,7 +324,14 @@ def title_keys(path: str) -> frozenset[str]:
     return frozenset(key for key in keys if len(key) >= TITLE_MIN_CHARS)
 
 
+def title_keys_of(title: str | None) -> frozenset[str]:
+    """The key (:func:`_title_key`) of a bare title (a film's original-language title from its server), if it is at
+    least ``TITLE_MIN_CHARS`` long; empty for None."""
+    key = _title_key(title or "")
+    return frozenset({key}) if len(key) >= TITLE_MIN_CHARS else frozenset()
+
+
 def shows_title(lines: Sequence[str], keys: frozenset[str]) -> bool:
-    """Whether a card is the file's own title card: its words, read together, are one of ``keys`` (:func:`title_keys`)
-    and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can Only Imagine 2 (2026)")."""
+    """Whether a card is the file's own title card: its words, read together, are one of ``keys`` (:func:`title_keys`,
+    and :func:`title_keys_of` for its original-language title) and nothing else ("I CANONLY" over "IMAGINE 2" in "I Can Only Imagine 2 (2026)")."""
     return bool(lines) and _title_key(" ".join(lines)) in keys

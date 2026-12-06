@@ -87,6 +87,7 @@ def item_descriptor(item: ProcessableItem) -> dict[str, Any]:
         "item_id_by_server": dict(item.item_id_by_server),
         "title": item.title,
         "library_id": item.library_id,
+        "original_title": item.original_title,
     }
 
 
@@ -110,7 +111,10 @@ def checkpoint_items(snapshot: dict) -> list[ProcessableItem]:
         library = raw.get("library_id")
         if not isinstance(title, str) or (library is not None and not isinstance(library, str)):
             raise ValueError("Invalid checkpoint work metadata")
-        items.append(ProcessableItem(path, server_id, dict(ids), title, library))
+        original = raw.get("original_title")
+        if original is not None and not isinstance(original, str):
+            raise ValueError("Invalid checkpoint work metadata")
+        items.append(ProcessableItem(path, server_id, dict(ids), title, library, original))
     return items
 
 

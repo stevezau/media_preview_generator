@@ -90,6 +90,23 @@ class _ProcessorContractTests:
         assert items[0].library_id == "lib-1"
         assert items[1].canonical_path == "/local/m2.mkv"
 
+    def test_list_canonical_paths_carries_the_original_title(self, processor, mock_client):
+        mock_client.list_libraries.return_value = [_LIB]
+        mock_client.list_items.return_value = iter(
+            [
+                MediaItem(
+                    id="m-1",
+                    library_id="lib-1",
+                    title="Ms. President",
+                    remote_path="/remote/m1.mkv",
+                    original_title="PREZIDENTKA",
+                ),
+                _ITEMS[1],
+            ]
+        )
+        first, second = processor.list_canonical_paths(_config("srv-x", self.server_type))
+        assert (first.original_title, second.original_title) == ("PREZIDENTKA", None)
+
     def test_list_canonical_paths_skips_disabled_libraries(self, processor, mock_client):
         mock_client.list_libraries.return_value = [_LIB_DISABLED]
         mock_client.list_items.return_value = iter([])
@@ -294,6 +311,33 @@ class TestEmbyishRecentlyAdded:
         by_path = {i.canonical_path: i.item_id_by_server["srv-x"] for i in items}
         assert by_path == {"/l/Multi - 2160p.mkv": "item1", "/l/Multi - 1080p.mkv": "alt"}
 
+    def test_scan_recently_added_carries_a_movies_original_title(self):
+        from datetime import datetime
+
+        proc = EmbyProcessor()
+        cfg = _config("srv-x", ServerType.EMBY)
+        recent_iso = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+        rows = [
+            ("1", "Movie", "Ms. President", "PREZIDENTKA"),
+            ("2", "Movie", "Same", "same"),
+            ("3", "Episode", "Pilot", "Pilote"),
+        ]
+
+        with patch("media_preview_generator.processing.emby.EmbyServer") as klass:
+            instance = MagicMock()
+            klass.return_value = instance
+            instance.query_items.return_value = [
+                {"Id": i, "Type": kind, "Name": name, "OriginalTitle": original, "Path": f"/r/{i}.mkv",
+                 "DateCreated": recent_iso}
+                for i, kind, name, original in rows
+            ]  # fmt: skip
+            instance.media_item_versions.side_effect = lambda raw: [(raw["Id"], raw["Path"])]
+
+            items = list(proc.scan_recently_added(cfg, lookback_hours=24))
+
+        assert [i.original_title for i in items] == ["PREZIDENTKA", None, None]
+        assert "OriginalTitle" in instance.query_items.call_args.args[0]["Fields"]
+
 
 class TestPlexProcessorRecentlyAdded:
     """Plex recently-added scan must store the bare ratingKey, not item.key.
@@ -353,6 +397,37 @@ class TestPlexProcessorRecentlyAdded:
         assert results[0].item_id_by_server == {"srv-plex": "54321"}
         assert results[0].canonical_path == "/l/recent.mkv"
         assert results[0].title == "Recent Movie"
+
+    @pytest.mark.parametrize(("attrs", "expected"), [(' originalTitle="PREZIDENTKA"', "PREZIDENTKA"), ("", None)])
+    def test_a_movies_original_title_is_carried_without_reloading_it(self, attrs, expected):
+        import time
+        from xml.etree import ElementTree
+
+        from plexapi.video import Movie
+
+        plex_server = MagicMock()
+        movie = Movie(
+            plex_server,
+            ElementTree.fromstring(
+                f'<Video ratingKey="54321" key="/library/metadata/54321" type="movie" title="Ms. President" '
+                f'year="2024" addedAt="{int(time.time())}"{attrs}>'
+                '<Media><Part file="/r/recent.mkv" hash="abc"/></Media></Video>'
+            ),
+            initpath="/library/sections/1/all",
+        )
+        section = MagicMock()
+        section.key = "1"
+        section.METADATA_TYPE = "movie"
+        section.search.return_value = [movie]
+
+        with patch("media_preview_generator.processing.plex.PlexServer") as klass:
+            plex_obj = MagicMock()
+            plex_obj.library.sections.return_value = [section]
+            klass.return_value._connect.return_value = plex_obj
+            (item,) = PlexProcessor().scan_recently_added(_config("srv-plex", ServerType.PLEX), lookback_hours=1)
+
+        assert item.original_title == expected
+        plex_server.query.assert_not_called()
 
 
 class TestRecentlyAddedSkipsPreviewsOffLibraries:

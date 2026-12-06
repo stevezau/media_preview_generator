@@ -18,7 +18,9 @@ class FakeCache:
         self._results = results
         self.server_sections: dict[str, tuple] = {}
 
-    def result(self, path: str, *, is_episode: bool, server_sections: tuple = ()) -> dict:
+    def result(
+        self, path: str, *, is_episode: bool, server_sections: tuple = (), original_title: str | None = None
+    ) -> dict:
         self.server_sections[path] = tuple(server_sections)
         return self._results[path]
 

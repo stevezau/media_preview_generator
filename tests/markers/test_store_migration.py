@@ -81,3 +81,69 @@ def test_a_v3_database_upgrades_with_every_row_lock_and_a_backup(tmp_path):
         assert "spans" not in {r[1] for r in backup.execute("PRAGMA table_info(replaced_decisions)")}
     finally:
         backup.close()
+
+
+def _schema_4_database_without_original_title(path: str) -> None:
+    raw = sqlite3.connect(path)
+    for stmt in store_mod._SCHEMA:
+        raw.execute(stmt.replace(",\n        original_title TEXT", ""))
+    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '4')")
+    raw.execute(
+        "INSERT INTO files (id, canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "
+        "VALUES (1, '/m/Film.mkv', 100, 1, 600000, NULL, 1, '2026-09-01T00:00:00+00:00')"
+    )
+    raw.commit()
+    assert "original_title" not in {r[1] for r in raw.execute("PRAGMA table_info(files)")}
+    raw.close()
+
+
+def _columns(store: MarkerStore) -> list[str]:
+    return [r["name"] for r in store._conn.execute("PRAGMA table_info(files)")]
+
+
+def test_a_v4_database_gains_the_original_title_and_keeps_its_rows(tmp_path):
+    path = str(tmp_path / "markers.db")
+    _schema_4_database_without_original_title(path)
+
+    store = MarkerStore(path)
+    try:
+        rec = store.get_file("/m/Film.mkv")
+        assert (rec.id, rec.size, rec.duration_ms, rec.is_movie, rec.original_title) == (1, 100, 600000, True, None)
+        assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
+        assert store_mod.SCHEMA_VERSION == 4
+    finally:
+        store.close()
+
+
+def test_opening_a_database_twice_adds_the_original_title_once(tmp_path):
+    path = str(tmp_path / "markers.db")
+    _schema_4_database_without_original_title(path)
+
+    first = MarkerStore(path)
+    first.close()
+    second = MarkerStore(path)
+    try:
+        assert _columns(second).count("original_title") == 1
+        assert second.get_file("/m/Film.mkv").id == 1
+    finally:
+        second.close()
+
+
+def test_an_original_title_is_stored_and_a_listing_without_one_keeps_it(tmp_path):
+    identity = store_mod.FileIdentity("/m/Film.mkv", 100, 1)
+    store = MarkerStore(str(tmp_path / "markers.db"))
+    try:
+        first = store.upsert_file(identity, duration_ms=600000, season_key=None, is_movie=True)
+        assert first.original_title is None
+        named = store.upsert_file(
+            identity, duration_ms=600000, season_key=None, is_movie=True, original_title="PREZIDENTKA"
+        )
+        assert named.original_title == "PREZIDENTKA"
+        again = store.upsert_file(identity, duration_ms=600000, season_key=None, is_movie=True)
+        assert again.original_title == "PREZIDENTKA"
+        replaced = store.upsert_file(
+            store_mod.FileIdentity("/m/Film.mkv", 200, 2), duration_ms=600000, season_key=None, is_movie=True
+        )
+        assert replaced.original_title == "PREZIDENTKA"
+    finally:
+        store.close()
