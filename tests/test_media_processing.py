@@ -5091,7 +5091,7 @@ class TestBuildDV5Vf:
             "hwmap=derive_device=opencl:mode=read,"
             "tonemap_opencl=format=nv12:p=bt709:t=bt709:"
             "m=bt709:tonemap=reinhard"
-            ":peak=100:desat=0,"
+            ":desat=0:tradeoff=0,"
             f"hwdownload,format=nv12,format=yuv420p,{self._BASE_SCALE}"
         )
 
@@ -5137,7 +5137,7 @@ class TestBuildDV5Vf:
         assert got == (
             "fps=fps=0.5:round=up:start_time=0,"
             "tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=reinhard"
-            ":desat=0:apply_dovi=1,"
+            ":desat=0:tradeoff=0:apply_dovi=1,"
             f"hwdownload,format=nv12,format=yuv420p,{self._BASE_SCALE}"
         )
 

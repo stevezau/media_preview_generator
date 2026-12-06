@@ -133,9 +133,9 @@ def _vulkan_card_body(failures: list[tuple[dict[str, Any], Any]]) -> str:
         effects.append("Credits text is read on the CPU: just as accurate, slower.")
     from ..gpu.ffmpeg_capabilities import dv5_uses_cuda
 
-    # GPUs on tonemap_cuda don't need Vulkan for Profile 5; the card is then only up because a CPU worker does.
-    made_by = " made by a CPU worker" if all(dv5_uses_cuda(gpu.get("type")) for gpu, _ in failures) else ""
-    effects.append(f"Dolby Vision Profile 5 previews{made_by} get a green and purple tint.")
+    # GPUs on tonemap_cuda don't need Vulkan for Profile 5; the card is then only up because the CPU does.
+    made_on = " made on the CPU" if all(dv5_uses_cuda(gpu.get("type")) for gpu, _ in failures) else ""
+    effects.append(f"Dolby Vision Profile 5 previews{made_on} get a green and purple tint.")
     effects.append("Previews and Intro & Credits still use the GPU.")
     html = "<strong>What this means</strong><ul>" + "".join(f"<li>{escape(e)}</li>" for e in effects) + "</ul>"
 
@@ -170,9 +170,10 @@ def _build_vulkan_software_fallback_notification() -> dict[str, Any] | None:
     """Return a notification dict when the Vulkan probe fell back to software.
 
     Returns ``None`` when Vulkan is healthy, or when every GPU that can't use it is NVIDIA and tone-maps Dolby Vision
-    Profile 5 with ``tonemap_cuda`` and no CPU worker is configured: the card is about Profile 5, those GPUs lose only
-    its retry (their own Vulkan line in GPU device tuning still says why), and only a CPU worker would still need
-    Vulkan for it.  When a GPU's check says why it can't use Vulkan, the
+    Profile 5 with ``tonemap_cuda`` and no CPU worker makes previews: the card is about Profile 5, and those GPUs lose
+    only its retry (their own Vulkan line in GPU device tuning still says why). A GPU worker's CPU retry after a failed
+    GPU run can then still tint a Profile 5 file; that file's job log says so.  When a GPU's check says why it can't
+    use Vulkan, the
     card names that GPU and the cause. Otherwise (no GPU known to fail) it keeps the general Dolby Vision text from
     ``api_vulkan._get_vulkan_info``.
     """
@@ -195,10 +196,14 @@ def _build_vulkan_software_fallback_notification() -> dict[str, Any] | None:
         "device": info.get("device"),
     }
     from ..gpu.ffmpeg_capabilities import dv5_uses_cuda
-    from .routes.api_vulkan import _cpu_workers_configured
+    from .routes.api_vulkan import _cpu_preview_workers_configured
 
     failures = _vulkan_failures()
-    if failures and all(dv5_uses_cuda(gpu.get("type")) for gpu, _ in failures) and not _cpu_workers_configured():
+    if (
+        failures
+        and all(dv5_uses_cuda(gpu.get("type")) for gpu, _ in failures)
+        and not _cpu_preview_workers_configured()
+    ):
         return None
     if not failures:
         return card

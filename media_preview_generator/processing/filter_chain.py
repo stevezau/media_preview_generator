@@ -17,6 +17,13 @@ DV5_PATH_VAAPI_VULKAN = "libplacebo_vaapi"
 DV5_PATH_LIBPLACEBO = "libplacebo_dv5"
 DV5_PATH_NVIDIA_CUDA = "cuda_dv5_nvidia"
 
+# jellyfin-ffmpeg's tonemap_opencl / tonemap_cuda options for Dolby Vision Profile 5. No ``peak``, so each frame's peak
+# comes from its RPU (L1 max), as libplacebo does: an override (``peak=100`` and anything lower all mean 1000 nits)
+# made thumbnails about half as bright as libplacebo's. ``tradeoff=0`` because the filters' low-power mode (auto-on
+# for small Intel iGPUs and low-end NVIDIA cards) skips the per-frame peak and stays at 1000 nits; it saves per-pixel
+# work, which doesn't matter when only one frame every few seconds reaches the filter.
+_DV5_PEAK_OPTS = "desat=0:tradeoff=0"
+
 
 def build_fps_filter(fps_value: float) -> str:
     """Return the ``fps`` filter that picks one thumbnail per interval, thumbnail *i* at ``i / fps_value`` seconds.
@@ -112,16 +119,14 @@ def build_dv5_vf(
             "hwmap=derive_device=opencl:mode=read,"
             f"tonemap_opencl=format=nv12:p=bt709:t=bt709:"
             f"m=bt709:tonemap={tonemap_algorithm}"
-            f":peak=100:desat=0,"
+            f":{_DV5_PEAK_OPTS},"
             f"hwdownload,format=nv12,format=yuv420p,{base_scale}"
         )
     if path_kind == DV5_PATH_NVIDIA_CUDA:
-        # No ``peak``: the RPU gives the signal peak, and any override here (100, 10 and 4 measured the same) makes the
-        # thumbnails about half as bright as libplacebo's.
         return (
             f"{fps},"
             f"tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap={tonemap_algorithm}"
-            ":desat=0:apply_dovi=1,"
+            f":{_DV5_PEAK_OPTS}:apply_dovi=1,"
             f"hwdownload,format=nv12,format=yuv420p,{base_scale}"
         )
     libplacebo_opts = f"libplacebo=tonemapping={tonemap_algorithm}:format=yuv420p:contrast=1.3:saturation=1.3"

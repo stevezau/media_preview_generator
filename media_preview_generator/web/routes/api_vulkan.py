@@ -309,18 +309,24 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
 _loader_rejected_logged = False
 
 
-def _cpu_workers_configured() -> bool:
-    """Whether any CPU worker is configured: it tone-maps Dolby Vision Profile 5 on Vulkan whatever the GPUs use.
+def _cpu_preview_workers_configured() -> bool:
+    """Whether this app has a CPU worker that makes previews: it tone-maps Dolby Vision Profile 5 on Vulkan whatever
+    the GPUs use.
+
+    A GPU worker whose GPU run fails also retries the file on the CPU. That retry isn't counted: it is rare, and the
+    file's job log says when it tints a Profile 5 file.
 
     Returns:
         True when there is one, or when the settings can't be read (so the warning stays).
     """
     try:
+        from ...job_kinds import JOB_KIND_PREVIEWS
+        from ...worker_groups import configured_cpu_workers_for
         from ..settings_manager import get_settings_manager
 
-        return get_settings_manager().cpu_threads > 0
+        return configured_cpu_workers_for(get_settings_manager().worker_groups, JOB_KIND_PREVIEWS) > 0
     except Exception as exc:  # noqa: BLE001 - a warning that can't read settings must still show
-        logger.debug("Vulkan warning: couldn't read the CPU worker count ({}); assuming there is one.", exc)
+        logger.debug("Vulkan warning: couldn't read the CPU workers ({}); assuming one makes previews.", exc)
         return True
 
 
@@ -379,10 +385,10 @@ def _get_vulkan_info() -> dict:
 
     from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
 
-    # Every GPU is NVIDIA and tone-maps Profile 5 with tonemap_cuda, so Vulkan is only its retry. A CPU worker still
-    # needs Vulkan for Profile 5, so the warning stays while one is configured, worded for the CPU.
+    # Every GPU is NVIDIA and tone-maps Profile 5 with tonemap_cuda, so Vulkan is only its retry. A CPU worker that
+    # makes previews still needs Vulkan for Profile 5, so the warning stays while there is one, worded for the CPU.
     gpus_use_cuda = bool(gpus) and all(dv5_uses_cuda(g.get("type")) for g in gpus)
-    if gpus_use_cuda and not _cpu_workers_configured():
+    if gpus_use_cuda and not _cpu_preview_workers_configured():
         # The per-GPU check still says why Vulkan is missing (credits text).
         _loader_rejected_logged = False
         logger.debug("Vulkan warning: device={!r} is software, but NVIDIA tone-maps DV5 with CUDA; no warning.", device)
@@ -419,8 +425,8 @@ def _get_vulkan_info() -> dict:
 
     header = (
         (
-            "Dolby Vision Profile 5 previews made by a CPU worker come out with a green and purple tint. "
-            "A CPU worker tone maps them (converts the HDR picture to normal colors and brightness) with a "
+            "Dolby Vision Profile 5 previews made on the CPU come out with a green and purple tint. "
+            "The CPU tone maps them (converts the HDR picture to normal colors and brightness) with a "
             "hardware Vulkan driver, and your container does not have one. Your NVIDIA GPU tone maps them with CUDA."
         )
         if gpus_use_cuda

@@ -14,7 +14,9 @@ from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device as rea
 from media_preview_generator.web.routes._helpers import _gpu_cache
 
 # The real function: the autouse fixture below stubs the module's own name for every test.
-from media_preview_generator.web.routes.api_vulkan import _cpu_workers_configured as _REAL_CPU_WORKERS_CONFIGURED
+from media_preview_generator.web.routes.api_vulkan import (
+    _cpu_preview_workers_configured as _REAL_CPU_PREVIEW_WORKERS_CONFIGURED,
+)
 
 SOFTWARE_DEVICE = "llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)"
 SOFTWARE = VulkanProbeResult(device=SOFTWARE_DEVICE, is_software=True)
@@ -63,12 +65,29 @@ def _software_vulkan():
         patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value=SOFTWARE_DEVICE),
         patch("media_preview_generator.web.routes.api_vulkan.glob.glob", return_value=[]),
         patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment", return_value=DIAG),
-        # A default install has one CPU worker.
-        patch("media_preview_generator.web.routes.api_vulkan._cpu_workers_configured", return_value=True),
+        # A default install has one CPU worker that makes previews.
+        patch("media_preview_generator.web.routes.api_vulkan._cpu_preview_workers_configured", return_value=True),
     ):
         yield
     _reset_vulkan_device_cache()
     _gpu_cache["result"] = None
+
+
+_NIGHTS = {"mode": "scheduled", "windows": [{"days": [0, 1, 2, 3, 4, 5, 6], "start": "23:00", "end": "07:00"}]}
+
+
+def _group(resource, device, count, job_types, *, gid=None, enabled=True, availability=None):
+    """One saved worker group with one member, as Settings → Workers saves it."""
+    return {
+        "id": gid or f"{resource}-a",
+        "name": f"{resource} group",
+        "enabled": enabled,
+        "resource": resource,
+        "device": device,
+        "count": count,
+        "job_types": job_types,
+        "availability": availability or {"mode": "always", "windows": []},
+    }
 
 
 @pytest.fixture
@@ -81,10 +100,10 @@ def tonemap_cuda(monkeypatch):
 
 @pytest.fixture
 def no_cpu_workers(monkeypatch):
-    """No CPU worker is configured, so nothing here tone-maps Dolby Vision Profile 5 on the CPU."""
+    """No CPU worker makes previews, so only a GPU worker's CPU retry could tone-map Dolby Vision Profile 5 on the CPU."""
     from media_preview_generator.web.routes import api_vulkan
 
-    monkeypatch.setattr(api_vulkan, "_cpu_workers_configured", lambda: False)
+    monkeypatch.setattr(api_vulkan, "_cpu_preview_workers_configured", lambda: False)
 
 
 def _card(monkeypatch, gpus, checks):
@@ -160,15 +179,21 @@ class TestBellCard:
         assert _card(monkeypatch, [NVIDIA, INTEL], [NVIDIA_NO_CAPS, READY]) is None
 
     def test_a_cpu_worker_keeps_the_card_for_nvidia_on_tonemap_cuda_and_names_the_cpu(self, monkeypatch, tonemap_cuda):
-        # The NVIDIA GPU tone-maps Profile 5 with CUDA, but a CPU worker's Profile 5 previews still get the tint.
+        # The NVIDIA GPU tone-maps Profile 5 with CUDA, but Profile 5 previews made on the CPU still get the tint.
         card = _card(monkeypatch, [NVIDIA], [NVIDIA_NO_CAPS])
         assert card["title"] == "RTX 3060 can't use Vulkan: no NVIDIA Vulkan driver"
-        assert "Dolby Vision Profile 5 previews made by a CPU worker get a green and purple tint." in card["body_html"]
+        assert "Dolby Vision Profile 5 previews made on the CPU get a green and purple tint." in card["body_html"]
         assert "NVIDIA_DRIVER_CAPABILITIES=compute,video,utility" in card["body_html"]
 
     def test_a_cpu_worker_keeps_the_card_when_only_nvidia_on_tonemap_cuda_lacks_vulkan(self, monkeypatch, tonemap_cuda):
         card = _card(monkeypatch, [NVIDIA, INTEL], [NVIDIA_NO_CAPS, READY])
         assert card["title"] == "RTX 3060 can't use Vulkan: no NVIDIA Vulkan driver"
+        assert "Dolby Vision Profile 5 previews made on the CPU get a green and purple tint." in card["body_html"]
+
+    def test_a_failing_gpu_off_tonemap_cuda_keeps_the_general_tint_bullet(self, monkeypatch, tonemap_cuda):
+        card = _card(monkeypatch, [NVIDIA, INTEL], [NVIDIA_NO_CAPS, OLD_KERNEL])
+        assert "Dolby Vision Profile 5 previews get a green and purple tint." in card["body_html"]
+        assert "made on the CPU" not in card["body_html"]
 
     def test_nvidia_without_tonemap_cuda_keeps_the_card(self, monkeypatch):
         card = _card(monkeypatch, [NVIDIA], [NVIDIA_NO_CAPS])
@@ -193,7 +218,8 @@ class TestBellCard:
 
 
 class TestDolbyVisionWarningWithCpuWorkers:
-    """``_get_vulkan_info`` on an NVIDIA-only host whose FFmpeg has tonemap_cuda, by whether a CPU worker exists."""
+    """``_get_vulkan_info`` on an NVIDIA-only host whose FFmpeg has tonemap_cuda, by whether a CPU worker makes
+    previews."""
 
     @staticmethod
     def _info(gpus):
@@ -207,7 +233,7 @@ class TestDolbyVisionWarningWithCpuWorkers:
 
     def test_a_cpu_worker_keeps_the_warning_and_it_names_the_cpu(self, tonemap_cuda):
         warning = self._info([NVIDIA])["warning"]
-        assert "Dolby Vision Profile 5 previews made by a CPU worker come out with a green and purple tint." in warning
+        assert "Dolby Vision Profile 5 previews made on the CPU come out with a green and purple tint." in warning
         assert "Your NVIDIA GPU tone maps them with CUDA." in warning
         assert "Dolby Vision Profile 5 previews need the GPU to tone map them" not in warning
         # The fix for the missing Vulkan driver is still given.
@@ -216,23 +242,48 @@ class TestDolbyVisionWarningWithCpuWorkers:
     def test_nvidia_without_tonemap_cuda_keeps_the_general_warning(self, no_cpu_workers):
         warning = self._info([NVIDIA])["warning"]
         assert "Dolby Vision Profile 5 previews need the GPU to tone map them" in warning
-        assert "made by a CPU worker" not in warning
+        assert "made on the CPU" not in warning
 
     def test_a_gpu_off_tonemap_cuda_keeps_the_general_warning(self, tonemap_cuda, no_cpu_workers):
         warning = self._info([NVIDIA, INTEL])["warning"]
         assert "Dolby Vision Profile 5 previews need the GPU to tone map them" in warning
 
-    @pytest.mark.parametrize(("cpu_threads", "expected"), [(0, False), (1, True), (4, True)])
-    def test_cpu_workers_configured_reads_the_cpu_worker_count(self, cpu_threads, expected):
-        with patch("media_preview_generator.web.settings_manager.get_settings_manager") as manager:
-            manager.return_value.cpu_threads = cpu_threads
-            assert _REAL_CPU_WORKERS_CONFIGURED() is expected
+    @pytest.mark.parametrize(
+        ("groups", "expected"),
+        [
+            ([_group("cpu", None, 2, ["previews"])], True),
+            ([_group("cpu", None, 1, ["previews", "loudness"], availability=_NIGHTS)], True),
+            ([_group("cpu", None, 2, ["loudness"])], False),
+            ([_group("cpu", None, 2, ["intro_credits"])], False),
+            ([_group("cpu", None, 2, ["previews"], enabled=False)], False),
+            ([_group("gpu", "cuda:0", 2, ["previews"])], False),
+            ([_group("gpu", "cuda:0", 2, ["previews"]), _group("cpu", None, 1, ["loudness"], gid="cpu-b")], False),
+            ([], False),
+        ],
+        ids=[
+            "cpu_previews",
+            "cpu_previews_at_night",
+            "cpu_loudness_only",
+            "cpu_intro_credits_only",
+            "cpu_previews_disabled",
+            "gpu_only",
+            "gpu_previews_and_cpu_loudness",
+            "no_groups",
+        ],
+    )
+    def test_counts_only_cpu_workers_that_make_previews(self, tmp_path, groups, expected):
+        from media_preview_generator.web.settings_manager import SettingsManager
 
-    def test_cpu_workers_configured_assumes_one_when_settings_cant_be_read(self):
+        settings = SettingsManager(str(tmp_path))
+        settings.update_worker_groups(groups, expected_revision=0)
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings):
+            assert _REAL_CPU_PREVIEW_WORKERS_CONFIGURED() is expected
+
+    def test_assumes_one_when_settings_cant_be_read(self):
         with patch(
             "media_preview_generator.web.settings_manager.get_settings_manager", side_effect=RuntimeError("no settings")
         ):
-            assert _REAL_CPU_WORKERS_CONFIGURED() is True
+            assert _REAL_CPU_PREVIEW_WORKERS_CONFIGURED() is True
 
 
 class TestGpuListApi:
@@ -475,7 +526,7 @@ class TestProbeDolbyVisionEffect:
             _reset_vulkan_device_cache()
         (warning,) = [m for m in messages if "software rasterizer" in m]
         assert vulkan_probe.DV5_NO_VULKAN_EFFECT_CUDA in warning
-        # Only a CPU worker's Profile 5 thumbnails get the tint, so the general effect isn't claimed.
+        # Only Profile 5 thumbnails made on the CPU get the tint, so the general effect isn't claimed.
         assert vulkan_probe.DV5_NO_VULKAN_EFFECT not in warning
-        assert "Profile 5 thumbnails made by a CPU worker get a green and purple tint." in warning
+        assert "Profile 5 thumbnails made on the CPU get a green and purple tint." in warning
         assert vulkan_probe.NVIDIA_WSL2_CREDITS_FIX in warning
