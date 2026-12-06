@@ -150,8 +150,8 @@ def _denied_tools(body: str, tmp_path: Path) -> set[str]:
         check=True,
         capture_output=True,
     )
-    (line,) = out.read_text().splitlines()
-    return set(line.removeprefix("deny=").split(","))
+    lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
+    return set(lines["deny"].split(","))
 
 
 def test_the_agents_deny_list_comes_only_from_the_mode_step():
@@ -434,3 +434,16 @@ def test_stale_touches_only_issues_waiting_for_a_response():
     assert (action["days-before-issue-stale"], action["days-before-issue-close"]) == (14, 7)
     assert action["days-before-pr-stale"] == -1
     assert action["days-before-pr-close"] == -1
+
+
+def test_read_only_runs_are_told_to_reply_with_the_plan(tmp_path):
+    job = _load("claude.yml")["jobs"]["claude"]
+    (step,) = [s for s in job["steps"] if s.get("id") == "mode"]
+    (invocation,) = _runs_claude(job)
+    assert "${{ steps.mode.outputs.note }}" in invocation
+    for body, told in (("@claude deliver", True), ("@claude go", False)):
+        out = tmp_path / f"out-{told}"
+        subprocess.run(
+            ["bash", "-c", step["run"]], env={**os.environ, "BODY": body, "GITHUB_OUTPUT": str(out)}, check=True
+        )
+        assert ("note=This run is read-only" in out.read_text()) is told

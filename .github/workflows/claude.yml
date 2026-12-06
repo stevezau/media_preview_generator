@@ -104,6 +104,7 @@ jobs:
           if printf '%s' "$BODY" | grep -qiE '@claude[[:space:]]+(deliver|review)([^[:alnum:]_]|$)'; then
             deny="$deny,Edit,Write,MultiEdit,NotebookEdit,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Bash(git commit *),Bash(git push *),Bash(pytest *)"
             echo "::notice::Read-only run: plan or review only."
+            echo "note=This run is read-only: you have no edit, commit or test tools. Reply with the plan (deliver-issue, Gate 1) or the review, then end the run." >> "$GITHUB_OUTPUT"
           fi
           echo "deny=$deny" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@79726e053e92242dd7646f03bbe761ca2a2a6aa6 # v1.0.293
@@ -116,5 +117,5 @@ jobs:
             --disallowedTools "${{ steps.mode.outputs.deny }}"
             --allowedTools "Bash(pytest *),Bash(python scripts/check_prose.py*),Bash(python scripts/generate_llms_full.py*),Bash(ruff *),Bash(gh issue view *),Bash(gh pr view *),Bash(gh pr diff *),Bash(gh run view *),Bash(git diff *),Bash(git log *),Bash(git status*),Bash(git show *)"
             --append-system-prompt "You are running in GitHub Actions for the repository owner. To build or fix
-            an issue, use the skill at .agents/skills/deliver-issue and its On GitHub section. To review a pull
-            request, use the skill at .agents/skills/review-pr and its On GitHub section."
+            an issue, use the deliver-issue skill and its On GitHub section. To review a pull request, use the
+            review-pr skill and its On GitHub section. ${{ steps.mode.outputs.note }}"
