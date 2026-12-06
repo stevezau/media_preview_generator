@@ -35,14 +35,22 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
 AGENT_TOOLS = {"Agent", "Task"}
 PYTEST_TIMEOUT_S = 540
 PACKAGE = "media_preview_generator"
-# Paths that write previews, route files to servers, or take untrusted input: library-lens reviews them.
-LIBRARY_PATHS = (
+# Paths that write previews, route files to servers, take untrusted input, migrate settings, handle auth, run
+# concurrent workers or build the image: safety-review reviews them.
+SAFETY_PATHS = (
     f"{PACKAGE}/output/",
     f"{PACKAGE}/processing/",
     f"{PACKAGE}/servers/",
     f"{PACKAGE}/markers/publishers/",
     f"{PACKAGE}/web/webhooks.py",
     f"{PACKAGE}/utils.py",
+    f"{PACKAGE}/upgrade.py",
+    f"{PACKAGE}/web/settings_manager.py",
+    f"{PACKAGE}/web/auth.py",
+    f"{PACKAGE}/web/webhook_router.py",
+    f"{PACKAGE}/gpu/",
+    f"{PACKAGE}/jobs/",
+    "Dockerfile",
 )
 DOCS_PATHS = ("docs/", f"{PACKAGE}/web/templates/", f"{PACKAGE}/web/static/")
 BUSY_WAIT_S = 240  # the test run gets what is left of PYTEST_TIMEOUT_S, so both fit the 600s hook timeout
@@ -110,11 +118,11 @@ def required_reviewers(repo: Path, base: str) -> list[str]:
     changed = listing.split()
     needed = []
     if any(path.endswith((".py", ".js")) for path in changed):
-        needed.append("test-lens")
-    if any(path.startswith(LIBRARY_PATHS) for path in changed):
-        needed.append("library-lens")
+        needed.append("code-review")
+    if any(path.startswith(SAFETY_PATHS) for path in changed):
+        needed.append("safety-review")
     if any(path.startswith(DOCS_PATHS) or path == "README.md" for path in changed):
-        needed.append("docs-lens")
+        needed.append("docs-review")
     return needed
 
 

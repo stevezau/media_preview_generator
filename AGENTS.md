@@ -8,8 +8,8 @@ the work with hardware decoding (CUDA, VAAPI, QSV, VideoToolbox) in parallel wor
 web UI is the only interface (no CLI). The app also detects Intro & Credits markers and analyses loudness.
 
 Before feature work, read [ARCHITECTURE.md](ARCHITECTURE.md) (ten-minute tour) and, if the feature has one, its
-record under `docs/design/`. Environment-specific notes live in the gitignored `CLAUDE.local.md` and
-`.claude/docs/local/`. Keep hostnames, IPs and personal paths out of everything committed.
+record under `docs/design/`. Environment-specific notes live in the gitignored `CLAUDE.local.md`.
+Keep hostnames, IPs and personal paths out of everything committed.
 
 ## Commands
 
@@ -131,17 +131,21 @@ done. In tools that don't read that folder, follow the same split by hand.
 - `planner` (opus): turns an issue and the scout's facts into a plan. The owner approves it before any code.
 - `implementer` (sonnet): writes tests first, then code, from an approved plan. One at a time.
 - `verifier` (haiku): runs tests, linters and builds; returns pass or fail and the failures only.
-- Reviewers, run in parallel: `test-lens`, `docs-lens`, `library-lens`, and `Architecture Review` on the triggers
-  below.
-- `simplifier` (sonnet): removes what a passing diff doesn't need.
+- Reviewers, run in parallel after the verifier passes. All three only report; they never edit.
+  - `code-review` (sonnet): every `.py` or `.js` diff. Simplest code, reuse, fit with the architecture, tests that
+    would fail if the code were wrong.
+  - `safety-review` (sonnet, or opus on the triggers below): library safety, secrets, auth, migrations,
+    concurrency, FFmpeg. Runs on `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers,
+    `upgrade.py`, `web/settings_manager.py`, `web/auth.py`, webhooks, `utils.py` and the Dockerfile.
+  - `docs-review` (haiku): user-facing words and docs.
 
 Never paste raw command output or whole files into the main session. Agents never merge, never push `dev` or
 `main`, and never touch a real media server or the user's library.
 
-### Architecture Review triggers
+### When safety-review runs on Opus
 
-It runs on the strongest model and costs about 100k tokens a run, so spend it where bugs are expensive. Dispatch
-it, and block on HIGH findings, when the diff:
+Opus costs about 100k tokens a run, so spend it where bugs are expensive. Dispatch `safety-review` with
+`model: opus` when the diff:
 
 - writes anything to a Plex config directory (BIF output paths, `Media/localhost/**`, index files): a wrong path
   corrupts someone's library;
@@ -153,9 +157,8 @@ it, and block on HIGH findings, when the diff:
   input;
 - is a release commit or a Dockerfile change, whatever it contains.
 
-Skip it for docs, comments, logging, test-only, template and CSS-only, and dependency-bump changes. Block on HIGH;
-discuss MED before committing; LOW is informational. It checks eight bug shapes that have shipped before
-(bug-blind tests, un-wrapped `failure_scope`, lazy-init races, vestigial blocking work, comments that lie).
+Otherwise it runs on sonnet. Skip the Opus run for docs, comments, logging, test-only, template and CSS-only, and
+dependency-bump changes. Block on HIGH; discuss MED before committing; LOW is informational.
 
 ## Where a new rule goes
 

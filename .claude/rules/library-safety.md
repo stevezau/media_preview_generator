@@ -14,7 +14,7 @@ paths:
 
 This app writes into other people's media libraries and server config folders. A wrong path corrupts a library,
 and a path taken from a request can reach outside the folders the app is meant to touch. These rules cover every
-code path that writes a preview, deletes one, or reads a path from outside. Architecture Review blocks changes
+code path that writes a preview, deletes one, or reads a path from outside. `safety-review` blocks changes
 that break them.
 
 1. **Write only preview outputs, only at these paths.** Nothing else under media paths, ever.

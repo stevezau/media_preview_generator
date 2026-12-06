@@ -395,43 +395,79 @@ class TestStopGateReviewers:
         result = self.stop(repo, tmp_path)
 
         assert result.returncode == 2
-        assert "test-lens" in result.stderr
-        assert "library-lens" in result.stderr
-        assert "docs-lens" not in result.stderr
+        assert "code-review" in result.stderr
+        assert "safety-review" in result.stderr
+        assert "docs-review" not in result.stderr
 
     def test_a_publisher_change_with_its_reviewers_stops(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
 
-        assert self.stop(repo, tmp_path, "test-lens", "library-lens").returncode == 0
+        assert self.stop(repo, tmp_path, "code-review", "safety-review").returncode == 0
 
-    def test_a_change_outside_the_library_paths_does_not_need_library_lens(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/jobs/x.py", "X = 1\n")
+    def test_a_change_outside_the_safety_paths_does_not_need_safety_review(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
 
         blocked = self.stop(repo, tmp_path)
 
         assert blocked.returncode == 2
-        assert "test-lens" in blocked.stderr
-        assert "library-lens" not in blocked.stderr
-        assert self.stop(repo, tmp_path, "test-lens").returncode == 0
+        assert "code-review" in blocked.stderr
+        assert "safety-review" not in blocked.stderr
+        assert self.stop(repo, tmp_path, "code-review").returncode == 0
 
-    def test_a_template_change_needs_docs_lens(self, repo, tmp_path):
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "media_preview_generator/output/x.py",
+            "media_preview_generator/processing/x.py",
+            "media_preview_generator/servers/x.py",
+            "media_preview_generator/markers/publishers/x.py",
+            "media_preview_generator/web/webhooks.py",
+            "media_preview_generator/utils.py",
+            "media_preview_generator/upgrade.py",
+            "media_preview_generator/web/settings_manager.py",
+            "media_preview_generator/web/auth.py",
+            "media_preview_generator/web/webhook_router.py",
+            "media_preview_generator/gpu/x.py",
+            "media_preview_generator/jobs/x.py",
+        ],
+    )
+    def test_a_safety_path_change_needs_safety_review(self, repo, tmp_path, path):
+        self.commit(repo, path, "X = 1\n")
+
+        blocked = self.stop(repo, tmp_path, "code-review")
+
+        assert blocked.returncode == 2
+        assert "safety-review" in blocked.stderr
+        assert self.stop(repo, tmp_path, "code-review", "safety-review").returncode == 0
+
+    def test_a_dockerfile_change_needs_only_safety_review(self, repo, tmp_path):
+        self.commit(repo, "Dockerfile", "FROM scratch\n")
+
+        blocked = self.stop(repo, tmp_path)
+
+        assert blocked.returncode == 2
+        assert "safety-review" in blocked.stderr
+        assert "code-review" not in blocked.stderr
+        assert self.stop(repo, tmp_path, "safety-review").returncode == 0
+
+    def test_a_template_change_needs_docs_review(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/web/templates/x.html", "words\n")
 
         blocked = self.stop(repo, tmp_path)
 
         assert blocked.returncode == 2
-        assert "docs-lens" in blocked.stderr
-        assert "test-lens" not in blocked.stderr
+        assert "docs-review" in blocked.stderr
+        assert "code-review" not in blocked.stderr
 
-    def test_a_docs_change_needs_only_docs_lens(self, repo, tmp_path):
+    def test_a_docs_change_needs_only_docs_review(self, repo, tmp_path):
         self.commit(repo, "docs/guide.md", "words\n")
 
         blocked = self.stop(repo, tmp_path)
 
         assert blocked.returncode == 2
-        assert "docs-lens" in blocked.stderr
-        assert "test-lens" not in blocked.stderr
-        assert self.stop(repo, tmp_path, "docs-lens").returncode == 0
+        assert "docs-review" in blocked.stderr
+        assert "code-review" not in blocked.stderr
+        assert self.stop(repo, tmp_path, "docs-review").returncode == 0
 
     def test_a_run_with_no_changes_stops(self, repo, tmp_path):
         assert self.stop(repo, tmp_path).returncode == 0

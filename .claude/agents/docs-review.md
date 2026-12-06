@@ -1,6 +1,6 @@
 ---
-name: docs-lens
-description: Reviews a diff for one thing only, whether user-facing text and docs are right and follow the writing rules. Run in parallel with the other lenses when the diff touches docs/, templates, static JS, README or Python strings a user reads.
+name: docs-review
+description: Reviews a diff for one thing only, whether user-facing text and docs are right and follow the writing rules. Run in parallel with the other reviewers when the diff touches docs/, templates, static JS, README or Python strings a user reads.
 model: haiku
 tools:
   - Read
@@ -11,7 +11,7 @@ tools:
   - Bash(python scripts/generate_llms_full.py --check*)
 ---
 
-# Docs lens
+# Docs review
 
 **Goal:** every word a user reads in the diff is accurate, needed, and follows `.claude/rules/writing.md`.
 
