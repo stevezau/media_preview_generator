@@ -324,7 +324,7 @@ def test_credit_roles_read_in_other_languages(lines: list[str]) -> None:
     assert credit_words.role_then_name(lines)
 
 
-@pytest.mark.parametrize("line", ["Regina", "Foto Booth", "Ohio Muziekschool"])
+@pytest.mark.parametrize("line", ["Regina", "Foto Booth", "Ohio Muziekschool", "Bozeman, Montana", "MONTANA"])
 def test_a_word_near_a_new_role_is_no_role(line: str) -> None:
     assert not credit_words.has_role([line])
 

@@ -418,8 +418,12 @@ def find_credits(
     check = functools.partial(_with_server_sections, path, server_sections_s=server_sections_s, decode=decode,
                               read_text=read_text, show=show, earliest_start_s=earliest_start_s,
                               titles=titles)  # fmt: skip
+
+    def finish(found: CreditsTextResult) -> CreditsTextResult:
+        return _read_on(path, check(found), decode=decode, read_text=read_text, show=show, picture_end=picture_end)
+
     if found.start_s is None:
-        return check(found)
+        return finish(found)
     try:
         found = _past_prose(path, found, decode=decode, read_text=read_text, show=show)
     except (frames.GpuDecodeError, TextDetShuttingDownError):
@@ -442,7 +446,54 @@ def find_credits(
         # or read again every day.
         logger.warning("Kept the credits of {} without sections: reading them failed: {}", os.path.basename(path), exc)
         return found
-    return check(found)
+    return finish(found)
+
+
+def _read_on(
+    path: str,
+    found: CreditsTextResult,
+    *,
+    decode: dict[str, Any],
+    read_text: Callable[[np.ndarray], list[list[str]]],
+    show: Callable[[str], None],
+    picture_end: float,
+) -> CreditsTextResult:
+    """``found`` with its sections going on while the frames after them read as credit cards (:func:`_extended`), once
+    the servers' sections have joined them: a server's section the answer's own runs into keeps its end. The reads share
+    ``SECTIONS_TIMEOUT_S``; a read that fails the way the sections' reading may keeps ``found`` as it was."""
+    if not found.sections:
+        return found
+    reading = _reading_args(decode)
+    freeze = Freeze.of(decode["pause_check"])
+    deadline = freeze.clock() + SECTIONS_TIMEOUT_S
+    name = os.path.basename(path)
+
+    def read(at_s: float) -> list[str]:
+        left_s = deadline - freeze.clock()
+        if left_s <= 0:
+            raise frames.DecodeTimeoutError(f"reading on past the credits sections of {name} ran past "
+                                            f"{SECTIONS_TIMEOUT_S:g} s")  # fmt: skip
+        show(READING_SECTIONS_PHASE)
+        lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text, timeout_s=left_s,
+                                    **reading)  # fmt: skip
+        logger.debug("{}: the frame at {:.1f} s reads {}", name, at_s, lines)
+        return lines
+
+    try:
+        sections = _extended(list(found.sections), read, picture_end=picture_end, name=name)
+    except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
+        raise
+    except frames.FrameDecodeError as exc:
+        logger.warning("Kept the credits sections of {} without reading on past them: {}", name, exc)
+        return found
+    if sections == list(found.sections):
+        return found
+    logger.debug("{}: credits sections read on {}", name, [(s.start_s, s.end_s, s.words) for s in sections])
+    holding = [new for old, new in zip(found.sections, sections, strict=True)
+               if found.start_s is not None and old.start_s <= found.start_s and not _ends_before(old.end_s, found.start_s)]  # fmt: skip
+    if not holding:
+        return dataclasses.replace(found, sections=tuple(sections))
+    return dataclasses.replace(found, end_s=holding[0].end_s, sections=tuple(sections))
 
 
 def _with_server_sections(
@@ -679,8 +730,17 @@ def _cast_cards(picks: Sequence[float], read: Callable[[float], list[str]]) -> i
     return len({frozenset(lines) for at_s in picks if credit_words.is_cast_list(lines := read(at_s))})
 
 
+# Roles that make a card the ending's legal text, credits however its sentences read ("This motion picture was created
+# by ... for purposes of copyright law", "All Rights Reserved").
+LEGAL_ROLES = frozenset({"copyright", "all rights reserved"})
+
+
 def _is_card(lines: list[str]) -> bool:
-    return cards.card_kind(lines) is cards.CardKind.CREDIT or cards.is_billing(lines)
+    return (
+        cards.card_kind(lines) is cards.CardKind.CREDIT
+        or cards.is_billing(lines)
+        or not LEGAL_ROLES.isdisjoint(credit_words.roles_in(lines))
+    )
 
 
 def _first_card_s(
@@ -1303,7 +1363,7 @@ def _sections(
         sections.append(Section(start_s, end_s, proof.words))
     if not holds_roll:
         sections.append(Section(roll_start, found.end_s))
-    sections = _extended(_bridged(_kept(sections), read, name), read, picture_end=duration_s, name=name)
+    sections = _bridged(_kept(sections), read, name)
     roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
     if roll is None:
         return found

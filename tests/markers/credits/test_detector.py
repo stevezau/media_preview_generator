@@ -3244,3 +3244,18 @@ def test_credits_read_to_the_picture_end_run_to_the_files_end() -> None:
 def cast_end(section: detector.Section) -> float:
     assert section.end_s is not None
     return section.end_s
+
+
+def test_the_endings_legal_card_bridges_two_sections() -> None:
+    # Bound by Honor: the copyright card between the music credits and the distributor's card reads as sentences.
+    legal = ["Tuis motion picture was created by Vato de Atole Productions, Inc.",
+             "for purposes of copyright law in the Unlted Kingdom.", "Distributed By", "BUENA VISTA PICTURES"]  # fmt: skip
+    sections = [detector.Section(11142.0, 11354.0), detector.Section(11371.0, None)]
+    out = detector._bridged(sections, lambda at_s: legal, "f")
+    assert out == [detector.Section(11142.0, None)]
+
+
+def test_an_epilogue_sentence_still_bridges_nothing() -> None:
+    epilogue = ["He was released in 1994 and returned to his family in Ohio."]
+    sections = [detector.Section(100.0, 200.0), detector.Section(230.0, None)]
+    assert detector._bridged(sections, lambda at_s: epilogue, "f") == sections

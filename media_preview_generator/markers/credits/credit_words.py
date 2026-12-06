@@ -39,6 +39,10 @@ ROLE_WORDS: tuple[str, ...] = (
     "regie", "drehbuch", "kamera", "schnitt", "musik", "produzent", "darsteller",
     "regia", "sceneggiatura", "fotografia", "prodotto", "realizacao", "argumento", "producao", "com as vozes",
     "un film di", "un film de", "ein film von", "una pelicula de", "um filme de", "een film van",
+)  # fmt: skip
+# Credits in more languages, and dubbing and subtitle cards. Matched exactly only: one letter from them is an English
+# word or place a caption holds ("Montana" is one letter from the Croatian "montaza").
+EXACT_ROLE_WORDS: tuple[str, ...] = (
     "translation", "translated by", "subtitles", "subtitled by", "dubbing", "dubbing director", "voice director",
     # Polish, Czech and Slovak, Croatian and Serbian
     "rezyseria", "zdjecia", "scenariusz", "montaz", "muzyka", "obsada", "w rolach", "scenografia", "kostiumy",
@@ -57,6 +61,7 @@ ROLE_WORDS: tuple[str, ...] = (
     "scenariul", "imaginea", "montaj", "producator", "distributia",
     "sutradara", "penulis skenario", "produser", "pemeran", "penata musik",
 )  # fmt: skip
+ROLE_WORDS = (*ROLE_WORDS, *EXACT_ROLE_WORDS)
 # Roles in Japanese, Chinese (simplified and traditional) and Korean. These scripts run a role into the name beside
 # it with no space ("脚本金日一士"), so a role matches anywhere in a line. Two characters or more: one ("歌", "音")
 # turns up in any sentence.
@@ -74,7 +79,7 @@ _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-
 # "ESPECIAL" as "ESPEGIAL"); shorter words match exactly, or "cast" would match "cost" and "hair" "hail".
 FUZZY_MIN_LETTERS = 6
 # Roles matched exactly even when long: one edit turns "Camera 2" (a live shot's label) into "kamera".
-EXACT_ONLY: frozenset[str] = frozenset({"kamera"})
+EXACT_ONLY: frozenset[str] = frozenset({"kamera", *(word for role in EXACT_ROLE_WORDS for word in role.split())})
 # A line of more than this many words is a sentence or a merged row, not a role line: its words match exactly only (a
 # Spanish epilogue's "REPORTÓ" is one letter from "reparto").
 FUZZY_LINE_MAX_WORDS = 5
@@ -217,14 +222,35 @@ def is_cast_list(lines: Sequence[str]) -> bool:
     return bool(characters) and bool(actors) and abs(len(characters) - len(actors)) <= 1
 
 
+# A line listing people between dots or bullets, as a crowded crew card sets them ("RAVI SHARMA · VISHRAM MONDKAR •
+# ANOOP S"): its parts are names when at least LIST_NAMES of them read as names that aren't all everyday words (a news
+# ticker's "BREAKING NEWS • MARKETS DOWN" is).
+_LIST_SEPARATOR = re.compile(r"\s*[·•|]\s*")
+LIST_NAMES = 3
+
+
+def _is_name(text: str) -> bool:
+    words = _WORD.findall(text)
+    return (
+        NAME_WORDS[0] <= len(words) <= NAME_WORDS[1]
+        and all(word[0].isupper() for word in words)
+        and len(text) <= NAME_MAX_CHARS
+        and bool(_NAME_CHARS.fullmatch(text))
+    )
+
+
 def names_in(lines: Sequence[str]) -> list[str]:
-    """The lines that read like a person's name: 2 to 4 capitalised words, at most 40 characters."""
+    """The lines that read like a person's name (2 to 4 capitalised words, at most 40 characters), and the names a line
+    lists between dots or bullets (``LIST_NAMES``)."""
     names = []
     for line in lines:
-        words = _WORD.findall(line)
-        if NAME_WORDS[0] <= len(words) <= NAME_WORDS[1] and all(word[0].isupper() for word in words):
-            if len(line) <= NAME_MAX_CHARS and _NAME_CHARS.fullmatch(line):
-                names.append(line)
+        if _is_name(line):
+            names.append(line)
+            continue
+        parts = [part for part in _LIST_SEPARATOR.split(line) if part]
+        listed = [part for part in parts if _is_name(part) and not all(is_everyday(w) for w in _WORD.findall(part))]
+        if len(listed) >= LIST_NAMES:
+            names.extend(listed)
     return names
 
 
