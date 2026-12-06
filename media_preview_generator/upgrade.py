@@ -29,7 +29,7 @@ from .config.validation import MAX_CPU_THREADS, validate_processing_thread_total
 # -------------------------------------------------------------------------
 # Schema version — bump when adding new migrations
 # -------------------------------------------------------------------------
-_CURRENT_SCHEMA_VERSION = 24
+_CURRENT_SCHEMA_VERSION = 25
 
 #: A flag earlier dev builds of v16, v17, v18 and v20 wrote and nothing reads; v23 deletes it.
 DECIDE_AGAIN_KEY = "_markers_decide_again"
@@ -521,6 +521,9 @@ def _migrate_schema(sm, *, announce: bool = True, plex_server_id: str | None = N
         v23 -- Drops ``max_concurrent_jobs``: workers decide how much runs at once, and only job start-up is bounded.
         v24 -- Moves every Plex helper's address and key into a ``nodes`` record (Plex database role) and points the
                server's ``markers.plex.agent.node_id`` at it; the server keeps no copy of the old ``url``/``token``.
+        v25 -- Seeds ``results_versions`` with every feature's current version, so no feature redoes a finished file on
+               its own. Intro & Credits is offered a redo only when the markers store holds credit text or season
+               audio answers an earlier version made.
     """
     current = sm.get("_schema_version", 1)
     if current > _CURRENT_SCHEMA_VERSION:
@@ -612,6 +615,8 @@ def _migrate_schema(sm, *, announce: bool = True, plex_server_id: str | None = N
         _run(23, _migrate_to_v23)
     if current < 24:
         _run(24, _migrate_to_v24)
+    if current < 25:
+        _run(25, _migrate_to_v25)
 
     sm.set("_schema_version", _CURRENT_SCHEMA_VERSION)
 
@@ -2173,3 +2178,40 @@ def _build_path_mappings_from_env() -> list[dict[str, Any]] | None:
         }
         for plex_root, local_root in pairs
     ]
+
+
+def _migrate_to_v25(sm) -> list[str]:
+    """Record each feature's current results version so an upgrade redoes nothing by itself.
+
+    Every feature gets ``{"seen": <current version>, "since": <now>, "offer": None, "redone": None}`` in
+    ``results_versions``. Intro & Credits is ``"pending"`` instead when markers.db (never created here) holds a credit
+    text or season audio answer an earlier version made on a file with an unlocked marker of that type, so the
+    user is offered a redo of just those. An unreadable or missing markers.db offers nothing. A fresh install has
+    nothing to offer.
+
+    An entry that is already readable is kept, so a retry boot or a second call changes nothing. Returns no notes:
+    the offer reaches the user through its own bell card, not the "Settings migrated" card.
+    """
+    from .markers.versions import count_files_with_older_answers
+    from .results_versions.registry import FEATURES, current_version
+    from .results_versions.state import SETTINGS_KEY, _parse
+    from .web.auth import get_config_dir
+
+    stored = sm.get(SETTINGS_KEY)
+    existing = dict(stored) if isinstance(stored, dict) else {}
+    moment = datetime.now(UTC).isoformat()
+    entries = {}
+    seeded = set()
+    for key in FEATURES:
+        if _parse(existing.get(key)) is not None:
+            entries[key] = existing[key]
+            continue
+        entries[key] = {"seen": list(current_version(key)), "since": moment, "offer": None, "redone": None}
+        seeded.add(key)
+    if "intro_credits" in seeded:
+        older = count_files_with_older_answers(os.path.join(get_config_dir(), "markers.db"))
+        if older:
+            entries["intro_credits"]["offer"] = "pending"
+    if seeded:
+        sm.apply_changes(updates={SETTINGS_KEY: entries})
+    return []
