@@ -21,6 +21,7 @@ Install and first-time setup are in [Getting started](getting-started.md). Exact
 - [Intro & Credits](#intro--credits)
 - [HDR & Dolby Vision](#hdr--dolby-vision)
 - [Troubleshooting](#troubleshooting)
+- [Back up and restore](#back-up-and-restore)
 - [Rolling back to a previous version](#rolling-back-to-a-previous-version)
 - [FAQ](faq.md)
 
@@ -1582,6 +1583,21 @@ For a persistent problem, open **Settings → Logging**, set **Log level** to `D
 also set `LOG_LEVEL=DEBUG` as an environment variable (it is read once, on first start).
 
 ---
+
+## Back up and restore
+
+**Settings → Backups → Full backup** has two buttons.
+
+- **Download backup** saves one zip of your settings, schedules, webhook history, access token and Intro & Credits data. Job
+  history, logs and caches aren't in it.
+- **Restore from backup** takes such a zip and puts its files back. Your current files are backed up first, so you can undo
+  it from the **Backups** list on the Settings page. Restart the container to finish: the Intro & Credits data goes back in
+  when it starts.
+
+The zip holds the tokens this app uses to reach your servers, your access token and your webhook secret. Store it where only
+you can read it. After a restore, scripts and webhooks need the access token from the backup, unless `WEB_AUTH_TOKEN` is set.
+
+To restore on a new install, finish the setup wizard first, then restore over it.
 
 ## Rolling back to a previous version
 

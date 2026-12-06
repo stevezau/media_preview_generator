@@ -8,6 +8,7 @@ from playwright.sync_api import Page, expect
 from ._mocks import (
     capture_settings_backups_restore,
     capture_settings_save,
+    mock_full_backup_restore,
     mock_settings_backups,
     mock_settings_get,
     mock_setup_status,
@@ -322,3 +323,45 @@ class TestSettingsPolish:
     def test_backup_restore_panel_is_neutral_when_page_loads(self, settings_page: Page) -> None:
         expect(settings_page.locator("#section-backups .danger-zone")).to_have_count(0)
         expect(settings_page.locator("#section-backups .restore-zone")).to_be_visible()
+
+
+@pytest.mark.e2e
+class TestSettingsFullBackup:
+    def test_block_shows_buttons_and_token_warning(self, settings_page: Page) -> None:
+        block = settings_page.locator("#fullBackupBlock")
+
+        expect(block.get_by_role("button", name="Download backup")).to_be_visible()
+        expect(block.get_by_role("button", name="Restore from backup")).to_be_visible()
+        expect(block).to_contain_text("This file holds the tokens")
+        expect(settings_page.locator("#fullBackupPending")).to_be_hidden()
+
+    def test_restore_confirms_then_posts_multipart(self, settings_page: Page) -> None:
+        captured = mock_full_backup_restore(settings_page)
+
+        settings_page.locator("#fullBackupFile").set_input_files(
+            {"name": "backup.zip", "mimeType": "application/zip", "buffer": b"PK\x03\x04zipbytes"}
+        )
+        with settings_page.expect_response(
+            lambda r: r.request.method == "POST" and r.url.endswith("/api/settings/full-backup/restore"),
+            timeout=5000,
+        ) as response_info:
+            accept_app_confirm(settings_page)
+        response_info.value  # noqa: B018 — waiting for the response means the mock has recorded the request
+
+        assert captured, "POST /api/settings/full-backup/restore never fired"
+        assert captured[0]["content_type"].startswith("multipart/form-data")
+        assert b'name="backup"' in captured[0]["body"]
+        assert b"zipbytes" in captured[0]["body"]
+        expect(settings_page.locator("#toastNotification")).to_contain_text("Restored settings.json, auth.json")
+
+    def test_pending_notice_when_list_reports_it(self, authed_page: Page, app_url: str) -> None:
+        mock_settings_get(authed_page)
+        mock_worker_groups(authed_page)
+        mock_setup_status(authed_page, complete=True, plex_authenticated=True)
+        mock_system_status(authed_page)
+        mock_settings_backups(authed_page, markers_restore_pending=True)
+        authed_page.goto(f"{app_url}/settings")
+        authed_page.wait_for_load_state("domcontentloaded")
+
+        expect(authed_page.locator("#fullBackupPending")).to_be_visible()
+        expect(authed_page.locator("#fullBackupPending")).to_contain_text("Restart the container")

@@ -2098,8 +2098,10 @@ The Library Health page (`/library-health`) uses these routes.
 | POST | `/api/settings/validate-local-path` | Check a mount or volume path before saving (exists and readable). |
 | POST | `/api/settings/validate-plex-config-folder` | Check a Plex config folder (looks for `Cache/Media/Metadata`). Body `{"path": "..."}`. |
 | POST | `/api/settings/validate-jellyfin-config-folder` | Check a Jellyfin config folder. Body `{"path": "..."}`. |
-| GET | `/api/settings/backups` | List the backups of each config file (`settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`). |
+| GET | `/api/settings/backups` | List the backups of each config file (`settings.json`, `schedules.json`, `webhook_history.json`, `setup_state.json`), and whether a restored Intro & Credits database waits for a restart (`markers_restore_pending`). |
 | POST | `/api/settings/backups/restore` | Restore a backup of one config file. Body `{"file": "settings.json", "backup": "<filename from the list>"}`. Without `backup` the newest is restored. The current file is backed up first. A backup that can't be read, or one a newer version saved, is refused with `409` and nothing changes. |
+| POST | `/api/settings/full-backup/download` | Download a zip of `settings.json`, `schedules.json`, `webhook_history.json`, `auth.json` and the Intro & Credits database (the files that exist). Browser session only: an access token header is refused. |
+| POST | `/api/settings/full-backup/restore` | Restore from a zip made by the download. Multipart field `backup`, up to 2 GiB. Browser session only. Everything is checked first, and a zip that fails a check is refused with nothing changed. Each current file is backed up first. The Intro & Credits database goes in at the next start. Answers `{success, restored, markers_restore_pending}`. |
 
 ### Servers (beyond [Multi-media-server endpoints](#multi-media-server-endpoints))
 
