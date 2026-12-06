@@ -79,7 +79,10 @@ if TYPE_CHECKING:
 # followed past where the 320x180 decode lost it, a start at the file's own title card. Every file is read once more.
 # Version 13 reads a long double episode's edges every 2 s, and keeps a roll found only as a short run at the file's
 # end only where its words prove credits; every file is read once more.
-CREDITS_TEXT_VERSION = 13
+# Version 14 counts names listed between commas, in lower case, and parts beside actors in capitals, matches a role
+# read without its spaces or with a small kana read full size, and walks every section's start back over the cards
+# that open it; every file is read once more.
+CREDITS_TEXT_VERSION = 14
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
@@ -149,7 +152,7 @@ ROLL_LEAD_S = 5.0
 # textured background), which the larger read sees. A mid-credits scene shows no text on a read, so it stays a gap.
 BRIDGE_STEP_S = 12.0
 BRIDGE_MAX_READS = 24
-# How far back a credits start looks for the file's own title card (:func:`_from_own_title`): 12 s.
+# How far back a credits section's start looks for the cards that open it (:func:`_from_cards_before`): 12 s.
 TITLE_BEFORE_STEP_S = 1.5
 TITLE_BEFORE_READS = 8
 # A server's credits section the reader's sections don't cover is read at this many frames, spread across it, and kept
@@ -499,7 +502,7 @@ def _read_on(
 ) -> CreditsTextResult:
     """``found`` with its sections going on while the frames after them read as credit cards (:func:`_extended`), once
     the servers' sections have joined them: a server's section the answer's own runs into keeps its end. Its start then
-    takes in the file's own title card right before it (:func:`_from_own_title`). The reads share
+    takes in the cards that open it right before it (:func:`_from_cards_before`). The reads share
     ``SECTIONS_TIMEOUT_S``; a read that fails the way the sections' reading may keeps ``found`` as it was."""
     if not found.sections:
         return found
@@ -520,13 +523,8 @@ def _read_on(
         return lines
 
     try:
-        sections = _extended(list(found.sections), read, picture_end=picture_end, name=name)
-        titled_s = None
-        if found.start_s is not None:
-            titled = _from_own_title(sections, found.start_s, read, titles)
-            if titled != sections:
-                titled_s = min(s.start_s for s in titled if s not in sections)
-            sections = titled
+        sections = _from_cards_before(_extended(list(found.sections), read, picture_end=picture_end, name=name),
+                                      read, titles)  # fmt: skip
     except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
         raise
     except frames.FrameDecodeError as exc:
@@ -535,37 +533,59 @@ def _read_on(
     if sections == list(found.sections):
         return found
     logger.debug("{}: credits sections read on {}", name, [(s.start_s, s.end_s, s.words) for s in sections])
-    holding = [new for old, new in zip(found.sections, sections, strict=True)
-               if found.start_s is not None and old.start_s <= found.start_s and not _ends_before(old.end_s, found.start_s)]  # fmt: skip
-    if not holding:
+    found_s = found.start_s
+    holding = [(old, new) for old, new in zip(found.sections, sections, strict=True)
+               if found_s is not None and old.start_s <= found_s and not _ends_before(old.end_s, found_s)]  # fmt: skip
+    if found_s is None or not holding:
         return dataclasses.replace(found, sections=tuple(sections))
-    start_s = found.start_s if titled_s is None else titled_s
-    return dataclasses.replace(found, start_s=start_s, end_s=holding[0].end_s, sections=tuple(sections))
+    old, new = holding[0]
+    # The start moves only with its section's opening cards: a section starting before it (prose the start was moved
+    # past) keeps it.
+    opens_at_start = new.start_s < old.start_s and abs(old.start_s - found_s) <= JOIN_GAP_S
+    start_s = min(found_s, new.start_s) if opens_at_start else found_s
+    return dataclasses.replace(found, start_s=start_s, end_s=new.end_s, sections=tuple(sections))
 
 
-def _from_own_title(
-    sections: list[Section], start_s: float, read: Callable[[float], list[str]], titles: frozenset[str]
+def _from_cards_before(
+    sections: list[Section], read: Callable[[float], list[str]], titles: frozenset[str]
 ) -> list[Section]:
-    """``sections`` with the one starting at ``start_s`` starting at the file's own title card when that card shows
-    right before it, with only frames without words between (Sons of Anarchy: its logo, black, then the cast). Read
-    every ``TITLE_BEFORE_STEP_S`` back for ``TITLE_BEFORE_READS`` reads, after any section before it, stopping at a frame
-    with other words; the earliest frame showing the title (:func:`credit_words.shows_title_start`) is the start."""
-    if not titles:
-        return sections
-    floor_s = max((s.end_s for s in sections if s.end_s is not None and s.end_s <= start_s), default=0.0)
-    title_s = None
-    for k in range(1, TITLE_BEFORE_READS + 1):
-        at_s = start_s - TITLE_BEFORE_STEP_S * k
-        if at_s <= floor_s:
-            break
-        lines = read(at_s)
-        if credit_words.shows_title_start(lines, titles):
-            title_s = at_s
-        elif lines:
-            break
-    if title_s is None:
-        return sections
-    return [Section(title_s, s.end_s, s.words) if s.start_s == start_s else s for s in sections]
+    """``sections`` with each starting at the cards that open it when they show right before it, with only frames
+    without words between: the file's own title card (Sons of Anarchy: its logo, black, then the cast) or a card that
+    opens credits (:func:`_opens_credits`: "WRITTEN & DIRECTED BY", a cast heading). Read every ``TITLE_BEFORE_STEP_S``
+    back for ``TITLE_BEFORE_READS`` reads, after the section before it, stopping at a frame with other words; the
+    earliest such frame is the start."""
+    walked: list[Section] = []
+    for section in sections:
+        floor_s = max((s.end_s for s in sections if s.end_s is not None and s.end_s <= section.start_s), default=0.0)
+        lead_s = None
+        for k in range(1, TITLE_BEFORE_READS + 1):
+            at_s = section.start_s - TITLE_BEFORE_STEP_S * k
+            if at_s <= floor_s:
+                break
+            lines = read(at_s)
+            if credit_words.shows_title_start(lines, titles) or _opens_credits(lines):
+                lead_s = at_s
+            elif lines:
+                break
+        walked.append(section if lead_s is None else dataclasses.replace(section, start_s=lead_s))
+    return walked
+
+
+def _opens_credits(lines: list[str]) -> bool:
+    """Whether a card is one credits open with: a role over a name, a role read as "... by" ("WRITTEN & DIRECTED BY
+    MIKE MILLS", "WRITTEN BY" over a name too faint to read), a staff or cast heading in Japanese, Chinese or Korean,
+    billing, characters beside their actors, or a roll of names. A role word alone ("DIRECTOR") is a door's sign as
+    often."""
+    if _is_story(lines):
+        return False
+    roles = credit_words.roles_in(lines)
+    return (
+        credit_words.role_then_name(lines)
+        or any(role.endswith(" by") or role in credit_words.CJK_ROLE_WORDS for role in roles)
+        or cards.is_billing(lines)
+        or credit_words.is_cast_list(lines)
+        or cards.is_roll(lines)
+    )
 
 
 def _with_server_sections(

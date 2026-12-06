@@ -361,3 +361,57 @@ def test_a_misread_english_director_is_still_a_role() -> None:
 def test_a_short_caption_is_no_part_of_a_longer_title() -> None:
     assert not credit_words.shows_title_start(["LOST."], frozenset({"lostcity"}))
     assert credit_words.shows_title_start(["LOST"], frozenset({"lost"}))
+
+
+def test_names_listed_between_commas_are_names() -> None:
+    line = "QALANDRI MURTAZA, ANNA TSAOUSI, FREDERICK POINTON, GABRIELA OBIALA, ELENI IFANTI,"
+    assert credit_words.names_in([line]) == [
+        "QALANDRI MURTAZA", "ANNA TSAOUSI", "FREDERICK POINTON", "GABRIELA OBIALA", "ELENI IFANTI",
+    ]  # fmt: skip
+
+
+def test_a_sentence_with_commas_lists_no_names() -> None:
+    assert credit_words.names_in(["When we got to Paris, Texas, the rain had stopped, and we went home."]) == []
+
+
+def test_two_places_between_commas_list_no_names() -> None:
+    assert credit_words.names_in(["Paris, Texas"]) == []
+
+
+def test_names_in_lower_case_count_on_a_card_set_in_lower_case() -> None:
+    lines = ["pete franciosa", "randa tabet", "roan england", "rob roskopp", "rocko clapp", "roger alan wade",
+             "lily nicholson", "linda mcghehey", "pharmacists everywhere"]  # fmt: skip
+    assert credit_words.lower_name_lines(lines) == 8
+    assert cards.is_roll(lines)
+
+
+def test_everyday_words_in_lower_case_are_no_roll() -> None:
+    lines = ["see you soon", "back in a minute", "open late", "free parking", "no entry", "fresh bread",
+             "hot coffee", "good food", "come in"]  # fmt: skip
+    assert not cards.is_roll(lines)
+
+
+def test_parts_beside_actors_in_capitals_are_a_cast_list() -> None:
+    assert credit_words.is_cast_list(["Coach Tucker", "GREG COLLINS", "Stalled Car Guy", "DOUGALD PARK"])
+    assert credit_words.is_cast_list(["Newscasters", "MICHAEL BROWNLEE", "TED GARCIA", "MARIA QUIBAN"])
+
+
+def test_a_lower_third_is_no_cast_list() -> None:
+    assert not credit_words.is_cast_list(["Jane Doe", "FORMER CIA DIRECTOR"])
+
+
+def test_a_role_read_without_its_space_is_that_role() -> None:
+    assert "produced by" in credit_words.roles_in(["PRODUCEDBY", "DAVID BYRNE"])
+
+
+def test_a_small_kana_read_full_size_is_that_heading() -> None:
+    assert "キャスト" in credit_words.roles_in(["キヤスト", "坂本太郎"])
+
+
+def test_a_roll_of_names_in_japanese_is_a_roll() -> None:
+    lines = ["ディアス", "松田健一郎", "アルナー", "若山詩音", "クラウス", "坂泰斗", "セナイ", "伊藤美来", "アイハン"]
+    assert cards.is_roll(lines)
+
+
+def test_a_sentence_in_japanese_is_no_name() -> None:
+    assert credit_words.cjk_name_lines(["夕焼けの街で君を待っていたんだよ。", "そうだね、行こう"]) == 0

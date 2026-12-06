@@ -3267,7 +3267,7 @@ def test_a_shows_logo_right_before_its_credits_starts_them() -> None:
         return ["SONS OF"] if 3121.0 <= at_s <= 3125.5 else []
 
     sections = [detector.Section(3127.5, None)]
-    out = detector._from_own_title(sections, 3127.5, read, frozenset({"sonsofanarchy"}))
+    out = detector._from_cards_before(sections, read, frozenset({"sonsofanarchy"}))
     assert out == [detector.Section(3121.5, None)]
 
 
@@ -3276,12 +3276,12 @@ def test_other_words_before_the_credits_stop_the_look_for_the_title() -> None:
         return ["We'll be back tomorrow."] if at_s > 3123.0 else ["SONS OF ANARCHY"]
 
     sections = [detector.Section(3127.5, None)]
-    assert detector._from_own_title(sections, 3127.5, read, frozenset({"sonsofanarchy"})) == sections
+    assert detector._from_cards_before(sections, read, frozenset({"sonsofanarchy"})) == sections
 
 
 def test_no_title_before_the_credits_leaves_them() -> None:
     sections = [detector.Section(100.0, None)]
-    assert detector._from_own_title(sections, 100.0, lambda at_s: [], frozenset({"sonsofanarchy"})) == sections
+    assert detector._from_cards_before(sections, lambda at_s: [], frozenset({"sonsofanarchy"})) == sections
 
 
 def test_one_legal_word_in_an_epilogue_sentence_is_no_card() -> None:
@@ -3290,4 +3290,75 @@ def test_one_legal_word_in_an_epilogue_sentence_is_no_card() -> None:
 
 def test_a_caption_that_is_not_the_title_leaves_the_sections_as_they_are() -> None:
     sections = [detector.Section(100.0, None)]
-    assert detector._from_own_title(sections, 100.0, lambda at_s: ["Some caption"], frozenset({"title"})) == sections
+    assert detector._from_cards_before(sections, lambda at_s: ["Some caption"], frozenset({"title"})) == sections
+
+
+def test_a_directed_by_card_right_before_the_credits_opens_them() -> None:
+    # 20th Century Women: "WRITTEN & DIRECTED BY" at 6730 s, then the producers' card the roll starts on.
+    def read(at_s: float) -> list[str]:
+        if at_s >= 6733.0:
+            return ["PRODUCED BY", "MEGAN ELLISON, p.g.a.", "ANNE CAREY, p.g.a."]
+        return ["WRITTEN & DIRECTED BY MIKE MILLS"] if at_s >= 6729.5 else []
+
+    out = detector._from_cards_before([detector.Section(6733.0, None)], read, frozenset())
+    assert out == [detector.Section(6730.0, None)]
+
+
+def test_a_role_read_without_its_space_opens_the_credits() -> None:
+    def read(at_s: float) -> list[str]:
+        if at_s >= 6164.0:
+            return ["EXECUTIVE PRODUCERS", "JEFF SKOLL", "DAVID LINDE"]
+        return ["PRODUCEDBY", "DAVID BYRNE"] if at_s >= 6161.0 else []
+
+    out = detector._from_cards_before([detector.Section(6164.0, None)], read, frozenset())
+    assert out == [detector.Section(6161.0, None)]
+
+
+def test_a_cast_heading_read_with_a_full_size_kana_opens_the_credits() -> None:
+    def read(at_s: float) -> list[str]:
+        if at_s >= 1256.0:
+            return ["脚本", "岸本卓", "演出", "井端義秀"]
+        return ["キヤスト", "坂本太郎", "杉田智和"] if at_s >= 1248.0 else []
+
+    out = detector._from_cards_before([detector.Section(1256.0, None)], read, frozenset())
+    assert out == [detector.Section(1248.5, None)]
+
+
+def test_a_cast_list_in_japanese_with_no_heading_opens_the_credits() -> None:
+    names = ["ディアス", "松田健一郎", "アルナー", "若山詩音", "クラウス", "坂泰斗", "セナイ", "伊藤美来", "アイハン"]
+
+    def read(at_s: float) -> list[str]:
+        if at_s >= 1337.0:
+            return ["キャスト", *names]
+        return names if at_s >= 1335.0 else ["夕焼けの街で君を待っていたんだよ。"]
+
+    out = detector._from_cards_before([detector.Section(1337.0, None)], read, frozenset())
+    assert out == [detector.Section(1335.5, None)]
+
+
+def test_a_caption_sharing_the_first_cards_words_opens_nothing() -> None:
+    # Be Natural: a documentary card at the start, "EN L'AIR" / "1975" on screen before it.
+    def read(at_s: float) -> list[str]:
+        if at_s >= 5643.0:
+            return ["EN L'AIR", "1975", "NICOLE LISE BERNHEIM", "CLAIRE CLOUZOT"]
+        return ["EN L'AIR", "1975", "Who is Alice Guy?"]
+
+    sections = [detector.Section(5643.0, None)]
+    assert detector._from_cards_before(sections, read, frozenset()) == sections
+
+
+def test_a_role_word_alone_on_a_sign_opens_nothing() -> None:
+    def read(at_s: float) -> list[str]:
+        return ["EXECUTIVE PRODUCERS", "JEFF SKOLL", "DAVID LINDE"] if at_s >= 100.0 else ["DIRECTOR"]
+
+    sections = [detector.Section(100.0, None)]
+    assert detector._from_cards_before(sections, read, frozenset()) == sections
+
+
+def test_a_section_after_another_walks_back_no_further_than_its_end() -> None:
+    def read(at_s: float) -> list[str]:
+        return ["WRITTEN BY", "JANE DOE"]
+
+    sections = [detector.Section(50.0, 96.0), detector.Section(100.0, None)]
+    out = detector._from_cards_before(sections, read, frozenset())
+    assert out[1] == detector.Section(97.0, None)
