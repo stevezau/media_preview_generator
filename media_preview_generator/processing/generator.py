@@ -2232,13 +2232,6 @@ def generate_images(
                     )
                     dv5_software_fallback = True
                 else:
-                    logger.info(
-                        "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
-                        video_file,
-                        hdr_fmt,
-                        transfer,
-                        "CUDA" if use_cuda_dv5_path else "libplacebo",
-                    )
                     use_libplacebo = True
                     # Pick the DV5 filter chain based on GPU vendor.
                     #
@@ -2286,6 +2279,13 @@ def generate_images(
                             and gpu_device_path.startswith("/dev/dri/")
                         )
                         path_kind = DV5_PATH_VAAPI_VULKAN if use_vaapi_dv5_path else DV5_PATH_LIBPLACEBO
+                    logger.info(
+                        "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
+                        video_file,
+                        hdr_fmt,
+                        transfer,
+                        {DV5_PATH_NVIDIA_CUDA: "CUDA", DV5_PATH_INTEL_OPENCL: "OpenCL"}.get(path_kind, "libplacebo"),
+                    )
                     # The VAAPI and CUDA paths' frames stay on the GPU until their download, which FFmpeg doesn't
                     # turn upright; the libplacebo path uploads frames FFmpeg has already turned.
                     turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
