@@ -3185,3 +3185,77 @@ class TestSectionsFailures:
     def test_a_stall_an_unavailable_reader_or_a_gpu_failure_is_the_files(self, monkeypatch, probes, error):
         with pytest.raises(type(error)):
             self._find(monkeypatch, error)
+
+
+def test_a_sections_start_walks_back_over_its_stretch_past_one_refine_window() -> None:
+    # A Merry Little Ex-Mas: names fade in and out on black from 5050 s; the first role card was read at 5208 s, and
+    # one 20 s walk stopped at 5188 s.
+    rows = [(float(t), 1, 10.0, ()) for t in range(5050, 5470, 2)]
+    first, last = 0, len(rows) - 1
+
+    def one_fps(start_s: float, end_s: float) -> list:
+        return [(float(t), 1, 10.0, ()) for t in range(math.ceil(start_s), math.floor(end_s) + 1) if t >= 5050]
+
+    start = detector._section_start(rows, first, last, 5208.0, one_fps)
+    assert start <= 5052.0
+
+
+def test_a_sections_start_walk_stops_at_a_gap_in_its_stretch() -> None:
+    rows = [(float(t), 1, 10.0, ()) for t in [*range(5050, 5100, 2), *range(5160, 5470, 2)]]
+
+    def one_fps(start_s: float, end_s: float) -> list:
+        return [(float(t), 1, 10.0, ()) for t in range(math.ceil(start_s), math.floor(end_s) + 1)
+                if 5050 <= t < 5100 or t >= 5160]  # fmt: skip
+
+    start = detector._section_start(rows, 0, len(rows) - 1, 5208.0, one_fps)
+    assert 5155.0 <= start <= 5160.0
+
+
+CREW_CARD = ["Music Supervisor", "JANE DOE", "Special Thanks", "JOHN ROE"]
+
+
+def test_a_section_goes_on_while_the_frames_after_it_read_as_credit_cards() -> None:
+    # Jackass 3.5: small credits in a corner over clips end the 320x180 roll at 4814 s; they run on to 4973 s.
+    read = lambda at_s: CREW_CARD if at_s < 4973 else []  # noqa: E731
+    sections = [detector.Section(4709.5, 4814.0)]
+    out = detector._extended(sections, read, picture_end=5090.0, name="f")
+    assert out[0].start_s == 4709.5 and 4950.0 <= cast_end(out[0]) < 4973.0
+
+
+def test_a_scene_right_after_a_section_ends_it_where_it_was() -> None:
+    read = lambda at_s: []  # noqa: E731
+    sections = [detector.Section(100.0, 200.0), detector.Section(300.0, None)]
+    assert detector._extended(sections, read, picture_end=900.0, name="f") == sections
+
+
+def test_a_section_goes_on_no_further_than_the_next_one() -> None:
+    read = lambda at_s: CREW_CARD  # noqa: E731
+    sections = [detector.Section(100.0, 200.0), detector.Section(260.0, None)]
+    out = detector._extended(sections, read, picture_end=900.0, name="f")
+    assert cast_end(out[0]) <= 260.0 and out[1] == sections[1]
+
+
+def test_credits_read_to_the_picture_end_run_to_the_files_end() -> None:
+    read = lambda at_s: CREW_CARD  # noqa: E731
+    out = detector._extended([detector.Section(100.0, 200.0)], read, picture_end=230.0, name="f")
+    assert out[0].end_s is None
+
+
+def cast_end(section: detector.Section) -> float:
+    assert section.end_s is not None
+    return section.end_s
+
+
+def test_the_endings_legal_card_bridges_two_sections() -> None:
+    # Bound by Honor: the copyright card between the music credits and the distributor's card reads as sentences.
+    legal = ["Tuis motion picture was created by Vato de Atole Productions, Inc.",
+             "for purposes of copyright law in the Unlted Kingdom.", "Distributed By", "BUENA VISTA PICTURES"]  # fmt: skip
+    sections = [detector.Section(11142.0, 11354.0), detector.Section(11371.0, None)]
+    out = detector._bridged(sections, lambda at_s: legal, "f")
+    assert out == [detector.Section(11142.0, None)]
+
+
+def test_an_epilogue_sentence_still_bridges_nothing() -> None:
+    epilogue = ["He was released in 1994 and returned to his family in Ohio."]
+    sections = [detector.Section(100.0, 200.0), detector.Section(230.0, None)]
+    assert detector._bridged(sections, lambda at_s: epilogue, "f") == sections

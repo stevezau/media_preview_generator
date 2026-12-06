@@ -299,3 +299,49 @@ class TestCjkRoles:
     @pytest.mark.parametrize("lines", [["今日は天気がいい"], ["歌"], ["안녕하세요"]])
     def test_a_sentence_or_a_single_character_is_no_role(self, lines):
         assert credit_words.roles_in(lines) == ()
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["Rezyseria", "Kordian Kadziela"],  # Polish, read off 1670's roll without its accents
+        ["Zdjęcia", "Pawel Flis"],
+        ["Režie", "Hana Krtičková"],  # Czech
+        ["Scénář", "Jan Novák"],
+        ["Regi", "Lasse Hallström"],  # Swedish
+        ["Instruktør", "Thomas Vinterberg"],  # Danish and Norwegian
+        ["Ohjaus", "Aki Kaurismäki"],  # Finnish
+        ["Yönetmen", "Nuri Bilge Ceylan"],  # Turkish
+        ["Rendező", "Ildikó Enyedi"],  # Hungarian
+        ["Režija", "Dalibor Matanić"],  # Croatian
+        ["Sutradara", "Joko Anwar"],  # Indonesian
+        ["Muziek", "Jan Smit"],  # Dutch
+        ["Translation", "Jane Doe"],  # a dubbing or subtitle card
+        ["Dubbing Director", "Jane Doe"],
+    ],
+)
+def test_credit_roles_read_in_other_languages(lines: list[str]) -> None:
+    assert credit_words.role_then_name(lines)
+
+
+@pytest.mark.parametrize("line", ["Regina", "Foto Booth", "Ohio Muziekschool", "Bozeman, Montana", "MONTANA"])
+def test_a_word_near_a_new_role_is_no_role(line: str) -> None:
+    assert not credit_words.has_role([line])
+
+
+@pytest.mark.parametrize("line", ["キャスト", "スタッフ", "エンディングテーマ「春」", "演员表", "출연진"])
+def test_cast_and_staff_headings_in_cjk_are_roles(line: str) -> None:
+    # The Ramparts of Ice: its ending's cast card reads "キャスト" over the voice cast.
+    assert credit_words.has_role([line])
+
+
+def test_a_crew_card_in_lower_case_with_a_jr_is_a_credit() -> None:
+    # Jackass 3.5's crew cards are set in lower case; "jr." ends a name, not a sentence.
+    lines = ['"b" first assistant camera', "john ellingwood", "additional first assistant camera", "michael endler",
+             '"c" first assistant camera', "maryan zurek", "3d video engineers", "bryce shields", "n. owen taylor, jr.",
+             "second assistant camera", "brandon mckenzie", "camera production assistant", "ryan earl"]  # fmt: skip
+    assert card_kind(lines) is CardKind.CREDIT
+
+
+def test_a_sentence_still_ends_in_a_full_stop() -> None:
+    assert cards.is_prose(["He was released in 1994 and", "returned to his family in Ohio."])

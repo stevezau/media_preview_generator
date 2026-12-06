@@ -170,6 +170,9 @@ class RuleParams:
         dark: Mean luma below which a frame is dark.
         gap_s: Credit frames join a run across gaps up to this long.
         run_s: The shortest run kept.
+        end_run_s: The shortest run kept when no run lasts ``run_s`` and it runs on to the end of the rows (no more
+            than ``gap_s`` before the last one): an episode's roll squeezed into its last seconds (Teen Wolf's 13 s)
+            has no time to last ``run_s``, and the file's end, not a scene, is what cut it short.
     """
 
     dense: int = 3
@@ -177,9 +180,17 @@ class RuleParams:
     dark: float = 30.0
     gap_s: float = 24.0
     run_s: float = 15.0
+    end_run_s: float = 7.5
 
 
 RULE_J = RuleParams()
+
+
+def short_end_run_only(rows: Sequence[Row], params: RuleParams = RULE_J) -> bool:
+    """Whether the rows' only run is the short one the file's end cut short (``RuleParams.end_run_s``): an answer from
+    it may be a card after a roll the 320x180 reading missed, so the larger reading still looks."""
+    runs = credit_runs(rows, params)
+    return bool(runs) and rows[runs[-1][1]][0] - rows[runs[-1][0]][0] < params.run_s
 
 
 @dataclass(frozen=True)
@@ -355,7 +366,8 @@ def is_credit(row: Row, params: RuleParams = RULE_J) -> bool:
 
 
 def credit_runs(rows: Sequence[Row], params: RuleParams = RULE_J) -> list[tuple[int, int]]:
-    """Runs of credit frames (first and last row index) at least ``run_s`` long, in row order."""
+    """Runs of credit frames (first and last row index) at least ``run_s`` long, in row order; with none, the last run
+    when it runs on to the end of the rows and lasts ``end_run_s``."""
     runs: list[list[int]] = []
     last_bright = -1.0
     for i, row in enumerate(rows):
@@ -370,7 +382,15 @@ def credit_runs(rows: Sequence[Row], params: RuleParams = RULE_J) -> list[tuple[
                 runs.append([i, i])
         elif row[2] >= params.dark:
             last_bright = row[0]
-    return [(first, last) for first, last in runs if rows[last][0] - rows[first][0] >= params.run_s]
+    long = [(first, last) for first, last in runs if rows[last][0] - rows[first][0] >= params.run_s]
+    if long or not runs:
+        return long
+    # With no run long enough, a short one the file's end cut short is the roll; with one, the short run after it is a
+    # card of the ending's own (One Piece's 13 s next-episode card after its roll), never the roll.
+    end_s = max(row[0] for row in rows)
+    first, last = runs[-1]
+    to_the_end = end_s - rows[last][0] <= params.gap_s
+    return [(first, last)] if to_the_end and rows[last][0] - rows[first][0] >= params.end_run_s else []
 
 
 def stretches(rows: Sequence[Row], *, scene_min_s: float, params: RuleParams = RULE_J) -> list[tuple[int, int]]:

@@ -207,3 +207,15 @@ def test_a_roll_of_names_is_a_credit_card_whatever_its_lines_look_like(roll: lis
 def test_an_epilogue_naming_a_few_people_stays_prose() -> None:
     epilogue = ["Jane Doe and John Roe were married in 1952.", "They had three children.", "Mary Roe", "Paul Roe"]
     assert cards.card_kind(epilogue) is cards.CardKind.PROSE
+
+
+def test_a_crowded_crew_card_of_names_between_bullets_is_a_credit() -> None:
+    # F9: visual effects crews set six names to a line between dots and bullets, with no role on the card.
+    lines = ["MONALI CHOWDHURI • RAVI SHARMA · VISHRAM MONDKAR • ABHIJEET MISQUITTA · VIKRAMSHIL NARWADE",
+             "AMRESH AMAR · SANTOSH MISHRA • VIJAYATA LOHALEKAR • CHETAN JAIN • HEMANT SAWANT"]  # fmt: skip
+    assert cards.card_kind(lines) is cards.CardKind.CREDIT
+
+
+def test_a_news_ticker_between_bullets_is_no_credit() -> None:
+    lines = ["BREAKING NEWS • MARKETS DOWN • WEATHER TODAY • TRAFFIC REPORT"]
+    assert cards.card_kind(lines) is cards.CardKind.OTHER

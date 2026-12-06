@@ -418,8 +418,12 @@ def find_credits(
     check = functools.partial(_with_server_sections, path, server_sections_s=server_sections_s, decode=decode,
                               read_text=read_text, show=show, earliest_start_s=earliest_start_s,
                               titles=titles)  # fmt: skip
+
+    def finish(found: CreditsTextResult) -> CreditsTextResult:
+        return _read_on(path, check(found), decode=decode, read_text=read_text, show=show, picture_end=picture_end)
+
     if found.start_s is None:
-        return check(found)
+        return finish(found)
     try:
         found = _past_prose(path, found, decode=decode, read_text=read_text, show=show)
     except (frames.GpuDecodeError, TextDetShuttingDownError):
@@ -442,7 +446,54 @@ def find_credits(
         # or read again every day.
         logger.warning("Kept the credits of {} without sections: reading them failed: {}", os.path.basename(path), exc)
         return found
-    return check(found)
+    return finish(found)
+
+
+def _read_on(
+    path: str,
+    found: CreditsTextResult,
+    *,
+    decode: dict[str, Any],
+    read_text: Callable[[np.ndarray], list[list[str]]],
+    show: Callable[[str], None],
+    picture_end: float,
+) -> CreditsTextResult:
+    """``found`` with its sections going on while the frames after them read as credit cards (:func:`_extended`), once
+    the servers' sections have joined them: a server's section the answer's own runs into keeps its end. The reads share
+    ``SECTIONS_TIMEOUT_S``; a read that fails the way the sections' reading may keeps ``found`` as it was."""
+    if not found.sections:
+        return found
+    reading = _reading_args(decode)
+    freeze = Freeze.of(decode["pause_check"])
+    deadline = freeze.clock() + SECTIONS_TIMEOUT_S
+    name = os.path.basename(path)
+
+    def read(at_s: float) -> list[str]:
+        left_s = deadline - freeze.clock()
+        if left_s <= 0:
+            raise frames.DecodeTimeoutError(f"reading on past the credits sections of {name} ran past "
+                                            f"{SECTIONS_TIMEOUT_S:g} s")  # fmt: skip
+        show(READING_SECTIONS_PHASE)
+        lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text, timeout_s=left_s,
+                                    **reading)  # fmt: skip
+        logger.debug("{}: the frame at {:.1f} s reads {}", name, at_s, lines)
+        return lines
+
+    try:
+        sections = _extended(list(found.sections), read, picture_end=picture_end, name=name)
+    except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
+        raise
+    except frames.FrameDecodeError as exc:
+        logger.warning("Kept the credits sections of {} without reading on past them: {}", name, exc)
+        return found
+    if sections == list(found.sections):
+        return found
+    logger.debug("{}: credits sections read on {}", name, [(s.start_s, s.end_s, s.words) for s in sections])
+    holding = [new for old, new in zip(found.sections, sections, strict=True)
+               if found.start_s is not None and old.start_s <= found.start_s and not _ends_before(old.end_s, found.start_s)]  # fmt: skip
+    if not holding:
+        return dataclasses.replace(found, sections=tuple(sections))
+    return dataclasses.replace(found, end_s=holding[0].end_s, sections=tuple(sections))
 
 
 def _with_server_sections(
@@ -679,8 +730,17 @@ def _cast_cards(picks: Sequence[float], read: Callable[[float], list[str]]) -> i
     return len({frozenset(lines) for at_s in picks if credit_words.is_cast_list(lines := read(at_s))})
 
 
+# Roles that make a card the ending's legal text, credits however its sentences read ("This motion picture was created
+# by ... for purposes of copyright law", "All Rights Reserved").
+LEGAL_ROLES = frozenset({"copyright", "all rights reserved"})
+
+
 def _is_card(lines: list[str]) -> bool:
-    return cards.card_kind(lines) is cards.CardKind.CREDIT or cards.is_billing(lines)
+    return (
+        cards.card_kind(lines) is cards.CardKind.CREDIT
+        or cards.is_billing(lines)
+        or not LEGAL_ROLES.isdisjoint(credit_words.roles_in(lines))
+    )
 
 
 def _first_card_s(
@@ -776,10 +836,13 @@ def _the_roll(path: str, read: Callable[..., CreditsTextResult], *, after_end: b
     ``after_end`` a 320x180 answer is kept as it is, its end or not (the 640x360 reading looks for a roll after it)."""
     seen: list[rule_j.Row] = []
     found = read(scale=1, seen=(), decoded=seen)
-    if not found.key_rows or (found.start_s is not None and (found.end_s is None or not after_end)):
+    # An answer from a short run at the file's end still has the larger reading look: One Piece's roll, missed at
+    # 320x180, is found at 640x360 before a 13 s card that ends the episode.
+    short = found.start_s is not None and rule_j.short_end_run_only(found.key_rows)
+    if not found.key_rows or (found.start_s is not None and not short and (found.end_s is None or not after_end)):
         return found
     after = {}
-    if found.end_s is not None:
+    if found.end_s is not None and not short:
         after = {"from_s": found.end_s, "rows_before": [row for row in found.key_rows if row[0] < found.end_s]}
     try:
         larger = read(scale=RETRY_SCALE, seen=seen, decoded=None, **after)
@@ -807,7 +870,7 @@ def _the_roll(path: str, read: Callable[..., CreditsTextResult], *, after_end: b
         logger.warning('Stored "nothing found" for the credits of {}: reading its tail at 640x360 failed: {}',
                        os.path.basename(path), exc)  # fmt: skip
         return found
-    if larger.start_s is None or (found.end_s is not None and larger.start_s < found.end_s):
+    if larger.start_s is None or (not short and found.end_s is not None and larger.start_s < found.end_s):
         # Its start walked back (1 fps rows) into the answer's own stretch: the scene the answer ended on is not where
         # the larger reading's run begins, so it is no roll after that scene (OMG 2 (2023): 90 s later still, and late).
         return found
@@ -1336,6 +1399,39 @@ def _bridged(sections: list[Section], read: Callable[[float], list[str]], name: 
     return joined
 
 
+def _extended(
+    sections: list[Section], read: Callable[[float], list[str]], *, picture_end: float, name: str
+) -> list[Section]:
+    """``sections`` with each one that ends before the next (or the picture's end) going on while the frames after it
+    read as credit cards (:func:`_is_card`), read every ``BRIDGE_STEP_S`` at most ``BRIDGE_MAX_READS`` times: the
+    320x180 decode that ended it misses small credits in a corner over clips (a roll beside bloopers runs on for
+    minutes). It ends at its last card read; one read to the picture's end makes it run to the file's end. The first
+    read that is no card (a scene after the credits) leaves the end where it was. The sections' time limit running out
+    keeps what is extended so far.
+    """
+    out = list(sections)
+    for i, section in enumerate(out):
+        if section.end_s is None:
+            continue
+        until_s = out[i + 1].start_s if i + 1 < len(out) else picture_end
+        end_s: float | None = section.end_s
+        try:
+            for k in range(1, BRIDGE_MAX_READS + 1):
+                at_s = section.end_s + BRIDGE_STEP_S * k
+                if at_s >= until_s:
+                    if i + 1 == len(out) and end_s is not None and not rule_j.keeps_a_scene_after(end_s, picture_end):
+                        end_s = None
+                    break
+                if not _is_card(read(at_s)):
+                    break
+                end_s = at_s
+        except frames.DecodeTimeoutError as exc:
+            logger.warning("Kept the credits sections of {} without reading on past them: {}", name, exc)
+        if end_s != section.end_s:
+            out[i] = dataclasses.replace(section, end_s=end_s)
+    return out
+
+
 def _bridges(end_s: float, start_s: float, read: Callable[[float], list[str]]) -> bool:
     """Whether the frames from one section's end to the next one's start read as more credits (:func:`_bridged`)."""
     gap_s = start_s - end_s
@@ -1385,6 +1481,10 @@ def _kept(sections: Sequence[Section]) -> list[Section]:
     return kept
 
 
+# Most 20 s walks back one section's start takes over its own stretch (5 minutes of cards).
+SECTION_START_WALKS = 15
+
+
 def _section_start(
     rows: Sequence[rule_j.Row],
     first: int,
@@ -1393,11 +1493,27 @@ def _section_start(
     one_fps: Callable[[float, float], list[rule_j.Row]],
 ) -> float:
     """A section's start: its first credit card at ``card_s``, walked back at 1 fps over the cards of the same stretch
-    (``rule_j.refine_start``), not before the stretch's first frame less one step of that walk."""
-    index = min(range(first, last + 1), key=lambda i: abs(rows[i][0] - card_s))
-    coarse = rule_j.Coarse(index, last, rows[index][0])
-    fine = one_fps(max(0.0, coarse.pts_s - rule_j.REFINE_BEFORE_S), coarse.pts_s + rule_j.REFINE_AFTER_S)
-    return max(rule_j.refine_start(rows, coarse, fine), rows[first][0] - rule_j.REFINE_GAP_S)
+    (``rule_j.refine_start``), not before the stretch's first frame less one step of that walk.
+
+    One walk reads ``rule_j.REFINE_BEFORE_S``; a walk that reaches its window's start walks on from there, so a
+    stretch whose first role card is read minutes into it (names fading in and out on black before the crew's cards)
+    starts where its cards do."""
+    floor_s = rows[first][0] - rule_j.REFINE_GAP_S
+    at_s = card_s
+    start_s: float | None = None
+    for _ in range(SECTION_START_WALKS):
+        index = min(range(first, last + 1), key=lambda i: abs(rows[i][0] - at_s))
+        coarse = rule_j.Coarse(index, last, rows[index][0])
+        window_s = max(0.0, coarse.pts_s - rule_j.REFINE_BEFORE_S)
+        fine = one_fps(window_s, coarse.pts_s + rule_j.REFINE_AFTER_S)
+        walked_s = max(rule_j.refine_start(rows, coarse, fine), floor_s)
+        if start_s is not None and walked_s >= start_s:
+            break
+        start_s = walked_s
+        if walked_s > window_s + rule_j.REFINE_GAP_S or walked_s <= floor_s:
+            break
+        at_s = walked_s
+    return cast(float, start_s)
 
 
 def picture_end_s(rows: Sequence[rule_j.Row], duration_s: float) -> float:
