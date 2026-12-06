@@ -124,6 +124,9 @@ class TestStoredAnswers:
         _run(_ctx(store, reg, detectors=(_spec(detector),), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
         spec2 = _spec(detector, version=2)
         _run(_ctx(store, reg, detectors=(spec2,), settings_raw=INTRO_ONLY), media, _pubs(), stage="process")
+        assert detector.call_count == 1  # an upgrade holds the older answer
+        redo = _ctx(store, reg, detectors=(spec2,), settings_raw=INTRO_ONLY, redo_older=True)
+        _run(redo, media, _pubs(), stage="process")
         assert detector.call_count == 2
 
     def test_a_new_detector_version_runs_it_again_for_a_type_it_helped_decide(self, store, media):
@@ -133,7 +136,12 @@ class TestStoredAnswers:
 
         def ctx_for(version):
             return _ctx(
-                store, reg, detectors=(_spec(detector, version=version),), settings_raw=INTRO_ONLY, clients=clients
+                store,
+                reg,
+                detectors=(_spec(detector, version=version),),
+                settings_raw=INTRO_ONLY,
+                clients=clients,
+                redo_older=True,
             )
 
         _run(ctx_for(1), media, _pubs(), stage="process")

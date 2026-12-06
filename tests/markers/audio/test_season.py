@@ -72,8 +72,15 @@ def show(tmp_path):
     return make
 
 
-def _season_ctx(store, path, raw=SEASON_RAW, clients=None):
-    return _ctx(store, _registry(path, ServerType.PLEX), detectors=(season_spec(),), settings_raw=raw, clients=clients)
+def _season_ctx(store, path, raw=SEASON_RAW, clients=None, redo_older=False):
+    return _ctx(
+        store,
+        _registry(path, ServerType.PLEX),
+        detectors=(season_spec(),),
+        settings_raw=raw,
+        clients=clients,
+        redo_older=redo_older,
+    )
 
 
 def _evidence(store, path, source):
@@ -384,7 +391,9 @@ class TestEndPictureCheck:
             else:
                 monkeypatch.setattr(season, "SEASON_AUDIO_VERSION", season.SEASON_AUDIO_VERSION + 1)
                 monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", season.SEASON_AUDIO_ANSWER_VERSION + 1)
-            ctx = _season_ctx(store, e1)
+            held = _season_ctx(store, e1)
+            assert pipeline._answer_from_another_version(held, store.get_file(e1), season_spec()) is False
+            ctx = _season_ctx(store, e1, redo_older=True)
             rec = store.get_file(e1)
             assert pipeline._detector_due(ctx, rec, season_spec()) is True
             assert season.season_audio_needs_worker(rec, ctx) is share_unchecked

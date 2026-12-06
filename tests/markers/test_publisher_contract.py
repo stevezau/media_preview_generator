@@ -381,9 +381,19 @@ class PlexItem:
             lambda path, *, ffprobe: MediaProbe(self.durations.get(path, DUR), self.chapters.get(path, ())),
         )
 
-    def run(self, version: str, *, force: bool = False, detectors=(), busy_writes_retried: bool = False):
+    def run(
+        self,
+        version: str,
+        *,
+        force: bool = False,
+        detectors=(),
+        busy_writes_retried: bool = False,
+        redo_older: bool = False,
+    ):
         item = ProcessableItem(canonical_path=self.paths[version], server_id="plex-1")
-        ctx = _ctx(self.store, self.registry, settings_raw=NO_ONLINE, force=force, detectors=detectors)
+        ctx = _ctx(
+            self.store, self.registry, settings_raw=NO_ONLINE, force=force, detectors=detectors, redo_older=redo_older
+        )
         ctx.busy_writes_retried = busy_writes_retried
         # A registered detector needs a worker; none of these touch the file, so the worker stage runs them here.
         return (pipeline.process_item if detectors else pipeline.check_item)(item, ctx=ctx)
@@ -2146,7 +2156,7 @@ class TestSeasonAudioAnswerLost:
         assert item.part_types() == {name: ["pv:intros"]} and item.recorded() == [("intro", 0, 9_400)]
         assert item.store.files_with_season_audio_intro() == [path]
 
-        out = item.run("1080p", detectors=(_season_audio(5, *now),))
+        out = item.run("1080p", detectors=(_season_audio(5, *now),), redo_older=True)
 
         rec = item.store.get_file(path)
         row = item.store.get_decisions(rec.id)[T.INTRO]
@@ -2160,7 +2170,7 @@ class TestSeasonAudioAnswerLost:
         assert item.served() == [PLEX_OWN_CREDITS]
         assert item.part_types() == {name: []} and item.recorded() == []
         assert item.store.files_with_season_audio_intro() == []
-        assert _outcomes(item.run("1080p", detectors=(_season_audio(5, *now),)))[0] != "published"
+        assert _outcomes(item.run("1080p", detectors=(_season_audio(5, *now),), redo_older=True))[0] != "published"
         assert item.served() == [PLEX_OWN_CREDITS] and item.commits == 2
 
     def test_a_locked_intro_stays_on_plex_whatever_season_audio_answers_now(self, plex_item):

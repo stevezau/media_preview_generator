@@ -132,6 +132,12 @@ def _pinned_to(config: object) -> _Pin:
     return {"server_id": pin} if pin else {}
 
 
+def _redo_older_of(config: object) -> dict[str, bool]:
+    """``create_intro_credits_job``'s ``redo_older`` for a retry of this job's files: a retry of a ``redo_older`` job
+    redoes the older answers too. Empty for any other job."""
+    return {"redo_older": True} if isinstance(config, dict) and config.get("redo_older") else {}
+
+
 def retry_reason(row: object) -> str | None:
     """Why a per-server row's file is worth trying again later, if it is.
 
@@ -346,6 +352,7 @@ def _queue_retry(
             verify_chain=bool(cfg.get("verify") or cfg.get("verify_chain")),
             parent_job_id=head_id,
             max_retries=count,
+            **_redo_older_of(cfg),
             **_pinned_to(cfg),
         )
         _upsert_chain(
@@ -1551,6 +1558,7 @@ def _run_job(
         force=bool(cfg.get("force")),
         recheck_empty_server_markers=bool(cfg.get("reconcile")),
     )
+    ctx.redo_older = bool(cfg.get("redo_older"))
     ctx.busy_writes_retried = _retry_follows(cfg)
     ctx.retry_file_cap = MAX_RETRY_FILES
     ctx.freeze_check = job_freeze_check(jm, job_id)
