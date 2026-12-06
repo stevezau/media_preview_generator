@@ -61,6 +61,10 @@ jobs:
           TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: |
           if [ -n "$TOKEN" ]; then echo "present=true" >> "$GITHUB_OUTPUT"; else echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not set; skipping the model."; fi
+          # Shape only, never the value: a paste that wrapped or picked up spaces fails here, not as a bare exit 1.
+          if [ -n "$TOKEN" ] && ! [[ "$TOKEN" =~ ^sk-ant-oat01-[A-Za-z0-9_-]+$ ]]; then
+            echo "::warning::CLAUDE_CODE_OAUTH_TOKEN doesn't look like a 'claude setup-token' token (${#TOKEN} characters). Set it again."
+          fi
       - if: steps.secret.outputs.present == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -123,7 +127,13 @@ jobs:
           cd "$(mktemp -d)"
           "$GITHUB_WORKSPACE/.github/issue-bot/node_modules/.bin/claude" -p --model sonnet --max-turns 3 --tools= --strict-mcp-config --setting-sources "" \
             --no-session-persistence --output-format json --json-schema "$(cat "$RUNNER_TEMP/bot/answer.schema")" \
-            < "$RUNNER_TEMP/bot/prompt.txt" | jq -c '.structured_output // {}' > "$RUNNER_TEMP/bot/answer.json"
+            < "$RUNNER_TEMP/bot/prompt.txt" > "$RUNNER_TEMP/bot/raw.json" || {
+            # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.
+            jq -r 'select(.is_error) | "::error::Claude call failed: " + (.result | tostring | .[0:200])' \
+              "$RUNNER_TEMP/bot/raw.json" 2>/dev/null | tr -cd '[:print:]\n' || true
+            exit 1
+          }
+          jq -c '.structured_output // {}' "$RUNNER_TEMP/bot/raw.json" > "$RUNNER_TEMP/bot/answer.json"
       - id: answer
         if: steps.gather.outputs.model == 'true'
         run: |
