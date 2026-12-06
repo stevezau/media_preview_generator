@@ -173,36 +173,56 @@ def test_triage_serializes_label_moves_per_job_not_per_workflow():
     workflow = _load("triage.yml")
 
     assert "concurrency" not in workflow
-    for name in ("apply", "comment", "closed"):
+    for name in ("apply", "closed"):
         concurrency = workflow["jobs"][name]["concurrency"]
         assert "github.event_name" in concurrency["group"], name
         assert "github.event.issue.number" in concurrency["group"], name
         assert concurrency["cancel-in-progress"] is False
+    comment = workflow["jobs"]["comment"]["concurrency"]
+    assert comment["group"] == "triage-comment-${{ github.event.issue.number }}"
+    assert comment["cancel-in-progress"] is False
 
 
-def test_apply_and_comment_can_overlap_so_apply_checks_for_the_authors_reply_itself():
-    # Their groups differ (the event name is in the key) and classify runs for minutes, so a reporter's comment can
-    # land first. The script must then see it rather than add `waiting response` over details already given.
+def test_labels_are_recomputed_from_state_so_a_cancelled_run_cannot_strand_one():
+    # GitHub keeps one pending run per group and cancels older pending ones. That is safe only because every
+    # comment run reads the whole history and sets both labels from it, and because `apply` checks for an answer.
     script = (ROOT / "scripts" / "issue_bot.py").read_text()
 
+    assert (
+        "plan_reconcile(" in script and "_comments(repo, number)" in script and "_waiting_since(repo, number)" in script
+    )
     assert "author_replied=not is_owner and _author_commented(repo, number)" in script
-    assert 'asking = "bug" in labels and bool(missing) and not author_replied' in script
+    assert "plan_comment" not in script
 
 
 COMMENT_GATE = _normalized(
     """
-    github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
-    (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
-    github.event.comment.user.type != 'Bot'
+    (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
+      github.event.comment.user.type != 'Bot') ||
+    (github.event_name == 'issues' && github.event.action == 'edited' && github.event.changes.body &&
+      github.event.issue.state == 'open' && github.event.sender.login == github.event.issue.user.login)
     """
 )
 
 
-def test_the_comment_job_runs_on_open_issues_and_on_ones_the_stale_job_closed():
-    job = _load("triage.yml")["jobs"]["comment"]
+def test_the_comment_job_runs_for_comments_and_for_the_authors_own_edits_only():
+    triage = _load("triage.yml")
+    job = triage["jobs"]["comment"]
 
+    assert "edited" in triage["on"]["issues"]["types"]
     assert _gate_is_exact(job, COMMENT_GATE)
     assert not _gate_is_exact({"if": job["if"] + " || true"}, COMMENT_GATE)
+    assert not _gate_is_exact(
+        {"if": job["if"].replace("github.event.sender.login == github.event.issue.user.login", "true")}, COMMENT_GATE
+    )
+
+
+def test_stale_leaves_alone_issues_someone_has_answered():
+    stale = _load("stale.yml")["jobs"]["stale"]
+    action = next(step for step in stale["steps"] if "actions/stale@" in str(step.get("uses", "")))["with"]
+
+    assert action["exempt-issue-labels"] == "needs reply"
 
 
 def _gather_script() -> str:
@@ -218,15 +238,23 @@ def test_the_rate_limits_are_in_the_gather_step():
     assert "elif" in script and "No model." in script
 
 
-def test_both_model_calls_load_no_settings_and_run_in_an_empty_directory():
+def test_the_model_call_loads_no_settings_and_runs_in_an_empty_directory():
     classify = _load("triage.yml")["jobs"]["classify"]
     steps = [step for step in classify["steps"] if _runs_claude({"steps": [step]})]
 
-    assert len(steps) == 2
-    for step in steps:
-        assert '--setting-sources ""' in step["run"]
-        assert 'cd "$(mktemp -d)"' in step["run"]
-        assert step["run"].index('cd "$(mktemp -d)"') < step["run"].index("--setting-sources")
+    assert len(steps) == 1, "one structured call; its words never reach GitHub"
+    (step,) = steps
+    assert '--setting-sources ""' in step["run"]
+    assert 'cd "$(mktemp -d)"' in step["run"]
+    assert step["run"].index('cd "$(mktemp -d)"') < step["run"].index("--setting-sources")
+    assert "--json-schema" in step["run"]
+
+
+def test_no_model_text_is_forwarded_except_as_the_structured_answer():
+    classify = _load("triage.yml")["jobs"]["classify"]
+    answer = next(step for step in classify["steps"] if step.get("id") == "answer")
+
+    assert "answer.json" in answer["run"]
 
 
 def test_the_model_job_checks_out_without_keeping_credentials():

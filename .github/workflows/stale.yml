@@ -1,8 +1,9 @@
 name: Stale
 
 # Closes issues where the bot asked the author for details and nobody answered: a nudge after 14 days, closed 7
-# days later. Only `waiting response` issues are touched; the author's reply removes that label
-# (scripts/issue_bot.py). No model runs here.
+# days later. Only `waiting response` issues are touched, and not those that also carry `needs reply`, which means
+# someone has written since. The author's reply removes `waiting response` (scripts/issue_bot.py). No model runs
+# here.
 #
 # actions/stale keeps its progress in the Actions cache and would need `actions: write` plus the cache service in
 # the egress list. Neither is granted: only `waiting response` issues are scanned (a handful, well under the
@@ -36,6 +37,7 @@ jobs:
         with:
           repo-token: ${{ steps.bot.outputs.token }}
           only-labels: waiting response
+          exempt-issue-labels: needs reply
           days-before-issue-stale: 14
           days-before-issue-close: 7
           days-before-pr-stale: -1

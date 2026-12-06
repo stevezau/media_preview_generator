@@ -1,17 +1,18 @@
 name: Triage
 
-# The issue bot. Every write comes from scripts/issue_bot.py: allow-listed labels, duplicate numbers that exist,
-# and a reply that passed its filter (short, links only to this repo and its docs, no mentions, code blocks,
-# commands, HTML or token-like strings). Fixed text replaces a reply that fails.
+# The issue bot. No word from the model reaches GitHub. Every write comes from scripts/issue_bot.py, which takes
+# the model's structured choices (kind, topics, issue numbers, file paths, docs pages, missing details), checks
+# each against a known set, drops what fails, and writes the reply from fixed sentences.
 #
-# - A new issue: two calls to the Claude Code CLI, each with NO tools (`--tools=`), so the model can't read files,
-#   run commands or reach the network, and the job holds nothing it could reveal. The first classifies the issue
-#   and names repo files to read; scripts/issue_context.py reads them (tracked public files only) for the second,
-#   which writes the reply. The owner's issues get labels only. Past 2 issues from one account or 15 from
-#   non-owners in a day, no model runs at all. The CLI installs from a lockfile, in a step without the secret.
-# - A comment: no model. Someone other than the owner adds `needs reply`; the owner's comment clears it. The
-#   issue author's comment also clears `waiting response`.
-#   `.github/workflows/stale.yml` closes issues left in `waiting response`.
+# - A new issue: one call to the Claude Code CLI with NO tools (`--tools=`), so the model can't read files, run
+#   commands or reach the network, and the job holds nothing it could reveal. A linked issue must be one the owner
+#   wrote or commented on. The owner's issues get labels only. Past 2 issues from one account or 15 from
+#   non-owners in a day, no model runs at all. The CLI installs from a lockfile whose integrity hashes are the
+#   defence against a changed package.
+# - A comment, or the author editing the issue: no model. The script recomputes `needs reply` (the last person to
+#   write isn't the owner) and `waiting response` (the bot asked the author for details, and the author hasn't
+#   answered since) from the issue's comments and label history, never from the event, so a cancelled run can't
+#   leave a label behind. `.github/workflows/stale.yml` closes issues left in `waiting response`.
 # - A closed issue: no model. `needs reply` comes off, since the comment job skips closed issues, except those
 #   the stale job closed: a late reply there gets `needs reply` (the issue stays closed).
 #
@@ -20,7 +21,7 @@ name: Triage
 
 on:
   issues:
-    types: [opened, closed]
+    types: [opened, edited, closed]
   issue_comment: # zizmor: ignore[dangerous-triggers] no model on comments; runs only the default branch script, writes labels from a fixed list
     types: [created]
   workflow_dispatch:
@@ -95,13 +96,11 @@ jobs:
             echo "model=true" >> "$GITHUB_OUTPUT"
           elif [ "$by_author" -le 2 ] && [ "$by_anyone" -le 15 ]; then
             echo "model=true" >> "$GITHUB_OUTPUT"
-            echo "reply=true" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::Rate limit: $by_author issues from this account, $by_anyone from non-owners in 24h. No model."
           fi
-          python3 scripts/issue_context.py first "$RUNNER_TEMP/bot/issue.txt" "$RUNNER_TEMP/bot/others.txt" > "$RUNNER_TEMP/bot/first.txt"
-          python3 scripts/issue_context.py schema first > "$RUNNER_TEMP/bot/first.schema"
-          python3 scripts/issue_context.py schema second > "$RUNNER_TEMP/bot/second.schema"
+          python3 scripts/issue_context.py prompt "$RUNNER_TEMP/bot/issue.txt" "$RUNNER_TEMP/bot/others.txt" > "$RUNNER_TEMP/bot/prompt.txt"
+          python3 scripts/issue_context.py schema > "$RUNNER_TEMP/bot/answer.schema"
       - name: Install the Claude Code CLI (no secret in this step)
         if: steps.gather.outputs.model == 'true'
         # The lockfile pins every package by integrity hash, and that hash is the defence: npm refuses a package
@@ -113,7 +112,7 @@ jobs:
           npm ci --prefix .github/issue-bot --ignore-scripts --no-audit --no-fund
           node .github/issue-bot/node_modules/@anthropic-ai/claude-code/install.cjs
           .github/issue-bot/node_modules/.bin/claude --version
-      - name: Classify and pick files (no tools)
+      - name: Classify the issue (no tools)
         if: steps.gather.outputs.model == 'true'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -123,29 +122,16 @@ jobs:
           # An empty working directory, so no project settings, hooks or CLAUDE.md load.
           cd "$(mktemp -d)"
           "$GITHUB_WORKSPACE/.github/issue-bot/node_modules/.bin/claude" -p --model sonnet --max-turns 3 --tools= --strict-mcp-config --setting-sources "" \
-            --no-session-persistence --output-format json --json-schema "$(cat "$RUNNER_TEMP/bot/first.schema")" \
-            < "$RUNNER_TEMP/bot/first.txt" | jq -c '.structured_output // {}' > "$RUNNER_TEMP/bot/first.json"
-      - name: Write the reply (no tools)
-        if: steps.gather.outputs.reply == 'true'
-        env:
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
-        run: |
-          set -euo pipefail
-          python3 scripts/issue_context.py second "$RUNNER_TEMP/bot/issue.txt" "$RUNNER_TEMP/bot/first.json" > "$RUNNER_TEMP/bot/second.txt"
-          cd "$(mktemp -d)"
-          "$GITHUB_WORKSPACE/.github/issue-bot/node_modules/.bin/claude" -p --model sonnet --max-turns 3 --tools= --strict-mcp-config --setting-sources "" \
-            --no-session-persistence --output-format json --json-schema "$(cat "$RUNNER_TEMP/bot/second.schema")" \
-            < "$RUNNER_TEMP/bot/second.txt" | jq -c '.structured_output // {}' > "$RUNNER_TEMP/bot/second.json"
+            --no-session-persistence --output-format json --json-schema "$(cat "$RUNNER_TEMP/bot/answer.schema")" \
+            < "$RUNNER_TEMP/bot/prompt.txt" | jq -c '.structured_output // {}' > "$RUNNER_TEMP/bot/answer.json"
       - id: answer
         if: steps.gather.outputs.model == 'true'
         run: |
           set -euo pipefail
-          [ -s "$RUNNER_TEMP/bot/second.json" ] || echo '{}' > "$RUNNER_TEMP/bot/second.json"
-          # The reply is untrusted text: a random delimiter keeps it from ending the value early.
+          [ -s "$RUNNER_TEMP/bot/answer.json" ] || echo '{}' > "$RUNNER_TEMP/bot/answer.json"
+          # The answer is untrusted text: a random delimiter keeps it from ending the value early.
           delim="EOF_$(openssl rand -hex 16)"
-          { echo "result<<$delim"; jq -c -s '.[0] + .[1]' "$RUNNER_TEMP/bot/first.json" "$RUNNER_TEMP/bot/second.json"; echo "$delim"; } \
-            >> "$GITHUB_OUTPUT"
+          { echo "result<<$delim"; jq -c . "$RUNNER_TEMP/bot/answer.json"; echo "$delim"; } >> "$GITHUB_OUTPUT"
 
   apply:
     needs: classify
@@ -196,14 +182,17 @@ jobs:
 
   comment:
     if: >-
-      github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
-      (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
-      github.event.comment.user.type != 'Bot'
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+        (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
+        github.event.comment.user.type != 'Bot') ||
+      (github.event_name == 'issues' && github.event.action == 'edited' && github.event.changes.body &&
+        github.event.issue.state == 'open' && github.event.sender.login == github.event.issue.user.login)
     runs-on: ubuntu-latest
-    # One run per event kind and issue at a time, so label moves land in order; a queued run reads the labels
-    # afresh. At job level, so a skipped run (a bot's comment) never takes the pending slot of a real one.
+    # One run per issue at a time. Each run recomputes the labels from the issue's current state, so a pending run
+    # that GitHub cancels in favour of a newer one loses nothing. At job level, so a skipped run (a bot's comment)
+    # never takes the pending slot of a real one.
     concurrency:
-      group: triage-${{ github.event_name }}-${{ github.event.issue.number || inputs.issue }}
+      group: triage-comment-${{ github.event.issue.number }}
       cancel-in-progress: false
     timeout-minutes: 3
     permissions:
@@ -230,9 +219,9 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number }}
-          AUTHOR_ASSOCIATION: ${{ github.event.comment.author_association }}
           ISSUE_AUTHOR: ${{ github.event.issue.user.login }}
-          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          # An edit leaves no later trace, so only the edit event itself says the author changed the issue.
+          AUTHOR_EDITED: ${{ github.event_name == 'issues' }}
         run: python3 scripts/issue_bot.py comment
 
   closed:
