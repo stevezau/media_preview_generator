@@ -44,6 +44,7 @@ def _asset(tag: str, version: str, **overrides: object) -> dict:
     asset = {
         "name": name,
         "state": "uploaded",
+        "uploader": {"login": "github-actions[bot]"},
         "digest": "sha256:" + hashlib.sha256(_zip_bytes(version)).hexdigest(),
         "browser_download_url": f"{DOWNLOAD}/{tag}/{name}",
     }
@@ -57,6 +58,7 @@ def _release(tag_version: str, abis: tuple[str, ...] = ("10.11", "12.0"), **over
     release = {
         "tag_name": tag,
         "draft": False,
+        "author": {"login": "github-actions[bot]"},
         "published_at": PUBLISHED,
         "assets": [_asset(tag, f"{abi}.{build}") for abi in abis],
     }
@@ -185,6 +187,74 @@ class TestMetadataFromTheNewestReleaseTag:
             build_manifest([_release("10.11.0.4", abis=())], downloads, templates)
 
         assert templates.requested == []
+
+
+class TestReleaseAuthor:
+    @pytest.mark.parametrize("login", ["stevezau", "github-actions[bot]"])
+    def test_the_owner_and_the_actions_bot_may_create_a_release(self, downloads, templates, login) -> None:
+        manifest = build_manifest([_release("10.11.0.4", author={"login": login})], downloads, templates)
+
+        assert _versions(manifest) == ["12.0.0.4", "10.11.0.4"]
+
+    @pytest.mark.parametrize("author", [{"login": "someone-else"}, {"login": "stevezau-fork"}, {}, None])
+    def test_a_release_from_any_other_account_is_left_out(self, downloads, templates, author, capsys) -> None:
+        stranger = _release("10.11.0.9", author=author)
+
+        manifest = build_manifest([stranger, _release("10.11.0.4")], downloads, templates)
+
+        assert _versions(manifest) == ["12.0.0.4", "10.11.0.4"]
+        assert all("/plugin-v10.11.0.9/" not in url for url in downloads.fetched)
+        assert templates.requested == ["plugin-v10.11.0.4"]
+        assert "plugin-v10.11.0.9 was not created by" in capsys.readouterr().err
+
+    def test_a_release_with_no_author_field_is_left_out(self, downloads, templates) -> None:
+        anonymous = _release("10.11.0.9")
+        del anonymous["author"]
+
+        with pytest.raises(ManifestError, match="no versions"):
+            build_manifest([anonymous], downloads, templates)
+
+    def test_a_required_release_from_another_account_raises_before_any_download(self, downloads, templates) -> None:
+        release = _release("10.11.0.4", author={"login": "someone-else"})
+
+        with pytest.raises(ManifestError, match="was not created by"):
+            build_manifest([release], downloads, templates, require_tag="plugin-v10.11.0.4")
+
+        assert downloads.fetched == []
+
+
+class TestAssetUploader:
+    @pytest.mark.parametrize("uploader", [{"login": "someone-else"}, {}, None])
+    def test_a_zip_uploaded_by_another_account_is_left_out_with_a_log_line(
+        self, downloads, templates, uploader, capsys
+    ) -> None:
+        release = _release("10.11.0.4")
+        release["assets"][1]["uploader"] = uploader  # the 12.0 zip was replaced
+
+        manifest = build_manifest([release], downloads, templates)
+
+        assert _versions(manifest) == ["10.11.0.4"]
+        assert all("12.0.0.4" not in url for url in downloads.fetched)
+        assert "media-preview-bridge_12.0.0.4.zip was not uploaded by" in capsys.readouterr().err
+
+    def test_an_asset_with_no_uploader_field_is_left_out(self, downloads, templates) -> None:
+        release = _release("10.11.0.4")
+        del release["assets"][0]["uploader"]
+
+        assert _versions(build_manifest([release], downloads, templates)) == ["12.0.0.4"]
+
+    def test_the_owner_may_upload_a_zip(self, downloads, templates) -> None:
+        release = _release("10.11.0.4")
+        release["assets"][0]["uploader"] = {"login": "stevezau"}
+
+        assert _versions(build_manifest([release], downloads, templates)) == ["12.0.0.4", "10.11.0.4"]
+
+    def test_a_required_zip_from_another_account_raises(self, downloads, templates) -> None:
+        release = _release("10.11.0.4")
+        release["assets"][0]["uploader"] = {"login": "someone-else"}
+
+        with pytest.raises(ManifestError, match="has no uploaded media-preview-bridge_10.11.0.4.zip"):
+            build_manifest([release], downloads, templates, require_tag="plugin-v10.11.0.4")
 
 
 class TestIgnoredReleases:
@@ -428,6 +498,7 @@ class TestPluginReleaseContract:
         release = {
             "tag_name": tag,
             "draft": False,
+            "author": {"login": "github-actions[bot]"},
             "published_at": PUBLISHED,
             "assets": [_asset(tag, row_versions[abi]) for abi in sorted(workflow_abis)],
         }

@@ -55,6 +55,9 @@ MD5_HEX = re.compile(r"[0-9A-F]{32}")
 # Asset-name ABI prefix -> the manifest's targetAbi. Jellyfin only offers a version whose targetAbi is <= the
 # server's version, so 10.11 servers get the 10.11 build and 12.0 servers the 12.0 one.
 ABIS = {"10.11": "10.11.0.0", "12.0": "12.0.0.0"}
+# Only releases created, and zips uploaded, by the owner or the workflow's own token reach users' manifest. A release
+# or asset from any other account (another token, a replaced file) is never listed.
+TRUSTED_LOGINS = frozenset({"stevezau", "github-actions[bot]"})
 ENTRY_FIELDS = ("version", "changelog", "targetAbi", "sourceUrl", "checksum", "timestamp")
 HTTP_ATTEMPTS = 3
 USER_AGENT = "media-preview-generator-jellyfin-manifest"
@@ -67,6 +70,14 @@ class ManifestError(Exception):
 def _warn(message: str) -> None:
     # stderr keeps `--out -` output clean; the Actions runner reads workflow commands from both streams.
     print(f"::warning::{message}", file=sys.stderr)
+
+
+def _trusted_release(release: dict) -> bool:
+    return (release.get("author") or {}).get("login") in TRUSTED_LOGINS
+
+
+def _trusted_asset(asset: dict) -> bool:
+    return (asset.get("uploader") or {}).get("login") in TRUSTED_LOGINS
 
 
 def _version_key(version: str) -> tuple[int, ...]:
@@ -131,13 +142,16 @@ def _release_entries(release: dict, fetch_bytes: Callable[[str], bytes], require
         version = f"{abi}.{build}"
         name = f"media-preview-bridge_{version}.zip"
         asset = assets.get(name)
-        if required and (asset is None or asset.get("state") != "uploaded"):
+        if required and (asset is None or asset.get("state") != "uploaded" or not _trusted_asset(asset)):
             present = sorted(f"{other} ({assets[other].get('state')})" for other in map(str, assets))
             raise ManifestError(f"required release {tag} has no uploaded {name}; its assets: {present or 'none'}")
         if asset is None:
             continue  # releases before 12.0 support carry only the 10.11 zip
         if asset.get("state") != "uploaded":
             _warn(f"{tag}: {asset['name']} is {asset.get('state')!r}, not uploaded yet; left out of this deploy.")
+            continue
+        if not _trusted_asset(asset):
+            _warn(f"{tag}: {asset['name']} was not uploaded by {sorted(TRUSTED_LOGINS)}; left out of the manifest.")
             continue
         data = _verified_bytes(asset, fetch_bytes)
         entries.append(
@@ -184,6 +198,8 @@ def _check_required_release(releases: list[dict], tag: str) -> None:
         raise ManifestError(f"required release {tag} is not among the releases")
     if any(release.get("draft") for release in matching):
         raise ManifestError(f"required release {tag} is a draft")
+    if not all(_trusted_release(release) for release in matching):
+        raise ManifestError(f"required release {tag} was not created by {sorted(TRUSTED_LOGINS)}")
 
 
 def build_manifest(
@@ -214,6 +230,9 @@ def build_manifest(
     listed_tags = []
     for release in releases:
         if release.get("draft") or not PLUGIN_TAG.fullmatch(release.get("tag_name") or ""):
+            continue
+        if not _trusted_release(release):
+            _warn(f"{release['tag_name']} was not created by {sorted(TRUSTED_LOGINS)}; left out of the manifest.")
             continue
         entries = _release_entries(release, fetch_bytes, required=release["tag_name"] == require_tag)
         if entries:
