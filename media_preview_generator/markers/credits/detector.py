@@ -549,7 +549,8 @@ def _read_on(
 def _from_cards_before(
     sections: list[Section], read: Callable[[float], list[str]], titles: frozenset[str]
 ) -> list[Section]:
-    """``sections`` with each starting at the cards that open it when they show right before it, with only frames
+    """``sections`` with each (mid-credits and after-credits ones too) starting at the cards that open it when they show
+    right before it, with only frames
     without words between: the file's own title card (Sons of Anarchy: its logo, black, then the cast) or a card that
     opens credits (:func:`_opens_credits`: "WRITTEN & DIRECTED BY", a cast heading). Read every ``TITLE_BEFORE_STEP_S``
     back for ``TITLE_BEFORE_READS`` reads, after the section before it, stopping at a frame with other words; the
@@ -573,15 +574,16 @@ def _from_cards_before(
 
 def _opens_credits(lines: list[str]) -> bool:
     """Whether a card is one credits open with: a role over a name, a role read as "... by" ("WRITTEN & DIRECTED BY
-    MIKE MILLS", "WRITTEN BY" over a name too faint to read), a staff or cast heading in Japanese, Chinese or Korean,
-    billing, characters beside their actors, or a roll of names. A role word alone ("DIRECTOR") is a door's sign as
+    MIKE MILLS", "WRITTEN BY" over a name too faint to read), a staff card in Japanese, Chinese or Korean
+    (:func:`credit_words.cjk_staff_card`), billing, characters beside their actors, or a roll of names. A role word alone ("DIRECTOR") is a door's sign as
     often."""
     if _is_story(lines):
         return False
     roles = credit_words.roles_in(lines)
     return (
         credit_words.role_then_name(lines)
-        or any(role.endswith(" by") or role in credit_words.CJK_ROLE_WORDS for role in roles)
+        or any(role.endswith(" by") for role in roles)
+        or credit_words.cjk_staff_card(lines)
         or cards.is_billing(lines)
         or credit_words.is_cast_list(lines)
         or cards.is_roll(lines)

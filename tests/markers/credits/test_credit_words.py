@@ -415,3 +415,22 @@ def test_a_roll_of_names_in_japanese_is_a_roll() -> None:
 
 def test_a_sentence_in_japanese_is_no_name() -> None:
     assert credit_words.cjk_name_lines(["夕焼けの街で君を待っていたんだよ。", "そうだね、行こう"]) == 0
+
+
+@pytest.mark.parametrize("line", ["撮影を始めよう", "ご協力ありがとう", "背景を見て", "导演来了"])
+def test_a_subtitle_holding_a_role_word_is_no_staff_card(line: str) -> None:
+    assert not credit_words.cjk_staff_card([line])
+    assert not credit_words.cjk_staff_card([line, "そうだね"])
+
+
+def test_a_staff_card_in_japanese_is_one() -> None:
+    assert credit_words.cjk_staff_card(["脚本岡田邦彦", "コンテ今泉賢一", "演出貝谷言成"])
+    assert credit_words.cjk_staff_card(["キヤスト", "坂本太郎", "杉田智和"])
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [["Two Weeks Earlier", "NEW YORK CITY", "BROOKLYN NY"], ["Three Years Later", "LONDON ENGLAND", "LOS ANGELES"]],
+)
+def test_a_time_caption_over_places_is_no_cast_list(lines: list[str]) -> None:
+    assert not credit_words.is_cast_list(lines)

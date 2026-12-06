@@ -171,6 +171,22 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+def cjk_staff_card(lines: Sequence[str]) -> bool:
+    """Whether a card in Japanese, Chinese or Korean is a staff or cast card: two different roles on it, or a line
+    starting with a role on a card of ``CJK_CARD_LINES`` lines or more. These roles are everyday words too ("撮影を始めよう",
+    "ご協力ありがとう"): a subtitle holds one on a line or two."""
+    roles = [role for role in roles_in(lines) if role in CJK_ROLE_WORDS]
+    if len(roles) >= 2:
+        return True
+    starts = (
+        line.strip().translate(_FULL_KANA).startswith(role.translate(_FULL_KANA)) for line in lines for role in roles
+    )
+    return len(lines) >= CJK_CARD_LINES and any(starts)
+
+
+CJK_CARD_LINES = 3
+
+
 def has_role(lines: Sequence[str]) -> bool:
     """Whether a card's lines hold a credit role (a word of 6 or more letters may have one letter misread)."""
     return bool(roles_in(lines))
@@ -234,9 +250,10 @@ def is_cast_list(lines: Sequence[str]) -> bool:
 
 
 # A cast list sets its parts in mixed case beside the actors in capitals ("Coach Tucker" over "GREG COLLINS",
-# "Newscasters" over three names): at least PART_ACTORS actors, a part for every PART_MAX_ACTORS of them (a roll of
-# names whose first line ran a character into its actor has one), and at most one line that is neither.
-PART_ACTORS = 2
+# "Newscasters" over three names): two parts or PART_ACTORS actors (a caption's "Two Weeks Earlier" over "NEW YORK CITY"
+# and "BROOKLYN NY" has one part and two lines in capitals), a part for every PART_MAX_ACTORS actors (a roll of names
+# whose first line ran a character into its actor has one), and at most one line that is neither.
+PART_ACTORS = 3
 PART_MAX_ACTORS = 4
 PART_MAX_WORDS = 4
 
@@ -258,7 +275,8 @@ def _parts_beside_actors(lines: Sequence[str]) -> bool:
     ]
     others = len(lines) - len(actors) - len(parts)
     return (
-        len(actors) >= PART_ACTORS
+        len(actors) >= 2
+        and (len(parts) >= 2 or len(actors) >= PART_ACTORS)
         and bool(parts)
         and len(parts) * PART_MAX_ACTORS >= len(actors)
         and others <= 1
