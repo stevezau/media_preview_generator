@@ -77,7 +77,9 @@ if TYPE_CHECKING:
 # Version 12 reads the end of each episode of a file holding several (:func:`decide.episode_parts`). It also covers
 # the reader changes made at version 11 without a bump: credit cards in more languages and between bullets, a roll
 # followed past where the 320x180 decode lost it, a start at the file's own title card. Every file is read once more.
-CREDITS_TEXT_VERSION = 12
+# Version 13 reads a long double episode's edges every 2 s, and keeps a roll found only as a short run at the file's
+# end only where its words prove credits; every file is read once more.
+CREDITS_TEXT_VERSION = 13
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
@@ -690,6 +692,10 @@ def _proven_server_sections(
                 # A part going on from the answer's section needs only to look like its cards (a cast list of names
                 # beside characters holds no role); one standing alone needs the words' proof, or two cards of
                 # characters beside their actors.
+                # An edge is proven only by a card holding a role: a staff card holds one, and signs mid-story read as
+                # cards and as billing.
+                if is_edge and proof.first_credit_s is None:
+                    continue
                 if not (
                     proof.proven
                     or _cast_cards(picks, read) >= SECTION_CREDIT_CARDS
