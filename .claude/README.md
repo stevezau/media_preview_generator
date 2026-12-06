@@ -74,9 +74,12 @@ Each agent uses the cheapest model that does its job well.
   scrubbed from what it runs. `tests/test_ai_workflow_policy.py` fails CI if a workflow gives Claude tools on a
   stranger's text.
 - Every bot job can reach only GitHub, Anthropic and the package registries it needs.
-- `dev` is owner-only: a ruleset blocks every update to it except the owner's, pull request merges included. A
-  hijacked `@claude` therefore can't merge into `dev`, and the `:dev` image that users pull can't be published from
-  anyone else's push.
-- Still open: plain-English misdirection in a reply (every reply says it's an automatic first look).
+- Rulesets: only the owner updates `dev` and `main` (pull request merges included) and only the owner creates or
+  moves tags. CI publishes images, plugin releases and the docs site only for the owner's own push, and an
+  `owner-pushes-only` job fails loudly on anyone else's. `tests/test_workflow_policy.py` pins both.
+- The Jellyfin plugin manifest lists only release files uploaded by the owner or by CI.
+- Still open: plain-English misdirection in a reply (every reply says it's an automatic first look), and a
+  hijacked `@claude` run could still add or replace a file on an existing GitHub release. The manifest ignores
+  such files, but a person downloading from the release page would not know.
 
 Contributing with your own AI tools? See [AI_POLICY.md](../AI_POLICY.md).
