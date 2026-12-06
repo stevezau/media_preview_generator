@@ -150,6 +150,15 @@ def test_the_reader_reads_each_box_of_each_plane_and_leaves_out_unsure_ones():
     assert detector.images[0].shape == (180, 320, 3)
 
 
+def test_a_frame_full_of_lines_reads_only_its_first_lines(monkeypatch):
+    # A wall of 550 names took the CPU helper past its request timeout; the first lines judge the card as well.
+    monkeypatch.setattr(textrec, "MAX_LINES", 3)
+    quads = np.array([quad(10, 10 + 20 * row, 200, 25 + 20 * row) for row in range(8)])
+    reader = textrec.TextReader(FakeDetector(quads), FakeRecSession())
+
+    assert len(reader.read(np.zeros((1, 180, 320), np.uint8))[0]) == 3
+
+
 class FakeScriptSession(FakeRecSession):
     """A script model: every line reads as ``text`` at ``confidence``; counts the lines it is asked."""
 

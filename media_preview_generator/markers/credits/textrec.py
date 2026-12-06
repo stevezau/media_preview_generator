@@ -42,6 +42,10 @@ SCRIPT_MODELS: dict[str, tuple[int, str]] = {
     "korean_PP-OCRv5_rec_mobile.onnx": (13_488_748, "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b"),
 }
 SCRIPT_MIN_CONFIDENCE = 0.8
+# A frame's first lines in reading order are all a card read keeps. A wall of backer names holds 550 lines, and reading
+# each one (twice more when the script models are asked) takes the CPU helper its whole request timeout; the card rules
+# judge a frame by the share of its lines that are names or prose, which 60 lines decide as well as 550.
+MAX_LINES = 60
 # Han, kana and Hangul.
 SCRIPT_CHARS = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
 
@@ -222,10 +226,11 @@ class TextReader:
         return ctc_decode(session.run(None, {name: tensor})[0][0], chars)
 
     def _lines(self, plane: np.ndarray) -> list[np.ndarray]:
-        """A (H, W) uint8 luma plane's boxed lines, cropped from it fed as three equal channels, top to bottom."""
+        """A (H, W) uint8 luma plane's first ``MAX_LINES`` boxed lines, cropped from it fed as three equal channels, top
+        to bottom."""
         image = np.stack([plane] * 3, axis=-1)
         quads = self._detector.boxes(image)
-        return [crop(image, quads[i]) for i in reading_order(quads)]
+        return [crop(image, quads[i]) for i in reading_order(quads)[:MAX_LINES]]
 
     def read(self, planes: np.ndarray) -> list[list[str]]:
         """Each plane's text, one entry per box the detection model finds, top to bottom, for (n, H, W) uint8 luma

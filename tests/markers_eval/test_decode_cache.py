@@ -266,11 +266,16 @@ def test_a_card_is_read_once_per_file_command_and_backend(tmp_path, monkeypatch,
                     {"download_format": "p010le"}):  # fmt: skip
         cache.read_text_at(str(media), **_read(**changed))
     assert len(decoder.reads) == 6
+    # Another reader (its line limit, say) reads the card again.
+    with monkeypatch.context() as patch:
+        patch.setattr(ct, "reader_digest", lambda: "another reader")
+        cache.read_text_at(str(media), **_read())
+    assert len(decoder.reads) == 7
     # Words read on another backend are another answer, and a frame's words are never a frame's rows.
     DecodeCache(tmp_path / "cache", digest="d", backend=lambda: "cpu").read_text_at(str(media), **_read())
     cache.decode_rows(str(media), **_kwargs(start_s=5692.0, length_s=1.0, keyframes_only=False, fps=1, scale=4))
-    assert (len(decoder.reads), len(decoder.decodes)) == (7, 1)
-    assert (cache.decoded, cache.reused) == (7, 0)
+    assert (len(decoder.reads), len(decoder.decodes)) == (8, 1)
+    assert (cache.decoded, cache.reused) == (8, 0)
 
 
 def test_the_real_read_gets_every_argument_it_was_asked_for(tmp_path, monkeypatch, media):
@@ -473,13 +478,14 @@ def test_a_rule_change_reruns_the_apps_detector_on_stored_decodes(tmp_path, monk
 def test_the_decode_digest_ignores_the_rule_and_follows_everything_else(tmp_path):
     patterns = ("markers/credits/*.py", "processing/hwaccel.py")
     for path in ("markers/credits/rule_j.py", "markers/credits/detector.py", "markers/credits/frames.py",
-                 "processing/hwaccel.py"):  # fmt: skip
+                 "markers/credits/textrec.py", "processing/hwaccel.py"):  # fmt: skip
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / path).write_text("A = 1\n")
-    before = ct.decode_digest(tmp_path, patterns)
-    for rule_file in ct.RULE_FILES:
+    before, reader = ct.decode_digest(tmp_path, patterns), ct.reader_digest(tmp_path)
+    for rule_file in (*ct.RULE_FILES, *ct.READER_FILES):
         (tmp_path / rule_file).write_text("A = 2\n")
     assert ct.decode_digest(tmp_path, patterns) == before
+    assert ct.reader_digest(tmp_path) != reader
     assert ct.detector_digest(tmp_path, patterns) != ct.detector_digest(tmp_path, patterns, leave_out=ct.RULE_FILES)
     for decode_file in ("markers/credits/frames.py", "processing/hwaccel.py"):
         (tmp_path / decode_file).write_text("A = 3\n")

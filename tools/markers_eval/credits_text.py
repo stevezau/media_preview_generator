@@ -90,6 +90,9 @@ RULE_FILES = (
     "markers/decide.py",
     "markers/credits/cards.py",
 )
+# The detector files that shape only what a card read returns (which lines a frame's words come from), never a decode's
+# rows: :func:`decode_digest` leaves them out and :func:`reader_digest` keys the card reads.
+READER_FILES = ("markers/credits/textrec.py",)
 SHEET_TIMEOUT_S = 300
 # Q5: every answer that moves by more than this against an earlier run is frame-checked.
 CHANGED_BY_S = 10.0
@@ -149,7 +152,7 @@ def detector_digest(
 
 def decode_digest(root: Path = PACKAGE_ROOT, patterns: Sequence[str] = DETECTOR_SOURCES) -> str:
     """A digest of the code that turns an ffmpeg command into rows, part of every cached decode's key
-    (:class:`decode_cache.DecodeCache`): the detector's sources bar :data:`RULE_FILES`.
+    (:class:`decode_cache.DecodeCache`): the detector's sources bar :data:`RULE_FILES` and :data:`READER_FILES`.
 
     The text detection model needs no digest of its own: ``textdet`` refuses a model whose SHA-256 isn't the one it
     pins, and the pin is in these files.
@@ -161,7 +164,19 @@ def decode_digest(root: Path = PACKAGE_ROOT, patterns: Sequence[str] = DETECTOR_
     Returns:
         16 hex characters.
     """
-    return detector_digest(root, patterns, leave_out=RULE_FILES)
+    return detector_digest(root, patterns, leave_out=(*RULE_FILES, *READER_FILES))
+
+
+def reader_digest(root: Path = PACKAGE_ROOT) -> str:
+    """A digest of :data:`READER_FILES`, part of every cached card read's key next to :func:`decode_digest`.
+
+    Args:
+        root: The ``media_preview_generator`` package folder.
+
+    Returns:
+        16 hex characters.
+    """
+    return detector_digest(root, READER_FILES)
 
 
 @dataclass
