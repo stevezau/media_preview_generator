@@ -81,7 +81,7 @@ def test_section_text_without_improvement_is_just_the_line(world):
 
     (section,) = _card()["sections"]
 
-    assert section["text"] == "2,000 audio tracks were analyzed by an earlier version of loudness analysis."
+    assert section["text"] == "2,000 audio tracks were analysed by an earlier version of loudness analysis."
 
 
 def test_card_goes_away_after_keep_and_after_redo(world, auth_headers):

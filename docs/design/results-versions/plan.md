@@ -19,7 +19,7 @@
 - Settings schema 24 to 25. `upgrade._CURRENT_SCHEMA_VERSION` = 25. The migration returns no notes, so no "Settings migrated" card appears for it.
 - Normal runs never redo for a version reason. Only `redo_older` jobs and forced runs redo. Cheap Intro & Credits re-checks (server markers `READER_VERSION`, online `PARSER_VERSION`, `CHAPTER_RULES_VERSION`, `DECIDE_RULES_VERSION`) stay automatic.
 - Never touch: locked Intro & Credits markers, Plex's own chapter images, Plex's own loudness analysis. Write only preview outputs.
-- Card copy: title "This update improves results"; buttons "Redo them" and "Keep"; settings button "Redo". Lines: "{n:,} files were read by an earlier version of Intro & Credits." / "Previews made before {d MMM yyyy} use an earlier version." / "Chapter thumbnails made before {d MMM yyyy} use an earlier version." / "{n:,} audio tracks were analyzed by an earlier version of loudness analysis." Errors read `Couldn't <verb> <thing>: <reason>`.
+- Card copy: title "This update improves results"; buttons "Redo them" and "Keep"; settings button "Redo". Lines: "{n:,} files were read by an earlier version of Intro & Credits." / "Previews made before {d MMM yyyy} use an earlier version." / "Chapter thumbnails made before {d MMM yyyy} use an earlier version." / "{n:,} audio tracks were analysed by an earlier version of loudness analysis." Errors read `Couldn't <verb> <thing>: <reason>`.
 - All user-facing strings follow `.claude/rules/writing.md` (no dashes as punctuation, sentence case, glossary names, no history words, no padding). `python scripts/check_prose.py` must pass.
 - Job log lines keep their `LEVEL - ` prefix.
 - Architecture Review is required (settings schema, job runner, Plex-adjacent writes): Task 12.

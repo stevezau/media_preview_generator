@@ -121,8 +121,8 @@ def _line(key: str, label: str, count: int | None, since: datetime | None) -> st
         if not count:
             return ""
         if count == 1:
-            return "1 audio track was analyzed by an earlier version of loudness analysis."
-        return f"{count:,} audio tracks were analyzed by an earlier version of loudness analysis."
+            return "1 audio track was analysed by an earlier version of loudness analysis."
+        return f"{count:,} audio tracks were analysed by an earlier version of loudness analysis."
     if since is None:
         return ""
     return f"{label} made before {_date(since)} use an earlier version."

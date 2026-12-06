@@ -56,7 +56,7 @@ LINES = {
     "previews": "Previews made before 7 Dec 2026 use an earlier version.",
     "chapter_thumbnails": "Chapter thumbnails made before 7 Dec 2026 use an earlier version.",
     "intro_credits": "4,812 files were read by an earlier version of Intro & Credits.",
-    "loudness": "2,000 audio tracks were analyzed by an earlier version of loudness analysis.",
+    "loudness": "2,000 audio tracks were analysed by an earlier version of loudness analysis.",
 }
 
 
