@@ -127,3 +127,6 @@ mid-way, Inspector Regenerate preview and Re-detect, worker nodes.
      `_detector_pending` asks again for a file decided by chapters alone. The Redo for season audio therefore has
      nothing left to redo for such files, and the offer's count understates the work. Credit text and the
      version-hold in `_answer_counts_as_current` are not involved.
+   - Fixed in b5dee7a4: a season-audio run by an earlier version over the same season files counts as current until a
+     redo (`season_audio_due`). `tests/markers/audio/test_season.py::...::test_either_version_bumped_alone_makes_the_answer_due`
+     now asserts a normal run isn't due after a bump; it fails on the code before the fix and passes after.
