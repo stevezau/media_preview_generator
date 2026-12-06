@@ -160,10 +160,12 @@ SERVER_PART_MIN_S = 5.0
 SERVER_SECTION_STEP_S = 3.0
 SERVER_SECTION_MAX_READS = 20
 # An episode's edge in a file holding several (:func:`decide.part_edges_ms`) is read every this many seconds, at most
-# EDGE_MAX_READS times (a read takes about 1 s, inside SERVER_SECTIONS_TIMEOUT_S): no server says where in it the staff
-# cards are, and each shows for 2 to 4 s.
+# EDGE_MAX_READS times: no server says where in it the staff cards are, and each shows for 2 to 4 s. Its time limit is
+# EDGE_READ_S a read, never less than SERVER_SECTIONS_TIMEOUT_S (a read takes about 1 s): a long double episode's edge
+# (190 s for two 31-minute episodes) needs more reads than a short one's.
 EDGE_STEP_S = 2.0
-EDGE_MAX_READS = 50
+EDGE_MAX_READS = 150
+EDGE_READ_S = 1.5
 # A proven server section starts at its first credit card: the frames between the server's start and the first card
 # read are halved this many times to find it.
 SERVER_START_HALVINGS = 3
@@ -444,7 +446,10 @@ def find_credits(
         # Each edge has a time limit of its own, and one running out leaves the servers' sections read.
         for edge in edges_s:
             unread = checked.server_sections_unread
-            checked = dataclasses.replace(sections_of(checked, server_sections_s=[edge]), server_sections_unread=unread)
+            reads = min(EDGE_MAX_READS, (edge[1] - edge[0]) / EDGE_STEP_S)
+            limit_s = max(SERVER_SECTIONS_TIMEOUT_S, reads * EDGE_READ_S)
+            read_edge = sections_of(checked, server_sections_s=[edge], timeout_s=limit_s)
+            checked = dataclasses.replace(read_edge, server_sections_unread=unread)
         return checked
 
     # Right before its credits, a show's logo card is the ending's as much as a film's title card is.
@@ -572,6 +577,7 @@ def _with_server_sections(
     earliest_start_s: float | None,
     titles: frozenset[str] = frozenset(),
     edges_s: Sequence[tuple[float, float]] = (),
+    timeout_s: float = SERVER_SECTIONS_TIMEOUT_S,
 ) -> CreditsTextResult:
     """``found`` with the servers' credits sections its words prove (:func:`_proven_server_sections`). A read that fails
     the way the sections' reading may (a file no decoder reads) leaves ``found`` as it was, flagged
@@ -580,7 +586,8 @@ def _with_server_sections(
         return found
     try:
         return _proven_server_sections(path, found, server_sections_s, decode=decode, read_text=read_text, show=show,
-                                       earliest_start_s=earliest_start_s, titles=titles, edges_s=edges_s)  # fmt: skip
+                                       earliest_start_s=earliest_start_s, titles=titles, edges_s=edges_s,
+                                       timeout_s=timeout_s)  # fmt: skip
     except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
         raise
     except frames.FrameDecodeError as exc:
@@ -600,6 +607,7 @@ def _proven_server_sections(
     earliest_start_s: float | None,
     titles: frozenset[str] = frozenset(),
     edges_s: Sequence[tuple[float, float]] = (),
+    timeout_s: float = SERVER_SECTIONS_TIMEOUT_S,
 ) -> CreditsTextResult:
     """Add the parts of the servers' credits sections that the answer's sections don't cover and whose words prove
     them credits.
@@ -613,7 +621,7 @@ def _proven_server_sections(
     answer section joins it when most of its frames are credit cards (a cast list of names beside characters holds no
     role). A part nothing proves keeps only the file's own title card (:func:`_title_card`). An episode's edge in
     ``edges_s`` is read every ``EDGE_STEP_S`` (at most ``EDGE_MAX_READS`` frames) before the earliest start too, and
-    ends a step past its last card. Every read shares ``SERVER_SECTIONS_TIMEOUT_S``; running past it keeps what was
+    ends a step past its last card. Every read shares ``timeout_s``; running past it keeps what was
     proven and flags the result ``server_sections_unread``. With no roll, the proven sections are the answer, its start
     the first's.
 
@@ -629,6 +637,7 @@ def _proven_server_sections(
             section starting there is read whole, before the earliest start.
         titles: A film's own title, as its file name and its server's original-language title give it
             (:func:`credit_words.title_keys`, :func:`credit_words.title_keys_of`); empty for an episode.
+        timeout_s: The time limit every read shares.
 
     Returns:
         ``found``, with the proven sections among its sections.
@@ -637,7 +646,7 @@ def _proven_server_sections(
     sections = list(found.sections) or ([Section(found.start_s, found.end_s)] if found.start_s is not None else [])
     reading = _reading_args(decode)
     freeze = Freeze.of(decode["pause_check"])
-    deadline = freeze.clock() + SERVER_SECTIONS_TIMEOUT_S
+    deadline = freeze.clock() + timeout_s
     name = os.path.basename(path)
 
     @functools.cache
@@ -645,7 +654,7 @@ def _proven_server_sections(
         left_s = deadline - freeze.clock()
         if left_s <= 0:
             raise frames.DecodeTimeoutError(f"checking the server's credits sections of {name} ran past "
-                                            f"{SERVER_SECTIONS_TIMEOUT_S:g} s")  # fmt: skip
+                                            f"{timeout_s:g} s")  # fmt: skip
         show(READING_SERVER_SECTIONS_PHASE)
         try:
             lines = frames.read_text_at(path, at_s=at_s, scale=cards.READ_SCALE, read_text=read_text,
@@ -1420,12 +1429,17 @@ def _sections(
 
     sections: list[Section] = []
     holds_roll = False
+    # A roll from only a short run at the file's end (``rule_j.short_end_run_only``) is kept only where its words prove
+    # it (:func:`_prove`): a short card at the end (a "next time" card, a sign) leaves the same run.
+    short = rule_j.short_end_run_only(found.key_rows)
     spans = rule_j.stretches(rows, scene_min_s=SCENE_MIN_S)
     for k in _nearest_the_roll(rows, spans, roll_start):
         first, last = spans[k]
         next_first_s = rows[spans[k + 1][0]][0] if k + 1 < len(spans) else math.inf
         has_roll = rows[first][0] - ROLL_LEAD_S <= roll_start <= rows[last][0]
         proof = _prove([row[0] for row in rows[first : last + 1] if row[1] > 0], read)
+        if has_roll and short and not proof.proven:
+            has_roll = False
         if not (proof.proven or has_roll):
             continue
         start_s = roll_start
@@ -1443,10 +1457,16 @@ def _sections(
         holds_roll = holds_roll or has_roll
         end_s = _section_end(rows, first, last, next_first_s, found, duration_s, one_fps)
         sections.append(Section(start_s, end_s, proof.words))
-    if not holds_roll:
+    if not holds_roll and short:
+        logger.debug("{}: the short run at the end reads as no credits", name)
+        if not sections:
+            return dataclasses.replace(found, start_s=None, end_s=None, sections=())
+    elif not holds_roll:
         sections.append(Section(roll_start, found.end_s))
     sections = _bridged(_kept(sections), read, name)
     roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
+    if roll is None and not holds_roll and short:
+        roll = sections[-1]
     if roll is None:
         return found
     if roll is sections[-1] and _ends_before(roll.end_s, found.end_s):

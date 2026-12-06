@@ -146,6 +146,28 @@ class TestDenseRows:
         assert fake.decodes == []
 
 
+class TestShortEndRun:
+    """A roll from only a short run at the file's end is kept only where its words prove it."""
+
+    @pytest.mark.parametrize(("said", "kept"), [(["NEXT TIME", "ON THE SHOW"], False), (DARK_ROLE, True)])
+    def test_a_short_end_run_needs_credit_words(
+        self, monkeypatch: pytest.MonkeyPatch, said: list[str], kept: bool
+    ) -> None:
+        monkeypatch.setattr(detector.rule_j, "short_end_run_only", lambda rows, params=None: True)
+        video = video_of((990, 1000, (3, 10.0)))
+
+        result, _ = run(monkeypatch, video, spoken((990, 1000, said)), roll_s=990.0)
+
+        assert (result.start_s is not None) is kept
+
+    def test_a_long_roll_is_kept_whatever_it_reads(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((900, 1000, (3, 10.0)))
+
+        result, _ = run(monkeypatch, video, spoken((900, 1000, ["NEXT TIME", "ON THE SHOW"])), roll_s=900.0)
+
+        assert result.start_s is not None
+
+
 class TestDenseRowsCost:
     def test_the_dense_decode_skips_non_reference_frames_and_the_one_fps_decodes_do_not(
         self, monkeypatch: pytest.MonkeyPatch
@@ -673,6 +695,21 @@ class TestServerSections:
         )  # fmt: skip
 
         assert 0 < len(set(fake.reads)) <= detector.EDGE_MAX_READS
+
+    def test_a_long_edge_is_read_every_edge_step_within_its_own_limit(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Two 31-minute episodes: a 190 s edge needs about 95 reads, past the servers' sections' 60 s.
+        fake = Fake(video_of(), spoken())
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(760.0, None, (), (), (), sections=(detector.Section(760.0, None, ("cast",)),))
+        edges = [(400.0, 590.0)]
+        detector._proven_server_sections(
+            "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=700.0, edges_s=edges, timeout_s=150.0,
+        )  # fmt: skip
+
+        picks = sorted(set(fake.reads))
+        assert max(b - a for a, b in zip(picks, picks[1:], strict=False)) <= detector.EDGE_STEP_S
+        assert max(fake.read_limits) > detector.SERVER_SECTIONS_TIMEOUT_S
 
     def test_a_section_before_the_earliest_start_away_from_an_edge_is_cut(
         self, monkeypatch: pytest.MonkeyPatch
