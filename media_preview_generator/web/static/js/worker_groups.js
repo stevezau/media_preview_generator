@@ -264,7 +264,7 @@
         const missing = deviceMissing(member) || !!issue;
         const note = deviceMissing(member) ? ' (not detected)' : issue ? ` (${issue} · 0 now)` : '';
         const name = (member.node ? nodeName(member) + ' · ' : '') + shortDeviceName(member);
-        return `<span class="mchip${missing ? ' is-missing' : ''}" style="--c:${deviceColor(member)}" title="${escapeHtml(deviceTitle(member) + note)}"><i class="dot" aria-hidden="true"></i><i class="bi bi-${deviceIcon(member)}" aria-hidden="true"></i><span class="mchip-name">${escapeHtml(name)}</span><span class="mchip-x">×${member.count}</span>${capabilityIcons(member.job_types)}</span>`;
+        return `<span class="mchip${missing ? ' is-missing' : ''}" style="--c:${deviceColor(member)}" title="${escapeHtml(deviceTitle(member) + note)}"><i class="dot" aria-hidden="true"></i><i class="bi bi-${deviceIcon(member)}" aria-hidden="true"></i><span class="mchip-name">${escapeHtml(name)}</span><span class="mchip-x">×${Number(member.count) || 0}</span>${capabilityIcons(member.job_types)}</span>`;
     }
 
     function settingsGroupMeta(group) {

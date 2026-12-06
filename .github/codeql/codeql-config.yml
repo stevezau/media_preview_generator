@@ -1,0 +1,11 @@
+name: media-preview-generator
+
+# Test code builds throwaway files, fake URLs and permissive modes on purpose.
+paths-ignore:
+  - tests
+
+query-filters:
+  # Every API error returns its reason (str(exc)) to the signed-in admin or the webhook sender by design;
+  # tracebacks only go to the log, through utils.redacted_traceback().
+  - exclude:
+      id: py/stack-trace-exposure
