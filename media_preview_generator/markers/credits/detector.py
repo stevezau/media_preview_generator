@@ -400,7 +400,7 @@ def find_credits(
                              thinning=thinning, earliest_start_s=earliest_start_s, show=show)  # fmt: skip
     found = _the_roll(path, read)
     # The tail's rows run to the end of the file (an online start's reading stops at its window).
-    picture_end = picture_end_s(found.key_rows, decode["duration_s"])
+    picture_end = picture_end_s(found.key_rows, duration_ms / 1000.0)
     if found.start_s is None and is_episode:
         for online_start_s in online_starts_s:
             at_online_start = (
