@@ -579,8 +579,8 @@ def test_a_chosen_window_ignores_the_files_length() -> None:
     assert detector.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
 
 
-def test_version_is_eleven() -> None:
-    assert detector.CREDITS_TEXT_VERSION == 11
+def test_version_is_twelve() -> None:
+    assert detector.CREDITS_TEXT_VERSION == 12
 
 
 class TestServerSections:
@@ -632,6 +632,28 @@ class TestServerSections:
 
         (_, cast_section) = result.sections
         assert 703.0 <= cast_section.start_s <= 706.0 and cast_section.end_s == 760.0
+
+    def test_an_episode_edge_before_the_earliest_start_is_read_whole(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # A double episode: the first story's staff cards at 400 s, long before the file's earliest credits start.
+        fake = Fake(video_of(), spoken((400, 420, DARK_ROLE)))
+        monkeypatch.setattr(detector.frames, "read_text_at", fake.read_text_at)
+        found = CreditsTextResult(760.0, None, (), (), (), sections=(detector.Section(760.0, None, ("cast",)),))
+        edges = [(380.0, 440.0)]
+        result = detector._proven_server_sections(
+            "/media/Show - S01E01-E02.mkv", found, edges, decode=decode_arguments(), read_text=lambda planes: [],
+            show=lambda text: None, earliest_start_s=600.0, edges_s=edges,
+        )  # fmt: skip
+
+        assert 399.0 <= result.sections[0].start_s <= 402.0
+        assert 420.0 <= result.sections[0].end_s <= 425.0
+        assert result.start_s == 760.0
+
+    def test_a_section_before_the_earliest_start_away_from_an_edge_is_cut(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result, _ = self._check(monkeypatch, spoken((400, 420, DARK_ROLE)), [(380.0, 440.0)], earliest_start_s=600.0)
+
+        assert [s.start_s for s in result.sections] == [760.0]
 
     @pytest.mark.parametrize(("gap_s", "sections"), [(6.0, 1), (12.0, 2)])
     def test_a_proven_part_closer_than_a_scene_joins_the_section_before(

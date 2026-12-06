@@ -7,6 +7,7 @@ Every result depends only on the set of candidates, never on the order they arri
 from __future__ import annotations
 
 import math
+import os
 import re
 import statistics
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -24,7 +25,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 5
+DECIDE_RULES_VERSION = 6
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -200,6 +201,8 @@ class DecisionContext:
             (:func:`_on_file_clock`).
         credits_scan_window_ms: An episode's credit text tail (0 for anything else). A credit text start inside it
             that an online start agrees with is kept even before the last 25 % (:func:`_confirmed_early_credits`).
+        episode_parts: How many episodes the file holds (:func:`episode_parts`); credits at the end of each but the
+            last are placed like credits at the file's end (:func:`part_edges_ms`).
     """
 
     duration_ms: int
@@ -212,6 +215,39 @@ class DecisionContext:
     credits_window_ms: int = 0
     frame_rate: float | None = None
     credits_scan_window_ms: int = 0
+    episode_parts: int = 1
+
+
+# A file holding several episodes, as Sonarr and Plex name one: "S01E04-E05" (a range) or "S01E04E05".
+_EPISODE_NUMBERS = re.compile(r"[Ss]\d{1,4}((?:[ ._-]?[Ee]\d{1,4})+)")
+MAX_EPISODE_PARTS = 6
+# Each episode in such a file ends with credits of its own, and the next may open on its staff card: a credits start
+# within this share of an episode's length either side of where it ends is placed like one at the file's end (the
+# second story's staff cards follow the first story's end by a few seconds).
+PART_EDGE_FRACTION = 0.05
+
+
+def episode_parts(path: str) -> int:
+    """How many episodes a file holds by its name: 2 for "S01E04-E05" or "S01E04E05", 3 for "S01E04-E06", 1 for one
+    episode or a name that says nothing (at most ``MAX_EPISODE_PARTS``)."""
+    found = _EPISODE_NUMBERS.search(os.path.basename(path))
+    if not found:
+        return 1
+    numbers = [int(n) for n in re.findall(r"\d+", found.group(1))]
+    if len(numbers) < 2:
+        return 1
+    parts = numbers[1] - numbers[0] + 1 if len(numbers) == 2 and numbers[1] > numbers[0] else len(numbers)
+    return max(1, min(parts, MAX_EPISODE_PARTS))
+
+
+def part_edges_ms(duration_ms: int, parts: int) -> list[tuple[int, int]]:
+    """Where each episode but the last of a file holding ``parts`` of them ends, as a window ``PART_EDGE_FRACTION`` of
+    an episode's share of the file either side of it; empty for one episode."""
+    if parts < 2 or duration_ms <= 0:
+        return []
+    part_ms = duration_ms / parts
+    edge_ms = part_ms * PART_EDGE_FRACTION
+    return [(round(k * part_ms - edge_ms), round(k * part_ms + edge_ms)) for k in range(1, parts)]
 
 
 @dataclass(frozen=True)
@@ -302,6 +338,11 @@ def _times_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
             return f"{candidate.type.value} too long"
     else:
         window_ms = ctx.credits_window_ms if candidate.type is MarkerType.CREDITS else 0
+        at_part_edge = candidate.type is MarkerType.CREDITS and any(
+            lo <= start <= hi for lo, hi in part_edges_ms(d, ctx.episode_parts)
+        )
+        if at_part_edge:
+            return None
         if start < _earliest_placed_ms(d, window_ms):
             return f"{candidate.type.value} starts before the last 25% of the file"
         if candidate.type is MarkerType.CREDITS and start < earliest_credits_start_ms(
