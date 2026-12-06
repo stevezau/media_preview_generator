@@ -114,7 +114,9 @@ class TestDeployOrder:
     def test_ruby_and_gems_come_from_the_committed_lockfile(self, steps: list[dict]) -> None:
         _, ruby = _step(steps, "Setup Ruby")
         assert ruby["uses"].startswith("ruby/setup-ruby@")
-        assert ruby["with"] == {"working-directory": "docs", "bundler-cache": True}
+        assert ruby["with"] == {"working-directory": "docs", "bundler-cache": False}
+        _, install = _step(steps, "Install gems")
+        assert install["run"].startswith("bundle install")
         assert (REPO_ROOT / "docs" / "Gemfile.lock").is_file()
         assert (REPO_ROOT / "docs" / ".ruby-version").is_file()
 

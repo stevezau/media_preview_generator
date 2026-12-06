@@ -46,7 +46,7 @@ Yes. Add a webhook in Sonarr or Radarr for import and upgrade. The app waits for
 
 ### Why are my HDR or Dolby Vision preview thumbnails washed out or green?
 
-Frames grabbed without tone mapping carry HDR colours into an ordinary picture. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs a GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](hdr-dolby-vision-thumbnails.md)
+Frames grabbed without tone mapping carry HDR colours into an ordinary picture. This app tone-maps HDR10, HLG and HDR10+. Dolby Vision Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver in the container. [More: HDR and Dolby Vision previews](hdr-dolby-vision-thumbnails.md)
 
 ---
 
@@ -128,7 +128,7 @@ The one you already have. Any GPU the container can reach decodes the video. Wit
 
 ### Does it handle HDR and Dolby Vision?<a id="hdr--dolby-vision-support"></a>
 
-Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs a GPU with a hardware Vulkan driver, and on NVIDIA `NVIDIA_DRIVER_CAPABILITIES=all`. Without that, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md).
+Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Vision Profile 7 and 8. Profile 5 needs an NVIDIA GPU or a GPU with a hardware Vulkan driver. Without one, its thumbnails have a green and purple tint. See [HDR and Dolby Vision](hdr-dolby-vision-thumbnails.md).
 
 ---
 

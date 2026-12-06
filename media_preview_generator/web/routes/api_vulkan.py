@@ -69,7 +69,12 @@ def gpus_with_vulkan(gpus: list[dict]) -> list[dict]:
             exc,
         )
         checks = [None] * len(gpus)
-    return [{**gpu, "vulkan": check.to_dict() if check else None} for gpu, check in zip(gpus, checks, strict=True)]
+    from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
+
+    return [
+        {**gpu, "vulkan": {**check.to_dict(), "dv5_uses_cuda": dv5_uses_cuda(gpu.get("type"))} if check else None}
+        for gpu, check in zip(gpus, checks, strict=True)
+    ]
 
 
 def _in_icd_regression_range(driver_version: str) -> bool:
@@ -304,6 +309,27 @@ def _nvidia_body_html(cause: str, diag: dict, nvidia_name: str) -> str:
 _loader_rejected_logged = False
 
 
+def _cpu_preview_workers_configured() -> bool:
+    """Whether this app has a CPU worker that makes previews: it tone-maps Dolby Vision Profile 5 on Vulkan whatever
+    the GPUs use.
+
+    A GPU worker whose GPU run fails also retries the file on the CPU. That retry isn't counted: it is rare, and the
+    file's job log says when it tints a Profile 5 file.
+
+    Returns:
+        True when there is one, or when the settings can't be read (so the warning stays).
+    """
+    try:
+        from ...job_kinds import JOB_KIND_PREVIEWS
+        from ...worker_groups import configured_cpu_workers_for
+        from ..settings_manager import get_settings_manager
+
+        return configured_cpu_workers_for(get_settings_manager().worker_groups, JOB_KIND_PREVIEWS) > 0
+    except Exception as exc:  # noqa: BLE001 - a warning that can't read settings must still show
+        logger.debug("Vulkan warning: couldn't read the CPU workers ({}); assuming one makes previews.", exc)
+        return True
+
+
 def _get_vulkan_info() -> dict:
     """Return Vulkan device info and warn when DV5 thumbnails will have the wrong colours.
 
@@ -357,6 +383,17 @@ def _get_vulkan_info() -> dict:
         )
         gpus = []
 
+    from ...gpu.ffmpeg_capabilities import dv5_uses_cuda
+
+    # Every GPU is NVIDIA and tone-maps Profile 5 with tonemap_cuda, so Vulkan is only its retry. A CPU worker that
+    # makes previews still needs Vulkan for Profile 5, so the warning stays while there is one, worded for the CPU.
+    gpus_use_cuda = bool(gpus) and all(dv5_uses_cuda(g.get("type")) for g in gpus)
+    if gpus_use_cuda and not _cpu_preview_workers_configured():
+        # The per-GPU check still says why Vulkan is missing (credits text).
+        _loader_rejected_logged = False
+        logger.debug("Vulkan warning: device={!r} is software, but NVIDIA tone-maps DV5 with CUDA; no warning.", device)
+        return result
+
     vendors = {g["type"] for g in gpus if g.get("type")}
     has_nvidia = "NVIDIA" in vendors
     has_intel = "INTEL" in vendors
@@ -387,16 +424,20 @@ def _get_vulkan_info() -> dict:
     )
 
     header = (
-        "Dolby Vision Profile 5 previews need the GPU to tone map them "
-        "(convert the HDR picture to normal colors and brightness). Your container "
-        "does not have a working hardware Vulkan driver for this step, so "
-        "those previews are made without tone mapping and come out "
-        "with a green and purple tint."
-        "<br><br>"
-        "All other content (standard video, HDR10, Dolby Vision Profile "
-        "7 and 8) is not affected."
-        "<br><br>"
-    )
+        (
+            "Dolby Vision Profile 5 previews made on the CPU come out with a green and purple tint. "
+            "The CPU tone maps them (converts the HDR picture to normal colors and brightness) with a "
+            "hardware Vulkan driver, and your container does not have one. Your NVIDIA GPU tone maps them with CUDA."
+        )
+        if gpus_use_cuda
+        else (
+            "Dolby Vision Profile 5 previews need the GPU to tone map them "
+            "(convert the HDR picture to normal colors and brightness). Your container "
+            "does not have a working hardware Vulkan driver for this step, so "
+            "those previews are made without tone mapping and come out "
+            "with a green and purple tint."
+        )
+    ) + ("<br><br>All other content (standard video, HDR10, Dolby Vision Profile 7 and 8) is not affected.<br><br>")
     footer = (
         '<div class="small text-muted mt-2">You can dismiss this '
         "warning if you have no Dolby Vision Profile 5 content, or if tinted "

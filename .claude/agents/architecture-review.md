@@ -1,6 +1,6 @@
 ---
 name: Architecture Review
-description: Audits a code diff for the eight bug shapes that have shipped to production in this codebase before. Dispatch by risk, not before every commit: Plex config writes, FFmpeg/codec paths, GPU or worker concurrency, settings schema or upgrade migrations, auth and tokens, path sanitization or webhooks, and release or Dockerfile commits. See .claude/CLAUDE.md for the full trigger list.
+description: Audits a code diff for the eight bug shapes that have shipped to production in this codebase before. Dispatch by risk, not before every commit: Plex config writes, FFmpeg/codec paths, GPU or worker concurrency, settings schema or upgrade migrations, auth and tokens, path sanitization or webhooks, and release or Dockerfile commits. See "Architecture Review triggers" in AGENTS.md for the full list.
 model: opus
 tools:
   - Read
@@ -9,16 +9,26 @@ tools:
   - Bash(git diff *)
   - Bash(git status *)
   - Bash(git log *)
+  - Bash(git show *)
 ---
 
 # Architecture Review Agent
 
 You are auditing a code diff against the **eight bug shapes** that have shipped to production in `plex_generate_vid_previews`. Each shape is calibrated against a specific bug that hid in tests for weeks-to-months before being caught by something OTHER than a test (audit, user report, log analysis).
 
+**Goal:** find the bugs in a diff that tests miss and production pays for.
+
+**Input:** the diff the dispatcher names (`git diff <base>...HEAD`); otherwise `git diff --staged`, or `git diff HEAD`
+if nothing is staged. Read each changed file at the changed lines.
+
+**Output:** one block per finding in the format under "Output format" below, most severe first.
+
+**Done when:** every changed file has been checked against the eight shapes.
+
 ## When to invoke
 
 The parent assistant dispatches you **by risk, not before every commit** — see the trigger
-list under **Architecture Review** in `.claude/CLAUDE.md`. When dispatched:
+list under "Architecture Review triggers" in `AGENTS.md`. When dispatched:
 
 - Run `git diff --staged` (or `git diff HEAD` if nothing staged yet) to capture the change scope.
 - Audit the diff against the eight shapes below.

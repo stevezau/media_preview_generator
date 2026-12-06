@@ -1,0 +1,67 @@
+---
+paths:
+  - "media_preview_generator/output/**"
+  - "media_preview_generator/processing/**"
+  - "media_preview_generator/servers/**"
+  - "media_preview_generator/markers/publishers/**"
+  - "media_preview_generator/web/webhooks.py"
+  - "media_preview_generator/web/routes/**"
+  - "media_preview_generator/utils.py"
+  - "tests/**"
+---
+
+# Library safety rules
+
+This app writes into other people's media libraries and server config folders. A wrong path corrupts a library,
+and a path taken from a request can reach outside the folders the app is meant to touch. These rules cover every
+code path that writes a preview, deletes one, or reads a path from outside. Architecture Review blocks changes
+that break them.
+
+1. **Write only preview outputs, only at these paths.** Nothing else under media paths, ever.
+   - Plex: `{plex_config_folder}/Media/localhost/<h0>/<h[1:]>.bundle/Contents/Indexes/index-sd.bif`
+     (`PlexBundleAdapter.bundle_bif_path`). `<h0>` is the first character of the bundle hash.
+   - Emby: `<video folder>/<video name>-<width>-<interval>.bif` beside the video (`EmbyBifAdapter`), plus its
+     `.bif.meta` journal.
+   - Jellyfin, default layout: `<video folder>/<video name>.trickplay/<width> - <w>x<h>/` beside the video.
+   - Jellyfin, off-media layout: `<jellyfin_config_folder>/<trickplay root>/<id[:2]>/<id>/<width> - <w>x<h>/`
+     (`JellyfinTrickplayAdapter.offmedia_sheet_dir`). It needs the item GUID and the configured config folder, and
+     raises `ValueError` without either rather than guessing a path.
+   - Intro & Credits markers and chapter thumbnails go through a server's own publisher (`markers/publishers/`),
+     never to a file under the media folder.
+   - A new output location is a new rule here first. Ask the owner.
+
+2. **Build output paths in one place.** Each adapter's `compute_output_paths` (or its path helper) derives the
+   destination. A caller never concatenates a destination itself, so there is one path to audit per server type.
+
+3. **Validate anything that becomes part of a path.**
+   - A Plex bundle hash becomes a folder name under the Plex config folder, so a hash from Plex's own database is
+     used only when it is exactly 40 hex digits (`_BUNDLE_HASH_RE` in `output/plex_bundle.py`); otherwise the app
+     hashes the file itself.
+   - Paths from users, webhooks and server responses go through `utils.sanitize_path()`. A user-supplied path that
+     must stay inside a root goes through `_safe_resolve_within()` (`web/routes/_helpers.py`), which returns `None`
+     for a null byte or an escape from the root. Never call `os.path.join` on a user path and write to it directly.
+
+4. **Delete only what this app made.**
+   - Superseded Emby sidecars (an earlier width or interval) are removed only when this app's `.meta` journal sits
+     beside them. A `.bif` without one is Emby's own or older and stays.
+   - Orphan sweeps list `<name>.trickplay` folders and `.bif` sidecars whose video is gone. Hidden staging and
+     temp names (`.<name>.trickplay.staging`, `.<name>.trickplay.old`, `*.bif-tmp`) belong to a write in flight;
+     only temp files untouched for an hour are swept.
+   - Never delete anything under `/data*` that isn't one of the outputs above.
+
+5. **Write atomically and re-check the source.** A BIF is packed to a temp file beside the target and renamed over
+   it. Jellyfin trickplay goes to a sibling staging folder and is renamed into place, so a crash leaves the old
+   output. `PlexBundleAdapter` re-checks the source file's fingerprint before publishing (`SourceFileChangedError`)
+   so a file replaced mid-run never gets the old file's preview.
+
+6. **Route a file only to the servers that own it.** `find_owning_servers` (`servers/ownership.py`) matches a path to
+   the servers whose enabled libraries contain it. `resolve_per_item_pin` (`jobs/worker.py`) narrows that: a job's
+   `server_id_filter` always wins, and a webhook from Emby or Jellyfin publishes only to the server that sent it.
+   Test every server type (Plex, Emby, Jellyfin) for new routing, not one.
+
+7. **Never log tokens.** Plex tokens, access tokens and webhook secrets stay out of log lines, error text and URLs
+   that reach a log.
+
+8. **Mounts decide what is possible.** Plex output needs the Plex config folder mounted read-write. Emby and the
+   default Jellyfin layout need the media folder mounted read-write. When a write fails with `EROFS` or `EACCES`,
+   say which mount to change (see the messages in `emby_sidecar.py` and `plex_bundle.py`); do not retry elsewhere.

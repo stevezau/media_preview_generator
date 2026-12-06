@@ -594,7 +594,7 @@ class TestFindCredits:
         assert registry.reports == []
 
     def test_an_unexpected_node_failure_is_not_its_own_cause(self, media, monkeypatch):
-        # A self-caused error sent gpu_failure_lines round its cause chain forever, holding the GIL (sflix, 2026-10-28).
+        # A self-caused error sent gpu_failure_lines round its cause chain forever, holding the GIL (a production server, 2026-10-28).
         _node(GPU)
 
         def fake(path, **kwargs):

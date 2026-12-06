@@ -9,7 +9,7 @@ owner saying "release". The owner merges PRs ("merge it").
 - PR #485 (`stevezau/feature-credit-detection-is-incomplete`, main worktree): Phase 0 harness + Phase 1 spans model.
   Open, waiting on the owner's "merge it". Local commit 3addd5e7 (truth builder: open credits before a gap go to review)
   may not be pushed yet: `git status` / `git log origin/...` to check.
-- PR 2 (`stevezau/credits-sections-pr2`, worktree `/home/data/.cache/markers_eval/issue449/wt-integ`): reader sections,
+- PR 2 (`stevezau/credits-sections-pr2`, worktree `wt-integ` in the `markers_eval` cache): reader sections,
   decide stage, publish-first, editor, all tuning fixes. Not pushed, no PR yet. Full suite last passed at 9 fixes ago
   (23,855 passed); markers tests pass at head (29155ca8). Rerun the full suite before pushing.
 - `wt-phase2`: old, superseded by wt-integ. Do not use.
@@ -23,9 +23,9 @@ epilogue sentence; fe8d9edc fuzzy role match only on lines of 5 words or fewer (
 back only to a role card more than 5 s before it; b335e7ee a form of bare codes is no credit card; 29155ca8 keep the
 best server's credits sections after the answer's last span (8 of 9 were credits).
 
-## Measurements (local-only evidence, `/home/data/.cache/markers_eval/issue449/`)
+## Measurements (local-only evidence in the `markers_eval` cache)
 
-Truth v2: `/home/data/.cache/markers_eval/evidence/credits/sections_truth_v2.json` = the first 150-file sample (now all
+Truth v2: `evidence/credits/sections_truth_v2.json` in the `markers_eval` cache = the first 150-file sample (now all
 "dev", used for tuning) + 72 fresh files ("held", never tuned on; built from `fresh_sample.tsv`, `fresh_labels/`,
 5 settled by hand in `fresh_labels/manual.json`; Making a Murderer S01E01 has no credits and Nowhere to Run decodes
 black, both left out). Plex baseline file was extended for the fresh files (backup `.pre-fresh`).
@@ -57,7 +57,7 @@ sample TSVs) before any further tuning claim. Runner for a single truth file: `r
 1. Full suite (verifier, 8 workers), Architecture Review on the PR 2 diff (node op gained `server_sections_s`; old
    nodes ignore it).
 2. Push `stevezau/credits-sections-pr2`, open PR 2 against dev (stacked on #485).
-3. After merges: deploy :dev to sflix + storage node, live audit, #449 reply (owner OKs wording first).
+3. After merges: deploy :dev to the production server and the remote node, live audit, #449 reply (owner OKs wording first).
 
 Scripts: `run_v2.sh` / `run_v3.sh <half> <tag> <code dir>`, `sum.py NEW BASE` (totals + per-file changes), `cmp.py`.
 Harness cache entries written by the lab container are root-owned: fix them from a container, not the host.

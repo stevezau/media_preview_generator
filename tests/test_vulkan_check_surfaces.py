@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -11,6 +12,11 @@ from media_preview_generator.gpu import vulkan_check as vc
 from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult
 from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device as real_probe_vulkan_device
 from media_preview_generator.web.routes._helpers import _gpu_cache
+
+# The real function: the autouse fixture below stubs the module's own name for every test.
+from media_preview_generator.web.routes.api_vulkan import (
+    _cpu_preview_workers_configured as _REAL_CPU_PREVIEW_WORKERS_CONFIGURED,
+)
 
 SOFTWARE_DEVICE = "llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)"
 SOFTWARE = VulkanProbeResult(device=SOFTWARE_DEVICE, is_software=True)
@@ -59,10 +65,45 @@ def _software_vulkan():
         patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value=SOFTWARE_DEVICE),
         patch("media_preview_generator.web.routes.api_vulkan.glob.glob", return_value=[]),
         patch("media_preview_generator.web.routes.api_vulkan._diagnose_vulkan_environment", return_value=DIAG),
+        # A default install has one CPU worker that makes previews.
+        patch("media_preview_generator.web.routes.api_vulkan._cpu_preview_workers_configured", return_value=True),
     ):
         yield
     _reset_vulkan_device_cache()
     _gpu_cache["result"] = None
+
+
+_NIGHTS = {"mode": "scheduled", "windows": [{"days": [0, 1, 2, 3, 4, 5, 6], "start": "23:00", "end": "07:00"}]}
+
+
+def _group(resource, device, count, job_types, *, gid=None, enabled=True, availability=None):
+    """One saved worker group with one member, as Settings → Workers saves it."""
+    return {
+        "id": gid or f"{resource}-a",
+        "name": f"{resource} group",
+        "enabled": enabled,
+        "resource": resource,
+        "device": device,
+        "count": count,
+        "job_types": job_types,
+        "availability": availability or {"mode": "always", "windows": []},
+    }
+
+
+@pytest.fixture
+def tonemap_cuda(monkeypatch):
+    """This FFmpeg has tonemap_cuda with apply_dovi, so NVIDIA tone-maps Dolby Vision Profile 5 without Vulkan."""
+    from media_preview_generator.gpu import ffmpeg_capabilities
+
+    monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", True)
+
+
+@pytest.fixture
+def no_cpu_workers(monkeypatch):
+    """No CPU worker makes previews, so only a GPU worker's CPU retry could tone-map Dolby Vision Profile 5 on the CPU."""
+    from media_preview_generator.web.routes import api_vulkan
+
+    monkeypatch.setattr(api_vulkan, "_cpu_preview_workers_configured", lambda: False)
 
 
 def _card(monkeypatch, gpus, checks):
@@ -130,12 +171,119 @@ class TestBellCard:
         assert card["title"] == "Dolby Vision Profile 5 previews will have the wrong colors"
         assert "action" not in card
 
+    def test_no_card_when_every_gpu_is_nvidia_on_tonemap_cuda(self, monkeypatch, tonemap_cuda, no_cpu_workers):
+        assert _card(monkeypatch, [NVIDIA], [NVIDIA_NO_CAPS]) is None
+        assert _card(monkeypatch, [NVIDIA, dict(NVIDIA, device="cuda:1")], [NVIDIA_NO_CAPS, None]) is None
+
+    def test_no_card_when_only_nvidia_on_tonemap_cuda_lacks_vulkan(self, monkeypatch, tonemap_cuda, no_cpu_workers):
+        assert _card(monkeypatch, [NVIDIA, INTEL], [NVIDIA_NO_CAPS, READY]) is None
+
+    def test_a_cpu_worker_keeps_the_card_for_nvidia_on_tonemap_cuda_and_names_the_cpu(self, monkeypatch, tonemap_cuda):
+        # The NVIDIA GPU tone-maps Profile 5 with CUDA, but Profile 5 previews made on the CPU still get the tint.
+        card = _card(monkeypatch, [NVIDIA], [NVIDIA_NO_CAPS])
+        assert card["title"] == "RTX 3060 can't use Vulkan: no NVIDIA Vulkan driver"
+        assert "Dolby Vision Profile 5 previews made on the CPU get a green and purple tint." in card["body_html"]
+        assert "NVIDIA_DRIVER_CAPABILITIES=compute,video,utility" in card["body_html"]
+
+    def test_a_cpu_worker_keeps_the_card_when_only_nvidia_on_tonemap_cuda_lacks_vulkan(self, monkeypatch, tonemap_cuda):
+        card = _card(monkeypatch, [NVIDIA, INTEL], [NVIDIA_NO_CAPS, READY])
+        assert card["title"] == "RTX 3060 can't use Vulkan: no NVIDIA Vulkan driver"
+        assert "Dolby Vision Profile 5 previews made on the CPU get a green and purple tint." in card["body_html"]
+
+    def test_a_failing_gpu_off_tonemap_cuda_keeps_the_general_tint_bullet(self, monkeypatch, tonemap_cuda):
+        card = _card(monkeypatch, [NVIDIA, INTEL], [NVIDIA_NO_CAPS, OLD_KERNEL])
+        assert "Dolby Vision Profile 5 previews get a green and purple tint." in card["body_html"]
+        assert "made on the CPU" not in card["body_html"]
+
+    def test_nvidia_without_tonemap_cuda_keeps_the_card(self, monkeypatch):
+        card = _card(monkeypatch, [NVIDIA], [NVIDIA_NO_CAPS])
+        assert card["title"] == "RTX 3060 can't use Vulkan: no NVIDIA Vulkan driver"
+
+    @pytest.mark.parametrize(("gpu", "check"), [(INTEL, OLD_KERNEL), (AMD, NO_NODE)], ids=["intel", "amd"])
+    def test_intel_and_amd_keep_the_card_with_tonemap_cuda(self, monkeypatch, tonemap_cuda, gpu, check):
+        card = _card(monkeypatch, [NVIDIA, gpu], [NVIDIA_NO_CAPS, check])
+        assert card["title"] == "Vulkan isn't working on 2 GPUs"
+        assert "Dolby Vision Profile 5 previews get a green and purple tint." in card["body_html"]
+
+    def test_general_card_stays_for_a_cpu_only_host_with_tonemap_cuda(self, monkeypatch, tonemap_cuda):
+        card = _card(monkeypatch, [], [])
+        assert card["title"] == "Dolby Vision Profile 5 previews will have the wrong colors"
+
     def test_no_card_when_vulkan_is_fine(self, monkeypatch):
         from media_preview_generator.web.notifications import _build_vulkan_software_fallback_notification
 
         with patch("media_preview_generator.gpu.vulkan_probe._probe_vulkan_device", return_value="Intel(R) Graphics"):
             _reset_vulkan_device_cache()
             assert _build_vulkan_software_fallback_notification() is None
+
+
+class TestDolbyVisionWarningWithCpuWorkers:
+    """``_get_vulkan_info`` on an NVIDIA-only host whose FFmpeg has tonemap_cuda, by whether a CPU worker makes
+    previews."""
+
+    @staticmethod
+    def _info(gpus):
+        from media_preview_generator.web.routes.api_vulkan import _get_vulkan_info
+
+        _gpu_cache["result"] = gpus
+        return _get_vulkan_info()
+
+    def test_no_warning_without_cpu_workers(self, tonemap_cuda, no_cpu_workers):
+        assert "warning" not in self._info([NVIDIA])
+
+    def test_a_cpu_worker_keeps_the_warning_and_it_names_the_cpu(self, tonemap_cuda):
+        warning = self._info([NVIDIA])["warning"]
+        assert "Dolby Vision Profile 5 previews made on the CPU come out with a green and purple tint." in warning
+        assert "Your NVIDIA GPU tone maps them with CUDA." in warning
+        assert "Dolby Vision Profile 5 previews need the GPU to tone map them" not in warning
+        # The fix for the missing Vulkan driver is still given.
+        assert "NVIDIA_DRIVER_CAPABILITIES=compute,video,utility" in warning
+
+    def test_nvidia_without_tonemap_cuda_keeps_the_general_warning(self, no_cpu_workers):
+        warning = self._info([NVIDIA])["warning"]
+        assert "Dolby Vision Profile 5 previews need the GPU to tone map them" in warning
+        assert "made on the CPU" not in warning
+
+    def test_a_gpu_off_tonemap_cuda_keeps_the_general_warning(self, tonemap_cuda, no_cpu_workers):
+        warning = self._info([NVIDIA, INTEL])["warning"]
+        assert "Dolby Vision Profile 5 previews need the GPU to tone map them" in warning
+
+    @pytest.mark.parametrize(
+        ("groups", "expected"),
+        [
+            ([_group("cpu", None, 2, ["previews"])], True),
+            ([_group("cpu", None, 1, ["previews", "loudness"], availability=_NIGHTS)], True),
+            ([_group("cpu", None, 2, ["loudness"])], False),
+            ([_group("cpu", None, 2, ["intro_credits"])], False),
+            ([_group("cpu", None, 2, ["previews"], enabled=False)], False),
+            ([_group("gpu", "cuda:0", 2, ["previews"])], False),
+            ([_group("gpu", "cuda:0", 2, ["previews"]), _group("cpu", None, 1, ["loudness"], gid="cpu-b")], False),
+            ([], False),
+        ],
+        ids=[
+            "cpu_previews",
+            "cpu_previews_at_night",
+            "cpu_loudness_only",
+            "cpu_intro_credits_only",
+            "cpu_previews_disabled",
+            "gpu_only",
+            "gpu_previews_and_cpu_loudness",
+            "no_groups",
+        ],
+    )
+    def test_counts_only_cpu_workers_that_make_previews(self, tmp_path, groups, expected):
+        from media_preview_generator.web.settings_manager import SettingsManager
+
+        settings = SettingsManager(str(tmp_path))
+        settings.update_worker_groups(groups, expected_revision=0)
+        with patch("media_preview_generator.web.settings_manager.get_settings_manager", return_value=settings):
+            assert _REAL_CPU_PREVIEW_WORKERS_CONFIGURED() is expected
+
+    def test_assumes_one_when_settings_cant_be_read(self):
+        with patch(
+            "media_preview_generator.web.settings_manager.get_settings_manager", side_effect=RuntimeError("no settings")
+        ):
+            assert _REAL_CPU_PREVIEW_WORKERS_CONFIGURED() is True
 
 
 class TestGpuListApi:
@@ -149,6 +297,20 @@ class TestGpuListApi:
         assert gpus[0]["vulkan"]["fix"] == OLD_KERNEL.fix
         assert gpus[1]["vulkan"] is None
         assert all("vulkan" not in gpu for gpu in _gpu_cache["result"])
+
+    @pytest.mark.parametrize("has_filter", [True, False], ids=["tonemap_cuda", "no_tonemap_cuda"])
+    def test_vulkan_says_whether_the_gpu_tone_maps_dolby_vision_with_cuda(
+        self, client, auth_headers, monkeypatch, has_filter
+    ):
+        from media_preview_generator.gpu import ffmpeg_capabilities
+        from media_preview_generator.web.routes import api_vulkan
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
+        _gpu_cache["result"] = [NVIDIA, INTEL]
+        monkeypatch.setattr(api_vulkan, "get_vulkan_checks", lambda gpus, diag=None: [NVIDIA_NO_CAPS, OLD_KERNEL])
+        gpus = client.get("/api/system/status", headers=auth_headers).get_json()["gpus"]
+        assert gpus[0]["vulkan"]["dv5_uses_cuda"] is has_filter
+        assert gpus[1]["vulkan"]["dv5_uses_cuda"] is False
 
     def test_rescan_clears_the_check_cache_and_includes_vulkan(self, client, auth_headers, monkeypatch):
         from media_preview_generator.web.routes import api_vulkan
@@ -275,3 +437,96 @@ class TestProbeWarnings:
         text = next(m for m in messages if "couldn't be detected" in m)
         assert ("NVIDIA-specific fixes" in text) is expected
         assert "Settings → Processing options → GPU device tuning" in text
+
+
+class TestStartupWarningDolbyVisionClause:
+    @pytest.mark.parametrize(
+        ("gpu", "check", "has_filter", "tinted"),
+        [
+            (NVIDIA, NVIDIA_NO_CAPS, True, False),
+            (NVIDIA, NVIDIA_NO_CAPS, False, True),
+            (INTEL, OLD_KERNEL, True, True),
+            (AMD, NO_NODE, True, True),
+        ],
+        ids=["nvidia_tonemap_cuda", "nvidia_no_tonemap_cuda", "intel", "amd"],
+    )
+    def test_names_the_dolby_vision_effect_per_gpu(self, monkeypatch, gpu, check, has_filter, tinted):
+        from media_preview_generator.gpu import ffmpeg_capabilities
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
+        line = vc.startup_warning(gpu, check)
+        assert ("Dolby Vision Profile 5 thumbnails get a green and purple tint" in line) is tinted
+        assert ("Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry" in line) is not tinted
+        assert "previews still use the GPU." in line
+
+
+class TestProbeDolbyVisionEffect:
+    """The probe's own log lines know the container's GPUs only from its device files."""
+
+    @pytest.mark.parametrize(
+        ("wsl2", "nvidia_node", "render_nodes", "has_filter", "uses_cuda"),
+        [
+            (True, False, ["/dev/dri/renderD128"], True, True),
+            (False, True, [], True, True),
+            (False, True, [], False, False),
+            (False, True, ["/dev/dri/renderD128"], True, False),
+            (False, False, ["/dev/dri/renderD128"], True, False),
+            (False, False, [], True, False),
+        ],
+        ids=["wsl2", "nvidia_only", "nvidia_no_filter", "nvidia_and_render_node", "intel_or_amd", "no_gpu"],
+    )
+    def test_effect_drops_the_tint_only_for_an_nvidia_only_container_on_tonemap_cuda(
+        self, monkeypatch, wsl2, nvidia_node, render_nodes, has_filter, uses_cuda
+    ):
+        from media_preview_generator.gpu import ffmpeg_capabilities, vulkan_probe
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
+        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: wsl2)
+        # Stand-ins for the probe module's own ``os`` and ``glob`` names: patching ``os.path.exists`` or ``glob.glob``
+        # themselves would change them for every module until teardown.
+        monkeypatch.setattr(
+            vulkan_probe,
+            "os",
+            SimpleNamespace(path=SimpleNamespace(exists=lambda path: nvidia_node and path == "/dev/nvidiactl")),
+        )
+        monkeypatch.setattr(vulkan_probe, "glob", SimpleNamespace(glob=lambda pattern: render_nodes))
+        assert vulkan_probe.dv5_uses_cuda_here() is uses_cuda
+        expected = vulkan_probe.DV5_NO_VULKAN_EFFECT_CUDA if uses_cuda else vulkan_probe.DV5_NO_VULKAN_EFFECT
+        assert vulkan_probe.dv5_no_vulkan_effect() == expected
+
+    @pytest.mark.parametrize("has_filter", [True, False], ids=["tonemap_cuda", "no_tonemap_cuda"])
+    def test_wsl2_fix_offers_dozen_for_credits_only_when_dolby_vision_uses_cuda(self, monkeypatch, has_filter):
+        from media_preview_generator.gpu import ffmpeg_capabilities, vulkan_probe
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", has_filter)
+        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: True)
+        fix = vulkan_probe.dv5_no_vulkan_fix()
+        assert "Dozen" in fix and vulkan_probe.NVIDIA_WSL2_DOCS in fix
+        assert fix.startswith("To read credits text on the GPU") is has_filter
+        assert fix.startswith("To fix:") is not has_filter
+
+    def test_software_probe_warning_says_dolby_vision_uses_cuda_on_wsl2(self, monkeypatch):
+        from loguru import logger
+
+        from media_preview_generator.gpu import ffmpeg_capabilities, vulkan_probe
+
+        monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", True)
+        monkeypatch.setattr(vulkan_probe, "_is_wsl2", lambda: True)
+        messages: list[str] = []
+        sink = logger.add(lambda m: messages.append(m.record["message"]), level="WARNING")
+        _reset_vulkan_device_cache()
+        try:
+            with (
+                patch.object(vulkan_probe, "_probe_vulkan_device", return_value=SOFTWARE_DEVICE),
+                patch.object(vulkan_probe, "is_node_mode", return_value=False),
+            ):
+                vulkan_probe.get_vulkan_device_info()
+        finally:
+            logger.remove(sink)
+            _reset_vulkan_device_cache()
+        (warning,) = [m for m in messages if "software rasterizer" in m]
+        assert vulkan_probe.DV5_NO_VULKAN_EFFECT_CUDA in warning
+        # Only Profile 5 thumbnails made on the CPU get the tint, so the general effect isn't claimed.
+        assert vulkan_probe.DV5_NO_VULKAN_EFFECT not in warning
+        assert "Profile 5 thumbnails made on the CPU get a green and purple tint." in warning
+        assert vulkan_probe.NVIDIA_WSL2_CREDITS_FIX in warning

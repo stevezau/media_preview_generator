@@ -36,7 +36,7 @@ from loguru import logger
 
 from ..utils import is_node_mode, scratch_dir
 from .enumeration import _is_wsl2
-from .ffmpeg_capabilities import _is_hwaccel_available, ffmpeg_binary
+from .ffmpeg_capabilities import _is_hwaccel_available, ffmpeg_binary, ffmpeg_has_tonemap_cuda_dovi
 
 _VULKAN_DEVICE_CACHE: str | None = None
 _VULKAN_DEVICE_PROBED: bool = False
@@ -53,6 +53,12 @@ DV5_NO_VULKAN_EFFECT = (
     "Dolby Vision Profile 5 thumbnails will have the wrong colors, a green and purple tint (no tone mapping); "
     "everything else (regular previews, HDR10, other Dolby Vision) is unaffected."
 )
+# The same for a container whose only GPUs are NVIDIA and whose FFmpeg has tonemap_cuda: on the GPU, Profile 5 doesn't
+# need Vulkan, only its retry does. The CPU still does.
+DV5_NO_VULKAN_EFFECT_CUDA = (
+    "The NVIDIA GPU tone-maps Dolby Vision Profile 5 with CUDA, without a Vulkan retry if that fails for a file. "
+    "Profile 5 thumbnails made on the CPU get a green and purple tint. Credits text is read on the CPU."
+)
 
 
 # Where the steps for a host whose NVIDIA graphics files don't reach the container live (issue #419).
@@ -65,6 +71,10 @@ NVIDIA_WSL2_DOCS = "https://mediapreviewgenerator.dev/hdr-dolby-vision-thumbnail
 NVIDIA_WSL2_FIX = (
     "on Windows (WSL2), NVIDIA has no Vulkan driver for Linux containers: add Mesa's Dozen driver to the image as "
     f"{NVIDIA_WSL2_DOCS} shows"
+)
+# Under WSL2 with tonemap_cuda, Dozen only gives credits text the GPU: its hwupload can't take Dolby Vision's frames.
+NVIDIA_WSL2_CREDITS_FIX = (
+    f"To read credits text on the GPU, add Mesa's Dozen Vulkan driver to the image as {NVIDIA_WSL2_DOCS} shows."
 )
 
 # What tells dv5_no_vulkan_fix which GPUs the container has.
@@ -79,6 +89,23 @@ def _nvidia_graphics_files_all_missing() -> bool:
     from .vulkan_check import diagnose_nvidia_environment, nvidia_cause  # vulkan_check imports this module
 
     return nvidia_cause(diagnose_nvidia_environment()) == "nvidia_graphics_libs_missing"
+
+
+def _nvidia_only_container() -> bool:
+    """Whether the container's only GPUs are NVIDIA: WSL2 (where only NVIDIA works), or NVIDIA's control node and no
+    render node. An NVIDIA container that also has render nodes counts as mixed, so it keeps the Vulkan wording."""
+    return _is_wsl2() or (os.path.exists(_NVIDIA_CONTROL_NODE) and not glob.glob(_RENDER_NODES_GLOB))
+
+
+def dv5_uses_cuda_here() -> bool:
+    """Whether every GPU in this container gets Dolby Vision Profile 5 from ``tonemap_cuda``, so lacks Vulkan only for
+    the retry and credits text."""
+    return _nvidia_only_container() and ffmpeg_has_tonemap_cuda_dovi()
+
+
+def dv5_no_vulkan_effect() -> str:
+    """What missing hardware Vulkan does to Dolby Vision Profile 5 in this container, for the probe's log lines."""
+    return DV5_NO_VULKAN_EFFECT_CUDA if dv5_uses_cuda_here() else DV5_NO_VULKAN_EFFECT
 
 
 def dv5_no_vulkan_fix() -> str:
@@ -98,7 +125,7 @@ def dv5_no_vulkan_fix() -> str:
         The steps, or "" when there are none to give.
     """
     if _is_wsl2():
-        return f"To fix: {NVIDIA_WSL2_FIX}."
+        return NVIDIA_WSL2_CREDITS_FIX if ffmpeg_has_tonemap_cuda_dovi() else f"To fix: {NVIDIA_WSL2_FIX}."
     has_render_node = bool(glob.glob(_RENDER_NODES_GLOB))
     steps = []
     if os.path.exists(_NVIDIA_CONTROL_NODE) or not has_render_node:
@@ -382,7 +409,7 @@ def _run_vulkan_probe(
         # clutter the startup log on FFmpeg builds without Vulkan.
         logger.debug(
             "Vulkan probe: FFmpeg was built without Vulkan hwaccel support. {}",
-            DV5_NO_VULKAN_EFFECT,
+            dv5_no_vulkan_effect(),
         )
         return None, ""
     cmd = [
@@ -422,7 +449,7 @@ def _run_vulkan_probe(
         logger.warning(
             "Vulkan probe failed to launch ffmpeg ({}). {} Fix: confirm `ffmpeg` is on PATH inside the container.",
             exc,
-            DV5_NO_VULKAN_EFFECT,
+            dv5_no_vulkan_effect(),
         )
         return None, str(exc)
     except Exception as exc:
@@ -430,7 +457,7 @@ def _run_vulkan_probe(
             "Vulkan probe raised an unexpected error ({}). {} "
             "Please open a GitHub issue with the exception text above so this case can be handled explicitly.",
             exc,
-            DV5_NO_VULKAN_EFFECT,
+            dv5_no_vulkan_effect(),
         )
         return None, str(exc)
     stderr = result.stderr or ""
@@ -728,7 +755,7 @@ def _probe_vulkan_device() -> str | None:
     logger.warning(
         "Vulkan hardware setup couldn't be detected on this container{}. {}",
         tried,
-        _sentences(DV5_NO_VULKAN_EFFECT, dv5_no_vulkan_fix(), more_help),
+        _sentences(dv5_no_vulkan_effect(), dv5_no_vulkan_fix(), more_help),
     )
     if _VULKAN_DEBUG_BUFFER:
         # Surface the last few informative lines to the main log at
@@ -759,7 +786,9 @@ def _run_first_vulkan_probe() -> None:
     #   - INFO on no-Vulkan (informational, harmless)
     probe_device = _VULKAN_DEVICE_CACHE
     if probe_device is None:
-        logger.info("Vulkan not available in this container. {}", _sentences(DV5_NO_VULKAN_EFFECT, dv5_no_vulkan_fix()))
+        logger.info(
+            "Vulkan not available in this container. {}", _sentences(dv5_no_vulkan_effect(), dv5_no_vulkan_fix())
+        )
     elif _is_software_vulkan_device(probe_device):
         more_help = (
             _NODE_VULKAN_HELP if is_node_mode() else _DASHBOARD_VULKAN_HELP.format(size=len(_VULKAN_DEBUG_BUFFER))
@@ -767,7 +796,7 @@ def _run_first_vulkan_probe() -> None:
         logger.warning(
             "Vulkan picked a software rasterizer ({}) instead of your GPU. {}",
             probe_device,
-            _sentences(DV5_NO_VULKAN_EFFECT, dv5_no_vulkan_fix(), more_help),
+            _sentences(dv5_no_vulkan_effect(), dv5_no_vulkan_fix(), more_help),
         )
     else:
         via = ""

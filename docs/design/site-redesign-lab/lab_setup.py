@@ -24,12 +24,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ENV_FILE = Path(
-    os.environ.get(
-        "MLAB_ENV", "/home/data/workspace/plex_generate_vid_previews/docs/design/intro-credits/evidence/lab/env"
-    )
-)
-MEDIA_HOST = Path(os.environ.get("OPENFILMS_DIR", "/home/data/mlab-openfilms")) / "Movies"
+ENV_FILE = Path(os.environ.get("MLAB_ENV", "docs/design/intro-credits/evidence/lab/env"))
+MEDIA_HOST = Path(os.environ.get("OPENFILMS_DIR", "mlab-openfilms")) / "Movies"
 MEDIA = "/media/openfilms/Movies"
 LIBRARY = "Open Films"
 PLEX = "http://127.0.0.1:32402"
@@ -221,7 +217,7 @@ def verify() -> None:
     for item in items:
         trickplay = item.get("Trickplay") or {}
         record["jellyfin"][item["Name"]] = bool(next(iter(trickplay.values()), {}))
-    # Only the film folders: the Movies folder on storage also holds the download script.
+    # Only the film folders: the Movies folder on the lab host also holds the download script.
     for film in sorted(path for path in MEDIA_HOST.iterdir() if path.is_dir()):
         record["emby"][film.name] = any(film.glob("*.bif"))
     out = HERE / "results" / "outputs.json"

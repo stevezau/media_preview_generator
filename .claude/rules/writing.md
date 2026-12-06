@@ -1,3 +1,14 @@
+---
+paths:
+  - "README.md"
+  - "CONTRIBUTING.md"
+  - "DOCKERHUB_README.md"
+  - "docs/**"
+  - "unraid-templates/**"
+  - "nodes/**/README.md"
+  - "media_preview_generator/**"
+---
+
 # Writing for users
 
 Applies to every word a user reads: README, CONTRIBUTING, `DOCKERHUB_README.md`, the Unraid templates, plugin and

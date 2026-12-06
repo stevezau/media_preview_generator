@@ -1,6 +1,7 @@
 """Say why a GPU can't use Vulkan (issue #408).
 
-Credits text detection and Dolby Vision Profile 5 tone mapping need a hardware Vulkan device. When the probe found only
+Credits text detection and Dolby Vision Profile 5 tone mapping need a hardware Vulkan device (on NVIDIA, Profile 5 only
+for its retry when FFmpeg has ``tonemap_cuda``: :func:`ffmpeg_capabilities.dv5_uses_cuda`). When the probe found only
 a software renderer (or nothing), :func:`check_gpus` works out, per GPU, which of a few concrete causes applies and
 what the user can do about it. Everything here is plain text, worked out from the GPU list, the probe result and a
 read-only look at the container (render node, sysfs, env, ``/proc``); the web pages and the remote node escape and
@@ -590,19 +591,31 @@ def get_vulkan_checks(
 def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
     """The one-line startup WARNING for a GPU that can't use Vulkan."""
     from ..markers.credits.textdet_helper import _WEBGPU_VENDORS
+    from .ffmpeg_capabilities import dv5_uses_cuda
 
     credits_clause = (
         "credits text is read on the CPU (just as accurate, slower) and " if gpu.get("type") in _WEBGPU_VENDORS else ""
     )
+    dv5_clause = (
+        "Dolby Vision Profile 5 is tone-mapped with CUDA, without a Vulkan retry if that fails for a file"
+        if dv5_uses_cuda(gpu.get("type"))
+        else "Dolby Vision Profile 5 thumbnails get a green and purple tint"
+    )
     return (
         f"Vulkan: {gpu.get('name')} ({gpu.get('device')}) can't use Vulkan: {check.title}. {check.why} "
-        f"Effect: {credits_clause}Dolby Vision Profile 5 thumbnails get a green and purple tint; previews still use "
-        f"the GPU. {check.fix}"
+        f"Effect: {credits_clause}{dv5_clause}; previews still use the GPU. {check.fix}"
     )
 
 
 def log_vulkan_warnings(gpus: list[dict[str, Any]], nvidia_diag: Callable[[], dict[str, Any]] | None = None) -> None:
-    """Log one WARNING per GPU that can't use Vulkan. Never raises: it only informs."""
+    """Log one WARNING per GPU that can't use Vulkan, and once which Dolby Vision Profile 5 path NVIDIA GPUs take.
+    Never raises: it only informs."""
+    from .ffmpeg_capabilities import log_nvidia_dv5_path
+
+    try:
+        log_nvidia_dv5_path(gpus)
+    except Exception as exc:  # noqa: BLE001 - a log line must never stop startup
+        logger.debug("Couldn't check which Dolby Vision path NVIDIA takes: {}", exc)
     try:
         for gpu, check in zip(gpus, get_vulkan_checks(gpus, nvidia_diag), strict=True):
             if check is not None and not check.ok:

@@ -34,6 +34,7 @@ from .base import VendorProcessor  # noqa: F401
 from .filter_chain import (  # noqa: F401
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
+    DV5_PATH_NVIDIA_CUDA,
     DV5_PATH_VAAPI_VULKAN,
     build_dv5_vf,
 )

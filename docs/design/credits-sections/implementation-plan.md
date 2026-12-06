@@ -130,7 +130,7 @@ Times in seconds; `null` end means "to the end of the file"; sections sorted, no
 
 **Interfaces:**
 - Produces: `python -m tools.markers_eval sections-sample --plex-db PATH --markers-db PATH --out TSV` (both
-  databases read-only copies from sflix: `sqlite3 'file:...?mode=ro'`), groups and sizes:
+  databases read-only copies from a production server: `sqlite3 'file:...?mode=ro'`), groups and sizes:
   `plex_earlier_long` 40 (Plex's first section ≥ 60 s and > 30 s before the app), `plex_earlier_short` 25 (< 60 s),
   `plex_several` 40 (Plex has 2+ sections), `agree` 25 (within 10 s), `episodes_disagree` 20 (Accused (2020) and
   I Survived a Serial Killer first, the old regression series); seeded
@@ -141,7 +141,7 @@ Times in seconds; `null` end means "to the end of the file"; sections sorted, no
 - [ ] **Step 1: Write the failing test** `test_sample_is_seeded_and_split_evenly` (fake rows → same picks for the
   same seed, `dev` and `held` differ by at most 1 per group).
 - [ ] **Step 2–4:** fail, implement, pass.
-- [ ] **Step 5:** copy `plex.db` and `markers.db` read-only from sflix to the scratch cache (never write on `plex`),
+- [ ] **Step 5:** copy `plex.db` and `markers.db` read-only from a production server to the scratch cache (never write on the production Plex),
   run the sample, make the sheets, and label every file into `sections_truth.json` by frame check (1 fps
   around every boundary, `ffmpeg -ss` at the boundary ± 5 s when a sheet is unclear). Names over final scenes count
   as credits; epilogue sentences and dedications are story (owner decision 1).
@@ -441,7 +441,7 @@ before the gate run.
   measured; nothing is tuned on `held`.
 - [ ] Regression: on the whole truth set, no file whose start is `useful` in the Phase 0 baseline (stored per file in
   the `--json` output) becomes early, late or missed. The old 80, 205, Accused and I Survived truth files are no longer
-  on disk (searched storage and plex, 2026-12-03), so the sample draws its episodes from Accused and I Survived first
+  on disk (searched both media hosts, 2026-12-03), so the sample draws its episodes from Accused and I Survived first
   and this per-file check replaces them.
 - [ ] Measure seconds per file on CPU and GPU over the `dev` half; write them in `design.md`.
 - [ ] Full `pytest`, ruff, prose check; Architecture Review; PR 2 `feat(markers): find every credits section (#449)`.
@@ -470,7 +470,7 @@ before the gate run.
 ## Phase 4: Ship
 
 - [ ] PRs green on CI (zero failing checks, TZ tests under `TZ=UTC`).
-- [ ] After the owner merges: deploy `:dev` to sflix and the storage node per `reference_sflix_deploy_recipe`;
+- [ ] After the owner merges: deploy `:dev` to the production server and the remote node per the deploy recipe;
   watch the first jobs' logs.
 - [ ] Live audit: sweep the live `markers.db` for each group of the Phase 0 sample (Plex earlier long, short,
   several, agree, episodes) and frame-check 10 of each; The Winter Soldier shows three sections in Plex.

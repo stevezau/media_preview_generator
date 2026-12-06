@@ -193,7 +193,7 @@ def cause_chain(exc: BaseException) -> Iterator[BaseException]:
     """``exc`` and the exceptions it was raised from (``__cause__``), each once.
 
     Stops where the chain loops back, as Python's own traceback printing does: an exception raised from itself made a
-    plain ``while`` walk spin forever, holding the GIL (sflix, 2026-10-28).
+    plain ``while`` walk spin forever, holding the GIL (a production server, 2026-10-28).
     """
     seen: set[int] = set()
     current: BaseException | None = exc

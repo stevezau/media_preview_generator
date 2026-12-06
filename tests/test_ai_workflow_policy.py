@@ -1,0 +1,375 @@
+"""Rules for the workflows that run Claude, each learned from a real failure in a sibling repo.
+
+- An empty `--tools ""` is dropped by claude-code-action's argument parser, which left the triage model with
+  every built-in tool and no structured answer. Write `--tools=`.
+- A Claude run that a stranger's text can reach must either be started only by the owner or have no tools.
+- The triage model reads a stranger's issue, so it runs once, when the issue is opened, and the code that writes
+  to the issue does so as the bot app, never as the job's own token.
+- Every job that runs Claude holds a token or a subscription secret, so its network is limited to a short list.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).parents[1]
+WORKFLOW_DIR = ROOT / ".github" / "workflows"
+WORKFLOWS = sorted(WORKFLOW_DIR.glob("*.yml"))
+BOT_WORKFLOWS = [WORKFLOW_DIR / name for name in ("claude.yml", "triage.yml", "stale.yml")]
+# Events whose payload or target can carry text from someone without write access.
+UNTRUSTED_EVENTS = {"issues", "issue_comment", "pull_request_review_comment", "pull_request_review", "discussion"}
+
+
+def _load(name: str) -> dict:
+    data = yaml.safe_load((WORKFLOW_DIR / name).read_text())
+    # YAML 1.1 reads the bare key `on` as True.
+    data["on"] = data.pop(True, data.get("on"))
+    return data
+
+
+def _runs_claude(job: dict) -> list[str]:
+    """The text of every step in the job that runs Claude: the action's args or a `claude -p` command."""
+    found = []
+    for step in job.get("steps", []):
+        if "anthropics/claude-code-action" in str(step.get("uses", "")):
+            found.append(str(step.get("with", {}).get("claude_args", "")))
+        elif 'claude" -p' in str(step.get("run", "")) or "claude -p" in str(step.get("run", "")):
+            found.append(str(step["run"]))
+    return found
+
+
+def _claude_jobs() -> list[tuple[str, str, dict]]:
+    return [
+        (path.name, name, job)
+        for path in WORKFLOWS
+        for name, job in _load(path.name)["jobs"].items()
+        if _runs_claude(job)
+    ]
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_no_workflow_passes_an_empty_tools_value(path):
+    assert not re.search(r"""--tools[ =]*(""|'')""", path.read_text()), (
+        "write --tools= : the action drops an empty value"
+    )
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_claude_on_untrusted_events_is_owner_only_or_has_no_tools(path):
+    workflow = _load(path.name)
+    triggers = set(workflow["on"]) if isinstance(workflow["on"], dict) else {workflow["on"]}
+    if not triggers & UNTRUSTED_EVENTS:
+        return
+    for name, job in workflow["jobs"].items():
+        for invocation in _runs_claude(job):
+            owner_only = "author_association == 'OWNER'" in str(job.get("if", ""))
+            assert owner_only or "--tools=" in invocation.split(), f"{path.name}:{name} runs Claude with tools"
+
+
+def _normalized(expression: object) -> str:
+    return " ".join(str(expression).split())
+
+
+# The exact gates. Any extra clause, such as `|| contains(github.event.comment.body, '@claude')`, is a way for a
+# stranger's comment to start a job that holds tools, so a change here has to be a change to this test too.
+CLAUDE_GATE = _normalized(
+    """
+    (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')
+      && github.event.comment.author_association == 'OWNER') ||
+    (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')
+      && github.event.comment.author_association == 'OWNER') ||
+    (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')
+      && github.event.review.author_association == 'OWNER')
+    """
+)
+CLASSIFY_GATE = "github.event_name == 'workflow_dispatch' || github.event.action == 'opened'"
+
+
+def _gate_is_exact(job: dict, expected: str) -> bool:
+    return _normalized(job["if"]) == expected
+
+
+def test_the_owners_agent_starts_only_from_the_owners_comments():
+    workflow = _load("claude.yml")
+
+    assert _gate_is_exact(workflow["jobs"]["claude"], CLAUDE_GATE)
+    assert "pull_request_target" not in workflow["on"]
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda gate: gate + " || contains(github.event.comment.body, '@claude')",
+        lambda gate: gate + " || github.event_name == 'issues'",
+        lambda gate: "true || " + gate,
+        lambda gate: gate.replace("== 'OWNER'", "== 'MEMBER'", 1),
+        lambda gate: gate.replace("== 'OWNER'", "!= 'NONE'", 1),
+        lambda gate: gate.replace("&& github.event.review.author_association == 'OWNER'", "", 1),
+        lambda gate: gate.replace("contains(github.event.review.body, '@claude')", "true", 1),
+    ],
+    ids=["or-comment", "or-issues", "or-true", "member", "not-none", "no-review-owner", "no-review-mention"],
+)
+def test_a_loosened_owner_gate_is_caught(mutate):
+    job = {"if": mutate(str(_load("claude.yml")["jobs"]["claude"]["if"]))}
+
+    assert not _gate_is_exact(job, CLAUDE_GATE)
+
+
+def test_the_triage_model_job_runs_only_for_a_new_issue_or_a_dispatch():
+    job = _load("triage.yml")["jobs"]["classify"]
+
+    assert _gate_is_exact(job, CLASSIFY_GATE)
+    assert not _gate_is_exact({"if": job["if"] + " || github.event_name == 'issue_comment'"}, CLASSIFY_GATE)
+
+
+def test_the_owners_agent_runs_without_secrets_in_subprocesses_and_cannot_finish_unreviewed():
+    job = _load("claude.yml")["jobs"]["claude"]
+
+    assert job["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
+    assert job["env"]["MPG_REQUIRE_REVIEWERS"] == "1"
+    assert job["env"]["DISABLE_TELEMETRY"] == "1"
+    assert job["env"]["DISABLE_ERROR_REPORTING"] == "1"
+    assert job["permissions"] == {"contents": "read", "pull-requests": "read", "id-token": "write"}
+    (invocation,) = _runs_claude(job)
+    assert "--model sonnet" in invocation
+    assert "--allowedTools" in invocation
+
+
+def test_the_owners_agent_cannot_read_the_token_or_install_code():
+    (invocation,) = _runs_claude(_load("claude.yml")["jobs"]["claude"])
+    denied = invocation.split("--disallowedTools", 1)[1].split("--allowedTools")[0]
+
+    for tool in ("Read", "Grep", "Glob"):
+        for target in ("//proc/**", "//sys/**", "./.git/config"):
+            assert f"{tool}({target})" in denied
+    assert "Bash(pip install *)" in denied
+    assert "Bash(python -m *)" in denied
+
+
+def test_the_owners_agent_reaches_only_the_hosts_it_needs():
+    first = _load("claude.yml")["jobs"]["claude"]["steps"][0]
+    hosts = set(first["with"]["allowed-endpoints"].split())
+
+    # No telemetry host (an exfiltration path). npm stays: the action runs `bun install --production`.
+    assert hosts == {
+        "*.archive.ubuntu.com:80",
+        "api.anthropic.com:443",
+        "api.github.com:443",
+        "claude.ai:443",
+        "downloads.claude.ai:443",
+        "esm.ubuntu.com:443",
+        "files.pythonhosted.org:443",
+        "github.com:443",
+        "packages.microsoft.com:443",
+        "pypi.org:443",
+        "registry.npmjs.org:443",
+        "release-assets.githubusercontent.com:443",
+    }
+
+
+def test_the_owners_agent_refuses_fork_pull_requests_before_checking_anything_out():
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    index = next(i for i, step in enumerate(steps) if step.get("name") == "Refuse fork pull requests")
+    step = steps[index]
+
+    assert steps[index - 1]["uses"].startswith("step-security/harden-runner@")
+    assert not any("uses" in other and "checkout" in other["uses"] for other in steps[:index])
+    assert "${{" not in step["run"], "pass values through env, not into the script"
+    assert 'gh api "repos/$REPO/pulls/$NUMBER" --jq .head.repo.full_name' in step["run"]
+    assert '[ "$head" = "$REPO" ]' in step["run"] and "exit 1" in step["run"]
+    assert set(step["env"]) == {"GH_TOKEN", "REPO", "NUMBER"}
+
+
+def test_triage_serializes_label_moves_per_job_not_per_workflow():
+    workflow = _load("triage.yml")
+
+    assert "concurrency" not in workflow
+    for name in ("apply", "closed"):
+        concurrency = workflow["jobs"][name]["concurrency"]
+        assert "github.event_name" in concurrency["group"], name
+        assert "github.event.issue.number" in concurrency["group"], name
+        assert concurrency["cancel-in-progress"] is False
+    comment = workflow["jobs"]["comment"]["concurrency"]
+    assert comment["group"] == "triage-comment-${{ github.event.issue.number }}"
+    assert comment["cancel-in-progress"] is False
+
+
+def test_labels_are_recomputed_from_state_so_a_cancelled_run_cannot_strand_one():
+    # GitHub keeps one pending run per group and cancels older pending ones. That is safe only because every
+    # comment run reads the whole history and sets both labels from it, and because `apply` checks for an answer.
+    script = (ROOT / "scripts" / "issue_bot.py").read_text()
+
+    assert (
+        "plan_reconcile(" in script and "_comments(repo, number)" in script and "_waiting_since(repo, number)" in script
+    )
+    assert "author_replied=not is_owner and _author_commented(repo, number)" in script
+    assert "plan_comment" not in script
+
+
+COMMENT_GATE = _normalized(
+    """
+    (github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      (github.event.issue.state == 'open' || contains(github.event.issue.labels.*.name, 'stale')) &&
+      github.event.comment.user.type != 'Bot') ||
+    (github.event_name == 'issues' && github.event.action == 'edited' && github.event.changes.body &&
+      github.event.issue.state == 'open' && github.event.sender.login == github.event.issue.user.login)
+    """
+)
+
+
+def test_the_comment_job_runs_for_comments_and_for_the_authors_own_edits_only():
+    triage = _load("triage.yml")
+    job = triage["jobs"]["comment"]
+
+    assert "edited" in triage["on"]["issues"]["types"]
+    assert _gate_is_exact(job, COMMENT_GATE)
+    assert not _gate_is_exact({"if": job["if"] + " || true"}, COMMENT_GATE)
+    assert not _gate_is_exact(
+        {"if": job["if"].replace("github.event.sender.login == github.event.issue.user.login", "true")}, COMMENT_GATE
+    )
+
+
+def test_stale_leaves_alone_issues_someone_has_answered():
+    stale = _load("stale.yml")["jobs"]["stale"]
+    action = next(step for step in stale["steps"] if "actions/stale@" in str(step.get("uses", "")))["with"]
+
+    assert action["exempt-issue-labels"] == "needs reply"
+
+
+def _gather_script() -> str:
+    classify = _load("triage.yml")["jobs"]["classify"]
+    return next(step for step in classify["steps"] if step.get("id") == "gather")["run"]
+
+
+def test_the_rate_limits_are_in_the_gather_step():
+    script = _gather_script()
+
+    assert '"$by_author" -le 2' in script
+    assert '"$by_anyone" -le 15' in script
+    assert "elif" in script and "No model." in script
+
+
+def test_the_model_call_loads_no_settings_and_runs_in_an_empty_directory():
+    classify = _load("triage.yml")["jobs"]["classify"]
+    steps = [step for step in classify["steps"] if _runs_claude({"steps": [step]})]
+
+    assert len(steps) == 1, "one structured call; its words never reach GitHub"
+    (step,) = steps
+    assert '--setting-sources ""' in step["run"]
+    assert 'cd "$(mktemp -d)"' in step["run"]
+    assert step["run"].index('cd "$(mktemp -d)"') < step["run"].index("--setting-sources")
+    assert "--json-schema" in step["run"]
+
+
+def test_no_model_text_is_forwarded_except_as_the_structured_answer():
+    classify = _load("triage.yml")["jobs"]["classify"]
+    answer = next(step for step in classify["steps"] if step.get("id") == "answer")
+
+    assert "answer.json" in answer["run"]
+
+
+def test_the_model_job_checks_out_without_keeping_credentials():
+    classify = _load("triage.yml")["jobs"]["classify"]
+    checkouts = [step for step in classify["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
+
+    assert checkouts
+    for step in checkouts:
+        assert step["with"]["persist-credentials"] is False
+
+
+def test_the_triage_model_runs_only_when_an_issue_is_opened():
+    # The workflow also fires on comments and on close; a model run there would spend the subscription and post
+    # a second first reply.
+    jobs = _load("triage.yml")["jobs"]
+
+    for name in ("classify", "apply"):
+        assert "github.event.action == 'opened'" in jobs[name]["if"]
+    assert "action == 'opened'" not in jobs["closed"]["if"]
+    assert "action == 'opened'" not in jobs["comment"]["if"]
+    assert [name for name, job in jobs.items() if _runs_claude(job)] == ["classify"]
+
+
+def test_the_triage_model_has_no_tools_and_no_project_settings():
+    (classify,) = [job for job in _load("triage.yml")["jobs"].values() if _runs_claude(job)]
+
+    for invocation in _runs_claude(classify):
+        words = invocation.split()
+        assert "--tools=" in words
+        assert "--strict-mcp-config" in words
+        assert "--setting-sources" in words
+        assert '--setting-sources ""' in invocation
+
+
+def test_the_issue_bot_writes_as_its_app_and_the_job_token_cannot():
+    triage = _load("triage.yml")["jobs"]
+    stale = _load("stale.yml")["jobs"]
+
+    for job in (triage["apply"], triage["comment"], triage["closed"], stale["stale"]):
+        assert "issues" not in (job.get("permissions") or {})
+        mint = next(step for step in job["steps"] if step.get("id") == "bot")
+        assert mint["uses"].startswith("actions/create-github-app-token@")
+        assert mint["with"]["permission-issues"] == "write"
+        assert mint["with"]["private-key"] == "${{ secrets.TRIAGE_APP_PRIVATE_KEY }}"
+
+
+def test_the_model_job_cannot_write_to_issues_and_holds_the_secret_only_when_it_runs_the_model():
+    classify = _load("triage.yml")["jobs"]["classify"]
+
+    assert classify["permissions"] == {"contents": "read", "issues": "read"}
+    for step in classify["steps"]:
+        holds_secret = "CLAUDE_CODE_OAUTH_TOKEN" in str(step.get("env", {}))
+        runs_model = bool(_runs_claude({"steps": [step]}))
+        if holds_secret and step.get("id") != "secret":
+            assert runs_model, f"step {step.get('name') or step.get('id')} holds the secret without running Claude"
+
+
+def test_the_cli_installs_from_the_lockfile_without_install_scripts_and_without_the_secret():
+    classify = _load("triage.yml")["jobs"]["classify"]
+    install = next(step for step in classify["steps"] if "npm ci" in str(step.get("run", "")))
+
+    assert "--ignore-scripts" in install["run"]
+    assert "env" not in install
+    assert (ROOT / ".github" / "issue-bot" / "package-lock.json").is_file()
+
+
+@pytest.mark.parametrize(("workflow", "name", "job"), _claude_jobs(), ids=lambda v: v if isinstance(v, str) else "")
+def test_every_job_that_runs_claude_has_harden_runner_in_block_mode(workflow, name, job):
+    first = job["steps"][0]
+
+    assert first["uses"].startswith("step-security/harden-runner@"), f"{workflow}:{name}"
+    assert first["with"]["egress-policy"] == "block"
+    assert first["with"]["allowed-endpoints"].strip()
+
+
+@pytest.mark.parametrize("path", BOT_WORKFLOWS, ids=lambda p: p.name)
+def test_every_job_in_the_bot_workflows_has_harden_runner_in_block_mode(path):
+    for name, job in _load(path.name)["jobs"].items():
+        first = job["steps"][0]
+        assert first["uses"].startswith("step-security/harden-runner@"), f"{path.name}:{name}"
+        assert first["with"]["egress-policy"] == "block"
+
+
+@pytest.mark.parametrize("path", BOT_WORKFLOWS, ids=lambda p: p.name)
+def test_every_action_in_the_bot_workflows_is_pinned_to_a_commit(path):
+    for name, job in _load(path.name)["jobs"].items():
+        for step in job["steps"]:
+            if "uses" in step:
+                ref = step["uses"].split("@", 1)[1]
+                assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), f"{path.name}:{name} {step['uses']}"
+
+
+def test_the_bot_workflows_start_with_no_permissions_and_grant_them_per_job():
+    for path in BOT_WORKFLOWS:
+        assert _load(path.name)["permissions"] == {}, path.name
+
+
+def test_stale_touches_only_issues_waiting_for_a_response():
+    stale = _load("stale.yml")["jobs"]["stale"]
+    action = next(step for step in stale["steps"] if "actions/stale@" in str(step.get("uses", "")))["with"]
+
+    assert action["only-labels"] == "waiting response"
+    assert (action["days-before-issue-stale"], action["days-before-issue-close"]) == (14, 7)
+    assert action["days-before-pr-stale"] == -1
+    assert action["days-before-pr-close"] == -1

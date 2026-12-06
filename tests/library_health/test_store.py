@@ -176,7 +176,7 @@ def test_remove_not_showing_lowers_the_stored_count(store):
     ],
 )
 def test_not_showing_lookups_use_an_index(store, sql):
-    """Review & fix clears and lists rows by item; a full scan per item froze sflix's store for minutes."""
+    """Review & fix clears and lists rows by item; a full scan per item froze a production server's store for minutes."""
     params = ("s1", "1")[: sql.count("?")]
     plan = " ".join(row[-1] for row in store._conn.execute(f"EXPLAIN QUERY PLAN {sql}", params))
     assert "idx_todo_not_showing" in plan, plan

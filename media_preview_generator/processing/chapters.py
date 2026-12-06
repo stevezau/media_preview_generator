@@ -47,7 +47,7 @@ if TYPE_CHECKING:
 _WIDTH = 1280
 _QUALITY = 4
 # How close to the video's reported end a chapter with no frame gets the retry one second earlier: MediaInfo's video
-# duration ran 1.4 s past the last frame on a Blu-ray rip (The Originals S01E02 on sflix), so one second wasn't enough.
+# duration ran 1.4 s past the last frame on a Blu-ray rip (The Originals S01E02 on a production server), so one second wasn't enough.
 _END_SLACK_MS = 2000
 _LOCKS = tuple(threading.Lock() for _ in range(64))
 

@@ -15,7 +15,9 @@
         const copy = options && options.bundle
             ? '<button type="button" class="btn btn-sm btn-outline-secondary mt-1 vk-copy"><i class="bi bi-clipboard me-1"></i>Copy diagnostic bundle</button>'
             : '';
-        return '<div class="vk-line"><span class="vk-bad" aria-hidden="true">✕</span> Vulkan (credits text, Dolby Vision 5) '
+        // dv5_uses_cuda: this GPU tone-maps Dolby Vision Profile 5 with CUDA, so only credits text needs Vulkan.
+        const uses = vulkan.dv5_uses_cuda ? 'credits text' : 'credits text, Dolby Vision 5';
+        return '<div class="vk-line"><span class="vk-bad" aria-hidden="true">✕</span> Vulkan (' + uses + ') '
             + '<span class="vk-detail">' + escapeHtml(vulkan.title || '') + '</span> '
             + '<button type="button" class="btn btn-link btn-sm p-0 align-baseline vk-why-toggle" aria-expanded="false">Why?</button></div>'
             + '<div class="vk-why d-none"><div><strong>Why:</strong> ' + escapeHtml(vulkan.why || '') + '</div>'
