@@ -3288,6 +3288,6 @@ def test_one_legal_word_in_an_epilogue_sentence_is_no_card() -> None:
     assert not detector._is_card(["He sold the motion picture rights in 1994 and never wrote another word again."])
 
 
-def test_an_earlier_servers_section_does_not_move_the_start_on_reading_on() -> None:
+def test_a_caption_that_is_not_the_title_leaves_the_sections_as_they_are() -> None:
     sections = [detector.Section(100.0, None)]
     assert detector._from_own_title(sections, 100.0, lambda at_s: ["Some caption"], frozenset({"title"})) == sections

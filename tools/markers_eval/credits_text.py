@@ -343,9 +343,10 @@ def _earliest_start_s(duration_ms: int, *, is_episode: bool) -> float:
 
 
 def _decided(
-    candidates: list[Candidate], duration_ms: int, is_movie: bool, level: str
+    candidates: list[Candidate], duration_ms: int, is_movie: bool, level: str, parts: int = 1
 ) -> tuple[tuple[tuple[float, float], ...], tuple[str, ...], str]:
-    decision = decide(candidates, DecisionContext(duration_ms, is_movie, level, CREDITS, ORDER), {})[MarkerType.CREDITS]
+    ctx = DecisionContext(duration_ms, is_movie, level, CREDITS, ORDER, episode_parts=parts)
+    decision = decide(candidates, ctx, {})[MarkerType.CREDITS]
     if decision.status is not DecisionStatus.DECIDED:
         return (), (), decision.reason
     spans = tuple((m.start_ms / 1000, m.end_ms / 1000) for m in decision.markers)

@@ -30,6 +30,8 @@ from ..decide import (
     credits_chapter_start_ms,
     credits_limits_ms,
     earliest_credits_start_ms,
+    episode_parts,
+    part_edges_ms,
     timed_on_any_release,
 )
 from ..freeze import Freeze
@@ -72,7 +74,10 @@ if TYPE_CHECKING:
 # first credit card. Every file whose answer is not locked is read once more at version 10, whoever decided it.
 # Version 11 joins sections whose gap reads as more credits (:func:`_bridged`: small or faint credits the 320x180 decode
 # misses) and reads a card of mostly names as a credit card (``cards.ROLL_NAME_LINES``); every file is read once more.
-CREDITS_TEXT_VERSION = 11
+# Version 12 reads the end of each episode of a file holding several (:func:`decide.episode_parts`). It also covers
+# the reader changes made at version 11 without a bump: credit cards in more languages and between bullets, a roll
+# followed past where the 320x180 decode lost it, a start at the file's own title card. Every file is read once more.
+CREDITS_TEXT_VERSION = 12
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
@@ -154,6 +159,11 @@ SERVER_PART_MIN_S = 5.0
 # director's card between an epilogue and a dedication) shows for a few seconds.
 SERVER_SECTION_STEP_S = 3.0
 SERVER_SECTION_MAX_READS = 20
+# An episode's edge in a file holding several (:func:`decide.part_edges_ms`) is read every this many seconds, at most
+# EDGE_MAX_READS times (a read takes about 1 s, inside SERVER_SECTIONS_TIMEOUT_S): no server says where in it the staff
+# cards are, and each shows for 2 to 4 s.
+EDGE_STEP_S = 2.0
+EDGE_MAX_READS = 50
 # A proven server section starts at its first credit card: the frames between the server's start and the first card
 # read are halved this many times to find it.
 SERVER_START_HALVINGS = 3
@@ -366,6 +376,8 @@ def find_credits(
         server_sections_s: The servers' own credits sections (start, end or None for the file's end), in seconds; the
             ones the answer's sections don't cover are read and kept when their words prove them credits
             (:func:`_proven_server_sections`), the answer's only sections when the tail held no roll. Empty for none.
+            An episode file holding several episodes (:func:`decide.episode_parts`) has the end of each but the last
+            read the same way, each with a time limit of its own.
         original_title: A film's title in its original language, as its server gives it; its end title card may read it
             instead of the name the file carries (:func:`credit_words.title_keys_of`). None for none.
 
@@ -416,14 +428,26 @@ def find_credits(
                 break
     if read_text is None:
         return found
+    own_titles = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
     # A show puts its own title on screen mid-episode as often as at its end: only a film's title card is credits.
-    titles = frozenset() if is_episode else credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
-    check = functools.partial(_with_server_sections, path, server_sections_s=server_sections_s, decode=decode,
-                              read_text=read_text, show=show, earliest_start_s=earliest_start_s,
-                              titles=titles)  # fmt: skip
+    titles = frozenset() if is_episode else own_titles
+    # A file holding several episodes ends each but the last with credits of its own, around where it ends: each such
+    # edge is read like a server's section, and kept only where credit words prove it.
+    edges_s = (
+        [(lo / 1000, hi / 1000) for lo, hi in part_edges_ms(duration_ms, episode_parts(path))] if is_episode else []
+    )
+    sections_of = functools.partial(_with_server_sections, path, decode=decode, read_text=read_text, show=show,
+                                    earliest_start_s=earliest_start_s, titles=titles, edges_s=edges_s)  # fmt: skip
+
+    def check(found: CreditsTextResult) -> CreditsTextResult:
+        checked = sections_of(found, server_sections_s=server_sections_s)
+        # Each edge has a time limit of its own, and one running out leaves the servers' sections read.
+        for edge in edges_s:
+            unread = checked.server_sections_unread
+            checked = dataclasses.replace(sections_of(checked, server_sections_s=[edge]), server_sections_unread=unread)
+        return checked
 
     # Right before its credits, a show's logo card is the ending's as much as a film's title card is.
-    own_titles = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
 
     def finish(found: CreditsTextResult) -> CreditsTextResult:
         return _read_on(path, check(found), decode=decode, read_text=read_text, show=show, picture_end=picture_end,
@@ -547,6 +571,7 @@ def _with_server_sections(
     show: Callable[[str], None],
     earliest_start_s: float | None,
     titles: frozenset[str] = frozenset(),
+    edges_s: Sequence[tuple[float, float]] = (),
 ) -> CreditsTextResult:
     """``found`` with the servers' credits sections its words prove (:func:`_proven_server_sections`). A read that fails
     the way the sections' reading may (a file no decoder reads) leaves ``found`` as it was, flagged
@@ -555,7 +580,7 @@ def _with_server_sections(
         return found
     try:
         return _proven_server_sections(path, found, server_sections_s, decode=decode, read_text=read_text, show=show,
-                                       earliest_start_s=earliest_start_s, titles=titles)  # fmt: skip
+                                       earliest_start_s=earliest_start_s, titles=titles, edges_s=edges_s)  # fmt: skip
     except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
         raise
     except frames.FrameDecodeError as exc:
@@ -574,6 +599,7 @@ def _proven_server_sections(
     show: Callable[[str], None],
     earliest_start_s: float | None,
     titles: frozenset[str] = frozenset(),
+    edges_s: Sequence[tuple[float, float]] = (),
 ) -> CreditsTextResult:
     """Add the parts of the servers' credits sections that the answer's sections don't cover and whose words prove
     them credits.
@@ -585,8 +611,11 @@ def _proven_server_sections(
     first role, billing or cast-list card (:func:`_first_card_s`) to a step past its last card
     (:func:`_last_card_end_s`), or to the server's end when it runs into an answer section. A part going on from an
     answer section joins it when most of its frames are credit cards (a cast list of names beside characters holds no
-    role). A part nothing proves keeps only the file's own title card (:func:`_title_card`). Every read shares ``SERVER_SECTIONS_TIMEOUT_S``; running past it keeps what was proven and flags the result
-    ``server_sections_unread``. With no roll, the proven sections are the answer, its start the first's.
+    role). A part nothing proves keeps only the file's own title card (:func:`_title_card`). An episode's edge in
+    ``edges_s`` is read every ``EDGE_STEP_S`` (at most ``EDGE_MAX_READS`` frames) before the earliest start too, and
+    ends a step past its last card. Every read shares ``SERVER_SECTIONS_TIMEOUT_S``; running past it keeps what was
+    proven and flags the result ``server_sections_unread``. With no roll, the proven sections are the answer, its start
+    the first's.
 
     Args:
         path: The media file.
@@ -596,6 +625,8 @@ def _proven_server_sections(
         read_text: The words on luma planes.
         show: Shows the step on the worker row.
         earliest_start_s: The earliest credits start the decision keeps; None for none.
+        edges_s: Where each episode but the last of a file holding several ends (:func:`decide.part_edges_ms`): a
+            section starting there is read whole, before the earliest start.
         titles: A film's own title, as its file name and its server's original-language title give it
             (:func:`credit_words.title_keys`, :func:`credit_words.title_keys_of`); empty for an episode.
 
@@ -630,14 +661,17 @@ def _proven_server_sections(
     added: list[Section] = []
     try:
         for start_s, end_s in server_sections_s:
+            is_edge = (start_s, end_s) in edges_s
             stop_s = duration_s if end_s is None else min(end_s, duration_s)
-            if earliest_start_s is not None:
+            if earliest_start_s is not None and not any(lo <= start_s <= hi for lo, hi in edges_s):
                 start_s = max(start_s, earliest_start_s)
             for piece_s, piece_stop_s in _uncovered(start_s, stop_s, [*sections, *added]):
                 if piece_stop_s - piece_s < SERVER_PART_MIN_S:
                     continue
                 reads = int(min(SERVER_SECTION_MAX_READS,
                                 max(SERVER_SECTION_READS, (piece_stop_s - piece_s) // SERVER_SECTION_STEP_S)))  # fmt: skip
+                if is_edge:
+                    reads = min(EDGE_MAX_READS, max(SERVER_SECTION_READS, int((piece_stop_s - piece_s) // EDGE_STEP_S)))
                 step_s = (piece_stop_s - piece_s) / (reads + 1)
                 picks = [piece_s + step_s * (k + 1) for k in range(reads)]
                 piece_end_s = None if end_s is None and piece_stop_s >= stop_s else piece_stop_s
@@ -662,7 +696,14 @@ def _proven_server_sections(
                     card_s = piece_s if _is_card(read(picks[0])) else _first_card_s(piece_s, picks, read, _is_card)
                 else:
                     card_s = _first_card_s(piece_s, picks, read, _starts_section)
-                if piece_end_s is not None and not runs_into_answer:
+                if is_edge:
+                    # An edge is no server's section: nothing but its cards says where it ends, and with no card
+                    # read in it nothing does.
+                    cards_at = [at_s for at_s in picks if _is_card(read(at_s))]
+                    if not cards_at:
+                        continue
+                    piece_end_s = cards_at[-1] + step_s
+                elif piece_end_s is not None and not runs_into_answer:
                     piece_end_s = _last_card_end_s(piece_end_s, picks, step_s, read)
                 added.append(Section(card_s, piece_end_s, proof.words))
     except frames.DecodeTimeoutError as exc:
