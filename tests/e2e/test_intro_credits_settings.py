@@ -629,8 +629,8 @@ class TestIntroCreditsSettings:
         tooltip = icon.evaluate("el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')")
         assert tooltip == (
             # frames.EPISODE_TAIL_S / MOVIE_TAIL_S, and detector.find_credits's steps of rule_j.READ_BEFORE_TAIL_S.
-            "Automatic checks the last 7½ minutes of an episode and the last 15 of a film, or the last tenth of a longer file. If credits already roll at "
-            "the start of that window, it reads back 2 minutes at a time."
+            "Automatic reads the last 7½ minutes of an episode and 15 of a film "
+            "(the last tenth of a longer file), then 2 minutes further back while credits still roll."
         )
 
     def test_changing_the_tv_window_sends_exactly_that(self, authed_page: Page, app_url: str) -> None:
