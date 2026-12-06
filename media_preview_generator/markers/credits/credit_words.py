@@ -76,6 +76,8 @@ CJK_ROLE_WORDS: tuple[str, ...] = (
     "キャスト", "スタッフ", "声優", "エンディングテーマ", "オープニングテーマ", "演员", "演員", "配音演员", "출연진", "스태프",
 )  # fmt: skip
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff]")
+# Small kana read as their full-size letters ("キヤスト" for "キャスト"): the reader often misses the size.
+_FULL_KANA = str.maketrans("ァィゥェォャュョッヮぁぃぅぇぉゃゅょっゎ", "アイウエオヤユヨツワあいうえおやゆよつわ")
 # A word at least this long also matches with one letter misread (the detector reads "DIRECCIÓN" as "DIREGCIÓN" and
 # "ESPECIAL" as "ESPEGIAL"); shorter words match exactly, or "cast" would match "cost" and "hair" "hail".
 FUZZY_MIN_LETTERS = 6
@@ -149,7 +151,8 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
     found: list[str] = []
     for line in lines:
         if _CJK.search(line):
-            found.extend(role for role in CJK_ROLE_WORDS if role in line and role not in found)
+            full = line.translate(_FULL_KANA)
+            found.extend(role for role in CJK_ROLE_WORDS if role.translate(_FULL_KANA) in full and role not in found)
         words = [_plain(word).strip("'.-") for word in _WORD.findall(line)]
         if SENTENCE_LINE_WORDS.intersection(word for word in _WORD.findall(line) if word.islower()):
             continue
@@ -158,12 +161,30 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
             if role in found:
                 continue
             width = len(tokens)
-            if any(
+            # The reader drops the space in a role's words as often as in a name's ("PRODUCEDBY", "JEFFSKOLL").
+            joined = width > 1 and any(_same_word(word, "".join(tokens), fuzzy=fuzzy) for word in words)
+            if joined or any(
                 all(_same_word(words[i + k], tokens[k], fuzzy=fuzzy) for k in range(width))
                 for i in range(len(words) - width + 1)
             ):
                 found.append(role)
     return tuple(found)
+
+
+def cjk_staff_card(lines: Sequence[str]) -> bool:
+    """Whether a card in Japanese, Chinese or Korean is a staff or cast card: two different roles on it, or a line
+    starting with a role on a card of ``CJK_CARD_LINES`` lines or more. These roles are everyday words too ("撮影を始めよう",
+    "ご協力ありがとう"): a subtitle holds one on a line or two."""
+    roles = [role for role in roles_in(lines) if role in CJK_ROLE_WORDS]
+    if len(roles) >= 2:
+        return True
+    starts = (
+        line.strip().translate(_FULL_KANA).startswith(role.translate(_FULL_KANA)) for line in lines for role in roles
+    )
+    return len(lines) >= CJK_CARD_LINES and any(starts)
+
+
+CJK_CARD_LINES = 3
 
 
 def has_role(lines: Sequence[str]) -> bool:
@@ -223,7 +244,44 @@ def is_cast_list(lines: Sequence[str]) -> bool:
         for line in names_in(lines)
         if line not in characters and not all(is_everyday(word) for word in _WORD.findall(line))
     ]
-    return bool(characters) and bool(actors) and abs(len(characters) - len(actors)) <= 1
+    if characters and actors and abs(len(characters) - len(actors)) <= 1:
+        return True
+    return _parts_beside_actors(lines)
+
+
+# A cast list sets its parts in mixed case beside the actors in capitals ("Coach Tucker" over "GREG COLLINS",
+# "Newscasters" over three names): two parts or PART_ACTORS actors (a caption's "Two Weeks Earlier" over "NEW YORK CITY"
+# and "BROOKLYN NY" has one part and two lines in capitals), a part for every PART_MAX_ACTORS actors (a roll of names
+# whose first line ran a character into its actor has one), and at most one line that is neither.
+PART_ACTORS = 3
+PART_MAX_ACTORS = 4
+PART_MAX_WORDS = 4
+
+
+def _parts_beside_actors(lines: Sequence[str]) -> bool:
+    actors = [
+        line
+        for line in lines
+        if line == line.upper() and _is_name(line) and not all(is_everyday(w) for w in _WORD.findall(line))
+    ]
+    parts = [
+        line
+        for line in lines
+        if line not in actors
+        and line != line.upper()
+        and line != line.lower()
+        and 1 <= len(words := _WORD.findall(line)) <= PART_MAX_WORDS
+        and words[0][0].isupper()
+    ]
+    others = len(lines) - len(actors) - len(parts)
+    return (
+        len(actors) >= 2
+        and (len(parts) >= 2 or len(actors) >= PART_ACTORS)
+        and bool(parts)
+        and len(parts) * PART_MAX_ACTORS >= len(actors)
+        and others <= 1
+        and not is_dedication(lines)
+    )
 
 
 # A line listing people between dots or bullets, as a crowded crew card sets them ("RAVI SHARMA · VISHRAM MONDKAR •
@@ -255,7 +313,18 @@ def names_in(lines: Sequence[str]) -> list[str]:
         listed = [part for part in parts if _is_name(part) and not all(is_everyday(w) for w in _WORD.findall(part))]
         if len(listed) >= LIST_NAMES:
             names.extend(listed)
+            continue
+        names.extend(_comma_listed(line))
     return names
+
+
+def _comma_listed(line: str) -> list[str]:
+    """The names a line lists between commas, as a crowd's or a thanks card sets them ("ANNA TSAOUSI, FREDERICK
+    POINTON, ELENI IFANTI,"): at least ``LIST_NAMES`` names that aren't all everyday words, and every part but one a
+    name (a sentence's commas part clauses, and "Paris, Texas" is two)."""
+    parts = [part.strip() for part in line.split(",") if part.strip()]
+    listed = [part for part in parts if _is_name(part) and not all(is_everyday(w) for w in _WORD.findall(part))]
+    return listed if len(listed) >= LIST_NAMES and len(listed) >= len(parts) - 1 else []
 
 
 # Everyday English words, lower case: the lower-case entries of SCOWL's american-english list (proper nouns are
@@ -348,6 +417,27 @@ def sign_lines(lines: Sequence[str]) -> int:
 def name_lines(lines: Sequence[str]) -> int:
     """How many of a card's lines read like a person's name."""
     return len(names_in(lines))
+
+
+# A name in Japanese, Chinese or Korean: 2 to 12 of their letters, with spaces or a middle dot between, no punctuation
+# a sentence holds ("坂本太郎", "島 崎 信 長", "クラウス").
+_CJK_NAME = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff・ ]{2,12}")
+
+
+def cjk_name_lines(lines: Sequence[str]) -> int:
+    """How many of a card's lines read like a name in Japanese, Chinese or Korean (``_CJK_NAME``). Only a roll of them
+    says anything: a caption's line reads the same."""
+    return sum(bool(_CJK_NAME.fullmatch(line.strip())) and len(line.strip().replace(" ", "")) >= 2 for line in lines)
+
+
+def lower_name_lines(lines: Sequence[str]) -> int:
+    """How many of a card's lines read like a name set all in lower case, as some films set their whole credits
+    ("pete franciosa", "randa tabet"): 2 to 4 words, not all everyday words. Only a roll of them says anything: one
+    such line is as often a caption's words."""
+    return sum(
+        line == line.lower() and _is_name(line.title()) and not all(is_everyday(word) for word in _WORD.findall(line))
+        for line in lines
+    )
 
 
 # A file's own title, as its folder or name gives it: everything before the year, a brace, a bracket or " - "

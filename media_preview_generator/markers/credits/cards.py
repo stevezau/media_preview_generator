@@ -203,8 +203,13 @@ def is_billing(lines: Sequence[str]) -> bool:
 
 
 def is_roll(lines: Sequence[str]) -> bool:
-    """Whether a card is a roll of names: ``ROLL_NAME_LINES`` or more name lines, and most of its lines."""
+    """Whether a card is a roll of names: ``ROLL_NAME_LINES`` or more name lines, and most of its lines. Names set in
+    lower case (:func:`credit_words.lower_name_lines`) count on a card set in lower case, and names in Japanese, Chinese
+    or Korean (:func:`credit_words.cjk_name_lines`) too."""
     names = credit_words.name_lines(lines)
+    if sum(line == line.lower() for line in lines) * 2 > len(lines):
+        names += credit_words.lower_name_lines(lines)
+    names += credit_words.cjk_name_lines(lines)
     return names >= ROLL_NAME_LINES and 2 * names > len(lines)
 
 
