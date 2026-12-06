@@ -182,6 +182,20 @@ def test_retry_keeps_redo_older():
     assert job_runner._redo_older_of(None) == {}
 
 
+def test_retry_keeps_the_results_versions_redo_marker(monkeypatch):
+    config = {"redo_older": True, "results_versions_redo": "intro_credits"}
+    assert job_runner._redo_older_of(config) == {"redo_older": True, "results_versions_redo": "intro_credits"}
+    assert job_runner._redo_older_of({"redo_older": True}) == {"redo_older": True}
+
+    jm = MagicMock()
+    monkeypatch.setattr(triggers, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+    triggers.create_intro_credits_job(
+        library_name="x", priority=3, source="retry", redo_older=True, results_versions_redo="intro_credits"
+    )
+    assert jm.create_job.call_args.kwargs["config"]["results_versions_redo"] == "intro_credits"
+
+
 def test_api_creates_a_job_with_redo_older(client, created):
     resp = client.post("/api/markers/jobs", json={"redo_older": True}, headers=_api_headers())
 

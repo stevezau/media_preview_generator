@@ -11,7 +11,7 @@ from collections import Counter
 from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from types import SimpleNamespace
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from loguru import logger
 
@@ -26,6 +26,7 @@ from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, job_thread, register_
 from ..processing.generator import clear_failures, failure_scope, set_file_result_callback
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
+from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import ScanFilters, pick_filter_config
 from ..servers.base import ServerConfig
 from ..utils import redact_secrets, redacted_traceback
@@ -132,10 +133,14 @@ def _pinned_to(config: object) -> _Pin:
     return {"server_id": pin} if pin else {}
 
 
-def _redo_older_of(config: object) -> dict[str, bool]:
+def _redo_older_of(config: object) -> dict[str, Any]:
     """``create_intro_credits_job``'s ``redo_older`` for a retry of this job's files: a retry of a ``redo_older`` job
-    redoes the older answers too. Empty for any other job."""
-    return {"redo_older": True} if isinstance(config, dict) and config.get("redo_older") else {}
+    redoes the older answers too, and carries the results versions marker so the chain's last job marks the redo done.
+    Empty for any other job."""
+    if not isinstance(config, dict) or not config.get("redo_older"):
+        return {}
+    marker = config.get(REDO_MARKER)
+    return {"redo_older": True, **({REDO_MARKER: marker} if marker else {})}
 
 
 def retry_reason(row: object) -> str | None:

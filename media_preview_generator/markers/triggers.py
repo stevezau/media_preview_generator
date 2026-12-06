@@ -13,6 +13,7 @@ from loguru import logger
 
 from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS
 from ..processing.types import ProcessableItem
+from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import pick_filter_config
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import webhook_path_candidates
@@ -123,6 +124,7 @@ def create_intro_credits_job(
     scan_filters: dict | None = None,
     webhook_files: bool = False,
     redo_older: bool = False,
+    results_versions_redo: str | None = None,
 ) -> Job:
     """Create and start an Intro & Credits job.
 
@@ -157,6 +159,8 @@ def create_intro_credits_job(
             runs (``job_runner.WEBHOOK_FILES``).
         redo_older: Read again the answers an earlier version of the detectors made, and only those
             (``pipeline.PipelineContext.redo_older``).
+        results_versions_redo: For a retry of a results versions redo: the feature key the job redoes, so the end of
+            the chain marks it redone.
 
     Returns:
         The created job.
@@ -175,6 +179,8 @@ def create_intro_credits_job(
         config["verify"] = True
     if redo_older:
         config["redo_older"] = True
+    if results_versions_redo:
+        config[REDO_MARKER] = results_versions_redo
     if webhook_files:
         config[WEBHOOK_FILES] = True
     if reconcile:

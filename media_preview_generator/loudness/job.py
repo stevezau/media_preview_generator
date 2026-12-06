@@ -1265,6 +1265,7 @@ def create_loudness_job(
     webhook_files: bool = False,
     sort_by: str | None = None,
     redo_older: bool = False,
+    results_versions_redo: str | None = None,
 ):
     """Create and start a loudness job.
 
@@ -1290,6 +1291,8 @@ def create_loudness_job(
             season-folder order. Not used with ``file_paths``.
         redo_older: Measure again only the streams this app measured with an earlier results version
             (``LoudnessContext.redo_older``).
+        results_versions_redo: For a retry of a results versions redo: the feature key the job redoes, so the end of
+            the chain marks it redone.
 
     Returns:
         The created job.
@@ -1308,6 +1311,8 @@ def create_loudness_job(
         config["sort_by"] = sort_by
     if redo_older:
         config["redo_older"] = True
+    if results_versions_redo:
+        config[results_registry.REDO_MARKER] = results_versions_redo
     if retry_attempt:
         config["retry_attempt"] = int(retry_attempt)
     if webhook_files:
@@ -1505,6 +1510,11 @@ def _queue_retry(
             max_retries=count,
             retry_baseline=baseline,
             **({"redo_older": True} if cfg.get("redo_older") else {}),
+            **(
+                {"results_versions_redo": cfg[results_registry.REDO_MARKER]}
+                if cfg.get(results_registry.REDO_MARKER)
+                else {}
+            ),
         )
         _chain_state(
             get_job_manager(),

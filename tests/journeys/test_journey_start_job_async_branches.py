@@ -3286,6 +3286,48 @@ class TestARetryKeepsWhatTheJobAskedFor:
 
         assert scopes == [frozenset({"chapter_thumbnails"})] * 3
 
+    def test_a_previews_redo_reaches_the_dispatch_and_its_retries_keep_the_marker(
+        self, app, owned_movies, no_retry_wait
+    ):
+        from datetime import datetime
+
+        from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
+        from media_preview_generator.web.jobs import get_job_manager
+        from media_preview_generator.web.routes.job_runner import _start_job_async
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        since = "2026-12-07T10:00:00+00:00"
+        get_settings_manager().set(
+            "results_versions", {"previews": {"seen": [1], "since": since, "offer": "redo", "redone": None}}
+        )
+        seen: list[tuple[frozenset[str], float | None]] = []
+
+        def failing_dispatch(pairs, **kwargs):
+            seen.append((kwargs["config"].redo_older, kwargs["config"].redo_previews_since))
+            paths = [item.canonical_path for _, item in pairs]
+            for failed in paths:
+                _notify_file_result(failed, ProcessingResult.FAILED, "not visible on NAS", "NAS CPU 1")
+            return {"completed": 0, "failed": len(paths), "cancelled": False, "outcome": {"failed": len(paths)},
+                    "failed_paths": [], "node_failures": {p: "not visible on NAS" for p in paths}}  # fmt: skip
+
+        overrides = {"webhook_paths": [self.PATH], "redo_older": ["previews"]}
+        with (
+            app.app_context(),
+            patch(
+                "media_preview_generator.jobs.orchestrator._dispatch_processable_items", side_effect=failing_dispatch
+            ),
+        ):
+            jm = get_job_manager()
+            job = jm.create_job(
+                library_name="Redo older previews", config={**overrides, "results_versions_redo": "previews"}
+            )
+            _start_job_async(job.id, config_overrides={**overrides, "webhook_retry_count": 2})
+            retries = _retries_of(jm, job.id)
+
+        assert seen == [(frozenset({"previews"}), datetime.fromisoformat(since).timestamp())] * 3
+        assert len(retries) == 2
+        assert [retry.config.get("results_versions_redo") for retry in retries] == ["previews"] * 2
+
 
 class TestARegenerateRetryRegeneratesOnlyFilesWithoutOutput:
     """Review of the fix above: a Regenerate job's retry also carries the files that were regenerated and only wait on

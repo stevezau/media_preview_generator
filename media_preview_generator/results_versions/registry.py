@@ -16,6 +16,10 @@ LOUDNESS_VERSION = 1
 
 Version = tuple[int, ...]
 
+#: Config key a redo job (and each of its retries) carries so the end of the chain can mark the feature redone and a
+#: second Redo finds the job.
+REDO_MARKER = "results_versions_redo"
+
 #: The features whose job option ``redo_older`` is a list of feature keys (the others have their own option).
 REDO_SCOPE_KEYS = ("previews", "chapter_thumbnails")
 

@@ -18,7 +18,7 @@ from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PRE
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
 from ...processing.retry_queue import scaled_backoff_delay
-from ...results_versions.registry import redo_scope
+from ...results_versions.registry import REDO_MARKER, redo_scope
 from ...results_versions.state import read_state
 from ...scan_filters import FILTER_CONFIG_KEYS
 from ..job_gate import format_wait_message, release_slot
@@ -1801,6 +1801,9 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         }
                         if retry_reason is not None:
                             retry_child_config["retry_reason"] = retry_reason
+                        # A retry of a results versions redo belongs to it: the chain's last job marks it done.
+                        if job_config.get(REDO_MARKER):
+                            retry_child_config[REDO_MARKER] = job_config[REDO_MARKER]
                         rj = job_manager.create_job(
                             library_name=retry_library_name,
                             config=retry_child_config,

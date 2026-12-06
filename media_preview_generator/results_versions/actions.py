@@ -8,19 +8,26 @@ from typing import TYPE_CHECKING
 from loguru import logger
 
 from . import state
-from .registry import FEATURES
+from .registry import FEATURES, REDO_MARKER
 from .report import build_report
 
 if TYPE_CHECKING:
     from ..web.jobs import Job
 
-#: Config key a redo job carries so its end can mark the feature redone and a second Redo finds the job.
-REDO_MARKER = "results_versions_redo"
 _redo_lock = threading.Lock()
+
+
+def _files_left_waiting(job: Job) -> bool:
+    """Whether the job ended with files it gave back (another job held them): the redo didn't reach them."""
+    outcome = job.progress.outcome or {}
+    return any(count and "waiting" in name for name, count in outcome.items())
 
 
 def mark_redone_if_clean(job: Job) -> None:
     """Record a redo as finished when its job ended completed with no error and no warning.
+
+    A retry chain counts as one redo: a job that has a retry pending, or left files waiting, changes nothing, and
+    the chain's last job marks it.
 
     Args:
         job: Any job; one without the redo marker, or one that failed, was cancelled or warned, changes nothing.
@@ -28,14 +35,20 @@ def mark_redone_if_clean(job: Job) -> None:
     from ..web.jobs import JobStatus
 
     key = (job.config or {}).get(REDO_MARKER)
-    if key in FEATURES and job.status == JobStatus.COMPLETED and not job.error:
-        state.mark_redone(key)
+    if key not in FEATURES or job.status != JobStatus.COMPLETED or job.error or _files_left_waiting(job):
+        return
+    chain_head = (job.config or {}).get("parent_job_id")
+    if _live_redo_job_id(key, ignore=(job.id, chain_head)):
+        return
+    state.mark_redone(key)
 
 
-def _live_redo_job_id(key: str) -> str | None:
+def _live_redo_job_id(key: str, ignore: tuple[str | None, ...] = ()) -> str | None:
     from ..web.jobs import JobStatus, get_job_manager
 
     for job in get_job_manager().get_all_jobs():
+        if job.id in ignore:
+            continue
         if job.status in (JobStatus.PENDING, JobStatus.RUNNING) and (job.config or {}).get(REDO_MARKER) == key:
             return job.id
     return None

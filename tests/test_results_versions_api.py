@@ -297,3 +297,37 @@ def test_redo_that_cannot_start_a_job_leaves_the_offer_pending(world, monkeypatc
         actions.redo("previews")
 
     assert state.read_state()["previews"].offer == "pending"
+
+
+def _marked_job(key, **config):
+    return get_job_manager().create_job(library_name="Redo", config={actions.REDO_MARKER: key, **config})
+
+
+def test_a_redo_with_a_retry_waiting_is_not_marked_redone(world):
+    manager = get_job_manager()
+    first = _marked_job("previews")
+    _marked_job("previews", is_retry=True, parent_job_id=first.id)
+
+    manager.complete_job(first.id)
+
+    assert state.read_state()["previews"].redone is None
+
+
+def test_the_last_job_of_a_retry_chain_marks_the_redo_done(world):
+    manager = get_job_manager()
+    head = _marked_job("previews")
+    retry = _marked_job("previews", is_retry=True, parent_job_id=head.id)
+
+    manager.complete_job(retry.id)
+
+    assert state.read_state()["previews"].redone is not None
+
+
+def test_a_redo_that_left_files_to_another_job_is_not_marked_redone(world):
+    manager = get_job_manager()
+    job = _marked_job("intro_credits")
+    manager.set_job_outcome(job.id, {"markers_published": 3, "markers_waiting": 2})
+
+    manager.complete_job(job.id)
+
+    assert state.read_state()["intro_credits"].redone is None
