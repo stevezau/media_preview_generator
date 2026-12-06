@@ -8,6 +8,7 @@ edited by hand into something else: it is left out and the next sync repairs it.
 from __future__ import annotations
 
 import threading
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -166,15 +167,18 @@ def mark_redone(feature: str, now: datetime | None = None) -> None:
     _replace(feature, redone=(now or datetime.now(UTC)).isoformat())
 
 
-def keep_all_pending() -> list[str]:
-    """Turn every pending offer into ``keep``.
+def keep_pending(only: Collection[str] | None = None) -> list[str]:
+    """Turn pending offers into ``keep``.
+
+    Args:
+        only: The features to settle; every feature when None.
 
     Returns:
-        The keys that were pending.
+        The keys that were pending and are now kept.
     """
     with _lock:
         entries = read_state()
-        pending = [key for key, state in entries.items() if state.offer == "pending"]
+        pending = [key for key, state in entries.items() if state.offer == "pending" and (only is None or key in only)]
         for key in pending:
             entries[key] = FeatureState(**{**entries[key].__dict__, "offer": "keep"})
         if pending:

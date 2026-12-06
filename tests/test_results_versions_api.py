@@ -331,3 +331,16 @@ def test_a_redo_that_left_files_to_another_job_is_not_marked_redone(world):
     manager.complete_job(job.id)
 
     assert state.read_state()["intro_credits"].redone is None
+
+
+def test_dismissing_the_card_keeps_only_the_features_it_showed(world, auth_headers, monkeypatch):
+    from media_preview_generator.loudness import measured
+
+    monkeypatch.setattr(measured, "count_older", lambda version, path=None: 0)
+
+    response = world.post("/api/system/notifications/results_versions/dismiss", headers=auth_headers)
+
+    assert response.status_code == 200, response.get_data(as_text=True)
+    offers = {key: entry.offer for key, entry in state.read_state().items()}
+    assert offers["previews"] == "keep"
+    assert offers["loudness"] == "pending"  # nothing to redo, so the card never showed it

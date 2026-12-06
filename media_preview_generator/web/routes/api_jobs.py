@@ -980,7 +980,9 @@ def create_manual_job() -> Any:
     """Create a job that processes specific file paths.
 
     Accepts a JSON body with ``file_paths`` (list of absolute media paths)
-    and an optional ``force_regenerate`` flag.  Paths are validated against
+    and optional ``force_regenerate`` and ``redo_older`` (a list of feature keys,
+    ``results_versions.registry.FEATURES``: redo only what an earlier results
+    version made for those features) options.  Paths are validated against
     MEDIA_ROOT to prevent directory traversal.
 
     Returns:

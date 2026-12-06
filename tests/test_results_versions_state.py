@@ -75,13 +75,13 @@ def test_garbage_value_is_ignored_not_raised(settings, garbage):
     assert state.read_state()["previews"].seen == registry.current_version("previews")
 
 
-def test_keep_all_pending_only_touches_pending(settings):
+def test_keep_pending_only_touches_pending(settings):
     settings.set(
         "results_versions",
         _all_current({"previews": _entry((1,), "pending"), "loudness": _entry((1,), "redo")}),
     )
 
-    assert state.keep_all_pending() == ["previews"]
+    assert state.keep_pending() == ["previews"]
 
     current = state.read_state()
     assert current["previews"].offer == "keep"

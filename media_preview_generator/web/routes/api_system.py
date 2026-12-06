@@ -150,9 +150,11 @@ def dismiss_notification_session(notification_id: str):
         return jsonify({"ok": False, "error": "Unknown notification"}), 400
 
     if notification_id == RESULTS_VERSIONS_ID:
-        from ...results_versions.state import keep_all_pending
+        from ...results_versions.report import build_reports
+        from ...results_versions.state import keep_pending
 
-        keep_all_pending()
+        # Only what the card showed: a feature pending with nothing to redo gets its own offer when it has something.
+        keep_pending([row.key for row in build_reports() if row.offer == "pending" and row.show])
         return jsonify({"ok": True, "id": notification_id, "persisted": True})
 
     dismiss_session(notification_id)
