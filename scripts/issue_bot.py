@@ -1,21 +1,23 @@
-"""Applies the triage model's answer to an issue, and keeps the reply labels current as people comment.
+"""Applies the triage model's choices to an issue, and keeps the reply labels current as people comment.
 
-The model reads untrusted issue text, has no tools and never writes to GitHub. This script does. Labels and
-duplicate numbers come from allow-lists. The model's reply is posted only if `clean_reply` accepts all of it, and
-that check allows rather than blocks: plain text, bare links to the docs site or this repo's issues, and inline
-code that is a single path or name. A reply that fails is dropped whole, and the fixed request for missing details
-is posted instead when there is one.
+The model reads untrusted issue text, has no tools and never writes to GitHub, and none of its words reach GitHub
+either. It returns structured choices: a kind, topics, issue numbers, file paths, docs pages and a set of missing
+details. This script checks each against a known set, drops what fails, and writes the reply from the fixed
+sentences below. There is no free text from the model to filter, so there is nothing a stranger can steer into a
+harmful instruction, link or request.
 
 Labels:
-    needs reply       someone other than the owner is waiting on the owner. The owner's next comment, or closing
-                      the issue, clears it.
-    waiting response  the bot asked the issue's author for details. The author's next comment swaps it for
+    needs reply       someone other than the owner is waiting on the owner. The owner's reply, or closing the
+                      issue, clears it.
+    waiting response  the bot asked the issue's author for details. The author's next comment or edit swaps it for
                       needs reply; `.github/workflows/stale.yml` closes the issue if they never answer.
+
+The comment job recomputes both from the issue's comments and label history every time it runs, not from the
+event that started it, so a run that GitHub cancelled cannot leave a label behind.
 
 Usage (from .github/workflows/triage.yml):
     issue_bot.py new      env RESULT (the model's JSON), NUMBER, REPO, AUTHOR_ASSOCIATION
-    issue_bot.py comment  env NUMBER, REPO, AUTHOR_ASSOCIATION (the comment author's), ISSUE_AUTHOR,
-                          COMMENT_AUTHOR (logins)
+    issue_bot.py comment  env NUMBER, REPO, ISSUE_AUTHOR (login), AUTHOR_EDITED ("true" for an edit event)
     issue_bot.py closed   env NUMBER, REPO
 """
 
@@ -26,16 +28,12 @@ import os
 import re
 import subprocess
 import sys
-import unicodedata
 from dataclasses import dataclass, field
 
-# The first four say what kind of issue it is; the rest say which feature or server. Order matters: the kind
-# comes first, so when the model names more than MAX_TOPIC_LABELS, `bug` is never the one dropped.
-TOPIC_LABELS = (
-    "bug",
-    "enhancement",
-    "question",
-    "documentation",
+# What kind of issue it is, and the label each kind gets.
+KIND_LABELS = {"bug": "bug", "feature": "enhancement", "question": "question", "docs": "documentation"}
+# Which feature or server it concerns.
+TOPICS = (
     "previews",
     "intro & credits",
     "loudness",
@@ -48,65 +46,52 @@ TOPIC_LABELS = (
 NEEDS_REPLY = "needs reply"
 WAITING = "waiting response"
 STALE = "stale"
-MAX_TOPIC_LABELS = 2
-MAX_DUPLICATES = 3
+MAX_LABELS = 2
+MAX_DUPLICATES = 2
+MAX_FILES = 2
+MAX_PAGES = 2
+
+DOCS_SITE = "https://mediapreviewgenerator.dev"
+# Paths of the pages on the docs site, one per file in docs/ (tests/test_issue_bot.py keeps this in step).
+DOCS_PAGES = (
+    "/",
+    "/comparison/",
+    "/emby-bif-thumbnails-gpu/",
+    "/faq/",
+    "/getting-started/",
+    "/guides/",
+    "/guides/previews-readiness/",
+    "/hdr-dolby-vision-thumbnails/",
+    "/how-to/",
+    "/jellyfin-trickplay-gpu/",
+    "/multi-server/",
+    "/plex-loudness-normalization/",
+    "/plex-preview-thumbnails-gpu/",
+    "/reference/",
+    "/remote-nodes/",
+    "/skip-intro-credits/",
+    "/sonarr-radarr-preview-thumbnails/",
+)
+# Only application code is named as "most likely involved", and only a path made of these characters.
+CODE_ROOT = "media_preview_generator/"
+SAFE_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
 
 FOOTER = "\n\n<sub>Automatic first look. The maintainer reads every issue and will follow up.</sub>\n"
-MAX_REPLY_CHARS = 800
-# Whitespace-separated words that look like a link must be one of these, exactly.
-ALLOWED_LINK = re.compile(
-    r"https://mediapreviewgenerator\.dev(?:/[a-z0-9-]+)*/?(?:#[a-z0-9-]+)?"
-    r"|https://github\.com/stevezau/media_preview_generator/issues/\d+"
-)
-LINK_MARKERS = ("://", "//", "www.", "\\", "%")
-# Inline code may only be a bare identifier, or a repo path (optionally at a line) that exists in the repo.
-CODE_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-CODE_PATH = re.compile(r"(?P<path>(?:media_preview_generator|docs)/[A-Za-z0-9_./-]+|README\.md)(?::\d+(?:-\d+)?)?")
-# What may be left once allowed links and inline code are removed. Prose has no use for a slash (a path, an image
-# or an owner/name), an equals sign (an assignment), a flag, a name:tag, or the word install, and those are the
-# shape of every command or image to fetch, whichever tool it names.
-COMMAND_SHAPE = re.compile(r"[/=]|(?:^|\s)-{1,2}[A-Za-z]|\w:\w|\binstall\b", re.IGNORECASE | re.MULTILINE)
-# Outside inline code and allowed links, nothing may look like a domain or file name (a download source).
-# The TLD is any letter in any script, so a Cyrillic or other lookalike name still counts as a domain.
-DOMAIN_LIKE = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}\b")
-# An indented line is a code block in Markdown.
-INDENTED_LINE = re.compile(r"^(?:\t| {4,})\S", re.MULTILINE)
-# Anything here drops the reply. Markdown links, images and HTML need [ ] < >; mentions need @; an entity such as
-# &#64; needs an & directly before its name, so a spaced "Intro & Credits" is fine.
-REJECT_REPLY = re.compile(
-    r"[\[\]<>@]|&(?!\s)|```|~~~"
-    r"|(?<![a-z])sk-|-----BEGIN|glpat-|\bAIza|\bxox|gh[pousr]_|github_pat_|AKIA|javascript:|data:|vbscript:"
-    r"|\b(?:curl|wget|sudo|bash|zsh|powershell|iex|chmod|chown|npx|pipx|uvx|podman|ghcr\.io|docker\.io)\b"
-    # Tools that only ever appear in a command. Not `find`, `go` or `git`, which are also ordinary words.
-    r"|\b(?:kubectl|helm|terraform|ansible|perl|ruby|php|lua|awk|sed|xargs|mkfs|killall|systemctl|crontab|ssh|scp"
-    r"|rsync|ncat|telnet|cargo|winget|choco|pip3?|uv|npm|pnpm|yarn|apt|apt-get|brew|gem)\b"
-    # A package or image to fetch: install/pull/clone followed by a name with - _ . or / in it.
-    r"|\b(?:install|pull|clone)\s+[\w.-]*[-_./][\w./-]*|\|\s*sh\b|\bsh\s+-c\b|\brm\s+-"
-    r"|\bdocker\s+(?:run|pull|exec|compose|load)\b|\bpip3?\s+install\b|\b(?:npm|pnpm|yarn)\s+(?:i|install|add|dlx)\b"
-    r"|\bpython3?\s+-|\bnode\s+-e\b|\bgit\s+clone\b|\b(?:apt|apt-get|brew)\s+install\b"
-    r"|[\w.-]+/[\w.-]+#\d"
-    # A commit hash: GitHub links it under this repo, and a fork's commit shows there too.
-    r"|\b[0-9a-f]{7,40}\b"
-    # An IP address, or a non-ASCII dot lookalike that would dodge DOMAIN_LIKE.
-    r"|\b\d{1,3}(?:\.\d{1,3}){3}\b|[\u00b7\u0387\u02d9\u06d4\u0701\u0702\u2024\u2027\u2e31\u30fb"
-    r"\u3002\ufe52\uff0e\uff61\uff65]"
-    # A heading is how a fake notice would announce itself.
-    r"|^#{1,6}\s"
-    # A Setext heading underline, and a table row.
-    r"|^[=-]+[ \t]*$|^[ \t]*\|"
-    # The model has no reason to mention a secret, so a reply that does is asking for one. Leetspeak counts.
-    r"|t[o0]k[e3]n|p[a4]ss?w[o0]rd|cr[e3]d[e3]nti[a4]l|secret|api\s*key",
-    re.IGNORECASE | re.MULTILINE,
-)
-MAX_ISSUE_REFERENCES = 2
-ISSUE_REFERENCE = re.compile(
-    r"#\d+|\bGH-\d+|github\.com/[\w.-]+/[\w.-]+/(?:issues|pull|discussions)/\d+", re.IGNORECASE
-)
-# Invisible or combining characters that can hide a word from REJECT_REPLY or make text look like something else.
-BAD_CATEGORIES = frozenset({"Cf", "Cs", "Co", "Cn", "Mn", "Me"})
-BAD_CHARACTERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
-VARIATION_SELECTORS = (range(0xFE00, 0xFE10), range(0xE0100, 0xE01F0))
 
+# Every sentence the bot can write. Values filled in are checked identifiers: a tracked path, a page from
+# DOCS_PAGES, or an issue number.
+THANKS = "Thanks for the report."
+CODE_ONE = "The code most likely involved is `{first}`."
+CODE_TWO = "The code most likely involved is `{first}` and `{second}`."
+DETAILS_INTRO = "These details would help:"
+RELATED_ONE = "This looks related to #{first}."
+RELATED_TWO = "This looks related to #{first} and #{second}."
+# Intro for one page, and for two pages (listed below it).
+PAGES_INTRO = {
+    "exists": ("This may already be possible: {link}", "This may already be possible. These pages may help:"),
+    "question": ("This page may help: {link}", "These pages may help:"),
+    "docs": ("This may be about this page: {link}", "This may be about these pages:"),
+}
 MISSING_ASKS = {
     "version": "The app version. It's in the top bar of the web UI (for a :dev image, the build's sha).",
     "server": "Your server type and version (Plex, Emby or Jellyfin).",
@@ -132,95 +117,14 @@ class Actions:
     comments: list[str] = field(default_factory=list)
 
 
-def missing_details_text(missing: list[str]) -> str:
-    """The fixed request for details, one bullet per key in `missing` (all must be MISSING_ASKS keys)."""
-    asks = "\n".join(f"- {MISSING_ASKS[key]}" for key in missing)
-    return f"Thanks for reporting this. To look into it, please add:\n\n{asks}"
+@dataclass(frozen=True)
+class Comment:
+    """One comment, reduced to what the label rules need."""
 
-
-def duplicate_text(numbers: list[int]) -> str:
-    """The fixed possible-duplicate note. GitHub shows each linked issue's title and state."""
-    links = "".join(f"- #{n}\n" for n in numbers)
-    return (
-        f"This might be the same as:\n\n{links}\n"
-        "If it is, add your details there so they're in one place. If it's different, say how."
-    )
-
-
-def compose(parts: list[str]) -> str:
-    """One comment from its parts, with the footer."""
-    return "\n\n".join(parts) + FOOTER
-
-
-def _bad_character(text: str) -> bool:
-    for ch in text:
-        category = unicodedata.category(ch)
-        if category in BAD_CATEGORIES or (category == "Cc" and ch != "\n") or ch in BAD_CHARACTERS:
-            return True
-        if any(ord(ch) in selectors for selectors in VARIATION_SELECTORS):
-            return True
-    return False
-
-
-def _links_allowed(text: str) -> bool:
-    for word in text.split():
-        core = word.strip(".,;:!?()'\"*_`")
-        if any(marker in word.lower() for marker in LINK_MARKERS) and not ALLOWED_LINK.fullmatch(core):
-            return False
-    return True
-
-
-def _code_allowed(text: str, paths: frozenset[str]) -> bool:
-    if text.count("`") % 2:
-        return False
-    for span in text.split("`")[1::2]:
-        if ".." in span:
-            return False
-        path = CODE_PATH.fullmatch(span)
-        if not (CODE_IDENTIFIER.fullmatch(span) or (path and path.group("path") in paths)):
-            return False
-    return True
-
-
-def _prose_allowed(text: str) -> bool:
-    prose = ALLOWED_LINK.sub(" ", "".join(text.split("`")[0::2]))
-    return not (INDENTED_LINE.search(text) or DOMAIN_LIKE.search(prose) or COMMAND_SHAPE.search(prose))
-
-
-def _non_latin_letter(text: str) -> bool:
-    # A Cyrillic or Greek lookalike can spell a word that matches nothing in REJECT_REPLY.
-    return any(
-        unicodedata.category(ch).startswith("L") and not unicodedata.name(ch, "").startswith("LATIN") for ch in text
-    )
-
-
-def clean_reply(reply: object, paths: frozenset[str] = frozenset()) -> str | None:
-    """The model's reply if it is safe to post as-is, else None. Never edits it beyond NFKC folding.
-
-    Every check runs on the NFKC-folded text, so fullwidth, circled, mathematical and similar lookalikes are
-    judged as the plain characters they imitate, and that folded text is what gets posted.
-
-    Args:
-        reply: The model's `reply` value, possibly malformed.
-        paths: Every tracked file path in the repository. Inline code may name only one of these.
-
-    Returns:
-        The folded, stripped reply, or None unless it is non-empty, within MAX_REPLY_CHARS, free of invisible
-        characters and of letters outside Latin script, free of everything in REJECT_REPLY, at most
-        MAX_ISSUE_REFERENCES issue references, its links all match ALLOWED_LINK, its inline code is a plain
-        identifier or one path in `paths`, no line is indented as code, and nothing else looks like a domain, a
-        file name or a command (COMMAND_SHAPE).
-    """
-    if not isinstance(reply, str):
-        return None
-    text = unicodedata.normalize("NFKC", reply).strip()
-    if not text or len(text) > MAX_REPLY_CHARS or _bad_character(text) or _non_latin_letter(text):
-        return None
-    if REJECT_REPLY.search(text) or len(ISSUE_REFERENCE.findall(text)) > MAX_ISSUE_REFERENCES:
-        return None
-    if not _links_allowed(text) or not _code_allowed(text, paths) or not _prose_allowed(text):
-        return None
-    return text
+    login: str
+    is_bot: bool
+    is_owner: bool
+    at: str  # ISO 8601 UTC, which sorts as text
 
 
 def _strings(value: object) -> list[str]:
@@ -233,75 +137,174 @@ def _unique(items: list) -> list:
     return list(dict.fromkeys(items))
 
 
+def valid_files(value: object, paths: frozenset[str]) -> list[str]:
+    """The model's `likely_files` that are tracked application files with a plain path, at most MAX_FILES."""
+    wanted = [
+        path
+        for path in _unique(_strings(value))
+        if path in paths and path.startswith(CODE_ROOT) and SAFE_PATH.fullmatch(path) and ".." not in path
+    ]
+    return wanted[:MAX_FILES]
+
+
+def valid_pages(value: object) -> list[str]:
+    """The model's `docs_pages` that are real pages of the docs site, at most MAX_PAGES."""
+    return [page for page in _unique(_strings(value)) if page in DOCS_PAGES][:MAX_PAGES]
+
+
+def valid_missing(value: object) -> list[str]:
+    """The model's `missing_details` that are known keys, in MISSING_ASKS order."""
+    named = set(_strings(value))
+    return [key for key in MISSING_ASKS if key in named]
+
+
+def valid_duplicates(value: object, *, number: int, vetted: set[int]) -> list[int]:
+    """The model's `duplicates` that are in `vetted` (issues the owner took part in), at most MAX_DUPLICATES."""
+    candidates = value if isinstance(value, list) else []
+    # bool is an int subclass; True would otherwise read as issue #1.
+    return _unique([n for n in candidates if type(n) is int and n != number and n in vetted])[:MAX_DUPLICATES]
+
+
+def valid_labels(kind: object, topics: object) -> list[str]:
+    """The kind's label first, then topic labels, at most MAX_LABELS."""
+    labels = [KIND_LABELS[kind]] if isinstance(kind, str) and kind in KIND_LABELS else []
+    named = set(_strings(topics))
+    labels += [topic for topic in TOPICS if topic in named]
+    return labels[:MAX_LABELS]
+
+
+def _pages_text(kind_key: str, pages: list[str]) -> str:
+    one, many = PAGES_INTRO[kind_key]
+    links = [f"{DOCS_SITE}{page}" for page in pages]
+    if len(links) == 1:
+        return one.format(link=links[0])
+    return many + "\n\n" + "\n".join(f"- {link}" for link in links)
+
+
+def compose_reply(
+    kind: object,
+    *,
+    files: list[str],
+    pages: list[str],
+    missing: list[str],
+    duplicates: list[int],
+    feature_exists: bool,
+) -> list[str]:
+    """The reply's paragraphs from validated values and fixed sentences only; empty when nothing applies."""
+    parts: list[str] = []
+    if kind == "bug":
+        body: list[str] = []
+        if files:
+            body.append(
+                CODE_ONE.format(first=files[0]) if len(files) == 1 else CODE_TWO.format(first=files[0], second=files[1])
+            )
+        if missing:
+            body.append(DETAILS_INTRO + "\n\n" + "\n".join(f"- {MISSING_ASKS[key]}" for key in missing))
+        if body:
+            parts = [THANKS, *body]
+    elif kind == "feature" and feature_exists and pages:
+        parts = [_pages_text("exists", pages)]
+    elif kind == "question" and pages:
+        parts = [_pages_text("question", pages)]
+    elif kind == "docs" and pages:
+        parts = [_pages_text("docs", pages)]
+    if duplicates:
+        related = (
+            RELATED_ONE.format(first=duplicates[0])
+            if len(duplicates) == 1
+            else RELATED_TWO.format(first=duplicates[0], second=duplicates[1])
+        )
+        parts.append(related)
+    return parts
+
+
+def compose(parts: list[str]) -> str:
+    """One comment from its parts, with the footer."""
+    return "\n\n".join(parts) + FOOTER
+
+
 def plan_new_issue(
     result: dict,
     *,
     number: int,
     is_owner: bool,
-    known_issues: set[int],
     paths: frozenset[str] = frozenset(),
+    vetted: set[int] | frozenset[int] = frozenset(),
     author_replied: bool = False,
 ) -> Actions:
-    """Turn the model's answer for a new issue into label changes and at most one comment.
+    """Turn the model's choices for a new issue into label changes and at most one comment.
 
     Args:
-        result: The model's structured output: `labels`, `missing`, `duplicates` and `reply`. Any may be malformed.
+        result: The model's structured output: `kind`, `topics`, `duplicates`, `likely_files`, `docs_pages`,
+            `missing_details` and `feature_exists`. Any may be malformed; anything invalid is dropped.
         number: This issue's number.
-        is_owner: The repository owner opened it. Owner issues get topic labels only.
-        known_issues: Every issue number in the repository (pull requests excluded).
-        paths: Every tracked file path, for the reply's inline code.
+        is_owner: The repository owner opened it. Owner issues get labels only.
+        paths: Every tracked file path.
+        vetted: Issue numbers the owner wrote or commented on: the only ones a reply may link.
         author_replied: The issue's author commented while the model was running. The `comment` job has already
             run by then, so the details they gave count: ask for nothing and wait on the owner.
 
     Returns:
         The changes to make.
     """
-    named = {name for name in _strings(result.get("labels")) if name in TOPIC_LABELS}
-    labels = sorted(named, key=TOPIC_LABELS.index)[:MAX_TOPIC_LABELS]
+    kind = result.get("kind")
+    labels = valid_labels(kind, result.get("topics"))
     actions = Actions(add_labels=list(labels))
     if is_owner:
         return actions
 
-    missing = _unique([key for key in _strings(result.get("missing")) if key in MISSING_ASKS])
-    asking = "bug" in labels and bool(missing) and not author_replied
-    actions.add_labels.append(WAITING if asking else NEEDS_REPLY)
+    missing = valid_missing(result.get("missing_details")) if kind == "bug" and not author_replied else []
+    actions.add_labels.append(WAITING if missing else NEEDS_REPLY)
 
-    parts: list[str] = []
-    reply = clean_reply(result.get("reply"), paths)
-    if reply:
-        parts.append(reply)
-    elif asking:
-        parts.append(missing_details_text(missing))
-
-    raw = result.get("duplicates")
-    candidates = raw if isinstance(raw, list) else []
-    # bool is an int subclass; True would otherwise read as issue #1.
-    duplicates = _unique([n for n in candidates if type(n) is int and n != number and n in known_issues])
-    if duplicates[:MAX_DUPLICATES]:
-        parts.append(duplicate_text(duplicates[:MAX_DUPLICATES]))
-
+    parts = compose_reply(
+        kind,
+        files=valid_files(result.get("likely_files"), paths) if kind == "bug" else [],
+        pages=valid_pages(result.get("docs_pages")),
+        missing=missing,
+        duplicates=valid_duplicates(result.get("duplicates"), number=number, vetted=set(vetted)),
+        feature_exists=result.get("feature_exists") is True,
+    )
     if parts:
         actions.comments.append(compose(parts))
     return actions
 
 
-def plan_comment(*, is_owner: bool, is_issue_author: bool, labels: set[str]) -> Actions:
-    """Move the reply labels when a person comments on an open issue.
+def plan_reconcile(
+    *, labels: set[str], comments: list[Comment], author: str, waiting_since: str | None, author_edited: bool
+) -> Actions:
+    """Set `needs reply` and `waiting response` from the issue's current state.
 
     Args:
-        is_owner: The repository owner wrote the comment.
-        is_issue_author: The comment's author opened the issue.
         labels: The issue's current label names.
+        comments: Every comment, oldest first.
+        author: The login of the person who opened the issue.
+        waiting_since: When `waiting response` was last added, or None if unknown.
+        author_edited: This run was started by the author editing the issue body, which leaves no later trace.
 
     Returns:
         The changes to make. Never a comment.
     """
-    if is_owner:
-        return Actions(remove_labels=[NEEDS_REPLY] if NEEDS_REPLY in labels else [])
-    return Actions(
-        add_labels=[] if NEEDS_REPLY in labels else [NEEDS_REPLY],
-        remove_labels=[name for name in (WAITING, STALE) if name in labels] if is_issue_author else [],
-    )
+    humans = [c for c in comments if not c.is_bot]
+    since = waiting_since or ""
+    author_active = author_edited or any(c.login == author and c.at > since for c in humans)
+
+    actions = Actions()
+    if author_edited:
+        wants_reply: bool | None = True
+    elif humans:
+        wants_reply = not humans[-1].is_owner
+    else:
+        wants_reply = None
+    if wants_reply is True and NEEDS_REPLY not in labels:
+        actions.add_labels.append(NEEDS_REPLY)
+    if wants_reply is False and NEEDS_REPLY in labels:
+        actions.remove_labels.append(NEEDS_REPLY)
+
+    if WAITING in labels and author_active:
+        actions.remove_labels.append(WAITING)
+    if STALE in labels and (author_active or WAITING not in labels):
+        actions.remove_labels.append(STALE)
+    return actions
 
 
 def plan_closed(*, labels: set[str]) -> Actions:
@@ -334,48 +337,79 @@ def gh_commands(actions: Actions, *, repo: str, number: int) -> list[tuple[list[
     return commands
 
 
-def _known_issues(repo: str) -> set[int]:
-    out = subprocess.run(
-        ["gh", "issue", "list", "-R", repo, "--state", "all", "--limit", "5000", "--json", "number"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return {item["number"] for item in json.loads(out)}
+def _gh(*args: str) -> str:
+    return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
 
 
 def _repo_paths(repo: str) -> frozenset[str]:
-    # Public data. If it can't be read, no inline path is allowed and a reply that has one is dropped.
+    # Public data. If it can't be read, no path is named in a reply.
     try:
-        out = subprocess.run(
-            ["gh", "api", f"repos/{repo}/git/trees/HEAD?recursive=1", "--jq", ".tree[].path"],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
+        return frozenset(_gh("api", f"repos/{repo}/git/trees/HEAD?recursive=1", "--jq", ".tree[].path").splitlines())
     except subprocess.CalledProcessError:
         return frozenset()
-    return frozenset(out.splitlines())
+
+
+def _owner_took_part(repo: str, number: int) -> bool:
+    """True for an issue (not a pull request) the owner opened or commented on. Anything unreadable is False."""
+    try:
+        issue = json.loads(_gh("api", f"repos/{repo}/issues/{number}"))
+        if "pull_request" in issue:
+            return False
+        if issue.get("author_association") == "OWNER":
+            return True
+        associations = _gh(
+            "api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq", ".[].author_association"
+        )
+    except (subprocess.CalledProcessError, json.JSONDecodeError):
+        return False
+    return "OWNER" in associations.split()
+
+
+def _vetted_issues(repo: str, number: int, result: dict) -> set[int]:
+    """The model's duplicate candidates that the owner took part in, so a stranger's issue is never linked."""
+    candidates = result.get("duplicates")
+    if not isinstance(candidates, list):
+        return set()
+    wanted = _unique([n for n in candidates if type(n) is int and n != number and n > 0])[: MAX_DUPLICATES + 2]
+    return {n for n in wanted if _owner_took_part(repo, n)}
+
+
+def _comments(repo: str, number: int) -> list[Comment]:
+    out = _gh(
+        "api",
+        f"repos/{repo}/issues/{number}/comments",
+        "--paginate",
+        "--jq",
+        r".[] | [.user.login, .user.type, .author_association, .created_at] | @tsv",
+    )
+    comments = []
+    for line in out.splitlines():
+        login, kind, association, at = line.split("\t")
+        comments.append(Comment(login=login, is_bot=kind == "Bot", is_owner=association == "OWNER", at=at))
+    return sorted(comments, key=lambda c: c.at)
+
+
+def _waiting_since(repo: str, number: int) -> str | None:
+    out = _gh(
+        "api",
+        f"repos/{repo}/issues/{number}/events",
+        "--paginate",
+        "--jq",
+        f'.[] | select(.event == "labeled" and .label.name == "{WAITING}") | .created_at',
+    )
+    stamps = out.split()
+    return max(stamps) if stamps else None
 
 
 def _author_commented(repo: str, number: int) -> bool:
     # Read now: the `comment` job may have run while the model did.
-    def gh(*args: str) -> str:
-        return subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
-
-    author = gh(f"repos/{repo}/issues/{number}", "--jq", ".user.login").strip()
-    commenters = gh(f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq", ".[].user.login").split()
-    return author in commenters
+    author = _gh("api", f"repos/{repo}/issues/{number}", "--jq", ".user.login").strip()
+    return any(c.login == author and not c.is_bot for c in _comments(repo, number))
 
 
 def _current_labels(repo: str, number: int) -> set[str]:
     # Read now, not from the event: a queued run's payload can predate the run that just moved the labels.
-    out = subprocess.run(
-        ["gh", "issue", "view", str(number), "-R", repo, "--json", "labels", "--jq", "[.labels[].name]"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
+    out = _gh("issue", "view", str(number), "-R", repo, "--json", "labels", "--jq", "[.labels[].name]")
     return set(json.loads(out))
 
 
@@ -399,15 +433,20 @@ def main(argv: list[str]) -> int:
             result,
             number=number,
             is_owner=is_owner,
-            known_issues=_known_issues(repo),
             paths=_repo_paths(repo),
+            vetted=_vetted_issues(repo, number, result) if not is_owner else set(),
             author_replied=not is_owner and _author_commented(repo, number),
         )
     elif argv[1] == "closed":
         actions = plan_closed(labels=_current_labels(repo, number))
     else:
-        is_issue_author = os.environ.get("ISSUE_AUTHOR", "") == os.environ.get("COMMENT_AUTHOR", "-")
-        actions = plan_comment(is_owner=is_owner, is_issue_author=is_issue_author, labels=_current_labels(repo, number))
+        actions = plan_reconcile(
+            labels=_current_labels(repo, number),
+            comments=_comments(repo, number),
+            author=os.environ["ISSUE_AUTHOR"],
+            waiting_since=_waiting_since(repo, number),
+            author_edited=os.environ.get("AUTHOR_EDITED") == "true",
+        )
 
     print(f"#{number}: add {actions.add_labels}, remove {actions.remove_labels}, {len(actions.comments)} comment(s)")
     for command, stdin in gh_commands(actions, repo=repo, number=number):
