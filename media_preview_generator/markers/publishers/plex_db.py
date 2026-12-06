@@ -176,8 +176,10 @@ _trust_guard = threading.Lock()
 READ_BACK_PAUSE_S = 0.001
 # SQLite's WAL "dead-man switch": every process with the database open holds a read lock on this byte of <db>-shm.
 _SHM_DMS_BYTE = 128
-# What a Plex database node advertises when it can run ``PlexDatabase.remove_own_rows`` (node 1.2.3 or newer).
+# What a Plex database node advertises when it can run ``PlexDatabase.remove_own_rows``, and the node build that
+# first does; named in the "update the node" message.
 REMOVE_OWN_CAPABILITY = "remove_own_markers"
+REMOVE_OWN_AGENT_VERSION = "1.2.3"
 _TYPE_TEXT = {MarkerType.INTRO: "intro", MarkerType.CREDITS: "credits"}
 _PART_KEY = {MarkerType.INTRO: "pv:intros", MarkerType.CREDITS: "pv:credits"}
 _WRITTEN_TABLES = ("taggings", "media_parts")

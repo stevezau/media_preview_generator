@@ -39,6 +39,7 @@ from .base import (
     wait_cancelled,
 )
 from .plex_db import (
+    REMOVE_OWN_AGENT_VERSION,
     REMOVE_OWN_CAPABILITY,
     ItemRead,
     LocalPlexDb,
@@ -1549,16 +1550,19 @@ class RemotePlexDb(PlexDatabase):
             The types that had rows removed.
 
         Raises:
-            AgentError: The node is older than 1.2.3 (nothing is sent), or couldn't be used.
+            AgentError: The node is older than ``REMOVE_OWN_AGENT_VERSION`` (nothing is sent), or couldn't be used.
             PublishError: Nothing was removed (the agent's own refusal).
         """
         try:
-            self._client.require(REMOVE_OWN_CAPABILITY, feature="removing Plex's markers", needs="1.2.3")
+            self._client.require(
+                REMOVE_OWN_CAPABILITY, feature="removing Plex's markers", needs=REMOVE_OWN_AGENT_VERSION
+            )
         except AgentError as exc:
             if exc.state is not Capability.PLUGIN_OUTDATED:
                 raise
             raise AgentError(
-                "Update the Plex database node to 1.2.3 to remove Plex's markers.", state=Capability.PLUGIN_OUTDATED
+                f"Update the Plex database node to {REMOVE_OWN_AGENT_VERSION} to remove Plex's markers.",
+                state=Capability.PLUGIN_OUTDATED,
             ) from exc
         remaining = self._remaining(deadline)
         body = {"deadline_s": remaining, "remove": remove_request_to_json(request)}

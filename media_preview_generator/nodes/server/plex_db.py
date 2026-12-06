@@ -73,7 +73,7 @@ from .identity import wrong_key_limit
 
 # This build's version. The app refuses an agent older than its ``plex_remote.MIN_AGENT_VERSION`` and says both
 # numbers, so an image left behind on the Plex host is a message, never a wrong write.
-AGENT_VERSION = "1.2.2"
+AGENT_VERSION = "1.2.3"
 # The wire contracts this build implements. Add to it (never replace) while older apps are still in the wild.
 PROTOCOLS = [plex_remote.AGENT_PROTOCOL, plex_remote.AGENT_PROTOCOL_NODE_UID]
 # Optional operations beyond markers. The app asks for one (``AgentClient.require``) before sending its requests, so

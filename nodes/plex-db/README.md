@@ -61,7 +61,7 @@ docker run -d --name plex-marker-agent --restart unless-stopped \
   -v plex-db-node-config:/config \
   -p 9494:9494 \
   --security-opt no-new-privileges:true --cap-drop ALL \
-  ghcr.io/stevezau/plex-marker-agent:1.2.2
+  ghcr.io/stevezau/plex-marker-agent:1.2.3
 ```
 
 ## Add it in the app
