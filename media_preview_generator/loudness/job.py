@@ -405,6 +405,8 @@ def _redo_older_stream(ctx: LoudnessContext, db: LocalPlexDb | RemoteLoudnessDb,
     one on a Plex database node, which can't replace stored loudness."""
     if not ctx.redo_older or isinstance(db, RemoteLoudnessDb):
         return False
+    if not stream.part_hash:
+        return False
     recorded = ctx.measured_versions().get((stream.part_hash, stream.index, stream.codec))
     return recorded is not None and recorded < results_registry.LOUDNESS_VERSION
 
@@ -1498,6 +1500,11 @@ def _queue_retry(
         head_id = cfg.get("parent_job_id") or job.id
         jm = get_job_manager()
         baseline = chain.snapshot(jm.get_job(head_id), previous) if previous is not None else None
+        redo_options: dict[str, Any] = {}
+        if cfg.get("redo_older"):
+            redo_options["redo_older"] = True
+        if cfg.get(results_registry.REDO_MARKER):
+            redo_options["results_versions_redo"] = cfg[results_registry.REDO_MARKER]
         retry = create_loudness_job(
             library_name=f"Retry: {LABEL}: {len(paths)} file(s)",
             priority=job.priority,
@@ -1509,12 +1516,7 @@ def _queue_retry(
             parent_job_id=head_id,
             max_retries=count,
             retry_baseline=baseline,
-            **({"redo_older": True} if cfg.get("redo_older") else {}),
-            **(
-                {"results_versions_redo": cfg[results_registry.REDO_MARKER]}
-                if cfg.get(results_registry.REDO_MARKER)
-                else {}
-            ),
+            **redo_options,
         )
         _chain_state(
             get_job_manager(),

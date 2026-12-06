@@ -149,7 +149,7 @@ def build_report(key: str) -> FeatureReport:
     line = _line(key, feature.label, count, since) if entry else ""
     offer = entry.offer if entry else None
     show = enabled and offer is not None and bool(line)
-    if show and not counted:
+    if show and not counted and entry is not None:
         redone = _parse_time(entry.redone)
         show = redone is None or since is None or redone < since
     return FeatureReport(
