@@ -3854,7 +3854,7 @@ class TestMigrateToV24:
 
         _migrate_schema(settings_manager)
 
-        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION == 24
+        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
         assert len(settings_manager.get("nodes")) == 1
         assert settings_manager.get("_pending_migration_notice")["notes"] == [_USER_FACING_NOTES[24]]
 
@@ -3968,3 +3968,144 @@ def test_a_schedule_named_the_way_older_versions_did_still_counts_as_the_scanner
     ]
 
     assert _has_recently_added_schedule(schedules, "3") is True
+
+
+class TestMigrateToV25:
+    """v25 seeds ``results_versions`` so no feature redoes a finished file on its own."""
+
+    @pytest.fixture(autouse=True)
+    def config_dir(self, tmp_path, monkeypatch):
+        from media_preview_generator.web import auth
+
+        monkeypatch.setattr(auth, "CONFIG_DIR", str(tmp_path))
+        return tmp_path
+
+    @staticmethod
+    def _offers(settings_manager) -> dict:
+        return {key: entry["offer"] for key, entry in settings_manager.get("results_versions").items()}
+
+    @staticmethod
+    def _store_with(config_dir, *answers):
+        """A markers.db holding ``(source, version, locked)`` answers, one file each."""
+        from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
+        from media_preview_generator.markers.store import MarkerStore
+
+        store = MarkerStore(str(config_dir / "markers.db"))
+        for n, (source, version, locked) in enumerate(answers):
+            path = config_dir / f"f{n}.mkv"
+            path.write_bytes(b"z" * 10)
+            stat = path.stat()
+            rec = store.upsert_file(
+                FileIdentity(str(path), stat.st_size, stat.st_mtime_ns), duration_ms=1_500_000, season_key=None,
+                is_movie=True,
+            )  # fmt: skip
+            store.replace_evidence(rec.id, source, [], version=version)
+            if locked:
+                mtype = MarkerType.CREDITS if source.value == "credits_text" else MarkerType.INTRO
+                store.lock_marker(rec.id, (Marker(mtype, 1_290_000, 1_500_000, (source.value,), locked=True),))
+        store.close()
+
+    def test_existing_install_gets_current_versions_and_no_offers(self, settings_manager):
+        from media_preview_generator.results_versions.registry import FEATURES, current_version
+        from media_preview_generator.upgrade import _migrate_to_v25
+
+        settings_manager.apply_changes(
+            updates={"_schema_version": 24, "media_servers": [_plex_entry("p1", "Home", None)]}
+        )
+
+        assert _migrate_to_v25(settings_manager) == []
+
+        entries = settings_manager.get("results_versions")
+        assert set(entries) == set(FEATURES)
+        assert all(entries[key]["seen"] == list(current_version(key)) for key in FEATURES)
+        assert set(self._offers(settings_manager).values()) == {None}
+        assert all(entry["since"] and entry["redone"] is None for entry in entries.values())
+
+    def test_stale_markers_store_makes_intro_credits_pending(self, settings_manager, config_dir):
+        from media_preview_generator.markers.credits import detector
+        from media_preview_generator.markers.models import Source
+        from media_preview_generator.upgrade import _migrate_to_v25
+
+        self._store_with(config_dir, (Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1, False))
+
+        _migrate_to_v25(settings_manager)
+
+        offers = self._offers(settings_manager)
+        assert offers["intro_credits"] == "pending"
+        assert {key: offer for key, offer in offers.items() if key != "intro_credits"} == dict.fromkeys(
+            ("previews", "chapter_thumbnails", "loudness")
+        )
+
+    def test_locked_only_stale_answers_do_not_offer(self, settings_manager, config_dir):
+        from media_preview_generator.markers.credits import detector
+        from media_preview_generator.markers.models import Source
+        from media_preview_generator.upgrade import _migrate_to_v25
+
+        self._store_with(config_dir, (Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1, True))
+
+        _migrate_to_v25(settings_manager)
+
+        assert self._offers(settings_manager)["intro_credits"] is None
+
+    def test_unreadable_markers_store_offers_nothing(self, settings_manager, config_dir):
+        from media_preview_generator.upgrade import _migrate_to_v25
+
+        (config_dir / "markers.db").write_bytes(b"not a database" * 100)
+
+        _migrate_to_v25(settings_manager)
+
+        assert set(self._offers(settings_manager).values()) == {None}
+
+    def test_fresh_install_has_nothing_pending_and_creates_no_markers_db(self, settings_manager, config_dir):
+        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+
+        _migrate_schema(settings_manager)
+
+        assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
+        assert set(self._offers(settings_manager).values()) == {None}
+        assert not (config_dir / "markers.db").exists()
+
+    def test_migration_is_idempotent_and_keeps_existing_entry(self, settings_manager, config_dir):
+        from media_preview_generator.markers.credits import detector
+        from media_preview_generator.markers.models import Source
+        from media_preview_generator.upgrade import _migrate_to_v25
+
+        kept = {"seen": [1], "since": "2026-01-01T00:00:00+00:00", "offer": "keep", "redone": None}
+        settings_manager.apply_changes(updates={"results_versions": {"previews": kept}})
+        self._store_with(config_dir, (Source.CREDITS_TEXT, detector.CREDITS_TEXT_VERSION - 1, False))
+
+        _migrate_to_v25(settings_manager)
+        first = settings_manager.get("results_versions")
+        _migrate_to_v25(settings_manager)
+
+        assert first["previews"] == kept
+        assert first["intro_credits"]["offer"] == "pending"
+        assert settings_manager.get("results_versions") == first
+
+    def test_a_hand_edited_entry_is_replaced(self, settings_manager):
+        from media_preview_generator.upgrade import _migrate_to_v25
+
+        settings_manager.apply_changes(updates={"results_versions": {"loudness": "garbage"}})
+
+        _migrate_to_v25(settings_manager)
+
+        assert settings_manager.get("results_versions")["loudness"]["seen"] == [1]
+
+    def test_schema_version_is_25_and_no_migration_card(self, settings_manager):
+        from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _migrate_schema
+
+        assert _CURRENT_SCHEMA_VERSION == 25
+        settings_manager.apply_changes(updates={"_schema_version": 24})
+
+        _migrate_schema(settings_manager)
+
+        assert settings_manager.get("_schema_version") == 25
+        assert settings_manager.get("_pending_migration_notice") is None
+
+    def test_downgrade_from_25_refused(self, settings_manager):
+        from media_preview_generator.upgrade import SchemaDowngradeError, _migrate_schema
+
+        settings_manager.apply_changes(updates={"_schema_version": 26})
+
+        with pytest.raises(SchemaDowngradeError):
+            _migrate_schema(settings_manager)

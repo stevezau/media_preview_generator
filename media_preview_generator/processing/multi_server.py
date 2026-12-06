@@ -60,9 +60,11 @@ from ..output.journal import (
     describe_source_change,
     outputs_fresh_for_source,
     outputs_have_content,
+    outputs_older,
     write_meta,
 )
 from ..output.plex_hash import SourceFileChangedError, SourceFingerprint, get_source_fingerprint, same_source
+from ..results_versions.registry import PREVIEWS_VERSION
 from ..servers.base import LibraryNotYetIndexedError, MediaServer, ServerConfig, ServerType
 from ..servers.ownership import find_library_matches
 from ..servers.plex_scheduled_jobs import (
@@ -1986,6 +1988,11 @@ def _process_canonical_path_previews(
         except Exception:
             pass
 
+    # Servers whose preview an earlier version made, when this job redoes older previews. Only these are rewritten:
+    # another server's current preview (and its ``.meta``) stays as it is.
+    redo_previews = "previews" in getattr(config, "redo_older", ())
+    older_server_ids: set[str] = set()
+    forced_regenerate = regenerate
     if not regenerate:
         # "Checking existing previews…" belongs to the decoupled checking
         # stage (check_only=True, run on its own threads). When a generation
@@ -2012,8 +2019,28 @@ def _process_canonical_path_previews(
                     _needs_new_preview_reason(server.name, paths, canonical_path),
                 )
                 all_fresh = False
+                if redo_previews:
+                    continue  # the other servers still need their older previews found
                 break
+            if redo_previews and outputs_older(
+                paths,
+                content_addressed=adapter.content_addressed,
+                since_epoch=getattr(config, "redo_previews_since", None),
+                current_version=PREVIEWS_VERSION,
+            ):
+                logger.log(
+                    breadcrumb_level,
+                    "Redoing an older preview: {}. {} made it with an earlier version.",
+                    canonical_path,
+                    server.name,
+                )
+                older_server_ids.add(server.id)
+                all_fresh = False
+                continue
             fresh_checks.append((server, adapter, item_id, paths))
+        if older_server_ids:
+            # The frames are taken again; each server below keeps or replaces its own preview.
+            regenerate = True
         if all_fresh:
             if _source_changed():
                 return _source_changed_result()
@@ -2114,11 +2141,14 @@ def _process_canonical_path_previews(
                 frame_count=0,
                 message=fast_message,
             )
-    else:
-        # Regenerate: drop stale ``.meta`` sidecars so a partial failure
-        # mid-pipeline can't leave a fingerprint that misleads the next
-        # short-circuit check. Best-effort.
+    # Drop stale ``.meta`` sidecars so a partial failure mid-pipeline can't leave a fingerprint that misleads the next
+    # short-circuit check. A forced regenerate clears every server's. A redo clears only the older servers' and only
+    # when the job is about to rewrite them: a check-only pass that cleared them would leave a server with no note if
+    # the job stopped before generating. Best-effort.
+    if forced_regenerate or (older_server_ids and not check_only):
         for server, adapter, item_id_hint in publishers:
+            if not forced_regenerate and server.id not in older_server_ids:
+                continue
             try:
                 item_id = resolve_item_id(server, item_id_hint)
                 clear_meta(adapter.compute_output_paths(_probe_bundle(server.id), server, item_id))
@@ -2464,7 +2494,7 @@ def _process_canonical_path_previews(
                 adapter,
                 _bundle_for_server(server),
                 item_id,
-                skip_if_exists=not regenerate,
+                skip_if_exists=not forced_regenerate and server.id not in older_server_ids,
                 frame_source=upstream_frame_source,
                 deleted_paths=deleted_paths,
             )
@@ -2676,6 +2706,7 @@ def process_canonical_path(
         ChapterPlan,
         _failure,
         chapter_work_needed,
+        chapters_older,
         prepare_chapters,
         publish_chapters,
     )
@@ -2762,8 +2793,9 @@ def process_canonical_path(
         prepare(result.canonical_path)
     if plans:
         preparing_chapters()
+    redo_chapters_older = "chapter_thumbnails" in getattr(config, "redo_older", ())
     needs_chapters = any(
-        chapter_work_needed(plan, regenerate=regenerate)
+        chapter_work_needed(plan, regenerate=regenerate, redo_older=redo_chapters_older)
         for item_plans in plans.values()
         for _item_id, plan in item_plans
     )
@@ -2823,7 +2855,9 @@ def process_canonical_path(
                 published.append((_failure(exc), False))
                 continue
             for _each, fresh_plan in fresh:
-                redo = regenerate and not regenerated
+                forced = regenerate and not regenerated
+                # Items sharing a folder see its manifest at the new version once the first one has redone it.
+                redo = forced or (redo_chapters_older and chapters_older(fresh_plan))
                 try:
                     had_work = chapter_work_needed(fresh_plan, regenerate=redo)
                     outcome = publish_chapters(
@@ -2842,7 +2876,7 @@ def process_canonical_path(
                     continue
                 # Only an item with chapters extracts them; one Plex skipped leaves the regeneration to the next.
                 regenerated = regenerated or (
-                    redo and fresh_plan.target is not None and bool(fresh_plan.target.chapters)
+                    forced and fresh_plan.target is not None and bool(fresh_plan.target.chapters)
                 )
                 published.append((outcome, had_work and outcome.status == "ready"))
         return published

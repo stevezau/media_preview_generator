@@ -104,6 +104,7 @@ def _job(
     *,
     stage="process",
     force=False,
+    redo_older=False,
     introdb=False,
     recap=False,
     probe=None,
@@ -111,7 +112,15 @@ def _job(
 ):
     clients = _clients(introdb=LookupResult("ok", (INTRODB_INTRO,))) if introdb else _clients()
     settings = _settings(introdb=introdb, recap=recap)
-    ctx = _ctx(store, reg, settings_raw=settings, clients=clients, detectors=detectors.specs, force=force)
+    ctx = _ctx(
+        store,
+        reg,
+        settings_raw=settings,
+        clients=clients,
+        detectors=detectors.specs,
+        force=force,
+        redo_older=redo_older,
+    )
     out, _ = _run(ctx, path, publishers, stage=stage, probe=probe, hints=hints)
     return out
 
@@ -1217,7 +1226,7 @@ class TestStoredAnswerLeftUndecided:
         reg.get("plex-1").get_markers.return_value = []
         detectors = _Detectors(version=version)
         plex = ready_publisher()
-        out = _job(store, reg, movie, detectors, {"plex-1": plex})
+        out = _job(store, reg, movie, detectors, {"plex-1": plex}, redo_older=True)
 
         assert detectors.credits.call_count == read
         credits = _decision(store, movie, T.CREDITS)

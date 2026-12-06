@@ -399,6 +399,9 @@ class PipelineContext:
         priority: Returns the job's current priority (users can change it while the job runs), passed to the
             online sources' limiters.
         ffprobe: ffprobe binary.
+        redo_older: Read again the answers of the detectors that read the file itself (credit text, season audio) that an
+            earlier version of the code made. A run without it (and without ``force``) keeps them, except when the
+            user's own setting changed (``_answer_counts_as_current``).
         force: Re-detect: read chapters, every online source and the markers on servers we never published to again,
             and run every local detector, without stopping early. Publishing still skips servers that already show
             the result.
@@ -445,6 +448,7 @@ class PipelineContext:
     priority: Callable[[], int]
     ffprobe: str
     force: bool = False
+    redo_older: bool = False
     clients: dict[str, Any] = field(default_factory=dict)
     local_detectors: tuple[LocalDetectorSpec, ...] = ()
     now: Callable[[], datetime] = _utcnow
@@ -1026,6 +1030,7 @@ def build_context(
     priority: int | Callable[[], int],
     force: bool = False,
     recheck_empty_server_markers: bool = False,
+    redo_older: bool = False,
 ) -> PipelineContext:
     """Context from live settings (used by the job runner).
 
@@ -1041,6 +1046,7 @@ def build_context(
         priority: The job's priority, or a callable returning its current value.
         force: Re-detect.
         recheck_empty_server_markers: Check servers (``PipelineContext.recheck_empty_server_markers``).
+        redo_older: Redo the answers an earlier version of the code made (``PipelineContext.redo_older``).
 
     Returns:
         A context for one job.
@@ -1056,6 +1062,7 @@ def build_context(
         priority=priority if callable(priority) else (lambda: priority),
         ffprobe=ffprobe_path_for(ffmpeg_path),
         force=force,
+        redo_older=redo_older,
         clients=build_clients(settings),
         local_detectors=default_local_detectors(settings, config, chromaprint, credits_text),
         recheck_empty_server_markers=recheck_empty_server_markers,
@@ -1361,10 +1368,48 @@ def _answered_at_this_version(ctx: PipelineContext, rec: FileRecord, source: Sou
     waiting for credit text still counts as an answer: its start is the file's own reading either way."""
     if ctx.store.evidence_fetched_at(rec.id, source) is None:
         return False
-    stored = ctx.store.evidence_version(rec.id, source)
-    return not any(
-        source in spec.stored_sources and stored != spec.answer_version(rec, ctx) for spec in ctx.local_detectors
+    return all(
+        _answer_counts_as_current(ctx, rec, spec, source)
+        for spec in ctx.local_detectors
+        if source in spec.stored_sources
     )
+
+
+def _answer_counts_as_current(ctx: PipelineContext, rec: FileRecord, spec: LocalDetectorSpec, source: Source) -> bool:
+    """Whether the answer stored under ``source`` counts as the detector's answer now.
+
+    A stored version equal to the detector's does. One with another window part (``spec.version_step``: the user changed
+    a setting) never does, so that re-read stays automatic. One from older code is held, so an upgrade never redoes a
+    finished file, unless the run is forced, or is ``redo_older`` and some type the detector answers isn't locked. One
+    from newer code (a rolled-back app) is held too. An answer with no version or no fetch time is as it was: only an
+    equal version counts.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        spec: The detector.
+        source: One of the sources the detector stores its answers under.
+
+    Returns:
+        True when the stored answer needs no new read for its version.
+    """
+    stored = ctx.store.evidence_version(rec.id, source)
+    current = spec.answer_version(rec, ctx)
+    if stored == current:
+        return True
+    if stored is None or ctx.store.evidence_fetched_at(rec.id, source) is None:
+        return False
+    step = spec.version_step
+    if step and stored // step != current // step:
+        return False
+    stored_code, current_code = (stored % step, current % step) if step else (stored, current)
+    if stored_code > current_code:
+        return True
+    if ctx.force:
+        return False
+    if not ctx.redo_older:
+        return True
+    return spec.types <= ctx.store.get_locked(rec.id).keys()
 
 
 def _carry_over(
@@ -1588,15 +1633,14 @@ def _answer_from_another_version(ctx: PipelineContext, rec: FileRecord, spec: Lo
     """Whether the detector stored an answer (under any of its sources) with a version other than its own."""
     return any(
         ctx.store.evidence_fetched_at(rec.id, source) is not None
-        and ctx.store.evidence_version(rec.id, source) != spec.answer_version(rec, ctx)
+        and not _answer_counts_as_current(ctx, rec, spec, source)
         for source in spec.stored_sources
     )
 
 
 def _detector_due(ctx: PipelineContext, rec: FileRecord, spec: LocalDetectorSpec) -> bool:
     """Whether a detector's stored answer is missing, from another version, or out of date by its own ``due``."""
-    version = spec.answer_version(rec, ctx)
-    if any(ctx.store.evidence_version(rec.id, source) != version for source in spec.stored_sources):
+    if not all(_answer_counts_as_current(ctx, rec, spec, source) for source in spec.stored_sources):
         return True
     return bool(spec.due and spec.due(rec, ctx))
 

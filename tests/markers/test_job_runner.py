@@ -1918,6 +1918,12 @@ class TestLibraryRetry:
         env.jm.complete_job.assert_called_once_with("j1", warning=None)
         assert any("retry" in c.args[1].lower() for c in env.jm.add_log.call_args_list)
 
+    def test_retry_of_a_redo_older_job_redoes_older_answers_too(self, env, retry_env):
+        env.job.config["redo_older"] = True
+        retry_env.results.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        self._run()
+        assert retry_env.create.call_args.kwargs["redo_older"] is True
+
     def test_retry_carries_the_jobs_priority_at_the_end(self, env, retry_env):
         retry_env.results.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
 

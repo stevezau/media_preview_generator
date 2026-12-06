@@ -192,6 +192,14 @@ Yes. On the **Servers** page, click **Edit** on a server and use its **Libraries
 
 When you start a job, choose **Regenerate all** instead of **Missing only**.
 
+### After an upgrade, will files be redone?<a id="after-an-upgrade-will-files-be-redone"></a>
+
+No. An upgrade never redoes a finished file on its own. When an upgrade improves a feature's results, the bell shows **This update improves results** with **Redo them** and **Keep**. **Redo them** starts a job for only the older results. **Keep** leaves them as they are, and the choice is final until a later upgrade improves results again.
+
+The same offer stays on the Settings page: a line with a **Redo** button under **Thumbnails** (previews and chapter thumbnails), in the **Intro & Credits** section and beside the loudness settings. A line appears only while older results exist and the feature is on.
+
+**Regenerate preview** and **Re-detect Intro & Credits** in the Inspector always use the newest version. Locked markers, Plex's own chapter images and Plex's own loudness analysis are never redone.
+
 ### Why does it skip some files?<a id="why-is-it-skipping-some-files"></a>
 
 - The previews already exist. Choose **Regenerate all** when starting a job to redo them.

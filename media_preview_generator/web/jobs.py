@@ -2614,6 +2614,13 @@ class JobManager:
 
         if log_msg:
             getattr(logger, log_level)(log_msg)
+        if job is not None and job.status == JobStatus.COMPLETED and (job.config or {}).get("results_versions_redo"):
+            try:
+                from ..results_versions.actions import mark_redone_if_clean
+
+                mark_redone_if_clean(job)
+            except Exception as exc:
+                logger.warning("Couldn't record that the redo of older results finished: {}", exc)
         return job
 
     def cancel_job(self, job_id: str) -> Job | None:

@@ -30,6 +30,8 @@ Files in enabled libraries get a loudness job from webhooks, scheduled preview s
 
 Loudness jobs default to Low priority and use the shared priorities, job limit, pause and cancel controls. Without eligible CPU capacity a job stays pending and keeps its work. It never runs in a GPU worker slot ([Worker groups and availability](guides.md#worker-groups-and-availability)). Decoding audio gains nothing from a GPU. The analysis runs at the **Loudness analysis priority** setting (0 to 19, default 10), so previews and Intro & Credits get most of a busy CPU.
 
+After an upgrade improves loudness analysis, tracks measured earlier are kept unless you choose to redo them. See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)
+
 ## Checking the results
 
 Open a file in **Tools → Inspector**. Its **Loudness** section shows the measurements Plex reports for each audio track and whether normalization is available. It also shows complete Plex results when this app's analysis is off. Availability means Plex can normalize the track. The player's **Normalize Loudness** setting is separate.

@@ -28,6 +28,7 @@ from ..output.plex_hash import (
     get_source_fingerprint,
     same_source,
 )
+from ..results_versions.registry import CHAPTER_THUMBNAILS_VERSION
 from .chapter_recovery import inspect_seek_index, recover_bif_frame
 from .ffmpeg_runner import (
     ACTIVE_TIMEOUT_LINE,
@@ -225,7 +226,12 @@ def prepare_chapters(
         canonical_path,
         fingerprint,
         Path(),
-        {"version": 1, "width": _WIDTH, "quality": _QUALITY, "tonemap": config.tonemap_algorithm},
+        {
+            "version": CHAPTER_THUMBNAILS_VERSION,
+            "width": _WIDTH,
+            "quality": _QUALITY,
+            "tonemap": config.tonemap_algorithm,
+        },
     )
     try:
         last_error = None
@@ -283,12 +289,55 @@ def prepare_chapters(
     return plan
 
 
+def _profile_matches(manifest_profile: object, plan_profile: dict) -> bool:
+    """Whether a manifest's images were made with this plan's settings.
+
+    The results version is left out: an image made by an earlier version stays current until a redo asks for it.
+
+    Args:
+        manifest_profile: The ``profile`` stored in a manifest.
+        plan_profile: The plan's profile.
+
+    Returns:
+        True when width, quality and tone mapping agree.
+    """
+    if not isinstance(manifest_profile, dict):
+        return False
+    return {k: v for k, v in manifest_profile.items() if k != "version"} == {
+        k: v for k, v in plan_profile.items() if k != "version"
+    }
+
+
+def chapters_older(plan: ChapterPlan) -> bool:
+    """Whether this app made the plan's chapter thumbnails with an earlier version.
+
+    Args:
+        plan: The chapter plan to check.
+
+    Returns:
+        True when its manifest matches apart from a lower version. False when there is no manifest, when Plex made
+        the images, or when the manifest records an unsupported or failed file.
+    """
+    if plan.target is None or not plan.target.chapters or _shows_plex_images(plan):
+        return False
+    try:
+        manifest = json.loads(plan.manifest_path.read_text())
+        if not _profile_matches(manifest.get("profile"), plan.profile):
+            return False
+        if manifest.get("unsupported") or manifest.get("failed"):
+            return False
+        stored = manifest["profile"].get("version", 1)
+        return isinstance(stored, int) and stored < plan.profile["version"]
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        return False
+
+
 def _unsupported_stamp(plan: ChapterPlan) -> str | None:
     """Return the skip message when this content (this bundle folder) and profile were already found unsupported or
     failing."""
     try:
         manifest = json.loads(plan.manifest_path.read_text())
-        if manifest.get("profile") != plan.profile:
+        if not _profile_matches(manifest.get("profile"), plan.profile):
             return None
         reason = manifest.get("unsupported")
         if isinstance(reason, str) and reason:
@@ -332,7 +381,7 @@ def _fresh_images(plan: ChapterPlan) -> dict[str, dict]:
     target = cast("ChapterTarget", plan.target)
     try:
         manifest = json.loads(plan.manifest_path.read_text())
-        if manifest.get("profile") != plan.profile:
+        if not _profile_matches(manifest.get("profile"), plan.profile):
             return {}
         entries = manifest.get("images", {})
         fresh = {}
@@ -386,7 +435,7 @@ def _stamp_manifest(plan: ChapterPlan, proven: dict[str, tuple[dict, dict]]) -> 
         return
     try:
         manifest = json.loads(plan.manifest_path.read_text())
-        if manifest.get("profile") != plan.profile:
+        if not _profile_matches(manifest.get("profile"), plan.profile):
             return
         entries = manifest.get("images", {})
         changed = False
@@ -451,7 +500,7 @@ def _other_items_verified(plan: ChapterPlan, key: dict) -> list[dict]:
     """
     try:
         manifest = json.loads(plan.manifest_path.read_text())
-        if manifest.get("profile") != plan.profile:
+        if not _profile_matches(manifest.get("profile"), plan.profile):
             return []
         found = [manifest.get("verified"), *(manifest.get("also_verified") or [])]
     except (OSError, ValueError, AttributeError, TypeError):
@@ -480,8 +529,14 @@ def _shows_plex_images(plan: ChapterPlan) -> bool:
     )
 
 
-def chapter_work_needed(plan: ChapterPlan, *, regenerate: bool = False) -> bool:
-    """Check images and refs without starting FFmpeg or modifying Plex."""
+def chapter_work_needed(plan: ChapterPlan, *, regenerate: bool = False, redo_older: bool = False) -> bool:
+    """Check images and refs without starting FFmpeg or modifying Plex.
+
+    Args:
+        plan: The chapter plan to check.
+        regenerate: Redo the images whatever is there.
+        redo_older: Also redo images an earlier version made.
+    """
     if plan.target is None or not plan.target.chapters:
         return False
     if not regenerate and _shows_plex_images(plan):
@@ -489,6 +544,7 @@ def chapter_work_needed(plan: ChapterPlan, *, regenerate: bool = False) -> bool:
     images = _fresh_images(plan)
     return (
         regenerate
+        or (redo_older and chapters_older(plan))
         or len(images) != len(plan.target.chapters)
         or not any(_has_image(entry) for entry in images.values())
         or not _registered(plan, images)

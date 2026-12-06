@@ -564,8 +564,10 @@ class TestContentDetectorsReadingTheNewFile:
                                  version_of=version_of, version_step=1_000 if mtype is T.CREDITS else 0,
                                  compared=lambda rec, ctx: compared, due=due)  # fmt: skip
 
-    def _run_with(self, path, store, spec, **kwargs):
-        ctx = _ctx(store, _registry(path, ServerType.PLEX), settings_raw=NOTHING, detectors=(spec,))
+    def _run_with(self, path, store, spec, redo_older=False, **kwargs):
+        ctx = _ctx(
+            store, _registry(path, ServerType.PLEX), settings_raw=NOTHING, detectors=(spec,), redo_older=redo_older
+        )
         out, _ = _run(ctx, path, {"plex-1": ready_publisher()}, probe=_probe(), stage="process", **kwargs)
         return out
 
@@ -690,7 +692,7 @@ class TestContentDetectorsReadingTheNewFile:
             return DetectorUnavailableError("cancelled")
 
         spec = self._spec("season-audio", [cancelled_part_way], 8)
-        out = self._run_with(rec.canonical_path, store, spec, cancel_check=lambda: cancel["on"])
+        out = self._run_with(rec.canonical_path, store, spec, redo_older=True, cancel_check=lambda: cancel["on"])
         assert cancel["on"] is True  # the read started, then the cancel landed
         assert out.outcome_key == FileOutcome.FAILED.value
         assert (store.get_markers(rec.id), store.get_decisions(rec.id)[T.INTRO]) == before

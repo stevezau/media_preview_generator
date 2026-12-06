@@ -42,6 +42,7 @@ DEPRECATED_IMAGE_ID = "deprecated_docker_image_name"
 MEDIA_MOUNT_UNHEALTHY_ID = "media_mount_unhealthy"
 LIBRARY_HEALTH_NOT_SHOWING_ID = "library_health_not_showing"
 LIBRARY_HEALTH_CHECK_FAILED_ID = "library_health_check_failed"
+RESULTS_VERSIONS_ID = "results_versions"
 
 CREDITS_ON_CPU_ID_PREFIX = "credits_on_cpu_"
 # ``node:<node id>:<kind>``, one per node in an alert state; the kind is a key of ``_NODE_CARD_TEXT``.
@@ -51,7 +52,7 @@ NODE_UNCONFIRMED = "unconfirmed"
 
 # Cards that can be hidden until the next restart but never for good: the problem they report comes and goes, and a
 # permanent dismissal would hide the next occurrence too. An id stored by an older version is ignored.
-SESSION_ONLY_DISMISSAL_IDS = frozenset({MEDIA_MOUNT_UNHEALTHY_ID, LIBRARY_HEALTH_CHECK_FAILED_ID})
+SESSION_ONLY_DISMISSAL_IDS = frozenset({MEDIA_MOUNT_UNHEALTHY_ID, LIBRARY_HEALTH_CHECK_FAILED_ID, RESULTS_VERSIONS_ID})
 
 
 def is_session_only_dismissal(notification_id_value: str) -> bool:
@@ -801,6 +802,41 @@ def _unconfirmed_node_card(node_id: str, name: str) -> dict[str, Any]:
     }
 
 
+def _build_results_versions_notification() -> dict[str, Any] | None:
+    """The card that offers to redo older results, one section per feature with a pending offer; None when none."""
+    from ..results_versions.report import build_reports
+
+    sections = []
+    for row in build_reports():
+        if row.offer != "pending" or not row.show:
+            continue
+        text = f"{row.label}: {row.improvement}. {row.line}" if row.improvement else row.line
+        base = f"/api/results-versions/{row.key}"
+        sections.append(
+            {
+                "text": text,
+                "label": row.label.lower(),
+                "buttons": [
+                    {"label": "Redo them", "post": f"{base}/redo"},
+                    {"label": "Keep", "post": f"{base}/keep"},
+                ],
+            }
+        )
+    if not sections:
+        return None
+    return {
+        "id": RESULTS_VERSIONS_ID,
+        "severity": "info",
+        "title": "This update improves results",
+        "body_html": "",
+        "sections": sections,
+        "dismissable": True,
+        "permanent_dismissable": False,
+        "dismiss_title": "Same as Keep for every feature in this card",
+        "source": "results_versions",
+    }
+
+
 def _notification_sources() -> list[dict[str, Any] | None]:
     """All notification builders.  Add new sources here as they arrive."""
     return [
@@ -815,6 +851,7 @@ def _notification_sources() -> list[dict[str, Any] | None]:
         *_build_credits_on_cpu_notifications(),
         *_build_gpu_keeps_failing_notifications(),
         *_build_node_notifications(),
+        _build_results_versions_notification(),
     ]
 
 

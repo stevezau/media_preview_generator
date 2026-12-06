@@ -63,9 +63,9 @@ def find(monkeypatch):
     return fake
 
 
-def ctx_for(store, media, *, force=False, clients=None, credits_window=None, **sources):
+def ctx_for(store, media, *, force=False, redo_older=False, clients=None, credits_window=None, **sources):
     return _ctx(store, _registry(media, ServerType.PLEX), settings_raw=settings(credits_window, **sources),
-                detectors=(detector.credits_text_spec(),), force=force, clients=clients)  # fmt: skip
+                detectors=(detector.credits_text_spec(),), force=force, redo_older=redo_older, clients=clients)  # fmt: skip
 
 
 def pubs():
@@ -366,9 +366,12 @@ class TestWorkerHandOff:
         assert store.get_markers(rec.id)[T.CREDITS][0].decided_by == ("chapters",)
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION - 1
 
-        out, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
+        held, _ = _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="check")
+        assert held is not None and len(find.calls) == 1  # an update alone doesn't read the file again
+
+        out, _ = _run(ctx_for(store, media, redo_older=True), media, pubs(), probe=chapters, stage="check")
         assert out is None and len(find.calls) == 1  # handed to a worker to read at today's version
-        _run(ctx_for(store, media), media, pubs(), probe=chapters, stage="process")
+        _run(ctx_for(store, media, redo_older=True), media, pubs(), probe=chapters, stage="process")
         assert len(find.calls) == 2
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION
 
@@ -506,7 +509,9 @@ class TestStoredAnswers:
             patched.setattr(detector, "CREDITS_TEXT_VERSION", 3)
             rec = self._stored_by_the_one_step_build(store, media, answer, duration=2_279_000)
             assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == 3
-        out, _ = _run(ctx_for(store, media), media, pubs(), probe=_probe(duration=2_279_000), stage="check")
+        out, _ = _run(
+            ctx_for(store, media, redo_older=True), media, pubs(), probe=_probe(duration=2_279_000), stage="check"
+        )
         assert out is None and find.calls == []  # None: handed to a worker to decode
 
     def test_a_gpu_decode_failure_reaches_the_workers_cpu_rerun(self, store, media, find):
@@ -827,12 +832,14 @@ class TestSkipDbAgainstACreditsChapter:
     def test_only_this_versions_answer_that_found_no_roll_leaves_the_chapter_deciding(
         self, store, media, find, stored_version, status, reason
     ):
-        # An older version's answer is read again (``pipeline._detector_pending``), so the chapter waits for it.
+        # An older version's answer is read again on a ``redo_older`` job (``pipeline._detector_pending``), so the
+        # chapter waits for it.
         find.answer = None
         ctx = ctx_for(store, media, clients=_clients(skipdb=self.SKIPDB), skipdb=True)
         self._run(store, media, ctx)
         rec = store.get_file(media)
         store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=stored_version)
+        ctx.redo_older = True
 
         decision = pipeline._decide(ctx, rec, frozenset({T.CREDITS}), None)[T.CREDITS]
 
@@ -924,8 +931,10 @@ class TestSkipDbAgainstACreditsChapter:
         rec = store.get_file(media)
         store.replace_evidence(rec.id, Source.CREDITS_TEXT, [], version=detector.CREDITS_TEXT_VERSION - 1)
         find.answer = error
+        ctx = self._ctx(store, media)
+        ctx.redo_older = True
 
-        self._run(store, media, self._ctx(store, media))
+        self._run(store, media, ctx)
 
         assert len(find.calls) == 2
         assert store.evidence_version(rec.id, Source.CREDITS_TEXT) == detector.CREDITS_TEXT_VERSION - 1

@@ -12,9 +12,14 @@ version too (``decide.DECIDE_RULES_VERSION``).
 
 from __future__ import annotations
 
+import os
+import sqlite3
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+
+from loguru import logger
 
 from .audio.season import SEASON_AUDIO_ANSWER_VERSION
 from .credits.detector import _WINDOW_VERSION_STEP, CREDITS_TEXT_VERSION
@@ -27,6 +32,10 @@ if TYPE_CHECKING:
     from .settings import GlobalMarkersSettings
 
 _EVERY_TYPE = frozenset(MarkerType)
+
+# The answers of the detectors that read the file itself, which a new version of the code doesn't ask again on its own:
+# an upgrade holds them until the user redoes them (``PipelineContext.redo_older``).
+EXPENSIVE_KEYS = frozenset({"credits_text", "season_audio"})
 
 
 @dataclass(frozen=True)
@@ -86,3 +95,47 @@ def answer_versions() -> tuple[AnswerVersion, ...]:
             for source, version in PARSER_VERSIONS.items()
         ),
     )
+
+
+def count_files_with_older_answers(db_path: str) -> int | None:
+    """Count the files whose credit text or season audio answer an earlier version of the code made.
+
+    Counts what a ``redo_older`` job would read again: files still on disk with a stored answer older than the current
+    version, whose marker type for that answer is not locked. A larger window part of a credit text version alone is
+    not older (the user's setting, not the code).
+
+    Args:
+        db_path: Path to markers.db. It is opened read-only.
+
+    Returns:
+        The number of files, or None when the database is missing or unreadable.
+    """
+    if not os.path.isfile(db_path):
+        return None
+    answers = [answer for answer in answer_versions() if answer.key in EXPENSIVE_KEYS]
+    by_source = {source.value: answer for answer in answers for source in answer.sources}
+    marks = ",".join("?" for _ in by_source)
+    try:
+        conn = sqlite3.connect(f"file:{urllib.parse.quote(os.path.abspath(db_path))}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = conn.execute(
+                "SELECT v.file_id, v.source, v.version FROM evidence_versions v JOIN files f ON f.id = v.file_id "
+                f"WHERE v.origin = '' AND f.missing_since IS NULL AND v.source IN ({marks})",
+                list(by_source),
+            ).fetchall()
+            locked = {
+                (file_id, mtype) for file_id, mtype in conn.execute("SELECT file_id, type FROM markers WHERE locked=1")
+            }
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        logger.debug("Couldn't read markers.db at {}: {}", db_path, exc)
+        return None
+    older = set()
+    for file_id, source, stored in rows:
+        answer = by_source[source]
+        code = stored % answer.version_step if answer.version_step else stored
+        current = answer.version % answer.version_step if answer.version_step else answer.version
+        if code < current and not any((file_id, mtype.value) in locked for mtype in answer.types):
+            older.add(file_id)
+    return len(older)

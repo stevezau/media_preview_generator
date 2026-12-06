@@ -41,6 +41,8 @@ When it can't confirm an intro or credits, it writes nothing. You can still add 
 - It runs on any [worker group](guides.md#worker-groups-and-availability) that allows Intro & Credits, in the same job queue and with the same priorities as previews.
 - Each server has its own **Send intro & credits markers to this server** switch ([turning it on](guides.md#turning-it-on)), and an **Intro & Credits** column on its Libraries tab.
 
+After an upgrade improves detection, older results are kept unless you choose to redo them. See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)
+
 ## Limits
 
 Sports libraries start switched off. No online source covers sports, and a broadcast's on-screen text is easily taken for credits.

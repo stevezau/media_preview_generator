@@ -105,12 +105,17 @@ function renderNotifications(notifications) {
             '<i class="bi ' + iconClass + ' me-2 mt-1 flex-shrink-0"></i>' +
             '<div class="flex-grow-1">' +
             '<strong class="d-block notification-title">' + escapeHtml(notif.title || 'Notification') + '</strong>' +
-            '<a href="#" class="small notification-toggle-details">Show details</a>' +
+            (notif.body_html ? '<a href="#" class="small notification-toggle-details">Show details</a>' : '') +
             '</div>';
 
         var details = document.createElement('div');
         details.className = 'notification-details small mt-2 d-none';
         details.innerHTML = sanitizeNotificationHtml(notif.body_html);
+
+        var sections = document.createElement('div');
+        (Array.isArray(notif.sections) ? notif.sections : []).forEach(function (section) {
+            sections.appendChild(renderNotificationSection(section));
+        });
 
         var copyRow = document.createElement('div');
         copyRow.className = 'mt-2 d-none notification-copy-row';
@@ -140,7 +145,7 @@ function renderNotifications(notifications) {
             dismiss.type = 'button';
             dismiss.className = 'btn btn-sm btn-outline-secondary ov-nt-dismiss';
             dismiss.textContent = 'Dismiss';
-            dismiss.title = 'Hide until this app restarts';
+            dismiss.title = notif.dismiss_title || 'Hide until this app restarts';
             dismiss.onclick = function () { dismissNotificationSession(notif.id); };
             actions.appendChild(dismiss);
 
@@ -157,6 +162,7 @@ function renderNotifications(notifications) {
         }
 
         entry.appendChild(header);
+        entry.appendChild(sections);
         entry.appendChild(details);
         entry.appendChild(copyRow);
         entry.appendChild(actions);
@@ -174,6 +180,50 @@ function renderNotifications(notifications) {
     });
 }
 
+// One paragraph of a card plus its buttons. A button POSTs to a same-site /api/ path (a single slash, never //host).
+function renderNotificationSection(section) {
+    var block = document.createElement('div');
+    block.className = 'notification-section mt-2';
+    var text = document.createElement('p');
+    text.className = 'small mb-1';
+    text.textContent = section.text || '';
+    block.appendChild(text);
+
+    var row = document.createElement('div');
+    row.className = 'd-flex gap-2';
+    (Array.isArray(section.buttons) ? section.buttons : []).forEach(function (button) {
+        var post = button && button.post;
+        if (typeof post !== 'string' || post.indexOf('/api/') !== 0) return;
+        var el = document.createElement('button');
+        el.type = 'button';
+        el.className = 'btn btn-sm btn-outline-primary text-nowrap';
+        el.textContent = button.label || 'OK';
+        el.onclick = function () { postNotificationButton(post, el, section.label || 'results'); };
+        row.appendChild(el);
+    });
+    block.appendChild(row);
+    return block;
+}
+
+function postNotificationButton(post, button, label) {
+    var isRedo = /\/redo$/.test(post);
+    button.disabled = true;
+    apiPost(post)
+        .then(function () {
+            if (isRedo && typeof showToast === 'function') {
+                showToast('Job started', 'Redo older ' + label + ' is on the Dashboard.', 'info');
+            }
+            loadNotifications();
+        })
+        .catch(function (err) {
+            console.error('postNotificationButton failed:', err);
+            button.disabled = false;
+            if (typeof showFailure === 'function') {
+                showFailure(isRedo ? 'start the redo' : 'keep the results', err);
+            }
+        });
+}
+
 function dismissNotificationSession(notificationId) {
     fetch('/api/system/notifications/' + encodeURIComponent(notificationId) + '/dismiss', {
         method: 'POST',
@@ -184,7 +234,11 @@ function dismissNotificationSession(notificationId) {
                 throw new Error((data && data.error) || '');
             }
             if (typeof showToast === 'function') {
-                showToast('Dismissed', 'Hidden until this app restarts.', 'info');
+                showToast(
+                    'Dismissed',
+                    notificationId === 'results_versions' ? 'Older results are kept.' : 'Hidden until this app restarts.',
+                    'info'
+                );
             }
             loadNotifications();
         })

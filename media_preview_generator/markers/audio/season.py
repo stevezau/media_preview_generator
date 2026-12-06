@@ -1055,8 +1055,9 @@ def _signature(
     matched: Mapping[str, FileRecord] | None = None,
     on_disk: dict[str, list] | None = None,
     rates: Mapping[str, float | None] | None = None,
+    version: int = SEASON_AUDIO_VERSION,
 ) -> str:
-    """What an answer is based on: each file's identity, whether it has its fingerprint, its frame rate (a rate read
+    """What an answer is based on (``version``: the detector's, the current one unless a held answer's is asked): each file's identity, whether it has its fingerprint, its frame rate (a rate read
     later can make the file one to retime) and whether it has its retimed fingerprint (:func:`_fingerprints_item`).
 
     ``matched`` files (a detector run's) enter with the identity they were matched with, and with the frame rate they
@@ -1074,7 +1075,7 @@ def _signature(
         if path not in on_disk:
             on_disk[path] = _signature_item(ctx, path)
         items.append(on_disk[path])
-    payload = json.dumps([SEASON_AUDIO_VERSION, items])
+    payload = json.dumps([version, items])
     return hashlib.sha1(payload.encode(), usedforsecurity=False).hexdigest()
 
 
@@ -1139,21 +1140,27 @@ class _SeasonView:
         """The season's lock for one kind of :meth:`results` (``SeasonEntry.guard``)."""
         return self._entry.guard(key)
 
-    def signature(self, path: str) -> str:
-        """What an answer for ``path`` made from the files on disk now would be based on."""
+    def signature(self, path: str, version: int = SEASON_AUDIO_VERSION) -> str:
+        """What an answer for ``path`` made from the files on disk now would be based on, by the detector's
+        ``version`` (the current one unless a held answer's is asked; only the current one is cached)."""
         results = self.results()
-        if path in results.signatures:
+        if version == SEASON_AUDIO_VERSION and path in results.signatures:
             return results.signatures[path]
         group = self.group(path)
         with self.guard("signatures:" + "\0".join(group.episodes)):
             results = self.results()
+            if version != SEASON_AUDIO_VERSION:
+                return _signature(self._ctx, self._signature_paths(path, group), on_disk=results.items, version=version)
             if path not in results.signatures:
-                if path == self.canonical_path and len(group.episodes) == 1:
-                    paths = group.episodes + self.previous_season()
-                else:
-                    paths = _signature_paths(path, group, self.configs, self.unreadable, self._ctx.seasons)
-                results.signatures[path] = _signature(self._ctx, paths, on_disk=results.items)
+                results.signatures[path] = _signature(
+                    self._ctx, self._signature_paths(path, group), on_disk=results.items
+                )
             return results.signatures[path]
+
+    def _signature_paths(self, path: str, group: SeasonGroup) -> tuple[str, ...]:
+        if path == self.canonical_path and len(group.episodes) == 1:
+            return group.episodes + self.previous_season()
+        return _signature_paths(path, group, self.configs, self.unreadable, self._ctx.seasons)
 
 
 def _season_view(ctx: PipelineContext, canonical_path: str) -> _SeasonView:
@@ -1283,7 +1290,14 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
         folders = ", ".join(sorted(view.unreadable))
         _log_once_in_a_while(folders, "Season audio waits for {} to be read again", folders)
         return False
-    return ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) != current
+    stored = ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
+    if stored == current:
+        return False
+    if ctx.force or ctx.redo_older:
+        return True
+    # A run by an earlier version of this detector over the same season files is held like its answer: only a redo
+    # (or a changed season) reads it again.
+    return not any(view.signature(rec.canonical_path, version=v) == stored for v in range(1, SEASON_AUDIO_VERSION))
 
 
 def season_audio_needs_worker(rec: FileRecord, ctx: PipelineContext) -> bool:

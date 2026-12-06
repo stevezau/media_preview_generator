@@ -105,6 +105,7 @@ def _is_known_notification_id(notification_id: str) -> bool:
         MEDIA_MOUNT_UNHEALTHY_ID,
         NODE_CARD_KINDS,
         NODE_UNCONFIRMED,
+        RESULTS_VERSIONS_ID,
         SCHEMA_MIGRATION_ID,
         TIMEZONE_MISCONFIGURED_ID,
         VULKAN_SOFTWARE_FALLBACK_ID,
@@ -115,6 +116,7 @@ def _is_known_notification_id(notification_id: str) -> bool:
         LIBRARY_HEALTH_CHECK_FAILED_ID,
         LIBRARY_HEALTH_NOT_SHOWING_ID,
         MEDIA_MOUNT_UNHEALTHY_ID,
+        RESULTS_VERSIONS_ID,
         SCHEMA_MIGRATION_ID,
         TIMEZONE_MISCONFIGURED_ID,
         VULKAN_SOFTWARE_FALLBACK_ID,
@@ -138,6 +140,7 @@ def dismiss_notification_session(notification_id: str):
     reappears (it was a one-shot announcement, not a recurring warning).
     """
     from ..notifications import (
+        RESULTS_VERSIONS_ID,
         SCHEMA_MIGRATION_ID,
         dismiss_schema_migration_notice,
         dismiss_session,
@@ -145,6 +148,14 @@ def dismiss_notification_session(notification_id: str):
 
     if not _is_known_notification_id(notification_id):
         return jsonify({"ok": False, "error": "Unknown notification"}), 400
+
+    if notification_id == RESULTS_VERSIONS_ID:
+        from ...results_versions.report import build_reports
+        from ...results_versions.state import keep_pending
+
+        # Only what the card showed: a feature pending with nothing to redo gets its own offer when it has something.
+        keep_pending([row.key for row in build_reports() if row.offer == "pending" and row.show])
+        return jsonify({"ok": True, "id": notification_id, "persisted": True})
 
     dismiss_session(notification_id)
     if notification_id == SCHEMA_MIGRATION_ID:

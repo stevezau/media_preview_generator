@@ -37,12 +37,17 @@ from pathlib import Path
 
 from loguru import logger
 
+from ..results_versions.registry import PREVIEWS_VERSION
 from .plex_hash import SourceFingerprint, get_source_fingerprint, same_recorded_source
 
 #: Bumped whenever the on-disk schema changes. A sidecar in another schema
 #: proves nothing either way, so its output is judged like one with no
 #: sidecar (fresh); the next publish rewrites it in the current schema.
 JOURNAL_SCHEMA_VERSION = 1
+
+#: A network share's clock can run behind the app's, so a Plex bundle counts as older only when its mtime is more than
+#: this many seconds before the version's ``since``. A bundle a redo just wrote then never looks older again.
+PLEX_MTIME_SKEW_S = 300
 
 
 def _meta_path_for(output: Path) -> Path:
@@ -146,6 +151,7 @@ def write_meta(
         "source_size": source_size,
         "source_fingerprint": list(fingerprint),
         "publisher": publisher or "",
+        "results_version": PREVIEWS_VERSION,
         # Older app versions read ``sources``; keep it so a downgrade still understands the note.
         "sources": [
             {
@@ -162,6 +168,42 @@ def write_meta(
         except OSError as exc:
             # Don't let a write failure here mask a successful publish.
             logger.debug("Could not write journal meta for {}: {}", output, exc)
+
+
+def outputs_older(
+    output_paths: Sequence[Path],
+    *,
+    content_addressed: bool,
+    since_epoch: float | None,
+    current_version: int,
+) -> bool:
+    """Whether any output was made by an earlier version of the previews.
+
+    Args:
+        output_paths: The outputs of one file for one server.
+        content_addressed: True for Plex bundles, which carry no ``.meta``; their age is their mtime.
+        since_epoch: When the previews version was last bumped, as epoch seconds; None when unknown.
+        current_version: The previews version of this build.
+
+    Returns:
+        For a Plex bundle, True when an output is more than ``PLEX_MTIME_SKEW_S`` older than ``since_epoch``. For
+        others, True when an output's ``.meta`` records a lower version; a missing field or note counts as 1.
+    """
+    if content_addressed:
+        if since_epoch is None:
+            return False
+        try:
+            return any(output.stat().st_mtime < since_epoch - PLEX_MTIME_SKEW_S for output in output_paths)
+        except OSError:
+            return False
+    for output in output_paths:
+        meta = _read_meta(_meta_path_for(output))
+        version = meta.get("results_version", 1) if meta else 1
+        if not isinstance(version, int) or isinstance(version, bool):
+            version = 1
+        if version < current_version:
+            return True
+    return False
 
 
 def outputs_fresh_for_source(

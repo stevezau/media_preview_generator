@@ -147,7 +147,8 @@ def create_marker_job():
 
     Body: ``libraries`` (``[{"server_id", "library_id"}]``) or ``file_paths`` (files or folders inside
     ``MEDIA_ROOT``) — neither means every library Intro & Credits goes to; ``priority`` (1-3 or high/normal/low,
-    default low); ``force`` (re-detect files already done); ``library_name`` (job title); ``scan_filters`` (added
+    default low); ``force`` (re-detect files already done); ``redo_older`` (read again only the answers an
+    earlier version made); ``library_name`` (job title); ``scan_filters`` (added
     date, seasons, release year: which library files to list).
 
     Returns:
@@ -169,6 +170,7 @@ def create_marker_job():
         libraries=libraries,
         file_paths=resolved_paths,
         force=_param_to_bool(data.get("force"), False),
+        redo_older=_param_to_bool(data.get("redo_older"), False),
         scan_filters=scan_filters,
     )
     return jsonify(job.to_dict()), 201

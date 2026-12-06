@@ -78,6 +78,8 @@
                     </div>
                 </div>
 
+                <div class="results-version-line mb-3" data-feature="loudness" hidden></div>
+
                 <h3 class="settings-subheading"><i class="bi bi-arrow-repeat" aria-hidden="true"></i>Retry policy
                     <button type="button" class="info-icon ms-1" tabindex="0"
                             data-bs-toggle="tooltip" data-bs-placement="top"
@@ -182,6 +184,8 @@
 
                 <!-- Thumbnails -->
                 <h3 class="settings-subheading"><i class="bi bi-image" aria-hidden="true"></i>Thumbnails</h3>
+                <div class="results-version-line mb-3" data-feature="previews" hidden></div>
+                <div class="results-version-line mb-3" data-feature="chapter_thumbnails" hidden></div>
                 <div class="setting-row">
                     <div class="sr-label">
                         <label for="thumbnailInterval" class="sr-title">Thumbnail interval
@@ -347,6 +351,7 @@
                     <a class="btn btn-sm btn-link-chip" href="/servers">Servers</a> → Edit.</span></div>
             </div>
             <div class="card-body">
+                <div class="results-version-line mb-3" data-feature="intro_credits" hidden></div>
                 <h3 class="settings-subheading"><i class="bi bi-bullseye" aria-hidden="true"></i>What to detect</h3>
                 <div class="detect-strip">
                     <div class="detect-tile">
@@ -1634,4 +1639,5 @@ async function applyLogLevel() {
 </script>
 <script src="{{ url_for('static', filename='js/week_graph.js') }}"></script>
 <script src="{{ url_for('static', filename='js/settings_ui.js') }}"></script>
+<script src="{{ url_for('static', filename='js/results_versions.js') }}"></script>
 {% endblock %}

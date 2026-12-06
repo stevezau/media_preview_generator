@@ -12,6 +12,7 @@ from loguru import logger
 
 from ...config import MAX_CPU_THREADS
 from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KINDS
+from ...results_versions.registry import redo_scope
 from ...scan_filters import FILTER_CONFIG_KEYS, normalize_scan_filter_config
 from ..auth import (
     api_token_required,
@@ -935,11 +936,14 @@ def _create_scan_job(
         *FILTER_CONFIG_KEYS,
         "force_generate",
         "regenerate_thumbnails",
+        "redo_older",
         "sort_by",
         "selected_libraries",
         "selected_library_ids",
     }
     config_overrides = {k: v for k, v in raw_config.items() if k in _ALLOWED_OVERRIDES}
+    if "redo_older" in config_overrides:
+        config_overrides["redo_older"] = redo_scope(config_overrides["redo_older"])
     dropped = sorted(str(k) for k in raw_config if k not in _ALLOWED_OVERRIDES)
     if dropped:
         logger.warning("New job: ignored config key(s) a job can't set: {!r}", dropped)
@@ -976,7 +980,9 @@ def create_manual_job() -> Any:
     """Create a job that processes specific file paths.
 
     Accepts a JSON body with ``file_paths`` (list of absolute media paths)
-    and an optional ``force_regenerate`` flag.  Paths are validated against
+    and optional ``force_regenerate`` and ``redo_older`` (a list of feature keys,
+    ``results_versions.registry.FEATURES``: redo only what an earlier results
+    version made for those features) options.  Paths are validated against
     MEDIA_ROOT to prevent directory traversal.
 
     Returns:
@@ -992,6 +998,7 @@ def create_manual_job() -> Any:
     if not isinstance(raw_paths, list):
         return jsonify({"error": "file_paths must be a list of paths"}), 400
     force_regenerate = _param_to_bool(data.get("force_regenerate"), False)
+    redo_older = redo_scope(data.get("redo_older"))
     priority = data.get("priority", PRIORITY_NORMAL)
 
     if not raw_paths:
@@ -1023,6 +1030,7 @@ def create_manual_job() -> Any:
         config={
             "webhook_paths": resolved_paths,
             "force_generate": force_regenerate,
+            **({"redo_older": redo_older} if redo_older else {}),
         },
         priority=priority,
         server_id=server_id,
@@ -1034,6 +1042,8 @@ def create_manual_job() -> Any:
         "webhook_paths": resolved_paths,
         "force_generate": force_regenerate,
     }
+    if redo_older:
+        config_overrides["redo_older"] = redo_older
     if server_id:
         config_overrides["server_id"] = server_id
     _start_job_async(job.id, config_overrides)
