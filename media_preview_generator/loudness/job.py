@@ -55,6 +55,7 @@ from ..processing.generator import clear_failures, failure_scope, set_file_resul
 from ..processing.multi_server import source_replaced_reason
 from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
+from ..results_versions import registry as results_registry
 from ..scan_filters import pick_filter_config
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import apply_inverse_path_mappings
@@ -64,7 +65,7 @@ from ..web.jobs import JobLogSink, JobStatus, get_job_manager
 from ..web.routes._helpers import _ensure_gpu_cache
 from ..web.routes.job_runner import _build_selected_gpus, _inflight_jobs, _inflight_lock
 from ..web.settings_manager import get_settings_manager
-from . import analyze, chain, silent, undecodable
+from . import analyze, chain, measured, silent, undecodable
 from .deleted_sources import confirmed_deleted_paths
 from .guard import GuardedLoudnessDb, RemoteLoudnessDb, create_loudness_db
 from .inputs import load_file_input
@@ -150,6 +151,11 @@ class LoudnessContext:
     # Streams already measured silent over their whole length (``silent``), read and kept current the same way.
     _silent: frozenset[tuple[str, int, str]] | None = None
     _silent_lock: threading.Lock = field(default_factory=threading.Lock)
+    # Redo the streams this app measured with an earlier results version (and only those).
+    redo_older: bool = False
+    # The results version recorded per stream (``measured``), read once per job and kept current as it writes.
+    _measured: dict[tuple[str, int, str], int] | None = None
+    _measured_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def undecodable_keys(self) -> frozenset[tuple[str, int, str]]:
         """The ``(part hash, stream index, codec)`` keys this job's ffmpeg can't decode, read once per job."""
@@ -187,6 +193,25 @@ class LoudnessContext:
         with self._silent_lock:
             if self._silent is not None:
                 self._silent = self._silent | {(s.part_hash, s.index, s.codec) for s in streams if s.part_hash}
+
+    def measured_versions(self) -> dict[tuple[str, int, str], int]:
+        """The results version recorded for each ``(part hash, stream index, codec)`` this app measured."""
+        with self._measured_lock:
+            if self._measured is None:
+                read = measured.read_versions()
+                if read is None:
+                    return {}  # unreadable: nothing counts as older, and the next file reads it again
+                self._measured = read
+            return self._measured
+
+    def note_measured(self, stream: AudioStream) -> None:
+        """Record that this job measured a stream with the current results version."""
+        with self._measured_lock:
+            if self._measured is not None and stream.part_hash:
+                self._measured = {
+                    **self._measured,
+                    (stream.part_hash, stream.index, stream.codec): results_registry.LOUDNESS_VERSION,
+                }
 
     def request_plex_scan(self, cfg: ServerConfig, path: str) -> None:
         """Ask Plex to scan the file's folder, once per folder in the job, so a file it hasn't added yet turns up before
@@ -332,7 +357,8 @@ def _lookup(
         needed = [
             s
             for s in streams
-            if not undecodable.is_skipped(s, skipped) and (needs_analysis(s) or _remeasure_silent(ctx, db, s))
+            if not undecodable.is_skipped(s, skipped)
+            and (needs_analysis(s) or _remeasure_silent(ctx, db, s) or _redo_older_stream(ctx, db, s))
         ]
         if (
             streams
@@ -371,6 +397,16 @@ def _remeasure_silent(ctx: LoudnessContext, db: LocalPlexDb | RemoteLoudnessDb, 
         and has_silent_loudness(stream.extra_data)
         and (stream.part_hash, stream.index, stream.codec) not in ctx.silent_keys()
     )
+
+
+def _redo_older_stream(ctx: LoudnessContext, db: LocalPlexDb | RemoteLoudnessDb, stream: AudioStream) -> bool:
+    """Whether a ``redo_older`` job measures a stream again: this app measured it with an earlier results version.
+    A stream with no record (Plex's own, or this app's before versions were recorded) is never redone, and neither is
+    one on a Plex database node, which can't replace stored loudness."""
+    if not ctx.redo_older or isinstance(db, RemoteLoudnessDb):
+        return False
+    recorded = ctx.measured_versions().get((stream.part_hash, stream.index, stream.codec))
+    return recorded is not None and recorded < results_registry.LOUDNESS_VERSION
 
 
 def _skip_undecodable(
@@ -630,7 +666,7 @@ def process_item(
                         )
                     with cancellable_waits(cancel_check):
                         for stream in same:
-                            written += write_stream(
+                            did_write = write_stream(
                                 db,
                                 stream.id,
                                 fields,
@@ -639,7 +675,14 @@ def process_item(
                                 source=source,
                                 cancel_check=cancel_check,
                                 replace_silent=has_silent_loudness(stream.extra_data),
+                                replace_stored=_redo_older_stream(ctx, db, stream),
                             )
+                            written += did_write
+                            if did_write and not isinstance(db, RemoteLoudnessDb):
+                                if measured.record(
+                                    stream.part_hash, stream.index, stream.codec, results_registry.LOUDNESS_VERSION
+                                ):
+                                    ctx.note_measured(stream)
                     if fields["ln:loudness"] == "-inf" and all(
                         silent.record(s.part_hash, s.index, s.codec) for s in same
                     ):
@@ -934,6 +977,7 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                     freeze_check=job_freeze_check(jm, job_id),
                     server_id=server_pin(cfg),
                     trust_server_hash=trusts_server_hash(cfg),
+                    redo_older=bool(cfg.get("redo_older")),
                     deleted_paths=confirmed_deleted_paths(
                         jm.get_all_jobs(),
                         registry,
@@ -1220,6 +1264,7 @@ def create_loudness_job(
     scan_filters: dict | None = None,
     webhook_files: bool = False,
     sort_by: str | None = None,
+    redo_older: bool = False,
 ):
     """Create and start a loudness job.
 
@@ -1243,6 +1288,8 @@ def create_loudness_job(
             (``markers.triggers``).
         sort_by: Processing Order for a library listing: ``newest``, ``oldest`` or ``random``; None keeps the
             season-folder order. Not used with ``file_paths``.
+        redo_older: Measure again only the streams this app measured with an earlier results version
+            (``LoudnessContext.redo_older``).
 
     Returns:
         The created job.
@@ -1259,6 +1306,8 @@ def create_loudness_job(
         config["server_id"] = server_id
     if sort_by:
         config["sort_by"] = sort_by
+    if redo_older:
+        config["redo_older"] = True
     if retry_attempt:
         config["retry_attempt"] = int(retry_attempt)
     if webhook_files:
@@ -1455,6 +1504,7 @@ def _queue_retry(
             parent_job_id=head_id,
             max_retries=count,
             retry_baseline=baseline,
+            **({"redo_older": True} if cfg.get("redo_older") else {}),
         )
         _chain_state(
             get_job_manager(),
