@@ -1988,6 +1988,11 @@ def _process_canonical_path_previews(
         except Exception:
             pass
 
+    # Servers whose preview an earlier version made, when this job redoes older previews. Only these are rewritten:
+    # another server's current preview (and its ``.meta``) stays as it is.
+    redo_previews = "previews" in getattr(config, "redo_older", ())
+    older_server_ids: set[str] = set()
+    forced_regenerate = regenerate
     if not regenerate:
         # "Checking existing previews…" belongs to the decoupled checking
         # stage (check_only=True, run on its own threads). When a generation
@@ -2014,8 +2019,10 @@ def _process_canonical_path_previews(
                     _needs_new_preview_reason(server.name, paths, canonical_path),
                 )
                 all_fresh = False
+                if redo_previews:
+                    continue  # the other servers still need their older previews found
                 break
-            if "previews" in getattr(config, "redo_older", ()) and outputs_older(
+            if redo_previews and outputs_older(
                 paths,
                 content_addressed=adapter.content_addressed,
                 since_epoch=getattr(config, "redo_previews_since", None),
@@ -2027,10 +2034,13 @@ def _process_canonical_path_previews(
                     canonical_path,
                     server.name,
                 )
-                regenerate = True
+                older_server_ids.add(server.id)
                 all_fresh = False
-                break
+                continue
             fresh_checks.append((server, adapter, item_id, paths))
+        if older_server_ids:
+            # The frames are taken again; each server below keeps or replaces its own preview.
+            regenerate = True
         if all_fresh:
             if _source_changed():
                 return _source_changed_result()
@@ -2131,11 +2141,14 @@ def _process_canonical_path_previews(
                 frame_count=0,
                 message=fast_message,
             )
-    if regenerate:
-        # Regenerate (asked for, or an older preview being redone): drop stale ``.meta`` sidecars so a partial failure
-        # mid-pipeline can't leave a fingerprint that misleads the next
-        # short-circuit check. Best-effort.
+    # Drop stale ``.meta`` sidecars so a partial failure mid-pipeline can't leave a fingerprint that misleads the next
+    # short-circuit check. A forced regenerate clears every server's. A redo clears only the older servers' and only
+    # when the job is about to rewrite them: a check-only pass that cleared them would leave a server with no note if
+    # the job stopped before generating. Best-effort.
+    if forced_regenerate or (older_server_ids and not check_only):
         for server, adapter, item_id_hint in publishers:
+            if not forced_regenerate and server.id not in older_server_ids:
+                continue
             try:
                 item_id = resolve_item_id(server, item_id_hint)
                 clear_meta(adapter.compute_output_paths(_probe_bundle(server.id), server, item_id))
@@ -2481,7 +2494,7 @@ def _process_canonical_path_previews(
                 adapter,
                 _bundle_for_server(server),
                 item_id,
-                skip_if_exists=not regenerate,
+                skip_if_exists=not forced_regenerate and server.id not in older_server_ids,
                 frame_source=upstream_frame_source,
                 deleted_paths=deleted_paths,
             )

@@ -259,3 +259,70 @@ def test_manual_endpoint_accepts_redo_older(client, auth_headers, tmp_path):
     assert response.status_code == 201
     assert response.get_json()["config"]["redo_older"] == ["chapter_thumbnails"]
     assert start.call_args.args[1]["redo_older"] == ["chapter_thumbnails"]
+
+
+@pytest.fixture
+def emby_and_jellyfin(tmp_path):
+    media_dir = tmp_path / "data" / "movies"
+    libraries = [Library(id="1", name="Movies", remote_paths=(str(media_dir),), enabled=True)]
+    registry = ServerRegistry.from_settings(
+        [
+            _server_config(server_id="emby-1", server_type=ServerType.EMBY, libraries=libraries),
+            _server_config(server_id="jf-1", server_type=ServerType.JELLYFIN, libraries=libraries),
+        ]
+    )
+    return _seed_canonical_file(media_dir, name="Old (2020).mkv"), registry
+
+
+def _metas(media: Path) -> dict[str, Path]:
+    """Each ``.meta`` note beside the file's outputs, by name."""
+    return {p.name: p for p in media.parent.rglob("*.meta")}
+
+
+def _stamp_only_emby_older(media: Path) -> tuple[Path, Path]:
+    """Set the Emby note to no version and the Jellyfin note to the build's version 2; returns (emby, jellyfin)."""
+    notes = _metas(media)
+    emby = next(p for n, p in notes.items() if n.endswith(".bif.meta"))
+    jellyfin = next(p for n, p in notes.items() if not n.endswith(".bif.meta"))
+    emby_data = json.loads(emby.read_text())
+    emby_data.pop("results_version", None)
+    emby.write_text(json.dumps(emby_data))
+    jf_data = json.loads(jellyfin.read_text())
+    jf_data["results_version"] = 2
+    jellyfin.write_text(json.dumps(jf_data))
+    return emby, jellyfin
+
+
+def test_redo_keeps_the_note_of_a_server_whose_preview_is_current(
+    emby_and_jellyfin, mock_config_for_processing, newer_build
+):
+    media, registry = emby_and_jellyfin
+    mock_config_for_processing.redo_older = frozenset({"previews"})
+    mock_config_for_processing.redo_previews_since = None
+    _run(media, registry, mock_config_for_processing, _fake_generate([]))
+    emby_note, jellyfin_note = _stamp_only_emby_older(media)
+    jellyfin_before = jellyfin_note.read_text()
+    calls: list = []
+
+    result = _run(media, registry, mock_config_for_processing, _fake_generate(calls))
+
+    assert calls == [str(media)]
+    statuses = {p.server_id: p.status for p in result.publishers}
+    assert statuses["emby-1"] is PublisherStatus.PUBLISHED
+    assert statuses["jf-1"] is PublisherStatus.SKIPPED_OUTPUT_EXISTS
+    assert jellyfin_note.read_text() == jellyfin_before
+    assert json.loads(emby_note.read_text())["results_version"] == 2
+
+
+def test_check_only_pass_of_a_redo_clears_no_notes(emby_and_jellyfin, mock_config_for_processing, newer_build):
+    media, registry = emby_and_jellyfin
+    mock_config_for_processing.redo_older = frozenset({"previews"})
+    mock_config_for_processing.redo_previews_since = None
+    _run(media, registry, mock_config_for_processing, _fake_generate([]))
+    _stamp_only_emby_older(media)
+    before = {name: path.read_text() for name, path in _metas(media).items()}
+
+    result = _run(media, registry, mock_config_for_processing, _fake_generate([]), check_only=True)
+
+    assert result.status is MultiServerStatus.NEEDS_GENERATION
+    assert {name: path.read_text() for name, path in _metas(media).items()} == before
