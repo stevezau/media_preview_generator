@@ -23,7 +23,7 @@
 # stays. The node only has to be new enough for the app: the app says when it needs an update.
 services:
   plex-marker-agent:
-    image: ghcr.io/stevezau/plex-marker-agent:1.2.1
+    image: ghcr.io/stevezau/plex-marker-agent:1.2.2
     container_name: plex-marker-agent
     restart: unless-stopped
     # The user that owns Plex's database: the PUID/PGID Plex's own container runs as. The node can't write the
