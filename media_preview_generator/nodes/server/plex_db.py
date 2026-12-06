@@ -61,6 +61,7 @@ from ...markers.publishers.plex_chapters import (
     target_to_json,
 )
 from ...markers.publishers.plex_db import (
+    REMOVE_OWN_CAPABILITY,
     LocalPlexDb,
     plex_db_path,
     plex_machine_identifier,
@@ -77,7 +78,7 @@ AGENT_VERSION = "1.2.2"
 PROTOCOLS = [plex_remote.AGENT_PROTOCOL, plex_remote.AGENT_PROTOCOL_NODE_UID]
 # Optional operations beyond markers. The app asks for one (``AgentClient.require``) before sending its requests, so
 # an older helper is an "update the helper" message, never a request it can't answer.
-CAPABILITIES = [CHAPTER_CAPABILITY, loudness_db.LOUDNESS_CAPABILITY, LIBRARY_HEALTH_CAPABILITY]
+CAPABILITIES = [CHAPTER_CAPABILITY, loudness_db.LOUDNESS_CAPABILITY, LIBRARY_HEALTH_CAPABILITY, REMOVE_OWN_CAPABILITY]
 # A request body is a marker set and one item's parts: kilobytes. Anything larger is refused before it is parsed.
 MAX_BODY_BYTES = 2 * 1024 * 1024
 # The longest any one request may make this process wait for the database locks, whatever the caller asks for.
@@ -740,6 +741,21 @@ def register_plex_db(
             len(result.ours),
         )  # fmt: skip
         return _ok({"write": plex_remote.write_result_to_json(result)})
+
+    @bp.post("/v1/item/remove-own")
+    def item_remove_own() -> Any:
+        """Delete Plex's own rows of the asked types from one item, in one transaction here."""
+        body = request.get_json(silent=True) or {}
+        try:
+            remove = plex_remote.remove_request_from_json(body.get("remove"))
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        try:
+            removed = database.remove_own_rows(remove, deadline=_deadline(body))
+        except PublishError as exc:
+            return _refused(exc)
+        logger.info("item {}: removed Plex's own {}", remove.rating_key, sorted(t.value for t in removed) or "nothing")
+        return _ok({"removed": sorted(t.value for t in removed)})
 
     @bp.post("/v1/items/shown")
     def items_shown() -> Any:

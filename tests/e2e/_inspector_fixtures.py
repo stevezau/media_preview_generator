@@ -679,6 +679,8 @@ class InspectorApi:
     saves: list[dict] = field(default_factory=list)
     unlocks: list[dict] = field(default_factory=list)
     redetects: list[dict] = field(default_factory=list)
+    # The Reset menu's writes as (url path, body), in the order they were sent.
+    resets: list[tuple[str, dict]] = field(default_factory=list)
     season: dict | None = None
     season_requests: list[str] = field(default_factory=list)
     season_publishes: list[dict] = field(default_factory=list)
@@ -690,7 +692,7 @@ class InspectorApi:
     after_save: dict[str, dict] = field(default_factory=dict)
     after_unlock: dict[str, dict] = field(default_factory=dict)
     # A route's answer in place of the default, as (status, body). Keys: save, unlock, redetect, manual, publish,
-    # search, status, show, season.
+    # search, status, show, season, use_ours, forget, remove_markers, delete_preview.
     answers: dict[str, tuple[int, Any]] = field(default_factory=dict)
     # Writes named here (save, unlock, redetect, manual, publish) are captured but not answered until
     # ``release_writes()``, so the page's in-flight state stays up.
@@ -754,6 +756,50 @@ def default_kinds(path: str) -> list[tuple[int, int, str]]:
     if path == UNDECIDED:
         return [(5_557_000, UNDECIDED_MS + 1, "credits")]
     return []
+
+
+# The Reset menu's routes: the key for ``InspectorApi.answers``, the default answer and its status.
+RESET_ROUTES: dict[str, tuple[str, dict, int]] = {
+    "/api/markers/item/use-ours": ("use_ours", {"use_ours": True, "job_id": "job-reset-1"}, 202),
+    "/api/markers/item/forget": ("forget", {"job_id": "job-reset-1"}, 202),
+    "/api/markers/item/remove-server-markers": (
+        "remove_markers",
+        {
+            "job_id": "job-reset-1",
+            "results": [
+                {
+                    "server_id": "plex-1",
+                    "server_name": "Plex",
+                    "removed": ["credits"],
+                    "message": "Removed Plex's own credits markers.",
+                }
+            ],
+        },
+        202,
+    ),
+    "/api/inspector/delete-preview": (
+        "delete_preview",
+        {
+            "results": [
+                {
+                    "server_id": "plex-1",
+                    "server_name": "Plex",
+                    "server_type": "plex",
+                    "status": "deleted",
+                    "message": "Deleted the preview on Plex.",
+                },
+                {
+                    "server_id": "jf-1",
+                    "server_name": "Jellyfin",
+                    "server_type": "jellyfin",
+                    "status": "left",
+                    "message": "Jellyfin made this preview itself, so it was left in place.",
+                },
+            ]
+        },
+        200,
+    ),
+}
 
 
 def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
@@ -853,6 +899,10 @@ def install(page: Page, api: InspectorApi | None = None) -> InspectorApi:
         elif p == "/api/markers/item/redetect":
             api.redetects.append(json_body(route))
             answer(route, "redetect", {"job_id": "job-redetect-1"}, status=202)
+        elif p in RESET_ROUTES and method == "POST":
+            api.resets.append((p, json_body(route)))
+            key, default, status = RESET_ROUTES[p]
+            answer(route, key, default, status=status)
         elif p == "/api/markers/season" and method == "GET":
             api.season_requests.append(q.get("path", ""))
             answer(route, "season", api.season if api.season is not None else season_payload())

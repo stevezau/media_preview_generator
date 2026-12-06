@@ -1418,3 +1418,122 @@ class TestSeasonAudioBesidePlexsOwnIntro:
         detectors.intro.assert_not_called()
         intro = _decision(store, media, T.INTRO)
         assert (intro.status, intro.reason) == (DecisionStatus.DISABLED, KEPT_PLEX)
+
+
+def _keeping(path, which):
+    """A registry and publishers for a file whose servers all keep their own credits ("plex", "emby" or "both")."""
+    reg = _plex(path) if which in ("plex", "both") else _registry(path, ServerType.EMBY)
+    publishers = {}
+    if which in ("plex", "both"):
+        publishers["plex-1"] = ready_publisher()
+    if which in ("emby", "both"):
+        reg.configs_by_id["emby-1"] = _emby_config(path, "keep_emby")
+        reg.get("emby-1").get_chapter_markers.return_value = [EMBY_CREDITS]
+        publishers["emby-1"] = ready_publisher("emby_bridge")
+    return reg, publishers
+
+
+def _file_id(store, path):
+    return store.get_file(path).id
+
+
+_WHICH = pytest.mark.parametrize("which", ["plex", "emby", "both"])
+
+
+class TestUseOurs:
+    """A file set to use this app's markers is read and sent like a locked one, whatever the servers keep."""
+
+    @_WHICH
+    def test_the_credits_are_read_despite_the_servers_keeping_their_own(self, store, movie, which):
+        reg, publishers = _keeping(movie, which)
+        first = _Detectors()
+        _job(store, reg, movie, first, publishers)
+        first.credits.assert_not_called()
+
+        store.set_use_ours(_file_id(store, movie), True)
+        detectors = _Detectors()
+        _job(store, reg, movie, detectors, publishers, redo_older=True, force=True)
+
+        detectors.credits.assert_called()
+
+    @_WHICH
+    def test_servers_are_sent_locked_copies_but_the_stored_markers_stay_unlocked(self, store, movie, which):
+        reg, publishers = _keeping(movie, which)
+        _job(store, reg, movie, _Detectors(), publishers)
+        rec_id = _file_id(store, movie)
+        store.set_use_ours(rec_id, True)
+
+        _job(store, reg, movie, _Detectors(), publishers, force=True)
+
+        for publisher in publishers.values():
+            sent = publisher.write.call_args.args[1]
+            assert sent
+            assert all(m.locked for m in sent)
+        stored = [m for spans in store.get_markers(rec_id).values() for m in spans]
+        assert stored
+        assert not any(m.locked for m in stored)
+
+    @_WHICH
+    def test_switching_it_off_stops_the_reading_again(self, store, movie, which):
+        reg, publishers = _keeping(movie, which)
+        _job(store, reg, movie, _Detectors(), publishers)
+        rec_id = _file_id(store, movie)
+        store.set_use_ours(rec_id, True)
+        _job(store, reg, movie, _Detectors(), publishers, force=True)
+        store.set_use_ours(rec_id, False)
+
+        detectors = _Detectors()
+        _job(store, reg, movie, detectors, publishers)
+
+        detectors.credits.assert_not_called()
+
+    @_WHICH
+    def test_a_second_run_with_it_on_is_up_to_date(self, store, movie, which):
+        reg, publishers = _keeping(movie, which)
+        _job(store, reg, movie, _Detectors(), publishers)
+        store.set_use_ours(_file_id(store, movie), True)
+        _job(store, reg, movie, _Detectors(), publishers)
+
+        out = _job(store, reg, movie, _Detectors(), publishers)
+
+        assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+
+    def test_one_server_keeping_its_own_and_one_not_are_both_sent_locked_copies(self, store, movie):
+        reg = _plex(movie)
+        reg.configs_by_id["emby-1"] = _emby_config(movie, "restore")
+        reg.get("emby-1").get_chapter_markers.return_value = [EMBY_CREDITS]
+        publishers = {"plex-1": ready_publisher(), "emby-1": ready_publisher("emby_bridge")}
+        _job(store, reg, movie, _Detectors(), publishers)
+        store.set_use_ours(_file_id(store, movie), True)
+        detectors = _Detectors()
+
+        _job(store, reg, movie, detectors, publishers, force=True)
+
+        detectors.credits.assert_called()
+        for publisher in publishers.values():
+            assert all(m.locked for m in publisher.write.call_args.args[1])
+
+    @_WHICH
+    def test_the_publish_state_never_records_the_locked_copies(self, store, movie, which):
+        reg, publishers = _keeping(movie, which)
+        _job(store, reg, movie, _Detectors(), publishers)
+        rec_id = _file_id(store, movie)
+        store.set_use_ours(rec_id, True)
+        _job(store, reg, movie, _Detectors(), publishers, force=True)
+
+        for server_id in publishers:
+            state = store.get_publish_state(rec_id, server_id)
+            assert state.markers
+            assert not any(m.locked for m in state.markers)
+            for item in store.published_items(server_id):
+                assert not any(m.locked for m in item.markers)
+
+        # Switched off and sent again: the server is given what the last send left as the previous markers, unlocked.
+        store.set_use_ours(rec_id, False)
+        for publisher in publishers.values():
+            publisher.write.reset_mock()
+        _job(store, reg, movie, _Detectors(), publishers, force=True)
+        for publisher in publishers.values():
+            for call in publisher.write.call_args_list:
+                assert not any(m.locked for m in call.kwargs["previous"] or [])
+                assert not any(m.locked for m in call.args[1])

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import os
 import sqlite3
@@ -4589,3 +4590,211 @@ def test_versions_agree_on_two_credits_spans():
     nudged = tuple(Marker(T.CREDITS, m.start_ms + 400, m.end_ms + 400, ("a",)) for m in spans)
     shown = agreed_across_versions(nudged, (2, 2), [((1, 1), {T.CREDITS: spans})], spans, (T.CREDITS,))
     assert shown == list(spans)  # the item keeps both spans it already shows: the versions agree within tolerance
+
+
+class TestRemoveServerMarkers:
+    """Remove Plex's own rows of the asked types for one item: ours and locked types are never touched."""
+
+    PLEX_INTRO = (T.INTRO, 990, 29_306)
+
+    @staticmethod
+    def _db_with_ours_and_plexs_intro(tmp_path, *, redetect="restore", **publisher_kwargs):
+        """Ours: credits. Plex's own: an intro (rows and the part's pv key), written after ours."""
+        folder = tmp_path / "Plex Media Server"
+        db = _make_db(folder)
+        pub = _publisher(tmp_path, folder, redetect=redetect, **publisher_kwargs)
+        _write_one(pub, [CREDITS_FINAL])
+        _insert_taggings(db, (7, 563, 1, "intro", 990, 29_306, INTRO_ROW_EXTRA))
+        _set_part_extra(db, 1, encode_extra_data({"pv:credits": CREDITS_FINAL_PAYLOAD, "pv:intros": NATIVE_INTROS}))
+        return db, pub
+
+    def test_plex_s_own_rows_go_and_ours_stay(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+
+        removed = pub.remove_server_markers("7", {T.INTRO, T.CREDITS}, previous=[CREDITS_FINAL])
+
+        assert removed == {T.INTRO}
+        assert _served(db) == [(T.CREDITS, 1_299_000, DUR)]
+        assert _rows(db, "SELECT [index], text FROM taggings") == [(0, "credits")]
+        extra = json.loads(_rows(db, "SELECT extra_data FROM media_parts")[0][0])
+        assert "pv:intros" not in extra
+        assert extra["pv:credits"] == CREDITS_FINAL_PAYLOAD
+
+    def test_a_foreign_row_of_the_type_goes_when_prior_is_what_a_use_ours_publish_recorded(self, tmp_path):
+        # A use-ours send records our markers unlocked (the locked copies were for the send only), so a Plex row of the
+        # same type that isn't one of ours is removed like on any file.
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        _insert_taggings(db, (7, 563, 2, "credits", 1_000_000, 1_100_000, CREDITS_FINAL_ROW_EXTRA))
+
+        removed = pub.remove_server_markers("7", {T.CREDITS}, previous=[CREDITS_FINAL])
+
+        assert removed == {T.CREDITS}
+        assert [row for row in _served(db) if row[0] is T.CREDITS] == [(T.CREDITS, 1_299_000, DUR)]
+
+    def test_a_type_the_user_locked_is_left_alone_by_the_removal(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        _insert_taggings(db, (7, 563, 2, "credits", 1_000_000, 1_100_000, CREDITS_FINAL_ROW_EXTRA))
+        before = _rows(db, "SELECT * FROM taggings")
+        locked = dataclasses.replace(CREDITS_FINAL, locked=True)
+
+        assert pub.remove_server_markers("7", {T.CREDITS}, previous=[locked]) == set()
+        assert _rows(db, "SELECT * FROM taggings") == before
+
+    def test_the_rows_left_are_numbered_again(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        _insert_taggings(db, (7, 563, 2, "intro", 40_000, 50_000, INTRO_ROW_EXTRA))
+        _exec(db, "UPDATE taggings SET [index]=5 WHERE text='credits'")
+
+        pub.remove_server_markers("7", {T.INTRO}, previous=[CREDITS_FINAL])
+
+        assert _rows(db, "SELECT [index], text FROM taggings") == [(0, "credits")]
+
+    def test_only_the_asked_types_go(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+
+        removed = pub.remove_server_markers("7", {T.CREDITS}, previous=[CREDITS_FINAL])
+
+        assert removed == frozenset()
+        assert _served(db) == [self.PLEX_INTRO, (T.CREDITS, 1_299_000, DUR)]
+
+    def test_nothing_of_plex_s_means_no_write(self, tmp_path, sql_log):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        sql_log.clear()
+
+        removed = pub.remove_server_markers("7", {T.CREDITS}, previous=[CREDITS_FINAL])
+
+        assert removed == frozenset()
+        assert not [sql for sql in sql_log if sql.startswith("BEGIN")]
+        assert not _writes(sql_log)
+
+    def test_a_locked_type_of_ours_is_never_touched(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        locked = Marker(T.INTRO, 11_000, 37_000, ("user",), True)
+
+        removed = pub.remove_server_markers("7", {T.INTRO}, previous=[locked])
+
+        assert removed == frozenset()
+        assert _served(db) == [self.PLEX_INTRO, (T.CREDITS, 1_299_000, DUR)]
+
+    def test_rows_equal_to_ours_stay_and_others_of_the_type_go(self, tmp_path):
+        folder = tmp_path / "Plex Media Server"
+        db = _make_db(folder)
+        pub = _publisher(tmp_path, folder)
+        _write_one(pub, [INTRO])
+        _insert_taggings(db, (7, 563, 1, "intro", 40_000, 50_000, INTRO_ROW_EXTRA))
+
+        removed = pub.remove_server_markers("7", {T.INTRO}, previous=[INTRO])
+
+        assert removed == {T.INTRO}
+        assert _served(db) == [(T.INTRO, 11_000, 37_000)]
+        assert _part_markers(db, 1, "pv:intros") == [{"startTimeOffset": 11_000, "endTimeOffset": 37_000}]
+
+    def test_without_a_record_nothing_is_removed(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        before = _rows(db, "SELECT * FROM taggings")
+
+        with pytest.raises(PublishError, match="no record of what it sent Plex") as ei:
+            pub.remove_server_markers("7", {T.INTRO})
+
+        assert "Nothing was removed." in str(ei.value)
+        assert _rows(db, "SELECT * FROM taggings") == before
+
+    def test_a_record_of_sending_nothing_makes_every_row_of_the_type_plex_s(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+
+        removed = pub.remove_server_markers("7", {T.INTRO, T.CREDITS}, previous=[])
+
+        assert removed == {T.INTRO, T.CREDITS}
+        assert _served(db) == []
+
+    def test_a_none_prior_given_directly_to_the_database_removes_nothing(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        item = pub._db.read_item(7, deadline=time.monotonic() + 5)
+        before = _rows(db, "SELECT * FROM taggings")
+
+        with pytest.raises(PublishError):
+            pub._db.remove_own_rows(
+                plex_db.RemoveOwnRequest(7, item.parts, frozenset({T.INTRO}), None), deadline=time.monotonic() + 5
+            )
+
+        assert _rows(db, "SELECT * FROM taggings") == before
+
+    def test_the_delete_only_reaches_this_items_marker_rows(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        other_item, other_tag, ad = _insert_taggings(
+            db,
+            (8, 563, 0, "intro", 1, 2, INTRO_ROW_EXTRA),
+            (7, 999, 0, "intro", 3, 4, INTRO_ROW_EXTRA),
+            (7, 563, 5, "commercial", 5, 6, INTRO_ROW_EXTRA),
+        )
+        mine = _rows(db, "SELECT id FROM taggings WHERE metadata_item_id=7 AND text='intro' AND tag_id=563")[0][0]
+        others = _rows(db, "SELECT * FROM taggings WHERE id IN (?,?,?)", other_item, other_tag, ad)
+        plan = plex_db._Plan([], [], [], [], [], frozenset(), frozenset(), deleted_ids=(mine, other_item, other_tag))
+        with sqlite3.connect(db, isolation_level=None) as conn:
+            conn.execute("BEGIN")
+            plex_db.LocalPlexDb._apply_plan(conn, 7, 563, plan, 0)
+            conn.execute("COMMIT")
+
+        assert _rows(db, "SELECT id FROM taggings WHERE id=?", mine) == []
+        assert _rows(db, "SELECT * FROM taggings WHERE id IN (?,?,?)", other_item, other_tag, ad) == others
+
+    def test_a_removal_leaves_another_items_rows_and_this_items_other_kinds(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        _insert_taggings(
+            db,
+            (8, 563, 0, "intro", 1, 2, INTRO_ROW_EXTRA),
+            (7, 563, 5, "commercial", 5, 6, INTRO_ROW_EXTRA),
+        )
+
+        assert pub.remove_server_markers("7", {T.INTRO}, previous=[CREDITS_FINAL]) == {T.INTRO}
+
+        assert _rows(db, "SELECT metadata_item_id, text FROM taggings ORDER BY metadata_item_id, text") == [
+            (7, "commercial"),
+            (7, "credits"),
+            (8, "intro"),
+        ]
+
+    def test_the_item_record_says_what_is_ours(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        pub._item_record = lambda item_id: plex_db.ItemRecord([CREDITS_FINAL], frozenset(), None)
+
+        removed = pub.remove_server_markers("7", {T.INTRO, T.CREDITS})
+
+        assert removed == {T.INTRO}
+        assert _served(db) == [(T.CREDITS, 1_299_000, DUR)]
+
+    def test_keep_plex_s_does_not_stop_the_removal(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path, redetect="keep_plex")
+
+        assert pub.remove_server_markers("7", {T.INTRO}, previous=[CREDITS_FINAL]) == {T.INTRO}
+        assert _served(db) == [(T.CREDITS, 1_299_000, DUR)]
+
+    def test_unconfirmed_database_writes_are_refused(self, tmp_path):
+        db, _confirmed = self._db_with_ours_and_plexs_intro(tmp_path)
+        pub = _publisher(tmp_path, tmp_path / "Plex Media Server", confirmed=None)
+        before = _rows(db, "SELECT * FROM taggings")
+
+        with pytest.raises(PublishError, match="aren't confirmed") as ei:
+            pub.remove_server_markers("7", {T.INTRO}, previous=[])
+
+        assert ei.value.state is Capability.NEEDS_CONFIRMATION
+        assert str(ei.value) == ("Plex's database writes aren't confirmed. Confirm them on the Servers page first.")
+        assert _rows(db, "SELECT * FROM taggings") == before
+
+    def test_an_item_plex_does_not_have_is_not_found(self, tmp_path):
+        _db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+
+        with pytest.raises(ItemNotFoundError):
+            pub.remove_server_markers("99", {T.INTRO}, previous=[])
+
+    def test_files_changed_under_the_lock_remove_nothing(self, tmp_path):
+        db, pub = self._db_with_ours_and_plexs_intro(tmp_path)
+        item = pub._db.read_item(7, deadline=time.monotonic() + 5)
+        _exec(db, "UPDATE media_parts SET file='/data/tv/other.mkv'")
+
+        with pytest.raises(PublishError):
+            pub._db.remove_own_rows(
+                plex_db.RemoveOwnRequest(7, item.parts, frozenset({T.INTRO}), []), deadline=time.monotonic() + 5
+            )
+
+        assert _served(db)[0] == self.PLEX_INTRO

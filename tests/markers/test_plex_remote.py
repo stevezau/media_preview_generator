@@ -32,6 +32,7 @@ from media_preview_generator.markers.publishers.plex_db import (
     LocalPlexDb,
     Part,
     PlexMarkerPublisher,
+    RemoveOwnRequest,
     ShownAnswer,
     ShownAsk,
     ShownBatch,
@@ -1460,3 +1461,77 @@ class TestWhatAFailedWriteLeavesBehind:
     def test_the_publisher_takes_that_from_the_half_it_was_given(self):
         assert _publisher(FakeDatabase()).atomic_writes is True
         assert _publisher(RemotePlexDb(URL, TOKEN, session=FakeSession())).atomic_writes is False
+
+
+class TestRemoveOwnRows:
+    """Remove Plex's own markers on the node: a capability the node must advertise first."""
+
+    REQUEST = RemoveOwnRequest(
+        7, [PART], frozenset({T.INTRO}), [Marker(T.CREDITS, 1_299_000, 1_320_000, ("chapters",), True)]
+    )
+
+    def test_a_request_round_trips(self):
+        raw = plex_remote.remove_request_to_json(self.REQUEST)
+        assert plex_remote.remove_request_from_json(json.loads(json.dumps(raw))) == self.REQUEST
+
+    def test_no_record_and_a_record_of_nothing_stay_apart(self):
+        none = self.REQUEST._replace(prior=None)
+        empty = self.REQUEST._replace(prior=[])
+        for request in (none, empty):
+            raw = json.loads(json.dumps(plex_remote.remove_request_to_json(request)))
+            assert plex_remote.remove_request_from_json(raw) == request
+        assert plex_remote.remove_request_to_json(none)["prior"] is None
+        assert plex_remote.remove_request_to_json(empty)["prior"] == []
+
+    def test_an_old_body_without_the_key_is_no_record(self):
+        raw = plex_remote.remove_request_to_json(self.REQUEST)
+        del raw["prior"]
+        assert plex_remote.remove_request_from_json(raw).prior is None
+
+    @pytest.mark.parametrize(
+        "raw", [None, [], {}, {"rating_key": 7}, {"rating_key": "x", "parts": [], "types": [], "prior": []}]
+    )
+    def test_a_body_that_is_not_a_request_is_refused(self, raw):
+        with pytest.raises(ValueError):
+            plex_remote.remove_request_from_json(raw)
+
+    def test_a_node_with_the_capability_is_sent_the_request(self):
+        remote, session = _remote(_envelope({"removed": ["intro"]}))
+        remote._client.capabilities = ["remove_own_markers"]
+
+        removed = remote.remove_own_rows(self.REQUEST, deadline=_deadline())
+
+        assert removed == {T.INTRO}
+        assert session.calls[0]["url"].endswith("/v1/item/remove-own")
+        assert session.calls[0]["json"]["remove"] == plex_remote.remove_request_to_json(self.REQUEST)
+
+    def test_an_old_node_is_told_to_update_and_is_sent_nothing(self):
+        remote, session = _remote(_envelope({"machine_identifier": "m1"}, version="1.2.2"))
+
+        with pytest.raises(AgentError) as ei:
+            remote.remove_own_rows(self.REQUEST, deadline=_deadline())
+
+        assert str(ei.value) == "Update the Plex database node to 1.2.3 to remove Plex's markers."
+        assert ei.value.state is Capability.PLUGIN_OUTDATED
+        assert [c["url"].rsplit("/", 1)[-1] for c in session.calls] == ["ping"]
+
+    def test_an_answer_without_the_removed_list_is_unreadable(self):
+        remote, _ = _remote(_envelope({}))
+        remote._client.capabilities = ["remove_own_markers"]
+        with pytest.raises(AgentError):
+            remote.remove_own_rows(self.REQUEST, deadline=_deadline())
+
+    def test_the_publisher_goes_through_the_node(self):
+        def answer(result):
+            agent = {"version": "1.2.3", "protocols": [1], "capabilities": ["remove_own_markers"]}
+            return FakeResponse(200, {"ok": True, "agent": agent, "result": result})
+
+        remote, session = _remote(
+            answer({"item": {"exists": True, "parts": [plex_remote.part_to_json(PART)]}}),
+            answer({"removed": ["intro"]}),
+        )
+        remote.file_checks = lambda *, deadline: CapabilityReport(Capability.READY, "")  # type: ignore[method-assign]
+        pub = _publisher(remote)
+
+        assert pub.remove_server_markers("7", {T.INTRO}, previous=[]) == {T.INTRO}
+        assert [c["url"].rsplit("/", 1)[-1] for c in session.calls] == ["read", "remove-own"]

@@ -141,6 +141,7 @@ class TestTheGuards:
         ("post", "/v1/checks/db", {}),
         ("post", "/v1/item/read", {"rating_key": 7}),
         ("post", "/v1/item/write", {"write": {}}),
+        ("post", "/v1/item/remove-own", {"remove": {}}),
         ("post", "/v1/items/shown", {"items": []}),
         ("post", "/v1/item/exists", {"rating_key": 7}),
         ("post", "/v1/chapters/check", {}),
@@ -283,6 +284,8 @@ class TestTheGuards:
             ("/v1/item/read", {"rating_key": True}),
             ("/v1/item/exists", {}),
             ("/v1/item/write", {"write": {"rating_key": 7}}),
+            ("/v1/item/remove-own", {"remove": {"rating_key": 7}}),
+            ("/v1/item/remove-own", {}),
             ("/v1/items/shown", {"items": "all"}),
             ("/v1/items/shown", {"items": [{"rating_key": 7}]}),
             ("/v1/items/shown", {"items": [], "timeout_s": "soon"}),
@@ -552,6 +555,46 @@ class TestTheAppWritesPlexThroughTheAgent:
         conn.commit()
         conn.close()
         assert publisher.shows_many([("7", ours, frozenset(), files)]) == {"7": Shown.MISSING}
+
+    def test_plexs_own_markers_are_removed_on_the_node_and_ours_stay(self, agent, plex_config):
+        publisher = _publisher_through(FlaskSession(agent))
+        ours = publisher.write("7", [CREDITS], previous=[], duration_ms=DUR, canonical_path="/data/tv/S01E01.mkv")
+        conn = sqlite3.connect(_db_file(plex_config))
+        conn.execute(
+            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
+            "created_at, extra_data) VALUES (7, 563, 1, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
+        )
+        conn.commit()
+        conn.close()
+
+        removed = publisher.remove_server_markers("7", {T.INTRO, T.CREDITS}, previous=ours)
+
+        assert removed == {T.INTRO}
+        assert _served(plex_config) == [("credits", 1_297_000, DUR)]
+
+    def test_a_record_of_sending_nothing_removes_plexs_rows_and_no_record_refuses(self, agent, plex_config):
+        publisher = _publisher_through(FlaskSession(agent))
+        conn = sqlite3.connect(_db_file(plex_config))
+        conn.execute(
+            "INSERT INTO taggings (metadata_item_id, tag_id, [index], text, time_offset, end_time_offset, thumb_url, "
+            "created_at, extra_data) VALUES (7, 563, 1, 'intro', 990, 29306, '', 1, '{\"pv:version\":\"5\"}')"
+        )
+        conn.commit()
+        conn.close()
+
+        with pytest.raises(PublishError, match="no record"):
+            publisher.remove_server_markers("7", {T.INTRO})
+        assert _served(plex_config) == [("intro", 990, 29_306)]
+
+        assert publisher.remove_server_markers("7", {T.INTRO}, previous=[]) == {T.INTRO}
+        assert _served(plex_config) == []
+
+    def test_removing_needs_the_confirmation_on_the_app_side(self, agent, plex_config):
+        publisher = _publisher_through(FlaskSession(agent))
+        publisher._settings = ServerMarkersSettings(True, None, None, "restore")
+
+        with pytest.raises(PublishError, match="aren't confirmed"):
+            publisher.remove_server_markers("7", {T.INTRO}, previous=[])
 
     def test_the_second_run_changes_nothing(self, agent, plex_config):
         publisher = _publisher_through(FlaskSession(agent))
@@ -1151,7 +1194,7 @@ class TestTheAgentBlock:
         assert plex_db_role.agent_block() == {
             "version": plex_db_role.AGENT_VERSION,
             "protocols": [1, 2],
-            "capabilities": ["chapters_v1", "loudness_v1", "library_health_v1"],
+            "capabilities": ["chapters_v1", "loudness_v1", "library_health_v1", "remove_own_markers"],
         }
 
     def test_the_capabilities_are_the_names_the_app_asks_for(self):
@@ -1160,7 +1203,12 @@ class TestTheAgentBlock:
         from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
 
         capabilities = plex_db_role.agent_block()["capabilities"]
-        assert {CHAPTER_CAPABILITY, LOUDNESS_CAPABILITY, LIBRARY_HEALTH_CAPABILITY} == set(capabilities)
+        assert {
+            CHAPTER_CAPABILITY,
+            LOUDNESS_CAPABILITY,
+            LIBRARY_HEALTH_CAPABILITY,
+            plex_db.REMOVE_OWN_CAPABILITY,
+        } == set(capabilities)
 
     def test_a_caller_changing_its_copy_changes_nothing_here(self):
         block = plex_db_role.agent_block()

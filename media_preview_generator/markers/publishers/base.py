@@ -473,6 +473,17 @@ class MarkerPublisher(ABC):
                 partial write. ``state`` is set when the UI can explain the problem. Any other exception is a bug.
         """
 
+    def remove_server_markers(
+        self, item_id: str, types: Iterable[MarkerType], *, previous: list[Marker] | None = None
+    ) -> frozenset[MarkerType]:
+        """Delete the server's own markers of ``types`` from one item, never this app's. Plex only.
+
+        Raises:
+            PublishError: This server's own markers can't be removed (Emby's, which only this app's plugin removes) or
+                the removal failed.
+        """
+        raise PublishError(f"{self.name or 'This server'}'s own markers can't be removed from here.")
+
     def project(self, markers: Iterable[Marker]) -> list[Marker]:
         """Keep supported types, ordered by start."""
         return sorted((m for m in markers if m.type in self.supported_types), key=lambda m: (m.start_ms, m.type.value))

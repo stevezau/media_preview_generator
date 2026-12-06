@@ -469,6 +469,20 @@ server, and the loudness measurements Plex reports for its audio tracks.
 - A path in no server's library says **Not in any library**. A file that has gone says **Gone from disk**. A server that
   can't be reached marks only its own row. An item with several files shows a switch between them.
 
+**Reset** (next to **Adjust**) undoes what the Inspector or a server holds for the open file. Each entry asks first.
+
+- **Use this app's markers for this file** sends this app's Intro & Credits markers to every server, replacing the ones a server
+  detected itself even when it is set to keep its own. The file is read again as a job. The entry then reads **Keep the
+  server's markers for this file**, which goes back to each server's setting.
+- **Remove Plex's markers** (one entry per Plex server showing markers it made itself, named after the server)
+  deletes those markers from Plex's database and reads the file again. Markers this app sent stay. It needs Plex database writes confirmed on **Servers** and
+  a Plex database node on version 1.2.3 or newer when Plex runs on another machine. Plex may detect its own again the next
+  time it analyses the file.
+- **Clear what this app found** forgets everything this app found for the file, locked and adjusted markers included, and reads
+  it again as a job. Servers keep their current markers until that job finishes.
+- **Delete preview** removes this app's preview from every server that has one. A preview a server made itself stays, and
+  nothing is made again until the next job.
+
 Preview frames are 2 to 10 seconds apart, too coarse to place an edge, so **Adjust** reads frames one second apart straight
 from the video. Only a file the app already knows is read. Frames are read on the CPU, and HDR10 and HLG frames are
 tone-mapped like the previews. Dolby Vision Profile 5 frames aren't, so their colours look off. Nothing is written next to

@@ -1881,3 +1881,154 @@ class TestGoneItemsAndDriftTurns:
             assert store.drift_listed_at("plex-1", ["b"]) == {}
         finally:
             store.close()
+
+
+class TestUseOurs:
+    """The per-file choice to send this app's markers whatever the server's setting is."""
+
+    def _file(self, store, path="/m/a.mkv", **identity):
+        return store.upsert_file(_ident(path, **identity), duration_ms=1_000_000, season_key=None, is_movie=True)
+
+    def test_round_trip_and_per_file(self, store):
+        rec, other = self._file(store), self._file(store, "/m/b.mkv")
+        assert store.is_use_ours(rec.id) is False
+
+        store.set_use_ours(rec.id, True)
+        store.set_use_ours(rec.id, True)  # setting it again changes nothing
+
+        assert (store.is_use_ours(rec.id), store.is_use_ours(other.id)) == (True, False)
+        store.set_use_ours(rec.id, False)
+        assert store.is_use_ours(rec.id) is False
+
+    def test_it_survives_a_replaced_file_like_a_lock(self, store):
+        rec = self._file(store)
+        store.set_use_ours(rec.id, True)
+
+        self._file(store, size=999)
+
+        assert store.is_use_ours(rec.id) is True
+
+    def test_it_goes_with_the_file_row(self, store):
+        rec = self._file(store)
+        store.set_use_ours(rec.id, True)
+        with store._lock:
+            store._conn.execute("DELETE FROM files WHERE id=?", (rec.id,))
+            store._conn.commit()
+        assert store._count("file_use_ours") == 0
+
+
+# Tables with a file_id (or file_a/file_b) column that forget_file leaves alone, and why. A new table with one of those
+# columns fails the test below until it is listed here or cleared by forget_file.
+_KEPT_BY_FORGET = {
+    "publish_state": "what was sent, needed to replace or remove it",
+    "file_use_ours": "a preference, not an answer",
+}
+_FILE_COLUMNS = ("file_id", "file_a", "file_b")
+
+
+class TestForgetFile:
+    @staticmethod
+    def _file_tables(store):
+        with store._lock:
+            names = [r[0] for r in store._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+            return {
+                name: [c for c in store._conn.execute(f"PRAGMA table_info({name})")]
+                for name in names
+                if any(c[1] in _FILE_COLUMNS for c in store._conn.execute(f"PRAGMA table_info({name})"))
+            }
+
+    @staticmethod
+    def _insert(store, table, columns, **given):
+        """One row with every NOT NULL column filled by a value of its type, ``given`` columns overriding."""
+        values = {}
+        for _, name, kind, notnull, default, pk in columns:
+            if name in given:
+                values[name] = given[name]
+            elif name != "id" and (notnull and default is None or pk):
+                values[name] = (
+                    1 if "INT" in kind.upper() else 1.0 if kind.upper() == "REAL" else b"x" if kind == "BLOB" else "x"
+                )
+        with store._lock:
+            store._conn.execute(
+                f"INSERT INTO {table} ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})",
+                tuple(values.values()),
+            )
+            store._conn.commit()
+
+    def _fill(self, store, x, y, z):
+        for table, columns in self._file_tables(store).items():
+            names = {c[1] for c in columns}
+            if "file_id" in names:
+                for rec in (x, y):
+                    self._insert(store, table, columns, file_id=rec.id)
+            else:
+                self._insert(store, table, columns, file_a=x.id, file_b=y.id)
+                self._insert(store, table, columns, file_a=y.id, file_b=z.id)
+        for table in store_mod._IDENTITY_FAILURE_TABLES:
+            columns = [c for c in store._conn.execute(f"PRAGMA table_info({table})")]
+            for rec in (x, y):
+                self._insert(store, table, columns, canonical_path=rec.canonical_path)
+
+    def _count(self, store, table, where="1", args=()):
+        with store._lock:
+            return store._conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", args).fetchone()[0]
+
+    def test_every_per_file_table_is_cleared_unless_kept_on_purpose(self, store):
+        x, y, z = (
+            store.upsert_file(_ident(p), duration_ms=1_000_000, season_key=None, is_movie=True)
+            for p in ("/m/x.mkv", "/m/y.mkv", "/m/z.mkv")
+        )
+        self._fill(store, x, y, z)
+        tables = self._file_tables(store)
+
+        store.forget_file(x.id)
+
+        for table, columns in tables.items():
+            names = {c[1] for c in columns}
+            if table in _KEPT_BY_FORGET:
+                assert self._count(store, table, "file_id=?" if "file_id" in names else "file_a=?", (x.id,)) == 1, table
+                continue
+            mine = " OR ".join(f"{n}=?" for n in names & set(_FILE_COLUMNS))
+            assert self._count(store, table, mine, (x.id,) * len(names & set(_FILE_COLUMNS))) == 0, table
+            # Another file's rows stay (a pair row that doesn't name x included).
+            theirs = "file_id=?" if "file_id" in names else "file_a=?"
+            assert self._count(store, table, theirs, (y.id,)) == 1, table
+        for table in store_mod._IDENTITY_FAILURE_TABLES:
+            assert self._count(store, table, "canonical_path=?", (x.canonical_path,)) == 0, table
+            assert self._count(store, table, "canonical_path=?", (y.canonical_path,)) == 1, table
+
+    def test_the_answer_goes_with_locked_markers_and_the_kept_rows_stay(self, store):
+        rec = store.upsert_file(_ident(), duration_ms=1_000_000, season_key=None, is_movie=True)
+        store.replace_evidence(rec.id, Source.SKIPDB, [Candidate(T.CREDITS, 900_000, None, Source.SKIPDB)])
+        store.save_decisions(rec.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
+        store.lock_marker(rec.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+        published = [Marker(T.CREDITS, 900_000, 1_000_000, ("chapters",))]
+        store.set_publish_state(rec.id, "plex-1", item_id="7", markers=published, status="written")
+        store.set_publish_basis(rec.id, "plex-1", decided_hash="h", item_version=1)
+        store.set_item_publish_state("plex-1", "7", published, "written")
+        store.set_use_ours(rec.id, True)
+
+        store.forget_file(rec.id)
+
+        assert (store.get_evidence(rec.id), store.get_decisions(rec.id), store.get_markers(rec.id)) == ([], {}, {})
+        assert store.locked_at(rec.id) == {}
+        assert store.get_publish_basis(rec.id, "plex-1") is None
+        assert store.get_publish_state(rec.id, "plex-1").markers == tuple(published)
+        assert store.get_item_publish_state("plex-1", "7").markers == tuple(published)
+        assert store.is_use_ours(rec.id) is True
+        assert store.get_file(rec.canonical_path) is not None
+
+    def test_other_files_are_untouched(self, store):
+        a = store.upsert_file(_ident("/m/a.mkv"), duration_ms=1_000_000, season_key=None, is_movie=True)
+        b = store.upsert_file(_ident("/m/b.mkv"), duration_ms=1_000_000, season_key=None, is_movie=True)
+        for r in (a, b):
+            store.save_decisions(r.id, {T.CREDITS: _decided(T.CREDITS, 900_000, 1_000_000)}, settings_fingerprint="f")
+            store.lock_marker(r.id, (Marker(T.INTRO, 1000, 30_000, ("user",), locked=True),))
+
+        store.forget_file(a.id)
+
+        assert T.CREDITS in store.get_decisions(b.id)
+        assert T.INTRO in store.get_markers(b.id)
+
+    def test_an_unknown_file_does_nothing(self, store):
+        store.forget_file(12345)

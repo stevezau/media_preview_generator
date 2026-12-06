@@ -1065,6 +1065,7 @@
         const analysed = !!(state.item && state.item.known && state.item.duration_ms);
         if (!isChecked()) {
             list.push(actionButton('', 'Check Intro & Credits now', 'btn insp-btn-primary', redetect, TIPS.redetect, 'inspRedetect'));
+            if (state.scope !== 'season') pushResetMenu(list);
             return list;
         }
         list.push(actionButton('search', 'Re-detect Intro & Credits', 'btn insp-btn', redetect, TIPS.redetect, 'inspRedetect'));
@@ -1084,7 +1085,131 @@
             if (state.adjust || state.locking) b.querySelector('button').disabled = true;
             list.push(b);
         }
+        pushResetMenu(list);
         return list;
+    }
+
+    // ---------------------------------------------------------------- reset menu
+
+    function pushResetMenu(list) {
+        const menu = resetMenu();
+        if (menu) list.push(menu);
+    }
+
+    // The Plex servers showing markers this app didn't send, and the preview rows that exist.
+    function ownMarkerServers() {
+        return servers().filter(function (s) {
+            return s.server_type === 'plex' && Array.isArray(s.current) && s.current.some(function (m) { return m.ours === false; });
+        });
+    }
+
+    function existingPreviews() {
+        return ((state.file && state.file.previews) || []).filter(function (p) { return p.exists; });
+    }
+
+    function resetEntry(id, text, handler) {
+        const li = el('li');
+        const b = el('button', 'dropdown-item', text);
+        b.type = 'button';
+        b.id = id;
+        b.addEventListener('click', handler);
+        li.appendChild(b);
+        return li;
+    }
+
+    // One Bootstrap dropdown. Each entry asks first, then runs; null when no entry applies to this file.
+    function resetMenu() {
+        if (!state.item) return null;
+        const entries = [];
+        if (isChecked()) {
+            const on = !!state.item.use_ours;
+            entries.push(resetEntry('inspResetUseOurs', on ? 'Keep the server\'s markers for this file' : 'Use this app\'s markers for this file', function () { askUseOurs(!on); }));
+        }
+        ownMarkerServers().forEach(function (s) {
+            entries.push(resetEntry('inspResetRemove-' + s.server_id, `Remove ${s.server_name}'s markers`, function () { askRemoveMarkers(s); }));
+        });
+        if (isChecked()) entries.push(resetEntry('inspResetForget', 'Clear what this app found', askForget));
+        if (existingPreviews().length) entries.push(resetEntry('inspResetDelete', 'Delete preview', askDeletePreview));
+        if (!entries.length) return null;
+        const wrap = el('div', 'dropdown d-inline-flex');
+        const toggle = el('button', 'btn insp-btn dropdown-toggle', 'Reset');
+        toggle.type = 'button';
+        toggle.id = 'inspReset';
+        toggle.setAttribute('data-bs-toggle', 'dropdown');
+        toggle.setAttribute('aria-expanded', 'false');
+        if (state.busy || state.adjust || state.locking) toggle.disabled = true;
+        const menu = el('ul', 'dropdown-menu');
+        entries.forEach(function (e) { menu.appendChild(e); });
+        wrap.append(toggle, menu);
+        return wrap;
+    }
+
+    function askUseOurs(on) {
+        const text = on
+            ? 'Send this app\'s Intro & Credits markers for this file to its servers, replacing the ones they detected themselves? The file is read again as a job. You can switch back from this menu.'
+            : 'Go back to each server\'s setting for this file? Markers already sent stay until the next job.';
+        return confirmReset(text, on ? 'Use this app\'s markers' : 'Keep the server\'s markers', function () {
+            return runReset('use-ours', '/api/markers/item/use-ours', { path: state.path, on: on }, 'change which markers this file uses', function () {
+                toast('Intro & Credits', on ? 'Pending. This page updates when the job finishes.' : 'Each server\'s own setting applies to this file again.', 'success');
+            });
+        });
+    }
+
+    function askRemoveMarkers(server) {
+        const name = server.server_name;
+        const text = `Delete ${name}'s own Intro & Credits markers for this file? Markers this app sent stay. The file is read again as a job. ${name} may detect its own again the next time it analyses the file.`;
+        return confirmReset(text, 'Remove markers', function () {
+            return runReset('remove-markers', '/api/markers/item/remove-server-markers', { path: state.path, server_id: server.server_id }, `remove ${name}'s markers`, function (data) {
+                (data.results || []).forEach(function (r) { toast(r.server_name, r.message, r.removed && r.removed.length ? 'success' : 'warning'); });
+            });
+        });
+    }
+
+    function askForget() {
+        const text = 'Clear everything this app found for this file, including markers you adjusted or locked? Servers keep their current markers until the file is read again, which starts now as a job.';
+        return confirmReset(text, 'Clear', function () {
+            return runReset('forget', '/api/markers/item/forget', { path: state.path }, 'clear what this app found', function () {
+                toast('Intro & Credits', 'Pending. This page updates when the job finishes.', 'success');
+            });
+        });
+    }
+
+    function askDeletePreview() {
+        const names = existingPreviews().map(function (p) { return p.server_name; });
+        const text = `Delete this file's preview on ${joinWith(names, 'and')}? Only previews made by this app are removed. Nothing is made again until the next job.`;
+        return confirmReset(text, 'Delete preview', function () {
+            return runReset('delete-preview', '/api/inspector/delete-preview', { path: state.path }, 'delete the preview', function (data) {
+                (data.results || []).forEach(function (r) { toast(r.server_name, r.message, r.status === 'failed' ? 'danger' : (r.status === 'deleted' ? 'success' : 'warning')); });
+            });
+        });
+    }
+
+    async function confirmReset(message, confirmText, run) {
+        const title = confirmText;
+        const yes = await appConfirm(message, { title: title, confirmText: confirmText, cancelText: 'Cancel' });
+        if (yes) await run();
+    }
+
+    // The redetect() pattern: busy while the request runs, a job banner from its job_id, then the file is read again.
+    async function runReset(kind, url, body, failure, onDone) {
+        const path = state.path;
+        state.busy = kind;
+        render();
+        let jobId = null;
+        try {
+            const data = await sendJson('POST', url, body);
+            jobId = data.job_id || null;
+            onDone(data);
+        } catch (e) {
+            showFailure(failure, e);
+        }
+        state.busy = '';
+        if (state.path !== path) return;
+        await loadFile();
+        if (jobId && state.path === path && !state.job) {
+            state.job = { id: jobId, kind: MARKERS_JOB, status: 'pending', name: 'Intro & Credits', percent: 0 };
+            render();
+        }
     }
 
     // What Lock can send: the decided types a server with Intro & Credits on can show (the save route refuses the whole
@@ -1443,15 +1568,23 @@
             return stat('checked', label, 'Never', own.length
                 ? `${joinWith(own, 'and')} show${own.length === 1 ? 's its' : ' their'} own markers meanwhile` : 'Nothing is shown meanwhile', 'muted');
         }
-        const checkedAt = ((state.item && state.item.evidence) || []).map(function (e) { return e.fetched_at; }).filter(Boolean).sort().pop();
-        const parts = [];
-        // Intro and credits are always named ("No intro · credits found"); a recap or preview only when there is one.
-        TYPES.forEach(function (t) {
-            const d = decision(t);
-            if (d.status === 'decided') parts.push(`${TYPE_WORDS[t]} found`);
-            else if (t === 'intro' || t === 'credits') parts.push(`no ${TYPE_WORDS[t]}`);
+        const evidence = (state.item && state.item.evidence) || [];
+        const checkedAt = evidence.map(function (e) { return e.fetched_at; }).filter(Boolean).sort().pop();
+        return stat('checked', label, checkedAt ? when(checkedAt) : 'Checked', checkedSources(evidence));
+    }
+
+    // Whether the check read the video itself or only asked other sources: a file can be decided from its chapters
+    // or an online database without a frame or a second of audio being read.
+    const VIDEO_SOURCES = ['season_audio', 'season_audio_previous', 'credits_text'];
+
+    function checkedSources(evidence) {
+        const asked = SOURCE_ORDER.filter(function (s) {
+            return s !== 'user' && evidence.some(function (e) { return e.source === s; });
         });
-        return stat('checked', label, checkedAt ? when(checkedAt) : 'Checked', capitalise(parts.join(' · ')));
+        const names = function (list) { return joinWith(list.map(function (s) { return SOURCES[s][0]; }), 'and'); };
+        const read = asked.filter(function (s) { return VIDEO_SOURCES.indexOf(s) !== -1; });
+        if (read.length) return `Video read: ${names(read)}`;
+        return asked.length ? `Video not read · used ${names(asked)}` : 'Video not read';
     }
 
     // --------------------------------------------------------------- timeline
@@ -1522,7 +1655,7 @@
     }
 
     function foundLane(dur) {
-        const lane = { key: 'found', name: 'Found by this app', dot: 'ours', strong: true, bands: [], note: null };
+        const lane = { key: 'found', name: 'This app', dot: 'ours', strong: true, bands: [], note: null };
         if (!state.item) {
             lane.dot = 'bad';
             lane.note = { text: 'Couldn\'t read Intro & Credits for this file', cls: 'is-bad' };

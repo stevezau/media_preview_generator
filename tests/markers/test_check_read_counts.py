@@ -28,7 +28,7 @@ EPISODES = 10
 # Per checked file, on a steady season of EPISODES episodes, with the season already read by an earlier episode (warm)
 # and with the first episode reading it (cold: its reads are shared by the EPISODES files). Before the season was
 # shared they were 156 statements, 24 stats and 3 listings for every file, and grew with the season's size.
-MAX_QUERIES_PER_FILE = {"warm": 40, "cold": 45}
+MAX_QUERIES_PER_FILE = {"warm": 41, "cold": 45}  # warm: one more for the use-ours choice, read once per file
 MAX_STATS_PER_FILE = {"warm": 4, "cold": 7}  # one of them is the season folder's mtime check
 MAX_LISTINGS_PER_FILE = {"warm": 0, "cold": 0.5}
 

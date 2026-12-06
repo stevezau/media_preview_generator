@@ -2074,6 +2074,25 @@ def test_an_older_answer_no_run_reads_again_reads_as_left_to_the_server(store, f
     assert [e["source"] for e in payload["evidence"] if e["type"] == "credits"] == ["credits_text"]
 
 
+@pytest.mark.parametrize("use_ours", [False, True], ids=["off", "on"])
+def test_use_ours_is_in_the_payload_and_stops_the_kept_reading(store, factory, use_ours):
+    rec = _file_decided_by_a_file_detector(store, age=OLDER, kept={T.CREDITS})
+    store.set_use_ours(rec.id, use_ours)
+
+    payload = inspect.item_payload(PATH, registry=_keeping_plex("keep_plex"), store=store)
+
+    assert payload["use_ours"] is use_ours
+    assert _left_to_plex(payload) is not use_ours
+    row = _row(payload, "plex")
+    assert row["plan"] == ("will_replace" if use_ours else "keeps_plex")
+    assert row["plan_reason"] == ("" if use_ours else "Keeping Plex's credits")
+
+
+def test_a_file_markers_db_doesnt_know_has_no_use_ours(store, factory):
+    payload = inspect.item_payload(PATH, registry=_keeping_plex("keep_plex"), store=store)
+    assert payload["use_ours"] is False
+
+
 def test_a_file_left_to_the_server_reads_exactly_like_one_stored_that_way(store, factory, tmp_path):
     _file_decided_by_a_file_detector(store)
     stale = inspect.item_payload(PATH, registry=_keeping_plex(), store=store)
@@ -2983,3 +3002,41 @@ class TestSeasonPayload:
             {"source": "chapters", "label": ""},
             {"source": "season_audio_previous", "label": "4/4"},
         ]
+
+
+class TestOwnMarkerTargets:
+    def test_a_plex_with_no_record_of_what_was_sent_is_a_target_without_a_record(self, store, factory):
+        _known_file(store)
+
+        [target] = inspect.own_marker_targets(PATH, registry=_keeping_plex(), store=store)
+
+        assert (target.cfg.id, target.types, target.previous) == ("plex", {T.INTRO, T.CREDITS}, [])
+        assert target.has_record is False
+        assert target.item_id
+
+    def test_what_this_app_sent_is_not_its_own_and_is_handed_over_as_previous(self, store, factory):
+        rec = _known_file(store)
+        _published(store, rec, "plex", "rk-1", [PLEX_INTRO])
+
+        [target] = inspect.own_marker_targets(PATH, registry=_keeping_plex(), store=store)
+
+        assert (target.item_id, target.types, target.previous) == ("rk-1", {T.CREDITS}, [PLEX_INTRO])
+        assert target.has_record is True
+
+    def test_a_record_of_sending_nothing_is_a_record(self, store, factory):
+        rec = _known_file(store)
+        _published(store, rec, "plex", "rk-1", [])
+
+        [target] = inspect.own_marker_targets(PATH, registry=_keeping_plex(), store=store)
+
+        assert (target.previous, target.has_record) == ([], True)
+
+    def test_another_server_id_leaves_nothing(self, store, factory):
+        _known_file(store)
+        assert inspect.own_marker_targets(PATH, registry=_keeping_plex(), store=store, server_id="other") == []
+
+    def test_a_server_that_shows_nothing_is_left_out(self, store, factory):
+        _known_file(store)
+        registry = _keeping_plex()
+        registry.get("plex").get_markers.return_value = []
+        assert inspect.own_marker_targets(PATH, registry=registry, store=store) == []
