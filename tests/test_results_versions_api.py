@@ -1,0 +1,287 @@
+"""Report, Redo and Keep for older results (results versions, Task 7)."""
+
+import pytest
+
+from media_preview_generator.results_versions import actions, registry, report, state
+from media_preview_generator.web.jobs import JobStatus, get_job_manager
+from media_preview_generator.web.settings_manager import get_settings_manager
+
+SINCE = "2026-12-07T10:00:00+00:00"
+FEATURE_KEYS = ("previews", "chapter_thumbnails", "intro_credits", "loudness")
+
+
+def _entry(offer="pending", redone=None, since=SINCE):
+    return {"seen": [1], "since": since, "offer": offer, "redone": redone}
+
+
+def _seed(offers=None, **overrides):
+    entries = {}
+    for key in FEATURE_KEYS:
+        entry = _entry((offers or {}).get(key, "pending"))
+        entry["seen"] = list(registry.current_version(key))
+        entries[key] = {**entry, **overrides.get(key, {})}
+    get_settings_manager().set("results_versions", entries)
+
+
+def _server(server_type="plex", enabled=True, chapters=False):
+    return {
+        "id": f"{server_type}-1",
+        "type": server_type,
+        "name": server_type,
+        "enabled": enabled,
+        "url": "http://x",
+        "auth": {},
+        "output": {"chapter_thumbnails": chapters},
+    }
+
+
+@pytest.fixture
+def world(client, monkeypatch):
+    """Every feature on, 3 older Intro & Credits files, 2,000 older loudness tracks, job starts stubbed."""
+    get_settings_manager().set("_pending_migration_notice", None)
+    from media_preview_generator.loudness import measured
+    from media_preview_generator.markers import versions
+
+    monkeypatch.setattr(report, "_is_enabled", lambda key: True)
+    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 4812)
+    monkeypatch.setattr(measured, "count_older", lambda version, path=None: 2000)
+    monkeypatch.setattr("media_preview_generator.web.routes.api_jobs._start_job_async", lambda *a, **k: None)
+    monkeypatch.setattr("media_preview_generator.markers.triggers.start_intro_credits_job_async", lambda *a: None)
+    monkeypatch.setattr("media_preview_generator.loudness.job.start_loudness_job_async", lambda *a: None)
+    _seed()
+    return client
+
+
+LINES = {
+    "previews": "Previews made before 7 Dec 2026 use an earlier version.",
+    "chapter_thumbnails": "Chapter thumbnails made before 7 Dec 2026 use an earlier version.",
+    "intro_credits": "4,812 files were read by an earlier version of Intro & Credits.",
+    "loudness": "2,000 audio tracks were analyzed by an earlier version of loudness analysis.",
+}
+
+
+@pytest.mark.parametrize("key", FEATURE_KEYS)
+def test_report_texts_and_show_rules(world, key):
+    row = report.build_report(key)
+
+    assert row.line == LINES[key]
+    assert row.show is True
+    assert row.offer == "pending"
+    assert row.count == {"intro_credits": 4812, "loudness": 2000}.get(key)
+
+
+def test_report_singular_lines(world, monkeypatch):
+    from media_preview_generator.markers import versions
+
+    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 1)
+
+    assert report.build_report("intro_credits").line == "1 file was read by an earlier version of Intro & Credits."
+
+
+@pytest.mark.parametrize("key", ("intro_credits", "loudness"))
+def test_counted_feature_with_nothing_older_is_hidden(world, monkeypatch, key):
+    from media_preview_generator.loudness import measured
+    from media_preview_generator.markers import versions
+
+    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: 0)
+    monkeypatch.setattr(measured, "count_older", lambda version, path=None: 0)
+
+    assert report.build_report(key).show is False
+
+
+def test_previews_hidden_once_redone_after_since(world):
+    _seed(previews={"redone": "2026-12-08T00:00:00+00:00"})
+    assert report.build_report("previews").show is False
+
+    _seed(previews={"redone": "2026-12-01T00:00:00+00:00"})
+    assert report.build_report("previews").show is True
+
+
+def test_no_offer_means_hidden(world):
+    _seed(offers={"previews": None})
+
+    assert report.build_report("previews").show is False
+
+
+def test_report_hidden_when_feature_off_or_no_chapter_thumbnails_server(client, monkeypatch):
+    get_settings_manager().set("_pending_migration_notice", None)
+    _seed()
+    settings = get_settings_manager()
+    settings.set("media_servers", [_server("plex", chapters=False), _server("emby", chapters=True)])
+
+    assert report.build_report("chapter_thumbnails").enabled is False
+    assert report.build_report("chapter_thumbnails").show is False
+    assert report.build_report("previews").show is True
+
+    settings.set("media_servers", [_server("plex", chapters=True)])
+    assert report.build_report("chapter_thumbnails").show is True
+
+    settings.set("media_servers", [_server("plex", enabled=False, chapters=True)])
+    assert report.build_report("previews").show is False
+    assert report.build_report("chapter_thumbnails").show is False
+
+
+def test_report_survives_unreadable_markers_db_and_loudness_db(world, monkeypatch):
+    from media_preview_generator.loudness import measured
+    from media_preview_generator.markers import versions
+
+    monkeypatch.setattr(versions, "count_files_with_older_answers", lambda path: None)
+    monkeypatch.setattr(measured, "count_older", lambda version, path=None: None)
+
+    for key in ("intro_credits", "loudness"):
+        row = report.build_report(key)
+        assert row.count is None
+        assert row.show is False
+
+    def explode(*args, **kwargs):
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr(versions, "count_files_with_older_answers", explode)
+    assert report.build_report("intro_credits").show is False
+
+
+def test_report_survives_hand_edited_state(world):
+    get_settings_manager().set("results_versions", {"previews": "x", "loudness": {"seen": "a"}})
+
+    rows = {row.key: row for row in report.build_reports()}
+
+    assert not any(row.show for row in rows.values())
+
+
+def _job(job_id):
+    return get_job_manager().get_job(job_id)
+
+
+def test_redo_starts_scoped_job_and_sets_offer_for_previews_and_chapters(world):
+    for key in ("previews", "chapter_thumbnails"):
+        (job_id,) = actions.redo(key)
+        job = _job(job_id)
+        assert job.config["redo_older"] == [key]
+        assert job.config["results_versions_redo"] == key
+        assert job.config["selected_libraries"] == []
+        assert job.priority == 3
+        assert job.library_name == f"Redo older {registry.FEATURES[key].label.lower()}"
+        assert state.read_state()[key].offer == "redo"
+
+
+def test_redo_starts_scoped_job_and_sets_offer_for_intro_credits_and_loudness(world):
+    for key in ("intro_credits", "loudness"):
+        (job_id,) = actions.redo(key)
+        job = _job(job_id)
+        assert job.config["redo_older"] is True
+        assert job.config["results_versions_redo"] == key
+        assert job.config["libraries"] == []
+        assert job.library_name == f"Redo older {registry.FEATURES[key].label.lower()}"
+        assert state.read_state()[key].offer == "redo"
+
+
+def test_second_redo_returns_the_same_job(world):
+    first = actions.redo("previews")
+    second = actions.redo("previews")
+    other = actions.redo("chapter_thumbnails")
+
+    assert first == second
+    assert other != first
+
+
+def test_redo_after_finished_job_starts_a_new_one(world):
+    (first,) = actions.redo("loudness")
+    get_job_manager().complete_job(first)
+
+    (second,) = actions.redo("loudness")
+
+    assert second != first
+
+
+def test_redo_when_off_returns_400_with_message(world, auth_headers, monkeypatch):
+    monkeypatch.setattr(report, "_is_enabled", lambda key: key != "loudness")
+
+    response = world.post("/api/results-versions/loudness/redo", headers=auth_headers)
+
+    assert response.status_code == 400
+    assert response.get_json() == {"error": "Couldn't start the redo: Loudness analysis is turned off on every server."}
+    assert state.read_state()["loudness"].offer == "pending"
+
+
+def test_redo_endpoint_returns_202_and_job_ids(world, auth_headers):
+    response = world.post("/api/results-versions/intro_credits/redo", headers=auth_headers)
+
+    assert response.status_code == 202
+    (job_id,) = response.get_json()["job_ids"]
+    assert _job(job_id) is not None
+
+
+def test_unknown_feature_404(world, auth_headers):
+    assert world.post("/api/results-versions/nope/redo", headers=auth_headers).status_code == 404
+    assert world.post("/api/results-versions/nope/keep", headers=auth_headers).status_code == 404
+
+
+def test_keep_sets_offer(world, auth_headers):
+    response = world.post("/api/results-versions/previews/keep", headers=auth_headers)
+
+    assert response.status_code == 200
+    assert response.get_json() == {"ok": True}
+    assert state.read_state()["previews"].offer == "keep"
+
+
+def test_get_lists_every_feature(world, auth_headers):
+    response = world.get("/api/results-versions", headers=auth_headers)
+
+    rows = {row["key"]: row for row in response.get_json()["features"]}
+    assert set(rows) == set(FEATURE_KEYS)
+    assert rows["loudness"]["line"] == LINES["loudness"]
+    assert rows["loudness"]["count"] == 2000
+    assert rows["previews"]["show"] is True
+    assert set(rows["previews"]) == {"key", "label", "count", "since", "line", "offer", "show", "enabled"}
+
+
+@pytest.mark.parametrize(
+    ("status", "error", "warning", "marked"),
+    [
+        (JobStatus.COMPLETED, None, None, True),
+        (JobStatus.FAILED, "boom", None, False),
+        (JobStatus.COMPLETED, None, "3 files failed", False),
+        (JobStatus.CANCELLED, None, None, False),
+    ],
+)
+def test_complete_job_marks_redone_only_on_clean_completion(world, status, error, warning, marked):
+    (job_id,) = actions.redo("previews")
+    manager = get_job_manager()
+    if status == JobStatus.CANCELLED:
+        manager.cancel_job(job_id)
+    manager.complete_job(job_id, error=error, warning=warning)
+
+    entry = state.read_state()["previews"]
+    assert (entry.redone is not None) is marked
+    assert entry.offer == "redo"
+
+
+def test_complete_job_without_marker_leaves_state_alone(world):
+    job = get_job_manager().create_job(library_name="Plain", config={})
+    get_job_manager().complete_job(job.id)
+
+    assert state.read_state()["previews"].redone is None
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("get", "/api/results-versions"),
+        ("post", "/api/results-versions/previews/redo"),
+        ("post", "/api/results-versions/previews/keep"),
+    ],
+)
+def test_endpoints_require_token(world, method, path):
+    assert getattr(world, method)(path, headers={"X-Auth-Token": "wrong"}).status_code == 401
+
+
+def test_results_versions_is_not_writable_through_save_settings(world, auth_headers):
+    before = get_settings_manager().get("results_versions")
+
+    world.post(
+        "/api/settings",
+        headers=auth_headers,
+        json={"results_versions": {"previews": {"seen": [9], "since": SINCE, "offer": "keep", "redone": None}}},
+    )
+
+    assert get_settings_manager().get("results_versions") == before

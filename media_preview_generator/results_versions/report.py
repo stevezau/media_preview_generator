@@ -1,0 +1,170 @@
+"""What each feature would redo: how many results (or which) an earlier version made, and whether to show it."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from loguru import logger
+
+from . import registry, state
+from .registry import FEATURES
+
+
+@dataclass(frozen=True)
+class FeatureReport:
+    """One feature's older results as the card and the settings line show them.
+
+    Attributes:
+        key: The feature key.
+        label: The feature's name as a user reads it.
+        improvement: What the latest bump improves; empty when it names nothing.
+        enabled: Whether the feature is turned on for any server.
+        count: How many results are older; None when the feature is not counted or its store can't be read.
+        since: ISO time the current version was first recorded, or None.
+        line: The one sentence for the settings line; empty when there is nothing to say.
+        offer: ``"pending"``, ``"redo"``, ``"keep"`` or None.
+        show: Whether the card and the settings line show this feature.
+    """
+
+    key: str
+    label: str
+    improvement: str
+    enabled: bool
+    count: int | None
+    since: str | None
+    line: str
+    offer: str | None
+    show: bool
+
+
+def _server_entries() -> list[dict]:
+    from ..web.settings_manager import get_settings_manager
+
+    raw = get_settings_manager().get("media_servers")
+    return [entry for entry in raw if isinstance(entry, dict)] if isinstance(raw, list) else []
+
+
+def _server_configs() -> list:
+    from ..servers.registry import UnsupportedServerTypeError, server_config_from_dict
+
+    configs = []
+    for entry in _server_entries():
+        try:
+            configs.append(server_config_from_dict(entry))
+        except (UnsupportedServerTypeError, ValueError, TypeError, KeyError):
+            continue
+    return configs
+
+
+def _is_enabled(key: str) -> bool:
+    try:
+        if key == "previews":
+            return any(entry.get("enabled", True) for entry in _server_entries())
+        if key == "chapter_thumbnails":
+            return any(
+                cfg.enabled and cfg.type.value == "plex" and cfg.output.get("chapter_thumbnails") is True
+                for cfg in _server_configs()
+            )
+        if key == "intro_credits":
+            from ..markers.triggers import markers_enabled_anywhere
+
+            return markers_enabled_anywhere()
+        if key == "loudness":
+            from ..loudness.settings import loudness_enabled_anywhere
+
+            return loudness_enabled_anywhere(_server_configs())
+    except Exception as exc:
+        logger.warning("Couldn't tell whether {} is turned on: {}", key, exc)
+    return False
+
+
+def _count_older(key: str) -> int | None:
+    try:
+        if key == "intro_credits":
+            from ..markers.versions import count_files_with_older_answers
+            from ..web.auth import get_config_dir
+
+            return count_files_with_older_answers(os.path.join(get_config_dir(), "markers.db"))
+        if key == "loudness":
+            from ..loudness import measured
+
+            return measured.count_older(registry.current_version("loudness")[0])
+    except Exception as exc:
+        logger.warning("Couldn't count the older {} results: {}", key, exc)
+    return None
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _date(moment: datetime) -> str:
+    return f"{moment.day} {moment:%b} {moment.year}"
+
+
+def _line(key: str, label: str, count: int | None, since: datetime | None) -> str:
+    if key == "intro_credits":
+        if not count:
+            return ""
+        if count == 1:
+            return "1 file was read by an earlier version of Intro & Credits."
+        return f"{count:,} files were read by an earlier version of Intro & Credits."
+    if key == "loudness":
+        if not count:
+            return ""
+        if count == 1:
+            return "1 audio track was analyzed by an earlier version of loudness analysis."
+        return f"{count:,} audio tracks were analyzed by an earlier version of loudness analysis."
+    if since is None:
+        return ""
+    return f"{label} made before {_date(since)} use an earlier version."
+
+
+def build_report(key: str) -> FeatureReport:
+    """Report one feature's older results.
+
+    Args:
+        key: A key of ``FEATURES``.
+
+    Returns:
+        The report. A feature that is off, has no readable state or whose store can't be read has ``show`` False.
+
+    Raises:
+        KeyError: When ``key`` is not a feature.
+    """
+    feature = FEATURES[key]
+    entry = state.read_state().get(key)
+    enabled = _is_enabled(key)
+    counted = key in ("intro_credits", "loudness")
+    count = _count_older(key) if counted and enabled and entry is not None else None
+    since = _parse_time(entry.since) if entry else None
+    line = _line(key, feature.label, count, since) if entry else ""
+    offer = entry.offer if entry else None
+    show = enabled and offer is not None and bool(line)
+    if show and not counted:
+        redone = _parse_time(entry.redone)
+        show = redone is None or since is None or redone < since
+    return FeatureReport(
+        key=key,
+        label=feature.label,
+        improvement=feature.improvement,
+        enabled=enabled,
+        count=count,
+        since=entry.since if entry else None,
+        line=line,
+        offer=offer,
+        show=show,
+    )
+
+
+def build_reports() -> list[FeatureReport]:
+    """Report every feature, in registry order."""
+    return [build_report(key) for key in FEATURES]
