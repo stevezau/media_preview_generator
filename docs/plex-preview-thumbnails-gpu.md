@@ -59,6 +59,7 @@ Before a full library, use **Process a file or folder** on the Dashboard to proc
 - **FFmpeg threads per worker** (default 2, 0 = no cap) limits the CPU threads each worker on that GPU may use. Lower it if the CPU is the bottleneck.
 - **Settings → Processing options → Thumbnail interval** defaults to 10 seconds (1 to 60). Plex's default is 2 seconds.
 - On unRAID, mergerfs or JBOD shares, set **Processing order → Random** when you start a full scan or create a schedule, so workers read from different disks ([FAQ](faq.md#why-is-generation-slow-on-my-unraid-or-mergerfs-array)).
+- After an upgrade improves previews, the ones you have are kept unless you choose to redo them. See [After an upgrade, will files be redone?](faq.md#after-an-upgrade-will-files-be-redone)
 
 ### Limits
 
