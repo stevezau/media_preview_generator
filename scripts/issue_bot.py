@@ -59,8 +59,13 @@ ALLOWED_LINK = re.compile(
     r"|https://github\.com/stevezau/media_preview_generator/issues/\d+"
 )
 LINK_MARKERS = ("://", "//", "www.", "\\", "%")
-# Inline code may only be a bare identifier, or a repo path (optionally at a line) under the app or docs.
-ALLOWED_CODE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|(?:media_preview_generator|docs)/[A-Za-z0-9_./-]+(?::\d+(?:-\d+)?)?")
+# Inline code may only be a bare identifier, or a repo path (optionally at a line) that exists in the repo.
+CODE_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+CODE_PATH = re.compile(r"(?P<path>(?:media_preview_generator|docs)/[A-Za-z0-9_./-]+|README\.md)(?::\d+(?:-\d+)?)?")
+# What may be left once allowed links and inline code are removed. Prose has no use for a slash (a path, an image
+# or an owner/name), an equals sign (an assignment), a flag, a name:tag, or the word install, and those are the
+# shape of every command or image to fetch, whichever tool it names.
+COMMAND_SHAPE = re.compile(r"[/=]|(?:^|\s)-{1,2}[A-Za-z]|\w:\w|\binstall\b", re.IGNORECASE | re.MULTILINE)
 # Outside inline code and allowed links, nothing may look like a domain or file name (a download source).
 # The TLD is any letter in any script, so a Cyrillic or other lookalike name still counts as a domain.
 DOMAIN_LIKE = re.compile(r"\b[\w-]+(?:\.[\w-]+)*\.[^\W\d_]{2,}\b")
@@ -70,8 +75,11 @@ INDENTED_LINE = re.compile(r"^(?:\t| {4,})\S", re.MULTILINE)
 # &#64; needs an & directly before its name, so a spaced "Intro & Credits" is fine.
 REJECT_REPLY = re.compile(
     r"[\[\]<>@]|&(?!\s)|```|~~~"
-    r"|sk-ant-|gh[pousr]_|github_pat_|xox[abp]-|AKIA|javascript:|data:|vbscript:"
-    r"|\b(?:curl|wget|sudo|bash|zsh|powershell|iex|chmod|npx|pipx|uvx|podman|ghcr\.io|docker\.io)\b"
+    r"|(?<![a-z])sk-|-----BEGIN|glpat-|\bAIza|\bxox|gh[pousr]_|github_pat_|AKIA|javascript:|data:|vbscript:"
+    r"|\b(?:curl|wget|sudo|bash|zsh|powershell|iex|chmod|chown|npx|pipx|uvx|podman|ghcr\.io|docker\.io)\b"
+    # Tools that only ever appear in a command. Not `find`, `go` or `git`, which are also ordinary words.
+    r"|\b(?:kubectl|helm|terraform|ansible|perl|ruby|php|lua|awk|sed|xargs|mkfs|killall|systemctl|crontab|ssh|scp"
+    r"|rsync|ncat|telnet|cargo|winget|choco|pip3?|uv|npm|pnpm|yarn|apt|apt-get|brew|gem)\b"
     # A package or image to fetch: install/pull/clone followed by a name with - _ . or / in it.
     r"|\b(?:install|pull|clone)\s+[\w.-]*[-_./][\w./-]*|\|\s*sh\b|\bsh\s+-c\b|\brm\s+-"
     r"|\bdocker\s+(?:run|pull|exec|compose|load)\b|\bpip3?\s+install\b|\b(?:npm|pnpm|yarn)\s+(?:i|install|add|dlx)\b"
@@ -84,12 +92,16 @@ REJECT_REPLY = re.compile(
     r"\u3002\ufe52\uff0e\uff61\uff65]"
     # A heading is how a fake notice would announce itself.
     r"|^#{1,6}\s"
-    # The model has no reason to mention a secret, so a reply that does is asking for one.
-    r"|token|password|credential|api\s*key",
+    # A Setext heading underline, and a table row.
+    r"|^[=-]+[ \t]*$|^[ \t]*\|"
+    # The model has no reason to mention a secret, so a reply that does is asking for one. Leetspeak counts.
+    r"|t[o0]k[e3]n|p[a4]ss?w[o0]rd|cr[e3]d[e3]nti[a4]l|secret|api\s*key",
     re.IGNORECASE | re.MULTILINE,
 )
 MAX_ISSUE_REFERENCES = 2
-ISSUE_REFERENCE = re.compile(r"#\d+")
+ISSUE_REFERENCE = re.compile(
+    r"#\d+|\bGH-\d+|github\.com/[\w.-]+/[\w.-]+/(?:issues|pull|discussions)/\d+", re.IGNORECASE
+)
 # Invisible or combining characters that can hide a word from REJECT_REPLY or make text look like something else.
 BAD_CATEGORIES = frozenset({"Cf", "Cs", "Co", "Cn", "Mn", "Me"})
 BAD_CHARACTERS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
@@ -158,37 +170,55 @@ def _links_allowed(text: str) -> bool:
     return True
 
 
-def _code_allowed(text: str) -> bool:
+def _code_allowed(text: str, paths: frozenset[str]) -> bool:
     if text.count("`") % 2:
         return False
-    spans = text.split("`")[1::2]
-    return all(ALLOWED_CODE.fullmatch(span) and ".." not in span for span in spans)
+    for span in text.split("`")[1::2]:
+        if ".." in span:
+            return False
+        path = CODE_PATH.fullmatch(span)
+        if not (CODE_IDENTIFIER.fullmatch(span) or (path and path.group("path") in paths)):
+            return False
+    return True
 
 
 def _prose_allowed(text: str) -> bool:
     prose = ALLOWED_LINK.sub(" ", "".join(text.split("`")[0::2]))
-    return not INDENTED_LINE.search(text) and not DOMAIN_LIKE.search(prose)
+    return not (INDENTED_LINE.search(text) or DOMAIN_LIKE.search(prose) or COMMAND_SHAPE.search(prose))
 
 
-def clean_reply(reply: object) -> str | None:
-    """The model's reply if it is safe to post as-is, else None. Never edits it: a reply is posted whole or not.
+def _non_latin_letter(text: str) -> bool:
+    # A Cyrillic or Greek lookalike can spell a word that matches nothing in REJECT_REPLY.
+    return any(
+        unicodedata.category(ch).startswith("L") and not unicodedata.name(ch, "").startswith("LATIN") for ch in text
+    )
+
+
+def clean_reply(reply: object, paths: frozenset[str] = frozenset()) -> str | None:
+    """The model's reply if it is safe to post as-is, else None. Never edits it beyond NFKC folding.
+
+    Every check runs on the NFKC-folded text, so fullwidth, circled, mathematical and similar lookalikes are
+    judged as the plain characters they imitate, and that folded text is what gets posted.
 
     Args:
         reply: The model's `reply` value, possibly malformed.
+        paths: Every tracked file path in the repository. Inline code may name only one of these.
 
     Returns:
-        The NFC-normalized, stripped reply, or None unless it is non-empty, within MAX_REPLY_CHARS, free of invisible characters,
-        at most MAX_ISSUE_REFERENCES `#n` references and everything in REJECT_REPLY, its links all match ALLOWED_LINK, its inline code all matches
-        ALLOWED_CODE, no line is indented as code, and nothing else looks like a domain or file name.
+        The folded, stripped reply, or None unless it is non-empty, within MAX_REPLY_CHARS, free of invisible
+        characters and of letters outside Latin script, free of everything in REJECT_REPLY, at most
+        MAX_ISSUE_REFERENCES issue references, its links all match ALLOWED_LINK, its inline code is a plain
+        identifier or one path in `paths`, no line is indented as code, and nothing else looks like a domain, a
+        file name or a command (COMMAND_SHAPE).
     """
     if not isinstance(reply, str):
         return None
-    text = unicodedata.normalize("NFC", reply).strip()
-    if not text or len(text) > MAX_REPLY_CHARS or _bad_character(text) or REJECT_REPLY.search(text):
+    text = unicodedata.normalize("NFKC", reply).strip()
+    if not text or len(text) > MAX_REPLY_CHARS or _bad_character(text) or _non_latin_letter(text):
         return None
-    if len(ISSUE_REFERENCE.findall(text)) > MAX_ISSUE_REFERENCES:
+    if REJECT_REPLY.search(text) or len(ISSUE_REFERENCE.findall(text)) > MAX_ISSUE_REFERENCES:
         return None
-    if not _links_allowed(text) or not _code_allowed(text) or not _prose_allowed(text):
+    if not _links_allowed(text) or not _code_allowed(text, paths) or not _prose_allowed(text):
         return None
     return text
 
@@ -203,7 +233,15 @@ def _unique(items: list) -> list:
     return list(dict.fromkeys(items))
 
 
-def plan_new_issue(result: dict, *, number: int, is_owner: bool, known_issues: set[int]) -> Actions:
+def plan_new_issue(
+    result: dict,
+    *,
+    number: int,
+    is_owner: bool,
+    known_issues: set[int],
+    paths: frozenset[str] = frozenset(),
+    author_replied: bool = False,
+) -> Actions:
     """Turn the model's answer for a new issue into label changes and at most one comment.
 
     Args:
@@ -211,6 +249,9 @@ def plan_new_issue(result: dict, *, number: int, is_owner: bool, known_issues: s
         number: This issue's number.
         is_owner: The repository owner opened it. Owner issues get topic labels only.
         known_issues: Every issue number in the repository (pull requests excluded).
+        paths: Every tracked file path, for the reply's inline code.
+        author_replied: The issue's author commented while the model was running. The `comment` job has already
+            run by then, so the details they gave count: ask for nothing and wait on the owner.
 
     Returns:
         The changes to make.
@@ -222,11 +263,11 @@ def plan_new_issue(result: dict, *, number: int, is_owner: bool, known_issues: s
         return actions
 
     missing = _unique([key for key in _strings(result.get("missing")) if key in MISSING_ASKS])
-    asking = "bug" in labels and bool(missing)
+    asking = "bug" in labels and bool(missing) and not author_replied
     actions.add_labels.append(WAITING if asking else NEEDS_REPLY)
 
     parts: list[str] = []
-    reply = clean_reply(result.get("reply"))
+    reply = clean_reply(result.get("reply"), paths)
     if reply:
         parts.append(reply)
     elif asking:
@@ -266,7 +307,8 @@ def plan_comment(*, is_owner: bool, is_issue_author: bool, labels: set[str]) -> 
 def plan_closed(*, labels: set[str]) -> Actions:
     """Clear the alert when an issue closes, so `needs reply` lists only open work.
 
-    The comment job skips closed issues, so closing with a comment would otherwise leave the label behind.
+    The comment job skips closed issues (except stale ones), so closing with a comment would otherwise leave the
+    label behind.
 
     Args:
         labels: The issue's current label names.
@@ -302,6 +344,30 @@ def _known_issues(repo: str) -> set[int]:
     return {item["number"] for item in json.loads(out)}
 
 
+def _repo_paths(repo: str) -> frozenset[str]:
+    # Public data. If it can't be read, no inline path is allowed and a reply that has one is dropped.
+    try:
+        out = subprocess.run(
+            ["gh", "api", f"repos/{repo}/git/trees/HEAD?recursive=1", "--jq", ".tree[].path"],
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+    except subprocess.CalledProcessError:
+        return frozenset()
+    return frozenset(out.splitlines())
+
+
+def _author_commented(repo: str, number: int) -> bool:
+    # Read now: the `comment` job may have run while the model did.
+    def gh(*args: str) -> str:
+        return subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
+
+    author = gh(f"repos/{repo}/issues/{number}", "--jq", ".user.login").strip()
+    commenters = gh(f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq", ".[].user.login").split()
+    return author in commenters
+
+
 def _current_labels(repo: str, number: int) -> set[str]:
     # Read now, not from the event: a queued run's payload can predate the run that just moved the labels.
     out = subprocess.run(
@@ -329,7 +395,14 @@ def main(argv: list[str]) -> int:
             result = {}
         if not isinstance(result, dict):
             result = {}
-        actions = plan_new_issue(result, number=number, is_owner=is_owner, known_issues=_known_issues(repo))
+        actions = plan_new_issue(
+            result,
+            number=number,
+            is_owner=is_owner,
+            known_issues=_known_issues(repo),
+            paths=_repo_paths(repo),
+            author_replied=not is_owner and _author_commented(repo, number),
+        )
     elif argv[1] == "closed":
         actions = plan_closed(labels=_current_labels(repo, number))
     else:
