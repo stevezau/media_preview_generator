@@ -164,11 +164,13 @@ def _stage_all(zf: zipfile.ZipFile, staging_dir: str) -> dict[str, str]:
         raise _reject("it has no settings.json, so it isn't a backup from this app.")
     staged: dict[str, str] = {}
     for info in infos:
-        target = os.path.join(staging_dir, info.filename)
+        # The path is built from the allow-list's own string, never the one read from the upload.
+        name = next(allowed for allowed in _ALLOWED_NAMES if allowed == info.filename)
+        target = os.path.join(staging_dir, name)
         _stage_entry(zf, info, target)
-        if info.filename == MARKERS_DB:
+        if name == MARKERS_DB:
             check_markers_db(target)
         else:
-            _check_json(info.filename, target)
-        staged[info.filename] = target
+            _check_json(name, target)
+        staged[name] = target
     return staged

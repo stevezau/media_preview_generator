@@ -2087,11 +2087,13 @@ def restore_backup():
     newest available backup (timestamped or legacy) is restored.
     """
     data = _json_object()
-    name = (data.get("file") or "").strip()
+    requested = (data.get("file") or "").strip()
     backup_filename = (data.get("backup") or "").strip()
 
-    if name not in _BACKUP_FILES:
-        return jsonify({"success": False, "error": f"Refusing to restore unknown file {name!r}"}), 400
+    # The path is built from the managed list's own string, never the one from the request.
+    name = next((managed for managed in _BACKUP_FILES if managed == requested), None)
+    if name is None:
+        return jsonify({"success": False, "error": f"Refusing to restore unknown file {requested!r}"}), 400
 
     from ..settings_manager import get_settings_manager
 
