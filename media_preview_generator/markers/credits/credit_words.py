@@ -61,6 +61,7 @@ EXACT_ROLE_WORDS: tuple[str, ...] = (
     "scenariul", "imaginea", "montaj", "producator", "distributia",
     "sutradara", "penulis skenario", "produser", "pemeran", "penata musik",
 )  # fmt: skip
+_FUZZY_ROLE_WORDS = ROLE_WORDS
 ROLE_WORDS = (*ROLE_WORDS, *EXACT_ROLE_WORDS)
 # Roles in Japanese, Chinese (simplified and traditional) and Korean. These scripts run a role into the name beside
 # it with no space ("脚本金日一士"), so a role matches anywhere in a line. Two characters or more: one ("歌", "音")
@@ -79,7 +80,10 @@ _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-
 # "ESPECIAL" as "ESPEGIAL"); shorter words match exactly, or "cast" would match "cost" and "hair" "hail".
 FUZZY_MIN_LETTERS = 6
 # Roles matched exactly even when long: one edit turns "Camera 2" (a live shot's label) into "kamera".
-EXACT_ONLY: frozenset[str] = frozenset({"kamera", *(word for role in EXACT_ROLE_WORDS for word in role.split())})
+EXACT_ONLY: frozenset[str] = frozenset({"kamera"}) | (
+    {word for role in EXACT_ROLE_WORDS for word in role.split()}
+    - {word for role in _FUZZY_ROLE_WORDS for word in role.split()}
+)
 # A line of more than this many words is a sentence or a merged row, not a role line: its words match exactly only (a
 # Spanish epilogue's "REPORTÓ" is one letter from "reparto").
 FUZZY_LINE_MAX_WORDS = 5
@@ -352,6 +356,8 @@ _TITLE_END = re.compile(r"\s*(?:\((?:19|20)\d\d\)|\{|\[|\s-\s)")
 _SEASON_FOLDER = re.compile(r"(?:season|series|staffel|saison|temporada)\s*\d+|specials", re.IGNORECASE)
 # A title shorter than this, written as letters and digits, is too likely a word on a sign ("UP", "HER").
 TITLE_MIN_CHARS = 4
+# A title's first words read alone (a logo's) are its own only from this many letters on: "LOST." as a caption isn't.
+TITLE_PART_MIN_CHARS = 6
 
 
 def _title_key(text: str) -> str:
@@ -373,6 +379,16 @@ def title_keys_of(title: str | None) -> frozenset[str]:
     least ``TITLE_MIN_CHARS`` long; empty for None."""
     key = _title_key(title or "")
     return frozenset({key}) if len(key) >= TITLE_MIN_CHARS else frozenset()
+
+
+def shows_title_start(lines: Sequence[str], keys: frozenset[str]) -> bool:
+    """Whether a card reads the file's own title, or its first words where a logo leaves the rest unread ("SONS OF" of
+    "Sons of Anarchy"): its words, read together, are one of ``keys`` (at least ``TITLE_MIN_CHARS`` letters) or begin one (at least
+    ``TITLE_PART_MIN_CHARS``)."""
+    key = _title_key(" ".join(lines))
+    if key in keys:
+        return len(key) >= TITLE_MIN_CHARS
+    return len(key) >= TITLE_PART_MIN_CHARS and any(title.startswith(key) for title in keys)
 
 
 def shows_title(lines: Sequence[str], keys: frozenset[str]) -> bool:

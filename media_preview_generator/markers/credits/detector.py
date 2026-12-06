@@ -142,6 +142,9 @@ ROLL_LEAD_S = 5.0
 # textured background), which the larger read sees. A mid-credits scene shows no text on a read, so it stays a gap.
 BRIDGE_STEP_S = 12.0
 BRIDGE_MAX_READS = 24
+# How far back a credits start looks for the file's own title card (:func:`_from_own_title`): 12 s.
+TITLE_BEFORE_STEP_S = 1.5
+TITLE_BEFORE_READS = 8
 # A server's credits section the reader's sections don't cover is read at this many frames, spread across it, and kept
 # when their words prove it (:func:`_proven_server_sections`); every read shares one time limit.
 SERVER_SECTION_READS = 5
@@ -419,8 +422,12 @@ def find_credits(
                               read_text=read_text, show=show, earliest_start_s=earliest_start_s,
                               titles=titles)  # fmt: skip
 
+    # Right before its credits, a show's logo card is the ending's as much as a film's title card is.
+    own_titles = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
+
     def finish(found: CreditsTextResult) -> CreditsTextResult:
-        return _read_on(path, check(found), decode=decode, read_text=read_text, show=show, picture_end=picture_end)
+        return _read_on(path, check(found), decode=decode, read_text=read_text, show=show, picture_end=picture_end,
+                        titles=own_titles)  # fmt: skip
 
     if found.start_s is None:
         return finish(found)
@@ -457,9 +464,11 @@ def _read_on(
     read_text: Callable[[np.ndarray], list[list[str]]],
     show: Callable[[str], None],
     picture_end: float,
+    titles: frozenset[str] = frozenset(),
 ) -> CreditsTextResult:
     """``found`` with its sections going on while the frames after them read as credit cards (:func:`_extended`), once
-    the servers' sections have joined them: a server's section the answer's own runs into keeps its end. The reads share
+    the servers' sections have joined them: a server's section the answer's own runs into keeps its end. Its start then
+    takes in the file's own title card right before it (:func:`_from_own_title`). The reads share
     ``SECTIONS_TIMEOUT_S``; a read that fails the way the sections' reading may keeps ``found`` as it was."""
     if not found.sections:
         return found
@@ -481,6 +490,12 @@ def _read_on(
 
     try:
         sections = _extended(list(found.sections), read, picture_end=picture_end, name=name)
+        titled_s = None
+        if found.start_s is not None:
+            titled = _from_own_title(sections, found.start_s, read, titles)
+            if titled != sections:
+                titled_s = min(s.start_s for s in titled if s not in sections)
+            sections = titled
     except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
         raise
     except frames.FrameDecodeError as exc:
@@ -493,7 +508,33 @@ def _read_on(
                if found.start_s is not None and old.start_s <= found.start_s and not _ends_before(old.end_s, found.start_s)]  # fmt: skip
     if not holding:
         return dataclasses.replace(found, sections=tuple(sections))
-    return dataclasses.replace(found, end_s=holding[0].end_s, sections=tuple(sections))
+    start_s = found.start_s if titled_s is None else titled_s
+    return dataclasses.replace(found, start_s=start_s, end_s=holding[0].end_s, sections=tuple(sections))
+
+
+def _from_own_title(
+    sections: list[Section], start_s: float, read: Callable[[float], list[str]], titles: frozenset[str]
+) -> list[Section]:
+    """``sections`` with the one starting at ``start_s`` starting at the file's own title card when that card shows
+    right before it, with only frames without words between (Sons of Anarchy: its logo, black, then the cast). Read
+    every ``TITLE_BEFORE_STEP_S`` back for ``TITLE_BEFORE_READS`` reads, after any section before it, stopping at a frame
+    with other words; the earliest frame showing the title (:func:`credit_words.shows_title_start`) is the start."""
+    if not titles:
+        return sections
+    floor_s = max((s.end_s for s in sections if s.end_s is not None and s.end_s <= start_s), default=0.0)
+    title_s = None
+    for k in range(1, TITLE_BEFORE_READS + 1):
+        at_s = start_s - TITLE_BEFORE_STEP_S * k
+        if at_s <= floor_s:
+            break
+        lines = read(at_s)
+        if credit_words.shows_title_start(lines, titles):
+            title_s = at_s
+        elif lines:
+            break
+    if title_s is None:
+        return sections
+    return [Section(title_s, s.end_s, s.words) if s.start_s == start_s else s for s in sections]
 
 
 def _with_server_sections(
@@ -730,16 +771,16 @@ def _cast_cards(picks: Sequence[float], read: Callable[[float], list[str]]) -> i
     return len({frozenset(lines) for at_s in picks if credit_words.is_cast_list(lines := read(at_s))})
 
 
-# Roles that make a card the ending's legal text, credits however its sentences read ("This motion picture was created
-# by ... for purposes of copyright law", "All Rights Reserved").
-LEGAL_ROLES = frozenset({"copyright", "all rights reserved"})
+# Words of the ending's legal text ("This motion picture was created by ... for purposes of copyright law", "All Rights
+# Reserved"): a card holding two of them is credits however its sentences read. One alone is a story's word too.
+LEGAL_MARKERS = ("copyright", "rights reserved", "motion picture", "for purposes of", "©")
 
 
 def _is_card(lines: list[str]) -> bool:
     return (
         cards.card_kind(lines) is cards.CardKind.CREDIT
         or cards.is_billing(lines)
-        or not LEGAL_ROLES.isdisjoint(credit_words.roles_in(lines))
+        or sum(marker in " ".join(lines).lower() for marker in LEGAL_MARKERS) >= 2
     )
 
 
@@ -836,8 +877,8 @@ def _the_roll(path: str, read: Callable[..., CreditsTextResult], *, after_end: b
     ``after_end`` a 320x180 answer is kept as it is, its end or not (the 640x360 reading looks for a roll after it)."""
     seen: list[rule_j.Row] = []
     found = read(scale=1, seen=(), decoded=seen)
-    # An answer from a short run at the file's end still has the larger reading look: One Piece's roll, missed at
-    # 320x180, is found at 640x360 before a 13 s card that ends the episode.
+    # An answer from a short run at the file's end still has the larger reading look: it may be a card after a roll the
+    # 320x180 reading missed (an anime's next-episode card, say), which the 640x360 reading finds.
     short = found.start_s is not None and rule_j.short_end_run_only(found.key_rows)
     if not found.key_rows or (found.start_s is not None and not short and (found.end_s is None or not after_end)):
         return found

@@ -345,3 +345,19 @@ def test_a_crew_card_in_lower_case_with_a_jr_is_a_credit() -> None:
 
 def test_a_sentence_still_ends_in_a_full_stop() -> None:
     assert cards.is_prose(["He was released in 1994 and", "returned to his family in Ohio."])
+
+
+@pytest.mark.parametrize(("lines", "shown"), [(["SONS OF"], True), (["SONS OF ANARCHY"], True), (["SON"], False),
+                                              (["ANARCHY"], False), (["SONS OF ANARCHY 2"], False)])  # fmt: skip
+def test_a_card_shows_the_titles_start(lines: list[str], shown: bool) -> None:
+    assert credit_words.shows_title_start(lines, frozenset({"sonsofanarchy"})) is shown
+
+
+def test_a_misread_english_director_is_still_a_role() -> None:
+    # "dubbing director" is matched exactly; the English "director" keeps its one-letter tolerance.
+    assert credit_words.roles_in(["DIRECTCR", "Jane Doe"])
+
+
+def test_a_short_caption_is_no_part_of_a_longer_title() -> None:
+    assert not credit_words.shows_title_start(["LOST."], frozenset({"lostcity"}))
+    assert credit_words.shows_title_start(["LOST"], frozenset({"lost"}))

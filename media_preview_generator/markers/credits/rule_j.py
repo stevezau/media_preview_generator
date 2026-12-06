@@ -171,7 +171,7 @@ class RuleParams:
         gap_s: Credit frames join a run across gaps up to this long.
         run_s: The shortest run kept.
         end_run_s: The shortest run kept when no run lasts ``run_s`` and it runs on to the end of the rows (no more
-            than ``gap_s`` before the last one): an episode's roll squeezed into its last seconds (Teen Wolf's 13 s)
+            than ``gap_s`` before the last one): an episode's roll squeezed into its last seconds (13 s, say)
             has no time to last ``run_s``, and the file's end, not a scene, is what cut it short.
     """
 
@@ -386,7 +386,7 @@ def credit_runs(rows: Sequence[Row], params: RuleParams = RULE_J) -> list[tuple[
     if long or not runs:
         return long
     # With no run long enough, a short one the file's end cut short is the roll; with one, the short run after it is a
-    # card of the ending's own (One Piece's 13 s next-episode card after its roll), never the roll.
+    # card of the ending's own (a next-episode card after the roll), never the roll.
     end_s = max(row[0] for row in rows)
     first, last = runs[-1]
     to_the_end = end_s - rows[last][0] <= params.gap_s

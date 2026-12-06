@@ -3259,3 +3259,35 @@ def test_an_epilogue_sentence_still_bridges_nothing() -> None:
     epilogue = ["He was released in 1994 and returned to his family in Ohio."]
     sections = [detector.Section(100.0, 200.0), detector.Section(230.0, None)]
     assert detector._bridged(sections, lambda at_s: epilogue, "f") == sections
+
+
+def test_a_shows_logo_right_before_its_credits_starts_them() -> None:
+    # Sons of Anarchy: "SONS OF" from 3121 s to 3125 s, black, then the cast at 3127.5 s.
+    def read(at_s: float) -> list[str]:
+        return ["SONS OF"] if 3121.0 <= at_s <= 3125.5 else []
+
+    sections = [detector.Section(3127.5, None)]
+    out = detector._from_own_title(sections, 3127.5, read, frozenset({"sonsofanarchy"}))
+    assert out == [detector.Section(3121.5, None)]
+
+
+def test_other_words_before_the_credits_stop_the_look_for_the_title() -> None:
+    def read(at_s: float) -> list[str]:
+        return ["We'll be back tomorrow."] if at_s > 3123.0 else ["SONS OF ANARCHY"]
+
+    sections = [detector.Section(3127.5, None)]
+    assert detector._from_own_title(sections, 3127.5, read, frozenset({"sonsofanarchy"})) == sections
+
+
+def test_no_title_before_the_credits_leaves_them() -> None:
+    sections = [detector.Section(100.0, None)]
+    assert detector._from_own_title(sections, 100.0, lambda at_s: [], frozenset({"sonsofanarchy"})) == sections
+
+
+def test_one_legal_word_in_an_epilogue_sentence_is_no_card() -> None:
+    assert not detector._is_card(["He sold the motion picture rights in 1994 and never wrote another word again."])
+
+
+def test_an_earlier_servers_section_does_not_move_the_start_on_reading_on() -> None:
+    sections = [detector.Section(100.0, None)]
+    assert detector._from_own_title(sections, 100.0, lambda at_s: ["Some caption"], frozenset({"title"})) == sections
