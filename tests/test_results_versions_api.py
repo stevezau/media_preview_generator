@@ -285,3 +285,15 @@ def test_results_versions_is_not_writable_through_save_settings(world, auth_head
     )
 
     assert get_settings_manager().get("results_versions") == before
+
+
+def test_redo_that_cannot_start_a_job_leaves_the_offer_pending(world, monkeypatch):
+    def refuse(key, title):
+        raise RuntimeError("couldn't create the job")
+
+    monkeypatch.setattr(actions, "_start_job", refuse)
+
+    with pytest.raises(RuntimeError):
+        actions.redo("previews")
+
+    assert state.read_state()["previews"].offer == "pending"

@@ -85,8 +85,8 @@ def redo(key: str) -> list[str]:
         existing = _live_redo_job_id(key)
         if existing:
             return [existing]
-        state.set_offer(key, "redo")
         job_id = _start_job(key, f"Redo older {feature.label.lower()}")
+        state.set_offer(key, "redo")
         manager = get_job_manager()
         manager.merge_job_config(job_id, {REDO_MARKER: key})
         job = manager.get_job(job_id)
