@@ -34,7 +34,7 @@ dependencies = [
     "python-dotenv>=1.2.2,<2",
     "plexapi==4.17.1",
     "loguru==0.7.3",
-    "rich>=13.9,<14",
+    "rich>=13.9,<16",
     "pymediainfo==7.0.1",
     "flask>=3.0.0,<4",
     "markupsafe>=2.1",  # imported directly by web/notifications.py
