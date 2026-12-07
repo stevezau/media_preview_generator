@@ -99,12 +99,13 @@ def get_latest_github_release() -> str | None:
         logger.debug("Version check failed - no internet connection")
         return None
     except requests.exceptions.HTTPError as e:
-        if e.response.status_code == 404:
+        status = e.response.status_code if e.response is not None else None
+        if status == 404:
             logger.debug("Repository or releases not found on GitHub")
-        elif e.response.status_code == 429:
+        elif status == 429:
             logger.debug("GitHub API rate limit exceeded")
         else:
-            logger.debug("GitHub API error: {}", e.response.status_code)
+            logger.debug("GitHub API error: {}", status)
         return None
     except requests.exceptions.RequestException as e:
         logger.debug("Version check request failed: {}", e)
