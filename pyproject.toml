@@ -44,7 +44,7 @@ dependencies = [
     "flask-cors>=6.0.0,<7",  # 6.0.0 patches CVE-2024-6866 (case-insensitive path match)
     "flask-limiter>=3.5.0,<4",
     "apscheduler>=3.10.0,<4",
-    "gunicorn>=22.0.0,<28",
+    "gunicorn>=25.1.0,<28",  # 25.1 added --no-control-socket (wrapper.sh)
     # Serves a node (MODE=node, nodes/server/wsgi.py): it reads each request whole before a thread takes it.
     "waitress==3.0.2",
     "sqlalchemy>=2.0.0,<3",
