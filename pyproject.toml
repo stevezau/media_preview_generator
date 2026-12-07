@@ -34,7 +34,7 @@ dependencies = [
     "python-dotenv>=1.2.2,<2",
     "plexapi==4.18.3",
     "loguru==0.8.0",
-    "rich>=13.9,<14",
+    "rich>=13.9,<16",
     "pymediainfo==7.0.1",
     "flask>=3.0.0,<4",
     "markupsafe>=2.1",  # imported directly by web/notifications.py
@@ -42,9 +42,9 @@ dependencies = [
     "flask-wtf>=1.2.0,<2",
     "flask-socketio>=5.3.0,<6",
     "flask-cors>=6.0.0,<7",  # 6.0.0 patches CVE-2024-6866 (case-insensitive path match)
-    "flask-limiter>=3.5.0,<4",
+    "flask-limiter>=3.5.0,<5",
     "apscheduler>=3.10.0,<4",
-    "gunicorn>=22.0.0,<24",
+    "gunicorn>=25.1.0,<28",  # 25.1 added --no-control-socket (wrapper.sh)
     # Serves a node (MODE=node, nodes/server/wsgi.py): it reads each request whole before a thread takes it.
     "waitress==3.0.2",
     "sqlalchemy>=2.0.0,<3",
