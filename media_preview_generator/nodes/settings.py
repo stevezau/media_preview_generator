@@ -54,7 +54,7 @@ def _sendable_host(url: str) -> bool:
     try:
         prepared = requests.PreparedRequest()
         prepared.prepare_url(url, None)
-        host = urllib3.util.parse_url(prepared.url).host or ""
+        host = urllib3.util.parse_url(prepared.url or "").host or ""
     except (requests.RequestException, urllib3.exceptions.HTTPError, ValueError, UnicodeError):
         return False
     if host.startswith("["):

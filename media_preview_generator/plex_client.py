@@ -42,7 +42,7 @@ class _PlexSession(requests.Session):
 
     def merge_environment_settings(
         self,
-        url: str | None,
+        url: str,
         proxies: dict | None,
         stream: bool | None,
         verify: bool | str | None,
