@@ -48,6 +48,7 @@ def _worker(group: dict, number: int, *, busy: bool, kind: str = "previews", mem
     member_row = group["members"][member]
     return {
         "worker_id": number,
+        "slot_number": number,
         "worker_type": "CPU" if member_row["resource"] == "cpu" else "GPU",
         "worker_name": f"{group['name']} {number}",
         "group_id": group["id"],
@@ -379,6 +380,13 @@ class TestInteractions:
         authed_page.evaluate("w => window.updateWorkerStatuses(w)", workers)
         expect(authed_page.locator(ROWS)).to_have_count(1)
         expect(authed_page.locator("[data-group-idle='cpu:m1']")).to_contain_text("4 workers idle")
+
+    def test_a_recreated_group_shows_slot_numbers_not_worker_ids(self, authed_page: Page, app_url: str) -> None:
+        cpu = _group("cpu", "CPU workers", 3)
+        workers = [{**_worker(cpu, slot, busy=slot == 1), "worker_id": slot + 6} for slot in (1, 2, 3)]
+        _open(authed_page, app_url, [cpu], workers)
+        expect(authed_page.locator('[data-worker-key="CPU_7"] [data-worker-id]')).to_have_text("#1")
+        expect(authed_page.locator("[data-group-idle='cpu:m1'] .wg-idle-n")).to_have_text(["#2", "#3"])
 
 
 @pytest.mark.e2e

@@ -61,9 +61,9 @@ class TestWorkersPanelInPlaceUpdate:
 
                 // First render: 2 workers (one GPU, one CPU).
                 const initial = [
-                    {worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0',
+                    {worker_id: 'gpu-0', slot_number: 1, worker_type: 'GPU', worker_name: 'GPU 0',
                      status: 'idle', progress_percent: 0},
-                    {worker_id: 'cpu-0', worker_type: 'CPU', worker_name: 'CPU 0',
+                    {worker_id: 'cpu-0', slot_number: 1, worker_type: 'CPU', worker_name: 'CPU 0',
                      status: 'idle', progress_percent: 0},
                 ];
                 window.updateWorkerStatuses(initial);
@@ -79,10 +79,10 @@ class TestWorkersPanelInPlaceUpdate:
                 // In-place update should patch text/class only — sentinel
                 // attributes on the existing cards must survive.
                 const updated = [
-                    {worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0',
+                    {worker_id: 'gpu-0', slot_number: 1, worker_type: 'GPU', worker_name: 'GPU 0',
                      status: 'processing', progress_percent: 42, current_title: 'Test',
                      ffmpeg_started: true, speed: '5.2x'},
-                    {worker_id: 'cpu-0', worker_type: 'CPU', worker_name: 'CPU 0',
+                    {worker_id: 'cpu-0', slot_number: 1, worker_type: 'CPU', worker_name: 'CPU 0',
                      status: 'processing', progress_percent: 88, current_title: 'Test 2',
                      ffmpeg_started: true, speed: '1.1x'},
                 ];

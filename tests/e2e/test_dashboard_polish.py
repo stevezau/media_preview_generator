@@ -111,6 +111,7 @@ def test_worker_identity_and_open_file_survive_progress_and_status_updates(
     workers = [
         {
             "worker_id": 42,
+            "slot_number": 1,
             "worker_type": "GPU",
             "worker_name": "GPU Worker 1 (Archive rendering device)",
             "status": "processing",
@@ -126,6 +127,7 @@ def test_worker_identity_and_open_file_survive_progress_and_status_updates(
         },
         {
             "worker_id": 5,
+            "slot_number": 3,
             "worker_type": "CPU",
             "worker_name": "CPU Worker 1",
             "status": "processing",
@@ -143,8 +145,9 @@ def test_worker_identity_and_open_file_survive_progress_and_status_updates(
     page.goto(app_url + "/")
     preview = page.locator('[data-worker-key="GPU_42"]')
     loudness = page.locator('[data-worker-key="CPU_5"]')
-    expect(preview.get_by_text("#42", exact=True)).to_have_attribute("aria-label", "Worker ID 42")
-    expect(loudness.get_by_text("#5", exact=True)).to_have_attribute("aria-label", "Worker ID 5")
+    # The slot's number within its group member, not the pool's worker_id, which never resets.
+    expect(preview.get_by_text("#1", exact=True)).to_have_attribute("aria-label", "Worker 1")
+    expect(loudness.get_by_text("#3", exact=True)).to_have_attribute("aria-label", "Worker 3")
     expect(preview.locator("[data-current-job]")).to_contain_text("Movies")
     expect(preview.locator("[data-current-job]")).to_contain_text("Previews")
     expect(preview.locator("[data-worker-job]")).to_have_attribute("data-job-id", "preview-job")
@@ -174,7 +177,7 @@ def test_worker_identity_and_open_file_survive_progress_and_status_updates(
     workers[0].update(status="idle", paused=False, retiring=False, job_id=None)
     page.evaluate("workers => updateWorkerStatuses(workers)", workers)
     expect(preview).to_be_hidden()
-    expect(page.locator("[data-group-idle]").get_by_text("#42", exact=True)).to_be_visible()
+    expect(page.locator("[data-group-idle]").get_by_text("#1", exact=True)).to_be_visible()
 
 
 @pytest.mark.e2e
@@ -202,6 +205,7 @@ def test_hidden_occupied_group_remains_discoverable_and_keeps_paused_state(authe
     ]
     worker = {
         "worker_id": 9,
+        "slot_number": 1,
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_id": "group-7",

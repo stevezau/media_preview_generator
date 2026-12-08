@@ -389,6 +389,8 @@ class WorkerStatus:
     """Status information for a single worker."""
 
     worker_id: int = 0
+    #: 1..N within the worker's group member; what the dashboard shows as #N.
+    slot_number: int = 0
     worker_type: str = "CPU"  # "GPU" or "CPU"
     worker_name: str = "CPU Worker"
     group_id: str | None = None

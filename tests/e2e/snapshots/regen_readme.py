@@ -309,6 +309,7 @@ def _fake_node_worker(worker_id: int, idle_entry: dict) -> dict:
     return {
         **idle_entry,
         "worker_id": worker_id,
+        "slot_number": 1,
         "worker_type": "GPU",
         "worker_name": f"{FAKE_NODE_ID} · GPU Worker 1 ({FAKE_NODE_GPU['name']})",
         "group_id": "node-gpu-group",
@@ -372,6 +373,7 @@ def _fake_worker_statuses() -> list[dict]:
             workers.append(
                 {
                     "worker_id": worker_id,
+                    "slot_number": index + 1,
                     "worker_type": member["resource"].upper(),
                     "worker_name": f"{device_name} {index + 1}",
                     "group_id": group["id"],

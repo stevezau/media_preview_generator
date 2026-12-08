@@ -1095,6 +1095,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         worker_eta = _format_eta(float(remaining_time))
                     status = WorkerStatus(
                         worker_id=worker_data["worker_id"],
+                        slot_number=worker_data.get("slot_number", 0),
                         worker_type=worker_data["worker_type"],
                         worker_name=worker_data["worker_name"],
                         status=worker_data["status"],

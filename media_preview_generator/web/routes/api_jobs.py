@@ -2119,6 +2119,7 @@ def _build_idle_workers_from_config():
                 entry = {
                     **idle_entry,
                     "worker_id": worker_id,
+                    "slot_number": index + 1,
                     "worker_type": policy["resource"].upper(),
                     "worker_name": f"{policy['name']} {index + 1}",
                     "group_id": policy["group_id"],
@@ -2166,6 +2167,7 @@ def _build_idle_workers_from_config():
             statuses.append(
                 {
                     "worker_id": worker_id,
+                    "slot_number": gpu_seq,
                     "worker_type": "GPU",
                     "worker_name": gpu_worker_label(gpu_seq, device_label),
                     **idle_entry,
@@ -2178,6 +2180,7 @@ def _build_idle_workers_from_config():
         statuses.append(
             {
                 "worker_id": worker_id,
+                "slot_number": cpu_seq,
                 "worker_type": "CPU",
                 "worker_name": cpu_worker_label(cpu_seq),
                 **idle_entry,

@@ -303,6 +303,7 @@ def test_group_refresh_preserves_worker_nodes_and_per_job_pause_occupancy(
     # Keep the API worker snapshot consistent with the occupancy and per-job pause.
     worker = {
         "worker_id": "CPU-1",
+        "slot_number": 1,
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_id": "cpu-night",
@@ -513,6 +514,7 @@ def test_worker_card_names_group_and_retiring_phase(authed_page: Page, app_url: 
     mock_dashboard_defaults(authed_page)
     worker = {
         "worker_id": "CPU-1",
+        "slot_number": 1,
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_name": "Overnight loudness",
@@ -732,6 +734,7 @@ def test_live_loudness_worker_shows_audio_activity_until_ffmpeg_reports_real_pro
     mock_dashboard_defaults(authed_page)
     worker = {
         "worker_id": "CPU-audio",
+        "slot_number": 1,
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_name": "CPU loudness",

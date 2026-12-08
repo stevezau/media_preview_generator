@@ -1065,6 +1065,7 @@ def worker_cards(jm) -> Callable[[list], None]:
                 key,
                 WorkerStatus(
                     worker_id=w["worker_id"],
+                    slot_number=w.get("slot_number", 0),
                     worker_type=w["worker_type"],
                     worker_name=w["worker_name"],
                     group_id=w.get("group_id"),

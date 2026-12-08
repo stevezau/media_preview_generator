@@ -3269,9 +3269,9 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     metrics.hidden = !isProcessing;
     card.dataset.paused = String(!!paused);
     const workerId = col.querySelector('[data-worker-id]');
-    workerId.textContent = `#${worker.worker_id}`;
-    workerId.setAttribute('aria-label', `Worker ID ${worker.worker_id}`);
-    workerId.title = `Worker ID ${worker.worker_id}`;
+    workerId.textContent = `#${worker.slot_number}`;
+    workerId.setAttribute('aria-label', `Worker ${worker.slot_number}`);
+    workerId.title = `Worker ${worker.slot_number}`;
     const library = col.querySelector('[data-library]');
     library.textContent = isProcessing ? worker.library_name || '' : '';
     const kind = col.querySelector('[data-worker-kind]');
