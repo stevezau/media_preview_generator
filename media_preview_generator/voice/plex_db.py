@@ -23,7 +23,7 @@ from typing import Any, NamedTuple
 
 from loguru import logger
 
-from ..loudness.plex_db import SourceChangedError, SourceFingerprint
+from ..loudness.plex_db import AUDIO, UPDATE_OF, SourceChangedError, SourceFingerprint
 from ..markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from ..markers.publishers.plex_db import (
     NEWER_PLEX_HINT,
@@ -47,10 +47,8 @@ ERROR_FIELD = "pv:vadErrorCount"
 OFFSET_PREFIX = "at:autoOffset"
 # Plex's owner account: whose audio language and selected track decide which track is analysed.
 OWNER_ACCOUNT = 1
-AUDIO = 2
 SUBTITLE = 3
 CANCELLED = "Voice activity cancelled before publication"
-NOT_ANALYSED = {10: "music has no subtitles", 12: "trailers and other extras aren't analyzed"}
 # How long a write waits for ``blobs.db``'s write lock while it holds the library's.
 BLOB_LOCK_WAIT_S = 2.0
 
@@ -66,8 +64,6 @@ _REQUIRED_COLUMNS = {
 }
 _BLOBS_COLUMNS = {"id", "blob", "linked_type", "linked_id", "linked_guid", "created_at", "blob_type"}
 _BLOBS_UNIQUE = ["linked_type", "linked_id", "blob_type"]
-# A trigger that could fire on the part write: any UPDATE trigger except ``UPDATE OF <columns without extra_data>``.
-_UPDATE_OF = re.compile(r"\bUPDATE\b(?:\s+OF\s+(.+?))?\s+ON\b", re.IGNORECASE | re.DOTALL)
 _BLOB_COLUMNS = "id, blob, linked_type, linked_id, linked_guid, created_at, blob_type"
 
 
@@ -248,7 +244,7 @@ def check_schema(conn: sqlite3.Connection) -> None:
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='trigger' AND tbl_name='media_stream_settings'").fetchone():
         raise _refusal("it has a trigger on media_stream_settings")
     for (sql,) in conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='media_parts'"):
-        update = _UPDATE_OF.search(sql or "")
+        update = UPDATE_OF.search(sql or "")
         if update and (update.group(1) is None or "extra_data" in update.group(1).lower()):
             raise _refusal("it has a trigger on media_parts' extra_data")
 
@@ -494,7 +490,8 @@ def _already_done(current: VoicePart, existing: tuple | None, replace_own: str |
     if mark_newer(current.mark):
         raise _refusal("its voice activity mark is a newer version than this app writes")
     if mark_done(current.mark) and existing is not None:
-        return replace_own is None or hashlib.sha256(existing[1]).hexdigest() != replace_own
+        # A sha256 is never "", so a "" replace_own already fails the compare; this keeps it a deliberate second guard.
+        return not replace_own or hashlib.sha256(existing[1]).hexdigest() != replace_own
     return False
 
 

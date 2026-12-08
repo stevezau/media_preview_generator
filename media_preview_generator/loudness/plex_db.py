@@ -57,7 +57,7 @@ _REQUIRED_COLUMNS = {
 }
 # A trigger that could fire on the item write: any UPDATE trigger except ``UPDATE OF <columns without extra_data>``
 # (Plex 1.43's title search triggers are ``UPDATE OF title, title_sort, original_title``).
-_UPDATE_OF = re.compile(r"\bUPDATE\b(?:\s+OF\s+(.+?))?\s+ON\b", re.IGNORECASE | re.DOTALL)
+UPDATE_OF = re.compile(r"\bUPDATE\b(?:\s+OF\s+(.+?))?\s+ON\b", re.IGNORECASE | re.DOTALL)
 _log_lock = threading.Lock()
 MEASUREMENT_FIELDS = frozenset({"ln:loudness", "ln:peak", "ln:lra", "ln:threshold", "ln:gainOffset"})
 
@@ -181,7 +181,7 @@ def check_schema(conn: sqlite3.Connection) -> None:
             state=Capability.UNSUPPORTED_SCHEMA,
         )
     for (sql,) in conn.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND tbl_name='metadata_items'"):
-        update = _UPDATE_OF.search(sql or "")
+        update = UPDATE_OF.search(sql or "")
         if update and (update.group(1) is None or "extra_data" in update.group(1).lower()):
             raise PublishError(
                 "Plex database has a trigger on metadata_items' extra_data, unlike the tested version; not writing "

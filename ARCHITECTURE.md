@@ -68,6 +68,7 @@ Inside `media_preview_generator/`:
   publisher per server (`publishers/`).
 - `loudness/`, `library_health/`, `inspector/`, `search/`: loudness analysis, the Library Health checks, the
   Inspector page's per-file status, and library search.
+- `audio_jobs/`: the Plex audio-job runner that loudness and voice activity share.
 - `nodes/`: the app's side of remote nodes (`registry.py`, `client.py`, `executor.py`).
 - `plex_client.py` (Plex API with `retry_plex_call`), `bif_reader.py` (BIF parsing for the web viewer),
   `utils.py` (`sanitize_path`, `is_docker_environment`), `worker_groups.py`, `version_check.py`.

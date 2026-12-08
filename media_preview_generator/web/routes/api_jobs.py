@@ -1844,7 +1844,7 @@ def get_job_file_results(job_id: str) -> Any:
     per_page = min(500, max(1, request.args.get("per_page", 100, type=int)))
 
     if request.args.get("view") == "requested":
-        from ...loudness.inputs import read_file_paths
+        from ...audio_jobs.inputs import read_file_paths
 
         try:
             paths = (job.config or {}).get("webhook_paths") or read_file_paths(job_manager.config_dir, job.config or {})

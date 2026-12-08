@@ -103,7 +103,7 @@ Health how many files are missing it. The owner's bar: the app's results must be
 
 ## Decisions
 
-- Job kind `voice`, CPU workers, built like `loudness` (`loudness/job.py`, `loudness/guard.py`, `loudness/plex_db.py`).
+- Job kind `voice`, CPU workers, built like `loudness` (`audio_jobs/runner.py`, `loudness/guard.py`, `loudness/plex_db.py`).
 - Writes go through the existing local Plex database and Plex database node paths; the node gains capability
   `voice_v1` and a version bump.
 - Plex only. Default off, per server and per library like loudness.
@@ -112,3 +112,100 @@ Health how many files are missing it. The owner's bar: the app's results must be
 - Track: owner account's explicitly selected audio stream for the part if set (unverified, no such part on the test server), else
   the language rule above.
 - Model shipped in the image from the upstream v4.0 URL, pinned by sha256 like the credits OCR models.
+
+## Built after the first release of the design
+
+Each section points at the code on `dev`. Work still in an open pull request says so.
+
+### Plex's own voice job (Setup Health, #531)
+
+Plex's own detection keeps running next to this app and replaces this app's data. Measured live: Plex replaced this
+app's voice data for newly added files 30 s to 6 min after the app wrote it. 16 files were replaced that way before
+Plex's job was set to Never, and none in the 24 h after. So the owner decided Setup Health may turn Plex's job off
+(an earlier version of this design left that out of scope).
+
+- `servers/voice_readiness.py` builds the Plex voice activity section: four checks (databases and node, libraries,
+  CPU workers, model) and, when `/:/prefs` is readable, the row for Plex's `GenerateVADBehavior`.
+- `servers/plex_native_job_row.py` is the row's shape, shared with loudness. Fix actions: `set_plex_voice_never` (Plex's
+  server-wide setting to Never, route `set_plex_voice_activity_never` in `web/routes/api_servers.py`) when no other
+  library needs Plex's job, else `set_plex_voice_library_off` (the per-library `enableVoiceActivityGeneration` in this
+  app's libraries only, route `set_plex_voice_library_activity_off`). Both ask for confirmation and are never
+  part of a bulk fix. The fix shows only when voice activity can be stored, a library is chosen and a CPU worker group
+  takes the job.
+
+### Library Health "unavailable"
+
+`library_health/plex.py` reads the set of parts with a voice blob once per server (`_read_voice_blobs`). When that
+read fails (the database or node can't be read), the Voice cell is `CellState.UNAVAILABLE` with the reason, not 0 done.
+`library_health.js` shows the reason in place of the counts. A part counts as done only with both the blob and the
+current version mark (`_voice_done`).
+
+### Dashboard speed and time left (#535)
+
+`voice/job.py` `_progress` keeps the last 10 s of (wall clock, audio seconds) readings (`SPEED_WINDOW_S`). Speed is
+the audio covered over that window, and needs a span of at least 2 s (`SPEED_MIN_SPAN_S`), else it is 0. The
+time left is the unanalysed audio divided by the speed. After a pause the speed recovers within one window. The
+backend sends `0.0x` for "not measured yet"; `app.js` shows that as a dash.
+
+### Results versions: `voice.db`
+
+`voice/written.py` records each blob this app writes with `registry.VOICE_VERSION` and its sha256, in
+`<CONFIG_DIR>/voice.db`. Only a recorded part can be older. A `redo_older` job replaces a blob only while Plex still
+holds the recorded sha256 (`plex_db.write_part(replace_own=...)`), so Plex's own data is never overwritten. A clean
+redo ends with `forget_older`.
+
+On `dev` the key is Plex's part hash alone, so two servers holding the same file share a record. PR #540
+re-keys it per `(server_id, part_hash)` in a new table,
+`written_by_server`. Old `written_parts` rows are copied once as server `""` (unattributed, since nothing says which
+server wrote them) and the old table stays for a rolled-back release. A server looks up its own record, then `""`.
+Forgetting acts on one server's rows only; `forget_older` and `count_older` cover every row. After that change,
+update this section.
+
+### Helper subprocess, pause and the death signal (#533, #534)
+
+`voice/analyze.py` runs `voice/helper.py` as its own process (`python -m ...voice.helper`) so ONNX Runtime never
+loads in the web app. The helper starts FFmpeg, feeds 8 kHz audio to the model and prints one JSON line of bits.
+Exit 2 is an FFmpeg failure or audio much shorter than the file's listed length (a truncated file); exit 3 is a
+model problem. Timeout is three times the file's length, between 10 min and 4 h; paused time doesn't count.
+
+- Pause (#533): `analyze._run_helper` holds new starts during a pause and, for a running one, stops the helper's
+  session with SIGSTOP through `markers/freeze.py` (`Freeze.hold`), then continues it on resume. Cancel and timeout
+  kill the whole session, so FFmpeg goes too.
+- Death signal (#534): `utils.dies_with_caller` starts the helper, and `utils.dies_with_parent` starts the helper's
+  FFmpeg, behind `setpriv --pdeathsig KILL`. A web worker that gunicorn restarts no longer leaves a frozen FFmpeg
+  behind. The signal fires when the starting thread ends, so it is used only for children that thread waits for.
+
+### Node operation `voice.analyze`
+
+`media_preview_generator/nodes/server/ops.py` `voice_analyze`, op `voice.analyze` (`OP_VOICE_ANALYZE`), runs `analyze.run` with the node's own FFmpeg on one track and returns the bits.
+A job on a remote worker analyses on the node (`voice_run` in `nodes/remote_ops.py`); the Plex database writes stay on the app side.
+
+### Retry and "Retried because"
+
+Voice shares loudness's runner (`audio_jobs/runner.py`), so a file that can't be done yet (a server hasn't indexed
+it as it is now, or the file wasn't found and missing-file retry is on) is retried in a hidden attempt under the
+global retry settings. The attempt's `retry_reason` (`_retry_reason` in `audio_jobs/runner.py`) counts
+`pending_by_server` (files per server they waited on) and `stale_paths` (retried files with no server named as
+waiting, which in practice are files not found) and feeds the job dialog's "Retried N× because
+..." line (`job_modal.js`).
+
+### Fallback to another audio track (departs from Plex)
+
+Plex analyses one track and, if it fails, the file fails for good. This app tries the next track when FFmpeg has no
+decoder for the chosen one (`VoiceNoDecoder`, for example AV3A). `voice/tracks.py` `fallback_tracks` orders the others:
+same language as the chosen track by index, then the rest by index. `VoiceContext.speech_map` logs each switch and
+reuses a result across servers. The data then describes a different track than Plex would have picked; for a file Plex
+can't analyse at all, that beats no data.
+
+### Shared runner (PR #537, merged)
+
+PR #537 moved the runner both kinds use out of `loudness/job.py` into `audio_jobs/` (`kind.py`, `runner.py`, plus
+`chain`, `inputs`, `deleted_sources`) under public names. It was a pure move. Loudness records get the same
+per-server keying in the loudness per-server PR.
+
+### Evaluation against Plex
+
+- **Dolby sync, 60 files:** mean F1 against each file's own English subtitles was 0.772 for this app and 0.774 for
+  Plex. Offset recovery (simulated subtitle shifts) was identical on 59 of 60 files.
+- **Blob length against Plex's listed duration, on a live server:** 0.3% of this app's blobs differ by a second or more
+  (Plex later trimmed the listed duration), against 5.2% of Plex's own blobs.

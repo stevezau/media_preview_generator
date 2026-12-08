@@ -353,7 +353,7 @@ class TestABatchStaysOneJobOfEachKind:
         assert len(_jobs(JOB_KIND_INTRO_CREDITS)) == 3
 
     def test_a_loudness_job_that_has_sealed_its_files_takes_no_more(self, app):
-        from media_preview_generator.loudness.job import _seal_files
+        from media_preview_generator.audio_jobs.runner import _seal_files
         from media_preview_generator.web.jobs import get_job_manager
 
         with app.app_context():

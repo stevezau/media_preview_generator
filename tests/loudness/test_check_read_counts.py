@@ -18,6 +18,7 @@ from xml.etree.ElementTree import Element
 
 import pytest
 
+from media_preview_generator.audio_jobs import kind as audio_kind
 from media_preview_generator.loudness import job, undecodable
 from media_preview_generator.loudness.analyze import ANALYSIS_VERSION
 from media_preview_generator.loudness.guard import create_loudness_db
@@ -200,7 +201,7 @@ def test_library_scan_checks_do_not_open_the_file_when_sizes_match(library, monk
     ids=["file_paths", "sender_source", "retry", "manual_scan", "scheduled_scan", "scheduled_retry", "no_source"],
 )
 def test_trusts_server_hash_per_condition(cfg, expected):
-    assert job.trusts_server_hash(cfg) is expected
+    assert audio_kind.trusts_server_hash(cfg) is expected
 
 
 def test_webhook_sourced_checks_still_hash(library, monkeypatch):

@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
 from media_preview_generator.processing.retry_queue import scaled_backoff_delay
 from media_preview_generator.processing.types import ProcessableItem
@@ -74,9 +75,9 @@ def run(monkeypatch, tmp_path):
         "wait_for_retry_time": lambda *a, **kw: True,
         "wait_for_tracker": lambda *a, **kw: None,
         "set_file_result_callback": lambda fn, job_id: callback.__setitem__("fn", fn),
-        "create_loudness_job": create_retry,
     }.items():
-        monkeypatch.setattr(job, name, value)
+        monkeypatch.setattr(audio_runner, name, value)
+    monkeypatch.setattr(job, "create_loudness_job", create_retry)
     seen.update(jm=jm, gate=gate, dispatcher=dispatcher, settings=settings)
     return seen
 
@@ -96,7 +97,7 @@ def test_completes_releases_the_slot_and_retries_files_plex_hadnt_added(run):
 @pytest.mark.parametrize("bundled", [True, False])
 def test_job_selects_loudness_binary_without_changing_preview_config(run, monkeypatch, bundled):
     config = SimpleNamespace(ffmpeg_path="/usr/lib/jellyfin-ffmpeg/ffmpeg")
-    monkeypatch.setattr(job, "load_config", lambda: config)
+    monkeypatch.setattr(audio_runner, "load_config", lambda: config)
     original_isfile = job.analyze.os.path.isfile
     original_access = job.analyze.os.access
     monkeypatch.setattr(
@@ -131,7 +132,7 @@ def test_a_voice_job_keeps_the_configured_ffmpeg_when_the_loudness_analyser_is_i
     from media_preview_generator.voice import job as voice_job
 
     config = SimpleNamespace(ffmpeg_path="/usr/lib/jellyfin-ffmpeg/ffmpeg")
-    monkeypatch.setattr(job, "load_config", lambda: config)
+    monkeypatch.setattr(audio_runner, "load_config", lambda: config)
     monkeypatch.setattr(job.analyze.os.path, "isfile", lambda path: path == job.analyze._BUNDLED_FFMPEG)
     monkeypatch.setattr(job.analyze.os, "access", lambda path, mode: path == job.analyze._BUNDLED_FFMPEG)
     contexts = []
@@ -340,7 +341,7 @@ def test_a_job_gone_before_it_starts_does_nothing(run):
 
 
 def test_a_job_started_while_processing_is_paused_stays_pending(run, monkeypatch):
-    monkeypatch.setattr(job, "get_settings_manager", lambda: MagicMock(processing_paused=True))
+    monkeypatch.setattr(audio_runner, "get_settings_manager", lambda: MagicMock(processing_paused=True))
     job.run_loudness_job("j1")
     run["jm"].start_job.assert_not_called()
     run["gate"].acquire.assert_not_called()
@@ -349,8 +350,8 @@ def test_a_job_started_while_processing_is_paused_stays_pending(run, monkeypatch
 @pytest.mark.parametrize("wait", ["wait_for_retry_time", "hold_pause_from_before_restart"])
 def test_a_job_cancelled_while_it_waits_to_start_holds_no_slot(run, monkeypatch, wait):
     run["jm"].get_job.return_value.paused = True
-    monkeypatch.setattr(job, "hold_pause_from_before_restart", lambda *a: True)
-    monkeypatch.setattr(job, wait, lambda *a: False)
+    monkeypatch.setattr(audio_runner, "hold_pause_from_before_restart", lambda *a: True)
+    monkeypatch.setattr(audio_runner, wait, lambda *a: False)
     job.run_loudness_job("j1")
     run["jm"].cancel_job.assert_called_once_with("j1")
     run["gate"].acquire.assert_not_called()
@@ -366,7 +367,7 @@ def test_waiting_for_a_slot_and_listing_files_show_on_the_job(run, monkeypatch):
         return [ProcessableItem(canonical_path="/m/a.mkv", server_id="", title="a")], [], {}
 
     run["gate"].acquire.side_effect = acquire
-    monkeypatch.setattr(job, "build_items", build_items)
+    monkeypatch.setattr(audio_runner, "build_items", build_items)
     run["outcomes"] = {"/m/a.mkv": job.WRITTEN}
     job.run_loudness_job("j1")
     messages = [c.kwargs.get("current_item") for c in run["jm"].update_progress.call_args_list]
@@ -375,7 +376,7 @@ def test_waiting_for_a_slot_and_listing_files_show_on_the_job(run, monkeypatch):
 
 
 def test_a_missing_server_configuration_fails_the_job(run, monkeypatch):
-    monkeypatch.setattr(job, "_build_multi_server_registry", lambda: None)
+    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: None)
     job.run_loudness_job("j1")
     assert "media servers configuration" in run["jm"].complete_job.call_args.kwargs["error"]
     run["gate"].release.assert_called_once()
@@ -389,7 +390,7 @@ def test_a_job_cancelled_while_listing_its_files_submits_nothing(run):
 
 
 def test_a_job_with_no_files_completes_with_a_warning(run, monkeypatch):
-    monkeypatch.setattr(job, "build_items", lambda cfg, **kw: ([], ["Skipped Barn TV"], {}))
+    monkeypatch.setattr(audio_runner, "build_items", lambda cfg, **kw: ([], ["Skipped Barn TV"], {}))
     job.run_loudness_job("j1")
     assert run["jm"].complete_job.call_args.kwargs["warning"] == "No files to check. Skipped Barn TV"
 
@@ -412,7 +413,7 @@ def test_an_error_fails_the_job_stops_its_files_and_still_cleans_up(run):
 
 
 def test_an_error_marking_the_job_failed_is_only_logged(run, monkeypatch):
-    monkeypatch.setattr(job, "build_items", MagicMock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr(audio_runner, "build_items", MagicMock(side_effect=RuntimeError("boom")))
     run["jm"].complete_job.side_effect = RuntimeError("store gone")
     job.run_loudness_job("j1")  # doesn't raise
     run["gate"].release.assert_called_once()
@@ -424,15 +425,15 @@ def test_an_error_marking_the_job_failed_is_only_logged(run, monkeypatch):
 def test_start_merges_changed_overrides_runs_once_and_skips_a_job_in_flight(monkeypatch):
     jm = MagicMock()
     jm.get_job.return_value = Job(id="j1", config={"priority_hint": 1}, kind="loudness")
-    monkeypatch.setattr(job, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     started = threading.Event()
     monkeypatch.setattr(job, "run_loudness_job", lambda job_id: started.set())
-    job._inflight_jobs.add("busy")
+    audio_runner._inflight_jobs.add("busy")
     try:
         job.start_loudness_job_async("busy")
         assert not started.wait(0.2)
     finally:
-        job._inflight_jobs.discard("busy")
+        audio_runner._inflight_jobs.discard("busy")
     job.start_loudness_job_async("j1", {"priority_hint": 1, "server_id": "plex1"})
     jm.merge_job_config.assert_called_once_with("j1", {"server_id": "plex1"})
     assert started.wait(2)
@@ -440,7 +441,7 @@ def test_start_merges_changed_overrides_runs_once_and_skips_a_job_in_flight(monk
 
 def test_create_stores_a_retrys_due_time_and_pin(monkeypatch):
     jm = MagicMock()
-    monkeypatch.setattr(job, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda job_id: None)
     job.create_loudness_job(
         library_name="Retry", priority=3, source="sonarr", file_paths=["/m/a.mkv"], server_id="plex1",
@@ -453,7 +454,7 @@ def test_create_stores_a_retrys_due_time_and_pin(monkeypatch):
 def test_a_jobs_processing_order_reaches_its_file_listing(run, monkeypatch):
     run["jm"].get_job.return_value.config = {"source": "manual", "libraries": [], "sort_by": "random"}
     seen = {}
-    monkeypatch.setattr(job, "build_items", lambda cfg, **kw: seen.update(kw) or ([], [], {}))
+    monkeypatch.setattr(audio_runner, "build_items", lambda cfg, **kw: seen.update(kw) or ([], [], {}))
     job.run_loudness_job("j1")
     assert seen["sort_by"] == "random"
 
@@ -461,7 +462,7 @@ def test_a_jobs_processing_order_reaches_its_file_listing(run, monkeypatch):
 @pytest.mark.parametrize(("sort_by", "stored"), [("random", "random"), ("newest", "newest"), (None, None)])
 def test_create_stores_the_processing_order_only_when_one_is_picked(monkeypatch, sort_by, stored):
     jm = MagicMock()
-    monkeypatch.setattr(job, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda job_id: None)
     job.create_loudness_job(library_name="TV", priority=3, source="manual", sort_by=sort_by)
     assert jm.create_job.call_args.kwargs["config"].get("sort_by") == stored
@@ -469,7 +470,7 @@ def test_create_stores_the_processing_order_only_when_one_is_picked(monkeypatch,
 
 def test_create_stores_scan_filters_and_the_schedule_that_made_it(monkeypatch):
     jm = MagicMock()
-    monkeypatch.setattr(job, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda job_id: None)
     job.create_loudness_job(
         library_name="Scheduled", priority=3, source="schedule", parent_schedule_id="sched-1",

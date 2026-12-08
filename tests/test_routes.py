@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.config import normalize_path_mappings
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
@@ -3840,7 +3841,6 @@ class TestReprocessJob:
     @pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
     @pytest.mark.parametrize("outcome", ["completed", "exhausted"])
     def test_explicit_head_rerun_dispatches_new_job_while_generic_resume_skips_head(self, client, kind, outcome):
-        from media_preview_generator.loudness import job as loudness_runner
         from media_preview_generator.markers import job_runner as marker_runner
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes import job_runner as preview_runner
@@ -3864,7 +3864,7 @@ class TestReprocessJob:
         with (
             patch.object(preview_runner, "threading") as previews,
             patch.object(marker_runner, "threading") as markers,
-            patch.object(loudness_runner, "threading") as loudness,
+            patch.object(audio_runner, "threading") as loudness,
         ):
             preview_runner.resume_running_and_drain_pending()
             for runner in (previews, markers, loudness):
@@ -3887,7 +3887,7 @@ class TestReprocessJob:
                     runner.Thread.assert_not_called()
         preview_runner._inflight_jobs.discard(new_id)
         marker_runner._inflight_jobs.discard(new_id)
-        loudness_runner._inflight_jobs.discard(new_id)
+        audio_runner._inflight_jobs.discard(new_id)
 
     def test_reprocess_completed_job(self, client):
         from media_preview_generator.web.jobs import get_job_manager

@@ -387,6 +387,23 @@ def test_bad_member_shapes_are_refused_with_exact_messages(members, message):
     assert message in str(caught.value)
 
 
+def test_every_cpu_only_kind_has_its_refusal_words():
+    from media_preview_generator.job_kinds import CPU_ONLY_KINDS
+    from media_preview_generator.worker_groups import _CPU_ONLY_WHY
+
+    assert set(_CPU_ONLY_WHY) == set(CPU_ONLY_KINDS)
+
+
+@pytest.mark.parametrize(
+    ("kind", "why"),
+    [("loudness", "loudness analysis on Plex"), ("voice", "voice activity on Plex")],
+)
+def test_a_gpu_device_with_a_cpu_only_kind_is_refused_with_that_kinds_words(kind, why):
+    with pytest.raises(ValueError) as caught:
+        validate_worker_groups([new_group(members=[member("g", "gpu", "cuda:0", 1, ["previews", kind])])])
+    assert str(caught.value) == f"Off-hours (cuda:0): {why} needs CPU workers"
+
+
 def test_job_types_a_newer_version_saved_are_ignored_so_a_rollback_still_loads():
     groups = validate_worker_groups(
         [

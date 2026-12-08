@@ -11,6 +11,8 @@ The module top level imports nothing heavy so the owners of a version can import
 from __future__ import annotations
 
 from dataclasses import dataclass
+from importlib import import_module
+from types import ModuleType
 
 PREVIEWS_VERSION = 1
 CHAPTER_THUMBNAILS_VERSION = 1
@@ -18,6 +20,25 @@ LOUDNESS_VERSION = 1
 VOICE_VERSION = 1
 
 Version = tuple[int, ...]
+
+# The module holding each counted feature's record of which version made a result (``forget_older``, ``count_older``).
+_RECORD_STORES = {"loudness": "..loudness.measured", "voice": "..voice.written"}
+
+
+RECORD_STORE_KEYS = tuple(_RECORD_STORES)
+
+
+def record_store(key: str) -> ModuleType:
+    """The module that records the version of each of a feature's results.
+
+    Args:
+        key: ``"loudness"`` or ``"voice"``.
+
+    Returns:
+        The module, imported when asked: the top level of this one imports nothing heavy.
+    """
+    return import_module(_RECORD_STORES[key], __package__)
+
 
 #: Config key a redo job (and each of its retries) carries so the end of the chain can mark the feature redone and a
 #: second Redo finds the job.

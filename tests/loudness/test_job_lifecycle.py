@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.servers.base import Library
@@ -191,7 +192,7 @@ def test_pending_retry_is_revived_without_restarting_its_chain_head(
         assert [entry.id for entry in revived] == [child.id]
         assert [entry.id for entry in restored.interrupted_retry_chains()] == [parent.id]
         lifecycle.manager = restored
-        for module in (job, shared_runner, jobs):
+        for module in (audio_runner, shared_runner, jobs):
             monkeypatch.setattr(module, "get_job_manager", lambda: restored)
         lifecycle.api_ready = True
         lifecycle.retry(restored.get_job(child.id))
@@ -210,7 +211,7 @@ def test_retry_failure_before_listing_closes_parent_chain(
     path = lifecycle.add_file("waiting.mkv")
     parent = lifecycle.start([path])
     (child,) = lifecycle.children(parent)
-    monkeypatch.setattr(job, "_build_multi_server_registry", lambda: None)
+    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: None)
     lifecycle.retry(child)
     assert child.status is JobStatus.FAILED
     assert parent.status is JobStatus.FAILED
@@ -236,7 +237,7 @@ def test_retry_with_missing_parent_stops_before_processing(lifecycle: Lifecycle)
 def test_retry_keeps_sender_path_for_mapping_on_next_attempt(lifecycle: Lifecycle) -> None:
     path = lifecycle.add_file("waiting.mkv")
     sender = "/sender/waiting.mkv"
-    cfg = job._build_multi_server_registry().get_config("plex")
+    cfg = audio_runner._build_multi_server_registry().get_config("plex")
     cfg.path_mappings = [{"remote_prefix": "/sender", "local_prefix": str(lifecycle.media)}]
     cfg.libraries = [Library(id="1", name="Movies", remote_paths=("/sender",), kind="movie", enabled=True)]
     with sqlite3.connect(lifecycle.database) as conn:
@@ -264,14 +265,14 @@ def _assert_file_lists_stored_outside_config(config: dict, count: int) -> None:
 def test_large_remapped_retry_survives_restart_without_omitting_waiting_files(
     lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from media_preview_generator.loudness import inputs
-    from media_preview_generator.loudness.inputs import load_file_input
+    from media_preview_generator.audio_jobs import inputs
+    from media_preview_generator.audio_jobs.inputs import load_file_input
 
     # Just past the inline limit, lowered so the test doesn't analyse 500 files twice.
     monkeypatch.setattr(inputs, "INLINE_FILE_LIMIT", 4)
     paths = [lifecycle.add_file(f"waiting-{index:03}.mkv") for index in range(inputs.INLINE_FILE_LIMIT + 1)]
     senders = [f"/sender/{Path(path).name}" for path in paths]
-    cfg = job._build_multi_server_registry().get_config("plex")
+    cfg = audio_runner._build_multi_server_registry().get_config("plex")
     cfg.path_mappings = [{"remote_prefix": "/sender", "local_prefix": str(lifecycle.media)}]
     cfg.libraries = [Library(id="1", name="Movies", remote_paths=("/sender",), kind="movie", enabled=True)]
     with sqlite3.connect(lifecycle.database) as conn:
@@ -291,7 +292,7 @@ def test_large_remapped_retry_survives_restart_without_omitting_waiting_files(
     lifecycle.manager.close()
     restored = JobManager(config_dir=lifecycle.manager.config_dir)
     lifecycle.manager = restored
-    for module in (job, shared_runner, jobs):
+    for module in (audio_runner, shared_runner, jobs):
         monkeypatch.setattr(module, "get_job_manager", lambda: restored)
     lifecycle.api_ready = True
     child = restored.get_job(child.id)
@@ -307,7 +308,7 @@ def test_large_remapped_retry_survives_restart_without_omitting_waiting_files(
     _assert_file_lists_stored_outside_config(child.config, len(paths))
     expanded = load_file_input(restored.config_dir, child.config)
     for _ in range(2):
-        assert job._recount_chain(restored, parent.id, expanded, child.id) == {job.UP_TO_DATE: len(paths)}
+        assert audio_runner._recount_chain(restored, parent.id, expanded, child.id) == {job.UP_TO_DATE: len(paths)}
 
 
 @pytest.mark.parametrize("restart", [False, True], ids=["same-process", "restart"])
@@ -334,7 +335,7 @@ def test_capacity_closure_parks_same_job_and_resumes_only_unfinished_work(lifecy
     monkeypatch.setattr(
         group_runtime, "runtime_capacity", lambda kind: group_runtime.capacity_for_groups(groups, [], kind)
     )
-    monkeypatch.setattr(job, "runtime_capacity", group_runtime.runtime_capacity)
+    monkeypatch.setattr(audio_runner, "runtime_capacity", group_runtime.runtime_capacity)
     lifecycle.dispatcher.worker_pool.reconcile_groups(groups, [])
     lifecycle.api_ready = True
     paths = [lifecycle.add_file("first.mkv"), lifecycle.add_file("second.mkv")]
@@ -353,7 +354,7 @@ def test_capacity_closure_parks_same_job_and_resumes_only_unfinished_work(lifecy
         kind="loudness", config={"kind": "loudness", "source": "manual", "file_paths": paths}
     )
     runner = threading.Thread(
-        target=job._run_kind_pass if restart else job.run_loudness_job,
+        target=audio_runner._run_kind_pass if restart else job.run_loudness_job,
         args=(parent.id, job.LOUDNESS_KIND) if restart else (parent.id,),
     )
     runner.start()
@@ -375,7 +376,7 @@ def test_capacity_closure_parks_same_job_and_resumes_only_unfinished_work(lifecy
             old_manager = lifecycle.manager
             old_manager.close()
             lifecycle.manager = JobManager(old_manager.config_dir)
-            for module in (job, shared_runner, jobs):
+            for module in (audio_runner, shared_runner, jobs):
                 monkeypatch.setattr(module, "get_job_manager", lambda: lifecycle.manager)
             assert [item.id for item in lifecycle.manager.requeue_interrupted_jobs()] == [parent.id]
             parent = lifecycle.manager.get_job(parent.id)

@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.loudness import job as shared
@@ -130,16 +131,16 @@ def lifecycle(plex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     registry._servers = {cfg.id: MagicMock()}
     settings = SimpleNamespace(processing_paused=False, get=lambda key, default=None: env.settings.get(key, default))
     gate = JobGate()
-    for module in (shared, shared_runner):
+    for module in (audio_runner, shared_runner):
         monkeypatch.setattr(module, "get_job_manager", lambda: manager)
         monkeypatch.setattr(module, "get_settings_manager", lambda: settings)
         monkeypatch.setattr(module, "get_job_gate", lambda: gate)
     monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
-    monkeypatch.setattr(shared, "load_config", lambda: config)
-    monkeypatch.setattr(shared, "_build_multi_server_registry", lambda: registry)
-    monkeypatch.setattr(shared, "_ensure_gpu_cache", lambda: [])
-    monkeypatch.setattr(shared, "_build_selected_gpus", lambda *args, **kwargs: [])
-    monkeypatch.setattr(shared, "get_or_create_dispatcher", lambda *args: dispatcher)
+    monkeypatch.setattr(audio_runner, "load_config", lambda: config)
+    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(audio_runner, "_ensure_gpu_cache", lambda: [])
+    monkeypatch.setattr(audio_runner, "_build_selected_gpus", lambda *args, **kwargs: [])
+    monkeypatch.setattr(audio_runner, "get_or_create_dispatcher", lambda *args: dispatcher)
     # Persist the real retry job, but advance its stored due time and run its runner explicitly in each test.
     monkeypatch.setattr(job, "start_voice_job_async", lambda *args, **kwargs: None)
     monkeypatch.setattr(job, "create_voice_db", lambda *args, **kwargs: plex.db)
@@ -155,7 +156,7 @@ def lifecycle(plex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def crash_keeps_ledger(monkeypatch):
     """Tests that re-run a finished job to stand in for a crash: a real crash never reaches the ledger cleanup."""
-    monkeypatch.setattr(shared, "delete_ledger", lambda *args: None)
+    monkeypatch.setattr(audio_runner, "delete_ledger", lambda *args: None)
 
 
 def test_job_writes_each_file_and_removes_its_ledger(lifecycle):
@@ -269,7 +270,7 @@ def test_restart_revives(lifecycle, monkeypatch):
         assert revived[0].kind == "voice"
         assert [entry.id for entry in restored.interrupted_retry_chains()] == [parent.id]
         lifecycle.manager = restored
-        for module in (shared, shared_runner, jobs):
+        for module in (audio_runner, shared_runner, jobs):
             monkeypatch.setattr(module, "get_job_manager", lambda: restored)
         lifecycle.api_ready = True
         lifecycle.retry(restored.get_job(child.id))

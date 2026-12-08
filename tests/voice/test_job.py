@@ -219,7 +219,7 @@ def test_a_read_back_problem_still_records_the_write(env, monkeypatch):
     outcome = env.process()
     assert outcome.outcome_key == job.FAILED and "doesn't show the mark" in outcome.message
     [(part_id, blob)] = env.blobs()
-    assert written.read_records()[calculate_plex_hash(str(env.path))] == (
+    assert written.read_records()[("plex1", calculate_plex_hash(str(env.path)))] == (
         registry.VOICE_VERSION,
         hashlib.sha256(blob).hexdigest(),
     )
@@ -265,7 +265,9 @@ def test_process_writes_blob_mark_and_records_it(env):
     fields = decode_extra_data(query(env.plex.lib, "SELECT extra_data FROM media_parts WHERE id = 1")[0][0])[0]
     assert fields[MARK_FIELD] == "2"
     env.plex.db.verify_parts.assert_called_once()
-    assert written.read_records() == {calculate_plex_hash(str(env.path)): (1, hashlib.sha256(stored).hexdigest())}
+    assert written.read_records() == {
+        ("plex1", calculate_plex_hash(str(env.path))): (1, hashlib.sha256(stored).hexdigest())
+    }
     assert env.cleared == [((Feature.VOICE,), str(env.path))]
     assert env.failures == []
 
@@ -290,6 +292,51 @@ def test_process_reports_progress(env):
     reports = []
     env.process(progress_callback=lambda *args: reports.append(args), phase_callback=lambda text: None)
     assert reports and reports[0][0] == 50.0 and reports[0][1:3] == (SECONDS / 2, SECONDS)
+
+
+def _progress_reports(monkeypatch, steps, seconds=3600):
+    """The worker reports for analysis progress at (wall clock, audio seconds) steps."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(job.time, "monotonic", lambda: clock["now"])
+    reports = []
+    run = job._FileRun(MagicMock(), "/m/film.mkv", None, None, lambda *args: reports.append(args))
+    report = run._progress(seconds)
+    for at, audio_s in steps:
+        clock["now"] = 1000.0 + at
+        report(audio_s)
+    return reports
+
+
+def test_progress_shows_speed_and_time_left_once_measurable(monkeypatch):
+    # The Dashboard showed "Speed 0.0x, ETA -" for every voice activity file.
+    first, second = _progress_reports(monkeypatch, [(0, 100), (10, 600)])
+    assert first[3] is None and first[4] is None  # nothing to measure yet: no made-up 0.0x
+    assert second[3] == "50.0x"
+    assert second[4] == pytest.approx((3600 - 600) / 50)
+
+
+def test_progress_speed_follows_the_recent_rate(monkeypatch):
+    # After a pause (no reports for 30 s) the speed comes back within one window, not averaged over the whole file.
+    reports = _progress_reports(monkeypatch, [(0, 0), (10, 2000), (40, 2100), (45, 2600), (51, 3200)])
+    assert reports[1][3] == "200.0x"
+    assert reports[-1][3] == "100.0x"
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [(0, 100), (0, 200)],  # two reports at one instant
+        [(0, 100), (0.005, 900)],  # a burst from the node: milliseconds apart
+        [(0, 500), (5, 400)],  # progress going backwards
+    ],
+)
+def test_progress_never_shows_a_made_up_speed(monkeypatch, steps):
+    assert all(report[3] is None and report[4] is None for report in _progress_reports(monkeypatch, steps))
+
+
+def test_progress_shows_a_speed_from_two_seconds_of_measuring(monkeypatch):
+    assert _progress_reports(monkeypatch, [(0, 0), (1.9, 190)])[1][3] is None
+    assert _progress_reports(monkeypatch, [(0, 0), (2.0, 200)])[1][3] == "100.0x"
 
 
 def test_process_done_part_is_up_to_date(env):
@@ -434,7 +481,7 @@ def test_redo_older_replaces_only_own_blob(env, monkeypatch):
     assert env.check() is None
     assert env.process().outcome_key == job.WRITTEN
     assert env.analysed == [(2, SECONDS)]
-    assert written.read_records()[part_hash][0] == 2
+    assert written.read_records()[("plex1", part_hash)][0] == 2
     # A blob Plex wrote since is left alone, and its record is dropped so it isn't tried again.
     monkeypatch.setattr(registry, "VOICE_VERSION", 3)
     execute(env.plex.blobs, "UPDATE blobs SET blob = ?", (make_blob(speech=(0,)),))
@@ -444,7 +491,120 @@ def test_redo_older_replaces_only_own_blob(env, monkeypatch):
     outcome = env.process()
     assert outcome.outcome_key == job.UP_TO_DATE
     assert voice_blob.decode(env.blobs()[0][1])[:2] == [True, False]
-    assert part_hash not in written.read_records()
+    assert ("plex1", part_hash) not in written.read_records()
+
+
+# -- records are per server; a row from before that is legacy ('') -----------------------------------------------------
+
+
+def _redo_at_version_2(env, monkeypatch) -> None:
+    monkeypatch.setattr(registry, "VOICE_VERSION", 2)
+    env.ctx.redo_older = True
+    env.ctx._blob_ids.clear()
+    env.ctx._records = None
+    env.analysed.clear()
+
+
+def _serve_as(env, server_id: str) -> None:
+    env.cfgs = [_cfg(server_id)]
+    env.add_server(server_id, env.plex.db)
+
+
+@pytest.mark.parametrize("server_id", ["plex1", "plex2"])
+def test_redo_uses_legacy_row_for_either_server(env, monkeypatch, server_id):
+    env.process()
+    (_, own_blob) = env.blobs()[0]
+    part_hash = calculate_plex_hash(str(env.path))
+    written.forget("plex1", [part_hash])
+    written.record("", part_hash, hashlib.sha256(own_blob).hexdigest())
+    _redo_at_version_2(env, monkeypatch)
+    _serve_as(env, server_id)
+    assert env.check() is None
+    assert env.process().outcome_key == job.WRITTEN
+    records = written.read_records()
+    assert records[(server_id, part_hash)][0] == 2
+    assert records[("", part_hash)][0] == 1  # the other server may still need it: left for the end of the redo
+
+
+def test_legacy_row_with_a_blob_that_isnt_the_apps_is_not_replaced(env, monkeypatch):
+    """Library safety rule 1 (voice activity output: only blobs this app wrote) and rule 4 (delete only what this app
+    made). A legacy row names a blob by sha256; Plex's blob is rewritten only when it is exactly that one."""
+    env.process()
+    part_hash = calculate_plex_hash(str(env.path))
+    written.forget("plex1", [part_hash])
+    execute(env.plex.blobs, "UPDATE blobs SET blob = ?", (make_blob(speech=(0,)),))  # Plex's own, since
+    plex_blob = env.blobs()[0][1]
+    written.record("", part_hash, hashlib.sha256(b"what the app wrote").hexdigest())
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert env.blobs()[0][1] == plex_blob
+    # The legacy row stays (another server may own it); this server gets a sentinel row of its own.
+    assert set(written.read_records()) == {("", part_hash), ("plex1", part_hash)}
+
+
+def test_a_refused_own_row_with_a_legacy_row_is_replaced_by_the_sentinel(env, monkeypatch):
+    """The own row is not just dropped: the redo would then fall back to the legacy row and analyse again."""
+    env.process()
+    part_hash = calculate_plex_hash(str(env.path))
+    written.record("", part_hash, hashlib.sha256(b"what the app wrote").hexdigest())
+    execute(env.plex.blobs, "UPDATE blobs SET blob = ?", (make_blob(speech=(0,)),))  # Plex's own, since
+    plex_blob = env.blobs()[0][1]
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert written.read_records()[("plex1", part_hash)] == (2, "")
+    env.analysed.clear()
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert env.analysed == []
+    assert env.blobs()[0][1] == plex_blob
+
+
+def test_a_refused_legacy_row_is_remembered_so_later_redos_skip_the_part(env, monkeypatch):
+    """The refusal leaves an own row at the current version with a sha that matches nothing: this server's lookup stops
+    at it, while the other server still uses the legacy row."""
+    env.process()
+    part_hash = calculate_plex_hash(str(env.path))
+    written.forget("plex1", [part_hash])
+    execute(env.plex.blobs, "UPDATE blobs SET blob = ?", (make_blob(speech=(0,)),))  # Plex's own, since
+    plex_blob = env.blobs()[0][1]
+    written.record("", part_hash, hashlib.sha256(b"what the app wrote").hexdigest())
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert written.read_records()[("plex1", part_hash)] == (2, "")
+    env.analysed.clear()
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert env.analysed == []  # nothing analysed again for this part on this server
+    assert env.blobs()[0][1] == plex_blob
+    assert written.read_records()[("", part_hash)][0] == 1  # still there for the other server
+    other = env.ctx.replace_own(_cfg("plex2"), MagicMock(part_hash=part_hash))
+    assert other == hashlib.sha256(b"what the app wrote").hexdigest()  # the other server still uses the legacy row
+
+
+def test_a_sentinel_row_from_an_older_version_asks_for_no_replacement(env, monkeypatch):
+    env.process()
+    part_hash = calculate_plex_hash(str(env.path))
+    written.record("plex1", part_hash, "")
+    monkeypatch.setattr(registry, "VOICE_VERSION", 3)  # the sentinel is now older than the app
+    env.ctx.redo_older = True
+    env.ctx._records = None
+    assert env.ctx.replace_own(env.cfgs[0], MagicMock(part_hash=part_hash)) is None
+
+
+def test_forgetting_on_server_a_leaves_server_bs_redo_working(env, monkeypatch):
+    env.process()
+    (_, own_blob) = env.blobs()[0]
+    part_hash = calculate_plex_hash(str(env.path))
+    written.forget("plex1", [part_hash])
+    written.record("plex1", part_hash, hashlib.sha256(b"not the blob server A holds").hexdigest())
+    written.record("plex2", part_hash, hashlib.sha256(own_blob).hexdigest())
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE  # server A: not its blob, so its record goes
+    assert set(written.read_records()) == {("plex2", part_hash)}
+    _redo_at_version_2(env, monkeypatch)
+    _serve_as(env, "plex2")
+    assert env.process().outcome_key == job.WRITTEN
+    assert written.read_records()[("plex2", part_hash)][0] == 2
 
 
 def test_without_redo_an_older_record_is_not_redone(env, monkeypatch):

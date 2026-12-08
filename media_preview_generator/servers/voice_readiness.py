@@ -107,7 +107,7 @@ def voice_readiness_section(
     """
     if server_config is None:
         return None
-    from ..voice.guard import voice_capability
+    from ..voice.guard import VOICE_AGENT_VERSION, voice_capability
     from ..voice.settings import load_server_voice, voice_libraries
 
     if not load_server_voice(server_config).enabled:
@@ -135,8 +135,8 @@ def voice_readiness_section(
             "Voice activity can be stored" if ready else "Voice activity cannot be stored",
             "Checks Plex's databases and server identity without changing them.",
             "<p>Voice activity needs Plex's config folder mounted locally on the same machine, or a Plex database "
-            "node (version 1.3.0 or newer) beside a Plex on another machine. The databases must match the connected "
-            "server and a supported Plex version.</p>",
+            f"node (version {VOICE_AGENT_VERSION} or newer) beside a Plex on another machine. The databases must "
+            "match the connected server and a supported Plex version.</p>",
             ready,
             "critical",
             reason,

@@ -11,7 +11,7 @@ from typing import Any
 from loguru import logger
 
 from ..config.paths import is_path_excluded
-from ..loudness.settings import DEFAULT_KINDS, _validate_block, library_chosen
+from ..loudness.settings import DEFAULT_KINDS, library_chosen, validate_block
 from ..servers.base import Library, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, find_library_matches
 
@@ -56,7 +56,7 @@ def validate_server_voice(
     Returns:
         ``(block, "")`` on success, ``(None, message)`` on error.
     """
-    return _validate_block(raw, server_type, key="voice", feature="Voice activity", library_kinds=library_kinds)
+    return validate_block(raw, server_type, key="voice", feature="Voice activity", library_kinds=library_kinds)
 
 
 def load_server_voice(cfg: ServerConfig) -> ServerVoiceSettings:

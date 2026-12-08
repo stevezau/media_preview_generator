@@ -258,7 +258,7 @@ class GuardedLoudnessDb(LoudnessPlexDb):
         _verify_streams(self.server, streams)
 
 
-def _flag(
+def flag(
     result: dict, key: str, unreadable: str = "The Plex database node sent a loudness answer this app can't read"
 ) -> bool:
     value = result.get(key)
@@ -462,7 +462,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
             raw = result["streams"]
             if not isinstance(raw, list):
                 raise ValueError("streams must be a list")
-            return [stream_from_json(stream) for stream in raw], _flag(result, "in_plex")
+            return [stream_from_json(stream) for stream in raw], flag(result, "in_plex")
         except (KeyError, ValueError) as exc:
             raise PublishError(
                 "The Plex database node sent a loudness answer this app can't read", state=Capability.AGENT_UNAVAILABLE
@@ -503,7 +503,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
             cancel_check=cancel_check,
             cancelled="Loudness analysis cancelled before publication",
         )
-        return _flag(result, "written")
+        return flag(result, "written")
 
     def mark_item(
         self,
@@ -530,7 +530,7 @@ class RemoteLoudnessDb(RemoteNodeDb):
             cancel_check=cancel_check,
             cancelled="Loudness analysis cancelled before marking the item",
         )
-        return _flag(result, "marked")
+        return flag(result, "marked")
 
     def verify_streams(self, streams: list[AudioStream]) -> None:
         """Require Plex's API to serve the streams just written (see :meth:`GuardedLoudnessDb.verify_streams`)."""

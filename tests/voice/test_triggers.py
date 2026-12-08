@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs import orchestrator
 from media_preview_generator.loudness import job as loudness_job
 from media_preview_generator.markers import triggers
@@ -37,7 +38,7 @@ def _server(sid="plex", server_type=ServerType.PLEX, voice=None, loudness=None):
 @pytest.fixture
 def world(tmp_path, monkeypatch):
     manager = jobs.JobManager(config_dir=str(tmp_path))
-    for module in (triggers, loudness_job, jobs):
+    for module in (triggers, audio_runner, jobs):
         monkeypatch.setattr(module, "get_job_manager", lambda: manager)
     monkeypatch.setattr(voice_job, "start_voice_job_async", lambda *_: None)
     monkeypatch.setattr(loudness_job, "start_loudness_job_async", lambda *_: None)

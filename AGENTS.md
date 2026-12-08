@@ -34,7 +34,7 @@ docker build -t media-preview-generator:dev .
 
 ```
 media_preview_generator/
-  config/ gpu/ jobs/ processing/ servers/ output/ markers/ loudness/ inspector/ search/ nodes/ library_health/
+  config/ gpu/ jobs/ processing/ servers/ output/ markers/ loudness/ audio_jobs/ inspector/ search/ nodes/ library_health/
   web/            Flask app factory, routes (api_*.py per area), settings_manager, scheduler, webhooks
   plex_client.py  utils.py  upgrade.py  bif_reader.py
 nodes/            remote worker and Plex database nodes (own CI)
