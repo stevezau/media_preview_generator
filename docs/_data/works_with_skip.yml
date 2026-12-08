@@ -10,4 +10,4 @@
     Jellyfin 10.11 or 12.0 with the Media Preview Bridge plugin.
 - name: Emby
   note: >-
-    Emby 4.9 or 4.10 with the Media Preview Bridge for Emby plugin. Skip Intro needs Emby Premiere.
+    Emby 4.9, 4.10 or 4.11 with the Media Preview Bridge for Emby plugin. Skip Intro needs Emby Premiere.

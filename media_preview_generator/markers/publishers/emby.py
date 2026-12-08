@@ -391,7 +391,11 @@ class EmbyMarkerPublisher(MarkerPublisher):
         return CapabilityReport(
             Capability.READY,
             "Media Preview Bridge for Emby plugin",
-            {"plugin_version": version, "can_show": ["intro", "credits"]},
+            {
+                "plugin_version": version,
+                "can_show": ["intro", "credits"],
+                "credits_end": "credits_end" in (info.get("features") or []),
+            },
         )
 
     def write(

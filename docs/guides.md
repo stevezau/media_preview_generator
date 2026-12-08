@@ -1203,8 +1203,9 @@ read its length.
   straight away. It publishes nothing.
 - Your marker wins over **Keep Plex's** and **Keep Emby's**. The server's row says so, and the Inspector says it before you
   save.
-- Recap and preview markers a job decided stay editable in Adjust. Only Jellyfin shows them. On Emby, an edited credits end
-  is accepted, but Emby's Skip Credits always skips to the end of the file, and the message after saving says so.
+- Recap and preview markers a job decided stay editable in Adjust. Only Jellyfin shows them. On Emby before 4.11.0.14, an
+  edited credits end is accepted, but Emby's Skip Credits always skips to the end of the file, and the message after saving
+  says so.
 
 #### Season view
 
@@ -1316,15 +1317,19 @@ different file until this app sends markers for the new one, and forgets them wh
 
 The Processing tab shows whether the plugin is installed and its version. When Emby's plugin catalog lists the plugin,
 **Install** installs it and restarts Emby. Otherwise the tab offers **Install by hand**: download the DLL for your Emby
-version (`MediaPreviewBridge.Emby-4.10.dll` for Emby 4.10, `MediaPreviewBridge.Emby-4.9.dll` for Emby 4.9) from the plugin's
+version (`MediaPreviewBridge.Emby-4.11.dll` for Emby 4.11, `MediaPreviewBridge.Emby-4.10.dll` for Emby 4.10,
+`MediaPreviewBridge.Emby-4.9.dll` for Emby 4.9) from the plugin's
 GitHub release (tags `emby-plugin-v…`), rename it to `MediaPreviewBridge.Emby.dll`, copy it into Emby's `plugins` folder
 (`/config/plugins` in the official Emby container) and restart Emby. The tab shows the plugin's version with a ✓ once Emby is
 back. The API key or user this app uses for Emby needs administrator rights.
 
-- The tab's **Can show** reads **Intro · credits start**. Emby has no credits end: its Skip Credits button always skips to the
+- On Emby 4.11.0.14 or newer with the newest plugin, the tab's **Can show** reads **Intro · credits**: the app sends the
+  credits start and end, so a scene after the credits stays. Markers sent before the plugin could send the end get it from
+  **Check servers**, without detecting them again.
+- Older Emby has no credits end, and **Can show** reads **Intro · credits start**. Its Skip Credits button always skips to the
   end of the file, including any scene after the credits. The app still sends the decided credits start. When those credits
-  end before the file does, the file's row and the Inspector's Emby card say **Emby skips to the end of the file**. Emby has
-  no button for recaps or previews, so they aren't sent.
+  end before the file does, the file's row and the Inspector's Emby card say **Emby skips to the end of the file**.
+- Emby has no button for recaps or previews, so they aren't sent.
 - **When Emby has its own markers** works like Plex's setting. Emby can have intro and credits markers of its own, from its
   intro detection (an Emby Premiere feature) or another plugin. **Use this app's markers** (the default) replaces them. **Keep Emby's**
   leaves a type Emby already has and sends this app's only for the other types. The row says so, for example **1 marker(s);
@@ -1514,7 +1519,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Waiting**: "Another Intro & Credits job is running this file; this job tries again in a few minutes" | Two jobs have the same file. The retry runs it, and the log says "N file(s) not released by another job yet; retry 1 of 5 in 60s". If no retry is left, the worker waits up to 15 minutes for the other job, or not at all while that job is paused. |
 | **Up to date**: "Keeping Plex's intro" (or credits), "Keeping Emby's intro" | The server is set to **Keep Plex's** or **Keep Emby's** and shows its own markers of that type. Switch it to **Use this app's markers** if you want this app's. The next job that checks the file writes them. |
 | **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Unlock it to get the server's own back. |
-| Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, but Emby's Skip Credits always skips to the end. Nothing to fix. |
+| Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, and Emby before 4.11.0.14 has no credits end, so its Skip Credits skips to the end. Nothing to fix. |
 | **Skipped**: "This server was removed", "This server is turned off on the Servers page", "Intro & Credits is off for this server", "This library isn't selected for Intro & Credits on this server" | A setting changed while the job ran. Turn it back on, then run the library or Re-detect the file. For a library, use the **Edit → Libraries → Intro & Credits** column. |
 | **Skipped**: "This file is excluded on this server" | The file matches one of that server's exclude paths. Remove the exclusion if it's wrong. |
 | **Failed**: "This file is Emby item 55, another version of item 53; markers not written" | The job found another version's item for this file. Check how Emby grouped this item's versions. |
