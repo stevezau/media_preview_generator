@@ -720,6 +720,35 @@ def video_has_no_decoder(stderr_lines: list[str]) -> bool:
     )
 
 
+# FFmpeg's H.264 and HEVC parser on a corrupt stretch of video, and its stop once too many packets were corrupt (exit
+# 69). The parser splits the stream before any decoder, GPU or CPU, sees it.
+_DAMAGED_PACKET_LINE = "Error splitting the input into NAL units"
+_DECODE_ERROR_RATE_RE = re.compile(r"Decode error rate [\d.]+ exceeds maximum")
+DAMAGED_VIDEO_SUMMARY = "The video is damaged in this part of the file, so no device can decode it"
+
+
+def video_is_damaged(returncode: int, stderr_lines: list[str]) -> bool:
+    """Whether FFmpeg stopped on corrupt video: another device splits the same bytes and fails the same way.
+
+    A GPU failure in the same run (a driver error, or the decoder's verdict that the GPU lacks the codec) may be the
+    real reason, so it doesn't count then.
+
+    Args:
+        returncode: The run's exit code.
+        stderr_lines: The run's stderr lines.
+
+    Returns:
+        True when the run failed on corrupt packets and on nothing the GPU did.
+    """
+    if returncode == 0 or not any(_DECODE_ERROR_RATE_RE.search(line) for line in stderr_lines):
+        return False
+    if not any(_DAMAGED_PACKET_LINE in line for line in stderr_lines):
+        return False
+    stderr_text = " ".join(stderr_lines).lower()
+    gpu_verdicts = (*_GPU_LACKS_CODEC_VERDICTS, GPU_CANT_DECODE_VERDICT.lower())
+    return not _detect_hwaccel_runtime_error(stderr_lines) and not any(v in stderr_text for v in gpu_verdicts)
+
+
 def video_input_unreadable(returncode: int, stderr_lines: list[str], *, frames_written: bool) -> bool:
     """Whether FFmpeg couldn't open the file at all: another device reads the same bytes and fails the same way.
 

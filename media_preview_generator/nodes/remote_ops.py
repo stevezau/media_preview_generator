@@ -390,6 +390,7 @@ def _frame_errors() -> dict[str, Rebuild]:
             frames.FrameDecodeError,
             frames.ReadStalledError,
             frames.NoDecoderError,
+            frames.DamagedVideoError,
             frames.DecodeTimeoutError,
             frames.DecodeCancelledError,
             GpuAttemptFailedError,

@@ -1426,6 +1426,49 @@ class TestAGpuThatCantDecodeTheFile:
         assert type(excinfo.value) is frames.NoDecoderError
         assert str(excinfo.value) == "This file's video can't be decoded by any device (unknown or protected codec)"
 
+    # A 2160p HEVC episode whose video is corrupt near its end, read there on a Quadro P5000 (FFmpeg 8.1, -hwaccel cuda;
+    # the CPU prints the same parser lines and also exits 69). Addresses as FFmpeg prints them.
+    DAMAGED = (
+        "  Stream #0:0[0x1](und): Video: hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le(tv, bt2020nc/bt2020/smpte2084), "
+        "3840x2160 [SAR 1:1 DAR 16:9], 7270 kb/s, 50 fps, 50 tbr, 16k tbn (default)\n"
+        "[hevc @ 0x6424a9d34cc0] Invalid NAL unit size (-99903135 > 1713).\n"
+        "[hevc @ 0x6424a9d34cc0] Error splitting the input into NAL units.\n"
+        "[vist#0:0/hevc @ 0x6424a9d30a00] [dec:hevc @ 0x64107b464e00] Error submitting packet to decoder: Invalid data "
+        "found when processing input\n"
+        "[vist#0:0/hevc @ 0x6424a9d30a00] [dec:hevc @ 0x64107b464e00] Decode error rate 0.772 exceeds maximum 0.666667\n"
+    )
+
+    @pytest.mark.parametrize("hw", [True, False], ids=["gpu", "cpu"])
+    def test_a_damaged_stretch_of_video_is_the_files_failure_on_either_worker(self, hw):
+        # FFmpeg's parser splits the stream the same way on every device, so a CPU rerun would fail the same way, and
+        # the GPU isn't blamed for a codec it decodes.
+        with pytest.raises(FrameDecodeError) as excinfo:
+            frames.run_decode(
+                fake_ffmpeg([], [], exit_code=69, stderr_tail=self.DAMAGED),
+                hw_active=hw,
+                pts_offset_s=0.0,
+                detect_boxes=lambda p: [()] * len(p),
+                name="Episode.mp4",
+            )
+        assert type(excinfo.value) is frames.DamagedVideoError
+        assert str(excinfo.value) == "The video is damaged in this part of the file, so no device can decode it"
+
+    @pytest.mark.parametrize(
+        "extra",
+        ["[hevc @ 0x5d] cuvid decode error\n", f"{VERDICT}\n"],
+        ids=["driver-error", "gpu-lacks-the-codec"],
+    )
+    def test_a_gpu_failure_beside_damaged_packets_keeps_the_cpu_rerun(self, extra):
+        # The GPU's own failure, not the damaged packets, may be why the run stopped: the CPU still gets its try.
+        with pytest.raises(GpuDecodeError):
+            frames.run_decode(
+                fake_ffmpeg([], [], exit_code=69, stderr_tail=self.DAMAGED + extra),
+                hw_active=True,
+                pts_offset_s=0.0,
+                detect_boxes=lambda p: [()] * len(p),
+                name="Episode.mp4",
+            )
+
     # The keyframe pass on the same kind of file (ffmpeg 8.0.1, this module's own command, an encrypted video track):
     # nothing takes the bare ``-skip_frame``, so FFmpeg stops at input open, before "no decoder found". Indented as
     # FFmpeg prints it.
