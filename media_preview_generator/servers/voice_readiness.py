@@ -2,48 +2,60 @@
 
 from __future__ import annotations
 
-import html
 from typing import Any
 
 from loguru import logger
 
 from ..markers.credits.textdet import ModelError, verify_pinned
-from .base import NATIVE_MODES, Library, MediaServer, ServerConfig
+from .base import NATIVE_MODES, MediaServer, ServerConfig
+from .plex_native_job_row import PlexNativeJob, plex_native_job_row
 
 DOCS_ANCHOR = "plex-voice-activity"
 _WORKERS_URL = "/settings#section-workers"
-# Plex's own server-wide "Voice activity detection" job and its per-library switch.
+# Plex's own server-wide "Generate voice activity data" and its per-library switch.
 PLEX_VOICE_PREF = "GenerateVADBehavior"
-_LIBRARY_PREF = "enableVoiceActivityGeneration"
-_NEVER_ACTION = {
-    "action": "set_plex_voice_never",
-    "args": {},
-    "confirm": {
-        "kind": "button",
-        "phrase": "",
-        "body": (
-            "Sets Plex's server-wide voice activity setting to Never (Plex Settings → Library). Plex stops making "
-            "voice activity data in every library; this app makes it for its chosen movie and TV libraries. "
-            "Existing data stays. You can change it back in Plex Settings → Library."
-        ),
-    },
-}
-
-
-def _library_action(libraries_on: list[Library]) -> dict[str, Any]:
-    titles = ", ".join(html.escape(lib.name) for lib in libraries_on)
-    return {
-        "action": "set_plex_voice_library_off",
-        "args": {"library_ids": [lib.id for lib in libraries_on]},
-        "confirm": {
-            "kind": "button",
-            "phrase": "",
-            "body": (
-                f"Turns off Plex's voice activity in {titles} (Library settings → Advanced). Plex keeps making it "
-                "in every other library. Existing data stays. You can turn it back on in each library's settings."
-            ),
-        },
-    }
+_PLEX_VOICE_JOB = PlexNativeJob(
+    check_id="voice_plex_detection",
+    docs_anchor=DOCS_ANCHOR,
+    pref=PLEX_VOICE_PREF,
+    library_pref="enableVoiceActivityGeneration",
+    music_counts=False,
+    never_action="set_plex_voice_never",
+    library_action="set_plex_voice_library_off",
+    never_body=(
+        "Sets Plex's server-wide <em>Generate voice activity data</em> to Never (Plex Settings → Library). "
+        "Plex stops making voice activity data in every library; this app makes it for its chosen movie and TV "
+        "libraries. Existing data stays. You can change it back in Plex Settings → Library."
+    ),
+    library_body=(
+        "Turns off Plex's <em>Enable voice activity detection</em> in {titles} (Library settings → Advanced). "
+        "Plex keeps making it in every other library. Existing data stays. "
+        "You can turn it back on in each library's settings."
+    ),
+    label_off="Plex's own voice activity detection is off",
+    label_off_in_libraries="Plex's own voice activity detection is off in this app's libraries",
+    label_on="Plex also makes voice activity data",
+    tooltip=(
+        "Plex's Generate voice activity data setting, or its per-library Enable voice activity detection "
+        "switch in this app's libraries."
+    ),
+    explanation=(
+        "<p>Plex's <em>Generate voice activity data</em> (Plex Settings → Library) and its per-library "
+        "<em>Enable voice activity detection</em> make the same data this app makes. Turning either off stops "
+        "Plex repeating that work.</p>"
+    ),
+    reason_everywhere=(
+        "Plex also makes voice activity data for new files, replacing this app's within minutes and repeating "
+        "the work on the Plex machine's CPU."
+    ),
+    reason_in=(
+        "Plex also makes voice activity data for new files, replacing this app's within minutes and repeating "
+        "the work on the Plex machine's CPU."
+    ),
+    stored_noun="voice activity",
+    libraries_noun="voice activity",
+    workers_noun="voice activity",
+)
 
 
 def _check(
@@ -78,75 +90,6 @@ def _model_problem() -> str | None:
     except ModelError as exc:
         return str(exc)
     return None
-
-
-def _plex_voice_row(
-    server: MediaServer, mode: str, ready: bool, selected: list[Library], workers_ready: bool
-) -> dict[str, Any]:
-    """The row recommending Plex's own voice activity job off, with its fix when this app can take over."""
-    from .loudness_readiness import _plex_library_state
-
-    plex_off = mode == "never"
-    still_on: list[Library] = []
-    has_other: bool | None = False
-    if not plex_off and selected:
-        still_on, has_other = _plex_library_state(server, selected, _LIBRARY_PREF, music_counts=False)
-    off_in_libraries = not plex_off and bool(selected) and not still_on
-    row_ok = plex_off or off_in_libraries
-    fix_name = "Turn off in this app's libraries" if has_other else "Set to Never"
-    reason: str | None = None
-    if not row_ok:
-        reason = (
-            "Plex makes voice activity data for new files too and replaces this app's within minutes, repeating "
-            "the work on the Plex machine's CPU."
-        )
-        if not ready:
-            reason += f" {fix_name} is unavailable until this app can store voice activity."
-        elif not selected:
-            reason += f" Choose at least one movie or TV library for voice activity to use {fix_name}."
-        elif not workers_ready:
-            reason += (
-                f" Add CPU workers for voice activity with hours outside the Pause schedule before using {fix_name}."
-            )
-        if has_other is None:
-            reason += " Couldn't read Plex's libraries. Try Setup Health again."
-    actions: dict[str, Any] = {}
-    if not row_ok and ready and selected and workers_ready and has_other is not None:
-        actions = {"disable": _library_action(still_on) if has_other else _NEVER_ACTION}
-    current = NATIVE_MODES[mode]
-    if still_on and not plex_off:
-        current += f"; on in {', '.join(lib.name for lib in still_on)}"
-    if plex_off:
-        label = "Plex's own voice activity detection is off"
-    elif off_in_libraries:
-        label = "Plex's own voice activity detection is off in this app's libraries"
-    else:
-        label = "Plex also makes voice activity data"
-    return {
-        "id": "voice_plex_detection",
-        "label": label,
-        "docs_anchor": DOCS_ANCHOR,
-        "tooltip": "Plex's server-wide voice activity setting, or its per-library switch in this app's libraries.",
-        "explanation": (
-            "<p>Plex's voice activity setting (Plex Settings → Library) and its per-library switch make the same "
-            "data this app makes. For a new file Plex replaces this app's data within minutes.</p>"
-            "<p>Either setting stops that repeat work. Existing voice activity data stays in use for subtitle "
-            "auto-sync.</p>"
-        ),
-        "ok": row_ok,
-        "severity": "recommended",
-        "current": current,
-        "recommended": f"Off in {', '.join(lib.name for lib in selected)}" if has_other and selected else "Never",
-        "reason": reason,
-        "help_url": _WORKERS_URL if not workers_ready else None,
-        "help_label": "Configure CPU workers" if not workers_ready else None,
-        "actions": actions,
-        "fix_action": "disable",
-        "fix_label": fix_name,
-        # Changes Plex's own settings: never part of a bulk fix.
-        "bulk": False,
-        "meta": {"flag": PLEX_VOICE_PREF},
-    }
 
 
 def voice_readiness_section(
@@ -234,7 +177,9 @@ def voice_readiness_section(
     checks[2]["help_label"] = None if workers else "Configure CPU workers"
     mode = (preferences or {}).get(PLEX_VOICE_PREF)
     if isinstance(mode, str) and mode in NATIVE_MODES:
-        checks.append(_plex_voice_row(server, mode, ready, libraries if ready else [], bool(workers)))
+        checks.append(
+            plex_native_job_row(_PLEX_VOICE_JOB, server, mode, ready, libraries if ready else [], bool(workers))
+        )
     return {
         "id": "plex_voice",
         "title": "Plex voice activity",

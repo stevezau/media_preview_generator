@@ -451,7 +451,7 @@ class SettingsManager:
                 for node in self.get("nodes") or []
                 if isinstance(node, dict) and node.get("id")
             }
-            clean = validate_worker_groups(groups, nodes=nodes)
+            clean = validate_worker_groups(groups, nodes=nodes, strict_job_types=True)
             revision = self.worker_groups_revision
             if expected_revision is not None and expected_revision != revision:
                 raise WorkerGroupsConflict("Worker groups changed elsewhere. Reload them before applying your edits.")

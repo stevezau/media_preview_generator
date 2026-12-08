@@ -983,8 +983,12 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
         jm.update_progress(chain_head, current_files=[])
         head = jm.get_job(chain_head)
         # A head that counted its own files keeps them: a retry's "1 of 1" would replace a library job's total. A head
-        # whose files all waited for the retry has no counts, so it shows the retry's.
-        head_counts_kept = bool(head and getattr(head.progress, "total_items", 0))
+        # whose files all waited for a retry has no counts of its own, so it shows each retry's (marked, so the next
+        # retry doesn't mistake the last retry's counts for the head's own).
+        borrowed = bool(head and (head.config or {}).get("file_counts_from_retry"))
+        head_counts_kept = bool(head and getattr(head.progress, "total_items", 0)) and not borrowed
+        if chain_head and not head_counts_kept and not borrowed:
+            jm.merge_job_config(chain_head, {"file_counts_from_retry": True})
 
     def cancel_check() -> bool:
         parent = jm.get_job(chain_head) if chain_head else None

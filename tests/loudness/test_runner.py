@@ -264,13 +264,18 @@ def test_a_job_cancelled_waiting_for_its_slot_holds_none(run):
     run["gate"].release.assert_not_called()
 
 
-@pytest.mark.parametrize(("head_total", "head_gets_counts"), [(130336, False), (0, True)])
-def test_a_retry_fills_the_whole_jobs_file_counts_only_when_it_has_none(run, head_total, head_gets_counts):
-    """A library job keeps its own total; a job whose files all waited for the retry shows the retry's counts."""
+@pytest.mark.parametrize(
+    ("head_total", "head_config", "head_gets_counts"),
+    [(130336, {}, False), (0, {}, True), (5, {"file_counts_from_retry": True}, True)],
+    ids=["library job keeps its total", "no counts of its own", "second retry replaces the first retry's counts"],
+)
+def test_a_retry_fills_the_whole_jobs_file_counts_only_when_it_has_none(run, head_total, head_config, head_gets_counts):
+    """A library job keeps its own total; a job whose files all waited for a retry shows each retry's counts."""
     attempt = run["jm"].get_job.return_value
     attempt.config.update(parent_job_id="head", retry_attempt=1)
     head_job = MagicMock(status=JobStatus.RUNNING)
     head_job.progress.total_items = head_total
+    head_job.config = dict(head_config)
     run["jm"].get_job.side_effect = lambda job_id: head_job if job_id == "head" else attempt
 
     job.run_loudness_job("j1")
@@ -278,6 +283,8 @@ def test_a_retry_fills_the_whole_jobs_file_counts_only_when_it_has_none(run, hea
     head = [c.kwargs for c in run["jm"].update_progress.call_args_list if c.args and c.args[0] == "head"]
     counted = [kwargs for kwargs in head if "total_items" in kwargs]
     assert "Analysing a.mkv" in [kwargs.get("current_item") for kwargs in head]
+    marked = [c.args for c in run["jm"].merge_job_config.call_args_list]
+    assert marked == ([("head", {"file_counts_from_retry": True})] if head_total == 0 else [])
     if head_gets_counts:
         assert counted[-1] == {
             "percent": 100.0,

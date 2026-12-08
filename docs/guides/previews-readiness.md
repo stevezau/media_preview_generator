@@ -65,12 +65,13 @@ Turning this app's chapter option off removes these checks and keeps the images 
 ## Plex voice activity  <a id="plex-voice-activity"></a>
 *Plex only. Shown when this app's voice activity is on.*
 
-Four checks:
+Five checks:
 
 - **Voice activity can be stored** needs Plex's config folder mounted locally on the same machine, or a [Plex database node](../remote-nodes.md) (version 1.3.0 or newer) beside a Plex on another machine, with databases that match the connected server.
 - **Libraries are chosen** needs at least one movie or TV library switched on in the **Voice** column of the server's **Libraries** tab.
 - **CPU workers are available** needs a CPU worker group that allows **Plex voice activity**, with hours outside the **Pause schedule**. **Configure CPU workers** opens **Settings → Workers**.
 - **The voice activity model is in place** checks the speech model that comes with the Docker image.
+- **Plex also makes voice activity data** turns green when Plex's own voice activity detection is off, or off in each library this app uses. See [Plex's own voice activity detection](../plex-subtitle-auto-sync.md#plexs-own-voice-activity-detection).
 
 See [Plex voice activity](../plex-subtitle-auto-sync.md).
 

@@ -2,81 +2,62 @@
 
 from __future__ import annotations
 
-import html
 from typing import Any, cast
 
 from loguru import logger
 
-from .base import NATIVE_MODES, Library, MediaServer, ServerConfig
+from .base import NATIVE_MODES, MediaServer, ServerConfig
+from .plex_native_job_row import PlexNativeJob, plex_native_job_row
 
 # Plex's own server-wide "Analyze audio tracks for loudness": one setting for every library, music included.
 PLEX_LOUDNESS_PREF = "LoudnessAnalysisBehavior"
-_LIBRARY_PREF = "enableLoudnessAnalysis"
-_NEVER_ACTION = {
-    "action": "set_plex_loudness_never",
-    "args": {},
-    "confirm": {
-        "kind": "button",
-        "phrase": "",
-        "body": (
-            "Sets Plex's server-wide <em>Analyze audio tracks for loudness</em> to Never (Plex Settings → Library). "
-            "Plex stops creating loudness measurements in every library, including music and unselected movie and TV "
-            "libraries. This app analyzes only its chosen movie and TV libraries and respects your exclusions. "
-            "Keep Plex's analysis on if you need it for those other files, music loudness leveling or smart transitions. "
-            "Existing measurements remain available. You can restore Plex's schedule in Plex Settings → Library."
-        ),
-    },
-}
-
-
-def _library_action(libraries_on: list[Library]) -> dict[str, Any]:
-    titles = ", ".join(html.escape(lib.name) for lib in libraries_on)
-    return {
-        "action": "set_plex_loudness_library_off",
-        "args": {"library_ids": [lib.id for lib in libraries_on]},
-        "confirm": {
-            "kind": "button",
-            "phrase": "",
-            "body": (
-                f"Turns off Plex's <em>Enable Loudness Analysis</em> in {titles} (Library settings → Advanced). "
-                "Plex keeps analyzing every other library. Existing measurements, this app's included, "
-                "stay in use for playback leveling. You can turn it back on in each library's settings."
-            ),
-        },
-    }
-
-
-def _plex_library_state(
-    server: MediaServer, selected: list[Library], library_pref: str = _LIBRARY_PREF, music_counts: bool = True
-) -> tuple[list[Library], bool | None]:
-    """The selected libraries Plex's own job is still on for, and whether Plex has other libraries.
-
-    Other libraries are music (when ``music_counts``), or movie and TV libraries this app doesn't use; photo
-    libraries don't count. ``library_pref`` is the per-library switch to read.
-    A library whose switch can't be read counts as still on. The flag is None when Plex's library list can't be read.
-    """
-    from ..plex_client import retry_plex_call
-    from . import plex_scheduled_jobs
-
-    try:
-        sections = retry_plex_call(cast(Any, server)._connect().library.sections, max_retries=0)
-    except Exception as exc:
-        logger.debug("Plex library list unavailable for {} ({})", server.id, type(exc).__name__)
-        return list(selected), None
-    selected_ids = {lib.id for lib in selected}
-    has_other = any(
-        (music_counts and section_type == "artist")
-        or (section_type in ("movie", "show") and str(section.key) not in selected_ids)
-        for section in sections
-        for section_type in [str(getattr(section, "type", "") or "")]
-    )
-    try:
-        switches = plex_scheduled_jobs.read_library_prefs(cast(Any, server), sections)
-    except Exception as exc:
-        logger.debug("Plex library switches unavailable for {} ({})", server.id, type(exc).__name__)
-        switches = {}
-    still_on = [lib for lib in selected if switches.get(lib.id, {}).get(library_pref) is not False]
-    return still_on, has_other
+_PLEX_LOUDNESS_JOB = PlexNativeJob(
+    check_id="loudness_plex_analysis",
+    docs_anchor="plex-loudness",
+    pref=PLEX_LOUDNESS_PREF,
+    library_pref="enableLoudnessAnalysis",
+    music_counts=True,
+    never_action="set_plex_loudness_never",
+    library_action="set_plex_loudness_library_off",
+    never_body=(
+        "Sets Plex's server-wide <em>Analyze audio tracks for loudness</em> to Never (Plex Settings → Library). "
+        "Plex stops creating loudness measurements in every library, including music and unselected movie and TV "
+        "libraries. This app analyzes only its chosen movie and TV libraries and respects your exclusions. "
+        "Keep Plex's analysis on if you need it for those other files, music loudness leveling or smart transitions. "
+        "Existing measurements remain available. You can restore Plex's schedule in Plex Settings → Library."
+    ),
+    library_body=(
+        "Turns off Plex's <em>Enable Loudness Analysis</em> in {titles} (Library settings → Advanced). "
+        "Plex keeps analyzing every other library. Existing measurements, this app's included, "
+        "stay in use for playback leveling. You can turn it back on in each library's settings."
+    ),
+    label_off="Plex's own loudness analysis is off",
+    label_off_in_libraries="Plex's own loudness analysis is off in this app's libraries",
+    label_on="Plex also analyzes loudness",
+    tooltip=(
+        "Plex's server-wide Analyze audio tracks for loudness setting, or its per-library Enable "
+        "Loudness Analysis switch in this app's libraries."
+    ),
+    explanation=(
+        "<p>Plex's <em>Analyze audio tracks for loudness</em> schedule applies server-wide, including music. "
+        "For video libraries with Plex's <em>Enable Loudness Analysis</em> on, Plex analyzes the same files "
+        "this app does.</p>"
+        "<p>Either setting stops that repeat work. Never stops Plex's analysis everywhere, so music loudness "
+        "leveling and smart transitions lose new measurements. Turning off <em>Enable Loudness Analysis</em> "
+        "in this app's libraries leaves music and every other library on Plex's schedule. "
+        "Existing measurements stay available either way.</p>"
+    ),
+    reason_everywhere=(
+        "Plex also analyzes loudness on its own schedule, repeating this app's work on the Plex machine's CPU."
+    ),
+    reason_in=(
+        "Plex also analyzes loudness on its own schedule in {where}, repeating this app's work on the "
+        "Plex machine's CPU."
+    ),
+    stored_noun="loudness measurements",
+    libraries_noun="this app's loudness analysis",
+    workers_noun="loudness analysis",
+)
 
 
 def loudness_readiness_section(
@@ -142,91 +123,11 @@ def loudness_readiness_section(
     settings = peek_settings_manager()
     saved = settings.get_all() if settings is not None else {}
     workers_ready = bool(future_capacity(effective_worker_groups(saved), saved.get("quiet_hours"), "loudness"))
-    workers_gate = ready and bool(selected) and workers_ready
-    still_on: list[Library] = []
-    has_other: bool | None = False
-    if known and not plex_off and ready and selected:
-        still_on, has_other = _plex_library_state(server, selected)
-    off_in_libraries = not plex_off and ready and bool(selected) and not still_on and known
-    analysis_ok = plex_off or off_in_libraries
+    analysis_ok = plex_off
     if known:
-        native_reason: str | None = None
-        if not analysis_ok:
-            if still_on:
-                where = ", ".join(lib.name for lib in still_on)
-                native_reason = (
-                    f"Plex also analyzes loudness on its own schedule in {where}, repeating this app's work on the "
-                    "Plex machine's CPU."
-                )
-            else:
-                native_reason = (
-                    "Plex also analyzes loudness on its own schedule, repeating this app's work on the Plex "
-                    "machine's CPU."
-                )
-            fix_name = "Turn off in this app's libraries" if has_other else "Set to Never"
-            if not ready:
-                native_reason += f" {fix_name} is unavailable until this app can store loudness measurements."
-            elif not selected:
-                native_reason += (
-                    f" Choose at least one movie or TV library for this app's loudness analysis to use {fix_name}."
-                )
-            elif not workers_ready:
-                native_reason += f" Add CPU workers for loudness analysis with hours outside the Pause schedule before using {fix_name}."
-            if has_other is None:
-                native_reason += " Couldn't read Plex's libraries. Try Setup Health again."
-        actions: dict[str, Any] = {}
-        fix_label = "Set to Never"
-        recommended = "Never"
-        if not analysis_ok and workers_gate and has_other is not None:
-            if has_other:
-                actions = {"disable": _library_action(still_on)}
-                fix_label = "Turn off in this app's libraries"
-            else:
-                actions = {"disable": _NEVER_ACTION}
-        if has_other and selected:
-            recommended = f"Off in {', '.join(lib.name for lib in selected)}"
-        current = NATIVE_MODES[cast(str, mode)]
-        if still_on and not plex_off:
-            current += f"; on in {', '.join(lib.name for lib in still_on)}"
-        if plex_off:
-            label = "Plex's own loudness analysis is off"
-        elif off_in_libraries:
-            label = "Plex's own loudness analysis is off in this app's libraries"
-        else:
-            label = "Plex also analyzes loudness"
-        checks.append(
-            {
-                "id": "loudness_plex_analysis",
-                "label": label,
-                "docs_anchor": "plex-loudness",
-                "tooltip": (
-                    "Plex's server-wide Analyze audio tracks for loudness setting, or its per-library Enable "
-                    "Loudness Analysis switch in this app's libraries."
-                ),
-                "explanation": (
-                    "<p>Plex's <em>Analyze audio tracks for loudness</em> schedule applies server-wide, including music. "
-                    "For video libraries with Plex's <em>Enable Loudness Analysis</em> on, Plex analyzes the same files "
-                    "this app does.</p>"
-                    "<p>Either setting stops that repeat work. Never stops Plex's analysis everywhere, so music loudness "
-                    "leveling and smart transitions lose new measurements. Turning off <em>Enable Loudness Analysis</em> "
-                    "in this app's libraries leaves music and every other library on Plex's schedule. "
-                    "Existing measurements stay available either way.</p>"
-                ),
-                "ok": analysis_ok,
-                "severity": "recommended",
-                "current": current,
-                "recommended": recommended,
-                "reason": native_reason,
-                "help_url": "/settings#section-workers" if not workers_ready else None,
-                "help_label": "Configure CPU workers" if not workers_ready else None,
-                "actions": actions,
-                "fix_action": "disable",
-                "fix_label": fix_label,
-                # Changes Plex's own settings: never part of a bulk fix.
-                "bulk": False,
-                "meta": {"flag": PLEX_LOUDNESS_PREF},
-            }
-        )
+        analysis_row = plex_native_job_row(_PLEX_LOUDNESS_JOB, server, cast(str, mode), ready, selected, workers_ready)
+        analysis_ok = analysis_row["ok"]
+        checks.append(analysis_row)
     return {
         "id": "plex_loudness",
         "title": "Plex loudness",

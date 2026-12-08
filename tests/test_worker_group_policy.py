@@ -402,6 +402,11 @@ def test_job_types_a_newer_version_saved_are_ignored_so_a_rollback_still_loads()
     assert [p["member_id"] for p in member_policies(groups) if supports_job(p, "loudness")] == ["a"]
 
 
+def test_an_edit_with_a_job_type_this_version_doesnt_know_is_refused():
+    with pytest.raises(ValueError, match="select at least one supported job type"):
+        validate_worker_groups([new_group(members=[member(job_types=["loudness", "previewz"])])], strict_job_types=True)
+
+
 def test_group_without_members_or_resource_is_refused():
     raw = new_group()
     del raw["members"]

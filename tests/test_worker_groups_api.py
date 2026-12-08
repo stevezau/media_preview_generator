@@ -403,6 +403,10 @@ class TestPut:
                 group(members=[member(count=65)]),
                 "Off-hours (CPU): worker count must be between 1 and 64; remove the device to use zero",
             ),
+            (
+                group(members=[member(job_types=["loudness", "previewz"])]),
+                "Off-hours (CPU): select at least one supported job type",
+            ),
         ],
     )
     def test_invalid_group_is_400_with_exact_message(self, client, bad, message):

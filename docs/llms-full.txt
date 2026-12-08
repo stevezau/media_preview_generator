@@ -1276,16 +1276,16 @@ Auto-Sync Subtitles is a Plex Pass feature and works on external SRT subtitles. 
 
 When this app writes or replaces a file's voice activity, it clears the shifts Plex remembered for that file's subtitles, so Plex works them out again from the new data.
 
-## Plex's own voice activity job
+## Plex's own voice activity detection
 
-Plex makes voice activity for new files too, and for a new file it replaces this app's data within minutes, repeating the work on the Plex machine's CPU. Setup Health checks this in the **Plex voice activity** section. The row passes when Plex's server-wide voice activity setting is **Never**, or when the per-library voice activity switch is off in each library this app uses (in Plex, the library's **Edit → Advanced** settings).
+Plex also makes voice activity data for new files. For a new file it replaces this app's data within minutes and repeats the work on the Plex machine's CPU. Setup Health checks this in the **Plex voice activity** section. The row passes when Plex's **Generate voice activity data** is **Never**, or when **Enable voice activity detection** is off in each library this app uses (in Plex, the library's **Edit → Advanced** settings).
 
 The fix depends on what else Plex serves:
 
 - If Plex has movie or TV libraries this app doesn't use, **Turn off in this app's libraries** turns the switch off in only this app's libraries.
 - Otherwise **Set to Never** changes Plex's server-wide setting. A music library doesn't count, because Plex makes voice activity only for video.
 
-Either fix asks for confirmation. It is available when this app has video libraries selected, its voice activity writer is ready and a CPU device has usable voice activity hours. It never turns off this app's voice activity or erases data, and Plex keeps using existing data for subtitle auto-sync. **Fix all** leaves it out.
+Either fix asks for confirmation. It is available when this app has video libraries selected, this app can store voice activity and a CPU device has usable voice activity hours. It never turns off this app's voice activity or erases data, and Plex keeps using existing data for subtitle auto-sync. **Fix all** leaves it out.
 
 ## Dolby tracks
 
@@ -3145,12 +3145,13 @@ Turning this app's chapter option off removes these checks and keeps the images 
 ## Plex voice activity
 *Plex only. Shown when this app's voice activity is on.*
 
-Four checks:
+Five checks:
 
 - **Voice activity can be stored** needs Plex's config folder mounted locally on the same machine, or a [Plex database node](https://mediapreviewgenerator.dev/remote-nodes/) (version 1.3.0 or newer) beside a Plex on another machine, with databases that match the connected server.
 - **Libraries are chosen** needs at least one movie or TV library switched on in the **Voice** column of the server's **Libraries** tab.
 - **CPU workers are available** needs a CPU worker group that allows **Plex voice activity**, with hours outside the **Pause schedule**. **Configure CPU workers** opens **Settings → Workers**.
 - **The voice activity model is in place** checks the speech model that comes with the Docker image.
+- **Plex also makes voice activity data** turns green when Plex's own voice activity detection is off, or off in each library this app uses. See [Plex's own voice activity detection](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/#plexs-own-voice-activity-detection).
 
 See [Plex voice activity](https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/).
 
@@ -5174,7 +5175,7 @@ Per-server details are in [Multi-server](https://mediapreviewgenerator.dev/multi
 | POST | `/api/servers/{id}/plex-marker-detection` | Plex only. Setup Health's **Set server-wide to Never**. Body `{"types": ["intro", "credits"]}` (one or both). Stops Plex's own detection for those types without hiding any marker. `400` for any other type, a non-Plex server, or a server with Intro & Credits off. Returns `{ok, types}` or `{ok: false, error}`. |
 | POST | `/api/servers/{id}/plex-scheduled-jobs` | Plex only. Setup Health's fix that sets Plex's scheduled jobs so new previews show without waiting for its maintenance window. The values come from Plex's current settings, not the request. Body `{}`. Returns `{ok, error}`. `409` when no Plex job is waiting on a maintenance window. `404` for an unknown server, `400` for a non-Plex server. |
 | POST | `/api/servers/{id}/plex-loudness-analysis` | Plex only. The recommended **Set to Never** fix, with a confirmation dialog in Setup Health. Body `{}`. Affects Plex's native analysis in every library, including music. Existing measurements are kept. Needs the loudness switch on, eligible selected video libraries, CPU loudness hours outside the pause schedule and a fresh successful writer-readiness check. `409` when the server is disabled, the selection is empty, no eligible CPU hours exist or the writer is unavailable. `400` for a non-Plex server or loudness off. `404` for an unknown server. Check `ok` in the response even on `200`, because Plex can refuse the update. |
-| POST | `/api/servers/{id}/plex-voice-activity` | Plex only. The **Set to Never** fix on the Plex voice activity row. Body `{}`. Sets Plex's server-wide voice activity setting to Never. Needs voice activity on, selected video libraries, CPU voice activity hours outside the pause schedule and a fresh successful writer-readiness check. `409` when the server is disabled, the selection is empty, no eligible CPU hours exist or the writer is unavailable. `400` for a non-Plex server or voice activity off. `404` for an unknown server. Check `ok` in the response even on `200`, because Plex can refuse the update. |
+| POST | `/api/servers/{id}/plex-voice-activity` | Plex only. The **Set to Never** fix on the Plex voice activity row. Body `{}`. Sets Plex's server-wide **Generate voice activity data** to Never. Needs voice activity on, selected video libraries, CPU voice activity hours outside the pause schedule and a fresh successful check that this app can store voice activity. `409` when the server is disabled, the selection is empty, no eligible CPU hours exist or this app can't store voice activity. `400` for a non-Plex server or voice activity off. `404` for an unknown server. Check `ok` in the response even on `200`, because Plex can refuse the update. |
 | POST | `/api/servers/{id}/plex-voice-library-activity` | Plex only. The **Turn off in this app's libraries** fix on the same row. Body `{"library_ids": ["1"]}`, each one of this app's voice activity libraries. Same checks and statuses as `plex-voice-activity`; `400` also for ids outside this app's libraries. |
 | POST | `/api/servers/{id}/plex-loudness-library-analysis` | Plex only. Setup Health's **Turn off in this app's libraries** fix, offered when Plex has libraries this app doesn't measure. Body `{library_ids: [...]}`, each one of this app's selected loudness libraries. Same requirements and status codes as the row above, plus `400` when `library_ids` is empty or names a library outside the selection. Music and other libraries keep Plex's own analysis. |
 | POST | `/api/servers/{id}/previews-readiness/dismiss` and `/undismiss` | Hide or show again one recommended Setup Health check. Body `{"check_id": "..."}`. Stored in the server's `health_dismissals`. |

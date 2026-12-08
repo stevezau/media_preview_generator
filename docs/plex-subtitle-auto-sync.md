@@ -41,16 +41,16 @@ Auto-Sync Subtitles is a Plex Pass feature and works on external SRT subtitles. 
 
 When this app writes or replaces a file's voice activity, it clears the shifts Plex remembered for that file's subtitles, so Plex works them out again from the new data.
 
-## Plex's own voice activity job
+## Plex's own voice activity detection
 
-Plex makes voice activity for new files too, and for a new file it replaces this app's data within minutes, repeating the work on the Plex machine's CPU. Setup Health checks this in the **Plex voice activity** section. The row passes when Plex's server-wide voice activity setting is **Never**, or when the per-library voice activity switch is off in each library this app uses (in Plex, the library's **Edit → Advanced** settings).
+Plex also makes voice activity data for new files. For a new file it replaces this app's data within minutes and repeats the work on the Plex machine's CPU. Setup Health checks this in the **Plex voice activity** section. The row passes when Plex's **Generate voice activity data** is **Never**, or when **Enable voice activity detection** is off in each library this app uses (in Plex, the library's **Edit → Advanced** settings).
 
 The fix depends on what else Plex serves:
 
 - If Plex has movie or TV libraries this app doesn't use, **Turn off in this app's libraries** turns the switch off in only this app's libraries.
 - Otherwise **Set to Never** changes Plex's server-wide setting. A music library doesn't count, because Plex makes voice activity only for video.
 
-Either fix asks for confirmation. It is available when this app has video libraries selected, its voice activity writer is ready and a CPU device has usable voice activity hours. It never turns off this app's voice activity or erases data, and Plex keeps using existing data for subtitle auto-sync. **Fix all** leaves it out.
+Either fix asks for confirmation. It is available when this app has video libraries selected, this app can store voice activity and a CPU device has usable voice activity hours. It never turns off this app's voice activity or erases data, and Plex keeps using existing data for subtitle auto-sync. **Fix all** leaves it out.
 
 ## Dolby tracks
 
