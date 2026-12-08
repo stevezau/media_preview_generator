@@ -251,7 +251,7 @@ class TestWorkerCardPhaseRendering:
         )
 
     def test_an_unknown_speed_shows_a_dash_not_zero(self, authed_page: Page, app_url: str) -> None:
-        """A running file whose speed isn't known yet showed "0.0x", which reads as a stalled worker."""
+        """A running file whose speed isn't known yet showed "0.0x" and "-", which read as a stalled worker."""
         mock_dashboard_defaults(authed_page)
         authed_page.goto(f"{app_url}/")
         authed_page.wait_for_load_state("domcontentloaded")
@@ -262,15 +262,16 @@ class TestWorkerCardPhaseRendering:
                 window.updateWorkerStatuses([{
                     worker_id: 'cpu-0', worker_type: 'CPU', worker_name: 'CPU 0',
                     status: 'processing', current_title: 'Some movie', job_kind: 'voice',
-                    ffmpeg_started: true, progress_percent: 12.0, speed: null,
+                    ffmpeg_started: true, progress_percent: 12.0, speed: '0.0x',
                 }]);
-                const speed = document.querySelector('[data-worker-key$="_cpu-0"] [data-speed]');
-                return speed ? speed.textContent : null;
+                const card = document.querySelector('[data-worker-key$="_cpu-0"]');
+                return card ? [card.querySelector('[data-speed]').textContent, card.querySelector('[data-eta]').textContent] : null;
             }
             """
         )
 
-        assert result == "—"
+        # What the backend sends before a speed is measured: "0.0x" and no ETA.
+        assert result == ["—", "—"]
 
     def test_fallback_active_renders_cpu_fallback_badge(self, authed_page: Page, app_url: str) -> None:
         """Worker mid-CPU-fallback must show the warning badge so an op

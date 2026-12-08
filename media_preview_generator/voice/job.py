@@ -62,12 +62,14 @@ from .plex_db import VoicePart, WrittenUnconfirmed, mark_done, mark_newer
 from .settings import load_server_voice, voice_libraries
 from .tracks import AudioTrack, choose_track, fallback_tracks
 
+# Seconds of wall clock the worker's speed and time left are measured over, and the least that gives a speed (node
+# reports arrive in bursts, so two a few milliseconds apart would show a made-up speed).
+SPEED_WINDOW_S = 10.0
+SPEED_MIN_SPAN_S = 2.0
+
 LABEL = "Plex voice activity"
 WRITTEN = "voice_written"
 UP_TO_DATE = "voice_up_to_date"
-
-# Seconds of wall clock the worker's speed and time left are measured over.
-SPEED_WINDOW_S = 10.0
 NO_OWNERS = "voice_no_owners"
 NOT_IN_LIBRARY = "voice_not_in_library"
 # Plex's database couldn't be written just then (Plex restarting, its lock busy), or Plex hasn't read the file's length
@@ -387,8 +389,8 @@ class _FileRun:
         if callback is None:
             return None
 
-        # (wall clock, audio seconds) over about the last SPEED_WINDOW_S: the speed after a pause follows the new
-        # rate within one window instead of staying low.
+        # (wall clock, audio seconds) over about the last SPEED_WINDOW_S: after a pause the speed shows the new rate
+        # about one window later instead of staying low for the rest of the file.
         recent: deque[tuple[float, float]] = deque()
 
         def report(processed_s: float) -> None:
@@ -398,7 +400,7 @@ class _FileRun:
             while len(recent) > 1 and now - recent[1][0] >= SPEED_WINDOW_S:
                 recent.popleft()
             span = now - recent[0][0]
-            speed = (processed_s - recent[0][1]) / span if span > 0 else 0.0
+            speed = (processed_s - recent[0][1]) / span if span >= SPEED_MIN_SPAN_S else 0.0
             shown = f"{speed:.1f}x" if speed > 0 else None
             remaining = max(0.0, seconds - processed_s) / speed if speed > 0 else None
             try:

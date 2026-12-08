@@ -320,6 +320,18 @@ def test_progress_speed_follows_the_recent_rate(monkeypatch):
     assert reports[-1][3] == "100.0x"
 
 
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [(0, 100), (0, 200)],  # two reports at one instant
+        [(0, 100), (0.005, 900)],  # a burst from the node: milliseconds apart
+        [(0, 500), (5, 400)],  # progress going backwards
+    ],
+)
+def test_progress_never_shows_a_made_up_speed(monkeypatch, steps):
+    assert all(report[3] is None and report[4] is None for report in _progress_reports(monkeypatch, steps))
+
+
 def test_process_done_part_is_up_to_date(env):
     env.process()
     env.analysed.clear()
