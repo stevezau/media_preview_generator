@@ -43,7 +43,9 @@ CHAPTERS = (
 def engine(tmp_path, monkeypatch):
     """Real JobManager + JobGate + shared dispatcher (1 CPU worker); settings, config and GPUs stubbed."""
     # The pool reads its worker groups from the live settings singleton first: one an earlier test left behind
-    # would rebuild this test's workers from that test's groups.
+    # would rebuild this test's workers from that test's groups. JobManager rebuilds the singleton from CONFIG_DIR,
+    # so it gets an empty folder too, not the shared one earlier tests may have saved groups into.
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "settings"))
     reset_settings_manager()
     reset_dispatcher()
     jm = JobManager(config_dir=str(tmp_path / "config"))
