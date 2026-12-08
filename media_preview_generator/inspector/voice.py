@@ -49,7 +49,9 @@ def _flag(raw: str | None) -> bool | None:
     return {"1": True, "0": False}.get(raw or "")
 
 
-def _database_facts(part: VoicePart, blobs: frozenset[int], records: dict[str, tuple[int, str]] | None) -> dict:
+def _database_facts(
+    server_id: str, part: VoicePart, blobs: frozenset[int], records: dict[tuple[str, str], tuple[int, str]] | None
+) -> dict:
     try:
         done = mark_done(part.mark)
     except PublishError:
@@ -57,7 +59,7 @@ def _database_facts(part: VoicePart, blobs: frozenset[int], records: dict[str, t
     chosen = choose_track(
         part.tracks, selected_stream_id=part.selected_stream_id, default_language=part.default_language
     )
-    recorded = records.get(part.part_hash or "") if records is not None else None
+    recorded = written.lookup(records, server_id, part.part_hash) if records and part.part_hash else None
     return {
         "mark": part.mark,
         "mark_done": done,
@@ -97,7 +99,7 @@ def _server_voice(
         voice_parts, _ = read_voice_parts(db, [part.get("file") or "" for _media, part in found], deadline=deadline)
         blobs = read_blob_part_ids(db, deadline=deadline)
         records = written.read_records()
-        database = {str(part.part_id): _database_facts(part, blobs, records) for part in voice_parts}
+        database = {str(part.part_id): _database_facts(cfg.id, part, blobs, records) for part in voice_parts}
     except PublishError as exc:
         row["database_note"] = str(exc)
     for media, part in found:

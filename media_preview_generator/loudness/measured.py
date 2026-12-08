@@ -19,10 +19,11 @@ from datetime import UTC, datetime
 
 from loguru import logger
 
+from ..results_versions import store
 from .plex_db import MEASUREMENT_FIELDS, VERSION_FIELD
 from .undecodable import db_path
 
-_TIMEOUT_S = 30
+_TABLE = "measured_streams"
 _lock = threading.Lock()
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS measured_streams (
@@ -56,8 +57,7 @@ def fingerprint(fields: Mapping[str, str]) -> str | None:
 
 
 def _connect(path: str | None) -> sqlite3.Connection:
-    conn = sqlite3.connect(path or db_path(), timeout=_TIMEOUT_S)
-    conn.execute(_SCHEMA)
+    conn = store.connect(path or db_path(), _TABLE, _SCHEMA)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(measured_streams)")}
     if "fingerprint" not in columns:
         conn.execute("ALTER TABLE measured_streams ADD COLUMN fingerprint TEXT")
@@ -124,10 +124,7 @@ def forget(keys: Iterable[Key], path: str | None = None) -> None:
     """Drop the records of streams that are no longer the app's to redo (Plex measured them again, or no decoder can)."""
     try:
         with _lock, closing(_connect(path)) as conn:
-            conn.executemany(
-                "DELETE FROM measured_streams WHERE part_hash = ? AND stream_index = ? AND codec = ?", list(keys)
-            )
-            conn.commit()
+            store.delete_keys(conn, _TABLE, ("part_hash", "stream_index", "codec"), keys)
     except (sqlite3.Error, OSError) as exc:
         logger.debug("Couldn't drop loudness results-version records: {}", exc)
 
@@ -137,8 +134,7 @@ def forget_older(version: int, path: str | None = None) -> None:
     gone, which no redo can reach."""
     try:
         with _lock, closing(_connect(path)) as conn:
-            conn.execute("DELETE FROM measured_streams WHERE results_version < ?", (version,))
-            conn.commit()
+            store.delete_older(conn, _TABLE, version)
     except (sqlite3.Error, OSError) as exc:
         logger.debug("Couldn't drop loudness results-version records: {}", exc)
 
@@ -148,11 +144,7 @@ def count_older(version: int, path: str | None = None) -> int | None:
     Plex's row. None when the store can't be read."""
     try:
         with _lock, closing(_connect(path)) as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM measured_streams WHERE results_version < ? AND fingerprint IS NOT NULL",
-                (version,),
-            ).fetchone()
+            return store.count_older(conn, _TABLE, version, "fingerprint IS NOT NULL")
     except (sqlite3.Error, OSError) as exc:
         logger.debug("Loudness results-version store unreadable: {}", exc)
         return None
-    return int(row[0])

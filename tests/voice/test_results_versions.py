@@ -29,7 +29,7 @@ def world(client, monkeypatch):
 
 def test_nothing_older_at_v1(world, tmp_path, monkeypatch):
     store = str(tmp_path / "voice.db")
-    written.record("h1", "a" * 64, path=store)
+    written.record("plex1", "h1", "a" * 64, path=store)
     monkeypatch.setattr(written, "db_path", lambda: store)
     row = report.build_report("voice")
     assert row.count == 0 and row.show is False
@@ -37,8 +37,8 @@ def test_nothing_older_at_v1(world, tmp_path, monkeypatch):
 
 def test_older_counted_after_bump(world, tmp_path, monkeypatch):
     store = str(tmp_path / "voice.db")
-    written.record("h1", "a" * 64, path=store)
-    written.record("h2", "b" * 64, path=store)
+    written.record("plex1", "h1", "a" * 64, path=store)
+    written.record("plex1", "h2", "b" * 64, path=store)
     monkeypatch.setattr(written, "db_path", lambda: store)
     monkeypatch.setattr(registry, "VOICE_VERSION", 2)
     row = report.build_report("voice")
