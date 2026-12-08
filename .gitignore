@@ -97,3 +97,6 @@ docs/benchmark/
 
 # The issue bot's locked Claude Code CLI, installed by CI only
 .github/issue-bot/node_modules/
+
+# AI review working files (written by .github/workflows/ai-review.yml)
+.ai-review/

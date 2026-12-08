@@ -1,0 +1,263 @@
+name: AI review
+
+# The required pull request check. The `ai-review` job at the bottom of the chain is the check the owner pins to
+# the GitHub Actions app in the ruleset. It runs the same reviewers the local stop gate requires
+# (.claude/hooks/stop_gate.py holds the one set of path rules; scripts/ai_review.py imports it), each as a separate
+# model call, and passes only when every expected reviewer returned a valid result with no high-severity finding.
+# A pull request into main (a release) gets architecture-review alone.
+#
+# Each reviewer runs the Claude Code CLI installed from the lockfile in .github/issue-bot/ (as triage.yml does), not
+# claude-code-action. The CLI needs no GitHub App token and no `id-token: write`, so the job keeps `contents: read`
+# only. The model gets Read, Grep and Glob and no Bash. Its `--output-format json` reports the structured answer,
+# turns, tokens and cost, which the summary prints.
+#
+# - Drafts are skipped: a draft can't be merged, and marking it ready starts a fresh run.
+# - A fork pull request gets no secrets, so the model can't run. If it changes code that needs review, the check
+#   fails and the owner reviews it with the review-pr skill. Dependabot pull requests get no secret either, so
+#   the check fails closed the same way.
+# - The override: the owner adds the `ai-review-override` label. Only that run passes. Any later push runs the review
+#   again, whatever labels are on the pull request.
+# - The self-change rule: a pull request that changes this workflow, the review script, the stop gate, the
+#   merge guard, the agents or .claude/settings.json fails until the owner reads those files and overrides.
+#
+# Known limit: a same-repo pull request can edit this workflow, and the `pull_request` event runs the edited copy.
+# The self-change rule makes such a pull request fail until the owner has read it. It doesn't stop the edited
+# workflow from reporting a pass, so the owner reads every change to these files before overriding.
+#
+# Runs on the maintainer's Claude subscription (secret CLAUDE_CODE_OAUTH_TOKEN, made with `claude setup-token`).
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+permissions: {}
+
+concurrency:
+  group: ai-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  select:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      reviewers: ${{ steps.select.outputs.reviewers }}
+      mode: ${{ steps.select.outputs.mode }}
+      gate_files: ${{ steps.select.outputs.gate_files }}
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: select
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ai_review.py select --base "$BASE" --head "$HEAD" --base-ref "$BASE_REF" \
+            --event "$GITHUB_EVENT_PATH" --owner "$OWNER" --repo "$REPO" | tee -a "$GITHUB_OUTPUT"
+
+  review:
+    needs: select
+    if: >-
+      github.event.pull_request.draft == false && needs.select.outputs.mode == 'review' &&
+      needs.select.outputs.reviewers != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        reviewer: ${{ fromJSON(needs.select.outputs.reviewers) }}
+    env:
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      DISABLE_TELEMETRY: "1"
+      DISABLE_ERROR_REPORTING: "1"
+    steps:
+      # The model job reaches only GitHub, npm (the locked CLI) and the Anthropic API.
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.anthropic.com:443
+            api.github.com:443
+            github.com:443
+            registry.npmjs.org:443
+      - id: secret
+        env:
+          TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not available; the review fails closed."
+            mkdir -p .ai-review
+            echo '{"is_error": true, "result": "CLAUDE_CODE_OAUTH_TOKEN is not available"}' > .ai-review/result.json
+          fi
+      - if: steps.secret.outputs.present == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the Claude Code CLI (no secret in this step)
+        if: steps.secret.outputs.present == 'true'
+        # The lockfile pins every package by integrity hash, and that hash is the defence: npm refuses a package
+        # that differs. No dependency's install script runs; only the CLI's own installer, which fetches nothing
+        # (its platform binary is already a locked dependency). The lockfile in the checkout is the pull request's,
+        # so a change to it is a change the owner reads.
+        run: |
+          set -euo pipefail
+          npm ci --prefix .github/issue-bot --ignore-scripts --no-audit --no-fund
+          node .github/issue-bot/node_modules/@anthropic-ai/claude-code/install.cjs
+          .github/issue-bot/node_modules/.bin/claude --version
+      - id: prompt
+        if: steps.secret.outputs.present == 'true'
+        env:
+          REVIEWER: ${{ matrix.reviewer }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          python3 scripts/ai_review.py prompt --agent "$REVIEWER" --base "$BASE" --head "$HEAD" \
+            --base-ref "$BASE_REF" --pr "$PR" --out .ai-review >> "$GITHUB_OUTPUT"
+      - name: Review (Read, Grep and Glob only)
+        if: steps.secret.outputs.present == 'true'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+          MODEL: ${{ steps.prompt.outputs.model }}
+        run: |
+          set -uo pipefail
+          # The aggregate job decides what a failed or invalid result means, so this step never fails the job.
+          .github/issue-bot/node_modules/.bin/claude -p --model "$MODEL" --max-turns 40 --tools "Read,Grep,Glob" \
+            --disallowedTools "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Glob(//proc/**),Glob(//sys/**)" \
+            --strict-mcp-config --setting-sources "" --no-session-persistence --output-format json \
+            --json-schema "$(cat .ai-review/schema.json)" \
+            < .ai-review/prompt.txt > .ai-review/result.json || {
+            # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.
+            jq -r 'select(.is_error) | "::error::Claude call failed: " + (.result | tostring | .[0:200])' \
+              .ai-review/result.json 2>/dev/null | tr -cd '[:print:]\n' || true
+          }
+          exit 0
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-review-${{ matrix.reviewer }}
+          path: .ai-review/result.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+
+  ai-review:
+    name: ai-review
+    needs: [select, review]
+    if: always() && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/ai_review.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        # No artifacts when no reviewer ran; the next step then decides from the mode and the reviewer list.
+        continue-on-error: true
+        with:
+          pattern: ai-review-*
+          path: ai-review-results
+          merge-multiple: false
+      - id: aggregate
+        env:
+          SELECT_RESULT: ${{ needs.select.result }}
+          REVIEWERS: ${{ needs.select.outputs.reviewers }}
+          MODE: ${{ needs.select.outputs.mode }}
+          GATE_FILES: ${{ needs.select.outputs.gate_files }}
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/ai-review"
+          mkdir -p ai-review-results
+          python3 scripts/ai_review.py aggregate --dir ai-review-results --reviewers "$REVIEWERS" --mode "$MODE" \
+            --gate-files "$GATE_FILES" --select-result "$SELECT_RESULT" \
+            --summary "$RUNNER_TEMP/ai-review/summary.md" --comment "$RUNNER_TEMP/ai-review/comment.md"
+          code=$?
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          exit 0
+      - if: always()
+        run: cat "$RUNNER_TEMP/ai-review/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ai-review-comment
+          path: ${{ runner.temp }}/ai-review/comment.md
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 7
+      - name: Fail when the review failed
+        if: always() && steps.aggregate.outputs.code != '0'
+        run: |
+          echo "::error::ai-review failed; see the job summary."
+          exit 1
+
+  comment:
+    needs: ai-review
+    if: >-
+      always() && github.event.pull_request.draft == false &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: block
+          allowed-endpoints: >-
+            api.github.com:443
+            github.com:443
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ai-review-comment
+          path: comment
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api "repos/$REPO/issues/$NUMBER/comments" --paginate --jq \
+            '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- ai-review -->\n"))) | .id')
+          id=${ids%%$'\n'*}
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@comment/comment.md > /dev/null
+          else
+            gh pr comment "$NUMBER" --repo "$REPO" --body-file comment/comment.md
+          fi
