@@ -12,6 +12,7 @@ import hashlib
 import os
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -64,6 +65,9 @@ from .tracks import AudioTrack, choose_track, fallback_tracks
 LABEL = "Plex voice activity"
 WRITTEN = "voice_written"
 UP_TO_DATE = "voice_up_to_date"
+
+# Seconds of wall clock the worker's speed and time left are measured over.
+SPEED_WINDOW_S = 10.0
 NO_OWNERS = "voice_no_owners"
 NOT_IN_LIBRARY = "voice_not_in_library"
 # Plex's database couldn't be written just then (Plex restarting, its lock busy), or Plex hasn't read the file's length
@@ -383,10 +387,22 @@ class _FileRun:
         if callback is None:
             return None
 
+        # (wall clock, audio seconds) over about the last SPEED_WINDOW_S: the speed after a pause follows the new
+        # rate within one window instead of staying low.
+        recent: deque[tuple[float, float]] = deque()
+
         def report(processed_s: float) -> None:
             percent = max(0.0, min(100.0, processed_s / seconds * 100)) if seconds > 0 else 0.0
+            now = time.monotonic()
+            recent.append((now, processed_s))
+            while len(recent) > 1 and now - recent[1][0] >= SPEED_WINDOW_S:
+                recent.popleft()
+            span = now - recent[0][0]
+            speed = (processed_s - recent[0][1]) / span if span > 0 else 0.0
+            shown = f"{speed:.1f}x" if speed > 0 else None
+            remaining = max(0.0, seconds - processed_s) / speed if speed > 0 else None
             try:
-                callback(percent, processed_s, float(seconds), None, None)
+                callback(percent, processed_s, float(seconds), shown, remaining)
             except Exception as exc:  # a display error must not lose a finished analysis
                 logger.warning("Voice activity progress callback failed: {}", exc)
 

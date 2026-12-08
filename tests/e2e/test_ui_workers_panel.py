@@ -250,6 +250,28 @@ class TestWorkerCardPhaseRendering:
             f"Speed chip must be visible during FFmpeg phase; got display={result['speedDisplay']!r}"
         )
 
+    def test_an_unknown_speed_shows_a_dash_not_zero(self, authed_page: Page, app_url: str) -> None:
+        """A running file whose speed isn't known yet showed "0.0x", which reads as a stalled worker."""
+        mock_dashboard_defaults(authed_page)
+        authed_page.goto(f"{app_url}/")
+        authed_page.wait_for_load_state("domcontentloaded")
+
+        result = authed_page.evaluate(
+            """
+            () => {
+                window.updateWorkerStatuses([{
+                    worker_id: 'cpu-0', worker_type: 'CPU', worker_name: 'CPU 0',
+                    status: 'processing', current_title: 'Some movie', job_kind: 'voice',
+                    ffmpeg_started: true, progress_percent: 12.0, speed: null,
+                }]);
+                const speed = document.querySelector('[data-worker-key$="_cpu-0"] [data-speed]');
+                return speed ? speed.textContent : null;
+            }
+            """
+        )
+
+        assert result == "—"
+
     def test_fallback_active_renders_cpu_fallback_badge(self, authed_page: Page, app_url: str) -> None:
         """Worker mid-CPU-fallback must show the warning badge so an op
         scanning the panel can spot it. App.js:2199-2208 toggles the

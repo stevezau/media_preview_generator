@@ -3478,7 +3478,8 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
         speed.parentElement.style.display = '';
         if (etaWrap) etaWrap.style.display = '';
         if (percent.textContent !== percentText) percent.textContent = percentText;
-        const speedText = paused ? '—' : isProcessing ? (worker.speed || '0.0x') : '—';
+        // An unknown speed reads as one, never as a made-up 0.0x (a stalled worker).
+        const speedText = paused ? '—' : isProcessing ? (worker.speed || '—') : '—';
         if (speed.textContent !== speedText) speed.textContent = speedText;
         const etaText = paused ? '—' : isProcessing ? (worker.eta || '-') : '-';
         if (eta.textContent !== etaText) eta.textContent = etaText;
