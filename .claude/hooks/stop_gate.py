@@ -59,6 +59,9 @@ SAFETY_PATHS = (
     "Dockerfile",
 )
 DOCS_PATHS = ("docs/", f"{PACKAGE}/web/templates/", f"{PACKAGE}/web/static/")
+# Cross-module duplication and key mismatches are what per-file reviewers miss; about 400 lines is where one
+# reviewer reading file by file stops seeing the whole change.
+ARCH_MAX_LINES = 400
 BUSY_WAIT_S = 240  # the test run gets what is left of PYTEST_TIMEOUT_S, so both fit the 600s hook timeout
 
 
@@ -145,23 +148,54 @@ def dispatched_agents(transcript_path: str) -> set[str]:
     return found
 
 
+def area_of(path: str) -> str | None:
+    """The package area a path belongs to (`<pkg>/jobs/x.py` -> `jobs`, `<pkg>/utils.py` -> `utils`), else None."""
+    parts = Path(path).parts
+    if len(parts) < 2 or parts[0] != PACKAGE:
+        return None
+    return Path(parts[1]).stem if len(parts) == 2 else parts[1]
+
+
+def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
+    """The reviewers deliver-issue requires for a change.
+
+    changes = (repo-relative path, lines added, lines deleted).
+    """
+    paths = [path for path, _, _ in changes]
+    needed = []
+    if any(path.endswith((".py", ".js")) for path in paths):
+        needed.append("code-review")
+    if any(path.startswith(SAFETY_PATHS) for path in paths):
+        needed.append("safety-review")
+    if any(path.startswith(DOCS_PATHS) or path == "README.md" for path in paths):
+        needed.append("docs-review")
+    areas = {area for path in paths if (area := area_of(path))}
+    lines = sum(added + deleted for path, added, deleted in changes if not path.startswith("tests/"))
+    if len(areas) > 1 or lines > ARCH_MAX_LINES:
+        needed.append("architecture-review")
+    return needed
+
+
+def parse_numstat(listing: str) -> list[tuple[str, int, int]]:
+    """`git diff --numstat` rows as (path, added, deleted); binary files show `-` and count as 0."""
+    changes = []
+    for row in listing.splitlines():
+        added, _, rest = row.partition("\t")
+        deleted, _, path = rest.partition("\t")
+        if path:
+            changes.append((path, int(added) if added.isdigit() else 0, int(deleted) if deleted.isdigit() else 0))
+    return changes
+
+
 def required_reviewers(repo: Path, base: str) -> list[str]:
     """The reviewers deliver-issue requires for the branch's diff from `base`; none when git can't say."""
     code, merge_base = run(["git", "merge-base", "HEAD", base], repo)
     if code != 0:
         return []
-    code, listing = run(["git", "diff", "--name-only", merge_base.strip()], repo)
+    code, listing = run(["git", "diff", "--numstat", "--no-renames", merge_base.strip()], repo)
     if code != 0:
         return []
-    changed = listing.split()
-    needed = []
-    if any(path.endswith((".py", ".js")) for path in changed):
-        needed.append("code-review")
-    if any(path.startswith(SAFETY_PATHS) for path in changed):
-        needed.append("safety-review")
-    if any(path.startswith(DOCS_PATHS) or path == "README.md" for path in changed):
-        needed.append("docs-review")
-    return needed
+    return reviewers_for(parse_numstat(listing))
 
 
 def missing_reviewers(transcript_path: str, repo: Path) -> list[str]:

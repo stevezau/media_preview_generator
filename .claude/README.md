@@ -26,6 +26,7 @@ and never touch a real media server.
 | [code-review](agents/code-review.md) | Sonnet | Is it the simplest code, built from what exists, with tests that would fail if it were wrong? |
 | [safety-review](agents/safety-review.md) | Sonnet (Opus on risky changes) | Library writes, secrets, auth, migrations, concurrency, FFmpeg. |
 | [docs-review](agents/docs-review.md) | Haiku | Are the user-facing words right? |
+| [architecture-review](agents/architecture-review.md) | Sonnet | Does the whole change fit the design: nothing written twice, keys that match, the layering in ARCHITECTURE.md? |
 
 Each agent uses the cheapest model that does its job well.
 
@@ -47,7 +48,7 @@ Each agent uses the cheapest model that does its job well.
   tries so a check that can't be fixed never traps a session.
 - On GitHub, `@claude` can't finish a change until its reviewers have run: code-review for code, safety-review for
   output, processing, server, GPU, job, publisher, webhook, auth, migration and Dockerfile changes, docs-review for
-  docs and user text.
+  docs and user text, architecture-review for a change across more than one area or over 400 lines outside tests.
 - CI checks the workflows and tests the rules for any job that runs Claude (`tests/test_ai_workflow_policy.py`).
 
 ## On GitHub
