@@ -286,6 +286,7 @@ def voice_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
             int(params["stream_index"]),
             n_seconds,
             cancel_check=ctx.cancel_check,
+            pause_check=ctx.pause_check,
             on_progress=on_progress,
             nice_level=int(params.get("nice_level", 10)),
             timeout_s=float(params.get("timeout_s", analyze.MIN_TIMEOUT_S)),

@@ -279,6 +279,7 @@ class _FileRun:
         cancel_check: Callable[[], bool] | None,
         phase_callback: Callable[[str], None] | None,
         progress_callback: Callable[..., None] | None,
+        pause_check: Callable[[], bool] | None = None,
     ) -> None:
         self.ctx = ctx
         self.path = path
@@ -286,6 +287,8 @@ class _FileRun:
         self.cancel_check = cancel_check
         self.phase_callback = phase_callback
         self.progress_callback = progress_callback
+        # The job's own freeze check wins over the worker's pause, as loudness does.
+        self.pause_check = ctx.freeze_check or pause_check
         self.source: SourceFingerprint | None = None
         self._current_hash: str | None = None
         # (stream index, seconds) → the speech map, or the error that track gave.
@@ -369,6 +372,7 @@ class _FileRun:
             track.index,
             seconds,
             cancel_check=self.cancel_check,
+            pause_check=self.pause_check,
             on_progress=self._progress(seconds),
             nice_level=loudness_nice_level(),
             timeout_s=analyze.timeout_for(duration_ms),
@@ -497,7 +501,7 @@ def process_item(
     if cancel_check and cancel_check():
         return ItemOutcome(FAILED, "Voice activity analysis cancelled")
     path = item.canonical_path
-    run = _FileRun(ctx, path, cancel_check, phase_callback, progress_callback)
+    run = _FileRun(ctx, path, cancel_check, phase_callback, progress_callback, pause_check)
     rows = []
     unanalysable = False
     for cfg in owners(path, ctx.registry, ctx.server_id):

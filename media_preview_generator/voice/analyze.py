@@ -8,11 +8,11 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from collections.abc import Callable
 
 from loguru import logger
 
+from ..markers.freeze import Freeze
 from ..markers.probe import NO_DECODER_HINTS, kill_and_collect
 from ..utils import dies_with_node, niced
 
@@ -87,6 +87,7 @@ def run(
     n_seconds: int,
     *,
     cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | Freeze | None = None,
     on_progress: Callable[[float], None] | None = None,
     nice_level: int = 10,
     timeout_s: float = MIN_TIMEOUT_S,
@@ -99,6 +100,7 @@ def run(
         stream_index: The track's absolute stream index in the file.
         n_seconds: How many seconds the result has (the file's duration in whole seconds).
         cancel_check: Returns True when the job was cancelled.
+        pause_check: Holds the helper where it is while paused; the paused time doesn't count toward ``timeout_s``.
         on_progress: Called with the seconds of audio read so far.
         nice_level: The ``nice`` increment the helper (and its ffmpeg) runs at (0 for none).
         timeout_s: Seconds allowed before the helper is killed.
@@ -115,17 +117,23 @@ def run(
     if cancel_check and cancel_check():
         raise VoiceCancelled(f"Voice activity analysis of {name} cancelled")
     command = _helper_command(ffmpeg, path, stream_index, n_seconds)
-    return _run_helper(command, name, cancel_check, on_progress, nice_level, timeout_s)
+    return _run_helper(command, name, cancel_check, pause_check, on_progress, nice_level, timeout_s)
 
 
 def _run_helper(
     command: list[str],
     name: str,
     cancel_check: Callable[[], bool] | None,
+    pause_check: Callable[[], bool] | Freeze | None,
     on_progress: Callable[[float], None] | None,
     nice_level: int,
     timeout_s: float,
 ) -> list[bool]:
+    freeze = Freeze.of(pause_check)
+    # No new helper starts during a pause; a cancel that arrives meanwhile ends the file before it starts.
+    freeze.hold(cancel_check=cancel_check, name=name)
+    if cancel_check and cancel_check():
+        raise VoiceCancelled(f"Voice activity analysis of {name} cancelled")
     run_args, preexec = dies_with_node(niced(command, nice_level))
     # The result goes to a file, so only stderr needs a reader thread.
     out = tempfile.TemporaryFile()
@@ -143,16 +151,17 @@ def _run_helper(
         target=_read_progress, args=(proc.stderr, on_progress, tail), daemon=True, name="voice-stderr"
     )
     reader.start()
-    deadline = time.monotonic() + timeout_s
+    deadline = freeze.clock() + timeout_s
     try:
         while True:
             try:
                 proc.wait(timeout=_POLL_S)
                 break
             except subprocess.TimeoutExpired:
+                freeze.hold(proc, cancel_check=cancel_check, name=name)
                 if cancel_check and cancel_check():
                     raise VoiceCancelled(f"Voice activity analysis of {name} cancelled") from None
-                if time.monotonic() > deadline:
+                if freeze.clock() > deadline:
                     raise VoiceTimeout(f"Voice activity analysis of {name} timed out after {timeout_s:.0f} s") from None
     except BaseException:
         _kill_group(proc)

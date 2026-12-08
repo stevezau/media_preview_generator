@@ -304,6 +304,18 @@ class TestVoice:
         assert client.specs[0]["gpu"] is None
         assert client.specs[0]["params"] == {"stream_index": 2, "n_seconds": 4, "nice_level": 19, "timeout_s": 900.0}
 
+    def test_the_pause_check_goes_to_the_node_task(self, media, monkeypatch):
+        seen = {}
+
+        def fake_run_on_node(op, path, params, **kwargs):
+            seen.update(kwargs)
+            return {"bits": "1"}
+
+        monkeypatch.setattr(remote_ops, "run_on_node", fake_run_on_node)
+        paused = lambda: True  # noqa: E731
+        assert remote_ops.voice_run("/app/ffmpeg", media, 2, 1, pause_check=paused) == [True]
+        assert seen["pause_check"] is paused
+
     @pytest.mark.parametrize(
         "cls", [voice_analyze.VoiceNoDecoder, voice_analyze.VoiceTimeout, voice_analyze.VoiceError]
     )

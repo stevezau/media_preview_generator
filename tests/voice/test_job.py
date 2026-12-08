@@ -525,3 +525,21 @@ def test_undecodable_track_is_not_retried_for_a_second_server(env, tmp_path):
     env.run_error[1] = NO_DECODER
     env.process()
     assert env.analysed == [(1, SECONDS), (2, SECONDS)]
+
+
+@pytest.mark.parametrize("placed", [True, False], ids=["worker node", "local"])
+@pytest.mark.parametrize("own", [True, False], ids=["job freeze check", "worker pause check"])
+def test_the_job_freeze_check_reaches_the_analysis(env, monkeypatch, placed, own):
+    seen = {}
+
+    def spy(ffmpeg, path, index, n_seconds, **kwargs):
+        seen.update(kwargs)
+        return [False] * n_seconds
+
+    freeze, worker_pause = (lambda: True), (lambda: False)
+    env.ctx.freeze_check = freeze if own else None
+    monkeypatch.setattr(job.remote_ops, "voice_run", spy)
+    monkeypatch.setattr(job.analyze, "run", spy)
+    monkeypatch.setattr(job, "current_placement", lambda: object() if placed else None)
+    env.process(pause_check=worker_pause)
+    assert seen["pause_check"] is (freeze if own else worker_pause)

@@ -7,6 +7,7 @@ import os
 import stat
 import sys
 import time
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -160,3 +161,46 @@ def test_timeout_for_bounds():
     assert analyze.timeout_for(None) == analyze.MIN_TIMEOUT_S
     assert analyze.timeout_for(3600 * 1000) == 3 * 3600
     assert analyze.timeout_for(10**9) == analyze.MAX_TIMEOUT_S
+
+
+def test_a_job_cancelled_while_paused_never_starts_the_helper(monkeypatch):
+    launch = MagicMock()
+    monkeypatch.setattr(analyze.subprocess, "Popen", launch)
+    monkeypatch.setattr(analyze, "_helper_command", lambda *a: ["helper"])
+    asked = []
+
+    def pause():
+        asked.append(1)
+        return True
+
+    # The cancel arrives while the job is held: it is False until the pause has been asked about.
+    with pytest.raises(analyze.VoiceCancelled):
+        analyze.run("ffmpeg", "/m/x.mkv", 1, 3, cancel_check=lambda: bool(asked), pause_check=pause)
+    launch.assert_not_called()
+
+
+def test_already_cancelled_unpaused_job_never_launches_the_helper(monkeypatch):
+    launch = MagicMock()
+    monkeypatch.setattr(analyze.subprocess, "Popen", launch)
+    with pytest.raises(analyze.VoiceCancelled):
+        analyze.run("ffmpeg", "/m/x.mkv", 1, 3, cancel_check=lambda: True)
+    launch.assert_not_called()
+
+
+def test_a_pause_window_holds_the_helper_then_the_bits_return(tmp_path, monkeypatch):
+    monkeypatch.setattr(analyze, "_POLL_S", 0.05)
+    resume_at = time.monotonic() + 0.3
+    body = "time.sleep(0.1)\nprint(json.dumps({'bits': '101', 'audio_s': 3}))"
+    started = time.monotonic()
+    bits = _run_fake(monkeypatch, tmp_path, body, pause_check=lambda: time.monotonic() < resume_at)
+    assert bits == [True, False, True]
+    assert time.monotonic() - started >= 0.25
+
+
+def test_paused_time_does_not_count_toward_the_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(analyze, "_POLL_S", 0.05)
+    start = time.monotonic()
+    # Paused 0.4 s of a 0.3 s limit, after the helper has started; the helper itself needs 0.2 s.
+    body = "time.sleep(0.2)\nprint(json.dumps({'bits': '1', 'audio_s': 1}))"
+    paused = lambda: start + 0.1 < time.monotonic() < start + 0.5  # noqa: E731
+    assert _run_fake(monkeypatch, tmp_path, body, pause_check=paused, timeout_s=0.3) == [True]
