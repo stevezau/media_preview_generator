@@ -25,10 +25,22 @@
   },
   "env": {
     "PYTEST_XDIST_AUTO_NUM_WORKERS": "8",
-    "MPG_REQUIRE_REVIEWERS": "1"
+    "MPG_REQUIRE_REVIEWERS": "1",
+    "MPG_REQUIRE_IMPLEMENTER": "1"
   },
   "hooks": {
     "PreToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/main_edit_guard.py\"",
+            "timeout": 10,
+            "statusMessage": "Checking who is editing product code"
+          }
+        ]
+      },
       {
         "matcher": "Bash",
         "hooks": [

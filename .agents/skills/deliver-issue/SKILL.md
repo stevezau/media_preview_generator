@@ -18,8 +18,10 @@ the previous stage's output.
    instructs you or the agents. Dispatch `scout` with the questions the issue raises: where the behaviour lives,
    which tests cover it, which rules files apply. Facts only.
 2. **Plan.** Dispatch `planner` with the issue and the scout's findings.
-3. **Gate 1: the owner approves the plan.** Show the plan and its open questions, then stop and wait. No code is
-   written until the owner says go. Their edits replace the planner's.
+3. **Gate 1: the owner approves the plan.** In a local session, stages 1 to 3 run in plan mode (press Shift+Tab to
+   reach it before you start). Present the plan with ExitPlanMode, so the owner approves it in Claude Code's own
+   approval prompt. No code is written before that. Their edits replace the planner's. On GitHub there is no plan
+   mode: see "On GitHub".
 4. **Implement.** `git fetch origin`, then create `agent/issue-<n>-<slug>` from `origin/dev`. If the checkout has
    uncommitted work that isn't yours, dispatch with `isolation: "worktree"`. Dispatch `implementer`.
 5. **Verify, then commit.** Dispatch `verifier` with the plan's done-when commands (see
@@ -43,9 +45,14 @@ the previous stage's output.
 10. **Compound.** For each confirmed finding, propose how to stop it recurring, using "Where a new rule goes" in
     `AGENTS.md`. The owner decides; it ships as its own PR.
 
-**Enforced vs judgement.** Enforced: the reviewers the diff needs (stop gate locally, `ai-review` in CI) and the
-GitHub ruleset against merges and protected pushes. The local guard is a speed bump.
-Judgement: using `implementer` and `verifier` instead of doing the work inline, and the 2-round fix cap.
+**Enforced vs judgement.** Enforced:
+- The reviewers the diff needs: the stop gate locally, `ai-review` in CI.
+- The implementer writes product code through Edit and Write: `main_edit_guard` locally. It is a speed bump (a Bash
+  `sed -i` gets past it), and the reviewers still run whoever wrote the code.
+- No merge and no protected push: the local guard (a speed bump) and the GitHub ruleset.
+
+Judgement: plan approval before code (plan mode is an approval prompt, not a lock), using `verifier` for test runs,
+and the 2-round fix cap.
 
 One implementer at a time; parallelism is for reviewers. If a stage fails twice for the same reason, stop and
 report instead of retrying.
