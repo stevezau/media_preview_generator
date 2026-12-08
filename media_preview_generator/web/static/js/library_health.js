@@ -186,6 +186,10 @@
             : '');
     }
 
+    function filesCount(count) {
+        return `${n(count)} ${count === 1 ? 'file' : 'files'}`;
+    }
+
     function cellButton(server, lib, feature, label, notShowing, extraClass) {
         return `<button type="button" class="${extraClass}" data-action="files" data-server="${escapeHtml(server.server_id)}" data-library="${escapeHtml(lib.library_id)}" data-feature="${feature}"${notShowing ? ' data-not-showing="1"' : ''}>${label}</button>`;
     }
@@ -474,7 +478,7 @@
         const start = $('lhFilesStart');
         start.disabled = false;
         start.hidden = f.notShowing;
-        const target = jobTarget(f) === 'library' ? f.libraryName : `these ${n(f.todo)} files`;
+        const target = jobTarget(f) === 'library' ? f.libraryName : (f.todo === 1 ? 'this file' : `these ${n(f.todo)} files`);
         start.textContent = `Start ${JOB_LABEL[f.feature]} job for ${target}`;
         f.confirming = false;
     }
@@ -492,7 +496,7 @@
             notShowing: notShowing, todo: cell.todo, q: '', shown: 0, total: 0, confirming: false,
         };
         $('lhFilesTitle').textContent = `${lib.name} · ${FEATURE_LABEL[feature]}`;
-        $('lhFilesCount').textContent = `${n(notShowing ? cell.not_showing : cell.todo)} files`;
+        $('lhFilesCount').textContent = filesCount(notShowing ? cell.not_showing : cell.todo);
         $('lhFilesQuery').value = '';
         $('lhFilesList').innerHTML = '';
         $('lhFilesMore').hidden = true;
@@ -506,7 +510,7 @@
 
     function askConfirm() {
         const f = state.files;
-        const what = jobTarget(f) === 'library' ? f.libraryName : `${n(f.todo)} files in ${f.libraryName}`;
+        const what = jobTarget(f) === 'library' ? f.libraryName : `${filesCount(f.todo)} in ${f.libraryName}`;
         const markers = f.feature === 'intro' || f.feature === 'credits';
         $('lhFilesConfirmText').textContent = markers
             ? `Start an Intro & Credits job for ${what}?`
