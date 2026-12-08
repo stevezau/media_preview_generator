@@ -16,7 +16,7 @@ from loguru import logger
 from ..markers.freeze import Freeze
 from ..markers.probe import _count_stuck, kill_and_collect
 from ..markers.progress import read_progress
-from ..utils import dies_with_node, niced
+from ..utils import dies_with_caller, niced
 
 # The filter Plex Media Server 1.43 runs for each audio stream (``Plex Transcoder -i FILE -map 0:N -af ... -f null -``).
 LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1:LRA=9:print_format=json"
@@ -348,8 +348,8 @@ def _run_command(
     if cancel_check and cancel_check():
         raise LoudnessCancelled(f"Loudness analysis of {name} cancelled")
     # Its own session, so a pause stops ffmpeg's whole group and never the app's. Niced at the saved level (none at
-    # 0); a node's FFmpeg dies with the node.
-    run_args, preexec = dies_with_node(niced(args, nice_level))
+    # 0); it dies with this process.
+    run_args, preexec = dies_with_caller(niced(args, nice_level))
     try:
         proc = subprocess.Popen(
             run_args,

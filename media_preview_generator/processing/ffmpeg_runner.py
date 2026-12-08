@@ -40,7 +40,7 @@ from ..logging_config import per_file_logger
 from ..utils import (
     FFMPEG_LOG_PREFIX,
     JOB_CONTINUES,
-    dies_with_node,
+    dies_with_caller,
     gpu_settings_hint,
     is_node_mode,
     node_temp_root,
@@ -558,7 +558,7 @@ def create_ffmpeg_runner(
         proc = None
         stderr_reader = None
         try:
-            run_args, preexec = dies_with_node(args)  # a node's FFmpeg dies with the node
+            run_args, preexec = dies_with_caller(args)
             proc = subprocess.Popen(
                 run_args,
                 stderr=stderr_fh,

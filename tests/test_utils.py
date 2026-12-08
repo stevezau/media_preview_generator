@@ -544,18 +544,54 @@ def _is_the_child(pid: int) -> bool:
     return argv[0] == sys.executable.encode() and argv[1:3] == [b"-c", b"import time; time.sleep(60)"]
 
 
-class TestDiesWithNode:
+class TestDiesWithCaller:
     COMMAND = ["/usr/bin/ffmpeg", "-i", "/data/a.mkv"]
 
     def test_the_apps_ffmpeg_and_a_node_off_linux_start_as_they_always_did(self, monkeypatch):
         from media_preview_generator import utils
 
         monkeypatch.delenv("MODE", raising=False)
-        assert utils.dies_with_node(self.COMMAND) == (self.COMMAND, None)
+        monkeypatch.setattr(utils, "is_docker_environment", lambda: False)
+        assert utils.dies_with_caller(self.COMMAND) == (self.COMMAND, None)
 
         monkeypatch.setenv("MODE", "node")
         monkeypatch.setattr(utils.sys, "platform", "darwin")
-        assert utils.dies_with_node(self.COMMAND) == (self.COMMAND, None)
+        assert utils.dies_with_caller(self.COMMAND) == (self.COMMAND, None)
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
+    def test_the_app_in_docker_puts_setpriv_in_front(self, monkeypatch):
+        # A restarted web worker must not leave its FFmpeg (or one frozen by a pause) running in the container.
+        from media_preview_generator import utils
+
+        monkeypatch.delenv("MODE", raising=False)
+        monkeypatch.setattr(utils, "is_docker_environment", lambda: True)
+        monkeypatch.setattr(utils, "_setpriv", lambda: "/usr/bin/setpriv")
+
+        assert utils.dies_with_caller(self.COMMAND) == (
+            ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--", *self.COMMAND],
+            None,
+        )
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
+    def test_the_app_in_docker_without_a_setpriv_that_can_gets_no_preexec_fn(self, monkeypatch):
+        # A preexec_fn isn't safe beside the app's many threads.
+        from media_preview_generator import utils
+
+        monkeypatch.delenv("MODE", raising=False)
+        monkeypatch.setattr(utils, "is_docker_environment", lambda: True)
+        monkeypatch.setattr(utils, "_setpriv", lambda: None)
+
+        assert utils.dies_with_caller(self.COMMAND) == (self.COMMAND, None)
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
+    def test_the_app_outside_docker_starts_as_it_always_did(self, monkeypatch):
+        from media_preview_generator import utils
+
+        monkeypatch.delenv("MODE", raising=False)
+        monkeypatch.setattr(utils, "is_docker_environment", lambda: False)
+        monkeypatch.setattr(utils, "_setpriv", lambda: "/usr/bin/setpriv")
+
+        assert utils.dies_with_caller(self.COMMAND) == (self.COMMAND, None)
 
     @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
     def test_a_linux_node_puts_setpriv_in_front_and_needs_no_preexec_fn(self, monkeypatch):
@@ -565,7 +601,7 @@ class TestDiesWithNode:
         monkeypatch.setenv("MODE", "node")
         monkeypatch.setattr(utils, "_setpriv", lambda: "/usr/bin/setpriv")
 
-        assert utils.dies_with_node(self.COMMAND) == (
+        assert utils.dies_with_caller(self.COMMAND) == (
             ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--", *self.COMMAND],
             None,
         )
@@ -577,7 +613,7 @@ class TestDiesWithNode:
         monkeypatch.setenv("MODE", "node")
         monkeypatch.setattr(utils, "_setpriv", lambda: None)
 
-        args, preexec = utils.dies_with_node(self.COMMAND)
+        args, preexec = utils.dies_with_caller(self.COMMAND)
 
         assert args == self.COMMAND and callable(preexec)
 
@@ -589,31 +625,57 @@ class TestDiesWithNode:
         old.write_text("#!/bin/sh\necho 'setpriv: unrecognized option --pdeathsig' >&2\nexit 1\n")
         old.chmod(0o755)
         monkeypatch.setenv("PATH", str(tmp_path))
-        utils._setpriv.cache_clear()
+        utils._setpriv_checked.cache_clear()
         try:
             assert utils._setpriv() is None
         finally:
-            utils._setpriv.cache_clear()
+            utils._setpriv_checked.cache_clear()
+
+    def test_a_setpriv_check_that_couldnt_run_is_asked_again(self, monkeypatch):
+        # A worker whose first check hit a full process table would otherwise run unprotected until it restarts.
+        from media_preview_generator import utils
+
+        monkeypatch.setattr(utils.shutil, "which", lambda name: "/usr/bin/setpriv")
+        answers = iter([OSError(11, "Resource temporarily unavailable"), subprocess.CompletedProcess([], 0)])
+
+        def run(*args, **kwargs):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(utils.subprocess, "run", run)
+        utils._setpriv_checked.cache_clear()
+        try:
+            assert utils._setpriv() is None
+            assert utils._setpriv() == "/usr/bin/setpriv"
+            assert utils._setpriv() == "/usr/bin/setpriv"  # kept once known: no third check
+        finally:
+            utils._setpriv_checked.cache_clear()
 
     @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
-    @pytest.mark.parametrize("way", ["setpriv", "preexec_fn"])
+    @pytest.mark.parametrize("way", ["setpriv", "preexec_fn", "app in Docker"])
     def test_a_nodes_ffmpeg_dies_with_the_node_killed_outside_docker(self, way):
-        # Outside Docker (no PID namespace) a node that exited or was killed left its FFmpeg running.
-        if way == "setpriv" and not __import__("shutil").which("setpriv"):
+        # Outside Docker (no PID namespace) a node that exited or was killed left its FFmpeg running. In Docker the
+        # app's web worker can be restarted while the container lives on: its FFmpeg must die with it too.
+        if way != "preexec_fn" and not __import__("shutil").which("setpriv"):
             pytest.skip("no setpriv on this machine")
         node = (
             "import subprocess, sys, time\n"
             "from media_preview_generator import utils\n"
             f"if {way == 'preexec_fn'!r}:\n"
             "    utils._setpriv = lambda: None\n"
-            "args, preexec = utils.dies_with_node([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            f"if {way == 'app in Docker'!r}:\n"
+            "    utils.is_docker_environment = lambda: True\n"
+            "args, preexec = utils.dies_with_caller([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
             "ffmpeg = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=preexec)\n"
             "print(ffmpeg.pid, flush=True)\n"
             "time.sleep(60)\n"
         )
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         started = subprocess.Popen(
-            [sys.executable, "-c", node], cwd=repo, env={**os.environ, "MODE": "node"},
+            [sys.executable, "-c", node], cwd=repo,
+            env={**{k: v for k, v in os.environ.items() if k != "MODE"}, **({} if way == "app in Docker" else {"MODE": "node"})},
             stdout=subprocess.PIPE, text=True,
         )  # fmt: skip
         try:

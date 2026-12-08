@@ -860,7 +860,7 @@ class TestTheRunnersFailureLines:
             monkeypatch.setenv("NODE_TEMP_DIR", str(tmp_path))
             # Its setpriv lookup would run through the stand-in Popen.
             monkeypatch.setattr(
-                "media_preview_generator.processing.ffmpeg_runner.dies_with_node", lambda args: (args, None)
+                "media_preview_generator.processing.ffmpeg_runner.dies_with_caller", lambda args: (args, None)
             )
         else:
             monkeypatch.delenv("MODE", raising=False)

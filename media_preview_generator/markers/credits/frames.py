@@ -28,7 +28,7 @@ from loguru import logger
 
 from ...processing.ffmpeg_runner import GPU_CANT_DECODE_VERDICT, SAYS_NOTHING_RE
 from ...processing.hwaccel import hwaccel_decode_args
-from ...utils import cause_chain, dies_with_node, scratch_dir
+from ...utils import cause_chain, dies_with_caller, scratch_dir
 from ..freeze import Freeze
 from ..probe import (
     ProbeError,
@@ -794,7 +794,7 @@ def run_decode(
 
     with tempfile.TemporaryFile(dir=scratch_dir()) as stderr_file:
         try:
-            run_args, preexec = dies_with_node(command)  # a node's FFmpeg dies with the node
+            run_args, preexec = dies_with_caller(command)
             # Its own session, so a kill reaches everything ffmpeg started; the app's process group is never signalled.
             proc = subprocess.Popen(
                 run_args,
