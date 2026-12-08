@@ -245,7 +245,7 @@ Open **Settings → Workers** (or **Manage groups** in the Dashboard's Workers h
 hardware. A group has:
 
 - A **Name**.
-- **Devices**: up to 8, each the CPU or one detected GPU, once per group. Devices are listed under **This app** first,
+- **Devices**: each the CPU or one detected GPU, once per group. Devices are listed under **This app** first,
   then under the name of each [node](#remote-nodes). Each device has its own **Workers** count (1 to 64) and **Jobs
   allowed**: **Video previews**, **Intro & Credits**, **Plex loudness**. A worker handles one file at a time.
 - **Availability**: **Always available**, or **Weekly hours** with one or more time windows. It applies to every device

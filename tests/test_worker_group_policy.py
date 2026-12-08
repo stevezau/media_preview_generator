@@ -350,11 +350,15 @@ def test_gpu_device_with_surrounding_whitespace_is_refused():
         validate_worker_groups([new_group(members=[member("g", "gpu", " cuda:0", 1, ["previews"])])])
 
 
+def test_a_group_holds_any_number_of_devices():
+    members = [member(str(n), "gpu", f"cuda:{n}", 1, ["previews"]) for n in range(20)]
+    assert len(validate_worker_groups([new_group(members=members)])[0]["members"]) == 20
+
+
 @pytest.mark.parametrize(
     ("members", "message"),
     [
         ([], "Off-hours: add at least one device"),
-        ([member(str(n), "gpu", f"cuda:{n}", 1, ["previews"]) for n in range(9)], "Off-hours: use at most 8 devices"),
         ([member("a"), member("a", "gpu", "cuda:0", 1, ["previews"])], "each device needs a unique valid ID"),
         ([member("bad id")], "each device needs a unique valid ID"),
         ([member(resource="tpu")], "choose CPU or GPU for each device"),
