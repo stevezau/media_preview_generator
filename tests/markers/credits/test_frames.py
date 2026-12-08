@@ -1455,8 +1455,12 @@ class TestAGpuThatCantDecodeTheFile:
 
     @pytest.mark.parametrize(
         "extra",
-        ["[hevc @ 0x5d] cuvid decode error\n", f"{VERDICT}\n"],
-        ids=["driver-error", "gpu-lacks-the-codec"],
+        [
+            "[hevc @ 0x5d] cuvid decode error\n",
+            "[hevc @ 0x5d] cuvidMapVideoFrame(...) failed -> CUDA_ERROR_LAUNCH_FAILED: unspecified launch failure\n",
+            f"{VERDICT}\n",
+        ],
+        ids=["driver-error", "cuda-call-failed", "gpu-lacks-the-codec"],
     )
     def test_a_gpu_failure_beside_damaged_packets_keeps_the_cpu_rerun(self, extra):
         # The GPU's own failure, not the damaged packets, may be why the run stopped: the CPU still gets its try.

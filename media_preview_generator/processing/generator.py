@@ -725,6 +725,10 @@ def video_has_no_decoder(stderr_lines: list[str]) -> bool:
 _DAMAGED_PACKET_LINE = "Error splitting the input into NAL units"
 _DECODE_ERROR_RATE_RE = re.compile(r"Decode error rate [\d.]+ exceeds maximum")
 DAMAGED_VIDEO_SUMMARY = "The video is damaged in this part of the file, so no device can decode it"
+# A CUDA call that failed, as FFmpeg's ff_cuda_check prints it ("cuvidMapVideoFrame(...) failed -> CUDA_ERROR_LAUNCH_FAILED:
+# ..."). Its errors also count towards the error-rate stop, so a few damaged packets beside it don't make the file the
+# reason. ``_detect_hwaccel_runtime_error`` matches "cuda error" only.
+_CUDA_CALL_FAILED = "cuda_error_"
 
 
 def video_is_damaged(returncode: int, stderr_lines: list[str]) -> bool:
@@ -746,7 +750,9 @@ def video_is_damaged(returncode: int, stderr_lines: list[str]) -> bool:
         return False
     stderr_text = " ".join(stderr_lines).lower()
     gpu_verdicts = (*_GPU_LACKS_CODEC_VERDICTS, GPU_CANT_DECODE_VERDICT.lower())
-    return not _detect_hwaccel_runtime_error(stderr_lines) and not any(v in stderr_text for v in gpu_verdicts)
+    if _CUDA_CALL_FAILED in stderr_text or any(verdict in stderr_text for verdict in gpu_verdicts):
+        return False
+    return not _detect_hwaccel_runtime_error(stderr_lines)
 
 
 def video_input_unreadable(returncode: int, stderr_lines: list[str], *, frames_written: bool) -> bool:
