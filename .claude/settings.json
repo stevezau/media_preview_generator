@@ -17,7 +17,10 @@
     "deny": [
       "Read(.env)",
       "Read(.env.*)",
-      "Read(./secrets/**)"
+      "Read(./secrets/**)",
+      "Bash(gh pr merge *)",
+      "Bash(gh pr review *)",
+      "Bash(gh api *)"
     ]
   },
   "env": {
@@ -34,6 +37,12 @@
             "command": "$CLAUDE_PROJECT_DIR/.claude/hooks/pytest-serialize.sh",
             "timeout": 10,
             "statusMessage": "Checking for a concurrent pytest"
+          },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/no_merge_guard.py\"",
+            "timeout": 10,
+            "statusMessage": "Checking for a merge or protected-branch push"
           }
         ]
       }

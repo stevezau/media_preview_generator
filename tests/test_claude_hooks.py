@@ -539,6 +539,123 @@ class TestStopGateReviewers:
         assert self.stop(repo, tmp_path, env=GATE_ENV).returncode == 0
 
 
+class TestNoMergeGuard:
+    """no_merge_guard denies a merge or a protected-branch push; it is a speed bump, so it matches on strings."""
+
+    def guard(self, command: str, cwd: Path, tmp_path: Path, **payload) -> subprocess.CompletedProcess[str]:
+        data = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd), **payload}
+        return run_hook("no_merge_guard", data, cwd, tmp_path)
+
+    def repo_on(self, project: Path, branch: str) -> Path:
+        for args in (
+            ["init", "-q", "-b", branch],
+            ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x", "--allow-empty"],
+        ):
+            subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
+        return project
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh pr merge 5 --squash",
+            "GH_PAGER= gh  pr   merge 5",
+            "gh api -X PUT repos/o/r/pulls/5/merge",
+            "gh api repos/o/r/merges -f base=dev",
+            "gh pr edit 5 --add-label ai-review-override",
+            "git push origin dev",
+            "git push origin HEAD:dev",
+            "git -C . push origin HEAD:dev",
+            "git -c push.default=current push origin main",
+            "/usr/bin/git push origin main",
+            "\\git push origin main",
+            "git --no-pager push origin main",
+            "sh -c 'git push origin main'",
+            'bash -lc "cd x && git push -f origin feature"',
+            "echo $(git push origin master)",
+            "git push --force-with-lease origin feature",
+            "git push --force-with-lease=feature origin feature",
+            "git push --force-if-includes origin feature",
+            "git push origin +feature",
+            "git push origin :master",
+            "git push origin --delete dev",
+            "git push --mirror",
+            "git push --all origin",
+            "echo hi && git push origin refs/heads/dev",
+            "git push origin x:refs/heads/main",
+            "git push -o ci.skip origin dev",
+        ],
+    )
+    def test_a_merge_or_protected_push_is_denied(self, project, tmp_path, command):
+        result = self.guard(command, project, tmp_path)
+
+        assert result.returncode == 2
+        assert len(result.stderr.strip().splitlines()) == 1
+        assert "GitHub UI" in result.stderr
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git push -u origin stevezau/x",
+            "git push origin 5.2.3",
+            "git push origin HEAD:agent/issue-1",
+            "git push origin feature/dev-tools",
+            "git push origin --delete feature",
+            "git push --tags",
+            "gh pr view 5",
+            "gh pr create --draft",
+            "git status",
+            "git commit -m 'push to dev later'",
+        ],
+    )
+    def test_everything_else_is_allowed(self, project, tmp_path, command):
+        self.repo_on(project, "feature")
+
+        result = self.guard(command, project, tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("command", ["git push", "git push origin", "git push -u origin", "git push origin HEAD"])
+    def test_a_push_with_no_branch_is_denied_on_a_protected_branch(self, project, tmp_path, command):
+        self.repo_on(project, "dev")
+
+        assert self.guard(command, project, tmp_path).returncode == 2
+
+    @pytest.mark.parametrize("command", ["git push", "git push origin", "git push origin HEAD"])
+    def test_a_push_with_no_branch_is_allowed_on_a_feature_branch(self, project, tmp_path, command):
+        self.repo_on(project, "feature")
+
+        assert self.guard(command, project, tmp_path).returncode == 0
+
+    def test_the_branch_comes_from_dash_c_when_given(self, project, tmp_path):
+        other = project / "other"
+        other.mkdir()
+        self.repo_on(other, "dev")
+        self.repo_on(project, "feature")
+
+        assert self.guard(f"git -C {other} push origin", project, tmp_path).returncode == 2
+
+    def test_a_push_when_git_cannot_name_the_branch_is_allowed(self, project, tmp_path):
+        # not a repository, so rev-parse fails
+        assert self.guard("git push origin", project, tmp_path).returncode == 0
+
+    def test_a_push_text_inside_a_string_is_denied_because_the_guard_is_deliberately_over_broad(
+        self, project, tmp_path
+    ):
+        assert self.guard('echo "git push origin main" > notes.txt', project, tmp_path).returncode == 2
+
+    @pytest.mark.parametrize("payload", [{}, {"tool_input": None}, {"tool_input": {"command": 5}}, {"tool_input": {}}])
+    def test_a_missing_or_odd_payload_fails_open(self, project, tmp_path, payload):
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+
+    def test_settings_wire_the_guard_and_deny_the_merge_commands(self):
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+
+        commands = [h["command"] for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
+        assert any("no_merge_guard.py" in command for command in commands)
+        assert {"Bash(gh pr merge *)", "Bash(gh pr review *)", "Bash(gh api *)"} <= set(settings["permissions"]["deny"])
+
+
 class TestPytestSerialize:
     """A pytest run is refused only while another pytest process works in the same repo."""
 
