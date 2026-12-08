@@ -16,6 +16,7 @@ from media_preview_generator.markers.publishers.plex_db import (
 )
 from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice.plex_db import LocalVoiceDb
+from tests.markers.conftest import app, client  # noqa: F401 - fixtures
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 FILE = "/data/movies/Film (2020)/Film (2020).mkv"

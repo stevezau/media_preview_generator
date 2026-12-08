@@ -15,7 +15,7 @@ from typing import Any, Optional, cast
 from loguru import logger
 
 from ..config import Config
-from ..job_kinds import ItemOutcome, normalize_outcome, outcome_value
+from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome, outcome_value
 from ..markers.credits.textdet_helper import CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_ON_CPU_PREFIX
 from ..nodes.executor import FileNotVisibleError, NodeRequeue, NodeUnavailableError, Placement, placed_on, requeue_for
 from ..processing.generator import (
@@ -1472,7 +1472,7 @@ class WorkerPool:
             budget: Also require a free slot in its resource's shared budget; False asks only whether it runs
                 ``kind`` now, busy or not.
         """
-        if kind == "loudness" and worker.worker_type != "CPU":
+        if kind in CPU_ONLY_KINDS and worker.worker_type != "CPU":
             return False
         if worker.allowed_job_types is not None and kind not in worker.allowed_job_types:
             return False
@@ -1495,7 +1495,7 @@ class WorkerPool:
 
         with self._workers_lock:
             if self._policies is None:
-                compatible = [w for w in self.workers if kind != "loudness" or w.worker_type == "CPU"]
+                compatible = [w for w in self.workers if kind not in CPU_ONLY_KINDS or w.worker_type == "CPU"]
                 opened = len([w for w in compatible if not w._pending_removal])
                 return {
                     "configured": opened,
@@ -1516,7 +1516,7 @@ class WorkerPool:
                 result["available"] += min(free_budget, idle)
             result["busy"] = sum(
                 w.is_busy
-                and (kind != "loudness" or w.worker_type == "CPU")
+                and (kind not in CPU_ONLY_KINDS or w.worker_type == "CPU")
                 and (w.allowed_job_types is None or kind in w.allowed_job_types)
                 for w in self.workers
             )
@@ -1545,7 +1545,7 @@ class WorkerPool:
                     getattr(w, "node_id", None)
                     for w in self.workers
                     if not w._pending_removal
-                    and (kind != "loudness" or w.worker_type == "CPU")
+                    and (kind not in CPU_ONLY_KINDS or w.worker_type == "CPU")
                     and (w.allowed_job_types is None or kind in w.allowed_job_types)
                 ]
             else:

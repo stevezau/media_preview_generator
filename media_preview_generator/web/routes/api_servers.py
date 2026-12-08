@@ -533,6 +533,33 @@ def _validate_server_payload(
         else:
             loudness_block = default_server_loudness()
 
+    from ...voice.settings import default_server_voice, validate_server_voice
+
+    # Plex only, like loudness: other servers keep no voice block.
+    voice_block = None
+    if type_value == "plex":
+        stored_voice = base.get("voice")
+        library_kinds = {str(lib.get("id")): lib.get("kind") for lib in libraries or [] if isinstance(lib, dict)}
+        if "voice" in data:
+            # Patch semantics like loudness: a field the client leaves out keeps its stored value.
+            posted = data.get("voice")
+            voice_block, err = validate_server_voice(
+                {**stored_voice, **posted} if isinstance(stored_voice, dict) and isinstance(posted, dict) else posted,
+                type_value,
+                library_kinds=library_kinds,
+            )
+            if err:
+                return None, err
+        elif isinstance(stored_voice, dict):
+            voice_block = copy.deepcopy(stored_voice)
+            if "libraries" in data:
+                # A library's type can change without posting voice; do not save a choice it no longer supports.
+                voice_block, err = validate_server_voice(voice_block, type_value, library_kinds=library_kinds)
+                if err:
+                    return None, err
+        else:
+            voice_block = default_server_voice()
+
     err = _validate_path_mappings(path_mappings or [])
     if err:
         return None, err
@@ -572,6 +599,8 @@ def _validate_server_payload(
     }
     if loudness_block is not None:
         entry["loudness"] = loudness_block
+    if voice_block is not None:
+        entry["voice"] = voice_block
 
     # Sanity-check the result: server_config_from_dict applies its own
     # validation rules (type, library shapes). Catch unsupported types

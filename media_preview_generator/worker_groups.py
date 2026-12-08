@@ -18,7 +18,7 @@ from functools import lru_cache
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .job_kinds import JOB_KIND_LOUDNESS, JOB_KINDS
+from .job_kinds import CPU_ONLY_KINDS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE, JOB_KINDS
 
 MAX_CPU_WORKERS = 64
 MAX_GPU_WORKERS = 64
@@ -100,7 +100,7 @@ def supports_job(policy: dict, kind: str) -> bool:
     return (
         kind in JOB_KINDS
         and kind in policy.get("job_types", [])
-        and (kind != JOB_KIND_LOUDNESS or policy.get("resource") == "cpu")
+        and (kind not in CPU_ONLY_KINDS or policy.get("resource") == "cpu")
     )
 
 
@@ -319,6 +319,8 @@ def _clean_member(
         raise ValueError(f"{name} ({label}): select at least one supported job type")
     if resource == "gpu" and JOB_KIND_LOUDNESS in kinds:
         raise ValueError(f"{name} ({label}): loudness analysis on Plex needs CPU workers")
+    if resource == "gpu" and JOB_KIND_VOICE in kinds:
+        raise ValueError(f"{name} ({label}): voice activity on Plex needs CPU workers")
     member = {
         "id": member_id,
         "resource": resource,
@@ -477,7 +479,7 @@ def groups_from_legacy(settings: dict, detected: list[dict] | None = None) -> li
                         "resource": resource,
                         "device": device,
                         "count": max(1, count),
-                        "job_types": [kind for kind in JOB_KINDS if resource == "cpu" or kind != JOB_KIND_LOUDNESS],
+                        "job_types": [kind for kind in JOB_KINDS if resource == "cpu" or kind not in CPU_ONLY_KINDS],
                     }
                 ],
             }

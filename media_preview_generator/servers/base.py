@@ -848,3 +848,5 @@ class ServerConfig:
     markers: dict[str, Any] = field(default_factory=dict)
     # Plex loudness per-server block; validated by loudness.settings.validate_server_loudness.
     loudness: dict[str, Any] = field(default_factory=dict)
+    # Plex voice activity per-server block; validated by voice.settings.validate_server_voice.
+    voice: dict[str, Any] = field(default_factory=dict)
