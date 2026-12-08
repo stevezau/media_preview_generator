@@ -58,4 +58,4 @@ Results on Dolby tracks (AC3, EAC3, TrueHD) can differ from Plex's on a few perc
 
 ## Which audio track
 
-The app uses the first audio track in the language of the Plex owner account's audio setting, or the first audio track when none matches.
+This app uses the first audio track in the language of the Plex owner account's audio setting, or the first audio track when none matches.

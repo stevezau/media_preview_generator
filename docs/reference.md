@@ -935,7 +935,7 @@ File outcomes:
 | `loudness_written` | At least one audio track was analysed and stored, or the item was marked analysed. |
 | `loudness_up_to_date` | Plex already has loudness for every track and the item is marked analysed, or the file has no audio track. |
 | `loudness_no_owners` | No Plex server with loudness on has the file in a chosen library. |
-| `loudness_not_in_library` | Plex hasn't added the file yet. A hidden retry attempt checks again using the global retry count and backoff. The original job row shows the countdown. |
+| `loudness_not_in_library` | Plex hasn't added the file yet. A Retry job checks it again later, using the global retry count and backoff. The original job row shows the countdown. |
 | `loudness_waiting` | Plex's database couldn't be written just then (Plex restarting or busy). The retry job checks again. |
 | `loudness_skipped` | Plex lists the file as a trailer or other extra. Plex doesn't take loudness for extras. |
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
@@ -975,7 +975,7 @@ File outcomes:
 | `voice_written` | Voice activity was stored for at least one part of the file. |
 | `voice_up_to_date` | Plex already has voice activity for every part, or the file has no audio track. |
 | `voice_no_owners` | No Plex server with voice activity on has the file in a chosen library. |
-| `voice_not_in_library` | Plex hasn't added the file yet. A hidden retry attempt checks again using the global retry count and backoff. |
+| `voice_not_in_library` | Plex hasn't added the file yet. A Retry job checks it again later, using the global retry count and backoff. |
 | `voice_waiting` | Plex's database couldn't be written just then (Plex restarting or busy). The retry job checks again. |
 | `voice_skipped` | Plex lists the file as a trailer or other extra. |
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |

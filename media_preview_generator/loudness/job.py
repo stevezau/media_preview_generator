@@ -1319,7 +1319,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
             try:
                 dispatcher.cancel_job(job_id)
             except Exception as cancel_exc:
-                logger.warning("Could not stop the remaining files of {} job {}: {}", spec.noun, job_id, cancel_exc)
+                logger.warning("Couldn't stop the remaining files of {} job {}: {}", spec.noun, job_id, cancel_exc)
         try:
             jm.complete_job(job_id, error=detail)
             if chain_head:
@@ -1327,7 +1327,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     jm, chain_head, cfg, [detail], attempt_id=job_id, completion_ledger=completion_ledger, spec=spec
                 )
         except Exception as complete_exc:
-            logger.warning("Could not mark {} job {} failed: {}", spec.noun, job_id, complete_exc)
+            logger.warning("Couldn't mark {} job {} failed: {}", spec.noun, job_id, complete_exc)
     finally:
         if completion_ledger is not None:
             completion_ledger.close()
@@ -1336,7 +1336,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 try:
                     delete_ledger(jm.config_dir, job_id)
                 except OSError as exc:
-                    logger.warning("Could not remove {} continuation for {}: {}", spec.noun, job_id, exc)
+                    logger.warning("Couldn't remove {} continuation for {}: {}", spec.noun, job_id, exc)
         if chain_head and job.status is JobStatus.CANCELLED:
             jm.cancel_job(chain_head)
         release_slot(slot, get_job_gate())
@@ -1348,13 +1348,13 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
             if not jm.get_running_jobs():
                 jm.clear_worker_statuses()
         except Exception as exc:
-            logger.debug("Could not clear worker statuses after {}: {}", job_id, exc)
+            logger.debug("Couldn't clear worker statuses after {}: {}", job_id, exc)
         unregister_job_thread()
         try:
             logger.complete()
             logger.remove(handler_id)
         except (ValueError, TypeError):
-            logger.debug("Could not remove the job log handler for {}", job_id)
+            logger.debug("Couldn't remove the job log handler for {}", job_id)
     return None
 
 
