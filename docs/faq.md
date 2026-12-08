@@ -136,7 +136,7 @@ Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Visio
 
 ### How many workers and threads should I set?<a id="how-many-threads-should-i-use"></a>
 
-Set each device's worker count in **Settings → Workers** (1 to 32). Start low and raise it while watching system load. See [Worker configuration](getting-started.md#worker-configuration).
+Set each device's worker count in **Settings → Workers** (1 to 64). Start low and raise it while watching system load. See [Worker configuration](getting-started.md#worker-configuration).
 
 ### Why is CPU usage high when I have a GPU configured?
 

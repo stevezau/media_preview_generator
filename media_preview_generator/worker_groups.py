@@ -23,7 +23,6 @@ from .job_kinds import JOB_KIND_LOUDNESS, JOB_KINDS
 MAX_CPU_WORKERS = 64
 MAX_GPU_WORKERS = 64
 MAX_GROUPS = 64
-MAX_MEMBERS = 8
 LEGACY_MEMBER_ID = "m1"
 WEEK_MINUTES = 7 * 24 * 60
 _ALL_WEEK = (1 << WEEK_MINUTES) - 1
@@ -361,8 +360,6 @@ def _clean_members(raw: dict, name: str, nodes: Mapping[str, str] | None) -> lis
     if not isinstance(members, list) or not members:
         raise ValueError(f"{name}: add at least one device")
     _reject_conflicting_flat_fields(raw, members, name)
-    if len(members) > MAX_MEMBERS:
-        raise ValueError(f"{name}: use at most {MAX_MEMBERS} devices")
     seen_ids: set[str] = set()
     seen_devices: set[str] = set()
     return [_clean_member(member, name, seen_ids, seen_devices, legacy=False, nodes=nodes) for member in members]

@@ -402,7 +402,7 @@ Docker Desktop on macOS can't use the GPU, on Apple Silicon or Intel, so process
 
 A **worker** is one slot that processes one file at a time. More workers process more files at once and load the CPU or GPU more.
 
-Set up workers in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and up to 8 devices. Each device is the CPU or a GPU, with a worker count from 1 to 32 and the job types it runs (previews, Intro & Credits, and loudness on the CPU only). For CPU-only, use CPU devices only.
+Set up workers in **worker groups** under **Settings → Workers**. Each group has a name, when it is available (always, or on a weekly schedule) and its devices. Each device is the CPU or a GPU, with a worker count from 1 to 64 and the job types it runs (previews, Intro & Credits, and loudness on the CPU only). For CPU-only, use CPU devices only.
 
 **Settings → Processing options → GPU device tuning** sets **FFmpeg threads per worker** for each GPU: how many CPU threads each GPU worker may use. The default is 2, and 0 means no cap.
 
@@ -1562,7 +1562,7 @@ Open **Settings → Workers** (or **Manage groups** in the Dashboard's Workers h
 hardware. A group has:
 
 - A **Name**.
-- **Devices**: up to 8, each the CPU or one detected GPU, once per group. Devices are listed under **This app** first,
+- **Devices**: each the CPU or one detected GPU, once per group. Devices are listed under **This app** first,
   then under the name of each [node](https://mediapreviewgenerator.dev/guides/#remote-nodes). Each device has its own **Workers** count (1 to 64) and **Jobs
   allowed**: **Video previews**, **Intro & Credits**, **Plex loudness**. A worker handles one file at a time.
 - **Availability**: **Always available**, or **Weekly hours** with one or more time windows. It applies to every device
@@ -3559,7 +3559,7 @@ Whole-library jobs and webhooks skip excluded items.
 Edit worker groups in **Settings → Workers** or the setup wizard. The Dashboard's **Manage groups** button opens the
 same page. Scheduling and scaling are in the [worker guide](https://mediapreviewgenerator.dev/guides/#worker-groups-and-availability).
 
-A group has a name, an on/off switch and weekly hours, and holds up to 8 members (one per device). Each member has its
+A group has a name, an on/off switch and weekly hours, and holds one member per device. Each member has its
 own worker count and allowed job types.
 
 | Group field | Rules |
@@ -3569,7 +3569,7 @@ own worker count and allowed job types.
 | `enabled` | Boolean. A disabled group keeps its saved counts and provides no capacity. |
 | `availability` | `{"mode":"always","windows":[]}` or `{"mode":"scheduled","windows":[...]}`. A scheduled group needs at least one window. |
 | `availability.windows[]` | `days` (0 = Monday to 6 = Sunday, the day the window starts), `start` and `end` (`HH:MM`, different from each other). Up to 32 windows per group. Times use the app timezone. Overnight windows are allowed. |
-| `members` | 1-8 members. One CPU member and one member per GPU. |
+| `members` | At least one member. One CPU member and one member per GPU. |
 
 | Member field | Rules |
 |---|---|
@@ -5736,7 +5736,7 @@ Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Visio
 
 ### How many workers and threads should I set?
 
-Set each device's worker count in **Settings → Workers** (1 to 32). Start low and raise it while watching system load. See [Worker configuration](https://mediapreviewgenerator.dev/getting-started/#worker-configuration).
+Set each device's worker count in **Settings → Workers** (1 to 64). Start low and raise it while watching system load. See [Worker configuration](https://mediapreviewgenerator.dev/getting-started/#worker-configuration).
 
 ### Why is CPU usage high when I have a GPU configured?
 

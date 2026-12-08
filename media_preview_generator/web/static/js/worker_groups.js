@@ -898,7 +898,6 @@
     // Picker values: this app's keep their old shape ("cpu" / device); a node's are "node:<id>:cpu" / "node:<id>:gpu:<device>".
     const deviceKeyOf = member => (member.node ? `node:${member.node}:${member.resource === 'cpu' ? 'cpu' : 'gpu:' + member.device}` : localKeyOf(member));
     const memberLimit = member => snapshot.limits?.[member.resource] || 64;
-    const maxMembers = () => snapshot.limits?.members || 8;
 
     const CPU_JOBS = ['previews', 'intro_credits', 'loudness'];
     // Members whose loudness a switch to a GPU took away, so a switch back to a CPU restores it.
@@ -1029,8 +1028,7 @@
     }
 
     function editorMarkupSettings(group) {
-        const addLimit = group.members.length >= maxMembers();
-        const free = !addLimit && nextDevice(group);
+        const free = nextDevice(group);
         return `
             <div class="ed-head"><i class="bi bi-pencil" aria-hidden="true"></i><h4>Edit group</h4><span class="ed-name" id="workerGroupEditorName">· ${escapeHtml(group.name)}</span><span class="flex-fill"></span><button type="button" class="btn btn-sm btn-icon" id="workerGroupClose" aria-label="Close editor" title="Close editor"><i class="bi bi-x-lg" aria-hidden="true"></i></button></div>
             <div class="err-foot" id="workerGroupEditorError" role="alert" hidden></div>
@@ -1040,7 +1038,7 @@
                 <div id="workerGroupMembers">${group.members.map(member => memberRow(group, member)).join('') || '<div class="wg-empty-devices">Add a device to give this group workers.</div>'}</div>
                 <div id="workerGroupGroupMsgs">${messageMarkup(groupIssues(group).filter(issue => issue[1] !== 'Every group needs a name.'))}</div>
                 <p class="msg err" id="workerGroupLastDevice" role="alert" hidden><i class="bi bi-exclamation-circle" aria-hidden="true"></i><span>A group needs at least one device. Remove the group instead.</span></p>
-                <div class="add-device"><button type="button" class="btn btn-sm btn-outline-secondary" id="workerGroupAddDevice" ${free ? '' : 'disabled'}><i class="bi bi-plus-lg" aria-hidden="true"></i> Add device</button><span id="workerGroupAddDeviceInfo" ${free ? 'hidden' : ''}>${infoIcon('why Add device is unavailable', addLimit ? `A group holds up to ${maxMembers()} devices` : 'Every detected device is already in this group')}</span></div>
+                <div class="add-device"><button type="button" class="btn btn-sm btn-outline-secondary" id="workerGroupAddDevice" ${free ? '' : 'disabled'}><i class="bi bi-plus-lg" aria-hidden="true"></i> Add device</button><span id="workerGroupAddDeviceInfo" ${free ? 'hidden' : ''}>${infoIcon('why Add device is unavailable', 'Every detected device is already in this group')}</span></div>
             </div>
             <div class="setting-row"><div class="sr-label"><label class="sr-title" for="workerGroupAvailability">Availability</label>${infoIcon('Availability', 'Group hours only stop new files from starting. Current work finishes. Pause all and the pause schedule stop everything.')}<div class="sr-hint">When this group may start new files.</div></div><div class="sr-control"><select class="form-select" id="workerGroupAvailability"><option value="always">Always available</option><option value="scheduled" ${group.availability.mode === 'scheduled' ? 'selected' : ''}>Weekly hours</option></select></div></div>
             <div id="workerGroupWindows" ${group.availability.mode === 'always' ? 'hidden' : ''}>${group.availability.windows.map((window, index) => windowEditorSettings(window, index)).join('')}<button type="button" id="workerGroupAddWindow" class="btn btn-sm btn-outline-secondary mt-2"><i class="bi bi-plus-lg" aria-hidden="true"></i> Add time window</button><p class="form-text tz-note"><i class="bi bi-globe2" aria-hidden="true"></i><span>${escapeHtml(timezoneLabel())}. Days select when the window starts.<button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Overnight windows belong to the day they start." data-explain-title="Time windows" data-explain-html="Days select when the window starts: Mon 23:00 to 07:00 ends Tuesday. Overlapping windows in this group count once." aria-label="About time windows"><i class="bi bi-info-circle"></i></button></span></p><div class="week-card week-card-inline"><div class="week-head"><strong>This group’s week</strong></div><div id="workerGroupPreview"></div></div></div>
@@ -1070,8 +1068,7 @@
             if (minus.disabled) minus.title = 'Remove the device to use zero'; else minus.removeAttribute('title');
             plus.disabled = member.count >= memberLimit(member);
         }
-        const addLimit = group.members.length >= maxMembers();
-        const free = !addLimit && nextDevice(group);
+        const free = nextDevice(group);
         container.querySelector('#workerGroupAddDevice').disabled = !free || saving;
         container.querySelector('#workerGroupAddDeviceInfo').hidden = !!free;
         container.querySelector('#workerGroupLastDevice').hidden = true;
@@ -1155,7 +1152,7 @@
         });
         document.getElementById('workerGroupAddDevice').onclick = () => {
             const next = nextDevice(group);
-            if (!next || group.members.length >= maxMembers()) return;
+            if (!next) return;
             const member = { id: newId('m'), count: 1, ...next };
             group.members.push(member);
             changed(); renderEditor();

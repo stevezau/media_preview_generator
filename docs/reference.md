@@ -134,7 +134,7 @@ Whole-library jobs and webhooks skip excluded items.
 Edit worker groups in **Settings → Workers** or the setup wizard. The Dashboard's **Manage groups** button opens the
 same page. Scheduling and scaling are in the [worker guide](guides.md#worker-groups-and-availability).
 
-A group has a name, an on/off switch and weekly hours, and holds up to 8 members (one per device). Each member has its
+A group has a name, an on/off switch and weekly hours, and holds one member per device. Each member has its
 own worker count and allowed job types.
 
 | Group field | Rules |
@@ -144,7 +144,7 @@ own worker count and allowed job types.
 | `enabled` | Boolean. A disabled group keeps its saved counts and provides no capacity. |
 | `availability` | `{"mode":"always","windows":[]}` or `{"mode":"scheduled","windows":[...]}`. A scheduled group needs at least one window. |
 | `availability.windows[]` | `days` (0 = Monday to 6 = Sunday, the day the window starts), `start` and `end` (`HH:MM`, different from each other). Up to 32 windows per group. Times use the app timezone. Overnight windows are allowed. |
-| `members` | 1-8 members. One CPU member and one member per GPU. |
+| `members` | At least one member. One CPU member and one member per GPU. |
 
 | Member field | Rules |
 |---|---|
