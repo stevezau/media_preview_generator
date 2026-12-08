@@ -41,6 +41,6 @@ def test_a_failed_migration_leaves_no_half_made_table(tmp_path):
         c.execute("CREATE TABLE old (a TEXT)")
         c.commit()
     with pytest.raises(sqlite3.Error):
-        store.connect(path, "t", SCHEMA, legacy_table="old", copy_sql="INSERT INTO t SELECT nope FROM old")
+        store.connect(path, "t", SCHEMA, migrate_from=("old", "INSERT INTO t SELECT nope FROM old"))
     with closing(sqlite3.connect(path)) as c:
         assert c.execute("SELECT name FROM sqlite_master WHERE name = 't'").fetchall() == []

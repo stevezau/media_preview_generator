@@ -39,8 +39,8 @@ CREATE TABLE IF NOT EXISTS written_by_server (
 )
 """
 _COPY_LEGACY = (
-    "INSERT INTO written_by_server (server_id, part_hash, results_version, blob_sha256, recorded_at) "
-    "SELECT '', part_hash, results_version, blob_sha256, recorded_at FROM written_parts"
+    f"INSERT INTO {_TABLE} (server_id, part_hash, results_version, blob_sha256, recorded_at) "
+    f"SELECT '', part_hash, results_version, blob_sha256, recorded_at FROM {_LEGACY_TABLE}"
 )
 
 Key = tuple[str, str]
@@ -52,7 +52,7 @@ def db_path() -> str:
 
 
 def _connect(path: str | None) -> sqlite3.Connection:
-    return store.connect(path or db_path(), _TABLE, _SCHEMA, legacy_table=_LEGACY_TABLE, copy_sql=_COPY_LEGACY)
+    return store.connect(path or db_path(), _TABLE, _SCHEMA, migrate_from=(_LEGACY_TABLE, _COPY_LEGACY))
 
 
 def lookup(records: Mapping[Key, tuple[int, str]], server_id: str, part_hash: str) -> tuple[int, str] | None:
@@ -61,7 +61,8 @@ def lookup(records: Mapping[Key, tuple[int, str]], server_id: str, part_hash: st
 
 
 def record(server_id: str, part_hash: str | None, blob_sha256: str, path: str | None = None) -> bool:
-    """Remember that this app wrote a part's blob on a server with the current results version.
+    """Remember that this app wrote a part's blob on a server with the current results version. An empty
+    ``blob_sha256`` is a refusal's sentinel: the part is current for that server and no blob is the app's to replace.
 
     Args:
         server_id: The server whose Plex database was written.

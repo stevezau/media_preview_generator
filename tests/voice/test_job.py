@@ -527,8 +527,8 @@ def test_redo_uses_legacy_row_for_either_server(env, monkeypatch, server_id):
 
 
 def test_legacy_row_with_a_blob_that_isnt_the_apps_is_not_replaced(env, monkeypatch):
-    """Library safety, rule 4 "Delete only what this app made" (and rule 1's voice line: only blobs this app wrote).
-    A legacy row names a blob by sha256; Plex's blob is rewritten only when it is exactly that one."""
+    """Library safety rule 1 (voice activity output: only blobs this app wrote) and rule 4 (delete only what this app
+    made). A legacy row names a blob by sha256; Plex's blob is rewritten only when it is exactly that one."""
     env.process()
     part_hash = calculate_plex_hash(str(env.path))
     written.forget("plex1", [part_hash])
@@ -538,7 +538,41 @@ def test_legacy_row_with_a_blob_that_isnt_the_apps_is_not_replaced(env, monkeypa
     _redo_at_version_2(env, monkeypatch)
     assert env.process().outcome_key == job.UP_TO_DATE
     assert env.blobs()[0][1] == plex_blob
-    assert set(written.read_records()) == {("", part_hash)}  # not ours to drop: another server may own that row
+    # The legacy row stays (another server may own it); this server gets a sentinel row of its own.
+    assert set(written.read_records()) == {("", part_hash), ("plex1", part_hash)}
+
+
+def test_a_refused_legacy_row_is_remembered_so_later_redos_skip_the_part(env, monkeypatch):
+    """The refusal leaves an own row at the current version with a sha that matches nothing: this server's lookup stops
+    at it, while the other server still uses the legacy row."""
+    env.process()
+    part_hash = calculate_plex_hash(str(env.path))
+    written.forget("plex1", [part_hash])
+    execute(env.plex.blobs, "UPDATE blobs SET blob = ?", (make_blob(speech=(0,)),))  # Plex's own, since
+    plex_blob = env.blobs()[0][1]
+    written.record("", part_hash, hashlib.sha256(b"what the app wrote").hexdigest())
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert written.read_records()[("plex1", part_hash)] == (2, "")
+    assert hashlib.sha256(plex_blob).hexdigest() != ""
+    env.analysed.clear()
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert env.analysed == []  # nothing analysed again for this part on this server
+    assert env.blobs()[0][1] == plex_blob
+    assert written.read_records()[("", part_hash)][0] == 1  # still there for the other server
+    other = env.ctx.replace_own(_cfg("plex2"), MagicMock(part_hash=part_hash))
+    assert other == hashlib.sha256(b"what the app wrote").hexdigest()  # the other server still uses the legacy row
+
+
+def test_a_sentinel_row_from_an_older_version_asks_for_no_replacement(env, monkeypatch):
+    env.process()
+    part_hash = calculate_plex_hash(str(env.path))
+    written.record("plex1", part_hash, "")
+    monkeypatch.setattr(registry, "VOICE_VERSION", 3)  # the sentinel is now older than the app
+    env.ctx.redo_older = True
+    env.ctx._records = None
+    assert env.ctx.replace_own(env.cfgs[0], MagicMock(part_hash=part_hash)) is None
 
 
 def test_forgetting_on_server_a_leaves_server_bs_redo_working(env, monkeypatch):

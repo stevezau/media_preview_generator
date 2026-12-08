@@ -50,7 +50,7 @@ def _flag(raw: str | None) -> bool | None:
 
 
 def _database_facts(
-    server_id: str, part: VoicePart, blobs: frozenset[int], records: dict[tuple[str, str], tuple[int, str]] | None
+    server_id: str, part: VoicePart, blobs: frozenset[int], records: dict[written.Key, tuple[int, str]] | None
 ) -> dict:
     try:
         done = mark_done(part.mark)
@@ -60,6 +60,8 @@ def _database_facts(
         part.tracks, selected_stream_id=part.selected_stream_id, default_language=part.default_language
     )
     recorded = written.lookup(records, server_id, part.part_hash) if records and part.part_hash else None
+    if recorded and not recorded[1]:
+        recorded = None  # a refusal's sentinel: Plex's blob isn't one the app wrote
     return {
         "mark": part.mark,
         "mark_done": done,

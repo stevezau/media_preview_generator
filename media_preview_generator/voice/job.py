@@ -110,8 +110,9 @@ class VoiceContext(PlexAudioContext):
     # server id → (the part ids that have a blob, when they were read): one blobs.db query per server per RECHECK_S.
     _blob_ids: dict[str, tuple[frozenset[int], float]] = field(default_factory=dict)
     _blob_locks: dict[str, threading.Lock] = field(default_factory=dict)
-    # The ``(results version, blob sha256)`` recorded per ``(server id, part hash)`` (``written``), read once per job and kept current.
-    _records: dict[tuple[str, str], tuple[int, str]] | None = None
+    # The ``(results version, blob sha256)`` recorded per ``(server id, part hash)`` (``written``), read once per job
+    # and kept current.
+    _records: dict[written.Key, tuple[int, str]] | None = None
     _records_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def _create_db(self, cfg: ServerConfig) -> Any:
@@ -145,7 +146,7 @@ class VoiceContext(PlexAudioContext):
             if known is not None:
                 self._blob_ids[cfg.id] = (known[0] | {part_id}, known[1])
 
-    def records(self) -> dict[tuple[str, str], tuple[int, str]]:
+    def records(self) -> dict[written.Key, tuple[int, str]]:
         """The ``(results version, blob sha256)`` recorded for each ``(server id, part hash)`` this app wrote; server
         ``""`` holds the rows from before records were per server."""
         with self._records_lock:
@@ -165,9 +166,14 @@ class VoiceContext(PlexAudioContext):
                     self._records = {**self._records, (cfg.id, part.part_hash): (registry.VOICE_VERSION, sha256)}
 
     def forget_record(self, cfg: ServerConfig, part: VoicePart) -> None:
-        """Drop the server's record of a part: its blob is no longer the app's to redo. Another server's record, and a
-        legacy one, may still be right, so they stay."""
+        """Settle a refused redo: Plex's blob is not the one the record names, so it is no longer the app's to redo.
+        The server's own record is dropped. When the record was the legacy one, which another server may still need,
+        it stays and the server gets its own current-version row with an empty sha256 (matches no blob), so its next
+        redo finds the part current instead of analysing it again."""
         if not part.part_hash:
+            return
+        if (cfg.id, part.part_hash) not in self.records():
+            self.note_written(cfg, part, "")
             return
         written.forget(cfg.id, [part.part_hash])
         with self._records_lock:
@@ -182,8 +188,8 @@ class VoiceContext(PlexAudioContext):
         if not self.redo_older or not part.part_hash:
             return None
         recorded = written.lookup(self.records(), cfg.id, part.part_hash)
-        if recorded is None or recorded[0] >= registry.VOICE_VERSION:
-            return None
+        if recorded is None or recorded[0] >= registry.VOICE_VERSION or not recorded[1]:
+            return None  # no record, current, or a refusal's sentinel (no sha): nothing to replace
         return recorded[1]
 
 

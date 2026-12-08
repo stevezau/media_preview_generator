@@ -179,6 +179,15 @@ def test_write_replaces_own_blob_for_redo(plex):
     assert [r[1] for r in _blob_rows(plex)] == [new]
 
 
+def test_an_empty_replace_own_never_replaces_a_blob(plex):
+    """ "" is the sentinel of a record that names no blob: it matches nothing, whatever Plex holds."""
+    old = make_blob(speech=(0,))
+    _add_blob(plex, old)
+    _set_part_extra(plex, {MARK_FIELD: "2"})
+    assert _write(plex, make_blob(speech=(5,)), replace_own="") is False
+    assert [r[1] for r in _blob_rows(plex)] == [old]
+
+
 @pytest.mark.parametrize("with_blob", [False, True])
 def test_newer_mark_is_not_ours_to_touch(plex, with_blob):
     if with_blob:

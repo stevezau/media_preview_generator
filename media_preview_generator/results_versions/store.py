@@ -18,21 +18,20 @@ def _has_table(conn: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
-def connect(
-    path: str, table: str, schema: str, *, legacy_table: str | None = None, copy_sql: str | None = None
-) -> sqlite3.Connection:
+def connect(path: str, table: str, schema: str, *, migrate_from: tuple[str, str] | None = None) -> sqlite3.Connection:
     """Open the store, creating ``table`` and, the first time, copying the rows of the table it replaces.
 
     The copy runs once, inside one ``BEGIN IMMEDIATE`` that re-checks for the table after taking the write lock, so
-    two connections racing on first creation copy each row once. ``legacy_table`` is never altered or dropped, so a
+    two connections racing on first creation copy each row once. The legacy table is never altered or dropped, so a
     rolled-back release keeps working on it, and a re-upgrade doesn't copy again because ``table`` already exists.
 
     Args:
         path: The database file.
         table: The table the feature reads and writes.
         schema: ``CREATE TABLE IF NOT EXISTS`` for ``table``.
-        legacy_table: The table ``table`` replaces; its rows are copied when it exists.
-        copy_sql: An ``INSERT INTO <table> SELECT ... FROM <legacy_table>``, run once with ``table``'s creation.
+        migrate_from: ``(legacy table, copy SQL)``: the table ``table`` replaces and an
+            ``INSERT INTO <table> SELECT ... FROM <legacy table>``, run once with ``table``'s creation when the
+            legacy table exists.
 
     Returns:
         The open connection.
@@ -44,9 +43,10 @@ def connect(
     try:
         if _has_table(conn, table):
             return conn
-        if copy_sql is None or legacy_table is None:
+        if migrate_from is None:
             conn.execute(schema)
             return conn
+        legacy_table, copy_sql = migrate_from
         conn.execute("BEGIN IMMEDIATE")
         try:
             if not _has_table(conn, table):

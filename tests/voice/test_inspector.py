@@ -146,6 +146,7 @@ def test_not_listed_by_plex():
         ({("s1", "hash66"): (2, "x"), ("", "hash66"): (1, "y")}, 2),
         ({("", "hash66"): (1, "y")}, 1),
         ({("other", "hash66"): (3, "z")}, None),
+        ({("s1", "hash66"): (2, "")}, None),  # a refusal's sentinel: not a blob the app wrote
     ],
 )
 def test_written_by_app_reads_this_servers_record_then_the_legacy_one(records, shown):
@@ -158,3 +159,5 @@ def test_written_by_app_reads_this_servers_record_then_the_legacy_one(records, s
 
     written_by_app = row["parts"][0]["database"]["written_by_app"]
     assert (written_by_app or {}).get("version") == shown
+    if shown is None:
+        assert written_by_app is None

@@ -490,7 +490,7 @@ def _already_done(current: VoicePart, existing: tuple | None, replace_own: str |
     if mark_newer(current.mark):
         raise _refusal("its voice activity mark is a newer version than this app writes")
     if mark_done(current.mark) and existing is not None:
-        return replace_own is None or hashlib.sha256(existing[1]).hexdigest() != replace_own
+        return not replace_own or hashlib.sha256(existing[1]).hexdigest() != replace_own
     return False
 
 
