@@ -234,7 +234,7 @@ def _lookup(
     try:
         db, why = ctx.db(cfg)
         if why:
-            status = WAITING if ctx._states.get(cfg.id, Capability.UNREACHABLE) is Capability.UNREACHABLE else FAILED
+            status = WAITING if ctx.state(cfg.id) is Capability.UNREACHABLE else FAILED
             return server_row(cfg, status, why), [], []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
         streams, in_plex = read_streams(db, plex_paths, deadline=time.monotonic() + BUSY_TIMEOUT_S)

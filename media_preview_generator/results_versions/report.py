@@ -91,14 +91,8 @@ def _count_older(key: str) -> int | None:
             from ..web.auth import get_config_dir
 
             return count_files_with_older_answers(os.path.join(get_config_dir(), "markers.db"))
-        if key == "loudness":
-            from ..loudness import measured
-
-            return measured.count_older(registry.current_version("loudness")[0])
-        if key == "voice":
-            from ..voice import written
-
-            return written.count_older(registry.current_version("voice")[0])
+        if key in registry.RECORD_STORE_KEYS:
+            return registry.record_store(key).count_older(registry.current_version(key)[0])
     except Exception as exc:
         logger.warning("Couldn't count the older {} results: {}", key, exc)
     return None

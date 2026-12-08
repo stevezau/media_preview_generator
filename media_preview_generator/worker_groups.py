@@ -28,6 +28,11 @@ WEEK_MINUTES = 7 * 24 * 60
 _ALL_WEEK = (1 << WEEK_MINUTES) - 1
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}\Z")
 _TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]\Z")
+# What each of ``CPU_ONLY_KINDS`` is called when a GPU device is refused it; the first one found is the one named.
+_CPU_ONLY_WHY = {
+    JOB_KIND_LOUDNESS: "loudness analysis on Plex",
+    JOB_KIND_VOICE: "voice activity on Plex",
+}
 
 
 def application_timezone() -> tzinfo:
@@ -322,10 +327,10 @@ def _clean_member(
     # Stored settings may hold job types a newer version saved (a rollback). Ignore them, so the rest of the settings
     # still load; a device with only unknown types keeps its place but takes no jobs.
     kinds = [k for k in raw_kinds if k in JOB_KINDS]
-    if resource == "gpu" and JOB_KIND_LOUDNESS in kinds:
-        raise ValueError(f"{name} ({label}): loudness analysis on Plex needs CPU workers")
-    if resource == "gpu" and JOB_KIND_VOICE in kinds:
-        raise ValueError(f"{name} ({label}): voice activity on Plex needs CPU workers")
+    if resource == "gpu":
+        for kind, why in _CPU_ONLY_WHY.items():
+            if kind in kinds:
+                raise ValueError(f"{name} ({label}): {why} needs CPU workers")
     member = {
         "id": member_id,
         "resource": resource,

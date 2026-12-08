@@ -41,15 +41,9 @@ def mark_redone_if_clean(job: Job) -> None:
     if _live_redo_job_id(key, ignore=(job.id, chain_head)):
         return
     state.mark_redone(key)
-    if key == "loudness":
-        # A clean redo reached every stream it could; a record still older belongs to a file or server that is gone.
-        from ..loudness import measured
-
-        measured.forget_older(registry.LOUDNESS_VERSION)
-    elif key == "voice":
-        from ..voice import written
-
-        written.forget_older(registry.VOICE_VERSION)
+    if key in registry.RECORD_STORE_KEYS:
+        # A clean redo reached every result it could; a record still older belongs to a file or server that is gone.
+        registry.record_store(key).forget_older(registry.current_version(key)[0])
 
 
 def _live_redo_job_id(key: str, ignore: tuple[str | None, ...] = ()) -> str | None:
