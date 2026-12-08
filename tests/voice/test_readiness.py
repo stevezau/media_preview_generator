@@ -166,7 +166,10 @@ def test_plex_on_with_no_other_video_library_offers_server_wide_never():
     assert row["recommended"] == "Never"
     assert row["fix_label"] == "Set to Never" and row["fix_action"] == "disable"
     assert row["actions"]["disable"]["action"] == "set_plex_voice_never"
-    assert row["reason"].startswith("Plex also makes voice activity data for new files")
+    assert row["reason"] == (
+        "Plex also makes voice activity data for new files in Films, replacing this app's within minutes and "
+        "repeating the work on the Plex machine's CPU."
+    )
     assert row["bulk"] is False and row["meta"] == {"flag": "GenerateVADBehavior"}
     assert row["severity"] == "recommended" and "fix_where" not in row
 

@@ -1643,7 +1643,7 @@ def _loudness_route() -> _PlexNativeJobRoute:
         library_log="Turning off Plex's loudness analysis per library on {!r} raised: {}",
         enabled=lambda cfg: load_server_loudness(cfg).enabled,
         libraries=loudness_libraries,
-        capability=lambda live, cfg: guard.loudness_capability(live, cfg),
+        capability=guard.loudness_capability,
     )
 
 
@@ -1664,7 +1664,7 @@ def _voice_route() -> _PlexNativeJobRoute:
         library_log="Turning off Plex's voice activity per library on {!r} raised: {}",
         enabled=lambda cfg: load_server_voice(cfg).enabled,
         libraries=voice_libraries,
-        capability=lambda live, cfg: guard.voice_capability(live, cfg),
+        capability=guard.voice_capability,
     )
 
 

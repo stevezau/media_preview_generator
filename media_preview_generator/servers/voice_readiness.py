@@ -28,7 +28,7 @@ _PLEX_VOICE_JOB = PlexNativeJob(
         "libraries. Existing data stays. You can change it back in Plex Settings → Library."
     ),
     library_body=(
-        "Turns off Plex's <em>Enable voice activity detection</em> in {titles} (Library settings → Advanced). "
+        "Turns off Plex's <em>Enable voice activity detection</em> in {titles} (the library's Edit → Advanced settings). "
         "Plex keeps making it in every other library. Existing data stays. "
         "You can turn it back on in each library's settings."
     ),
@@ -49,8 +49,8 @@ _PLEX_VOICE_JOB = PlexNativeJob(
         "the work on the Plex machine's CPU."
     ),
     reason_in=(
-        "Plex also makes voice activity data for new files, replacing this app's within minutes and repeating "
-        "the work on the Plex machine's CPU."
+        "Plex also makes voice activity data for new files in {where}, replacing this app's within minutes and "
+        "repeating the work on the Plex machine's CPU."
     ),
     stored_noun="voice activity",
     libraries_noun="voice activity",
