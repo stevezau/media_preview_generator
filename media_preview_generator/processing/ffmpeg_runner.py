@@ -558,7 +558,7 @@ def create_ffmpeg_runner(
         proc = None
         stderr_reader = None
         try:
-            run_args, preexec = dies_with_caller(args)  # dies with this process
+            run_args, preexec = dies_with_caller(args)
             proc = subprocess.Popen(
                 run_args,
                 stderr=stderr_fh,

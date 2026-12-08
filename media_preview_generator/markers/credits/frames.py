@@ -794,7 +794,7 @@ def run_decode(
 
     with tempfile.TemporaryFile(dir=scratch_dir()) as stderr_file:
         try:
-            run_args, preexec = dies_with_caller(command)  # dies with this process
+            run_args, preexec = dies_with_caller(command)
             # Its own session, so a kill reaches everything ffmpeg started; the app's process group is never signalled.
             proc = subprocess.Popen(
                 run_args,

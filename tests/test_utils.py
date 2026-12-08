@@ -625,23 +625,48 @@ class TestDiesWithCaller:
         old.write_text("#!/bin/sh\necho 'setpriv: unrecognized option --pdeathsig' >&2\nexit 1\n")
         old.chmod(0o755)
         monkeypatch.setenv("PATH", str(tmp_path))
-        utils._setpriv.cache_clear()
+        utils._setpriv_checked.cache_clear()
         try:
             assert utils._setpriv() is None
         finally:
-            utils._setpriv.cache_clear()
+            utils._setpriv_checked.cache_clear()
+
+    def test_a_setpriv_check_that_couldnt_run_is_asked_again(self, monkeypatch):
+        # A worker whose first check hit a full process table would otherwise run unprotected until it restarts.
+        from media_preview_generator import utils
+
+        monkeypatch.setattr(utils.shutil, "which", lambda name: "/usr/bin/setpriv")
+        answers = iter([OSError(11, "Resource temporarily unavailable"), subprocess.CompletedProcess([], 0)])
+
+        def run(*args, **kwargs):
+            answer = next(answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(utils.subprocess, "run", run)
+        utils._setpriv_checked.cache_clear()
+        try:
+            assert utils._setpriv() is None
+            assert utils._setpriv() == "/usr/bin/setpriv"
+            assert utils._setpriv() == "/usr/bin/setpriv"  # kept once known: no third check
+        finally:
+            utils._setpriv_checked.cache_clear()
 
     @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
-    @pytest.mark.parametrize("way", ["setpriv", "preexec_fn"])
+    @pytest.mark.parametrize("way", ["setpriv", "preexec_fn", "app in Docker"])
     def test_a_nodes_ffmpeg_dies_with_the_node_killed_outside_docker(self, way):
-        # Outside Docker (no PID namespace) a node that exited or was killed left its FFmpeg running.
-        if way == "setpriv" and not __import__("shutil").which("setpriv"):
+        # Outside Docker (no PID namespace) a node that exited or was killed left its FFmpeg running. In Docker the
+        # app's web worker can be restarted while the container lives on: its FFmpeg must die with it too.
+        if way != "preexec_fn" and not __import__("shutil").which("setpriv"):
             pytest.skip("no setpriv on this machine")
         node = (
             "import subprocess, sys, time\n"
             "from media_preview_generator import utils\n"
             f"if {way == 'preexec_fn'!r}:\n"
             "    utils._setpriv = lambda: None\n"
+            f"if {way == 'app in Docker'!r}:\n"
+            "    utils.is_docker_environment = lambda: True\n"
             "args, preexec = utils.dies_with_caller([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
             "ffmpeg = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=preexec)\n"
             "print(ffmpeg.pid, flush=True)\n"
@@ -649,7 +674,8 @@ class TestDiesWithCaller:
         )
         repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         started = subprocess.Popen(
-            [sys.executable, "-c", node], cwd=repo, env={**os.environ, "MODE": "node"},
+            [sys.executable, "-c", node], cwd=repo,
+            env={**{k: v for k, v in os.environ.items() if k != "MODE"}, **({} if way == "app in Docker" else {"MODE": "node"})},
             stdout=subprocess.PIPE, text=True,
         )  # fmt: skip
         try:

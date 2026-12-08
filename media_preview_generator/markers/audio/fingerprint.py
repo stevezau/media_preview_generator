@@ -410,7 +410,7 @@ def _run_fingerprint(
             command = fingerprint_command(
                 ffmpeg, path, length_s, retime, progress_fd=progress_pipe[1], audio_stream=audio_stream
             )
-        run_args, preexec = dies_with_caller(command)  # dies with this process
+        run_args, preexec = dies_with_caller(command)
         # Its own session, so a pause stops ffmpeg's whole group and never the app's.
         proc = subprocess.Popen(
             run_args,

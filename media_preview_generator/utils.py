@@ -260,20 +260,31 @@ _PR_SET_PDEATHSIG = 1  # linux/prctl.h
 _PDEATHSIG_KILL = ("--pdeathsig", "KILL", "--")
 
 
-@functools.cache
+class _SetprivUnknown(Exception):
+    """The ``setpriv`` check couldn't run (no free process, a timeout): ask again next time."""
+
+
 def _setpriv() -> str | None:
     """The ``setpriv`` that sets a parent death signal (util-linux 2.33 and newer), or None.
 
-    Tried once: an older ``setpriv`` refuses ``--pdeathsig``, and putting it in front of every FFmpeg would fail them
-    all.
+    An older ``setpriv`` refuses ``--pdeathsig``, and putting it in front of every FFmpeg would fail them all.
     """
+    try:
+        return _setpriv_checked()
+    except _SetprivUnknown:
+        return None
+
+
+@functools.cache
+def _setpriv_checked() -> str | None:
+    """:func:`_setpriv`, kept once known; a check that couldn't run raises, so it isn't kept and runs again."""
     path = shutil.which("setpriv")
     if path is None:
         return None
     try:
         tried = subprocess.run([path, *_PDEATHSIG_KILL, "true"], capture_output=True, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _SetprivUnknown from exc
     return path if tried.returncode == 0 else None
 
 
@@ -299,12 +310,13 @@ def niced(args: list[str], level: int = 10) -> list[str]:
 
 
 def dies_with_caller(args: list[str]) -> tuple[list[str], Callable[[], None] | None]:
-    """The command and ``preexec_fn`` that have an FFmpeg killed (SIGKILL) when the process that started it dies, on Linux.
+    """The command and ``preexec_fn`` that have a child killed (SIGKILL) when the process that started it dies, on Linux.
 
     A node run outside Docker that exits or is killed left its FFmpeg decoding. In the app, the container outlives
     a web worker that gunicorn restarts (one that missed its heartbeat): its FFmpeg, and one a pause froze with
     SIGSTOP, would be orphaned for good. Linux sends the signal when the *thread* that started the child ends, so
-    use it only for a child that thread waits for (each FFmpeg run, never a long-lived helper process).
+    use it only for a child that thread waits for (each FFmpeg run or per-file voice helper, never a long-lived
+    helper process).
 
     ``setpriv --pdeathsig KILL`` sets the signal and then becomes FFmpeg (same process), so Python can start it the
     cheap way. A ``preexec_fn`` is only the node's fallback where there is no such ``setpriv``: it makes every start
@@ -313,7 +325,7 @@ def dies_with_caller(args: list[str]) -> tuple[list[str], Callable[[], None] | N
     set: that FFmpeg runs on.
 
     Args:
-        args: The command (FFmpeg's).
+        args: The child's command (FFmpeg, or the voice helper).
 
     Returns:
         ``(args, preexec_fn)`` for ``subprocess.Popen``: on a Linux node, the command behind ``setpriv`` and None,
