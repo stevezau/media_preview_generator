@@ -144,7 +144,7 @@ def _run_helper(
         )
     except OSError as exc:
         out.close()
-        raise VoiceError(f"Could not start the voice activity helper for {name}: {exc.strerror or exc}") from exc
+        raise VoiceError(f"Couldn't start the voice activity helper for {name}: {exc.strerror or exc}") from exc
     tail: list[str] = []
     assert proc.stderr is not None
     reader = threading.Thread(
@@ -196,4 +196,4 @@ def _kill_group(proc: subprocess.Popen) -> None:
     try:
         os.killpg(proc.pid, 9)
     except (OSError, AttributeError) as exc:
-        logger.debug("Could not kill the voice helper's process group: {}", exc)
+        logger.debug("Couldn't kill the voice helper's process group: {}", exc)

@@ -292,6 +292,51 @@ def test_process_reports_progress(env):
     assert reports and reports[0][0] == 50.0 and reports[0][1:3] == (SECONDS / 2, SECONDS)
 
 
+def _progress_reports(monkeypatch, steps, seconds=3600):
+    """The worker reports for analysis progress at (wall clock, audio seconds) steps."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(job.time, "monotonic", lambda: clock["now"])
+    reports = []
+    run = job._FileRun(MagicMock(), "/m/film.mkv", None, None, lambda *args: reports.append(args))
+    report = run._progress(seconds)
+    for at, audio_s in steps:
+        clock["now"] = 1000.0 + at
+        report(audio_s)
+    return reports
+
+
+def test_progress_shows_speed_and_time_left_once_measurable(monkeypatch):
+    # The Dashboard showed "Speed 0.0x, ETA -" for every voice activity file.
+    first, second = _progress_reports(monkeypatch, [(0, 100), (10, 600)])
+    assert first[3] is None and first[4] is None  # nothing to measure yet: no made-up 0.0x
+    assert second[3] == "50.0x"
+    assert second[4] == pytest.approx((3600 - 600) / 50)
+
+
+def test_progress_speed_follows_the_recent_rate(monkeypatch):
+    # After a pause (no reports for 30 s) the speed comes back within one window, not averaged over the whole file.
+    reports = _progress_reports(monkeypatch, [(0, 0), (10, 2000), (40, 2100), (45, 2600), (51, 3200)])
+    assert reports[1][3] == "200.0x"
+    assert reports[-1][3] == "100.0x"
+
+
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [(0, 100), (0, 200)],  # two reports at one instant
+        [(0, 100), (0.005, 900)],  # a burst from the node: milliseconds apart
+        [(0, 500), (5, 400)],  # progress going backwards
+    ],
+)
+def test_progress_never_shows_a_made_up_speed(monkeypatch, steps):
+    assert all(report[3] is None and report[4] is None for report in _progress_reports(monkeypatch, steps))
+
+
+def test_progress_shows_a_speed_from_two_seconds_of_measuring(monkeypatch):
+    assert _progress_reports(monkeypatch, [(0, 0), (1.9, 190)])[1][3] is None
+    assert _progress_reports(monkeypatch, [(0, 0), (2.0, 200)])[1][3] == "100.0x"
+
+
 def test_process_done_part_is_up_to_date(env):
     env.process()
     env.analysed.clear()
