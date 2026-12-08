@@ -8,7 +8,7 @@ so they are formatted into the statements; values are always bound.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 
 TIMEOUT_S = 30
 
@@ -18,7 +18,14 @@ def _has_table(conn: sqlite3.Connection, table: str) -> bool:
     return row is not None
 
 
-def connect(path: str, table: str, schema: str, *, migrate_from: tuple[str, str] | None = None) -> sqlite3.Connection:
+def connect(
+    path: str,
+    table: str,
+    schema: str,
+    *,
+    migrate_from: tuple[str, str] | None = None,
+    before_copy: Callable[[sqlite3.Connection], None] | None = None,
+) -> sqlite3.Connection:
     """Open the store, creating ``table`` and, the first time, copying the rows of the table it replaces.
 
     The copy runs once, inside one ``BEGIN IMMEDIATE`` that re-checks for the table after taking the write lock, so
@@ -32,6 +39,8 @@ def connect(path: str, table: str, schema: str, *, migrate_from: tuple[str, str]
         migrate_from: ``(legacy table, copy SQL)``: the table ``table`` replaces and an
             ``INSERT INTO <table> SELECT ... FROM <legacy table>``, run once with ``table``'s creation when the
             legacy table exists.
+        before_copy: Called with the connection, in the copy's transaction, just before the copy SQL runs; for a
+            legacy table that needs a column added so the copy can read it.
 
     Returns:
         The open connection.
@@ -52,6 +61,8 @@ def connect(path: str, table: str, schema: str, *, migrate_from: tuple[str, str]
             if not _has_table(conn, table):
                 conn.execute(schema)
                 if _has_table(conn, legacy_table):
+                    if before_copy is not None:
+                        before_copy(conn)
                     conn.execute(copy_sql)
             conn.commit()
         except BaseException:
