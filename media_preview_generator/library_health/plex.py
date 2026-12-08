@@ -33,6 +33,8 @@ from ..output.plex_bundle import PlexBundleAdapter
 from ..processing import plex_held_rereads
 from ..servers.base import MediaServer, ServerConfig
 from ..servers.plex import preview_flag_shown
+from ..voice.guard import create_voice_db, read_blob_part_ids
+from ..voice.plex_db import mark_done, mark_of
 from .markers_db import path_key
 from .models import Cell, CellState, CheckCancelled, Feature, LibraryResult, ServerResult, TodoFile
 from .plex_rows import query_rows
@@ -163,6 +165,7 @@ def count_plex(
     if db is not None and share is None and not refused:
         libraries, todo = _count_from_db(
             cfg,
+            server,
             db,
             scopes,
             nothing_found=nothing_found,
@@ -309,6 +312,24 @@ def _loudness_done(part_id: int, part_hash: str, rows: _PlexRows) -> bool:
     return passing + rows.undecodable.get(part_hash, 0) >= rows.audio_counts[part_id]
 
 
+def _read_voice_blobs(cfg: ServerConfig, server: MediaServer) -> tuple[frozenset[int], str]:
+    """The ids of the parts that have a voice activity blob, or ``(empty, why not)``. One read for the whole server."""
+    try:
+        db = create_voice_db(cfg, server)
+        return read_blob_part_ids(db, deadline=time.monotonic() + _DB_WAIT_S), ""
+    except (PublishError, sqlite3.Error, ValueError) as exc:
+        logger.warning("Library Health: could not read Plex's voice activity on {}: {}", cfg.name, exc)
+        return frozenset(), str(exc)[:200] or "Can't read Plex's voice activity"
+
+
+def _voice_done(part: _Part, blobs: frozenset[int]) -> bool:
+    """Plex's voice activity mark is at this app's version and the part has its blob (a mark alone isn't done)."""
+    try:
+        return part.part_id in blobs and mark_done(mark_of(part.extra_data))
+    except PublishError:
+        return False
+
+
 def _chapter_manifest_state(folder: str, part: _Part, missing: set[int]) -> str:
     """Refine a to-do from this app's chapter manifest (``todo``, ``done`` or ``cant_do``).
 
@@ -424,10 +445,15 @@ def _tally_library(
     parts_per_media: Counter[int] | None = None,
     held_paths: frozenset[str] = frozenset(),
     unreadable: Mapping[Feature, frozenset[str]] | None = None,
+    voice_blobs: frozenset[int] = frozenset(),
+    voice_unavailable: str = "",
 ) -> tuple[LibraryResult, list[TodoFile]]:
     unreadable = unreadable or {}
     cells = _fixed_cells(scope, lambda: Cell(CellState.COUNTED))
     counted = {feature for feature, fixed in scope.features.items() if fixed is None}
+    if voice_unavailable and Feature.VOICE in counted:
+        counted.discard(Feature.VOICE)
+        cells[Feature.VOICE] = Cell(CellState.UNAVAILABLE, reason=voice_unavailable)
     todo: list[TodoFile] = []
 
     def add_todo(feature: Feature, part: _Part, *, not_showing: bool = False) -> None:
@@ -471,6 +497,15 @@ def _tally_library(
                 cell.cant_do += 1
             else:
                 add_todo(Feature.LOUDNESS, part)
+        if Feature.VOICE in counted and rows.audio_counts.get(part.part_id):
+            cell = cells[Feature.VOICE]
+            cell.total += 1
+            if _voice_done(part, voice_blobs):
+                cell.done += 1
+            elif path_key(part.path) in unreadable.get(Feature.VOICE, ()):
+                cell.cant_do += 1
+            else:
+                add_todo(Feature.VOICE, part)
         for feature in (Feature.INTRO, Feature.CREDITS):
             if feature not in counted:
                 continue
@@ -489,6 +524,7 @@ def _tally_library(
 
 def _count_from_db(
     cfg: ServerConfig,
+    server: MediaServer,
     db: LocalPlexDb | RemotePlexDb,
     scopes: list[LibraryScope],
     *,
@@ -533,6 +569,11 @@ def _count_from_db(
     ]
     _stat_bifs(folder, wanted, cancel_check=cancel_check, progress=progress)
     parts_per_media = Counter(row[-1] for row in rows.parts)
+    voice_blobs, voice_unavailable = (
+        _read_voice_blobs(cfg, server)
+        if any(scope.features.get(Feature.VOICE) is None for scope in scopes)
+        else (frozenset(), "")
+    )
     held_paths = frozenset(unicodedata.normalize("NFC", path) for path in plex_held_rereads.held_paths(cfg.id))
 
     libraries: list[LibraryResult] = []
@@ -548,6 +589,8 @@ def _count_from_db(
                 parts_per_media=parts_per_media,
                 held_paths=held_paths,
                 unreadable=unreadable,
+                voice_blobs=voice_blobs,
+                voice_unavailable=voice_unavailable,
             )
         except Exception as exc:  # noqa: BLE001 - one library failing must not hide the others
             logger.warning("Library Health: could not count {} on {}: {}", scope.name, cfg.name, exc)

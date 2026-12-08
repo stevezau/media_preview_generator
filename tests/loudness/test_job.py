@@ -107,7 +107,7 @@ def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, me
     write_line.assert_called_once_with(f"{job.display_name(str(local))}: extras aren't analyzed for loudness")
     assert job.SKIPPED in job.OUTCOME_KEYS
     # Neither a success nor a failure: a job of nothing else completes without an error or a warning.
-    assert job._completion({job.SKIPPED: 2}, []) == (0, None)
+    assert job._completion({job.SKIPPED: 2}, [], job.LOUDNESS_KIND) == (0, None)
 
 
 def _plex_lists(db, local: Path, plex_path: str, metadata_type: int) -> None:  # noqa: F811
@@ -630,7 +630,7 @@ def test_dispatcher_preserves_pending_publisher_details_in_callback(ctx, media, 
                 "message": "busy",
             }
         )
-    outcome = job._settle(rows)
+    outcome = job._settle(rows, job.LOUDNESS_KIND)
     handlers = job.KindHandlers(
         check_fn=lambda item, **kwargs: outcome if stage == "check" else None,
         process_fn=lambda item, **kwargs: outcome,

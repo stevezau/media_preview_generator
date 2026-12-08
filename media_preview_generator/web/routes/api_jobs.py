@@ -350,7 +350,12 @@ def _filter_jobs_by_query(
         "version_rerun": "App update",
         "library_health": "Library Health",
     }
-    kind_labels = {"previews": "Video previews", "intro_credits": "Intro & Credits", "loudness": "Plex loudness"}
+    kind_labels = {
+        "previews": "Video previews",
+        "intro_credits": "Intro & Credits",
+        "loudness": "Plex loudness",
+        "voice": "Plex voice activity",
+    }
     matched = []
     for job in jobs:
         cfg = job.config or {}
@@ -384,7 +389,7 @@ def get_jobs() -> Any:
         per_page: Items per page (default 50, max 200).
         status: Optional active, running, pending, completed, failed, cancelled, paused, or chapter_warnings filter.
         q: Optional case-insensitive search of job, library, source and server labels.
-        kind: Optional previews, intro_credits, or loudness filter.
+        kind: Optional previews, intro_credits, loudness, or voice filter.
         server_id: Originating or selected/path-associated server, not publication success.
         library_server_id, library_id: An exact server/library pair; both are required.
         include_retry_attempts: Set to ``1`` to include per-attempt retry
@@ -617,7 +622,7 @@ def get_chain_attempts(chain_id: str) -> Any:
             return None
 
     # Retry eligibility is shared with the scheduler; a failed chapter attempt may be retryable.
-    from ...job_kinds import JOB_KIND_LOUDNESS
+    from ...job_kinds import JOB_KIND_LOUDNESS, JOB_KIND_VOICE
     from ...loudness.job import NOT_IN_LIBRARY, WAITING
     from ...processing.retry_queue import publisher_needs_retry, publisher_retry_count
 
@@ -644,11 +649,12 @@ def get_chain_attempts(chain_id: str) -> Any:
             counts = pub.get("counts") or {}
             if not isinstance(counts, dict):
                 continue
-            n = (
-                sum(counts.get(status, 0) for status in (WAITING, NOT_IN_LIBRARY))
-                if job_obj.kind == JOB_KIND_LOUDNESS
-                else publisher_retry_count(pub)
-            )
+            if job_obj.kind == JOB_KIND_LOUDNESS:
+                n = sum(counts.get(status, 0) for status in (WAITING, NOT_IN_LIBRARY))
+            elif job_obj.kind == JOB_KIND_VOICE:
+                n = sum(counts.get(status, 0) for status in ("voice_waiting", "voice_not_in_library"))
+            else:
+                n = publisher_retry_count(pub)
             if n > 0:
                 rows.append(
                     {

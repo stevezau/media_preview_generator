@@ -49,6 +49,8 @@ if TYPE_CHECKING:
 # again. Checks run on several threads: each stamp is one assignment, so two threads meeting an expired stamp both
 # prove it again, which is harmless.
 TRUST_S = 60.0
+# How long a node write waits after a busy slice before sending the next, so Plex can take the library lock between them.
+BUSY_SLICE_PAUSE_S = 0.4
 # The Plex helper build that first runs loudness on Plex's machine; named in the "update the helper" message.
 LOUDNESS_AGENT_VERSION = "1.2.0"
 
@@ -73,6 +75,10 @@ class LoudnessPlexDb(LocalPlexDb):
     the identity the app just read from Plex's API: either way Plex's own preferences beside the database
     (``plex_machine_identifier``) must name the same server, and the server must be Plex ``MIN_PMS_LABEL`` or newer.
     """
+
+    # What a refusal calls the feature, and what a database that isn't in WAL mode is told; a subclass names its own.
+    FEATURE_NAME = "Loudness analysis"
+    WAL_REFUSAL = "Loudness writes require Plex's live WAL database"
 
     def __init__(
         self,
@@ -117,7 +123,7 @@ class LoudnessPlexDb(LocalPlexDb):
                 "Cannot prove this database belongs to the connected Plex server", state=Capability.MISCONFIGURED
             )
         if not is_supported_pms_version(version):
-            raise PublishError(pms_version_refusal("Loudness analysis", version), state=Capability.UNSUPPORTED_SCHEMA)
+            raise PublishError(pms_version_refusal(self.FEATURE_NAME, version), state=Capability.UNSUPPORTED_SCHEMA)
         self.machine_identifier = machine
         self._identity_proven_at = time.monotonic()
 
@@ -141,7 +147,7 @@ class LoudnessPlexDb(LocalPlexDb):
                 raise failure(report.message, state=report.state)
         with super()._database(read_only=read_only, deadline=deadline) as conn:
             if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-                raise PublishError("Loudness writes require Plex's live WAL database", state=Capability.NEEDS_LOCAL_DB)
+                raise PublishError(self.WAL_REFUSAL, state=Capability.NEEDS_LOCAL_DB)
             yield conn
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:
@@ -252,31 +258,32 @@ class GuardedLoudnessDb(LoudnessPlexDb):
         _verify_streams(self.server, streams)
 
 
-def _flag(result: dict, key: str) -> bool:
+def _flag(
+    result: dict, key: str, unreadable: str = "The Plex database node sent a loudness answer this app can't read"
+) -> bool:
     value = result.get(key)
     if not isinstance(value, bool):
-        raise PublishError(
-            "The Plex database node sent a loudness answer this app can't read", state=Capability.AGENT_UNAVAILABLE
-        )
+        raise PublishError(unreadable, state=Capability.AGENT_UNAVAILABLE)
     return value
 
 
-class RemoteLoudnessDb:
-    """Plex's database through its Plex database node (the Plex helper), for a Plex on another machine.
+def _pause_after_busy_slice(deadline: float) -> None:
+    """Let go of Plex's library lock between slices: a node write holds it while waiting on another file, so retrying
+    at once would keep it taken ``WAIT_SLICE_S`` at a time."""
+    time.sleep(max(0.0, min(BUSY_SLICE_PAUSE_S, deadline - time.monotonic())))
 
-    The node runs the very functions a local database runs (``plex_db.read_streams`` … ``mark_item``) on a
-    :class:`LoudnessPlexDb` there, proving its database against the identity this app reads from Plex's API on every
-    request. What needs this machine stays here: Plex's API (its identity and the playback check) and the source
-    file, whose fingerprint is checked again just before each write is sent.
 
-    The node keeps the undo record (``loudness-writes.jsonl`` in its own ``CONFIG_DIR``), because the undo tool has
-    to run beside the database file with Plex stopped.
-
-    A write can't be cancelled or see the source file while the node waits for Plex's lock, so it is sent with a
-    deadline of one ``WAIT_SLICE_S`` at a time: before each attempt the cancel and the source file are checked here,
-    and a busy answer is tried again until the write's own deadline, as the in-process writer checks between its
-    lock-wait slices.
+class RemoteNodeDb:
+    """What a Plex database node needs on the app's side for any feature: the Plex identity read from Plex's API, the
+    node call that turns a node that doesn't answer into an UNREACHABLE wait, the "next to another Plex" refusal and
+    the file and schema checks. A feature's subclass says which route its operations take (``_node``) and how it
+    words them (``WHAT``, ``UNREADABLE``).
     """
+
+    # What the feature writes, for the refusal of a node beside another Plex.
+    WHAT = "loudness measurements"
+    # What the app says when an answer's fields aren't what this app expects.
+    UNREADABLE = "The Plex database node sent a loudness answer this app can't read"
 
     def __init__(self, server: Any, remote: RemotePlexDb, *, server_name: str = "") -> None:
         """Create the transport.
@@ -301,8 +308,12 @@ class RemoteLoudnessDb:
         self._identity_read_at = time.monotonic()
         return self._read
 
-    def _loudness(self, operation: str, body: dict, *, deadline: float) -> dict:
-        """One loudness operation on the node; a node that doesn't answer is a database this app can't reach now.
+    def _node(self, operation: str, body: dict, *, deadline: float) -> dict:
+        """One operation on the node, through the feature's route of ``RemotePlexDb``."""
+        raise NotImplementedError
+
+    def _send(self, operation: str, body: dict, *, deadline: float) -> dict:
+        """One operation on the node; a node that doesn't answer is a database this app can't reach now.
 
         That is what a Plex this app can't reach in-process is (UNREACHABLE): the file waits and is tried again,
         instead of failing as a refusal does.
@@ -310,7 +321,7 @@ class RemoteLoudnessDb:
         from ..markers.publishers.plex_remote import AgentUnreachableError
 
         try:
-            return self._remote.loudness(operation, body, deadline=deadline, needs=LOUDNESS_AGENT_VERSION)
+            return self._node(operation, body, deadline=deadline)
         except AgentUnreachableError as exc:
             raise PublishError(str(exc), state=Capability.UNREACHABLE) from exc
         except PublishError as exc:
@@ -335,13 +346,11 @@ class RemoteLoudnessDb:
         if not theirs or theirs == ours:
             return ""
         agent = self._remote.agent_details()
-        return beside_another_plex(
-            agent.get("url", ""), self.server_name, "loudness measurements", agent.get("name", "")
-        )
+        return beside_another_plex(agent.get("url", ""), self.server_name, self.WHAT, agent.get("name", ""))
 
     def _call(self, operation: str, body: dict, *, deadline: float, trust_recent: bool = True) -> dict:
         machine, version = self._identity(trust_recent=trust_recent)
-        result = self._loudness(
+        result = self._send(
             operation, {"machine_identifier": machine, "pms_version": version, **body}, deadline=deadline
         )
         if isinstance(machine, str):
@@ -355,7 +364,7 @@ class RemoteLoudnessDb:
             if identity:
                 result = self._call(operation, body, deadline=deadline)
             else:
-                result = self._loudness(operation, body, deadline=deadline)
+                result = self._send(operation, body, deadline=deadline)
             report = report_from_json(result.get("report"))
             another = self._beside_another_plex(self._read[0], report.state) if identity else ""
             if another:
@@ -364,10 +373,8 @@ class RemoteLoudnessDb:
             refused = {"node_refused": True} if isinstance(exc, NodeRefusedError) else {}
             report = CapabilityReport(exc.state or Capability.AGENT_UNAVAILABLE, str(exc), refused)
         except ValueError as exc:
-            logger.debug("Plex helper: unreadable loudness report: {}", exc)
-            report = CapabilityReport(
-                Capability.AGENT_UNAVAILABLE, "The Plex database node sent a loudness answer this app can't read"
-            )
+            logger.debug("Plex helper: unreadable {} report: {}", self.WHAT, exc)
+            report = CapabilityReport(Capability.AGENT_UNAVAILABLE, self.UNREADABLE)
         # The file checks ran on the node: a refusal of theirs is about the node, not this app (and names it).
         return node_wording(
             CapabilityReport(report.state, report.message, {**report.details, "agent": self._remote.agent_details()})
@@ -380,6 +387,73 @@ class RemoteLoudnessDb:
     def capability(self, *, deadline: float) -> CapabilityReport:
         """The node's full loudness readiness: file checks, identity and tables."""
         return self._report("check", {}, deadline=deadline, identity=True)
+
+    def _write_in_slices(
+        self,
+        operation: str,
+        body: dict,
+        *,
+        deadline: float,
+        source: SourceFingerprint | None,
+        cancel_check: Callable[[], bool] | None,
+        cancelled: str,
+    ) -> dict:
+        """Send one write with a deadline of at most ``WAIT_SLICE_S``, again while the database is busy.
+
+        Args:
+            operation: ``write`` or ``mark``.
+            body: The operation's fields.
+            deadline: When the write as a whole stops waiting for the database.
+            source: Checked before each attempt; a changed file stops the write.
+            cancel_check: Checked before each attempt; a cancel stops the write.
+            cancelled: The message of a cancelled write.
+
+        Returns:
+            The answer's ``result``.
+
+        Raises:
+            PublishError: Cancelled, the source changed, or the node refused; ``DatabaseBusyError`` once the
+                database stayed busy past ``deadline``.
+        """
+        started = time.monotonic()
+        trust_recent = False
+        while True:
+            if cancel_check and cancel_check():
+                raise PublishError(cancelled)
+            if source is not None:
+                source.verify()
+            attempt_deadline = min(deadline, time.monotonic() + WAIT_SLICE_S)
+            try:
+                # The identity is proven on the first attempt; a retry a second later may reuse that proof.
+                return self._call(operation, body, deadline=attempt_deadline, trust_recent=trust_recent)
+            except DatabaseBusyError as exc:
+                if time.monotonic() >= deadline:
+                    if str(exc).startswith(PLEX_BUSY_PREFIX):
+                        raise plex_busy_error(time.monotonic() - started) from exc
+                    raise
+            trust_recent = True
+            _pause_after_busy_slice(deadline)
+
+
+class RemoteLoudnessDb(RemoteNodeDb):
+    """Plex's database through its Plex database node (the Plex helper), for a Plex on another machine.
+
+    The node runs the very functions a local database runs (``plex_db.read_streams`` … ``mark_item``) on a
+    :class:`LoudnessPlexDb` there, proving its database against the identity this app reads from Plex's API on every
+    request. What needs this machine stays here: Plex's API (its identity and the playback check) and the source
+    file, whose fingerprint is checked again just before each write is sent.
+
+    The node keeps the undo record (``loudness-writes.jsonl`` in its own ``CONFIG_DIR``), because the undo tool has
+    to run beside the database file with Plex stopped.
+
+    A write can't be cancelled or see the source file while the node waits for Plex's lock, so it is sent with a
+    deadline of one ``WAIT_SLICE_S`` at a time: before each attempt the cancel and the source file are checked here,
+    and a busy answer is tried again until the write's own deadline, as the in-process writer checks between its
+    lock-wait slices.
+    """
+
+    def _node(self, operation: str, body: dict, *, deadline: float) -> dict:
+        return self._remote.loudness(operation, body, deadline=deadline, needs=LOUDNESS_AGENT_VERSION)
 
     def read_streams(self, plex_paths: list[str], *, deadline: float) -> tuple[list[AudioStream], bool]:
         """``plex_db.read_streams``, run on the node."""
@@ -457,51 +531,6 @@ class RemoteLoudnessDb:
             cancelled="Loudness analysis cancelled before marking the item",
         )
         return _flag(result, "marked")
-
-    def _write_in_slices(
-        self,
-        operation: str,
-        body: dict,
-        *,
-        deadline: float,
-        source: SourceFingerprint | None,
-        cancel_check: Callable[[], bool] | None,
-        cancelled: str,
-    ) -> dict:
-        """Send one write with a deadline of at most ``WAIT_SLICE_S``, again while the database is busy.
-
-        Args:
-            operation: ``write`` or ``mark``.
-            body: The operation's fields.
-            deadline: When the write as a whole stops waiting for the database.
-            source: Checked before each attempt; a changed file stops the write.
-            cancel_check: Checked before each attempt; a cancel stops the write.
-            cancelled: The message of a cancelled write.
-
-        Returns:
-            The answer's ``result``.
-
-        Raises:
-            PublishError: Cancelled, the source changed, or the node refused; ``DatabaseBusyError`` once the
-                database stayed busy past ``deadline``.
-        """
-        started = time.monotonic()
-        trust_recent = False
-        while True:
-            if cancel_check and cancel_check():
-                raise PublishError(cancelled)
-            if source is not None:
-                source.verify()
-            attempt_deadline = min(deadline, time.monotonic() + WAIT_SLICE_S)
-            try:
-                # The identity is proven on the first attempt; a retry a second later may reuse that proof.
-                return self._call(operation, body, deadline=attempt_deadline, trust_recent=trust_recent)
-            except DatabaseBusyError as exc:
-                if time.monotonic() >= deadline:
-                    if str(exc).startswith(PLEX_BUSY_PREFIX):
-                        raise plex_busy_error(time.monotonic() - started) from exc
-                    raise
-            trust_recent = True
 
     def verify_streams(self, streams: list[AudioStream]) -> None:
         """Require Plex's API to serve the streams just written (see :meth:`GuardedLoudnessDb.verify_streams`)."""

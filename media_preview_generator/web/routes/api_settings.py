@@ -923,7 +923,7 @@ def _translate_legacy_worker_updates(settings, updates: dict) -> dict:
     require the group endpoint rather than silently changing an arbitrary group.
     Caller holds the settings lock through persistence.
     """
-    from ...job_kinds import JOB_KINDS
+    from ...job_kinds import CPU_ONLY_KINDS, JOB_KINDS
     from ...worker_groups import validate_worker_groups
 
     if not isinstance(settings.get("worker_groups"), list):
@@ -952,7 +952,7 @@ def _translate_legacy_worker_updates(settings, updates: dict) -> dict:
                 "resource": resource,
                 "device": device,
                 "count": max(1, count or 1),
-                "job_types": [kind for kind in JOB_KINDS if resource == "cpu" or kind != "loudness"],
+                "job_types": [kind for kind in JOB_KINDS if resource == "cpu" or kind not in CPU_ONLY_KINDS],
             }
             group: dict[str, Any] = {
                 "id": str(uuid.uuid4()),

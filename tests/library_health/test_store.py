@@ -231,3 +231,12 @@ def test_file_shrinks_after_replacing_with_a_much_smaller_result(tmp_path):
     store.replace_server(_big_result(5))
 
     assert path.stat().st_size < big / 10
+
+
+def test_old_result_without_voice_loads(store):
+    store.replace_server(_result())
+
+    cells = store.load()[0].libraries[0].cells
+
+    assert Feature.VOICE not in cells
+    assert cells[Feature.LOUDNESS].state == CellState.OFF

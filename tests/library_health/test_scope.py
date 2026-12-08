@@ -115,3 +115,16 @@ def test_chapters_cell_per_server_type_and_switches():
     for other in (ServerType.EMBY, ServerType.JELLYFIN):
         cell = chapters(other, output=on)
         assert cell.state == CellState.NOT_APPLICABLE and cell.reason == "Plex only"
+
+
+def test_voice_cells_plex_emby_jellyfin_off():
+    on = {"enabled": True, "library_ids": ["1"]}
+    plex_on = library_scopes(_cfg(libraries=[_lib("1"), _lib("2", "TV", "show")], voice=on))
+    assert plex_on[0].features[Feature.VOICE] is None
+    off = plex_on[1].features[Feature.VOICE]
+    assert (off.state, off.reason) == (CellState.OFF, "Voice activity is off for this library")
+    default = library_scopes(_cfg(libraries=[_lib()]))[0].features[Feature.VOICE]
+    assert default.state == CellState.OFF
+    for server_type in (ServerType.EMBY, ServerType.JELLYFIN):
+        cell = library_scopes(_cfg(server_type, [_lib()], voice=on))[0].features[Feature.VOICE]
+        assert (cell.state, cell.reason) == (CellState.NOT_APPLICABLE, "Plex only")

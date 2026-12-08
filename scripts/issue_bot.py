@@ -67,6 +67,7 @@ DOCS_PAGES = (
     "/multi-server/",
     "/plex-loudness-normalization/",
     "/plex-preview-thumbnails-gpu/",
+    "/plex-subtitle-auto-sync/",
     "/reference/",
     "/remote-nodes/",
     "/skip-intro-credits/",

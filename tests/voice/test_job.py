@@ -1,0 +1,527 @@
+"""The voice activity job's check and worker stages (voice.job): which files need work, what is analysed once and
+written to each server, and how a track ffmpeg can't decode is passed over."""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from media_preview_generator.library_health.models import Feature
+from media_preview_generator.loudness.plex_db import SourceChangedError
+from media_preview_generator.markers.outcomes import FileOutcome
+from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
+from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
+from media_preview_generator.output.plex_hash import calculate_plex_hash
+from media_preview_generator.processing.types import ProcessableItem
+from media_preview_generator.results_versions import registry
+from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.voice import analyze, guard, job, plex_db, written
+from media_preview_generator.voice import blob as voice_blob
+from media_preview_generator.voice.plex_db import MARK_FIELD
+from tests.voice.conftest import SECONDS, execute, make_blob, query
+
+DEADLINE = 1e12
+
+
+def _cfg(server_id: str = "plex1") -> ServerConfig:
+    return ServerConfig(
+        id=server_id,
+        type=ServerType.PLEX,
+        name=f"Plex {server_id}",
+        enabled=True,
+        url="http://plex",
+        auth={},
+        libraries=[Library(id="1", name="Movies", remote_paths=("/data/movies",), enabled=True, kind="movie")],
+        voice={"enabled": True, "library_ids": None},
+    )
+
+
+class Env:
+    """One local file listed in a Plex library, a context with that Plex, and the analysis and bookkeeping seams."""
+
+    def __init__(self, plex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.plex = plex
+        self.path = tmp_path / "media" / "Film (2020).mkv"
+        self.path.parent.mkdir()
+        self.path.write_bytes(b"x" * 100)
+        self.point_part_at(plex, self.path)
+        self.cfgs = [_cfg()]
+        self.dbs = {"plex1": plex.db}
+        plex.db.verify_parts = MagicMock()
+        self.ctx = job.VoiceContext(registry=MagicMock(), ffmpeg="ffmpeg")
+        self.add_server("plex1", plex.db)
+        self.analysed: list[tuple[int, int]] = []
+        self.lines: list[str] = []
+        self.levels: dict[str, str] = {}
+        self.failures: list[tuple] = []
+        self.cleared: list[tuple] = []
+        self.progress_reports: list[float] = []
+        self.run_error: dict[int, Exception] = {}
+        monkeypatch.setattr(job, "owners", lambda path, registry, server_id=None: list(self.cfgs))
+        monkeypatch.setattr(job.analyze, "run", self._run)
+        monkeypatch.setattr(job, "loudness_nice_level", lambda: 10)
+        monkeypatch.setattr(job, "write_line", self._write_line)
+        monkeypatch.setattr(job, "record_failure", lambda *args: self.failures.append(args))
+        monkeypatch.setattr(job, "clear_failure", lambda *args: self.cleared.append(args))
+
+    @staticmethod
+    def point_part_at(plex, path: Path) -> None:
+        execute(
+            plex.lib,
+            "UPDATE media_parts SET file = ?, hash = ?, size = ? WHERE id = 1",
+            (str(path), calculate_plex_hash(str(path)), path.stat().st_size),
+        )
+
+    def add_server(self, server_id: str, db) -> None:
+        self.ctx._dbs[server_id] = db
+        self.ctx._ready[server_id] = ("", time.monotonic())
+
+    def _write_line(self, text: str, level: str = "INFO") -> None:
+        self.lines.append(text)
+        self.levels[text] = level
+
+    def _run(self, ffmpeg, path, index, n_seconds, *, on_progress=None, **kwargs):
+        self.analysed.append((index, n_seconds))
+        error = self.run_error.get(index)
+        if error is not None:
+            raise error
+        if on_progress is not None:
+            on_progress(n_seconds / 2)
+        return [second in (2, 3, 4) for second in range(n_seconds)]
+
+    @property
+    def item(self) -> ProcessableItem:
+        return ProcessableItem(canonical_path=str(self.path), server_id="", title="Film")
+
+    def check(self):
+        return job.check_item(self.item, ctx=self.ctx)
+
+    def process(self, **kwargs):
+        return job.process_item(self.item, ctx=self.ctx, **kwargs)
+
+    def blobs(self, db=None) -> list[tuple]:
+        return query((db or self.plex).blobs if db is None else db, "SELECT linked_id, blob FROM blobs")
+
+
+@pytest.fixture(autouse=True)
+def _own_config_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
+    (tmp_path / "config").mkdir()
+
+
+@pytest.fixture
+def env(plex, tmp_path, monkeypatch) -> Env:
+    return Env(plex, tmp_path, monkeypatch)
+
+
+def _mark(plex, fields: dict) -> None:
+    execute(plex.lib, "UPDATE media_parts SET extra_data = ? WHERE id = 1", (encode_extra_data(fields),))
+
+
+def _add_blob(plex) -> None:
+    execute(
+        plex.blobs,
+        "INSERT INTO blobs (blob, linked_type, linked_id, linked_guid, created_at, blob_type) "
+        "VALUES (?, 'media_part', 1, NULL, 5, 8)",
+        (make_blob(),),
+    )
+
+
+# -- the check stage ------------------------------------------------------------------------------------------------
+
+
+def test_check_skips_done_part(env):
+    _mark(env.plex, {MARK_FIELD: "2"})
+    _add_blob(env.plex)
+    outcome = env.check()
+    assert outcome.outcome_key == job.UP_TO_DATE
+    assert [(row["server_id"], row["status"]) for row in outcome.publisher_rows] == [("plex1", job.UP_TO_DATE)]
+
+
+def test_check_includes_mark_without_blob(env):
+    _mark(env.plex, {MARK_FIELD: "2"})
+    assert env.check() is None
+
+
+def test_check_includes_blob_without_mark(env):
+    _add_blob(env.plex)
+    assert env.check() is None
+
+
+def test_check_includes_plex_errored_part(env):
+    _mark(env.plex, {"pv:vadErrorCount": "3"})
+    assert env.check() is None
+
+
+def test_check_one_blob_query_for_many_files(env, monkeypatch):
+    _mark(env.plex, {MARK_FIELD: "2"})
+    _add_blob(env.plex)
+    queries = []
+    real = guard.blob_part_ids
+    monkeypatch.setattr(guard, "blob_part_ids", lambda db, **kw: queries.append(1) or real(db, **kw))
+    assert [env.check().outcome_key for _ in range(5)] == [job.UP_TO_DATE] * 5
+    assert len(queries) == 1
+    # A minute later the list is read again, so a blob another job wrote shows.
+    env.ctx._blob_ids["plex1"] = (env.ctx._blob_ids["plex1"][0], time.monotonic() - job.RECHECK_S - 1)
+    env.check()
+    assert len(queries) == 2
+
+
+def test_no_owners(env):
+    env.cfgs.clear()
+    outcome = env.check()
+    assert outcome.outcome_key == job.NO_OWNERS
+    assert "voice activity" in outcome.message
+
+
+def test_not_in_plex_waiting(env, tmp_path):
+    other = tmp_path / "media" / "New (2021).mkv"
+    other.write_bytes(b"y")
+    outcome = job.check_item(ProcessableItem(canonical_path=str(other), server_id="", title="New"), ctx=env.ctx)
+    assert outcome.outcome_key == job.NOT_IN_LIBRARY
+    env.ctx.registry.get.return_value.trigger_refresh.assert_called_once_with(item_id=None, remote_path=str(other))
+
+
+@pytest.mark.parametrize("metadata_type", [12, 10])
+def test_extra_skipped(env, metadata_type):
+    execute(env.plex.lib, "UPDATE metadata_items SET metadata_type = ? WHERE id = 1", (metadata_type,))
+    outcome = env.check()
+    assert outcome.outcome_key == job.SKIPPED
+    assert "voice activity" in outcome.message
+    assert job.SKIPPED in job.OUTCOME_KEYS
+
+
+def test_no_audio_is_up_to_date_as_for_loudness(env):
+    execute(env.plex.lib, "DELETE FROM media_streams WHERE stream_type_id = 2")
+    outcome = env.check()
+    assert (outcome.outcome_key, outcome.message) == (job.UP_TO_DATE, "No audio track")
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert env.analysed == []
+
+
+@pytest.mark.parametrize("with_blob", [False, True])
+def test_a_newer_mark_is_not_ours_to_touch(env, with_blob):
+    _mark(env.plex, {MARK_FIELD: "3"})
+    if with_blob:
+        _add_blob(env.plex)
+    before = env.blobs()
+    assert env.check().outcome_key == job.UP_TO_DATE
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert env.analysed == [] and env.blobs() == before
+
+
+def test_a_read_back_problem_still_records_the_write(env, monkeypatch):
+    monkeypatch.setattr(plex_db, "_read_back", lambda *a, **k: "Plex's database doesn't show the mark")
+    outcome = env.process()
+    assert outcome.outcome_key == job.FAILED and "doesn't show the mark" in outcome.message
+    [(part_id, blob)] = env.blobs()
+    assert written.read_records()[calculate_plex_hash(str(env.path))] == (
+        registry.VOICE_VERSION,
+        hashlib.sha256(blob).hexdigest(),
+    )
+    assert part_id == 1
+
+
+def test_null_duration_waiting(env):
+    execute(env.plex.lib, "UPDATE media_items SET duration = NULL WHERE id = 1")
+    outcome = env.check()
+    assert outcome.outcome_key == job.WAITING
+    assert "length" in outcome.message
+
+
+def test_file_not_on_disk(env):
+    env.path.unlink()
+    assert env.check().outcome_key in (job.FILE_NOT_FOUND, job.SOURCE_GONE)
+
+
+def test_outcome_keys_are_the_shared_names():
+    assert job.OUTCOME_KEYS == (
+        "voice_written",
+        "voice_up_to_date",
+        "voice_no_owners",
+        "voice_not_in_library",
+        "voice_waiting",
+        "voice_skipped",
+        FileOutcome.FILE_NOT_FOUND.value,
+        FileOutcome.SOURCE_GONE.value,
+        FileOutcome.FAILED.value,
+    )
+
+
+# -- the worker stage -----------------------------------------------------------------------------------------------
+
+
+def test_process_writes_blob_mark_and_records_it(env):
+    outcome = env.process()
+    assert outcome.outcome_key == job.WRITTEN
+    assert env.analysed == [(2, SECONDS)]
+    ((part_id, stored),) = env.blobs()
+    assert part_id == 1
+    assert voice_blob.decode(stored) == [second in (2, 3, 4) for second in range(SECONDS)]
+    fields = decode_extra_data(query(env.plex.lib, "SELECT extra_data FROM media_parts WHERE id = 1")[0][0])[0]
+    assert fields[MARK_FIELD] == "2"
+    env.plex.db.verify_parts.assert_called_once()
+    assert written.read_records() == {calculate_plex_hash(str(env.path)): (1, hashlib.sha256(stored).hexdigest())}
+    assert env.cleared == [((Feature.VOICE,), str(env.path))]
+    assert env.failures == []
+
+
+def test_process_job_log_has_one_line_per_step(env):
+    env.process()
+    title = "Film (2020)"
+    assert env.lines == [
+        f"{title} · Analyzing audio track 2 (ac3, en-US), the first track in the Plex owner's audio language",
+        f"{title} · Analyzed 10 s of audio, 30% speech",
+        f"{title} · [Plex plex1] Wrote voice activity",
+    ]
+
+
+def test_check_after_process_is_up_to_date(env):
+    env.process()
+    env.ctx._blob_ids.clear()
+    assert env.check().outcome_key == job.UP_TO_DATE
+
+
+def test_process_reports_progress(env):
+    reports = []
+    env.process(progress_callback=lambda *args: reports.append(args), phase_callback=lambda text: None)
+    assert reports and reports[0][0] == 50.0 and reports[0][1:3] == (SECONDS / 2, SECONDS)
+
+
+def test_process_done_part_is_up_to_date(env):
+    env.process()
+    env.analysed.clear()
+    env.ctx._blob_ids.clear()
+    # Another job finished first: the check said work, the write finds it done.
+    env.ctx._blob_ids["plex1"] = (frozenset(), time.monotonic())
+    outcome = env.process()
+    assert outcome.outcome_key == job.UP_TO_DATE
+
+
+def test_process_cancelled_before_start(env):
+    outcome = env.process(cancel_check=lambda: True)
+    assert outcome.outcome_key == job.FAILED
+    assert env.analysed == []
+
+
+def _clone_server(env, tmp_path, server_id: str, *, selected_stream: int | None = None):
+    import shutil
+
+    folder = tmp_path / server_id
+    folder.mkdir()
+    lib, blobs = folder / "library.db", folder / "blobs.db"
+    shutil.copy(env.plex.lib, lib)
+    shutil.copy(env.plex.blobs, blobs)
+    if selected_stream is not None:
+        execute(
+            lib,
+            "INSERT INTO media_part_settings (account_id, media_part_id, selected_audio_stream_id) VALUES (1, 1, ?)",
+            (selected_stream,),
+        )
+    from media_preview_generator.markers.publishers.plex_db import LocalPlexDb
+    from tests.voice.conftest import ReadyVoiceDb
+
+    db = ReadyVoiceDb(lambda: str(lib), label=server_id)
+    db.blobs = LocalPlexDb(lambda: str(blobs), label=server_id)
+    db.verify_parts = MagicMock()
+    env.cfgs.append(_cfg(server_id))
+    env.add_server(server_id, db)
+    return db, blobs
+
+
+def test_two_servers_same_track_analysed_once(env, tmp_path):
+    _db, blobs2 = _clone_server(env, tmp_path, "plex2")
+    outcome = env.process()
+    assert outcome.outcome_key == job.WRITTEN
+    assert env.analysed == [(2, SECONDS)]
+    assert [row["server_id"] for row in outcome.publisher_rows] == ["plex1", "plex2"]
+    assert len(query(blobs2, "SELECT id FROM blobs")) == 1 and len(env.blobs()) == 1
+
+
+def test_two_servers_different_track_analysed_twice(env, tmp_path):
+    _clone_server(env, tmp_path, "plex2", selected_stream=11)
+    env.process()
+    assert sorted(env.analysed) == [(1, SECONDS), (2, SECONDS)]
+
+
+@pytest.mark.parametrize("placed", [True, False], ids=["worker node", "local"])
+def test_runs_on_worker_node_when_placed(env, monkeypatch, placed):
+    remote_calls = []
+
+    def remote(ffmpeg, path, index, n_seconds, **kwargs):
+        remote_calls.append((path, index, n_seconds, kwargs["nice_level"], kwargs["timeout_s"]))
+        return [False] * n_seconds
+
+    monkeypatch.setattr(job.remote_ops, "voice_run", remote)
+    monkeypatch.setattr(job, "current_placement", lambda: object() if placed else None)
+    outcome = env.process()
+    assert outcome.outcome_key == job.WRITTEN
+    if placed:
+        assert remote_calls == [(str(env.path), 2, SECONDS, 10, analyze.MIN_TIMEOUT_S)]
+        assert env.analysed == []
+    else:
+        assert remote_calls == [] and env.analysed == [(2, SECONDS)]
+
+
+def test_helper_failure_records_library_health_failure(env):
+    env.run_error[2] = analyze.VoiceError("Voice activity analysis of Film failed: model missing")
+    outcome = env.process()
+    assert outcome.outcome_key == job.FAILED
+    assert env.failures == [((Feature.VOICE,), str(env.path), outcome.message)]
+    assert env.blobs() == []
+
+
+@pytest.mark.parametrize("error", [analyze.VoiceCancelled("cancelled"), analyze.VoiceTimeout("timed out")])
+def test_cancel_and_timeout_record_no_failure(env, error):
+    env.run_error[2] = error
+    assert env.process().outcome_key == job.FAILED
+    assert env.failures == []
+
+
+def test_source_changed_retries(env):
+    env.plex.db.verify_parts.side_effect = SourceChangedError("changed")
+    outcome = env.process()
+    assert outcome.outcome_key == job.WAITING
+    assert env.failures == []
+
+
+def test_busy_db_waiting(env, monkeypatch):
+    def busy(*args, **kwargs):
+        raise DatabaseBusyError("Plex's database is busy", state=Capability.UNREACHABLE)
+
+    monkeypatch.setattr(guard, "write_part", busy)
+    assert env.process().outcome_key == job.WAITING
+
+
+def test_audio_file_changed_after_analysis_waits(env, monkeypatch):
+    original = env._run
+
+    def change_then_run(*args, **kwargs):
+        bits = original(*args, **kwargs)
+        env.path.write_bytes(b"changed" * 50)
+        return bits
+
+    monkeypatch.setattr(job.analyze, "run", change_then_run)
+    outcome = env.process()
+    assert outcome.outcome_key == job.WAITING
+    assert env.blobs() == []
+
+
+@pytest.mark.parametrize(
+    ("state", "key"), [(Capability.UNREACHABLE, job.WAITING), (Capability.MISCONFIGURED, job.FAILED)]
+)
+def test_verify_not_shown_fails(env, state, key):
+    env.plex.db.verify_parts.side_effect = PublishError("Plex doesn't show it yet", state=state)
+    outcome = env.process()
+    assert outcome.outcome_key == key
+    assert env.cleared == []
+
+
+def test_redo_older_replaces_only_own_blob(env, monkeypatch):
+    env.process()
+    (own_part, own_blob) = env.blobs()[0]
+    part_hash = calculate_plex_hash(str(env.path))
+    # An older results version of this app's own blob: redone.
+    monkeypatch.setattr(registry, "VOICE_VERSION", 2)
+    env.ctx.redo_older = True
+    env.ctx._blob_ids.clear()
+    env.ctx._records = None
+    env.analysed.clear()
+    assert env.check() is None
+    assert env.process().outcome_key == job.WRITTEN
+    assert env.analysed == [(2, SECONDS)]
+    assert written.read_records()[part_hash][0] == 2
+    # A blob Plex wrote since is left alone, and its record is dropped so it isn't tried again.
+    monkeypatch.setattr(registry, "VOICE_VERSION", 3)
+    execute(env.plex.blobs, "UPDATE blobs SET blob = ?", (make_blob(speech=(0,)),))
+    env.ctx._records = None
+    env.analysed.clear()
+    env.ctx._blob_ids.clear()
+    outcome = env.process()
+    assert outcome.outcome_key == job.UP_TO_DATE
+    assert voice_blob.decode(env.blobs()[0][1])[:2] == [True, False]
+    assert part_hash not in written.read_records()
+
+
+def test_without_redo_an_older_record_is_not_redone(env, monkeypatch):
+    env.process()
+    monkeypatch.setattr(registry, "VOICE_VERSION", 2)
+    env.ctx._blob_ids.clear()
+    assert env.check().outcome_key == job.UP_TO_DATE
+
+
+# -- a track ffmpeg can't decode -------------------------------------------------------------------------------------
+
+
+def _tracks(env, rows):
+    execute(env.plex.lib, "DELETE FROM media_streams WHERE stream_type_id = 2")
+    for stream_id, index, codec, language in rows:
+        execute(
+            env.plex.lib,
+            'INSERT INTO media_streams (id, stream_type_id, "index", codec, language, media_part_id, media_item_id) '
+            "VALUES (?, 2, ?, ?, ?, 1, 1)",
+            (stream_id, index, codec, language),
+        )
+    execute(env.plex.lib, "UPDATE accounts SET default_audio_language = 'zh' WHERE id = 1")
+
+
+NO_DECODER = analyze.VoiceNoDecoder("Voice activity analysis of Film failed: Error binding filtergraph inputs/outputs")
+
+
+def test_undecodable_first_track_falls_back_to_same_language(env):
+    # The real case: Audio Vivid first, then EAC3 and AAC, all Chinese.
+    _tracks(env, [(11, 1, "av3a", "chi"), (12, 2, "eac3", "chi"), (13, 3, "aac", "chi")])
+    env.run_error[1] = NO_DECODER
+    outcome = env.process()
+    assert outcome.outcome_key == job.WRITTEN
+    assert env.analysed == [(1, SECONDS), (2, SECONDS)]
+    (line,) = [line for line in env.lines if "can't decode audio track 1 (av3a)" in line]
+    assert "audio track 2 (eac3, chi)" in line
+    # A fallback that works is information; WARNING lines are for something the user should look at.
+    assert env.levels[line] == "INFO"
+    assert len(env.blobs()) == 1
+
+
+def test_undecodable_track_prefers_the_same_language_before_the_rest(env):
+    _tracks(env, [(11, 1, "av3a", "chi"), (12, 2, "aac", "eng"), (13, 3, "eac3", "chi")])
+    env.run_error[1] = NO_DECODER
+    env.process()
+    assert env.analysed == [(1, SECONDS), (3, SECONDS)]
+
+
+def test_undecodable_chosen_track_falls_back_to_the_rest_in_order(env):
+    _tracks(env, [(11, 1, "av3a", "chi"), (12, 2, "aac", "eng"), (13, 3, "eac3", "fre")])
+    env.run_error[1] = NO_DECODER
+    env.run_error[2] = NO_DECODER
+    env.process()
+    assert env.analysed == [(1, SECONDS), (2, SECONDS), (3, SECONDS)]
+
+
+def test_every_track_undecodable_fails_and_records_the_failure(env):
+    _tracks(env, [(11, 1, "av3a", "chi"), (12, 2, "dts", "chi")])
+    env.run_error[1] = env.run_error[2] = NO_DECODER
+    outcome = env.process()
+    assert outcome.outcome_key == job.FAILED
+    assert env.analysed == [(1, SECONDS), (2, SECONDS)]
+    assert len(env.failures) == 1
+    assert env.blobs() == []
+
+
+def test_other_ffmpeg_error_does_not_fall_back(env):
+    _tracks(env, [(11, 1, "aac", "chi"), (12, 2, "eac3", "chi")])
+    env.run_error[1] = analyze.VoiceError("Voice activity analysis of Film failed: Invalid data found")
+    outcome = env.process()
+    assert outcome.outcome_key == job.FAILED
+    assert env.analysed == [(1, SECONDS)]
+
+
+def test_undecodable_track_is_not_retried_for_a_second_server(env, tmp_path):
+    _tracks(env, [(11, 1, "av3a", "chi"), (12, 2, "eac3", "chi")])
+    _clone_server(env, tmp_path, "plex2")
+    env.run_error[1] = NO_DECODER
+    env.process()
+    assert env.analysed == [(1, SECONDS), (2, SECONDS)]

@@ -13,7 +13,7 @@
     <header class="page-header">
         <div>
             <h1 class="page-title"><i class="bi bi-hdd-stack me-2"></i>Servers</h1>
-            <p class="page-subtitle mb-0">Plex, Emby and Jellyfin servers that get previews, markers and loudness analysis.</p>
+            <p class="page-subtitle mb-0">Plex, Emby and Jellyfin servers that get previews, markers, loudness analysis and voice activity.</p>
         </div>
         <div class="page-actions">
             <button type="button" class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#addServerModal">
@@ -235,7 +235,7 @@
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                                                 title="Whether this app or a node opens Plex's database." data-explain-title="Plex database" data-explain-template="infoEditPlexDatabaseTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditPlexDatabaseTpl">
-    <p>Intro &amp; Credits, chapter thumbnails, loudness analysis and Library Health read or write Plex's own database. It has to be on a local disk of the machine Plex runs on.</p>
+    <p>Intro &amp; Credits, chapter thumbnails, loudness analysis, voice activity and Library Health read or write Plex's own database. It has to be on a local disk of the machine Plex runs on.</p>
     <p>Choose <strong>Open it from this app</strong> when this app runs on the same machine as Plex. Choose a <strong>Plex database node</strong> when Plex runs on another machine or on Windows. Add one on the <a href="/nodes">Nodes</a> page.</p>
 </template>
                                     </label>
@@ -434,6 +434,10 @@
                                     <th scope="col" class="text-center edit-lib-switch-col loudness-lib-col d-none">Loudness
                                         <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
                                                 title="Libraries whose audio tracks get Plex's loudness analysis here, whatever their Previews switch says. Movie and TV libraries start on."><i class="bi bi-info-circle"></i></button>
+                                    </th>
+                                    <th scope="col" class="text-center edit-lib-switch-col voice-lib-col d-none">Voice
+                                        <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top"
+                                                title="Libraries whose files get voice activity here, whatever their Previews switch says. Movie and TV libraries start on."><i class="bi bi-info-circle"></i></button>
                                     </th>
                                 </tr>
                             </thead>
@@ -663,6 +667,7 @@
                             <a href="#processingChaptersTitle" data-feature-jump class="processing-plex-link d-none">Chapter thumbnails</a>
                             <a href="#processingMarkersTitle" data-feature-jump>Intro &amp; Credits</a>
                             <a href="#processingLoudnessTitle" data-feature-jump class="processing-plex-link d-none">Loudness</a>
+                            <a href="#processingVoiceTitle" data-feature-jump class="processing-plex-link d-none">Voice activity</a>
                         </nav>
                         <p class="sm-lead">Choose what this server receives. Select libraries for each feature in <a href="#edit-tab-libraries" class="processing-section-link" data-section="libraries">Libraries</a>.</p>
                         <section class="processing-feature sm-sec" aria-labelledby="processingPreviewsTitle">
@@ -770,6 +775,36 @@
                                     Once this is on, choose movie or TV libraries on the <a href="#" class="loudness-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Normalize Loudness playback" data-explain-template="infoEditLoudnessPlaybackTpl"><i class="bi bi-info-circle"></i></button>
 <template id="infoEditLoudnessPlaybackTpl">
     <p>Playing with Normalize Loudness needs Plex Pass or Plex Home and Plex audio transcoding.</p>
+</template>
+                                </div>
+                            </div></div>
+                        </section>
+
+                        <!-- Voice activity (Plex only): this server's switch. Filled by voice_server_tab.js; its library choice is
+                             the Libraries tab's Voice column. -->
+                        <section class="processing-feature sm-sec d-none" id="edit-tab-voice" aria-labelledby="processingVoiceTitle">
+                            <h3 id="processingVoiceTitle" class="sm-ph" tabindex="-1">Voice activity <small>Plex only · CPU</small></h3>
+                            <div class="sm-card"><div class="sm-card-b">
+                                <div class="sm-line markers-opt">
+                                    <div>
+                                        <label class="sm-lab" for="voiceEnabled">Find voice activity for this server</label>
+                                        <div class="sm-hint">Finds where people speak in each file, so Plex can sync subtitles to the audio. <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Requirements." data-explain-title="Voice activity requirements" data-explain-template="infoEditVoiceReqTpl"><i class="bi bi-info-circle"></i></button>
+<template id="infoEditVoiceReqTpl">
+    <p>Needs Plex's config folder mounted locally or a Plex database node (version 1.3.0 or newer) on the Plex machine. Network-mounted databases are not supported. Analysis runs on a CPU worker group that allows Plex voice activity, set up in <a href="/settings#section-workers">Settings → Workers</a>. It does not use GPUs or change your media files. Turning it on writes voice activity to Plex's database. Intro &amp; Credits can stay off.</p>
+</template>
+                                        </div>
+                                    </div>
+                                    <div class="form-check form-switch markers-switch mb-0">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="voiceEnabled">
+                                    </div>
+                                </div>
+                                <div class="sm-hint d-none" id="voiceHelperHint">
+                                    <i class="bi bi-info-circle"></i> <span>Voice activity needs Plex database node 1.3.0 or newer.</span>
+                                </div>
+                                <div class="sm-hint" id="voiceLibrariesPointer">
+                                    Once this is on, choose movie or TV libraries on the <a href="#" class="voice-libraries-link">Libraries</a> tab (not music). <button type="button" class="info-icon" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="What viewers need." data-explain-title="Auto-Sync Subtitles" data-explain-template="infoEditVoiceSyncTpl"><i class="bi bi-info-circle"></i></button>
+<template id="infoEditVoiceSyncTpl">
+    <p>Auto-Sync Subtitles is a Plex Pass feature. <a href="https://mediapreviewgenerator.dev/plex-subtitle-auto-sync/" target="_blank" rel="noopener noreferrer">Plex voice activity</a></p>
 </template>
                                 </div>
                             </div></div>
@@ -890,6 +925,7 @@
 <script src="{{ url_for('static', filename='js/servers.js') }}"></script>
 <script src="{{ url_for('static', filename='js/markers_server_tab.js') }}"></script>
 <script src="{{ url_for('static', filename='js/loudness_server_tab.js') }}"></script>
+<script src="{{ url_for('static', filename='js/voice_server_tab.js') }}"></script>
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
 <template id="infoPlexOwnMarkersTpl">

@@ -10,6 +10,7 @@ from ..loudness.settings import library_chosen, load_server_loudness
 from ..markers.settings import library_allowed, load_server
 from ..processing.multi_server import MOVIE_LIBRARY_KINDS
 from ..servers.base import ServerConfig, ServerType
+from ..voice.settings import load_server_voice
 from .models import Cell, CellState, Feature
 
 
@@ -35,6 +36,7 @@ def library_scopes(cfg: ServerConfig) -> list[LibraryScope]:
     """
     markers = load_server(cfg.markers, cfg.type.value)
     loudness = load_server_loudness(cfg) if cfg.type == ServerType.PLEX else None
+    voice = load_server_voice(cfg) if cfg.type == ServerType.PLEX else None
     scopes: list[LibraryScope] = []
     for lib in cfg.libraries:
         is_movie = lib.kind in MOVIE_LIBRARY_KINDS
@@ -61,6 +63,13 @@ def library_scopes(cfg: ServerConfig) -> list[LibraryScope]:
             features[Feature.LOUDNESS] = Cell(CellState.OFF, reason="Loudness is off for this library")
         else:
             features[Feature.LOUDNESS] = None
+
+        if voice is None:
+            features[Feature.VOICE] = Cell(CellState.NOT_APPLICABLE, reason="Plex only")
+        elif not voice.enabled or not library_chosen(voice, library_id=lib.id, kind=lib.kind):
+            features[Feature.VOICE] = Cell(CellState.OFF, reason="Voice activity is off for this library")
+        else:
+            features[Feature.VOICE] = None
 
         markers_off = not markers.enabled or not library_allowed(
             markers, library_id=lib.id, library_name=lib.name, kind=lib.kind

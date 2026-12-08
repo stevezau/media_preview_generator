@@ -98,7 +98,7 @@ def test_summary_cannot_start_directly_even_during_child_terminal_transition(man
     if kind == "intro_credits":
         assert marker_runner._run_intro_credits_pass(head.id) is None
     elif kind == "loudness":
-        assert loudness_runner._run_loudness_pass(head.id) is None
+        assert loudness_runner._run_kind_pass(head.id, loudness_runner.LOUDNESS_KIND) is None
     assert head.config == before
 
 

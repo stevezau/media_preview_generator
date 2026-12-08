@@ -81,6 +81,8 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
     markers = dict(markers_raw) if isinstance(markers_raw, dict) else {}
     loudness_raw = data.get("loudness")
     loudness = dict(loudness_raw) if isinstance(loudness_raw, dict) else {}
+    voice_raw = data.get("voice")
+    voice = dict(voice_raw) if isinstance(voice_raw, dict) else {}
 
     auth_raw = data.get("auth")
     auth = dict(auth_raw) if isinstance(auth_raw, dict) else {}
@@ -108,6 +110,7 @@ def server_config_from_dict(data: dict[str, Any]) -> ServerConfig:
         server_identity=server_identity,
         markers=markers,
         loudness=loudness,
+        voice=voice,
     )
 
 

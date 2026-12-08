@@ -33,6 +33,7 @@ from media_preview_generator.processing.generator import (
     failure_scope,
     get_failures,
 )
+from media_preview_generator.voice import analyze as voice_analyze
 
 from .executor_fakes import NODE_ID, LoopbackClient, identity_registry, write_file
 
@@ -282,6 +283,45 @@ class TestLoudness:
         _node()
         with _on_node(), pytest.raises(analyze.LoudnessError, match="Couldn't read"):
             remote_ops.loudness_run("/app/ffmpeg", str(tmp_path / "gone.mkv"), 1, duration_ms=1000)
+
+
+class TestVoice:
+    def test_run_returns_the_speech_map_and_reports_progress_in_seconds(self, media, monkeypatch):
+        client, _ = _node()
+
+        def fake_run(ffmpeg, path, index, n_seconds, **kwargs):
+            kwargs["on_progress"](2.0)
+            return [True, False, False, True]
+
+        monkeypatch.setattr(voice_analyze, "run", fake_run)
+        seen = []
+        with _on_node():
+            bits = remote_ops.voice_run(
+                "/app/ffmpeg", media, 2, 4, nice_level=19, timeout_s=900.0, on_progress=lambda *a: seen.append(a)
+            )
+        assert bits == [True, False, False, True]
+        assert seen == [(2.0,)]
+        assert client.specs[0]["gpu"] is None
+        assert client.specs[0]["params"] == {"stream_index": 2, "n_seconds": 4, "nice_level": 19, "timeout_s": 900.0}
+
+    @pytest.mark.parametrize(
+        "cls", [voice_analyze.VoiceNoDecoder, voice_analyze.VoiceTimeout, voice_analyze.VoiceError]
+    )
+    def test_a_raised_error_comes_back_as_the_same_class(self, media, monkeypatch, cls):
+        _node()
+
+        def fake_run(*args, **kwargs):
+            raise cls("the message")
+
+        monkeypatch.setattr(voice_analyze, "run", fake_run)
+        with _on_node(), pytest.raises(cls, match="the message") as raised:
+            remote_ops.voice_run("/app/ffmpeg", media, 1, 4)
+        assert type(raised.value) is cls
+
+    def test_a_missing_app_file_is_a_voice_error(self, tmp_path):
+        _node()
+        with _on_node(), pytest.raises(voice_analyze.VoiceError, match="Couldn't read"):
+            remote_ops.voice_run("/app/ffmpeg", str(tmp_path / "gone.mkv"), 1, 4)
 
 
 class TestFingerprint:

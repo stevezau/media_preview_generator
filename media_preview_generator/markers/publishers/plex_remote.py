@@ -113,6 +113,7 @@ AGENT_UNCONFIRMED_NODE = "unconfirmed_node"
 # What "Can't reach the Plex database node" goes on to say, per feature (``AgentClient.post``).
 MARKERS_WAIT_FOR_THE_NODE = "Markers wait here until it answers again; nothing is lost."
 LOUDNESS_WAITS_FOR_THE_NODE = "Loudness waits until it answers again; nothing is lost."
+VOICE_WAITS_FOR_THE_NODE = "Voice activity waits until it answers again; nothing is lost."
 CHAPTERS_WAIT_FOR_THE_NODE = "Chapter thumbnails are tried again once it answers."
 LIBRARY_HEALTH_WAITS_FOR_THE_NODE = "Library Health counts these once it answers again."
 
@@ -1659,28 +1660,86 @@ class RemotePlexDb(PlexDatabase):
                 be used.
         """
         from ...loudness.plex_db import LOUDNESS_CAPABILITY
+
+        return self._feature_call(
+            "loudness",
+            LOUDNESS_CAPABILITY,
+            feature="loudness analysis",
+            waits=LOUDNESS_WAITS_FOR_THE_NODE,
+            operation=operation,
+            body=body,
+            deadline=deadline,
+            needs=needs,
+        )
+
+    def voice(self, operation: str, body: dict, *, deadline: float, needs: str) -> dict:
+        """Run one fixed voice activity operation (``/v1/voice/{operation}``) on the helper.
+
+        Args:
+            operation: ``file_checks``, ``check``, ``parts``, ``blob_ids`` or ``write``.
+            body: The operation's fields (``voice.guard.RemoteVoiceDb`` builds them).
+            deadline: When to stop waiting.
+            needs: The helper version that first ran voice activity, for the "update the helper" message.
+
+        Returns:
+            The answer's ``result``.
+
+        Raises:
+            PublishError: The helper refused (the original exception, rebuilt), is too old for voice activity, or
+                couldn't be used.
+        """
+        from ...voice.plex_db import VOICE_CAPABILITY
+
+        return self._feature_call(
+            "voice",
+            VOICE_CAPABILITY,
+            feature="voice activity",
+            waits=VOICE_WAITS_FOR_THE_NODE,
+            operation=operation,
+            body=body,
+            deadline=deadline,
+            needs=needs,
+        )
+
+    def _feature_call(
+        self,
+        route: str,
+        capability: str,
+        *,
+        feature: str,
+        waits: str,
+        operation: str,
+        body: dict,
+        deadline: float,
+        needs: str,
+    ) -> dict:
+        """One operation of a feature that is checked against Plex's version on the helper (``/v1/{route}/{operation}``).
+
+        Raises:
+            PublishError: The helper lacks the capability or is too old for this Plex, refused, or couldn't be used.
+        """
         from .plex_db import node_needed_for_pms
 
-        self._client.require(LOUDNESS_CAPABILITY, feature="loudness analysis", needs=needs)
+        self._client.require(capability, feature=feature, needs=needs)
         release, node_version = node_needed_for_pms(body.get("pms_version"))
         if node_version:
             if not self._client.version:
                 self._client.ping(timeout=5)
             if agent_older_than(self._client.version, node_version):
                 raise AgentError(
-                    f"The Plex database node {self._client.describe()} is version {self._client.version}; loudness "
-                    f"analysis for Plex {release} needs version {node_version} or newer. Update the node.",
+                    f"The Plex database node {self._client.describe()} is version {self._client.version}; {feature} "
+                    f"for Plex {release} needs version {node_version} or newer. Update the node.",
                     state=Capability.PLUGIN_OUTDATED,
                 )
         remaining = self._remaining(deadline)
         result = self._client.post(
-            f"/v1/loudness/{operation}",
+            f"/v1/{route}/{operation}",
             {**body, "deadline_s": remaining},
             timeout=remaining + ANSWER_GRACE_S,
-            unreachable=LOUDNESS_WAITS_FOR_THE_NODE,
+            unreachable=waits,
         )
-        if result.get("capability") != LOUDNESS_CAPABILITY:
-            raise self._unreadable(ValueError("no loudness capability in the answer"))
+        if result.get("capability") != capability:
+            raise self._unreadable(ValueError(f"no {route} capability in the answer"))
         return result
 
     def require_library_health(self, *, needs: str) -> None:

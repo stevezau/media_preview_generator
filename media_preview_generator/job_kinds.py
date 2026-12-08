@@ -15,10 +15,15 @@ from typing import Any
 JOB_KIND_PREVIEWS = "previews"
 JOB_KIND_INTRO_CREDITS = "intro_credits"
 JOB_KIND_LOUDNESS = "loudness"
-JOB_KINDS: tuple[str, ...] = (JOB_KIND_PREVIEWS, JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS)
+JOB_KIND_VOICE = "voice"
+JOB_KINDS: tuple[str, ...] = (JOB_KIND_PREVIEWS, JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE)
 # Kinds with their own runner and their own pause (a job pause of theirs is the user's, kept across Pause all and a
 # restart); preview jobs pause through the global flag.
-SELF_PAUSED_KINDS: frozenset[str] = frozenset({JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS})
+SELF_PAUSED_KINDS: frozenset[str] = frozenset({JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE})
+# Kinds that analyse audio on the CPU only: a GPU worker never takes them.
+CPU_ONLY_KINDS: frozenset[str] = frozenset({JOB_KIND_LOUDNESS, JOB_KIND_VOICE})
+# Kinds that keep a durable resume ledger and a saved file selection.
+LEDGER_KINDS: frozenset[str] = frozenset({JOB_KIND_LOUDNESS, JOB_KIND_VOICE})
 
 
 def parse_job_kind(value: object) -> str:

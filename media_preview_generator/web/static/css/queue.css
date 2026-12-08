@@ -89,6 +89,7 @@
 .dashboard-layout .tico.previews { background: var(--t-previews-soft); color: var(--t-previews); }
 .dashboard-layout .tico.intro { background: var(--t-intro-soft); color: var(--t-intro); }
 .dashboard-layout .tico.loud { background: var(--t-loud-soft); color: var(--t-loud); }
+.dashboard-layout .tico.voice { background: var(--t-voice-soft); color: var(--t-voice); }
 .dashboard-layout .tico.bad { background: var(--bad-soft); color: var(--bad); }
 .dashboard-layout .queue-title-line { display: flex; align-items: baseline; gap: .25rem; min-width: 0; }
 .dashboard-layout .queue-job-title { font-size: 14px; font-weight: 600; line-height: 1.4; color: var(--bs-emphasis-color); overflow-wrap: anywhere; }

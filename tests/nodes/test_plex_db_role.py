@@ -1194,13 +1194,14 @@ class TestTheAgentBlock:
         assert plex_db_role.agent_block() == {
             "version": plex_db_role.AGENT_VERSION,
             "protocols": [1, 2],
-            "capabilities": ["chapters_v1", "loudness_v1", "library_health_v1", "remove_own_markers"],
+            "capabilities": ["chapters_v1", "loudness_v1", "library_health_v1", "remove_own_markers", "voice_v1"],
         }
 
     def test_the_capabilities_are_the_names_the_app_asks_for(self):
         from media_preview_generator.library_health.plex_rows import LIBRARY_HEALTH_CAPABILITY
         from media_preview_generator.loudness.plex_db import LOUDNESS_CAPABILITY
         from media_preview_generator.markers.publishers.plex_chapters import CHAPTER_CAPABILITY
+        from media_preview_generator.voice.plex_db import VOICE_CAPABILITY
 
         capabilities = plex_db_role.agent_block()["capabilities"]
         assert {
@@ -1208,6 +1209,7 @@ class TestTheAgentBlock:
             LOUDNESS_CAPABILITY,
             LIBRARY_HEALTH_CAPABILITY,
             plex_db.REMOVE_OWN_CAPABILITY,
+            VOICE_CAPABILITY,
         } == set(capabilities)
 
     def test_a_caller_changing_its_copy_changes_nothing_here(self):
@@ -1224,8 +1226,15 @@ class TestTheAgentBlock:
         # The app names these versions in "update the helper" messages, so each must be a build that exists: the
         # build that first shipped the feature, never newer than this one.
         from media_preview_generator.markers.publishers.plex_db import NODE_FOR_PMS, REMOVE_OWN_AGENT_VERSION
+        from media_preview_generator.voice.guard import VOICE_AGENT_VERSION
 
-        named = [LOUDNESS_AGENT_VERSION, LIBRARY_HEALTH_AGENT_VERSION, REMOVE_OWN_AGENT_VERSION, *NODE_FOR_PMS.values()]
+        named = [
+            LOUDNESS_AGENT_VERSION,
+            LIBRARY_HEALTH_AGENT_VERSION,
+            REMOVE_OWN_AGENT_VERSION,
+            VOICE_AGENT_VERSION,
+            *NODE_FOR_PMS.values(),
+        ]
         assert all(not plex_remote.agent_older_than(plex_db_role.AGENT_VERSION, v) for v in named)
         assert plex_db_role.AGENT_VERSION in named
 

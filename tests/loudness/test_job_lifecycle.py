@@ -352,7 +352,10 @@ def test_capacity_closure_parks_same_job_and_resumes_only_unfinished_work(lifecy
     parent = lifecycle.manager.create_job(
         kind="loudness", config={"kind": "loudness", "source": "manual", "file_paths": paths}
     )
-    runner = threading.Thread(target=job._run_loudness_pass if restart else job.run_loudness_job, args=(parent.id,))
+    runner = threading.Thread(
+        target=job._run_kind_pass if restart else job.run_loudness_job,
+        args=(parent.id, job.LOUDNESS_KIND) if restart else (parent.id,),
+    )
     runner.start()
     try:
         deadline = time.monotonic() + 8

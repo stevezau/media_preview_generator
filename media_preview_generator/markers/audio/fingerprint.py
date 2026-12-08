@@ -29,6 +29,7 @@ from ..fs import gone_from_disk
 from ..locks import KeyedLocks
 from ..missing import sweep_missing_files
 from ..probe import (
+    NO_DECODER_HINTS,
     ProbeError,
     ProbeStalledError,
     ProbeTimeoutError,
@@ -86,8 +87,7 @@ LOCK_WAIT_S = FINGERPRINT_TIMEOUT_S + KILL_WAIT_S + 10.0
 _POLL_S = 0.5
 # ffmpeg's wording when a file has no audio stream to fingerprint: a stored empty answer, not a retryable failure.
 _NO_AUDIO_HINTS = ("does not contain any stream", "matches no streams", "Output file is empty")
-# ffmpeg's wording when it has no decoder for the audio stream it read (ffmpeg 7+, then older builds).
-_NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
+_NO_DECODER_HINTS = NO_DECODER_HINTS
 # The ffprobe that lists a file's audio streams reads only its headers.
 PROBE_TIMEOUT_S = 60.0
 _FILE_LOCKS = KeyedLocks()

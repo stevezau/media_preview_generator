@@ -19,6 +19,7 @@ class Feature(str, Enum):
     LOUDNESS = "loudness"
     INTRO = "intro"
     CREDITS = "credits"
+    VOICE = "voice"
 
 
 class CellState(str, Enum):

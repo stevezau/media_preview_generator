@@ -251,13 +251,15 @@ def inspector_file() -> Any:
         ``inspector.previews.server_preview``), ``preview`` (the one the frames come from, with ``interval_ms``
         checked against the length, or null), ``versions`` (a server item's other versions on disk, when it has
         several), ``loudness`` (each server's native audio stream measurements and availability, read from Plex
-        independently of the app's analysis opt-in), and ``job`` (the queued or running job that has this file,
+        independently of the app's analysis opt-in), ``voice`` (each Plex server's voice activity: Plex's API facts and the
+        database facts where readable, ``inspector.voice``), and ``job`` (the queued or running job that has this file,
         or null). 400 when the path isn't an
         absolute path inside the media folder.
     """
     from ...inspector.loudness import file_loudness
     from ...inspector.previews import chosen_preview, file_previews, interval_for
     from ...inspector.statuses import file_kind, file_title, quality_from_name
+    from ...inspector.voice import file_voice
     from ...markers.ownership import owning_servers
     from ...markers.store import get_marker_store
 
@@ -281,6 +283,7 @@ def inspector_file() -> Any:
         "duration_ms": rec.duration_ms if rec is not None else None,
         "previews": [],
         "loudness": [],
+        "voice": [],
         "preview": None,
         "versions": [],
         "job": None,
@@ -295,6 +298,7 @@ def inspector_file() -> Any:
     previews = file_previews(path, owners, plex_config_folder=_get_plex_config_folder())
     payload["previews"] = previews
     payload["loudness"] = file_loudness(path, owners, previews)
+    payload["voice"] = file_voice(path, owners, previews)
     payload["versions"] = _versions(path, previews)
     chosen = chosen_preview(previews)
     if chosen is not None:

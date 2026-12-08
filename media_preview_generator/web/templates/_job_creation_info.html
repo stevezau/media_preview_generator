@@ -15,10 +15,14 @@
     <p>Runs Plex's loudness analysis on each audio track in the chosen libraries and stores the result in Plex, for Normalize Loudness.</p>
     <p>Libraries need Loudness turned on in the server settings. Requires Plex 1.43.4 or newer with its database mounted locally, or a Plex database node (version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later) beside a Plex on another machine, and a CPU worker group that allows Plex loudness.</p>
 </template>
+<template id="infoJobKindVoiceTpl">
+    <p>Finds where people speak in each file in the chosen libraries and stores the result in Plex. Plex Pass users can then turn on Auto-Sync Subtitles.</p>
+    <p>Libraries need Voice activity turned on in the server settings. Requires Plex's database mounted locally, or a Plex database node (version 1.3.0 or newer) beside a Plex on another machine, and a CPU worker group that allows Plex voice activity.</p>
+</template>
 <template id="infoJobSortTpl">
     <p>Newest and oldest use the date added to the library. Date ordering applies within each library; parallel workers may finish out of order.</p>
     <p>Pick <strong>Random</strong> if your media is split across multiple disks, so workers don't all hit one disk at the same time.</p>
-    <p>Previews and loudness use this order. Intro &amp; Credits always keeps each season together.</p>
+    <p>Previews, loudness and voice activity use this order. Intro &amp; Credits always keeps each season together.</p>
 </template>
 <template id="infoManualFindMediaTpl">
     <p>Pick a show to process its episodes, or a movie or episode to process just that file. Choose what to run under Job type.</p>
@@ -35,6 +39,10 @@
 <template id="infoManualMarkersTpl">
     <p>Finds Intro &amp; Credits markers for the selected files or folders. Runs on every enabled server that has those files and has Intro &amp; Credits turned on for the server and library.</p>
     <p>Needs a worker group that allows Intro &amp; Credits. This choice does not turn on any server or library setting.</p>
+</template>
+<template id="infoManualVoiceTpl">
+    <p>Finds where people speak in movie and TV files on Plex servers and libraries that have Voice activity turned on. Files Plex already has voice activity for are kept.</p>
+    <p>Requires Plex's database mounted locally, or a Plex database node (version 1.3.0 or newer) beside a Plex on another machine, and a CPU worker group that allows Plex voice activity. Network-mounted databases are unsupported. Source media is not rewritten.</p>
 </template>
 <template id="infoManualLoudnessTpl">
     <p>Analyzes movie and TV audio tracks on Plex servers and libraries that have Loudness turned on. Complete measurements are kept.</p>

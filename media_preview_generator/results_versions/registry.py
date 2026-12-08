@@ -15,6 +15,7 @@ from dataclasses import dataclass
 PREVIEWS_VERSION = 1
 CHAPTER_THUMBNAILS_VERSION = 1
 LOUDNESS_VERSION = 1
+VOICE_VERSION = 1
 
 Version = tuple[int, ...]
 
@@ -64,6 +65,7 @@ FEATURES: dict[str, Feature] = {
         Feature("chapter_thumbnails", "Chapter thumbnails", "", (1,)),
         Feature("intro_credits", "Intro & Credits", "better credits detection", None),
         Feature("loudness", "Loudness analysis", "", (1,)),
+        Feature("voice", "Voice activity", "", (1,)),
     )
 }
 
@@ -86,6 +88,8 @@ def current_version(key: str) -> Version:
         return (CHAPTER_THUMBNAILS_VERSION,)
     if key == "loudness":
         return (LOUDNESS_VERSION,)
+    if key == "voice":
+        return (VOICE_VERSION,)
     if key == "intro_credits":
         from ..markers.audio.season import SEASON_AUDIO_ANSWER_VERSION
         from ..markers.credits.detector import CREDITS_TEXT_VERSION

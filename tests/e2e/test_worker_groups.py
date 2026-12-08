@@ -827,7 +827,7 @@ def test_gpu_row_loudness_chip_is_disabled_with_explanation(authed_page: Page, a
     expect(chip).to_be_disabled()
     expect(chip).to_have_attribute("aria-pressed", "false")
     info = authed_page.locator('[data-member="m-gpu"] .chipwrap .info-icon')
-    expect(info).to_have_attribute("data-bs-original-title", "Plex loudness runs on CPU workers only")
+    expect(info.first).to_have_attribute("data-bs-original-title", "Plex loudness runs on CPU workers only")
     # The CPU chip stays toggleable.
     authed_page.locator('[data-edit="cpu-night"]').click()
     cpu_chip = authed_page.locator('[data-member="m-cpu"] [data-kind="loudness"]')

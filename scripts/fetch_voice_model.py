@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Fetch the voice activity model for the Docker image (builder stage; stdlib only).
+
+Downloads Silero VAD v4's ONNX model (MIT) from the upstream repository at its v4.0 tag, checks its size and sha256,
+and writes it to --out. A mismatch fails the build.
+
+    python3 scripts/fetch_voice_model.py --out /models
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+MODEL_URL = "https://github.com/snakers4/silero-vad/raw/v4.0/files/silero_vad.onnx"
+MODEL_FILE = "silero_vad.onnx"
+MODEL_SHA256 = "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28"
+MODEL_SIZE = 1_807_522
+
+
+def _download(url: str) -> bytes:
+    """Download ``url``, retrying transient network errors with backoff.
+
+    Args:
+        url: HTTPS URL to fetch.
+
+    Returns:
+        The response body.
+
+    Raises:
+        OSError: If all attempts fail.
+    """
+    for attempt in range(1, 6):
+        try:
+            # The only caller passes the module-level pinned https URL, never user input, and the response is sha256-checked before anything is written to disk.
+            with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310  # nosec B310
+                return response.read()
+        except OSError:
+            if attempt == 5:
+                raise
+            time.sleep(3 * attempt)
+    raise AssertionError("unreachable")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Fetch, verify, and write the voice activity model.
+
+    Args:
+        argv: Command-line arguments (excluding the program name); defaults to ``sys.argv[1:]``.
+
+    Returns:
+        0 on success.
+
+    Raises:
+        SystemExit: If the model fails its size or sha256 check (nothing is written then).
+    """
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", required=True)
+    out = Path(parser.parse_args(argv).out)
+    model = _download(MODEL_URL)
+    if len(model) != MODEL_SIZE or hashlib.sha256(model).hexdigest() != MODEL_SHA256:
+        sys.exit("voice activity model sha256 mismatch")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / MODEL_FILE).write_bytes(model)
+    print(f"voice activity model: {len(model)} bytes, sha256 {MODEL_SHA256}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

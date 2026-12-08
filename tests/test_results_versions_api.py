@@ -228,7 +228,7 @@ def test_get_lists_every_feature(world, auth_headers):
     response = world.get("/api/results-versions", headers=auth_headers)
 
     rows = {row["key"]: row for row in response.get_json()["features"]}
-    assert set(rows) == set(FEATURE_KEYS)
+    assert set(rows) == {*FEATURE_KEYS, "voice"}
     assert rows["loudness"]["line"] == LINES["loudness"]
     assert rows["loudness"]["count"] == 2000
     assert rows["previews"]["show"] is True

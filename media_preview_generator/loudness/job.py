@@ -113,8 +113,6 @@ OUTCOME_KEYS = (
     SOURCE_GONE,
     FAILED,
 )
-# A file's outcome from its per-server rows: the first of these any server has.
-_PRECEDENCE = (FAILED, WAITING, NOT_IN_LIBRARY, WRITTEN, UP_TO_DATE, SKIPPED)
 # Read-only lookups share the dispatcher's checking threads with preview checks: half of them at most.
 CHECK_SHARE = 0.5
 # A database that wasn't writable (Plex restarting, its lock busy) is checked again after this long.
@@ -125,19 +123,73 @@ DEFAULT_NICE_LEVEL = 10
 MAX_NICE_LEVEL = 19
 
 
+@dataclass(frozen=True)
+class AudioJobKind:
+    """What one audio job kind (loudness, voice activity) supplies to the shared runner (``run_kind_job``).
+
+    The callables are read when a job runs, so a kind built from late-bound lambdas follows whatever its module's
+    names point at then.
+
+    Attributes:
+        kind: The job kind (``job_kinds.JOB_KIND_*``).
+        label: The title users read on the job and in its log ("Plex loudness").
+        noun: The feature's name inside sentences ("loudness").
+        written, up_to_date, waiting, not_in_library, skipped: The kind's outcome keys.
+        enabled: Whether the feature is on for a server.
+        libraries: The libraries the feature goes to on a server.
+        pick_ffmpeg: The FFmpeg this kind runs, from the configured one. Loudness takes the image's patched analyser,
+            which is built with only what loudness needs; voice activity keeps the configured FFmpeg.
+        make_context: Builds the context every item of a job shares, from keyword arguments ``registry``, ``ffmpeg``,
+            ``freeze_check``, ``server_id``, ``trust_server_hash``, ``redo_older`` and ``deleted_paths``.
+        check_item: The check stage for one file.
+        handlers: The dispatcher handlers (``kind_handlers``).
+        create: Creates a job of this kind (a retry).
+        start: Starts a created job on its own thread.
+        run: Runs a job on the calling thread.
+    """
+
+    kind: str
+    label: str
+    noun: str
+    written: str
+    up_to_date: str
+    waiting: str
+    not_in_library: str
+    skipped: str
+    enabled: Callable[[ServerConfig], bool]
+    libraries: Callable[[ServerConfig], list]
+    pick_ffmpeg: Callable[[str], str]
+    make_context: Callable[..., Any]
+    check_item: Callable[..., ItemOutcome | None]
+    handlers: Callable[..., KindHandlers]
+    create: Callable[..., Any]
+    start: Callable[..., None]
+    run: Callable[[str], None]
+
+    @property
+    def precedence(self) -> tuple[str, ...]:
+        """A file's outcome from its per-server rows: the first of these any server has."""
+        return (FAILED, self.waiting, self.not_in_library, self.written, self.up_to_date, self.skipped)
+
+    @property
+    def success_keys(self) -> frozenset[str]:
+        """The outcomes that count as done."""
+        return frozenset({self.written, self.up_to_date})
+
+
 @dataclass
-class LoudnessContext:
-    """What every item of one job shares."""
+class PlexAudioContext:
+    """What every item of one audio job shares: the registry, ffmpeg and each Plex server's database."""
 
     registry: Any
     ffmpeg: str
     freeze_check: Callable[[], bool] | None = None
-    # The job's pin (``job_runner.server_pin``): only this server; None = every server with loudness on.
+    # The job's pin (``job_runner.server_pin``): only this server; None = every server with the feature on.
     server_id: str | None = None
     deleted_paths: frozenset[str] = frozenset()
     # Library scans only (``trusts_server_hash``): Plex's part hash stands in for reading the file when the size matches.
     trust_server_hash: bool = False
-    _dbs: dict[str, LocalPlexDb | RemoteLoudnessDb] = field(default_factory=dict)
+    _dbs: dict[str, Any] = field(default_factory=dict)
     # server id → (why it can't be written, "" when it can; when that was found)
     _ready: dict[str, tuple[str, float]] = field(default_factory=dict)
     _states: dict[str, Capability] = field(default_factory=dict)
@@ -146,6 +198,61 @@ class LoudnessContext:
     _locks_lock: threading.Lock = field(default_factory=threading.Lock)
     # (server id, folder) pairs Plex was already asked to scan in this job.
     _scan_requested: set[tuple[str, str]] = field(default_factory=set)
+
+    def _create_db(self, cfg: ServerConfig) -> Any:
+        """The server's guarded database for this feature (loudness or voice activity)."""
+        raise NotImplementedError
+
+    def request_plex_scan(self, cfg: ServerConfig, path: str) -> None:
+        """Ask Plex to scan the file's folder, once per folder in the job, so a file it hasn't added yet turns up before
+        the retry instead of whenever Plex's own scan gets to it. A failure is logged and never fails the file."""
+        key = (cfg.id, os.path.dirname(path))
+        with self._locks_lock:
+            if key in self._scan_requested:
+                return
+            self._scan_requested.add(key)
+        try:
+            server = self.registry.get(cfg.id)
+            if server is None:
+                return
+            server.trigger_refresh(item_id=None, remote_path=path)
+            write_line(
+                f"{display_name(path)}: Plex hasn't added this file yet; requested a scan of its folder from {cfg.name}"
+            )
+        except Exception as exc:
+            logger.warning("Couldn't ask {} to scan the folder of {}: {}", cfg.name, path, exc)
+
+    def db(self, cfg: ServerConfig) -> tuple[Any, str]:
+        """The server's Plex database, and "" when it can be written or why not.
+
+        A writable answer holds for the job; any other is asked again after ``RECHECK_S``, so a moment when Plex was
+        restarting doesn't fail a whole library. A Plex database node this app refused (``details["node_refused"]``:
+        turned off, or its new id held) is asked again for the next file: the Nodes page or the registry's next check
+        lifts that at any moment, and the refusal costs no request.
+        """
+        with self._locks_lock:
+            lock = self._locks.setdefault(cfg.id, threading.Lock())
+        with lock:
+            db = self._dbs.get(cfg.id)
+            if db is None:
+                # Kept for the job: the saved server's node is read per request, so a re-pointed server stops it.
+                db = self._dbs[cfg.id] = self._create_db(cfg)
+            known = self._ready.get(cfg.id)
+            if known is None or (known[0] and time.monotonic() - known[1] > RECHECK_S):
+                report = db.file_checks(deadline=time.monotonic() + BUSY_TIMEOUT_S)
+                self._states[cfg.id] = report.state
+                known = ("" if report.state is Capability.READY else report.message, time.monotonic())
+                if report.details.get("node_refused"):
+                    self._ready.pop(cfg.id, None)
+                else:
+                    self._ready[cfg.id] = known
+            return db, known[0]
+
+
+@dataclass
+class LoudnessContext(PlexAudioContext):
+    """What every item of one loudness job shares."""
+
     # What this ffmpeg can't decode, read from loudness.db on first use and kept current as this job records more.
     _undecodable: frozenset[tuple[str, int, str]] | None = None
     _undecodable_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -226,52 +333,9 @@ class LoudnessContext:
             if self._measured is not None:
                 self._measured = {k: v for k, v in self._measured.items() if k != key}
 
-    def request_plex_scan(self, cfg: ServerConfig, path: str) -> None:
-        """Ask Plex to scan the file's folder, once per folder in the job, so a file it hasn't added yet turns up before
-        the retry instead of whenever Plex's own scan gets to it. A failure is logged and never fails the file."""
-        key = (cfg.id, os.path.dirname(path))
-        with self._locks_lock:
-            if key in self._scan_requested:
-                return
-            self._scan_requested.add(key)
-        try:
-            server = self.registry.get(cfg.id)
-            if server is None:
-                return
-            server.trigger_refresh(item_id=None, remote_path=path)
-            write_line(
-                f"{display_name(path)}: Plex hasn't added this file yet; requested a scan of its folder from {cfg.name}"
-            )
-        except Exception as exc:
-            logger.warning("Couldn't ask {} to scan the folder of {}: {}", cfg.name, path, exc)
-
-    def db(self, cfg: ServerConfig) -> tuple[LocalPlexDb | RemoteLoudnessDb, str]:
-        """The server's Plex database, and "" when it can be written or why not.
-
-        A writable answer holds for the job; any other is asked again after ``RECHECK_S``, so a moment when Plex was
-        restarting doesn't fail a whole library. A Plex database node this app refused (``details["node_refused"]``:
-        turned off, or its new id held) is asked again for the next file: the Nodes page or the registry's next check
-        lifts that at any moment, and the refusal costs no request.
-        """
-        with self._locks_lock:
-            lock = self._locks.setdefault(cfg.id, threading.Lock())
-        with lock:
-            db = self._dbs.get(cfg.id)
-            if db is None:
-                # Kept for the job: the saved server's node is read per request, so a re-pointed server stops it.
-                db = self._dbs[cfg.id] = create_loudness_db(
-                    cfg, self.registry.get(cfg.id), live_node_id=partial(saved_server_node_id, cfg.id)
-                )
-            known = self._ready.get(cfg.id)
-            if known is None or (known[0] and time.monotonic() - known[1] > RECHECK_S):
-                report = db.file_checks(deadline=time.monotonic() + BUSY_TIMEOUT_S)
-                self._states[cfg.id] = report.state
-                known = ("" if report.state is Capability.READY else report.message, time.monotonic())
-                if report.details.get("node_refused"):
-                    self._ready.pop(cfg.id, None)
-                else:
-                    self._ready[cfg.id] = known
-            return db, known[0]
+    def _create_db(self, cfg: ServerConfig) -> LocalPlexDb | RemoteLoudnessDb:
+        # Kept for the job: the saved server's node is read per request, so a re-pointed server stops it.
+        return create_loudness_db(cfg, self.registry.get(cfg.id), live_node_id=partial(saved_server_node_id, cfg.id))
 
 
 def loudness_nice_level() -> int:
@@ -451,7 +515,7 @@ def _skip_undecodable(
     return True, f"stream {index} ({codec}) skipped: {why}"
 
 
-def _not_on_disk(path: str, ctx: LoudnessContext) -> ItemOutcome:
+def _not_on_disk(path: str, ctx: PlexAudioContext) -> ItemOutcome:
     """The outcome of a file not on disk, by previews' rule (``source_replaced_reason``): one a newer file replaced in
     its folder is gone for good and queues no retry; any other may still be copying in, so a webhook's job retries it."""
     replaced = source_replaced_reason(path, ctx.registry)
@@ -493,7 +557,7 @@ def check_item(item: ProcessableItem, *, ctx: LoudnessContext) -> ItemOutcome | 
             return None
         else:
             rows.append(_row(cfg, UP_TO_DATE))
-    outcome = _settle(rows)
+    outcome = _settle(rows, LOUDNESS_KIND)
     if outcome.outcome_key == SKIPPED:
         write_line(f"{display_name(path)}: extras aren't analyzed for loudness")
     return outcome
@@ -789,7 +853,7 @@ def process_item(
             rows.append(_row(cfg, UP_TO_DATE, ", ".join(skipped)))
     if not rows:
         return ItemOutcome(NO_OWNERS, "No Plex server has loudness on for its library")
-    outcome = _settle(rows)
+    outcome = _settle(rows, LOUDNESS_KIND)
     if outcome.outcome_key == FAILED and unmeasurable:
         record_failure((Feature.LOUDNESS,), path, outcome.message)
     elif outcome.outcome_key in (WRITTEN, UP_TO_DATE):
@@ -804,11 +868,11 @@ def _cant_measure(exc: Exception) -> bool:
     )
 
 
-def _settle(rows: list[dict]) -> ItemOutcome:
-    """The file's outcome from its per-server rows (``_PRECEDENCE``): a failure anywhere fails it, a server still to
+def _settle(rows: list[dict], spec: AudioJobKind) -> ItemOutcome:
+    """The file's outcome from its per-server rows (``AudioJobKind.precedence``): a failure anywhere fails it, a server still to
     try again keeps it for the retry, else written beats up to date."""
     statuses = {r["status"] for r in rows}
-    key = next(k for k in _PRECEDENCE if k in statuses)
+    key = next(k for k in spec.precedence if k in statuses)
     # Two servers saying the same thing ("Extras aren't analysed for loudness") say it once.
     message = "; ".join(dict.fromkeys(r["message"] for r in rows if r["status"] == key and r["message"]))
     return ItemOutcome(key, message, publisher_rows=rows)
@@ -821,6 +885,31 @@ def kind_handlers(
     completion_ledger: CompletionLedger | None = None,
 ) -> KindHandlers:
     """The loudness kind's handlers for one job."""
+    return audio_handlers(
+        ctx,
+        check=lambda item, **kwargs: check_item(item, **kwargs),
+        process=lambda item, **kwargs: process_item(item, **kwargs),
+        outcome_keys=OUTCOME_KEYS,
+        check_label="Checking Plex loudness…",
+        check_worker_label="Loudness",
+        active_files_callback=active_files_callback,
+        completion_ledger=completion_ledger,
+    )
+
+
+def audio_handlers(
+    ctx: Any,
+    *,
+    check: Callable[..., ItemOutcome | None],
+    process: Callable[..., ItemOutcome],
+    outcome_keys: tuple[str, ...],
+    check_label: str,
+    check_worker_label: str,
+    active_files_callback: Callable[[str, bool], None] | None = None,
+    completion_ledger: CompletionLedger | None = None,
+) -> KindHandlers:
+    """The dispatcher handlers of an audio kind: its check and process stages, each reporting the file as active and
+    saving its outcome in the job's ledger."""
 
     def call(item: ProcessableItem, fn: Callable, **kwargs) -> ItemOutcome | None:
         path = item.canonical_path
@@ -837,11 +926,11 @@ def kind_handlers(
                 active_files_callback(path, False)
 
     return KindHandlers(
-        check_fn=lambda item, *, cancel_check=None: call(item, check_item),
-        process_fn=cast(Callable[..., ItemOutcome], lambda item, **kwargs: call(item, process_item, **kwargs)),
-        outcome_keys=OUTCOME_KEYS,
-        check_label="Checking Plex loudness…",
-        check_worker_label="Loudness",
+        check_fn=lambda item, *, cancel_check=None: call(item, check),
+        process_fn=cast(Callable[..., ItemOutcome], lambda item, **kwargs: call(item, process, **kwargs)),
+        outcome_keys=outcome_keys,
+        check_label=check_label,
+        check_worker_label=check_worker_label,
         check_share=CHECK_SHARE,
     )
 
@@ -855,21 +944,27 @@ def _seal_files(jm, job_id: str, cfg: dict) -> dict:
     return {**cfg, "file_paths": list(paths or []), FILES_SEALED: True}
 
 
-def run_loudness_job(job_id: str) -> None:
-    """Run or resume one job, releasing each parked pass's queues and registry."""
-    while _run_loudness_pass(job_id):
+def run_kind_job(job_id: str, spec: AudioJobKind) -> None:
+    """Run or resume one job of the kind, releasing each parked pass's queues and registry."""
+    while _run_kind_pass(job_id, spec):
         pass
 
 
-def _run_loudness_pass(job_id: str) -> bool | None:
-    """Run one loudness job to completion (on its own thread)."""
+def run_loudness_job(job_id: str) -> None:
+    """Run or resume one loudness job."""
+    run_kind_job(job_id, LOUDNESS_KIND)
+
+
+def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
+    """Run one job of the kind to completion (on its own thread)."""
+    noun = spec.noun.capitalize()
     jm = get_job_manager()
     job = jm.get_job(job_id)
     if job is None or job.status is JobStatus.CANCELLED or (job.config or {}).get("is_retry_chain"):
         return None
     settings = get_settings_manager()
     if settings.processing_paused:
-        logger.info("Loudness job {} not started: processing is paused; job stays pending", job_id)
+        logger.info("{} job {} not started: processing is paused; job stays pending", noun, job_id)
         return None
     register_job_thread(job_id)
     handler_id = logger.add(
@@ -909,9 +1004,8 @@ def _run_loudness_pass(job_id: str) -> bool | None:
         percent = percent_override if percent_override is not None else (current / total * 100 if total else 0)
         jm.update_progress(job_id, percent=percent, processed_items=current, total_items=total, current_item=message)
         if chain_head:
-            jm.update_progress(
-                chain_head, percent=percent, processed_items=current, total_items=total, current_item=message
-            )
+            # The head keeps its own file counts: a retry's "1 of 1" would replace the whole job's.
+            jm.update_progress(chain_head, current_item=message)
 
     def active_files_callback(path: str, started: bool) -> None:
         activity: dict[str, Any] = {"file_started" if started else "file_finished": path}
@@ -921,18 +1015,18 @@ def _run_loudness_pass(job_id: str) -> bool | None:
 
     def acquire_slot() -> bool:
         while True:
-            if not wait_for_capacity(jm, job_id, JOB_KIND_LOUDNESS, cancel_check, held_by_pause):
+            if not wait_for_capacity(jm, job_id, spec.kind, cancel_check, held_by_pause):
                 return False
             jm.note_slot_wait(job_id)
             if not get_job_gate().acquire(
                 priority=live_priority(),
                 cancel_check=cancel_check,
                 on_wait=on_wait,
-                **admission_options(jm, job_id, JOB_KIND_LOUDNESS),
+                **admission_options(jm, job_id, spec.kind),
             ):
                 return False
             slot["held"] = True
-            if runtime_capacity(JOB_KIND_LOUDNESS)["open"] and not held_by_pause():
+            if runtime_capacity(spec.kind)["open"] and not held_by_pause():
                 return True
             release_slot(slot, get_job_gate())
 
@@ -968,7 +1062,9 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                     raise RuntimeError("Couldn't load the media servers configuration")
                 if cfg.get("parked_checkpoint"):
                     read_checkpoint(jm.config_dir, job_id, cfg["parked_checkpoint"])
-                completion_ledger = CompletionLedger(jm.config_dir, job_id)
+                completion_ledger = CompletionLedger(
+                    jm.config_dir, job_id, success=spec.success_keys, up_to_date=spec.up_to_date
+                )
                 selection = completion_ledger.selection()
                 if selection is None:
                     items, warnings, sender_paths = build_items(
@@ -976,9 +1072,9 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                         registry=registry,
                         cancel_check=cancel_check,
                         progress_callback=progress_callback,
-                        enabled=lambda server: server.type is ServerType.PLEX and load_server_loudness(server).enabled,
-                        libraries=loudness_libraries,
-                        label=LABEL,
+                        enabled=spec.enabled,
+                        libraries=spec.libraries,
+                        label=spec.label,
                         sort_by=cfg.get("sort_by"),
                     )
                     if not cancel_check():
@@ -989,18 +1085,18 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                 if cancel_check():
                     jm.cancel_job(job_id)
                     return None
-                logger.info("{}: {} files to check", LABEL, len(items))
+                logger.info("{}: {} files to check", spec.label, len(items))
                 if not items:
-                    _finish(jm, job_id, {}, ["No files to check.", *warnings])
+                    _finish(jm, job_id, {}, ["No files to check.", *warnings], spec=spec)
                     if chain_head:
-                        _finish_chain(jm, chain_head, cfg, warnings, attempt_id=job_id)
+                        _finish_chain(jm, chain_head, cfg, warnings, attempt_id=job_id, spec=spec)
                     return None
                 carried: dict[str, int] = {}
-                loudness_ffmpeg = analyze.resolve_ffmpeg(getattr(config, "ffmpeg_path", None) or "ffmpeg")
-                logger.info("{}: using {}", LABEL, loudness_ffmpeg)
-                ctx = LoudnessContext(
+                kind_ffmpeg = spec.pick_ffmpeg(getattr(config, "ffmpeg_path", None) or "ffmpeg")
+                logger.info("{}: using {}", spec.label, kind_ffmpeg)
+                ctx = spec.make_context(
                     registry=registry,
-                    ffmpeg=loudness_ffmpeg,
+                    ffmpeg=kind_ffmpeg,
                     freeze_check=job_freeze_check(jm, job_id),
                     server_id=server_pin(cfg),
                     trust_server_hash=trusts_server_hash(cfg),
@@ -1017,21 +1113,21 @@ def _run_loudness_pass(job_id: str) -> bool | None:
 
                 def validate_saved(item: ProcessableItem) -> ItemOutcome | None:
                     if cancel_check():
-                        raise InterruptedError("Loudness resume cancelled")
+                        raise InterruptedError(f"{noun} resume cancelled")
                     # Called from several threads; one at a time releases the slot and waits, the rest queue behind it.
                     with capacity_lock:
-                        if held_by_pause() or not runtime_capacity(JOB_KIND_LOUDNESS)["open"]:
+                        if held_by_pause() or not runtime_capacity(spec.kind)["open"]:
                             # A wait here can last hours (a pause, closed worker hours); holding a start-up slot
                             # through it would stall every other job's start-up.
                             release_slot(slot, get_job_gate())
-                            if not wait_for_capacity(jm, job_id, JOB_KIND_LOUDNESS, cancel_check, held_by_pause):
-                                raise InterruptedError("Loudness resume cancelled")
-                    return check_item(item, ctx=ctx)
+                            if not wait_for_capacity(jm, job_id, spec.kind, cancel_check, held_by_pause):
+                                raise InterruptedError(f"{noun} resume cancelled")
+                    return spec.check_item(item, ctx=ctx)
 
                 def report_restore_progress(restored: int, total: int) -> None:
                     jm.update_progress(
                         job_id,
-                        current_item=f"Validating saved loudness progress… {restored}/{total}",
+                        current_item=f"Validating saved {spec.noun} progress… {restored}/{total}",
                     )
 
                 items, carried_state = completion_ledger.restore(
@@ -1048,41 +1144,56 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                 jm.set_job_outcome(job_id, carried_state["outcome_counts"])
                 restored = carried_state["successful"]
                 total = len(items) + restored
-                progress_callback(restored, total, f"Resuming loudness: {restored}/{total} already completed")
+                progress_callback(restored, total, f"Resuming {spec.noun}: {restored}/{total} already completed")
                 if restored:
-                    logger.info("{}: resumed with {} done and {} left", LABEL, restored, len(items))
+                    logger.info("{}: resumed with {} done and {} left", spec.label, restored, len(items))
                 if not items:
-                    _finish(jm, job_id, carried_state["outcome_counts"], warnings)
+                    _finish(jm, job_id, carried_state["outcome_counts"], warnings, spec=spec)
                     if chain_head:
                         _finish_chain(
-                            jm, chain_head, cfg, warnings, attempt_id=job_id, completion_ledger=completion_ledger
+                            jm,
+                            chain_head,
+                            cfg,
+                            warnings,
+                            attempt_id=job_id,
+                            completion_ledger=completion_ledger,
+                            spec=spec,
                         )
                     return None
                 # A sender's files (a webhook, its retries) can reach the disk after the job starts; a listing's won't.
                 retry_missing = bool(cfg.get("file_paths")) and sent_by_a_sender(cfg.get("source"))
                 to_retry: list[str] = []
                 retry_previous: dict[str, dict] = {}
+                retry_waits: dict[str, list[str]] = {}  # sender path -> servers it waited on; [] = missing on disk
                 retry_lock = threading.Lock()
 
                 def on_file_result(file_path, outcome, reason, worker, servers=None):
                     if outcome == FAILED:
-                        logger.warning("Loudness of {} failed: {}", display_name(file_path), reason)
+                        logger.warning("{} of {} failed: {}", noun, display_name(file_path), reason)
                     sender_key = sender_paths.get(file_path, file_path)
                     original = cfg.get("retry_baseline", {}).get("files", {}).get(sender_key, {})
                     pending_server = any(
-                        row.get("status") in (NOT_IN_LIBRARY, WAITING) or row.get("retryable")
+                        row.get("status") in (spec.not_in_library, spec.waiting) or row.get("retryable")
                         for row in (servers or [])
                     )
                     if (
                         pending_server
-                        or outcome in (NOT_IN_LIBRARY, WAITING)
+                        or outcome in (spec.not_in_library, spec.waiting)
                         or (outcome == FILE_NOT_FOUND and retry_missing)
                     ):
                         to_retry.append(file_path)
+                        waited_on = [
+                            str(row.get("name") or row.get("type") or "Plex")
+                            for row in (servers or [])
+                            if row.get("status") in (spec.not_in_library, spec.waiting) or row.get("retryable")
+                        ]
+                        if not waited_on and outcome != FILE_NOT_FOUND:
+                            waited_on = ["Plex"]
                         with retry_lock:
                             retry_previous[sender_key] = chain.previous_result(
                                 original.get("file", file_path), outcome, servers
                             )
+                            retry_waits[sender_key] = waited_on
                     jm.record_file_result(
                         chain_head or job_id,
                         original.get("file", file_path),
@@ -1123,8 +1234,8 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                         "pause_check": held_by_pause,
                     },
                     priority=live_priority(),
-                    kind=JOB_KIND_LOUDNESS,
-                    handlers=kind_handlers(
+                    kind=spec.kind,
+                    handlers=spec.handlers(
                         ctx, active_files_callback=active_files_callback, completion_ledger=completion_ledger
                     ),
                     carried_state=carried_state,
@@ -1140,7 +1251,7 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                         tracker,
                         jm,
                         job_id,
-                        JOB_KIND_LOUDNESS,
+                        spec.kind,
                         lambda: {
                             "warnings": warnings,
                             "sender_paths": sender_paths,
@@ -1163,15 +1274,25 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                     return None
                 if chain_head:
                     _recount_chain(jm, chain_head, cfg, job_id, completion_ledger=completion_ledger)
-                retried = bool(to_retry) and _queue_retry(job, cfg, to_retry, sender_paths, retry_previous)
+                retried = bool(to_retry) and _queue_retry(
+                    job, cfg, to_retry, sender_paths, retry_previous, spec=spec, waits=retry_waits
+                )
                 if to_retry and not retried:
                     warnings.append(f"{len(set(to_retry))} file(s) still waiting for Plex or the disk; not tried again")
                 missing_not_queued = 0 if retry_missing else outcome.get(FILE_NOT_FOUND, 0)
-                _finish(jm, job_id, outcome, warnings, retry_queued=bool(retried), unretried=missing_not_queued)
+                _finish(
+                    jm, job_id, outcome, warnings, retry_queued=bool(retried), unretried=missing_not_queued, spec=spec
+                )
                 if chain_head:
                     if not retried:
                         _finish_chain(
-                            jm, chain_head, cfg, warnings, attempt_id=job_id, completion_ledger=completion_ledger
+                            jm,
+                            chain_head,
+                            cfg,
+                            warnings,
+                            attempt_id=job_id,
+                            completion_ledger=completion_ledger,
+                            spec=spec,
                         )
             finally:
                 clear_failures()
@@ -1181,18 +1302,20 @@ def _run_loudness_pass(job_id: str) -> bool | None:
         jm.cancel_job(job_id)
     except Exception as exc:
         detail = redact_secrets(f"{type(exc).__name__}: {exc}")
-        logger.error("Loudness job {} failed: {}", job_id, detail)
+        logger.error("{} job {} failed: {}", noun, job_id, detail)
         if dispatcher is not None:
             try:
                 dispatcher.cancel_job(job_id)
             except Exception as cancel_exc:
-                logger.warning("Could not stop the remaining files of loudness job {}: {}", job_id, cancel_exc)
+                logger.warning("Could not stop the remaining files of {} job {}: {}", spec.noun, job_id, cancel_exc)
         try:
             jm.complete_job(job_id, error=detail)
             if chain_head:
-                _finish_chain(jm, chain_head, cfg, [detail], attempt_id=job_id, completion_ledger=completion_ledger)
+                _finish_chain(
+                    jm, chain_head, cfg, [detail], attempt_id=job_id, completion_ledger=completion_ledger, spec=spec
+                )
         except Exception as complete_exc:
-            logger.warning("Could not mark loudness job {} failed: {}", job_id, complete_exc)
+            logger.warning("Could not mark {} job {} failed: {}", spec.noun, job_id, complete_exc)
     finally:
         if completion_ledger is not None:
             completion_ledger.close()
@@ -1201,7 +1324,7 @@ def _run_loudness_pass(job_id: str) -> bool | None:
                 try:
                     delete_ledger(jm.config_dir, job_id)
                 except OSError as exc:
-                    logger.warning("Could not remove loudness continuation for {}: {}", job_id, exc)
+                    logger.warning("Could not remove {} continuation for {}: {}", spec.noun, job_id, exc)
         if chain_head and job.status is JobStatus.CANCELLED:
             jm.cancel_job(chain_head)
         release_slot(slot, get_job_gate())
@@ -1224,6 +1347,11 @@ def _run_loudness_pass(job_id: str) -> bool | None:
 
 
 def start_loudness_job_async(job_id: str, config_overrides: dict | None = None) -> None:
+    """Start the loudness job on a daemon thread."""
+    start_kind_job_async(job_id, LOUDNESS_KIND, config_overrides)
+
+
+def start_kind_job_async(job_id: str, spec: AudioJobKind, config_overrides: dict | None = None) -> None:
     """Start the job on a daemon thread (a second start for a job already in flight is ignored)."""
     queued = get_job_manager().get_job(job_id)
     if queued is None or (queued.config or {}).get("is_retry_chain"):
@@ -1242,7 +1370,7 @@ def start_loudness_job_async(job_id: str, config_overrides: dict | None = None) 
             jm.merge_job_config(job_id, updates)
     with _inflight_lock:
         if job_id in _inflight_jobs:
-            logger.info("Skipping duplicate loudness start for {}: already in flight", job_id)
+            logger.info("Skipping duplicate {} start for {}: already in flight", spec.noun, job_id)
             return
         _inflight_jobs.add(job_id)
 
@@ -1258,14 +1386,14 @@ def start_loudness_job_async(job_id: str, config_overrides: dict | None = None) 
 
     def _run() -> None:
         try:
-            run_loudness_job(job_id)
+            spec.run(job_id)
         finally:
             finish_admission(job_id, admission_owner)
             with _inflight_lock:
                 _inflight_jobs.discard(job_id)
 
     try:
-        threading.Thread(target=_run, daemon=True, name=f"run_job_loudness_{job_id}").start()
+        threading.Thread(target=_run, daemon=True, name=f"run_job_{spec.kind}_{job_id}").start()
     except BaseException:
         finish_admission(job_id, admission_owner)
         with _inflight_lock:
@@ -1273,7 +1401,13 @@ def start_loudness_job_async(job_id: str, config_overrides: dict | None = None) 
         raise
 
 
-def create_loudness_job(
+def create_loudness_job(**kwargs: Any):
+    """Create and start a loudness job (``create_kind_job`` explains the arguments)."""
+    return create_kind_job(LOUDNESS_KIND, **kwargs)
+
+
+def create_kind_job(
+    spec: AudioJobKind,
     *,
     library_name: str,
     priority: int,
@@ -1287,6 +1421,7 @@ def create_loudness_job(
     parent_job_id: str | None = None,
     max_retries: int = 0,
     retry_baseline: dict | None = None,
+    retry_reason: dict | None = None,
     parent_schedule_id: str = "",
     scan_filters: dict | None = None,
     webhook_files: bool = False,
@@ -1294,9 +1429,10 @@ def create_loudness_job(
     redo_older: bool = False,
     results_versions_redo: str | None = None,
 ):
-    """Create and start a loudness job.
+    """Create and start a job of the kind.
 
     Args:
+        spec: The job kind.
         library_name: Job title shown in the queue.
         priority: 1 high, 2 normal, 3 low.
         source: What created it (``manual``, a webhook source).
@@ -1309,6 +1445,7 @@ def create_loudness_job(
         parent_job_id: Original job whose row represents this hidden retry.
         max_retries: Global retry limit in force when this retry was queued.
         retry_baseline: Immutable aggregate and previous-file counts for this attempt.
+        retry_reason: Why this attempt was queued (``_retry_reason``); the job dialog explains the retry from it.
         parent_schedule_id: Schedule that created it (a stop time pauses and resumes the job by it).
         scan_filters: Scan-filter keys (``scan_filters.FILTER_CONFIG_KEYS``) limiting which library files are listed;
             other keys are ignored. Not used with ``file_paths``.
@@ -1326,7 +1463,7 @@ def create_loudness_job(
     """
     config: dict[str, Any] = {
         **pick_filter_config(scan_filters),
-        "kind": JOB_KIND_LOUDNESS,
+        "kind": spec.kind,
         "source": source,
         "libraries": list(libraries or []),
         "file_paths": list(file_paths or []),
@@ -1342,6 +1479,8 @@ def create_loudness_job(
         config[results_registry.REDO_MARKER] = results_versions_redo
     if retry_attempt:
         config["retry_attempt"] = int(retry_attempt)
+    if retry_reason is not None:
+        config["retry_reason"] = retry_reason
     if webhook_files:
         config[WEBHOOK_FILES] = True
     if retry_attempt or retry_delay_s:
@@ -1356,11 +1495,11 @@ def create_loudness_job(
         library_name=library_name,
         config=config,
         priority=priority,
-        kind=JOB_KIND_LOUDNESS,
+        kind=spec.kind,
         parent_schedule_id=parent_schedule_id,
     )
-    start_loudness_job_async(job.id)
-    logger.info("Created loudness job {} ({}, source={})", job.id[:8], library_name, source)
+    spec.start(job.id)
+    logger.info("Created {} job {} ({}, source={})", spec.noun, job.id[:8], library_name, source)
     return job
 
 
@@ -1467,21 +1606,32 @@ def _recount_chain(
     return outcome
 
 
-def _completion(outcome: dict[str, int], warnings: list[str]) -> tuple[int, str | None]:
+def _completion(outcome: dict[str, int], warnings: list[str], spec: AudioJobKind) -> tuple[int, str | None]:
     """Count verified successes; waiting and missing results can never produce a green completion."""
-    successes = outcome.get(WRITTEN, 0) + outcome.get(UP_TO_DATE, 0)
-    failed = outcome.get(FAILED, 0) + outcome.get(FILE_NOT_FOUND, 0)
-    waiting = outcome.get(WAITING, 0) + outcome.get(NOT_IN_LIBRARY, 0)
+    successes = outcome.get(spec.written, 0) + outcome.get(spec.up_to_date, 0)
+    failed = outcome.get(FAILED, 0)
+    missing = outcome.get(FILE_NOT_FOUND, 0)
+    waiting = outcome.get(spec.waiting, 0) + outcome.get(spec.not_in_library, 0)
     details = list(warnings)
+    # Separate counts: a library job's missing files are usually deleted files Plex still lists, not failures.
+    if missing:
+        details.insert(0, f"{missing:,} file(s) aren't on disk. Check the Files panel.")
     if failed:
-        details.insert(0, f"{failed} file(s) failed or missing. Check the Files panel.")
+        details.insert(0, f"{failed:,} file(s) failed. Check the Files panel.")
     if waiting:
         details.insert(0, f"{waiting} file(s) still waiting for Plex or the disk. Check the Files panel.")
     return successes, " ".join(details) or None
 
 
 def _finish(
-    jm, job_id: str, outcome: dict[str, int], warnings: list[str], *, retry_queued: bool = False, unretried: int = 0
+    jm,
+    job_id: str,
+    outcome: dict[str, int],
+    warnings: list[str],
+    *,
+    retry_queued: bool = False,
+    unretried: int = 0,
+    spec: AudioJobKind,
 ) -> None:
     """Settle one attempt, leaving a scheduled chain's lifecycle to the shared manager.
 
@@ -1489,8 +1639,8 @@ def _finish(
     a warning. A file that truly failed, or one nothing will retry (``unretried``: unresolved files not queued, such as
     a missing file when missing files aren't retried), fails it.
     """
-    successes, reason = _completion(outcome, warnings)
-    unresolved = sum(outcome.get(key, 0) for key in (FAILED, FILE_NOT_FOUND, WAITING, NOT_IN_LIBRARY))
+    successes, reason = _completion(outcome, warnings, spec)
+    unresolved = sum(outcome.get(key, 0) for key in (FAILED, FILE_NOT_FOUND, spec.waiting, spec.not_in_library))
     only_waiting = retry_queued and not outcome.get(FAILED, 0) and not unretried
     failed = bool(unresolved) and not successes and not only_waiting
     jm.complete_job(job_id, error=reason if failed else None, warning=None if failed else reason)
@@ -1504,17 +1654,44 @@ def _finish_chain(
     *,
     attempt_id: str | None = None,
     completion_ledger: CompletionLedger | None = None,
+    spec: AudioJobKind,
 ) -> None:
     """Finish from all files, preserving earlier failures outside this retry attempt."""
     outcome = _recount_chain(jm, head_id, cfg, attempt_id, completion_ledger=completion_ledger)
-    successes, reason = _completion(outcome, warnings)
+    successes, reason = _completion(outcome, warnings, spec)
     _chain_state(jm, head_id, cfg, "exhausted" if reason else "completed", successes=successes, reason=reason)
 
 
+def _retry_reason(paths: list[str], waits: dict[str, list[str]]) -> dict:
+    """The structured reason of a retry, in the shape preview retries store (``job_runner._spawn_retry_job``)."""
+    pending_by_server: dict[str, int] = {}
+    stale_paths = 0
+    for path in paths:
+        servers = waits.get(path)
+        if servers is None:
+            continue
+        if not servers:
+            stale_paths += 1
+        for name in dict.fromkeys(servers):
+            pending_by_server[name] = pending_by_server.get(name, 0) + 1
+    return {"unresolved": 0, "stale_paths": stale_paths, "pending_by_server": pending_by_server}
+
+
 def _queue_retry(
-    job, cfg: dict, paths: list[str], sender_paths: dict[str, str], previous: dict[str, dict] | None = None
+    job,
+    cfg: dict,
+    paths: list[str],
+    sender_paths: dict[str, str],
+    previous: dict[str, dict] | None = None,
+    *,
+    spec: AudioJobKind,
+    waits: dict[str, list[str]] | None = None,
 ) -> list[str]:
-    """Queue a hidden attempt using the global policy and original sender paths, as other job kinds do."""
+    """Queue a hidden attempt using the global policy and original sender paths, as other job kinds do.
+
+    ``waits`` (sender path -> the servers the file waited on, empty when it was missing on disk) becomes the attempt's
+    ``retry_reason``, which the job dialog's "Retried because ..." line reads.
+    """
     try:
         count, delay_setting = retry_policy(get_settings_manager())
         attempt = int(cfg.get("retry_attempt") or 0) + 1
@@ -1530,8 +1707,8 @@ def _queue_retry(
             redo_options["redo_older"] = True
         if cfg.get(results_registry.REDO_MARKER):
             redo_options["results_versions_redo"] = cfg[results_registry.REDO_MARKER]
-        retry = create_loudness_job(
-            library_name=f"Retry: {LABEL}: {len(paths)} file(s)",
+        retry = spec.create(
+            library_name=f"Retry: {spec.label}: {len(paths)} file(s)",
             priority=job.priority,
             source=str(cfg.get("source") or "retry"),
             file_paths=paths,
@@ -1541,6 +1718,7 @@ def _queue_retry(
             parent_job_id=head_id,
             max_retries=count,
             retry_baseline=baseline,
+            retry_reason=_retry_reason(paths, waits) if waits is not None else None,
             **redo_options,
         )
         _chain_state(
@@ -1553,5 +1731,27 @@ def _queue_retry(
         )
         return paths
     except Exception as exc:
-        logger.warning("Couldn't queue the loudness retry for {} file(s): {}", len(paths), exc)
+        logger.warning("Couldn't queue the {} retry for {} file(s): {}", spec.noun, len(paths), exc)
         return []
+
+
+# Late-bound, so a replaced module name (a test's, or ``check_item`` itself) applies to a running kind.
+LOUDNESS_KIND = AudioJobKind(
+    kind=JOB_KIND_LOUDNESS,
+    label=LABEL,
+    noun="loudness",
+    written=WRITTEN,
+    up_to_date=UP_TO_DATE,
+    waiting=WAITING,
+    not_in_library=NOT_IN_LIBRARY,
+    skipped=SKIPPED,
+    enabled=lambda server: server.type is ServerType.PLEX and load_server_loudness(server).enabled,
+    libraries=lambda server: loudness_libraries(server),
+    pick_ffmpeg=lambda configured: analyze.resolve_ffmpeg(configured),
+    make_context=lambda **kwargs: LoudnessContext(**kwargs),
+    check_item=lambda *args, **kwargs: check_item(*args, **kwargs),
+    handlers=lambda *args, **kwargs: kind_handlers(*args, **kwargs),
+    create=lambda *args, **kwargs: create_loudness_job(*args, **kwargs),
+    start=lambda *args, **kwargs: start_loudness_job_async(*args, **kwargs),
+    run=lambda job_id: run_loudness_job(job_id),
+)

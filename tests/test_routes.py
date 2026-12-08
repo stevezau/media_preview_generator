@@ -8053,7 +8053,7 @@ class TestFullScanFilterAPI:
         assert response.get_json()["config"] == {
             "job_type": "recently_added",
             "lookback_hours": 1,
-            "job_kinds": ["previews", "intro_credits", "loudness"],
+            "job_kinds": ["previews", "intro_credits", "loudness", "voice"],
         }
 
     def test_every_kind_keeps_whole_library_filters_and_bad_kinds_are_refused(self, client) -> None:
@@ -8328,7 +8328,7 @@ class TestLegacySettingsCountsWithMembers:
                 "resource": "cpu",
                 "device": None,
                 "count": 4,
-                "job_types": ["previews", "intro_credits", "loudness"],
+                "job_types": ["previews", "intro_credits", "loudness", "voice"],
             }
         ]
 

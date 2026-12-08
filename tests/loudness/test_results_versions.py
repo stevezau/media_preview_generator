@@ -161,12 +161,16 @@ def test_create_job_retry_and_api_carry_redo_older(monkeypatch):
     monkeypatch.setattr(job, "get_job_manager", lambda: MagicMock())
     monkeypatch.setattr(job, "_chain_state", lambda *a, **k: None)
     parent = MagicMock(id="j1", priority=3)
-    job._queue_retry(parent, {"redo_older": True, "source": "manual"}, ["/m/a.mkv"], {})
+    job._queue_retry(parent, {"redo_older": True, "source": "manual"}, ["/m/a.mkv"], {}, spec=job.LOUDNESS_KIND)
     assert created[0]["redo_older"] is True
     assert "results_versions_redo" not in created[0]
 
     job._queue_retry(
-        parent, {"redo_older": True, "results_versions_redo": "loudness", "source": "manual"}, ["/m/a.mkv"], {}
+        parent,
+        {"redo_older": True, "results_versions_redo": "loudness", "source": "manual"},
+        ["/m/a.mkv"],
+        {},
+        spec=job.LOUDNESS_KIND,
     )
     assert created[1]["results_versions_redo"] == "loudness"
 

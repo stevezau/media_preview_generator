@@ -86,6 +86,7 @@
 .cap.previews { background:var(--t-previews-soft); color:var(--t-previews); opacity:1; }
 .cap.intro { background:var(--t-intro-soft); color:var(--t-intro); opacity:1; }
 .cap.loud { background:var(--t-loud-soft); color:var(--t-loud); opacity:1; }
+.cap.voice { background:var(--t-voice-soft); color:var(--t-voice); opacity:1; }
 .cap-static { background:transparent; }
 .occ-chip { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 10px; border-radius:var(--radius-ctl); background:var(--inset); font-weight:600; font-size:13px; font-variant-numeric:tabular-nums; }
 .occ-chip small { color:var(--faint); font-weight:600; font-size:inherit; }
@@ -122,6 +123,7 @@
 .dashboard-layout .task.previews { background:var(--t-previews-soft); color:var(--t-previews); }
 .dashboard-layout .task.intro { background:var(--t-intro-soft); color:var(--t-intro); }
 .dashboard-layout .task.loud { background:var(--t-loud-soft); color:var(--t-loud); }
+.dashboard-layout .task.voice { background:var(--t-voice-soft); color:var(--t-voice); }
 .dashboard-layout .wk-library { color:var(--faint); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .dashboard-layout .jobref { display:inline-flex; align-items:center; gap:6px; height:24px; padding:0 8px; margin-inline-start:auto; border:0; border-radius:7px; font-family:var(--mono); font-size:12px; text-decoration:none; background:var(--accent-soft); color: var(--accent-text); transition:filter .16s ease-out; }
 .dashboard-layout .jobref:hover { filter:brightness(1.2); }
@@ -357,6 +359,7 @@
 .jchip[aria-pressed="true"].previews { background:var(--t-previews-soft); color:var(--t-previews); border-color:currentColor; }
 .jchip[aria-pressed="true"].intro { background:var(--t-intro-soft); color:var(--t-intro); border-color:currentColor; }
 .jchip[aria-pressed="true"].loud { background:var(--t-loud-soft); color:var(--t-loud); border-color:currentColor; }
+.jchip[aria-pressed="true"].voice { background:var(--t-voice-soft); color:var(--t-voice); border-color:currentColor; }
 .jchip:disabled { opacity:.55; cursor:not-allowed; border-style:dashed; }
 .jchip:focus-visible, .wg-stepper button:focus-visible, .rm:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .wg-stepper { display:inline-flex; align-items:center; border:1px solid var(--line-strong); border-radius:var(--radius-ctl); background:var(--inset); }

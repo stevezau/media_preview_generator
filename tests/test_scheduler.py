@@ -1876,7 +1876,7 @@ class TestNormalizeScheduleConfig:
             ({}, ["previews"], "full_library"),
             ({"job_type": "full_library", "sort_by": "newest"}, ["previews"], "full_library"),
             ({"job_type": "intro_credits"}, ["intro_credits"], "full_library"),
-            ({"job_type": "recently_added", "lookback_hours": 6}, ["previews", "intro_credits", "loudness"],
+            ({"job_type": "recently_added", "lookback_hours": 6}, ["previews", "intro_credits", "loudness", "voice"],
              "recently_added"),
             ({"job_type": "something-else"}, ["previews"], "full_library"),
             ({"job_kinds": ["loudness", "previews"]}, ["previews", "loudness"], "full_library"),
@@ -1934,7 +1934,7 @@ class TestNormalizeScheduleConfig:
         schedule = scheduler_manager.create_schedule(
             name="x", cron_expression="0 3 * * *", config={"job_type": "recently_added"}
         )
-        assert schedule["config"]["job_kinds"] == ["previews", "intro_credits", "loudness"]
+        assert schedule["config"]["job_kinds"] == ["previews", "intro_credits", "loudness", "voice"]
 
         updated = scheduler_manager.update_schedule(schedule["id"], config={"job_kinds": ["loudness"]})
         assert updated["config"] == {"job_kinds": ["loudness"], "job_type": "full_library"}

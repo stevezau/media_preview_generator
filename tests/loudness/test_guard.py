@@ -509,3 +509,27 @@ def test_a_loudness_check_report_from_the_node_reaches_the_app_as_one_short_line
     assert report.state is Capability.MISCONFIGURED
     assert report.message.startswith("Plex is fine\\n2026-10-16 03:00:00 | ERROR | forged\\x1b[31m xxx")
     assert not any(c in report.message for c in "\n\x1b") and len(report.message) <= RELAY_LINE_MAX + 300
+
+
+def test_a_busy_slice_is_followed_by_a_pause_before_the_next(monkeypatch):
+    """The library lock is free between slices, so Plex (waiting on it) can take it."""
+    from media_preview_generator.markers.publishers.base import DatabaseBusyError
+
+    events = []
+    answers = iter([DatabaseBusyError("busy"), {"ok": True}])
+
+    def call(*args, **kwargs):
+        events.append("send")
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    db = object.__new__(guard.RemoteLoudnessDb)
+    monkeypatch.setattr(db, "_call", call)
+    monkeypatch.setattr(guard.time, "sleep", lambda seconds: events.append(("sleep", seconds)))
+    result = db._write_in_slices(
+        "write", {}, deadline=time.monotonic() + 60, source=None, cancel_check=None, cancelled="cancelled"
+    )
+    assert result == {"ok": True}
+    assert events == ["send", ("sleep", guard.BUSY_SLICE_PAUSE_S), "send"]

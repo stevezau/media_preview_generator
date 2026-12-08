@@ -1,7 +1,7 @@
 /* Worker group settings editor and read-only dashboard activity. Runtime counts come from the server. */
 (function () {
     'use strict';
-    const JOBS = { previews: 'Previews', intro_credits: 'Intro & Credits', loudness: 'Plex loudness' };
+    const JOBS = { previews: 'Previews', intro_credits: 'Intro & Credits', loudness: 'Plex loudness', voice: 'Plex voice activity' };
     const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     const clone = value => JSON.parse(JSON.stringify(value));
     let snapshot = null;
@@ -591,6 +591,7 @@
         ['previews', 'film', 'Previews', 'previews'],
         ['intro_credits', 'skip-forward', 'Intro & Credits', 'intro'],
         ['loudness', 'soundwave', 'Plex loudness', 'loud'],
+        ['voice', 'chat-quote', 'Plex voice activity', 'voice'],
     ];
 
     // One tile per job type: type colour when it may run, dim grey when not.
@@ -882,7 +883,7 @@
         dirty = true;
         const id = window.crypto?.randomUUID?.() || 'group-' + Date.now().toString(36) + Math.random().toString(36).slice(2);
         draft.push({ id, name: loudness ? 'CPU loudness' : 'New worker group', enabled: true, availability: { mode: 'always', windows: [] },
-            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : ['previews', 'intro_credits', 'loudness'] }] });
+            members: [{ id: newId('m'), resource: 'cpu', device: null, count: 1, job_types: loudness ? ['loudness'] : ['previews', 'intro_credits', 'loudness', 'voice'] }] });
         edit(id);
     }
 
@@ -899,9 +900,11 @@
     const deviceKeyOf = member => (member.node ? `node:${member.node}:${member.resource === 'cpu' ? 'cpu' : 'gpu:' + member.device}` : localKeyOf(member));
     const memberLimit = member => snapshot.limits?.[member.resource] || 64;
 
-    const CPU_JOBS = ['previews', 'intro_credits', 'loudness'];
-    // Members whose loudness a switch to a GPU took away, so a switch back to a CPU restores it.
-    const loudnessRemoved = new Set();
+    const CPU_JOBS = ['previews', 'intro_credits', 'loudness', 'voice'];
+    // Job types that run on CPU workers only (job_kinds.CPU_ONLY_KINDS).
+    const CPU_ONLY = ['loudness', 'voice'];
+    // Member id → the CPU-only types a switch to a GPU took away, so a switch back to a CPU restores them.
+    const cpuOnlyRemoved = new Map();
     const GPU_JOBS = ['previews', 'intro_credits'];
 
     // The first unused device: this app's GPUs, its CPU, then each ready node's GPUs and CPU; null when all are used.
@@ -967,9 +970,9 @@
 
     function jobChips(member) {
         return CAPABILITIES.map(([kind, icon, , tone]) => {
-            const blocked = kind === 'loudness' && member.resource !== 'cpu';
+            const blocked = CPU_ONLY.includes(kind) && member.resource !== 'cpu';
             const chip = `<button type="button" class="jchip ${tone}" data-kind="${kind}" aria-pressed="${member.job_types.includes(kind)}" ${blocked ? 'disabled aria-disabled="true"' : ''}><i class="bi bi-${icon}" aria-hidden="true"></i>${escapeHtml(JOBS[kind])}</button>`;
-            return blocked ? `<span class="chipwrap">${chip}${infoIcon('why loudness is unavailable on a GPU', 'Plex loudness runs on CPU workers only')}</span>` : chip;
+            return blocked ? `<span class="chipwrap">${chip}${infoIcon(`why ${JOBS[kind].toLowerCase()} is unavailable on a GPU`, `${JOBS[kind]} runs on CPU workers only`)}</span>` : chip;
         }).join('');
     }
 
@@ -980,7 +983,7 @@
         if (!Number.isInteger(member.count) || member.count < 1 || member.count > memberLimit(member)) issues.push(['err', `${name}: enter 1 to ${memberLimit(member)} workers. Remove the device to use zero.`]);
         if (!member.job_types.length) issues.push(['err', `${name}: choose at least one job type.`]);
         if (group.members.findIndex(other => deviceKeyOf(other) === deviceKeyOf(member)) !== group.members.indexOf(member)) issues.push(['err', `${name} is already in this group.`]);
-        if (member.resource === 'gpu' && member.job_types.includes('loudness')) issues.push(['err', `${name}: loudness runs on CPU only.`]);
+        if (member.resource === 'gpu') CPU_ONLY.filter(kind => member.job_types.includes(kind)).forEach(kind => issues.push(['err', `${name}: ${JOBS[kind].replace('Plex ', '')} runs on CPU only.`]));
         if (deviceMissing(member)) issues.push(['warn', `Not detected. Its jobs wait${othersKeepWorking(group, member)}.`]);
         const issue = nodeIssue(member);
         if (issue) issues.push(['warn', `${nodeName(member)}: ${issue} · 0 workers now. Its jobs wait for the node${othersKeepWorking(group, member)}.`]);
@@ -1119,19 +1122,25 @@
             member.device = choice.device;
             if (choice.node) member.node = choice.node; else delete member.node;
             memberNotes.delete(member.id);
-            if (member.resource === 'gpu' && member.job_types.includes('loudness')) {
-                member.job_types = member.job_types.filter(kind => kind !== 'loudness');
-                memberNotes.set(member.id, 'Loudness removed: it runs on CPU only.');
-                loudnessRemoved.add(member.id);
+            if (member.resource === 'gpu') {
+                const taken = CPU_ONLY.filter(kind => member.job_types.includes(kind));
+                if (taken.length) {
+                    member.job_types = member.job_types.filter(kind => !CPU_ONLY.includes(kind));
+                    memberNotes.set(member.id, `${taken.map(kind => JOBS[kind].replace('Plex ', '')).join(' and ')} removed: it runs on CPU only.`.replace(/^./, c => c.toUpperCase()));
+                    cpuOnlyRemoved.set(member.id, new Set([...(cpuOnlyRemoved.get(member.id) || []), ...taken]));
+                }
             }
-            // A CPU that was a GPU a moment ago (the next free device, or a switch that took loudness away) takes the
-            // loudness the group runs back.
-            const groupRunsLoudness = loudnessRemoved.has(member.id)
-                || group.members.some(other => other !== member && other.job_types.includes('loudness'));
-            if (wasGpu && member.resource === 'cpu' && groupRunsLoudness && !member.job_types.includes('loudness')) {
-                loudnessRemoved.delete(member.id);
-                member.job_types = [...member.job_types, 'loudness'];
-                memberNotes.set(member.id, 'Loudness added, as the group runs it.');
+            // A CPU that was a GPU a moment ago (the next free device, or a switch that took them away) takes back the
+            // CPU-only types the group runs.
+            if (wasGpu && member.resource === 'cpu') {
+                const back = CPU_ONLY.filter(kind => !member.job_types.includes(kind)
+                    && ((cpuOnlyRemoved.get(member.id) || new Set()).has(kind)
+                        || group.members.some(other => other !== member && other.job_types.includes(kind))));
+                if (back.length) {
+                    cpuOnlyRemoved.delete(member.id);
+                    member.job_types = [...member.job_types, ...back];
+                    memberNotes.set(member.id, `${back.map(kind => JOBS[kind].replace('Plex ', '')).join(' and ')} added, as the group runs it.`.replace(/^./, c => c.toUpperCase()));
+                }
             }
             changed(); refocus(select.id);
         });

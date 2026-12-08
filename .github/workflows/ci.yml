@@ -481,11 +481,12 @@ jobs:
         continue-on-error: true
 
       - name: Credit text prerequisites (model and font)
-        # tests/markers/credits' integration-marked real-model tests skip without the models and the DejaVu font;
+        # The integration-marked real-model tests in tests/markers/credits and tests/voice skip without the models and the DejaVu font;
         # fetch the models the same pinned, sha256-checked way the image does.
         run: |
           set -euo pipefail
           python3 scripts/fetch_textdet_model.py --out "$RUNNER_TEMP/models"
+          python3 scripts/fetch_voice_model.py --out "$RUNNER_TEMP/models"
           if [[ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]]; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends fonts-dejavu-core
@@ -497,11 +498,12 @@ jobs:
           MEDIA_PREVIEW_TEXTDET_MODEL: ${{ runner.temp }}/models/ch_PP-OCRv4_det_infer.onnx
           MEDIA_PREVIEW_TEXTREC_MODEL: ${{ runner.temp }}/models/latin_PP-OCRv5_rec_mobile.onnx
           MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR: ${{ runner.temp }}/models
+          MEDIA_PREVIEW_VOICE_MODEL: ${{ runner.temp }}/models/silero_vad.onnx
         # The default 30s per-test limit kills a worker outright (timeout-method=thread) when a real CPU encode
         # or the 50-file webhook flood runs on a shared 4-core runner; these tests drive real servers and FFmpeg.
         # Serial (-n 0): many tests publish for the same test films on the same three servers, and in parallel
         # one test's cleanup deleted the previews another was still checking.
-        run: pytest -m integration -n 0 --no-cov --tb=short -rs --timeout=300 tests/integration/ tests/markers/credits/ tests/journeys/test_journey_startup_gate.py
+        run: pytest -m integration -n 0 --no-cov --tb=short -rs --timeout=300 tests/integration/ tests/markers/credits/ tests/voice/ tests/journeys/test_journey_startup_gate.py
         timeout-minutes: 45
 
       - name: Vendor stack logs on failure
@@ -591,6 +593,29 @@ jobs:
           docker run --rm --entrypoint python3 "$CHECK_IMAGE"
           -m media_preview_generator.markers.credits.textdet_helper --check
 
+      - name: The voice activity detector runs in the image
+        run: >-
+          docker run --rm --entrypoint python3 "$CHECK_IMAGE"
+          -m media_preview_generator.voice.helper --check
+
+      - name: Voice activity runs with the FFmpeg a voice job picks
+        run: |
+          docker run --rm -i --entrypoint python3 "$CHECK_IMAGE" - <<'PY'
+          import subprocess
+          from media_preview_generator.config import _resolve_ffmpeg_path
+          from media_preview_generator.voice import analyze
+          from media_preview_generator.voice.job import VOICE_KIND
+
+          ffmpeg = VOICE_KIND.pick_ffmpeg(_resolve_ffmpeg_path() or "ffmpeg")
+          clip = "/tmp/voice-check.mkv"
+          subprocess.run(
+              [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", "-c:a", "flac", clip],
+              check=True,
+          )
+          bits = analyze.run(ffmpeg, clip, 0, 12)
+          assert len(bits) == 12, bits
+          PY
+
       - name: The image's models are the ones the Dockerfile's fetch step pins
         run: |
           set -euo pipefail
@@ -610,6 +635,13 @@ jobs:
           }
           check /app/models/ch_PP-OCRv4_det_infer.onnx MODEL_SHA256
           check /app/models/latin_PP-OCRv5_rec_mobile.onnx REC_SHA256
+          expected="$(python3 -c "import runpy; print(runpy.run_path('scripts/fetch_voice_model.py')['MODEL_SHA256'])")"
+          read -r actual _ < <(docker run --rm --entrypoint sha256sum "$CHECK_IMAGE" /app/models/silero_vad_v4.onnx)
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::/app/models/silero_vad_v4.onnx is $actual, the fetch step pins $expected"
+            exit 1
+          fi
+          echo "/app/models/silero_vad_v4.onnx matches the pin ($expected)"
           python3 -c "import runpy; [print(n, h) for n, h, _ in runpy.run_path('scripts/fetch_textdet_model.py')['SCRIPT_MODELS']]" |
             while read -r name expected; do
               read -r actual _ < <(docker run --rm --entrypoint sha256sum "$CHECK_IMAGE" "/app/models/$name")

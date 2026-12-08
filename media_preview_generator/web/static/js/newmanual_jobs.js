@@ -20,6 +20,7 @@ const _MANUAL_KINDS = {
     previews: { label: 'Previews', icon: 'bi-film', start: 'Start previews job', endpoint: '/api/jobs/manual', help: 'Creates previews on every server that has these files.' },
     intro_credits: { label: 'Intro & Credits', icon: 'bi-skip-forward', start: 'Start Intro & Credits job', endpoint: '/api/markers/jobs', help: 'Finds Intro & Credits markers on enabled servers that have these files.' },
     loudness: { label: 'Plex loudness', icon: 'bi-soundwave', start: 'Start loudness job', endpoint: '/api/loudness/jobs', help: 'Analyzes audio loudness on Plex servers that have these files.' },
+    voice: { label: 'Plex voice activity', icon: 'bi-chat-quote', start: 'Start voice activity job', endpoint: '/api/voice/jobs', help: 'Speech map for subtitle auto-sync, stored in Plex.' },
 };
 const _MANUAL_PRIORITY_NAMES = { 1: 'High', 2: 'Normal', 3: 'Low' };
 

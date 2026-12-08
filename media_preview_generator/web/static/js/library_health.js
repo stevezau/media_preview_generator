@@ -11,17 +11,18 @@
     const PATH_PAGE_SIZE = 500;
     const FILTER_DEBOUNCE_MS = 300;
 
-    const FEATURES = ['previews', 'chapters', 'loudness', 'intro', 'credits'];
-    const FEATURE_LABEL = { previews: 'Previews', chapters: 'Chapters', loudness: 'Loudness', intro: 'Intro', credits: 'Credits' };
-    const JOB_LABEL = { previews: 'preview', chapters: 'chapter thumbnail', loudness: 'loudness', intro: 'Intro & Credits', credits: 'Intro & Credits' };
+    const FEATURES = ['previews', 'chapters', 'loudness', 'voice', 'intro', 'credits'];
+    const FEATURE_LABEL = { previews: 'Previews', chapters: 'Chapters', loudness: 'Loudness', voice: 'Voice', intro: 'Intro', credits: 'Credits' };
+    const JOB_LABEL = { previews: 'preview', chapters: 'chapter thumbnail', loudness: 'loudness', voice: 'voice activity', intro: 'Intro & Credits', credits: 'Intro & Credits' };
     const HEADER_TIP = {
         previews: 'A preview counts as made when its file is in the server\'s preview folder for that video.',
         chapters: 'Counts chapter thumbnails Plex shows, whether made by this app or by Plex. Striped: no chapters in the video, or a chapter that can\'t get a thumbnail (for example one that starts after the video ends).',
         loudness: 'Counts loudness measured by this app or by Plex. Files with no audio aren\'t counted. Files with incomplete Plex loudness data need Plex\'s own analysis. A loudness job here leaves them alone, so they stay to do.',
+        voice: 'Counts files with voice activity from this app or Plex. Files with no audio aren\'t counted.',
         intro: 'Counts intros from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there is no intro.',
         credits: 'Counts credits from the server\'s own detection and from this app. "To do" means nobody has looked yet. Striped: looked, and there are no credits.',
     };
-    const DONE_TEXT = { previews: 'All made', chapters: 'All made', loudness: 'All measured', intro: 'All checked', credits: 'All checked' };
+    const DONE_TEXT = { previews: 'All made', chapters: 'All made', loudness: 'All measured', voice: 'All analysed', intro: 'All checked', credits: 'All checked' };
     const HAVE_TEXT = { intro: 'have an intro', credits: 'have credits' };
     const NONE_TEXT = { intro: 'looked, no intro', credits: 'looked, no credits' };
 
@@ -185,13 +186,18 @@
             : '');
     }
 
+    function filesCount(count) {
+        return `${n(count)} ${count === 1 ? 'file' : 'files'}`;
+    }
+
     function cellButton(server, lib, feature, label, notShowing, extraClass) {
         return `<button type="button" class="${extraClass}" data-action="files" data-server="${escapeHtml(server.server_id)}" data-library="${escapeHtml(lib.library_id)}" data-feature="${feature}"${notShowing ? ' data-not-showing="1"' : ''}>${label}</button>`;
     }
 
     function renderCell(server, lib, feature) {
         const cell = lib.cells && lib.cells[feature];
-        if (!cell) return '<span class="lh-na">—</span>';
+        // A column the last check didn't count yet (a feature turned on since): say so instead of a bare dash.
+        if (!cell) return '<span class="lh-na">Not checked yet</span>';
         const reason = escapeHtml(cell.reason || '');
         if (cell.state === 'off') {
             return `<span class="lh-chip lh-chip-muted">${reason || 'Off for this library'}</span> <a class="lh-link" href="/servers">Change in Servers</a>`;
@@ -472,7 +478,7 @@
         const start = $('lhFilesStart');
         start.disabled = false;
         start.hidden = f.notShowing;
-        const target = jobTarget(f) === 'library' ? f.libraryName : `these ${n(f.todo)} files`;
+        const target = jobTarget(f) === 'library' ? f.libraryName : (f.todo === 1 ? 'this file' : `these ${n(f.todo)} files`);
         start.textContent = `Start ${JOB_LABEL[f.feature]} job for ${target}`;
         f.confirming = false;
     }
@@ -490,7 +496,7 @@
             notShowing: notShowing, todo: cell.todo, q: '', shown: 0, total: 0, confirming: false,
         };
         $('lhFilesTitle').textContent = `${lib.name} · ${FEATURE_LABEL[feature]}`;
-        $('lhFilesCount').textContent = `${n(notShowing ? cell.not_showing : cell.todo)} files`;
+        $('lhFilesCount').textContent = filesCount(notShowing ? cell.not_showing : cell.todo);
         $('lhFilesQuery').value = '';
         $('lhFilesList').innerHTML = '';
         $('lhFilesMore').hidden = true;
@@ -504,7 +510,7 @@
 
     function askConfirm() {
         const f = state.files;
-        const what = jobTarget(f) === 'library' ? f.libraryName : `${n(f.todo)} files in ${f.libraryName}`;
+        const what = jobTarget(f) === 'library' ? f.libraryName : `${filesCount(f.todo)} in ${f.libraryName}`;
         const markers = f.feature === 'intro' || f.feature === 'credits';
         $('lhFilesConfirmText').textContent = markers
             ? `Start an Intro & Credits job for ${what}?`
@@ -555,7 +561,8 @@
                 url = byLibrary ? '/api/jobs' : '/api/jobs/manual';
                 body = byLibrary ? { libraries: libraries } : { file_paths: paths, server_id: f.serverId };
             } else {
-                url = f.feature === 'loudness' ? '/api/loudness/jobs' : '/api/markers/jobs';
+                url = f.feature === 'loudness' ? '/api/loudness/jobs'
+                    : f.feature === 'voice' ? '/api/voice/jobs' : '/api/markers/jobs';
                 body = byLibrary ? { libraries: libraries } : { file_paths: paths };
             }
             await request('POST', url, body);

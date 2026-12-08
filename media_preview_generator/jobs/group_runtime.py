@@ -125,7 +125,12 @@ def admission_capacity(kind: str) -> int | None:
 
 def mark_admission_wait(manager, job_id: str, kind: str) -> None:
     """Explain worker-capacity admission separately from the start-up slot limit."""
-    label = {"loudness": "loudness", "intro_credits": "Intro & Credits", "previews": "preview"}.get(kind, kind)
+    label = {
+        "loudness": "loudness",
+        "voice": "voice activity",
+        "intro_credits": "Intro & Credits",
+        "previews": "preview",
+    }.get(kind, kind)
     message = f"Queued: waiting for {label} worker capacity"
     manager.update_progress(job_id, current_item=message)
     manager.note_slot_wait(job_id)

@@ -1142,6 +1142,12 @@ class PlexServer(MediaServer):
         if loudness_section is not None:
             sections.append(loudness_section)
 
+        from .voice_readiness import voice_readiness_section
+
+        voice_section = voice_readiness_section(self, self._server_config, current_by_id)
+        if voice_section is not None:
+            sections.append(voice_section)
+
         hold_check = self._hold_previews_check(current_by_id)
         if hold_check is not None:
             library_checks.append(hold_check)
