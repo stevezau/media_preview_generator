@@ -598,6 +598,24 @@ jobs:
           docker run --rm --entrypoint python3 "$CHECK_IMAGE"
           -m media_preview_generator.voice.helper --check
 
+      - name: Voice activity runs with the FFmpeg a voice job picks
+        run: |
+          docker run --rm -i --entrypoint python3 "$CHECK_IMAGE" - <<'PY'
+          import subprocess
+          from media_preview_generator.config import _resolve_ffmpeg_path
+          from media_preview_generator.voice import analyze
+          from media_preview_generator.voice.job import VOICE_KIND
+
+          ffmpeg = VOICE_KIND.pick_ffmpeg(_resolve_ffmpeg_path() or "ffmpeg")
+          clip = "/tmp/voice-check.mkv"
+          subprocess.run(
+              [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", "-c:a", "flac", clip],
+              check=True,
+          )
+          bits = analyze.run(ffmpeg, clip, 0, 12)
+          assert len(bits) == 12, bits
+          PY
+
       - name: The image's models are the ones the Dockerfile's fetch step pins
         run: |
           set -euo pipefail

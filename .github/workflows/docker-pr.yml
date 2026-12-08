@@ -128,26 +128,6 @@ jobs:
           assert " loudnorm " in filters.stdout
           PY
 
-      - name: Voice activity runs with the FFmpeg a voice job picks
-        env:
-          CHECK_IMAGE: ${{ env.REGISTRY }}/${{ steps.img.outputs.name }}:pr-${{ github.event.pull_request.number }}
-        run: |
-          docker run --rm -i --entrypoint python3 "$CHECK_IMAGE" - <<'PY'
-          import subprocess
-          from media_preview_generator.config import _resolve_ffmpeg_path
-          from media_preview_generator.voice import analyze
-          from media_preview_generator.voice.job import VOICE_KIND
-
-          ffmpeg = VOICE_KIND.pick_ffmpeg(_resolve_ffmpeg_path() or "ffmpeg")
-          clip = "/tmp/voice-check.mkv"
-          subprocess.run(
-              [ffmpeg, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=12", "-c:a", "flac", clip],
-              check=True,
-          )
-          bits = analyze.run(ffmpeg, clip, 0, 12)
-          assert len(bits) == 12, bits
-          PY
-
       - name: Post/update sticky PR comment
         uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
         with:
