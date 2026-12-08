@@ -106,9 +106,9 @@ clears the other type's restrictions. **Missing only** is the default **Processi
 
 **Processing order** sets the job order, separately from these filters. Newest and oldest use the library-added date and
 apply within each library. Random mixes the selected files. Parallel workers can start or finish out of order. It applies
-to Previews and Plex loudness. Intro & Credits always checks a season's episodes together.
+to Previews, Plex loudness and Plex voice activity. Intro & Credits always checks a season's episodes together.
 
-The same filters work for Intro & Credits and Plex loudness jobs, and on scheduled **Whole library** jobs. A "last 30 days"
+The same filters work for Intro & Credits, Plex loudness and Plex voice activity jobs, and on scheduled **Whole library** jobs. A "last 30 days"
 schedule moves its window forward on every job. A date range stays fixed. Webhooks, **Recently added** schedules and
 **Process a file or folder** use their own selection rules.
 
@@ -126,7 +126,7 @@ instead.
 
 ### Process a file or folder
 
-**Process a file or folder** runs **Previews**, **Intro & Credits** or **Plex loudness** for specific media. Tick one or more
+**Process a file or folder** runs **Previews**, **Intro & Credits**, **Plex loudness** or **Plex voice activity** for specific media. Tick one or more
 job types, then pick at least one file or folder, in any mix of three ways:
 
 - **Search.** Type a show, movie or episode name. The app searches your enabled servers and lists matches grouped by
@@ -186,14 +186,14 @@ schedule start can't clear a manual pause. **Resume** in the Workers header does
 The Dashboard shows the next scheduled job in **Job statistics**, and **Run next schedule now** in **Quick actions**. Manage
 schedules on the **Automation** page, under **Schedules**. **Add schedule** asks for:
 
-- **Job type**: any of **Previews**, **Intro & Credits** and **Plex loudness**, as in **Start new job**. Each tick creates
+- **Job type**: any of **Previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**, as in **Start new job**. Each tick creates
   its own job.
 - **Libraries**: all, or specific ones.
 - **Files**: **Whole library**, or **Recently added** (see [Auto-trigger from Plex](#auto-trigger-from-plex-no-sonarrradarr)).
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
 - **Schedule type**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
-- **Job priority**, and for a whole library **Processing order** (Previews and loudness) and the same media filters as
+- **Job priority**, and for a whole library **Processing order** (Previews, loudness and voice activity) and the same media filters as
   **Start new job**.
 
 #### Built-in jobs
@@ -258,9 +258,9 @@ graph, one lane per device. **Apply group changes** saves all edits at once and 
 Settings session changed the groups first, applying shows a conflict instead of overwriting. Discard and reload before
 editing again.
 
-A CPU device can run **Video previews**, **Intro & Credits** and **Plex loudness**. GPU devices can run previews and
-Intro & Credits. Loudness needs CPU workers, so a GPU-only installation does video but loudness waits until you add a CPU
-device. Chapter thumbnails stay part of Previews. A GPU video job can still use CPU stages or CPU fallback. Set FFmpeg
+A CPU device can run **Video previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**. GPU devices can
+run previews and Intro & Credits. Loudness and voice activity need CPU workers, so a GPU-only installation does video but
+those wait until you add a CPU device. Chapter thumbnails stay part of Previews. A GPU video job can still use CPU stages or CPU fallback. Set FFmpeg
 threads per GPU worker under **Processing options → GPU device tuning**.
 
 For example, an **Off-hours** group open daily 01:00 to 07:00 can hold 3 NVIDIA workers for previews and Intro & Credits
@@ -461,6 +461,8 @@ server, and the loudness measurements Plex reports for its audio tracks.
   whether Plex can normalize the track. These are Plex's own measurements, shown even when this app's loudness analysis is
   off. Missing or incomplete results are labelled. Opening the Inspector starts no analysis. Use **Start new job → Plex
   loudness** for that.
+- **Voice activity** shows, per Plex server and file, whether Plex has voice activity for it. It reads and never
+  starts a job. Use **Start new job → Plex voice activity** for that. See [Plex voice activity](plex-subtitle-auto-sync.md).
 - A file not checked yet has the same page. The rows show what each server has today, and **Check intro & credits now**
   checks it.
 - **Regenerate preview** rebuilds the preview for every server that has the file (a job on the Dashboard).
@@ -491,8 +493,8 @@ your media.
 ### Library Health
 
 **Tools → Library Health** shows, for every library on every server, how many files still need previews, chapter
-thumbnails, loudness or Intro & Credits. There is one card per server and one row per library, with the columns
-**Previews**, **Chapters** (Plex with chapter thumbnails on), **Loudness**, **Intro** and **Credits**.
+thumbnails, loudness, voice activity or Intro & Credits. There is one card per server and one row per library, with the columns
+**Previews**, **Chapters** (Plex with chapter thumbnails on), **Loudness**, **Voice**, **Intro** and **Credits**.
 
 - The bold number is how many files still have work to do. For Intro and Credits, that means nobody has looked yet, and
   many shows have no intro. The striped part of the bar is files with nothing left to do. For Intro and Credits, the app
@@ -502,9 +504,9 @@ thumbnails, loudness or Intro & Credits. There is one card per server and one ro
 - A file a job found broken (a protected or unknown video codec, no frames, damaged audio, no readable length) counts as
   **can't be read** until the file changes. Loudness doesn't count files with no audio.
 - **Off for this library** means the feature is turned off in Servers. **Not used for films** is Intro on a movie
-  library. **Plex only** is Loudness on Emby or Jellyfin.
+  library. **Plex only** is Loudness or Voice on Emby or Jellyfin.
 - Click a number to list those files. From the list you can open a file in the Inspector, or start the matching job
-  (previews, loudness or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
+  (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
   Chapters starts preview jobs for exactly those files, and existing previews are skipped.
 
 Checking only reads. It never changes your servers or files. **Check now** runs it, and it runs every night at 03:00. After
@@ -529,6 +531,8 @@ Two notices can appear here and in the bell at the top of every page:
   new previews within a minute, set the Plex jobs listed there to "As a scheduled task and when media is added". Setup
   Health offers the change. A server this app makes chapter thumbnails for is asked straight away, because those need Plex
   to re-read the file first.
+  Jobs this app does itself for the server, such as voice activity detection when voice activity is on, are recommended
+  as **Never**.
 
 ### Reverse proxy
 

@@ -72,6 +72,8 @@ nav:
         url: /skip-intro-credits/
       - title: Plex loudness
         url: /plex-loudness-normalization/
+      - title: Plex voice activity
+        url: /plex-subtitle-auto-sync/
       - title: Worker nodes
         url: /remote-nodes/
   - title: Guides
