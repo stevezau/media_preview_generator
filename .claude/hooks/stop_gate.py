@@ -30,6 +30,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from _hooklib import find_ruff, read_payload, relative_to_repo, repo_root, trim
@@ -181,22 +182,30 @@ def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
     return needed
 
 
-def parse_numstat(listing: str) -> list[tuple[str, int, int]]:
+def parse_numstat(listing: str, count_binary: Callable[[str], int] | None = None) -> list[tuple[str, int, int]]:
     """`git diff --numstat -z --no-renames` records as (path, added, deleted).
 
-    Records end in NUL, so a name git would quote (`ü.py`) arrives as it is. Binary files show `-` and count as 0.
+    Records end in NUL, so a name git would quote (`ü.py`) arrives as it is. A binary file shows `-`: it counts as
+    `count_binary(path)` added lines when given (git also calls a file with a NUL byte or a UTF-16 BOM binary), else 0.
     """
     changes = []
     for record in listing.split("\0"):
         added, _, rest = record.partition("\t")
         deleted, _, path = rest.partition("\t")
         if path:
-            changes.append((path, int(added) if added.isdigit() else 0, int(deleted) if deleted.isdigit() else 0))
+            if added == "-" and count_binary is not None:
+                lines = count_binary(path)
+            else:
+                lines = int(added) if added.isdigit() else 0
+            changes.append((path, lines, int(deleted) if deleted.isdigit() else 0))
     return changes
 
 
-def count_lines(path: Path) -> int:
-    """Lines in a regular file, read in chunks; 0 for a binary, a link, a device or anything unreadable."""
+def count_lines(path: Path, binary_ok: bool = False) -> int:
+    """Lines in a regular file, read in chunks; 0 for a link, a device or anything unreadable.
+
+    A file with a NUL byte counts 0 unless `binary_ok`, which counts its newline bytes anyway.
+    """
     try:
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return 0
@@ -209,7 +218,7 @@ def count_lines(path: Path) -> int:
     try:
         with os.fdopen(fd, "rb") as handle:
             while chunk := handle.read(UNTRACKED_CHUNK):
-                if b"\0" in chunk:
+                if b"\0" in chunk and not binary_ok:
                     return 0
                 lines += chunk.count(b"\n")
                 last = chunk[-1:]
@@ -239,13 +248,15 @@ def required_reviewers(repo: Path, base: str) -> list[str]:
     if code != 0:
         return []
     # Attributes come from the merge base: a branch that adds `*.py -diff` must not hide its own code (git 2.40+).
-    code, listing = run(
-        ["git", f"--attr-source={merge_base.strip()}", "diff", "--numstat", "-z", "--no-renames", merge_base.strip()],
-        repo,
-    )
+    diff = ["diff", "--numstat", "-z", "--no-renames", merge_base.strip()]
+    code, listing = run(["git", f"--attr-source={merge_base.strip()}", *diff], repo)
+    if code != 0:
+        # Older git has no --attr-source: still gate, just without the attribute protection.
+        code, listing = run(["git", *diff], repo)
     if code != 0:
         return []
-    return reviewers_for([*parse_numstat(listing), *untracked_changes(repo)])
+    changes = parse_numstat(listing, lambda name: count_lines(repo / name, binary_ok=True))
+    return reviewers_for([*changes, *untracked_changes(repo)])
 
 
 def missing_reviewers(transcript_path: str, repo: Path) -> list[str]:

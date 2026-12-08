@@ -585,8 +585,61 @@ class TestStopGateReviewers:
         package.mkdir()
         (package / "zero.py").symlink_to("/dev/zero")
 
-        # The old read_bytes() on this link never returned; a timeout here is the failure.
+        # Regression check: the old code never read a link either, and read_bytes() on /dev/zero would never return.
         assert stop_gate_module().untracked_changes(repo) == [("media_preview_generator/zero.py", 0, 0)]
+
+    def test_a_fifo_does_not_block_the_count(self, repo):
+        fifo = repo / "pipe"
+        os.mkfifo(fifo)
+
+        assert stop_gate_module().count_lines(fifo) == 0
+
+    def test_a_file_over_one_chunk_counts_lines_across_the_boundary(self, repo):
+        module = stop_gate_module()
+        text = repo / "big.txt"
+        text.write_text("line\n" * 20000)  # 100000 bytes: two chunks, and a chunk edge falls inside a line
+        assert module.UNTRACKED_CHUNK < text.stat().st_size
+        no_newline = repo / "big2.txt"
+        no_newline.write_text("line\n" * 20000 + "tail")
+
+        assert module.count_lines(text) == 20000
+        assert module.count_lines(no_newline) == 20001
+
+    def test_a_file_with_a_nul_byte_counts_only_when_asked(self, repo):
+        path = repo / "nul.js"
+        path.write_bytes(b"a\0\nb\n")
+
+        module = stop_gate_module()
+
+        assert module.count_lines(path) == 0
+        assert module.count_lines(path, binary_ok=True) == 2
+
+    def test_git_without_attr_source_still_gates(self, repo, tmp_path):
+        real = shutil.which("git")
+        fake = tmp_path / "fakebin"
+        fake.mkdir()
+        shim = fake / "git"
+        shim.write_text(f'#!/bin/sh\ncase "$1" in --attr-source*) exit 129;; esac\nexec {real} "$@"\n')
+        shim.chmod(0o755)
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n" * 500)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+            needed = stop_gate_module().required_reviewers(repo, "dev")
+
+        assert needed == ["code-review", "architecture-review"]
+
+    def test_binary_by_content_files_count_their_newlines(self, repo):
+        web = repo / "media_preview_generator" / "web"
+        web.mkdir(parents=True)
+        (web / "a.js").write_bytes(("// a\0b\n" + "X;\n" * 299).encode())
+        (web / "b.js").write_bytes(("y;\n" * 300).encode("utf-16"))
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "change"], cwd=repo, check=True)
+
+        needed = stop_gate_module().required_reviewers(repo, "dev")
+
+        assert "architecture-review" in needed
 
     def test_without_the_switch_nothing_is_required(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
@@ -860,6 +913,11 @@ class TestMainEditGuard:
 
     ON = {"MPG_REQUIRE_IMPLEMENTER": "1"}
 
+    @pytest.fixture
+    def project(self, project: Path) -> Path:
+        (project / ".git").mkdir()
+        return project
+
     def edit(self, project: Path, tmp_path: Path, relative: str, tool="Edit", key="file_path", env=None, **extra):
         payload = {"tool_name": tool, "tool_input": {key: str(project / relative)}, **extra}
         return run_hook("main_edit_guard", payload, project, tmp_path, **(self.ON if env is None else env))
@@ -911,6 +969,27 @@ class TestMainEditGuard:
         payload = {"tool_name": "Edit", "tool_input": {"file_path": str(tmp_path / "other" / "tests" / "x.py")}}
 
         assert run_hook("main_edit_guard", payload, project, tmp_path, **self.ON).returncode == 0
+
+    def test_a_worktree_inside_the_repo_is_guarded_by_its_own_top_level(self, project, tmp_path):
+        tree = project / ".claude" / "worktrees" / "w1"
+        (tree / "tests").mkdir(parents=True)
+        (tree / ".git").write_text("gitdir: elsewhere\n")
+
+        assert self.edit(project, tmp_path, ".claude/worktrees/w1/tests/x.py").returncode == 2
+        assert self.edit(project, tmp_path, ".claude/worktrees/w1/docs/x.py").returncode == 0
+
+    def test_a_checkout_outside_the_project_is_guarded_too(self, project, tmp_path):
+        other = tmp_path / "scratch" / "checkout"
+        (other / ".git").mkdir(parents=True)
+        payload = {"tool_name": "Edit", "tool_input": {"file_path": str(other / "tests" / "x.py")}}
+
+        assert run_hook("main_edit_guard", payload, project, tmp_path, **self.ON).returncode == 2
+
+    @pytest.mark.parametrize(
+        "relative", ["nodes/README.md", "emby-plugin/docs/guide.md", "jellyfin-plugin/CHANGELOG.md", "tests/NOTES.md"]
+    )
+    def test_a_markdown_file_is_allowed_anywhere(self, project, tmp_path, relative):
+        assert self.edit(project, tmp_path, relative).returncode == 0
 
     def test_a_dotdot_path_that_resolves_into_the_package_is_denied(self, project, tmp_path):
         result = self.edit(project, tmp_path, "docs/../media_preview_generator/x.py")

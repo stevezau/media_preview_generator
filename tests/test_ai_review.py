@@ -213,7 +213,65 @@ class TestAttributesComeFromTheBase:
         git(repo, "commit", "-qm", "base attributes")
         base, head = commit_files(repo, **{f"{PKG}__config__big.py": "X = 1\n" * 500})
 
-        assert (f"{PKG}/config/big.py", 0, 0) in ai_review.changed_files(base, head)
+        # Git still reports "binary" for it; the new version's lines are counted anyway.
+        assert (f"{PKG}/config/big.py", 500, 0) in ai_review.changed_files(base, head)
+
+
+class TestFilesGitCallsBinaryByContent:
+    """A NUL byte or a UTF-16 BOM hides a file from numstat and the patch; the gate counts and shows it anyway."""
+
+    def commit_binary(self, repo: Path, names: dict[str, bytes]) -> tuple[str, str]:
+        base = git(repo, "rev-parse", "HEAD")
+        for name, data in names.items():
+            path = repo / name.replace("__", "/")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            git(repo, "add", str(path))
+        git(repo, "commit", "-qm", "change")
+        return base, git(repo, "rev-parse", "HEAD")
+
+    def pair(self) -> dict[str, bytes]:
+        nul = ("// a\0b\n" + "X = 1;\n" * 299).encode()
+        wide = ("x = 1;\n" * 300).encode("utf-16")
+        return {f"{PKG}__web__nul.js": nul, f"{PKG}__web__wide.js": wide}
+
+    def test_each_file_counts_its_newlines(self, repo):
+        base, head = self.commit_binary(repo, self.pair())
+
+        counts = {path: added for path, added, _ in ai_review.changed_files(base, head)}
+
+        assert counts[f"{PKG}/web/nul.js"] == 300
+        assert counts[f"{PKG}/web/wide.js"] == 300
+
+    def test_two_of_them_over_the_threshold_pick_the_architecture_review(self, repo, tmp_path, capsys):
+        base, head = self.commit_binary(repo, self.pair())
+
+        picked = select(capsys, base, head, event_file(tmp_path))
+
+        assert "architecture-review" in picked["reviewers"]
+
+    def test_the_patch_has_the_lines_of_the_nul_file(self, repo, tmp_path):
+        base, head = self.commit_binary(repo, self.pair())
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
+        )
+
+        assert ai_review.prompt(args) == 0
+
+        patch = (out / "diff.patch").read_text(errors="replace")
+        assert "Binary files" not in patch
+        assert patch.count("+X = 1;") == 299
+
+    def test_a_deleted_file_counts_none_added(self, repo):
+        self.commit_binary(repo, {f"{PKG}__web__gone.js": b"a\0\n" * 5})
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "rm", "-q", f"{PKG}/web/gone.js")
+        git(repo, "commit", "-qm", "delete")
+
+        changes = ai_review.changed_files(base, git(repo, "rev-parse", "HEAD"))
+
+        assert [added for path, added, _ in changes if path == f"{PKG}/web/gone.js"] == [0]
 
 
 class TestUnlinkSymlinks:
@@ -233,7 +291,9 @@ class TestUnlinkSymlinks:
         out = self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
 
         assert not (repo / "planted").is_symlink()
-        assert out.splitlines() == ["::warning::symlink added or changed by the pull request, removed: planted"]
+        assert out.splitlines() == [
+            "::warning::the pull request adds or changes a symlink; removed before review: planted"
+        ]
 
     def test_a_link_the_base_already_has_is_deleted_without_a_warning(self, repo, capsys):
         (repo / "skills").symlink_to("elsewhere")
@@ -272,7 +332,29 @@ class TestUnlinkSymlinks:
 
         out = self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
 
-        assert "removed: link" in out
+        assert "removed before review: link" in out
+
+    def test_a_failing_git_still_deletes_the_links_and_warns_once(self, repo, capsys):
+        (repo / "planted").symlink_to("/etc/passwd")
+
+        out = self.run_it("nosuchbase", "nosuchhead", capsys)
+
+        assert not (repo / "planted").is_symlink()
+        assert out.count("::warning::") == 1
+        assert "unavailable" in out
+
+    def test_a_link_the_pull_request_renames_is_warned_about(self, repo, capsys):
+        (repo / "old").symlink_to("target")
+        git(repo, "add", "old")
+        git(repo, "commit", "-qm", "link")
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "mv", "old", "new")
+        git(repo, "commit", "-qm", "rename")
+
+        out = self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
+
+        assert not (repo / "new").is_symlink()
+        assert "removed before review: new" in out
 
     def test_a_regular_file_the_pull_request_adds_is_kept_and_silent(self, repo, capsys):
         base, head = commit_files(repo, plain="x\n")

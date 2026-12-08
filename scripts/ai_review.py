@@ -82,7 +82,7 @@ nothing.
 
 def git(*args: str) -> str:
     """Run git in the current directory (the repo root in CI)."""
-    done = subprocess.run(["git", *args], capture_output=True, text=True, check=True)
+    done = subprocess.run(["git", *args], capture_output=True, text=True, errors="replace", check=True)
     return done.stdout
 
 
@@ -103,9 +103,16 @@ def stop_gate():
     return stop_gate
 
 
+def head_lines(head: str, path: str) -> int:
+    """Newline bytes in `path` at `head`: git calls a file with a NUL byte or a UTF-16 BOM binary and counts none."""
+    done = subprocess.run(["git", "show", f"{head}:{path}"], capture_output=True)
+    return done.stdout.count(b"\n") if done.returncode == 0 else 0  # missing at head: deleted
+
+
 def changed_files(base: str, head: str) -> list[tuple[str, int, int]]:
     """(path, lines added, lines deleted) for the pull request."""
-    return stop_gate().parse_numstat(diff(base, head, "--numstat", "-z", "--no-renames"))
+    listing = diff(base, head, "--numstat", "-z", "--no-renames")
+    return stop_gate().parse_numstat(listing, lambda path: head_lines(head, path))
 
 
 def is_gate_file(path: str) -> bool:
@@ -137,23 +144,37 @@ def select(args: argparse.Namespace) -> int:
     return 0
 
 
+def raise_error(error: OSError) -> None:
+    raise error
+
+
 def unlink_symlinks(args: argparse.Namespace) -> int:
     """Delete every symlink under the current directory; warn only for one the pull request adds or changes.
 
     The checkout is the pull request's own, and a tracked link could point the reviewer's Read tool at a file
-    outside it. Dev tracks a few harmless ones, so a warning for each would hide a planted one.
+    outside it. Dev tracks a few harmless ones, so a warning for each would hide a planted one. The deletion comes
+    first and fails loudly; the warnings are a courtesy, so a git failure only costs them.
     """
-    changed = git("diff", "--name-only", "--diff-filter=AMT", "-z", f"{args.base}...{args.head}")
-    touched = set(filter(None, changed.split("\0")))
-    for folder, names, files in os.walk("."):
+    removed = []
+    for folder, names, files in os.walk(".", onerror=raise_error):
+        if ".git" in names:
+            names.remove(".git")
         for name in names + files:
             path = os.path.join(folder, name)
-            if not os.path.islink(path):
-                continue
-            os.unlink(path)
-            relative = os.path.relpath(path)
-            if relative in touched:
-                print(f"::warning::symlink added or changed by the pull request, removed: {relative}")
+            if os.path.islink(path):
+                os.unlink(path)
+                removed.append(os.path.relpath(path))
+                if name in names:
+                    names.remove(name)  # a link to a directory is gone: don't descend into it
+    try:
+        changed = git("diff", "--name-only", "--no-renames", "--diff-filter=AMT", "-z", f"{args.base}...{args.head}")
+    except (OSError, subprocess.CalledProcessError):
+        print("::warning::symlinks were removed before review; the warning for a changed one is unavailable")
+        return 0
+    touched = set(filter(None, changed.split("\0")))
+    for relative in removed:
+        if relative in touched:
+            print(f"::warning::the pull request adds or changes a symlink; removed before review: {relative}")
     return 0
 
 
@@ -184,7 +205,7 @@ def prompt(args: argparse.Namespace) -> int:
     out.mkdir()  # fails when it exists: the directory is fresh and ours
     preamble = PREAMBLE.format(pr=args.pr, base_ref=args.base_ref, base=args.base, head=args.head, out=args.out)
     write_new(out / "prompt.txt", preamble + body)
-    write_new(out / "diff.patch", diff(args.base, args.head))
+    write_new(out / "diff.patch", diff(args.base, args.head, "--text"))
     paths = [path for path, _, _ in changed_files(args.base, args.head)]
     write_new(out / "files.txt", "\n".join(paths) + "\n")
     write_new(out / "schema.json", json.dumps(SCHEMA))
