@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 from loguru import logger
 
-from ...utils import dies_with_node
+from ...utils import dies_with_caller
 from ..freeze import Freeze
 from ..fs import gone_from_disk
 from ..locks import KeyedLocks
@@ -410,7 +410,7 @@ def _run_fingerprint(
             command = fingerprint_command(
                 ffmpeg, path, length_s, retime, progress_fd=progress_pipe[1], audio_stream=audio_stream
             )
-        run_args, preexec = dies_with_node(command)  # a node's FFmpeg dies with the node
+        run_args, preexec = dies_with_caller(command)  # dies with this process
         # Its own session, so a pause stops ffmpeg's whole group and never the app's.
         proc = subprocess.Popen(
             run_args,

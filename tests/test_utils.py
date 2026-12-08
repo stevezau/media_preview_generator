@@ -544,18 +544,54 @@ def _is_the_child(pid: int) -> bool:
     return argv[0] == sys.executable.encode() and argv[1:3] == [b"-c", b"import time; time.sleep(60)"]
 
 
-class TestDiesWithNode:
+class TestDiesWithCaller:
     COMMAND = ["/usr/bin/ffmpeg", "-i", "/data/a.mkv"]
 
     def test_the_apps_ffmpeg_and_a_node_off_linux_start_as_they_always_did(self, monkeypatch):
         from media_preview_generator import utils
 
         monkeypatch.delenv("MODE", raising=False)
-        assert utils.dies_with_node(self.COMMAND) == (self.COMMAND, None)
+        monkeypatch.setattr(utils, "is_docker_environment", lambda: False)
+        assert utils.dies_with_caller(self.COMMAND) == (self.COMMAND, None)
 
         monkeypatch.setenv("MODE", "node")
         monkeypatch.setattr(utils.sys, "platform", "darwin")
-        assert utils.dies_with_node(self.COMMAND) == (self.COMMAND, None)
+        assert utils.dies_with_caller(self.COMMAND) == (self.COMMAND, None)
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
+    def test_the_app_in_docker_puts_setpriv_in_front(self, monkeypatch):
+        # A restarted web worker must not leave its FFmpeg (or one frozen by a pause) running in the container.
+        from media_preview_generator import utils
+
+        monkeypatch.delenv("MODE", raising=False)
+        monkeypatch.setattr(utils, "is_docker_environment", lambda: True)
+        monkeypatch.setattr(utils, "_setpriv", lambda: "/usr/bin/setpriv")
+
+        assert utils.dies_with_caller(self.COMMAND) == (
+            ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--", *self.COMMAND],
+            None,
+        )
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
+    def test_the_app_in_docker_without_a_setpriv_that_can_gets_no_preexec_fn(self, monkeypatch):
+        # A preexec_fn isn't safe beside the app's many threads.
+        from media_preview_generator import utils
+
+        monkeypatch.delenv("MODE", raising=False)
+        monkeypatch.setattr(utils, "is_docker_environment", lambda: True)
+        monkeypatch.setattr(utils, "_setpriv", lambda: None)
+
+        assert utils.dies_with_caller(self.COMMAND) == (self.COMMAND, None)
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
+    def test_the_app_outside_docker_starts_as_it_always_did(self, monkeypatch):
+        from media_preview_generator import utils
+
+        monkeypatch.delenv("MODE", raising=False)
+        monkeypatch.setattr(utils, "is_docker_environment", lambda: False)
+        monkeypatch.setattr(utils, "_setpriv", lambda: "/usr/bin/setpriv")
+
+        assert utils.dies_with_caller(self.COMMAND) == (self.COMMAND, None)
 
     @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
     def test_a_linux_node_puts_setpriv_in_front_and_needs_no_preexec_fn(self, monkeypatch):
@@ -565,7 +601,7 @@ class TestDiesWithNode:
         monkeypatch.setenv("MODE", "node")
         monkeypatch.setattr(utils, "_setpriv", lambda: "/usr/bin/setpriv")
 
-        assert utils.dies_with_node(self.COMMAND) == (
+        assert utils.dies_with_caller(self.COMMAND) == (
             ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--", *self.COMMAND],
             None,
         )
@@ -577,7 +613,7 @@ class TestDiesWithNode:
         monkeypatch.setenv("MODE", "node")
         monkeypatch.setattr(utils, "_setpriv", lambda: None)
 
-        args, preexec = utils.dies_with_node(self.COMMAND)
+        args, preexec = utils.dies_with_caller(self.COMMAND)
 
         assert args == self.COMMAND and callable(preexec)
 
@@ -606,7 +642,7 @@ class TestDiesWithNode:
             "from media_preview_generator import utils\n"
             f"if {way == 'preexec_fn'!r}:\n"
             "    utils._setpriv = lambda: None\n"
-            "args, preexec = utils.dies_with_node([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "args, preexec = utils.dies_with_caller([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
             "ffmpeg = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, preexec_fn=preexec)\n"
             "print(ffmpeg.pid, flush=True)\n"
             "time.sleep(60)\n"

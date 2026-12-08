@@ -14,7 +14,7 @@ from loguru import logger
 
 from ..markers.freeze import Freeze
 from ..markers.probe import NO_DECODER_HINTS, kill_and_collect
-from ..utils import dies_with_node, niced
+from ..utils import dies_with_caller, niced
 
 MIN_TIMEOUT_S = 600.0
 MAX_TIMEOUT_S = 4 * 3600.0
@@ -134,7 +134,7 @@ def _run_helper(
     freeze.hold(cancel_check=cancel_check, name=name)
     if cancel_check and cancel_check():
         raise VoiceCancelled(f"Voice activity analysis of {name} cancelled")
-    run_args, preexec = dies_with_node(niced(command, nice_level))
+    run_args, preexec = dies_with_caller(niced(command, nice_level))
     # The result goes to a file, so only stderr needs a reader thread.
     out = tempfile.TemporaryFile()
     try:

@@ -646,7 +646,7 @@ class TestANodeWithoutASystemTempFolder:
 
         monkeypatch.setattr(ffmpeg_runner.subprocess, "Popen", popen)
         monkeypatch.setattr(ffmpeg_runner.time, "sleep", lambda _s: None)
-        monkeypatch.setattr(ffmpeg_runner, "dies_with_node", lambda args: (args, None))  # no setpriv lookup
+        monkeypatch.setattr(ffmpeg_runner, "dies_with_caller", lambda args: (args, None))  # no setpriv lookup
 
         runner(use_skip=False)
 
