@@ -132,7 +132,7 @@ function _renderModalHeader(job) {
     const headerEl = document.getElementById('logsModalHeader');
     if (!headerEl) return;
     const dialog = document.getElementById('logsModal');
-    if (dialog) dialog.dataset.kind = job && ['intro_credits', 'loudness'].includes(job.kind) ? job.kind : 'previews';
+    if (dialog) dialog.dataset.kind = job && ['intro_credits', 'loudness', 'voice'].includes(job.kind) ? job.kind : 'previews';
     if (!job) {
         headerEl.innerHTML = '<h5 class="modal-title mb-0">Job details</h5>';
         return;
@@ -1188,7 +1188,7 @@ function _renderChainStateChip(chainId) {
     const _tplId = (typeof _pickRetryInfoTpl === 'function')
         ? _pickRetryInfoTpl(job)
         : 'infoRetryChainJellyfinTpl';
-    const isLoudness = job.kind === 'loudness';
+    const isLoudness = job.kind === 'loudness' || job.kind === 'voice';
     const _infoIcon = isLoudness ? '' : ' <button type="button" class="info-icon btn btn-link p-0 ms-1 align-baseline"'
         + ' data-explain-template="' + _tplId + '"'
         + ' data-explain-title="Why this file is retrying"'
@@ -1691,7 +1691,7 @@ function _fileOutcomeMeta(key) {
 
 // Each job kind has its own outcomes; options tagged with another kind are hidden (untagged ones are shared).
 function _showFileOutcomesForKind(select, kind, job) {
-    var current = kind === 'intro_credits' || kind === 'loudness' ? kind : 'previews';
+    var current = kind === 'intro_credits' || kind === 'loudness' || kind === 'voice' ? kind : 'previews';
     _syncChapterOutcomeOptions(select, current === 'previews' && _jobHasChapterResults(job));
     Array.prototype.forEach.call(select.querySelectorAll('option, optgroup'), function (opt) {
         var other = !!opt.dataset.kind && opt.dataset.kind !== current;

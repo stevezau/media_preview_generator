@@ -11,6 +11,7 @@ html[data-bs-theme="light"] { --ov-panel: #fbfcfd; }
 .ov-modal[data-kind="previews"], .ov-task[data-kind="previews"] { --tk: var(--t-previews); --tk-soft: var(--t-previews-soft); }
 .ov-modal[data-kind="intro_credits"], .ov-task[data-kind="intro_credits"] { --tk: var(--t-intro); --tk-soft: var(--t-intro-soft); }
 .ov-modal[data-kind="loudness"], .ov-task[data-kind="loudness"] { --tk: var(--t-loud); --tk-soft: var(--t-loud-soft); }
+.ov-modal[data-kind="voice"], .ov-task[data-kind="voice"] { --tk: var(--t-voice); --tk-soft: var(--t-voice-soft); }
 .ov-modal .modal-content { background: var(--ov-panel); border: 1px solid var(--line-strong); border-radius: 16px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5); }
 .ov-modal .modal-header { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
 .ov-modal .modal-header .modal-title { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.25; }
@@ -88,6 +89,7 @@ html[data-bs-theme="light"] { --ov-panel: #fbfcfd; }
 .ov-tcard { --c: var(--t-previews); --c-soft: var(--t-previews-soft); position: relative; display: grid; gap: 8px; align-content: start; padding: 12px; border: 1px solid var(--line-strong); border-radius: 12px; transition: border-color 0.16s, background-color 0.16s; }
 .ov-tcard[data-type="intro_credits"] { --c: var(--t-intro); --c-soft: var(--t-intro-soft); }
 .ov-tcard[data-type="loudness"] { --c: var(--t-loud); --c-soft: var(--t-loud-soft); }
+.ov-tcard[data-type="voice"] { --c: var(--t-voice); --c-soft: var(--t-voice-soft); }
 .ov-tcard:hover { background: var(--inset); }
 .ov-tcard-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; z-index: 1; }
 .ov-tt { display: flex; align-items: center; gap: 10px; font-weight: 600; }

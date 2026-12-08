@@ -1750,10 +1750,19 @@ const STATUS_META = {
     loudness_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     loudness_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
     loudness_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for loudness.' },
+
+    // Plex voice activity: file outcomes (voice/job.py).
+    voice_written:        { label: 'Voice activity written', cls: 'bg-success', tip: 'Voice activity was saved to Plex.' },
+    voice_up_to_date:     { label: 'Up to date', cls: 'bg-secondary', tip: 'Plex already has voice activity for this file, or the file has no audio.' },
+    voice_no_owners:      { label: 'No server with Voice activity on', cls: 'bg-secondary', tip: 'No Plex server with Voice activity turned on has this file.' },
+    voice_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
+    voice_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
+    voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analysed for voice activity.' },
 };
 
 const JOB_KIND_INTRO_CREDITS = 'intro_credits';
 const JOB_KIND_LOUDNESS = 'loudness';
+const JOB_KIND_VOICE = 'voice';
 // Match web.jobs.is_user_visible_job: retry attempts belong to their visible chain's lifecycle.
 function _isUserVisibleJob(job) {
     const cfg = job && job.config || {};
@@ -1773,7 +1782,7 @@ window._isMarkersJob = _isMarkersJob;
 
 // Kinds with their own runner (job_kinds.SELF_PAUSED_KINDS): they pause on their own and list their files.
 function _hasOwnRunner(job) {
-    return !!job && (job.kind === JOB_KIND_INTRO_CREDITS || job.kind === JOB_KIND_LOUDNESS);
+    return !!job && (job.kind === JOB_KIND_INTRO_CREDITS || job.kind === JOB_KIND_LOUDNESS || job.kind === JOB_KIND_VOICE);
 }
 window._hasOwnRunner = _hasOwnRunner;
 
@@ -1783,13 +1792,14 @@ const JOB_KIND_LABELS = {
     [JOB_KIND_PREVIEWS]: 'Previews',
     [JOB_KIND_INTRO_CREDITS]: 'Intro & Credits',
     [JOB_KIND_LOUDNESS]: 'Plex loudness',
+    [JOB_KIND_VOICE]: 'Plex voice activity',
 };
 
 // The one place every job's kind tag is built — the queue table row, the "waiting to retry" active-job
 // card and the modal header (job_modal.js) all call this so the label and markup can't drift between them.
 function _jobKindBadgeHtml(job) {
     const label = JOB_KIND_LABELS[job && job.kind] || JOB_KIND_LABELS[JOB_KIND_PREVIEWS];
-    const icon = ({previews: 'bi-film', intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave'})[job?.kind] || 'bi-film';
+    const icon = ({previews: 'bi-film', intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote'})[job?.kind] || 'bi-film';
     return `<span class="badge text-bg-dark me-1 job-kind-badge"><i class="bi ${icon} me-1" aria-hidden="true"></i>${escapeHtml(label)}</span>`;
 }
 window._jobKindBadgeHtml = _jobKindBadgeHtml;
@@ -1824,9 +1834,9 @@ function _queueMetadataHtml(job, title) {
 // The 30px tile left of a job's title: its type colour, or a red warning once it failed.
 function _jobTypeTileHtml(job) {
     const failed = job.status === 'failed';
-    const tone = ({intro_credits: 'intro', loudness: 'loud'})[job.kind] || 'previews';
+    const tone = ({intro_credits: 'intro', loudness: 'loud', voice: 'voice'})[job.kind] || 'previews';
     const icon = failed ? 'bi-exclamation-triangle-fill'
-        : ({intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave'})[job.kind] || 'bi-film';
+        : ({intro_credits: 'bi-skip-forward', loudness: 'bi-soundwave', voice: 'bi-chat-quote'})[job.kind] || 'bi-film';
     const kind = JOB_KIND_LABELS[job.kind] || JOB_KIND_LABELS[JOB_KIND_PREVIEWS];
     const server = job.server_name ? ` · ${job.server_name}` : '';
     return `<span class="tico ${failed ? 'bad' : tone}" title="${escapeHtml(kind + server)}" aria-hidden="true"><i class="bi ${icon}"></i></span>`;
@@ -2274,7 +2284,9 @@ function _renderRetryChip(job) {
     if (_hasOwnRunner(job)) {
         const retryTip = job.kind === JOB_KIND_LOUDNESS
             ? 'Checks loudness again when Plex or the file is available.'
-            : 'Checks these files again. A server hadn\'t added them to its library yet.';
+            : job.kind === JOB_KIND_VOICE
+                ? 'Checks voice activity again when Plex or the file is available.'
+                : 'Checks these files again. A server hadn\'t added them to its library yet.';
         return ' <span class="badge bg-warning text-dark ms-1 markers-chain-retry-chip" '
             + 'title="' + escapeHtml(retryTip) + '">'
             + '<i class="bi bi-arrow-clockwise me-1"></i>Retry ' + attempt + '/' + max + '</span>';
@@ -2671,8 +2683,8 @@ function updateJobQueue(force) {
             ? String(job.config.follows_job_id)
             : '';
         const followTip = `Follows job ${followsId.substring(0, 8)}`;
-        const rowTitle = isMarkers ? _markersDisplayName(job.library_name) : job.kind === JOB_KIND_LOUDNESS
-            ? (job.library_name || '').replace(/^((?:Retry|Verify): )?Plex loudness(?::| ·) (.+)$/, '$1$2') : (job.library_name || '');
+        const rowTitle = isMarkers ? _markersDisplayName(job.library_name) : (job.kind === JOB_KIND_LOUDNESS || job.kind === JOB_KIND_VOICE)
+            ? (job.library_name || '').replace(/^((?:Retry|Verify): )?Plex (?:loudness|voice activity)(?::| ·) (.+)$/, '$1$2') : (job.library_name || '');
         const nameHtml = (followsId
             ? `<i class="bi bi-arrow-return-right job-follow-arrow" tabindex="0" data-bs-toggle="tooltip" title="${escapeHtml(followTip)}" aria-label="${escapeHtml(followTip)}"></i>` : '')
             + `<span class="queue-job-title">${escapeHtml(rowTitle) || 'All Libraries'}</span>` + _versionRerunInfoHtml(job);
@@ -3259,6 +3271,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     const isChapterWork = isProcessing && (!!chapterProgress || /^Chapter thumbnails for /i.test(worker.current_phase || ''));
     const loudnessStream = isProcessing && /^Loudness\s+(\d+)\/(\d+)$/i.exec((worker.current_phase || '').trim());
     const isLoudnessWork = isProcessing && (worker.job_kind === 'loudness' || !!loudnessStream);
+    const isVoiceWork = isProcessing && worker.job_kind === 'voice';
 
     // Attribute on the card itself so the .workers-panel-card[data-status]
     // CSS rule can flip the row's accent without re-rendering anything.
@@ -3278,9 +3291,9 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     kind.textContent = isProcessing && worker.job_kind ? (JOB_KIND_LABELS[worker.job_kind] || worker.job_kind) : '';
     kind.parentElement.hidden = !kind.textContent;
     col.querySelector('[data-kind-icon]').className = 'bi ' +
-        (worker.job_kind === 'loudness' ? 'bi-soundwave' : worker.job_kind === 'intro_credits' ? 'bi-skip-forward' : 'bi-film');
+        (worker.job_kind === 'loudness' ? 'bi-soundwave' : worker.job_kind === 'voice' ? 'bi-chat-quote' : worker.job_kind === 'intro_credits' ? 'bi-skip-forward' : 'bi-film');
     col.querySelector('[data-kind-chip]').className = 'worker-job-type task ' +
-        (worker.job_kind === 'loudness' ? 'loud' : worker.job_kind === 'intro_credits' ? 'intro' : 'previews');
+        (worker.job_kind === 'loudness' ? 'loud' : worker.job_kind === 'voice' ? 'voice' : worker.job_kind === 'intro_credits' ? 'intro' : 'previews');
     col.querySelector('[data-idle-note]').hidden = isProcessing;
     card.classList.toggle('busy', isProcessing);
     card.classList.toggle('idle', !isProcessing);
@@ -3307,7 +3320,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     card.classList.toggle('border-warning', fallbackActive);
 
     // Icon (gpu-card vs cpu, fallback flips to cpu)
-    const iconClass = (fallbackActive || isChapterWork || isLoudnessWork)
+    const iconClass = (fallbackActive || isChapterWork || isLoudnessWork || isVoiceWork)
         ? 'bi-cpu'
         : (worker.worker_type === 'GPU' ? 'bi-gpu-card' : 'bi-cpu');
     if (!icon.classList.contains(iconClass)) {
@@ -3375,7 +3388,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     const progressPercent = isChapterWork
         ? (chapterTotal ? chapterProcessed / chapterTotal * 100 : 0)
         : (isProcessing ? (worker.progress_percent || 0) : 0);
-    const indeterminate = isLoudnessWork && (!ffmpegStarted || !(progressPercent > 0)) || isChapterWork && !chapterDeterminate || isProcessing && !ffmpegStarted && !isChapterWork;
+    const indeterminate = (isLoudnessWork || isVoiceWork) && (!ffmpegStarted || !(progressPercent > 0)) || isChapterWork && !chapterDeterminate || isProcessing && !ffmpegStarted && !isChapterWork;
     const showProgress = isChapterWork ? chapterDeterminate : isProcessing && ffmpegStarted;
     const desiredWidth = indeterminate ? '35%' : (showProgress ? `${progressPercent.toFixed(1)}%` : '0%');
     if (progress.style.width !== desiredWidth) {
@@ -3387,7 +3400,7 @@ function _patchWorkerCard(col, worker, anyOnNode = false) {
     progress.classList.toggle('worker-indeterminate', indeterminate);
     progress.style.animationPlayState = paused ? 'paused' : '';
     progressWrap.setAttribute('role', 'progressbar');
-    progressWrap.setAttribute('aria-label', isLoudnessWork ? 'Loudness analysis' : isChapterWork ? 'Chapter thumbnails' : 'Video previews');
+    progressWrap.setAttribute('aria-label', isLoudnessWork ? 'Loudness analysis' : isVoiceWork ? 'Voice activity' : isChapterWork ? 'Chapter thumbnails' : 'Video previews');
     progressWrap.setAttribute('aria-valuemin', '0');
     progressWrap.setAttribute('aria-valuemax', '100');
     if (indeterminate) progressWrap.removeAttribute('aria-valuenow');
@@ -3683,7 +3696,8 @@ function _updateJobScopeBadge(prefix = 'job') {
             ? 'Previews for every enabled library on all servers'
             : _jobKindIsMarkers(prefix)
                 ? 'Intro &amp; Credits for every library that has it on'
-                : 'Loudness for every library that has it on');
+                : _jobKindIsVoice(prefix) ? 'Voice activity for every library that has it on'
+                    : 'Loudness for every library that has it on');
         return;
     }
 
@@ -3700,7 +3714,7 @@ function _updateJobScopeBadge(prefix = 'job') {
         serverNames.add(sid);
         singleServerName = cb.dataset.serverName || sid;
     }
-    const what = _jobKindIsPreviews(prefix) ? 'Previews' : _jobKindIsMarkers(prefix) ? 'Intro &amp; Credits' : 'Loudness';
+    const what = _jobKindIsPreviews(prefix) ? 'Previews' : _jobKindIsMarkers(prefix) ? 'Intro &amp; Credits' : _jobKindIsVoice(prefix) ? 'Voice activity' : 'Loudness';
     if (serverNames.size === 1) {
         show('one', 'bi-bullseye', `${what} on <strong>${escapeHtml(singleServerName)}</strong> only`);
     } else if (serverNames.size > 1) {
@@ -3717,6 +3731,7 @@ const _JOB_DIALOG_TYPES = {
     previews: { icon: 'bi-film', name: 'Previews', start: 'Start previews job', defaultPriority: '2' },
     intro_credits: { icon: 'bi-skip-forward', name: 'Intro & Credits', start: 'Start Intro & Credits job', defaultPriority: '3' },
     loudness: { icon: 'bi-soundwave', name: 'Plex loudness', start: 'Start loudness job', defaultPriority: '3' },
+    voice: { icon: 'bi-chat-quote', name: 'Plex voice activity', start: 'Start voice activity job', defaultPriority: '3' },
 };
 const _JOB_PRIORITY_NAMES = { 1: 'High', 2: 'Normal', 3: 'Low' };
 
@@ -3795,12 +3810,18 @@ function _jobKindIsLoudness(prefix = 'job') {
     return !!(box && box.checked);
 }
 
+function _jobKindIsVoice(prefix = 'job') {
+    const box = document.getElementById(`${prefix}KindVoice`);
+    return !!(box && box.checked);
+}
+
 // The ticked job types, in the order their jobs are started: previews first.
 function _jobKinds(prefix = 'job') {
     const kinds = [];
     if (_jobKindIsPreviews(prefix)) kinds.push('previews');
     if (_jobKindIsMarkers(prefix)) kinds.push('intro_credits');
     if (_jobKindIsLoudness(prefix)) kinds.push('loudness');
+    if (_jobKindIsVoice(prefix)) kinds.push('voice');
     return kinds;
 }
 
@@ -3815,7 +3836,7 @@ function _jobDefaultPriority() {
 function _showJobKindControls(prefix = 'job') {
     const markers = _jobKindIsMarkers(prefix);
     const previews = _jobKindIsPreviews(prefix);
-    const loudness = _jobKindIsLoudness(prefix);
+    const loudness = _jobKindIsLoudness(prefix) || _jobKindIsVoice(prefix);
     const recentlyAdded = !!document.getElementById(`${prefix}FilesRecent`)?.checked;
     const toggle = function (id, hidden) {
         const el = document.getElementById(id);
@@ -3962,6 +3983,32 @@ function _buildLoudnessJob() {
     return { url: '/api/loudness/jobs', payload, message: 'Started the loudness job.', name: 'Plex loudness' };
 }
 
+// Plex voice activity: same library rules as loudness. An empty list means every library with Voice activity turned on.
+function _buildVoiceJob() {
+    const allTicked = document.getElementById('jobLibraryAll').checked;
+    const ticked = allTicked ? [] : Array.from(document.querySelectorAll('.job-library-checkbox:checked'));
+    if (!allTicked && ticked.length === 0) {
+        _jobLibrariesMissing();
+        return null;
+    }
+    const picked = ticked.map(cb => ({ server_id: cb.dataset.serverId || '', library_id: cb.value }));
+    const names = picked
+        .map(p => (libraries.find(l => String(l.id) === p.library_id && (l.server_id || '') === p.server_id) || {}).name)
+        .filter(Boolean);
+    const label = allTicked ? 'All Libraries' : _jobLibraryLabel(names, picked.length);
+    const scanFilters = MediaScanFilters.read('job');
+    if (scanFilters === null) return null;
+    const payload = {
+        libraries: picked,
+        priority: parseInt(document.getElementById('jobPriority').value, 10) || 3,
+        library_name: `Plex voice activity: ${label}`,
+    };
+    const sortBy = document.getElementById('jobSortBy')?.value;
+    if (sortBy && sortBy !== 'default') payload.sort_by = sortBy;
+    if (Object.keys(scanFilters).length) payload.scan_filters = scanFilters;
+    return { url: '/api/voice/jobs', payload, message: 'Started the voice activity job.', name: 'Plex voice activity' };
+}
+
 // The answer to a Check servers request (Re-run on a Check servers job): job_id is
 // null when Intro & Credits is off everywhere; only one Check servers job is queued or running at a time.
 function _showCheckServersAnswer(result) {
@@ -3982,12 +4029,13 @@ function _showCheckServersAnswer(result) {
     showToast('Job started', 'Started the Check servers job.', 'success');
 }
 
-// Validates every ticked type first, then starts one job per type (previews, Intro & Credits, loudness).
+// Validates every ticked type first, then starts one job per type (previews, Intro & Credits, loudness, voice activity).
 async function startNewJob() {
     const builders = [
         [_jobKindIsPreviews, _buildPreviewsJob],
         [_jobKindIsMarkers, _buildMarkersJob],
         [_jobKindIsLoudness, _buildLoudnessJob],
+        [_jobKindIsVoice, _buildVoiceJob],
     ];
     const jobs = [];
     for (const [isTicked, build] of builders) {

@@ -471,6 +471,7 @@ const _SCHEDULE_KIND_CHIPS = {
     previews: { icon: 'bi-film', name: 'Previews' },
     intro_credits: { icon: 'bi-skip-forward', name: 'Intro &amp; Credits' },
     loudness: { icon: 'bi-soundwave', name: 'Plex loudness' },
+    voice: { icon: 'bi-chat-quote', name: 'Plex voice activity' },
 };
 
 // 0.25 -> "last 15 minutes", 1 -> "last 1 hour", 72 -> "last 3 days".
@@ -527,12 +528,12 @@ function updateScheduleList() {
         const kinds = Array.isArray(cfg.job_kinds) && cfg.job_kinds.length ? cfg.job_kinds : ['previews'];
 
         // A null priority means "no pin": previews follow Settings (a Recently Added sweep uses the Incoming job
-        // priority, High by default) and Intro & Credits / loudness run Low. Rendering it as Normal would lie.
+        // priority, High by default) and Intro & Credits, loudness and voice activity run Low. Rendering it as Normal would lie.
         const rawPri = schedule.priority;
         const priIsDefault = rawPri === null || rawPri === undefined;
         const schedPriLabel = priIsDefault ? 'Default' : (PRIORITY_LABELS[rawPri] || 'Normal');
         const schedPriBadge = priIsDefault ? 'bg-secondary' : (PRIORITY_BADGE_CLASS[rawPri] || 'bg-primary');
-        const schedPriTitle = priIsDefault ? 'Previews use the priority from Settings. Intro & Credits and loudness run Low.' : '';
+        const schedPriTitle = priIsDefault ? 'Previews use the priority from Settings. Intro & Credits, loudness and voice activity run Low.' : '';
         const kindChips = kinds.map(kind => {
             const chip = _SCHEDULE_KIND_CHIPS[kind];
             return chip ? '<span class="ov-task schedule-kind-badge" data-kind="' + kind + '"><i class="bi ' + chip.icon + '" aria-hidden="true"></i>' + chip.name + '</span>' : '';

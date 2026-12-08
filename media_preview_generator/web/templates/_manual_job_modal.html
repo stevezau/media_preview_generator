@@ -30,6 +30,12 @@
                                 <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Analyzes audio with CPU workers on Plex libraries that have Loudness turned on." data-explain-title="Plex loudness" data-explain-template="infoManualLoudnessTpl" aria-label="About Plex loudness"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
                                 <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
                             </div>
+                            <div class="ov-tcard" data-type="voice">
+                                <input class="ov-tcard-input" type="radio" name="manualJobKind" id="manualKindVoice" value="voice">
+                                <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-chat-quote"></i></span><label for="manualKindVoice">Plex voice activity</label>
+                                <button type="button" class="info-icon" data-bs-toggle="tooltip" title="Finds where people speak, using CPU workers, on Plex libraries with Voice activity turned on. Plex Pass users can then turn on Auto-Sync Subtitles." data-explain-title="Plex voice activity" data-explain-template="infoManualVoiceTpl" aria-label="About Plex voice activity"><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
+                                <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
+                            </div>
                         </div>
                         <p class="ov-hint manual-kind-help" id="manualKindHelp"></p>
                     </section>

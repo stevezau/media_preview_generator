@@ -448,6 +448,7 @@
             + chip('mk', 'bi-skip-forward-fill', 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
         if (vendor === 'plex') {
             html += chip('ld', 'bi-volume-up', 'Loudness', !!(server.loudness && server.loudness.enabled))
+                + chip('vo', 'bi-chat-quote', 'Voice activity', !!(server.voice && server.voice.enabled))
                 + chip('ch', 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
         }
         return `<span class="srv-k">Sends</span>${html}`;
@@ -1941,6 +1942,7 @@
                 processing: 'edit-tab-processing',
                 markers: 'edit-tab-processing',
                 loudness: 'edit-tab-processing',
+                voice: 'edit-tab-processing',
             };
             const paneId = tabMap[openTab] || 'edit-tab-general';
             const activeTab = document.querySelector(`#editServerModal [data-bs-target="#${paneId}"]`);
@@ -1992,6 +1994,7 @@
         renderEditExcludePaths(server.exclude_paths || []);
         if (window.loadMarkersTab) window.loadMarkersTab(server);
         if (window.loadLoudnessTab) window.loadLoudnessTab(server);
+        if (window.loadVoiceTab) window.loadVoiceTab(server);
         showEditResult('', '');
 
         const modalEl = document.getElementById('editServerModal');
@@ -2032,6 +2035,7 @@
                 </td>
                 <td class="text-center markers-lib-col markers-lib-cell d-none" data-l="Intro &amp; Credits"></td>
                 <td class="text-center loudness-lib-col loudness-lib-cell d-none" data-l="Loudness"></td>
+                <td class="text-center voice-lib-col voice-lib-cell d-none" data-l="Voice"></td>
             </tr>`;
         }).join('');
         updateEditBadges();
@@ -2314,6 +2318,7 @@
         }
         if (window.readMarkersFromForm) payload.markers = window.readMarkersFromForm(server);
         if (window.readLoudnessFromForm) payload.loudness = window.readLoudnessFromForm(server);
+        if (window.readVoiceFromForm) payload.voice = window.readVoiceFromForm(server);
 
         const r = await api('PUT', `/api/servers/${encodeURIComponent(server.id)}`, payload);
         delete saveBtn.dataset.busy;
@@ -3721,6 +3726,7 @@
                 renderEditLibraries(fresh.data.libraries || []);
                 if (window.renderMarkersLibraryColumn) window.renderMarkersLibraryColumn();
                 if (window.renderLoudnessLibraryColumn) window.renderLoudnessLibraryColumn();
+                if (window.renderVoiceLibraryColumn) window.renderVoiceLibraryColumn();
                 // D23 — sync the cached server payload so saveEditedServer
                 // sees the freshly-fetched libraries, not the stale [] it
                 // captured at modal open. Without this, ticking checkboxes

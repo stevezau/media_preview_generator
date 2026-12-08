@@ -1229,7 +1229,7 @@ class TestLibrariesTabIntroCreditsColumn:
         _wait_for_status(authed_page)
 
         expect(authed_page.locator("#editLibraryTable thead th")).to_have_text(
-            ["Library", "Previews", "Intro & Credits", "Loudness"]
+            ["Library", "Previews", "Intro & Credits", "Loudness", "Voice"]
         )
         expect(_previews_toggle(authed_page, "1")).to_be_visible()
         expect(_markers_column_header(authed_page)).to_be_hidden()

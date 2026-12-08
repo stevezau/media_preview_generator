@@ -949,6 +949,7 @@
                 parts.push(statTiles([serversStat(), foundStat(), previewStat(), checkedStat()]));
                 parts.push(timelineCard());
                 if ((state.file.loudness || []).length) parts.push(loudnessCard());
+                if ((state.file.voice || []).length) parts.push(voiceCard());
                 const lower = el('div', 'insp-grid-2');
                 let left;
                 if (!state.item) left = itemErrorCard();
@@ -3689,6 +3690,61 @@
                 else if (stream.normalization_available === false) details.push('Normalization unavailable');
                 else details.push('Normalization not reported');
                 track.appendChild(el('p', 'insp-loudness-note', details.join(' · ')));
+                row.appendChild(track);
+            });
+            card.appendChild(row);
+        });
+        return card;
+    }
+
+    // Voice activity per Plex server and file part: Plex's own flags and, where the database is readable, the track
+    // this app would use and whether a speech map is stored. Reuses the loudness card's classes.
+    function voiceCard() {
+        const card = el('section', 'insp-card insp-loudness insp-voice');
+        card.id = 'inspVoice';
+        card.setAttribute('aria-labelledby', 'inspVoiceTitle');
+        const heading = el('h2', 'insp-card-heading');
+        heading.append(icon('chat-quote'), document.createTextNode('Voice activity'));
+        heading.id = 'inspVoiceTitle';
+        card.append(heading, el('p', 'insp-loudness-note',
+            'Where people speak in this file, as stored in Plex. Subtitle auto-sync uses it.'));
+        const whyTrack = { selected: 'the one picked in Plex', language: 'first in the default language', first: 'first audio track' };
+        const yesNo = function (value) { return value === true ? 'Yes' : value === false ? 'No' : 'Not reported'; };
+        state.file.voice.forEach(function (server) {
+            const row = el('div', 'insp-loudness-server');
+            row.dataset.serverId = server.server_id;
+            const head = el('div', 'insp-loudness-head');
+            head.append(el('h3', 'insp-loudness-name', server.server_name || server.server_id),
+                el('span', 'insp-loudness-status', server.state === 'ok' ? 'Read from Plex' : 'Couldn’t read voice activity'));
+            row.appendChild(head);
+            if (server.state === 'ok' && server.enabled === false) {
+                row.appendChild(el('p', 'insp-loudness-note', 'Voice activity by this app is off for this file. Existing Plex data is still shown.'));
+            }
+            if (server.note) row.appendChild(el('p', 'insp-loudness-note', server.note));
+            if (server.database_note) row.appendChild(el('p', 'insp-loudness-note', server.database_note));
+            (server.parts || []).forEach(function (part) {
+                const track = el('div', 'insp-loudness-track');
+                track.dataset.partId = part.part_id;
+                const trackHead = el('div', 'insp-loudness-head');
+                trackHead.append(el('h4', 'insp-loudness-track-name', part.part_file || ('Part ' + part.part_id)),
+                    el('span', 'insp-loudness-status', 'Plex has voice activity: ' + yesNo(part.has_voice_activity)));
+                track.appendChild(trackHead);
+                const db = part.database;
+                if (db) {
+                    const t = db.track;
+                    const details = [
+                        t ? 'Audio stream ' + t.index + (t.language ? ' (' + t.language + ')' : '') + ' used: ' + (whyTrack[t.why] || t.why || '') : 'No audio track to use',
+                        db.mark_done ? 'Done' : 'Not done',
+                        db.blob_present ? 'Speech map stored' : 'No speech map stored',
+                        db.written_by_app ? 'Written by this app' + (db.written_by_app.version ? ' (version ' + db.written_by_app.version + ')' : '') : 'Not written by this app',
+                    ];
+                    track.appendChild(el('p', 'insp-loudness-note', details.join(' · ')));
+                }
+                const subs = part.subtitles || [];
+                if (subs.length) {
+                    track.appendChild(el('p', 'insp-loudness-note', 'Subtitles that can auto-sync: '
+                        + subs.filter(function (sub) { return sub.can_auto_sync === true; }).length + ' of ' + subs.length));
+                }
                 row.appendChild(track);
             });
             card.appendChild(row);
