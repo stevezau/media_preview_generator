@@ -290,7 +290,7 @@ def test_worker_link_opens_job_outside_filtered_queue(creation_page: tuple[Page,
     page.route("**/api/jobs/off-page-audio/files?**", lambda route: _fulfill_json(route, {"files": [], "total": 0}))
     page.evaluate("""() => {
         jobs = [];
-        updateWorkerStatuses([{worker_id: 12, worker_type: 'CPU', worker_name: 'CPU Worker 1',
+        updateWorkerStatuses([{worker_id: 12, slot_number: 1, worker_type: 'CPU', worker_name: 'CPU Worker 1',
             status: 'processing', job_id: 'off-page-audio', job_kind: 'loudness',
             current_title: 'Audio movie', current_file: '/data/audio/movie.mkv'}]);
     }""")

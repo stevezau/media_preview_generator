@@ -507,7 +507,7 @@
         for (const worker of workers || []) {
             if (worker.status === 'processing' || worker.fallback_active) continue;
             const key = memberKey(String(worker.group_id || 'unassigned'), worker.member_id);
-            idleByMember.set(key, [...(idleByMember.get(key) || []), worker.worker_id]);
+            idleByMember.set(key, [...(idleByMember.get(key) || []), worker.slot_number]);
         }
         renderIdleRows();
         for (const worker of workers || []) {

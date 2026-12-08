@@ -194,6 +194,7 @@ def test_dashboard_shows_node_chip_zero_reason_and_offline_worker_card(
     mock_dashboard_defaults(authed_page)
     worker = {
         "worker_id": 4,
+        "slot_number": 1,
         "worker_type": "GPU",
         "worker_name": "old-laptop · GPU Worker 1 (GTX 1650)",
         "group_name": "Video",
@@ -264,6 +265,7 @@ def test_a_worker_cards_node_state_has_the_nodes_pages_name_and_colour(
     mock_dashboard_defaults(authed_page)
     worker = {
         "worker_id": 4,
+        "slot_number": 1,
         "worker_type": "GPU",
         "worker_name": "old-laptop · GPU Worker 1 (GTX 1650)",
         "group_name": "Video",
@@ -304,6 +306,7 @@ def test_a_worker_card_says_why_its_node_gives_it_no_work(
     mock_dashboard_defaults(authed_page)
     worker = {
         "worker_id": 4,
+        "slot_number": 1,
         "worker_type": "GPU",
         "worker_name": "old-laptop · GPU Worker 1 (GTX 1650)",
         "group_name": "Video",
@@ -439,6 +442,7 @@ def test_a_member_switched_from_a_gpu_back_to_a_cpu_runs_loudness_again(
 
 LOCAL_WORKER = {
     "worker_id": 1,
+    "slot_number": 1,
     "worker_type": "GPU",
     "worker_name": "GPU Worker 1 (NVIDIA card)",
     "group_name": "Video",
@@ -451,6 +455,7 @@ LOCAL_WORKER = {
 }
 NODE_WORKER = {
     "worker_id": 4,
+    "slot_number": 1,
     "worker_type": "GPU",
     "worker_name": "old-laptop · GPU Worker 1 (GTX 1650)",
     "group_name": "Video",
