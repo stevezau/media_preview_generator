@@ -383,7 +383,7 @@ proxies set one request header the same way. If your sign-in sends the user name
 - A request is signed in only when it carries the secret and a user header. The user header alone does nothing.
 - The secret only proves a request came through your proxy. Your proxy must remove any user header the visitor sent and
   must not add the secret on paths it lets through without sign-in.
-- The app refuses to start when `AUTH_PROXY_SECRET` is missing or shorter than 32 characters.
+- This app refuses to start when `AUTH_PROXY_SECRET` is missing or shorter than 32 characters.
 - Webhooks, the CSRF token and the access token for scripts work as with built-in sign-in (see
   [Authentication](#authentication)).
 - **Sign out** ends this app's session, but the proxy signs you straight back in. Set `AUTH_PROXY_LOGOUT_URL` to your
@@ -935,7 +935,7 @@ File outcomes:
 | `loudness_written` | At least one audio track was analysed and stored, or the item was marked analysed. |
 | `loudness_up_to_date` | Plex already has loudness for every track and the item is marked analysed, or the file has no audio track. |
 | `loudness_no_owners` | No Plex server with loudness on has the file in a chosen library. |
-| `loudness_not_in_library` | Plex hasn't added the file yet. A Retry job checks it again later, using the global retry count and backoff. The original job row shows the countdown. |
+| `loudness_not_in_library` | Plex hasn't added the file yet. A retry job checks it again later, using the global retry count and backoff. The original job row shows the countdown. |
 | `loudness_waiting` | Plex's database couldn't be written just then (Plex restarting or busy). The retry job checks again. |
 | `loudness_skipped` | Plex lists the file as a trailer or other extra. Plex doesn't take loudness for extras. |
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
@@ -975,7 +975,7 @@ File outcomes:
 | `voice_written` | Voice activity was stored for at least one part of the file. |
 | `voice_up_to_date` | Plex already has voice activity for every part, or the file has no audio track. |
 | `voice_no_owners` | No Plex server with voice activity on has the file in a chosen library. |
-| `voice_not_in_library` | Plex hasn't added the file yet. A Retry job checks it again later, using the global retry count and backoff. |
+| `voice_not_in_library` | Plex hasn't added the file yet. A retry job checks it again later, using the global retry count and backoff. |
 | `voice_waiting` | Plex's database couldn't be written just then (Plex restarting or busy). The retry job checks again. |
 | `voice_skipped` | Plex lists the file as a trailer or other extra. |
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
@@ -1645,7 +1645,7 @@ Per-server details are in [Multi-server](multi-server.md).
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/servers` | List configured servers (auth redacted). |
-| POST | `/api/servers` | Add a server. The app generates its id. |
+| POST | `/api/servers` | Add a server. This app generates its id. |
 | GET | `/api/servers/{id}` | One server (auth redacted). |
 | PUT, PATCH | `/api/servers/{id}` | Update. Redacted auth values are kept. A body without `markers` keeps the stored Intro & Credits block. A partial `markers` merges over it, `plex` and `emby` sub-blocks included (a key sent as `null` wins). `"markers": null` resets the block to the defaults, with Intro & Credits off. |
 | DELETE | `/api/servers/{id}` | Remove a server. |
@@ -2027,7 +2027,7 @@ Errors return a JSON object with an `error` message. Some add fields such as `re
 | `404` | Unknown job, schedule, server or other resource. |
 | `409` | The request conflicts with the current state, for example a stale worker-group `revision`. |
 | `429` | Rate limit hit (see [Rate limiting](#rate-limiting)). |
-| `500` | Internal error. The app log has the details. |
+| `500` | Internal error. This app's log has the details. |
 | `503` | The config folder isn't writable. |
 
 ---
