@@ -6,7 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from media_preview_generator.loudness import chain, job
+from media_preview_generator.audio_jobs import chain
+from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as shared
 from media_preview_generator.web.jobs import JobManager
 
@@ -60,7 +62,7 @@ def test_reloaded_retry_replaces_missing_sender_once_without_losing_unlisted_suc
     reloaded = JobManager(config_dir=str(tmp_path))
     cfg = reloaded.get_job(retry.id).config
     for _ in range(2):
-        outcome = job._recount_chain(reloaded, head.id, cfg, retry.id)
+        outcome = audio_runner._recount_chain(reloaded, head.id, cfg, retry.id)
         assert outcome == {job.WRITTEN: 10000, job.UP_TO_DATE: 1}
         assert reloaded.get_job(head.id).publishers == [
             {**publisher, "counts": {job.WRITTEN: 10000, job.UP_TO_DATE: 1}}

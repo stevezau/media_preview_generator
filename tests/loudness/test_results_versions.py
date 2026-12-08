@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job, measured, plex_db
 from media_preview_generator.loudness.plex_db import PublishError, decode_extra_data
 from media_preview_generator.results_versions import registry
@@ -144,7 +145,7 @@ def _item_extra(db):  # noqa: F811
 
 def test_create_job_retry_and_api_carry_redo_older(monkeypatch):
     jm = MagicMock()
-    monkeypatch.setattr(job, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda job_id: None)
     job.create_loudness_job(library_name="TV", priority=3, source="manual", redo_older=True)
     assert jm.create_job.call_args.kwargs["config"]["redo_older"] is True
@@ -157,15 +158,17 @@ def test_create_job_retry_and_api_carry_redo_older(monkeypatch):
 
     created = []
     monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw))
-    monkeypatch.setattr(job, "retry_policy", lambda _sm: (3, 10))
-    monkeypatch.setattr(job, "get_job_manager", lambda: MagicMock())
-    monkeypatch.setattr(job, "_chain_state", lambda *a, **k: None)
+    monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: MagicMock())
+    monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
     parent = MagicMock(id="j1", priority=3)
-    job._queue_retry(parent, {"redo_older": True, "source": "manual"}, ["/m/a.mkv"], {}, spec=job.LOUDNESS_KIND)
+    audio_runner._queue_retry(
+        parent, {"redo_older": True, "source": "manual"}, ["/m/a.mkv"], {}, spec=job.LOUDNESS_KIND
+    )
     assert created[0]["redo_older"] is True
     assert "results_versions_redo" not in created[0]
 
-    job._queue_retry(
+    audio_runner._queue_retry(
         parent,
         {"redo_older": True, "results_versions_redo": "loudness", "source": "manual"},
         ["/m/a.mkv"],
@@ -233,7 +236,7 @@ def test_a_clean_loudness_redo_forgets_the_records_no_redo_can_reach(tmp_path, m
     monkeypatch.setattr(measured, "db_path", lambda: store)
     measured.record("gone", 1, "aac", 0, fingerprint="f")
     measured.record("kept", 1, "aac", registry.LOUDNESS_VERSION, fingerprint="f")
-    jm = job.get_job_manager()
+    jm = audio_runner.get_job_manager()
     redo = jm.create_job(library_name="Redo", config={actions.REDO_MARKER: "loudness"})
 
     jm.complete_job(redo.id)

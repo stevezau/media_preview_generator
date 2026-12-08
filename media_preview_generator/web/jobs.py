@@ -1224,7 +1224,7 @@ class JobManager:
                 and not any((job.config or {}).get("file_paths_ref") == input_reference for job in self._jobs.values())
                 and not self._storage.references_file_input(input_reference)
             ):
-                from ..loudness.inputs import delete_file_paths
+                from ..audio_jobs.inputs import delete_file_paths
 
                 try:
                     delete_file_paths(self.config_dir, input_reference)
@@ -1502,7 +1502,7 @@ class JobManager:
         """
         with self._lock:
             if parse_job_kind(kind) in LEDGER_KINDS:
-                from ..loudness.inputs import store_file_paths
+                from ..audio_jobs.inputs import store_file_paths
 
                 config = store_file_paths(self.config_dir, config or {})
             job = Job(

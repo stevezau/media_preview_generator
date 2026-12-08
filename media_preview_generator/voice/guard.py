@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
 
-from ..loudness.guard import TRUST_S, LoudnessPlexDb, RemoteNodeDb, _flag, plex_identity
+from ..loudness.guard import TRUST_S, LoudnessPlexDb, RemoteNodeDb, flag, plex_identity
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,
@@ -191,7 +191,7 @@ class RemoteVoiceDb(RemoteNodeDb):
             raw = result["parts"]
             if not isinstance(raw, list):
                 raise ValueError("parts must be a list")
-            return [part_from_json(part) for part in raw], _flag(result, "in_plex", UNREADABLE)
+            return [part_from_json(part) for part in raw], flag(result, "in_plex", UNREADABLE)
         except (KeyError, ValueError) as exc:
             raise PublishError(UNREADABLE, state=Capability.AGENT_UNAVAILABLE) from exc
 
@@ -225,7 +225,7 @@ class RemoteVoiceDb(RemoteNodeDb):
         result = self._write_in_slices(
             "write", body, deadline=deadline, source=source, cancel_check=cancel_check, cancelled=CANCELLED
         )
-        written = _flag(result, "written", UNREADABLE)
+        written = flag(result, "written", UNREADABLE)
         unconfirmed = result.get("unconfirmed")
         if isinstance(unconfirmed, str):
             raise WrittenUnconfirmed(unconfirmed)

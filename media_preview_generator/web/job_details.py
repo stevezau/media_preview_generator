@@ -58,7 +58,7 @@ def job_file_paths(job: Job) -> list[str]:
     cfg = job.config or {}
     if not cfg.get("file_paths_ref"):
         return list(cfg.get("file_paths") or [])
-    from ..loudness.inputs import read_file_paths
+    from ..audio_jobs.inputs import read_file_paths
     from .jobs import get_job_manager
 
     try:

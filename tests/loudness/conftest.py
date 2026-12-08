@@ -10,6 +10,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.loudness import job
@@ -178,16 +179,17 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     registry._servers = {cfg.id: SimpleNamespace(_connect=lambda: SimpleNamespace(query=env.query))}
     settings = SimpleNamespace(processing_paused=False, get=lambda key, default=None: env.settings.get(key, default))
     gate = JobGate()
-    for module in (job, shared_runner):
+    monkeypatch.setattr(job, "get_settings_manager", lambda: settings)
+    for module in (audio_runner, shared_runner):
         monkeypatch.setattr(module, "get_job_manager", lambda: manager)
         monkeypatch.setattr(module, "get_settings_manager", lambda: settings)
         monkeypatch.setattr(module, "get_job_gate", lambda: gate)
     monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
-    monkeypatch.setattr(job, "load_config", lambda: config)
-    monkeypatch.setattr(job, "_build_multi_server_registry", lambda: registry)
-    monkeypatch.setattr(job, "_ensure_gpu_cache", lambda: [])
-    monkeypatch.setattr(job, "_build_selected_gpus", lambda *args, **kwargs: [])
-    monkeypatch.setattr(job, "get_or_create_dispatcher", lambda *args: dispatcher)
+    monkeypatch.setattr(audio_runner, "load_config", lambda: config)
+    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: registry)
+    monkeypatch.setattr(audio_runner, "_ensure_gpu_cache", lambda: [])
+    monkeypatch.setattr(audio_runner, "_build_selected_gpus", lambda *args, **kwargs: [])
+    monkeypatch.setattr(audio_runner, "get_or_create_dispatcher", lambda *args: dispatcher)
     # Persist the real retry job, but advance its stored due time and run its runner explicitly in each test.
     monkeypatch.setattr(job, "start_loudness_job_async", lambda *args, **kwargs: None)
     monkeypatch.setattr(shared_db, "shm_lock_held_elsewhere", lambda *args, **kwargs: True)
@@ -202,4 +204,4 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture
 def crash_keeps_ledger(monkeypatch):
     """Tests that re-run a finished job to stand in for a crash: a real crash never reaches the ledger cleanup."""
-    monkeypatch.setattr(job, "delete_ledger", lambda *args: None)
+    monkeypatch.setattr(audio_runner, "delete_ledger", lambda *args: None)
