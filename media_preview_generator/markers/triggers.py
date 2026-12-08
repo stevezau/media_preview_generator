@@ -505,7 +505,7 @@ def submit_webhook_jobs(
 def _audio_kind(kind: str) -> SimpleNamespace:
     """What the loudness and voice activity follow-ups differ by: label, join lock, job factory and settings checks."""
     if kind == JOB_KIND_VOICE:
-        from ..loudness.job import WEBHOOK_JOIN_LOCK
+        from ..audio_jobs.runner import WEBHOOK_JOIN_LOCK
         from ..voice.job import create_voice_job
         from ..voice.settings import voice_enabled_anywhere, voice_matches
 
@@ -517,7 +517,8 @@ def _audio_kind(kind: str) -> SimpleNamespace:
             enabled_anywhere=voice_enabled_anywhere,
             matches=voice_matches,
         )
-    from ..loudness.job import WEBHOOK_JOIN_LOCK, create_loudness_job
+    from ..audio_jobs.runner import WEBHOOK_JOIN_LOCK
+    from ..loudness.job import create_loudness_job
     from ..loudness.settings import loudness_enabled_anywhere, loudness_matches
 
     return SimpleNamespace(
@@ -632,7 +633,7 @@ def _queue_audio_paths(
     Returns:
         The new or joined job's id as a list; empty when this preview's earlier follow-ups already list every file.
     """
-    from ..loudness.inputs import read_file_paths
+    from ..audio_jobs.inputs import read_file_paths
 
     if not preview_job_id:
         joined = _join_waiting_audio_job(jm, configs, paths, source, pin, spec)
@@ -680,7 +681,7 @@ def _join_waiting_audio_job(
 ) -> str | None:
     """Add a webhook's files to a waiting job of the kind from the same sender with the same pin.
 
-    Call under ``loudness.job.WEBHOOK_JOIN_LOCK``, which the runner holds to seal its files (voice jobs run on the
+    Call under ``audio_jobs.runner.WEBHOOK_JOIN_LOCK``, which the runner holds to seal its files (voice jobs run on the
     same runner).
 
     Returns:

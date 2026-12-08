@@ -1,6 +1,6 @@
 """The voice activity job kind: which files need it (check stage), analysing their audio (workers), and the job runner.
 
-It runs on the shared audio job runner of ``loudness.job`` (``AudioJobKind``), so it has the same dispatcher, worker
+It runs on the shared audio job runner of ``audio_jobs.runner`` (``AudioJobKind``), so it has the same dispatcher, worker
 pool, priorities, job gate, pause, cancel, resume ledger and retry chain as loudness. A file is checked against each
 Plex server with voice activity on for its library: a part Plex (or an earlier job) finished, with its mark and its
 blob, is skipped and never reaches a worker.
@@ -20,26 +20,23 @@ from typing import Any
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_VOICE, ItemOutcome, KindHandlers
-from ..library_health.failures import clear_failure, record_failure
-from ..library_health.models import Feature
-from ..loudness.job import (
+from ..audio_jobs.kind import (
     FAILED,
     FILE_NOT_FOUND,
     RECHECK_S,
     SOURCE_GONE,
     AudioJobKind,
     PlexAudioContext,
-    _not_on_disk,
-    _read_source,
-    _row,
-    _settle,
-    audio_handlers,
-    create_kind_job,
-    loudness_nice_level,
-    run_kind_job,
-    start_kind_job_async,
+    not_on_disk,
+    read_source,
+    server_row,
+    settle,
 )
+from ..audio_jobs.runner import audio_handlers, create_kind_job, run_kind_job, start_kind_job_async
+from ..job_kinds import JOB_KIND_VOICE, ItemOutcome, KindHandlers
+from ..library_health.failures import clear_failure, record_failure
+from ..library_health.models import Feature
+from ..loudness.job import loudness_nice_level
 from ..loudness.plex_db import SourceChangedError, SourceFingerprint
 from ..loudness.settings import library_chosen
 from ..markers.external_ids import is_extra
@@ -222,42 +219,42 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
         db, why = ctx.db(cfg)
         if why:
             status = WAITING if ctx._states.get(cfg.id, Capability.UNREACHABLE) is Capability.UNREACHABLE else FAILED
-            return _row(cfg, status, why), []
+            return server_row(cfg, status, why), []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
         deadline = time.monotonic() + BUSY_TIMEOUT_S
         parts, in_plex = read_voice_parts(db, plex_paths, deadline=deadline)
         if not in_plex:
             if is_extra(path):
-                return _row(cfg, SKIPPED, EXTRAS_NOT_ANALYSED), []
-            return _row(cfg, NOT_IN_LIBRARY, "Plex hasn't added this file yet"), []
+                return server_row(cfg, SKIPPED, EXTRAS_NOT_ANALYSED), []
+            return server_row(cfg, NOT_IN_LIBRARY, "Plex hasn't added this file yet"), []
         analysed = [part for part in parts if part.metadata_type in ANALYSED_TYPES]
         if not analysed:
             message = _NOT_ANALYSED_MESSAGES.get(parts[0].metadata_type, NOT_ANALYSED_FALLBACK)
-            return _row(cfg, SKIPPED, message), []
+            return server_row(cfg, SKIPPED, message), []
         with_audio = [part for part in analysed if part.tracks]
         if not with_audio:
-            return _row(cfg, UP_TO_DATE, NO_AUDIO), []
+            return server_row(cfg, UP_TO_DATE, NO_AUDIO), []
         with_blob = ctx.blob_ids(cfg)
         todo = [part for part in with_audio if _needs_work(ctx, part, with_blob)]
     except (DatabaseBusyError, SourceChangedError, OSError) as exc:
-        return _row(cfg, WAITING, str(exc)), []
+        return server_row(cfg, WAITING, str(exc)), []
     except PublishError as exc:
         status = WAITING if exc.state is Capability.UNREACHABLE else FAILED
-        return _row(cfg, status, f"Couldn't read the file's voice activity in Plex: {exc}"), []
+        return server_row(cfg, status, f"Couldn't read the file's voice activity in Plex: {exc}"), []
     if any(not part.duration_ms for part in todo):
-        return _row(cfg, WAITING, "Plex hasn't read the file's length yet"), []
+        return server_row(cfg, WAITING, "Plex hasn't read the file's length yet"), []
     return None, todo
 
 
 def check_item(item: ProcessableItem, *, ctx: VoiceContext) -> ItemOutcome | None:
     """Check stage: settle a file with nothing to analyse; None sends it to a worker."""
     path = item.canonical_path
-    if _read_source(path) is None:
+    if read_source(path) is None:
         if os.path.normpath(path) in ctx.deleted_paths:
             deleted = "Skipped: import webhook confirmed this absent source was deleted"
             write_line(titled(display_name(path), deleted))
             return ItemOutcome(SOURCE_GONE, deleted)
-        return _not_on_disk(path, ctx)
+        return not_on_disk(path, ctx)
     servers = owners(path, ctx.registry, ctx.server_id)
     if not servers:
         return ItemOutcome(NO_OWNERS, "No Plex server has voice activity on for its library")
@@ -271,8 +268,8 @@ def check_item(item: ProcessableItem, *, ctx: VoiceContext) -> ItemOutcome | Non
         elif todo:
             return None
         else:
-            rows.append(_row(cfg, UP_TO_DATE))
-    return _settle(rows, VOICE_KIND)
+            rows.append(server_row(cfg, UP_TO_DATE))
+    return settle(rows, VOICE_KIND)
 
 
 class _FileRun:
@@ -426,7 +423,7 @@ class _FileRun:
         try:
             source = self.verified_source(todo)
         except (DatabaseBusyError, SourceChangedError, OSError) as exc:
-            return _row(cfg, WAITING, str(exc)), False
+            return server_row(cfg, WAITING, str(exc)), False
         errors: list[str] = []
         waiting: list[str] = []
         unanalysable = False
@@ -485,16 +482,18 @@ class _FileRun:
             except PublishError as exc:
                 (waiting if exc.state is Capability.UNREACHABLE else errors).append(str(exc))
         if errors:
-            return _row(
+            return server_row(
                 cfg, FAILED, "; ".join([*errors, *waiting]), retryable=bool(waiting)
             ), unanalysable and not waiting
         if waiting:
-            return _row(cfg, WAITING, "; ".join(waiting)), False
+            return server_row(cfg, WAITING, "; ".join(waiting)), False
         if wrote:
             self.say(f"[{cfg.name}] Wrote voice activity")
-            return _row(cfg, WRITTEN, "Voice activity written" + (f" for {wrote} parts" if wrote > 1 else "")), False
+            return server_row(
+                cfg, WRITTEN, "Voice activity written" + (f" for {wrote} parts" if wrote > 1 else "")
+            ), False
         self.say(f"[{cfg.name}] Voice activity was already in Plex")
-        return _row(cfg, UP_TO_DATE, "Voice activity was already in Plex"), False
+        return server_row(cfg, UP_TO_DATE, "Voice activity was already in Plex"), False
 
 
 def _describe(track: AudioTrack) -> str:
@@ -530,7 +529,7 @@ def process_item(
         rows.append(row)
     if not rows:
         return ItemOutcome(NO_OWNERS, "No Plex server has voice activity on for its library")
-    outcome = _settle(rows, VOICE_KIND)
+    outcome = settle(rows, VOICE_KIND)
     if outcome.outcome_key == FAILED and unanalysable:
         record_failure((Feature.VOICE,), path, outcome.message)
     elif outcome.outcome_key in (WRITTEN, UP_TO_DATE):

@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.jobs.checkpoints import item_descriptor, write_checkpoint
 from media_preview_generator.loudness import job, resume
@@ -380,7 +381,7 @@ def test_global_pause_between_native_resume_checks_waits_for_resume_or_cancel(
     parent.status = JobStatus.PENDING
     parent.completed_at = None
     settings = job.get_settings_manager()
-    gate = job.get_job_gate()
+    gate = audio_runner.get_job_gate()
     checked = []
     paused = threading.Event()
     original = job.check_item

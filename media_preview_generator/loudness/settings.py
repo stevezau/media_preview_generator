@@ -31,7 +31,7 @@ class ServerLoudnessSettings:
     library_ids: tuple[str, ...] | None
 
 
-def _validate_block(
+def validate_block(
     raw: object, server_type: str, *, key: str, feature: str, library_kinds: dict[str, str | None] | None = None
 ) -> tuple[dict | None, str]:
     """Validate and normalise one per-server ``{enabled, library_ids}`` block (loudness and voice share it).
@@ -88,7 +88,7 @@ def validate_server_loudness(
     Returns:
         ``(block, "")`` on success, ``(None, message)`` on error.
     """
-    return _validate_block(raw, server_type, key="loudness", feature="Loudness analysis", library_kinds=library_kinds)
+    return validate_block(raw, server_type, key="loudness", feature="Loudness analysis", library_kinds=library_kinds)
 
 
 def load_server_loudness(cfg: ServerConfig) -> ServerLoudnessSettings:

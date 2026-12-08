@@ -14,6 +14,7 @@ import pytest
 from playwright.sync_api import Page, expect
 from werkzeug.serving import make_server
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
 from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.app import socketio
@@ -33,7 +34,7 @@ def test_real_worker_paths_drive_live_inspector(
     env = lifecycle
     env.api_ready = True
     paths = [env.add_file("first.mkv"), env.add_file("second.mkv")]
-    registry = job._build_multi_server_registry()
+    registry = audio_runner._build_multi_server_registry()
     cfg = registry.get_config("plex")
     cfg.path_mappings = [
         {"remote_prefix": str(env.media), "local_prefix": str(env.media), "webhook_prefixes": ["/sender"]}

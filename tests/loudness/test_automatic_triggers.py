@@ -2,9 +2,10 @@
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
+from media_preview_generator.audio_jobs.inputs import read_file_paths
 from media_preview_generator.jobs import orchestrator
 from media_preview_generator.loudness import job
-from media_preview_generator.loudness.inputs import read_file_paths
 from media_preview_generator.markers import triggers
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
@@ -15,7 +16,7 @@ from media_preview_generator.web import jobs
 def automatic(tmp_path, monkeypatch):
     manager = jobs.JobManager(config_dir=str(tmp_path))
     monkeypatch.setattr(triggers, "get_job_manager", lambda: manager)
-    monkeypatch.setattr(job, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: manager)
     monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda *_: None)
     cfg = ServerConfig(
@@ -107,7 +108,7 @@ def test_repeated_preview_dispatch_deduplicates_persisted_followups(automatic, m
     elif state == "cancelled":
         manager.cancel_job(first.id)
     reloaded = jobs.JobManager(config_dir=str(tmp_path))
-    for module in [triggers, job, jobs]:
+    for module in [triggers, audio_runner, jobs]:
         monkeypatch.setattr(module, "get_job_manager", lambda: reloaded)
     assert orchestrator._queue_loudness_follow_up(preview.id, items, "plex") == []
     assert [entry.id for entry in _loudness(reloaded)] == [first.id]
@@ -163,7 +164,7 @@ def test_large_enumeration_uses_one_persisted_job(automatic, monkeypatch, tmp_pa
     assert follow_up.library_name == "Plex loudness · Movies"
 
     reloaded = jobs.JobManager(config_dir=str(tmp_path))
-    for module in [triggers, job, jobs]:
+    for module in [triggers, audio_runner, jobs]:
         monkeypatch.setattr(module, "get_job_manager", lambda: reloaded)
     orchestrator._queue_loudness_follow_up(preview.id, items, "plex")
 
