@@ -730,7 +730,7 @@ class JobStorage:
         """Read each job's creation time without loading its full config.
 
         ``created_at`` never changes after a job is created. The loudness job
-        (``loudness/job.py``) needs only these times to decide which missing
+        (``audio_jobs/deleted_sources.py``) needs only these times to decide which missing
         sources are confirmed deletions, so reading ``id, created_at`` straight
         from storage avoids deserialising every job's config. On a read error
         this returns ``{}`` so missing evidence never becomes a confirmed deletion.
