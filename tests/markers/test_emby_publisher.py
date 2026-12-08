@@ -265,12 +265,25 @@ class TestCapability:
         report = emby.publisher.capability()
         assert report.state is state
         if state is Capability.READY:
-            assert report.details == {"plugin_version": "1.0.0.0", "can_show": ["intro", "credits"]}
+            assert report.details == {
+                "plugin_version": "1.0.0.0",
+                "can_show": ["intro", "credits"],
+                "credits_end": False,
+            }
         if state is Capability.NEEDS_PLUGIN:
             assert report.message == "Install the Media Preview Bridge for Emby plugin"
             assert report.details == {"catalog_listed": False}
         if state is Capability.PLUGIN_OUTDATED:
             assert report.details == {"plugin_version": "0.9"}
+
+    def test_ready_reports_credits_end_when_the_plugin_has_it(self, emby):
+        emby.server.get_bridge_info.return_value = {
+            "installed": True,
+            "version": "1.1.0.0",
+            "features": ["markers", "credits_end"],
+        }
+        report = emby.publisher.capability()
+        assert report.state is Capability.READY and report.details["credits_end"] is True
 
     def test_switched_off_is_disabled_without_asking_emby(self):
         server = create_autospec(EmbyServer, instance=True)

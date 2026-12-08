@@ -403,6 +403,7 @@ class TestEndPicture:
             (end_picture.GpuAttemptFailedError("GPU timed out"), [("gpu_error", NODE_ID, "cuda:0")]),
             (frames.DecodeCancelledError("cancelled"), []),
             (frames.NoDecoderError("no decoder"), []),
+            (frames.DamagedVideoError("damaged"), []),
         ],
     )
     def test_errors_come_back_as_the_same_class(self, media, monkeypatch, error, reported):

@@ -173,6 +173,11 @@ class NoDecoderError(FrameDecodeError):
     it is the file's failure on a GPU worker too and is never rerun on the CPU, as in previews."""
 
 
+class DamagedVideoError(NoDecoderError):
+    """The video is corrupt in the stretch read: every device splits the same bytes, so it is the file's failure on a
+    GPU worker too and is never rerun on the CPU, like :class:`NoDecoderError`."""
+
+
 class DecodeTimeoutError(FrameDecodeError):
     """The decode ran past its time limit (on the GPU or the CPU: never a reason to rerun on the CPU)."""
 
@@ -727,6 +732,7 @@ def run_decode(
         DecodeCancelledError: Cancelled (ffmpeg is killed).
         GpuReadNothingError: The GPU decode exited cleanly without a frame.
         NoDecoderError: ffmpeg has no decoder for the file's video, on the GPU or the CPU.
+        DamagedVideoError: The video is corrupt in the stretch read, on the GPU or the CPU.
         GpuDecodeError: The GPU decode exited non-zero, or was stopped at the decoder's verdict that the GPU can't
             decode the file (before any frame; a CPU decode is never stopped), or at a first frame the GPU decoded
             wrong (``_gpu_misdecoded``: a codec it lacks, as previews call it).
@@ -894,10 +900,18 @@ def run_decode(
     if returncode != 0:
         lines = [line for line in stderr.decode("utf-8", "replace").splitlines() if not SAYS_NOTHING_RE.search(line)]
         logger.debug("ffmpeg exited {} decoding {}; its last lines: {}", returncode, name, "\n".join(lines[-8:]))
-        from ...processing.generator import NO_DECODER_SUMMARY, hwaccel_in, video_has_no_decoder
+        from ...processing.generator import (
+            DAMAGED_VIDEO_SUMMARY,
+            NO_DECODER_SUMMARY,
+            hwaccel_in,
+            video_has_no_decoder,
+            video_is_damaged,
+        )
 
         if video_has_no_decoder(lines):
             raise NoDecoderError(NO_DECODER_SUMMARY)
+        if video_is_damaged(returncode, lines):
+            raise DamagedVideoError(DAMAGED_VIDEO_SUMMARY)
         if hw_active:
             said = [line.strip()[:STDERR_LINE_CHARS] for line in lines if not _CLOSING_LINE_RE.search(line)]
             hwaccel = hwaccel_in(command)

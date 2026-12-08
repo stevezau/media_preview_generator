@@ -312,6 +312,7 @@ class TestEndPicture:
             (end_picture.GpuAttemptFailedError("GPU timed out"), protocol.KIND_GPU_FAILED),
             (frames.DecodeTimeoutError("CPU timed out"), protocol.KIND_FAILED),
             (frames.NoDecoderError("no decoder"), protocol.KIND_FAILED),
+            (frames.DamagedVideoError("damaged"), protocol.KIND_FAILED),
         ],
     )
     def test_decode_errors_keep_their_class(self, ctx, monkeypatch, error, kind):

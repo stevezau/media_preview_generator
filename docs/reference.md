@@ -809,7 +809,7 @@ cap and the position windows that catch a wrong source don't apply.
 | `servers[].result` | `written`, `unchanged`, `waiting`, `failed`, `not_enabled` (Intro & Credits is off there) or `nothing_to_publish`. |
 | `servers[].message` | The wording a job's row carries. |
 | `can_show`, `cant_show` | What that server type can display, and the saved types it can't (Plex and Emby take no recap or preview). |
-| `notes` | Per-field notes. On Emby, an edited credits end is published start-only, and the note says so. |
+| `notes` | Per-field notes. On Emby before 4.11.0.14, an edited credits end is published start-only, and the note says so. |
 | `replaced_own` | Types whose own markers that server lost to your lock although it is set to keep its own (`keep_plex` or `keep_emby`). |
 | `queued_job_id` | The follow-up job's id, or `null` when every server took the save. |
 
