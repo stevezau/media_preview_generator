@@ -105,7 +105,7 @@ def test_policy_allows_only_selected_job_kinds():
         {"count": 0},
         {"count": 65},
         {"job_types": []},
-        {"job_types": ["chapters"]},
+        {"job_types": [None]},
         {"enabled": "false"},
         {"availability": window([], "01:00", "02:00")},
         {"availability": window([0], "01:00", "01:00")},
@@ -373,7 +373,7 @@ def test_a_group_holds_any_number_of_devices():
         ([member(count=65)], "Off-hours (CPU): worker count must be between 1 and 64; remove the device to use zero"),
         ([member(count=True)], "worker count must be between 1 and 64"),
         ([member(job_types=[])], "Off-hours (CPU): select at least one supported job type"),
-        ([member(job_types=["chapters"])], "select at least one supported job type"),
+        ([member(job_types=[3])], "select at least one supported job type"),
         (
             [member("g", "gpu", "cuda:0", 1, ["previews", "loudness"])],
             "Off-hours (cuda:0): loudness analysis on Plex needs CPU workers",
@@ -385,6 +385,26 @@ def test_bad_member_shapes_are_refused_with_exact_messages(members, message):
     with pytest.raises(ValueError) as caught:
         validate_worker_groups([new_group(members=members)])
     assert message in str(caught.value)
+
+
+def test_job_types_a_newer_version_saved_are_ignored_so_a_rollback_still_loads():
+    groups = validate_worker_groups(
+        [
+            new_group(
+                members=[member("a", job_types=["loudness", "lyrics"]), member("b", "gpu", "cuda:0", 1, ["lyrics"])]
+            )
+        ]
+    )
+    a, b = groups[0]["members"]
+    assert a["job_types"] == ["loudness"]
+    assert b["job_types"] == []
+    assert not any(supports_job(policy, "lyrics") for policy in member_policies(groups))
+    assert [p["member_id"] for p in member_policies(groups) if supports_job(p, "loudness")] == ["a"]
+
+
+def test_an_edit_with_a_job_type_this_version_doesnt_know_is_refused():
+    with pytest.raises(ValueError, match="select at least one supported job type"):
+        validate_worker_groups([new_group(members=[member(job_types=["loudness", "previewz"])])], strict_job_types=True)
 
 
 def test_group_without_members_or_resource_is_refused():

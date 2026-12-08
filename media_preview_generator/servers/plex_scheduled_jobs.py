@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
-from .base import NATIVE_MODES, ServerConfig
+from .base import NATIVE_MODES, Library, ServerConfig
 
 if TYPE_CHECKING:
     from .plex import PlexServer
@@ -106,6 +106,38 @@ def read_library_prefs(server: PlexServer, sections: list[Any] | None = None) ->
                 switches[setting.id] = value
         libraries[str(section.key)] = switches
     return libraries
+
+
+def plex_library_state(
+    server: Any, selected: list[Library], library_pref: str, music_counts: bool = True
+) -> tuple[list[Library], bool | None]:
+    """The selected libraries Plex's own job is still on for, and whether Plex has other libraries.
+
+    Other libraries are music (when ``music_counts``), or movie and TV libraries this app doesn't use; photo
+    libraries don't count. ``library_pref`` is the per-library switch to read.
+    A library whose switch can't be read counts as still on. The flag is None when Plex's library list can't be read.
+    """
+    from ..plex_client import retry_plex_call
+
+    try:
+        sections = retry_plex_call(server._connect().library.sections, max_retries=0)
+    except Exception as exc:
+        logger.debug("Plex library list unavailable for {} ({})", server.id, type(exc).__name__)
+        return list(selected), None
+    selected_ids = {lib.id for lib in selected}
+    has_other = any(
+        (music_counts and section_type == "artist")
+        or (section_type in ("movie", "show") and str(section.key) not in selected_ids)
+        for section in sections
+        for section_type in [str(getattr(section, "type", "") or "")]
+    )
+    try:
+        switches = read_library_prefs(server, sections)
+    except Exception as exc:
+        logger.debug("Plex library switches unavailable for {} ({})", server.id, type(exc).__name__)
+        switches = {}
+    still_on = [lib for lib in selected if switches.get(lib.id, {}).get(library_pref) is not False]
+    return still_on, has_other
 
 
 def read_settings(server: PlexServer, *, fresh: bool = False) -> PlexJobSettings | None:

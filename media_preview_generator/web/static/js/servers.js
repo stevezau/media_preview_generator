@@ -3273,6 +3273,18 @@
                 });
                 return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
             }
+            case 'set_plex_voice_never': {
+                // Plex's server-wide voice activity detection to Never.
+                const r = await api('POST', `/api/servers/${encoded}/plex-voice-activity`, {});
+                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
+            }
+            case 'set_plex_voice_library_off': {
+                // Plex's per-library voice activity off in this app's libraries only.
+                const r = await api('POST', `/api/servers/${encoded}/plex-voice-library-activity`, {
+                    library_ids: Array.isArray(args.library_ids) ? args.library_ids : [],
+                });
+                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
+            }
             case 'set_plex_jobs_for_previews': {
                 // Plex's scheduled jobs to the values that let new previews show without waiting for its window.
                 const r = await api('POST', `/api/servers/${encoded}/plex-scheduled-jobs`, {});

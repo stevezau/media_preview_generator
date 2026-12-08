@@ -284,6 +284,7 @@ def _clean_member(
     seen_devices: set[str],
     legacy: bool,
     nodes: Mapping[str, str] | None = None,
+    strict_job_types: bool = False,
 ) -> dict:
     if not isinstance(raw, dict):
         raise ValueError(f"{name}: each device must be an object")
@@ -313,9 +314,14 @@ def _clean_member(
     limit = MAX_CPU_WORKERS if resource == "cpu" else MAX_GPU_WORKERS
     if type(count) is not int or not 1 <= count <= limit:
         raise ValueError(f"{name} ({label}): worker count must be between 1 and {limit}; remove the device to use zero")
-    kinds = raw.get("job_types")
-    if not isinstance(kinds, list) or not kinds or any(k not in JOB_KINDS for k in kinds):
+    raw_kinds = raw.get("job_types")
+    if not isinstance(raw_kinds, list) or not raw_kinds or not all(isinstance(k, str) for k in raw_kinds):
         raise ValueError(f"{name} ({label}): select at least one supported job type")
+    if strict_job_types and any(k not in JOB_KINDS for k in raw_kinds):
+        raise ValueError(f"{name} ({label}): select at least one supported job type")
+    # Stored settings may hold job types a newer version saved (a rollback). Ignore them, so the rest of the settings
+    # still load; a device with only unknown types keeps its place but takes no jobs.
+    kinds = [k for k in raw_kinds if k in JOB_KINDS]
     if resource == "gpu" and JOB_KIND_LOUDNESS in kinds:
         raise ValueError(f"{name} ({label}): loudness analysis on Plex needs CPU workers")
     if resource == "gpu" and JOB_KIND_VOICE in kinds:
@@ -352,19 +358,24 @@ def _reject_conflicting_flat_fields(raw: dict, members: list, name: str) -> None
             raise ValueError(f"{name}: edit members[0] instead of the group's top-level {key}")
 
 
-def _clean_members(raw: dict, name: str, nodes: Mapping[str, str] | None) -> list[dict]:
+def _clean_members(raw: dict, name: str, nodes: Mapping[str, str] | None, strict_job_types: bool) -> list[dict]:
     if "members" not in raw:
         # Legacy flat group: the group's own device fields are its single member.
         if "resource" not in raw:
             raise ValueError(f"{name}: add at least one device")
-        return [_clean_member(raw, name, set(), set(), legacy=True, nodes=nodes)]
+        return [_clean_member(raw, name, set(), set(), legacy=True, nodes=nodes, strict_job_types=strict_job_types)]
     members = raw["members"]
     if not isinstance(members, list) or not members:
         raise ValueError(f"{name}: add at least one device")
     _reject_conflicting_flat_fields(raw, members, name)
     seen_ids: set[str] = set()
     seen_devices: set[str] = set()
-    return [_clean_member(member, name, seen_ids, seen_devices, legacy=False, nodes=nodes) for member in members]
+    return [
+        _clean_member(
+            member, name, seen_ids, seen_devices, legacy=False, nodes=nodes, strict_job_types=strict_job_types
+        )
+        for member in members
+    ]
 
 
 def _clean_availability(raw: dict, name: str) -> dict:
@@ -390,7 +401,9 @@ def _clean_availability(raw: dict, name: str) -> dict:
     return {"mode": availability["mode"], "windows": clean_windows}
 
 
-def validate_worker_groups(value: object, *, nodes: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+def validate_worker_groups(
+    value: object, *, nodes: Mapping[str, str] | None = None, strict_job_types: bool = False
+) -> list[dict[str, Any]]:
     """Normalize worker groups, rejecting malformed or overcommitted policies.
 
     Accepts the member shape and the legacy flat shape (one device per group, converted to one member ``m1``).
@@ -401,6 +414,8 @@ def validate_worker_groups(value: object, *, nodes: Mapping[str, str] | None = N
         value: Complete proposed group list; an empty list intentionally disables capacity.
         nodes: Added nodes (id -> name) when saving an edit: a member on any other node is refused. ``None`` when
             reading saved settings, so a member whose node was removed stays visible (as "node removed").
+        strict_job_types: Refuse job types this version doesn't know (saving an edit). Off when reading saved
+            settings, which a newer version may have written: unknown types are then ignored.
 
     Returns:
         An independent normalized list in the member shape, safe to persist.
@@ -425,7 +440,7 @@ def validate_worker_groups(value: object, *, nodes: Mapping[str, str] | None = N
         enabled = raw.get("enabled", True)
         if not isinstance(enabled, bool):
             raise ValueError(f"{name}: enabled must be true or false")
-        members = _clean_members(raw, name, nodes)
+        members = _clean_members(raw, name, nodes, strict_job_types)
         groups.append(
             {
                 "id": group_id,

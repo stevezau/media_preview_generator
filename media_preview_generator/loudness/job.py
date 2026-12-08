@@ -978,8 +978,17 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     cfg = dict(job.config or {})
     chain_head = cfg.get("parent_job_id")
     jm.update_progress(job_id, current_files=[])
+    head_counts_kept = False
     if chain_head:
         jm.update_progress(chain_head, current_files=[])
+        head = jm.get_job(chain_head)
+        # A head that counted its own files keeps them: a retry's "1 of 1" would replace a library job's total. A head
+        # whose files all waited for a retry has no counts of its own, so it shows each retry's (marked, so the next
+        # retry doesn't mistake the last retry's counts for the head's own).
+        borrowed = bool(head and (head.config or {}).get("file_counts_from_retry"))
+        head_counts_kept = bool(head and getattr(head.progress, "total_items", 0)) and not borrowed
+        if chain_head and not head_counts_kept and not borrowed:
+            jm.merge_job_config(chain_head, {"file_counts_from_retry": True})
 
     def cancel_check() -> bool:
         parent = jm.get_job(chain_head) if chain_head else None
@@ -1003,9 +1012,12 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     def progress_callback(current, total, message, percent_override=None):
         percent = percent_override if percent_override is not None else (current / total * 100 if total else 0)
         jm.update_progress(job_id, percent=percent, processed_items=current, total_items=total, current_item=message)
-        if chain_head:
-            # The head keeps its own file counts: a retry's "1 of 1" would replace the whole job's.
+        if chain_head and head_counts_kept:
             jm.update_progress(chain_head, current_item=message)
+        elif chain_head:
+            jm.update_progress(
+                chain_head, percent=percent, processed_items=current, total_items=total, current_item=message
+            )
 
     def active_files_callback(path: str, started: bool) -> None:
         activity: dict[str, Any] = {"file_started" if started else "file_finished": path}
