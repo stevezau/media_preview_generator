@@ -63,3 +63,14 @@ def test_verified_model_is_written(tmp_path, monkeypatch):
     monkeypatch.setattr(fetch, "_download", lambda url: data)
     assert fetch.main(["--out", str(tmp_path)]) == 0
     assert (tmp_path / "silero_vad.onnx").read_bytes() == data
+
+
+def test_dockerignore_keeps_every_script_the_dockerfile_copies() -> None:
+    """A Dockerfile ``COPY scripts/...`` fails the build when .dockerignore excludes that script."""
+    root = Path(__file__).resolve().parent.parent
+    copied = set(re.findall(r"COPY\s+(scripts/\S+)", (root / "Dockerfile").read_text()))
+    kept = {
+        line[1:].strip() for line in (root / ".dockerignore").read_text().splitlines() if line.startswith("!scripts/")
+    }
+    assert copied, "expected the Dockerfile to copy at least one script"
+    assert copied <= kept, f"excluded by .dockerignore: {sorted(copied - kept)}"

@@ -67,3 +67,4 @@ jellyfin-plugin/
 tools/
 scripts/*
 !scripts/fetch_textdet_model.py
+!scripts/fetch_voice_model.py
