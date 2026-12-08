@@ -90,9 +90,11 @@ jobs:
           path: gate
           persist-credentials: false
       - name: Remove symlinks from the pull request checkout
-        run: |
-          set -euo pipefail
-          find pr -type l -print -delete | sed 's/^/::warning::symlink removed: /'
+        working-directory: pr
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" unlink-symlinks --base "$BASE" --head "$HEAD"
       - id: select
         working-directory: pr
         env:
@@ -160,9 +162,11 @@ jobs:
           persist-credentials: false
       - name: Remove symlinks from the pull request checkout
         if: steps.secret.outputs.present == 'true'
-        run: |
-          set -euo pipefail
-          find pr -type l -print -delete | sed 's/^/::warning::symlink removed: /'
+        working-directory: pr
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" unlink-symlinks --base "$BASE" --head "$HEAD"
       - name: Install the Claude Code CLI (no secret in this step)
         if: steps.secret.outputs.present == 'true'
         # The lockfile pins every package by integrity hash, and that hash is the defence: npm refuses a package

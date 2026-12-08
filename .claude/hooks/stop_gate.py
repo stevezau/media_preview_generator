@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -61,6 +62,7 @@ DOCS_PATHS = ("docs/", f"{PACKAGE}/web/templates/", f"{PACKAGE}/web/static/")
 # Cross-module duplication and key mismatches are what per-file reviewers miss; about 400 lines is where one
 # reviewer reading file by file stops seeing the whole change.
 ARCH_MAX_LINES = 400
+UNTRACKED_CHUNK = 1 << 16
 BUSY_WAIT_S = 240  # the test run gets what is left of PYTEST_TIMEOUT_S, so both fit the 600s hook timeout
 
 
@@ -193,20 +195,42 @@ def parse_numstat(listing: str) -> list[tuple[str, int, int]]:
     return changes
 
 
+def count_lines(path: Path) -> int:
+    """Lines in a regular file, read in chunks; 0 for a binary, a link, a device or anything unreadable."""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return 0
+        # O_NOFOLLOW and O_NONBLOCK: a link swapped in after the lstat can't be followed, and a FIFO can't block.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return 0
+    lines = 0
+    last = b"\n"
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            while chunk := handle.read(UNTRACKED_CHUNK):
+                if b"\0" in chunk:
+                    return 0
+                lines += chunk.count(b"\n")
+                last = chunk[-1:]
+    except OSError:
+        return 0
+    return lines + (last != b"\n")
+
+
 def untracked_changes(repo: Path) -> list[tuple[str, int, int]]:
-    """New files git doesn't track yet, as (path, line count, 0); the count is 0 for a binary or unreadable file."""
+    """New files git doesn't track yet, as (path, line count, 0).
+
+    Only a regular file under the package is read: line counts matter for the architecture threshold, which counts
+    package lines alone. Everything else counts 0, so a link to /dev/zero or a huge file elsewhere costs nothing.
+    """
     code, listing = run(["git", "ls-files", "--others", "--exclude-standard", "-z"], repo)
     if code != 0:
         return []
-    changes = []
-    for name in filter(None, listing.split("\0")):
-        path = repo / name
-        try:
-            data = path.read_bytes() if path.is_file() and not path.is_symlink() else b"\0"
-        except OSError:
-            data = b"\0"
-        changes.append((name, 0 if b"\0" in data else len(data.splitlines()), 0))
-    return changes
+    return [
+        (name, count_lines(repo / name) if name.startswith(f"{PACKAGE}/") else 0, 0)
+        for name in filter(None, listing.split("\0"))
+    ]
 
 
 def required_reviewers(repo: Path, base: str) -> list[str]:
@@ -214,7 +238,11 @@ def required_reviewers(repo: Path, base: str) -> list[str]:
     code, merge_base = run(["git", "merge-base", "HEAD", base], repo)
     if code != 0:
         return []
-    code, listing = run(["git", "diff", "--numstat", "-z", "--no-renames", merge_base.strip()], repo)
+    # Attributes come from the merge base: a branch that adds `*.py -diff` must not hide its own code (git 2.40+).
+    code, listing = run(
+        ["git", f"--attr-source={merge_base.strip()}", "diff", "--numstat", "-z", "--no-renames", merge_base.strip()],
+        repo,
+    )
     if code != 0:
         return []
     return reviewers_for([*parse_numstat(listing), *untracked_changes(repo)])

@@ -179,6 +179,110 @@ class TestSelect:
         ]
 
 
+class TestAttributesComeFromTheBase:
+    """A pull request's own .gitattributes can't hide its code from the gate or the reviewers."""
+
+    def hiding_change(self, repo: Path) -> tuple[str, str]:
+        return commit_files(repo, **{".gitattributes": "*.py -diff\n", f"{PKG}__config__big.py": "X = 1\n" * 500})
+
+    def test_the_line_count_and_the_reviewers_ignore_a_diff_attribute_the_pull_request_adds(
+        self, repo, tmp_path, capsys
+    ):
+        base, head = self.hiding_change(repo)
+
+        assert (f"{PKG}/config/big.py", 500, 0) in ai_review.changed_files(base, head)
+        picked = select(capsys, base, head, event_file(tmp_path))
+        assert picked["reviewers"] == ["code-review", "architecture-review"]
+
+    def test_the_patch_the_reviewers_read_has_the_lines(self, repo, tmp_path):
+        base, head = self.hiding_change(repo)
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
+        )
+
+        assert ai_review.prompt(args) == 0
+
+        patch = (out / "diff.patch").read_text()
+        assert "Binary files" not in patch
+        assert patch.count("+X = 1") == 500
+
+    def test_an_attribute_already_on_the_base_still_applies(self, repo):
+        (repo / ".gitattributes").write_text("*.py -diff\n")
+        git(repo, "add", ".gitattributes")
+        git(repo, "commit", "-qm", "base attributes")
+        base, head = commit_files(repo, **{f"{PKG}__config__big.py": "X = 1\n" * 500})
+
+        assert (f"{PKG}/config/big.py", 0, 0) in ai_review.changed_files(base, head)
+
+
+class TestUnlinkSymlinks:
+    """Every symlink in the checkout goes; only one the pull request adds or changes is a warning."""
+
+    def run_it(self, base: str, head: str, capsys) -> str:
+        args = ai_review.parser().parse_args(["unlink-symlinks", "--base", base, "--head", head])
+        assert ai_review.unlink_symlinks(args) == 0
+        return capsys.readouterr().out
+
+    def test_a_link_the_pull_request_adds_is_deleted_and_warned_about(self, repo, capsys):
+        base = git(repo, "rev-parse", "HEAD")
+        (repo / "planted").symlink_to("/etc/passwd")
+        git(repo, "add", "planted")
+        git(repo, "commit", "-qm", "link")
+
+        out = self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
+
+        assert not (repo / "planted").is_symlink()
+        assert out.splitlines() == ["::warning::symlink added or changed by the pull request, removed: planted"]
+
+    def test_a_link_the_base_already_has_is_deleted_without_a_warning(self, repo, capsys):
+        (repo / "skills").symlink_to("elsewhere")
+        git(repo, "add", "skills")
+        git(repo, "commit", "-qm", "tracked link")
+        base, head = commit_files(repo, other__file="x\n")
+
+        out = self.run_it(base, head, capsys)
+
+        assert not (repo / "skills").is_symlink()
+        assert out == ""
+
+    def test_a_link_to_a_directory_is_deleted_and_the_directory_kept(self, repo, tmp_path, capsys):
+        target = tmp_path / "target"
+        target.mkdir()
+        (target / "keep.txt").write_text("keep\n")
+        base = git(repo, "rev-parse", "HEAD")
+        (repo / "dirlink").symlink_to(target)
+        git(repo, "add", "dirlink")
+        git(repo, "commit", "-qm", "dir link")
+
+        self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
+
+        assert not (repo / "dirlink").is_symlink()
+        assert (target / "keep.txt").read_text() == "keep\n"
+
+    def test_a_link_changed_to_another_target_is_warned_about(self, repo, capsys):
+        (repo / "link").symlink_to("one")
+        git(repo, "add", "link")
+        git(repo, "commit", "-qm", "link")
+        base = git(repo, "rev-parse", "HEAD")
+        (repo / "link").unlink()
+        (repo / "link").symlink_to("two")
+        git(repo, "add", "link")
+        git(repo, "commit", "-qm", "retarget")
+
+        out = self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
+
+        assert "removed: link" in out
+
+    def test_a_regular_file_the_pull_request_adds_is_kept_and_silent(self, repo, capsys):
+        base, head = commit_files(repo, plain="x\n")
+
+        out = self.run_it(base, head, capsys)
+
+        assert (repo / "plain").read_text() == "x\n"
+        assert out == ""
+
+
 class TestNamesGitWouldQuote:
     def test_a_gate_file_and_code_with_non_ascii_names_are_found(self, repo, tmp_path, capsys):
         base, head = commit_files(repo, **{".github__workflows__ü.yml": "on: x\n", f"{PKG}__x_ü.py": "X = 1\n"})
@@ -496,7 +600,7 @@ class TestWorkflow:
             if "ai_review.py" in step.get("run", "")
         ]
 
-        assert len(calls) == 3
+        assert len(calls) == 5
         assert all(call.count("ai_review.py") == call.count(GATE_SCRIPT) for call in calls)
 
     @pytest.mark.parametrize(("job", "step_id"), [("select", "select"), ("review", "prompt")])
@@ -530,10 +634,11 @@ class TestWorkflow:
     def test_symlinks_are_deleted_before_any_step_that_holds_the_token(self, job):
         steps = steps_of(job)
         head = next(i for i, step in enumerate(steps) if checks_out_head(step))
-        removal = next(i for i, step in enumerate(steps) if "find pr -type l" in step.get("run", ""))
+        removal = next(i for i, step in enumerate(steps) if "unlink-symlinks" in step.get("run", ""))
         token = [i for i, step in enumerate(steps) if "CLAUDE_CODE_OAUTH_TOKEN" in step.get("env", {})]
 
-        assert "-delete" in steps[removal]["run"]
+        assert steps[removal]["working-directory"] == "pr"
+        assert GATE_SCRIPT in steps[removal]["run"]
         assert head < removal
         assert all(removal < i for i in token)
         # No step between the head checkout and the removal runs anything of the pull request's.

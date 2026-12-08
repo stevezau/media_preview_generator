@@ -1,6 +1,6 @@
 """The pull request review gate behind .github/workflows/ai-review.yml.
 
-Three steps. The workflow runs the copy from the pull request's base commit, as
+Four steps. The workflow runs the copy from the pull request's base commit, as
 `python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" <step> ...` with the pull request head checked out in the
 current directory (`pr/`),
 so the gate's code, agent prompts and path rules never come from the pull request being judged:
@@ -8,6 +8,8 @@ so the gate's code, agent prompts and path rules never come from the pull reques
 - `select`: which reviewers the pull request needs, and whether this run reviews, is overridden by the owner, or is
   blocked because a fork can't use the model. The path rules come from .claude/hooks/stop_gate.py, the same ones the
   local stop gate uses.
+- `unlink-symlinks`: deletes every symlink in the checkout and warns about the ones the pull request adds or
+  changes.
 - `prompt`: the prompt, the diff, the file list and the answer schema for one reviewer, written into a fresh
   directory outside the checkout.
 - `aggregate`: reads every reviewer's result and passes or fails the required check. It fails closed: a missing,
@@ -84,6 +86,15 @@ def git(*args: str) -> str:
     return done.stdout
 
 
+def diff(base: str, head: str, *options: str) -> str:
+    """`git diff base...head`, with .gitattributes read from `base`.
+
+    A pull request that adds `*.py -diff` would otherwise turn its own code into "Binary files differ" and a line
+    count of 0. `--attr-source` needs git 2.40; the runners and the Docker image have it.
+    """
+    return git(f"--attr-source={base}", "diff", *options, f"{base}...{head}")
+
+
 def stop_gate():
     """The stop gate module, so the path rules are never copied here."""
     sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
@@ -94,7 +105,7 @@ def stop_gate():
 
 def changed_files(base: str, head: str) -> list[tuple[str, int, int]]:
     """(path, lines added, lines deleted) for the pull request."""
-    return stop_gate().parse_numstat(git("diff", "--numstat", "-z", "--no-renames", f"{base}...{head}"))
+    return stop_gate().parse_numstat(diff(base, head, "--numstat", "-z", "--no-renames"))
 
 
 def is_gate_file(path: str) -> bool:
@@ -126,6 +137,26 @@ def select(args: argparse.Namespace) -> int:
     return 0
 
 
+def unlink_symlinks(args: argparse.Namespace) -> int:
+    """Delete every symlink under the current directory; warn only for one the pull request adds or changes.
+
+    The checkout is the pull request's own, and a tracked link could point the reviewer's Read tool at a file
+    outside it. Dev tracks a few harmless ones, so a warning for each would hide a planted one.
+    """
+    changed = git("diff", "--name-only", "--diff-filter=AMT", "-z", f"{args.base}...{args.head}")
+    touched = set(filter(None, changed.split("\0")))
+    for folder, names, files in os.walk("."):
+        for name in names + files:
+            path = os.path.join(folder, name)
+            if not os.path.islink(path):
+                continue
+            os.unlink(path)
+            relative = os.path.relpath(path)
+            if relative in touched:
+                print(f"::warning::symlink added or changed by the pull request, removed: {relative}")
+    return 0
+
+
 def write_new(path: Path, text: str) -> None:
     """Write a new file: refuses an existing one (O_EXCL) and never follows a symlink (O_NOFOLLOW)."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -153,7 +184,7 @@ def prompt(args: argparse.Namespace) -> int:
     out.mkdir()  # fails when it exists: the directory is fresh and ours
     preamble = PREAMBLE.format(pr=args.pr, base_ref=args.base_ref, base=args.base, head=args.head, out=args.out)
     write_new(out / "prompt.txt", preamble + body)
-    write_new(out / "diff.patch", git("diff", f"{args.base}...{args.head}"))
+    write_new(out / "diff.patch", diff(args.base, args.head))
     paths = [path for path, _, _ in changed_files(args.base, args.head)]
     write_new(out / "files.txt", "\n".join(paths) + "\n")
     write_new(out / "schema.json", json.dumps(SCHEMA))
@@ -309,6 +340,10 @@ def parser() -> argparse.ArgumentParser:
         two.add_argument(f"--{name}", required=True)
     two.add_argument("--base-ref", default="the base branch")
     two.set_defaults(run=prompt)
+    four = steps.add_parser("unlink-symlinks")
+    for name in ("base", "head"):
+        four.add_argument(f"--{name}", required=True)
+    four.set_defaults(run=unlink_symlinks)
     three = steps.add_parser("aggregate")
     for name in ("dir", "reviewers", "mode", "gate-files", "select-result", "head", "summary", "comment"):
         three.add_argument(f"--{name}", required=True)

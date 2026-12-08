@@ -553,12 +553,40 @@ class TestStopGateReviewers:
         assert blocked.returncode == 2
         assert "code-review" in blocked.stderr
 
-    def test_a_large_untracked_file_counts_its_lines_and_a_binary_one_counts_none(self, repo):
-        module = stop_gate_module()
-        (repo / "big.txt").write_text("x\n" * 5)
-        (repo / "img.bin").write_bytes(b"\0\1\2")
+    def test_a_diff_attribute_the_branch_adds_cannot_hide_its_code(self, repo, tmp_path):
+        self.commit(repo, ".gitattributes", "*.py -diff\n")
+        self.commit(repo, "media_preview_generator/config/big.py", "X = 1\n" * 500)
 
-        assert sorted(module.untracked_changes(repo)) == [("big.txt", 5, 0), ("img.bin", 0, 0)]
+        needed = stop_gate_module().required_reviewers(repo, "dev")
+
+        assert needed == ["code-review", "architecture-review"]
+
+    def test_an_untracked_package_file_counts_its_lines_and_a_binary_one_counts_none(self, repo):
+        module = stop_gate_module()
+        package = repo / "media_preview_generator"
+        package.mkdir()
+        (package / "big.py").write_text("x = 1\n" * 5)
+        (package / "no_newline.py").write_text("x = 1\ny = 2")
+        (package / "img.bin").write_bytes(b"\0\1\2")
+
+        assert sorted(module.untracked_changes(repo)) == [
+            ("media_preview_generator/big.py", 5, 0),
+            ("media_preview_generator/img.bin", 0, 0),
+            ("media_preview_generator/no_newline.py", 2, 0),
+        ]
+
+    def test_an_untracked_file_outside_the_package_is_not_read(self, repo):
+        (repo / "big.txt").write_text("x\n" * 5000)
+
+        assert stop_gate_module().untracked_changes(repo) == [("big.txt", 0, 0)]
+
+    def test_an_untracked_symlink_to_a_device_is_not_followed(self, repo):
+        package = repo / "media_preview_generator"
+        package.mkdir()
+        (package / "zero.py").symlink_to("/dev/zero")
+
+        # The old read_bytes() on this link never returned; a timeout here is the failure.
+        assert stop_gate_module().untracked_changes(repo) == [("media_preview_generator/zero.py", 0, 0)]
 
     def test_without_the_switch_nothing_is_required(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
