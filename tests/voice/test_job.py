@@ -19,7 +19,7 @@ from media_preview_generator.output.plex_hash import calculate_plex_hash
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.results_versions import registry
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
-from media_preview_generator.voice import analyze, job, written
+from media_preview_generator.voice import analyze, guard, job, plex_db, written
 from media_preview_generator.voice import blob as voice_blob
 from media_preview_generator.voice.plex_db import MARK_FIELD
 from tests.voice.conftest import SECONDS, execute, make_blob, query
@@ -156,8 +156,8 @@ def test_check_one_blob_query_for_many_files(env, monkeypatch):
     _mark(env.plex, {MARK_FIELD: "2"})
     _add_blob(env.plex)
     queries = []
-    real = job.blob_part_ids
-    monkeypatch.setattr(job, "blob_part_ids", lambda db, **kw: queries.append(1) or real(db, **kw))
+    real = guard.blob_part_ids
+    monkeypatch.setattr(guard, "blob_part_ids", lambda db, **kw: queries.append(1) or real(db, **kw))
     assert [env.check().outcome_key for _ in range(5)] == [job.UP_TO_DATE] * 5
     assert len(queries) == 1
     # A minute later the list is read again, so a blob another job wrote shows.
@@ -190,10 +190,35 @@ def test_extra_skipped(env, metadata_type):
     assert job.SKIPPED in job.OUTCOME_KEYS
 
 
-def test_no_audio_skipped(env):
+def test_no_audio_is_up_to_date_as_for_loudness(env):
     execute(env.plex.lib, "DELETE FROM media_streams WHERE stream_type_id = 2")
     outcome = env.check()
-    assert (outcome.outcome_key, outcome.message) == (job.SKIPPED, "No audio track")
+    assert (outcome.outcome_key, outcome.message) == (job.UP_TO_DATE, "No audio track")
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert env.analysed == []
+
+
+@pytest.mark.parametrize("with_blob", [False, True])
+def test_a_newer_mark_is_not_ours_to_touch(env, with_blob):
+    _mark(env.plex, {MARK_FIELD: "3"})
+    if with_blob:
+        _add_blob(env.plex)
+    before = env.blobs()
+    assert env.check().outcome_key == job.UP_TO_DATE
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert env.analysed == [] and env.blobs() == before
+
+
+def test_a_read_back_problem_still_records_the_write(env, monkeypatch):
+    monkeypatch.setattr(plex_db, "_read_back", lambda *a, **k: "Plex's database doesn't show the mark")
+    outcome = env.process()
+    assert outcome.outcome_key == job.FAILED and "doesn't show the mark" in outcome.message
+    [(part_id, blob)] = env.blobs()
+    assert written.read_records()[calculate_plex_hash(str(env.path))] == (
+        registry.VOICE_VERSION,
+        hashlib.sha256(blob).hexdigest(),
+    )
+    assert part_id == 1
 
 
 def test_null_duration_waiting(env):
@@ -244,7 +269,7 @@ def test_process_job_log_has_one_line_per_step(env):
     env.process()
     title = "Film (2020)"
     assert env.lines == [
-        f"{title} · Analyzing audio track 2 (ac3, en-US), the first track in Plex's default language",
+        f"{title} · Analyzing audio track 2 (ac3, en-US), the first track in the Plex owner's audio language",
         f"{title} · Analyzed 10 s of audio, 30% speech",
         f"{title} · [Plex plex1] Wrote voice activity",
     ]
@@ -363,7 +388,7 @@ def test_busy_db_waiting(env, monkeypatch):
     def busy(*args, **kwargs):
         raise DatabaseBusyError("Plex's database is busy", state=Capability.UNREACHABLE)
 
-    monkeypatch.setattr(job, "write_part", busy)
+    monkeypatch.setattr(guard, "write_part", busy)
     assert env.process().outcome_key == job.WAITING
 
 

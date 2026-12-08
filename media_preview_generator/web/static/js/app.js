@@ -1757,7 +1757,7 @@ const STATUS_META = {
     voice_no_owners:      { label: 'No server with Voice activity on', cls: 'bg-secondary', tip: 'No Plex server with Voice activity turned on has this file.' },
     voice_not_in_library: { label: 'Not in Plex yet', cls: 'bg-info text-dark', tip: 'Plex had not added this file when it was checked. The job status shows whether another attempt is scheduled.' },
     voice_waiting:        { label: 'Waiting for Plex', cls: 'bg-info text-dark', tip: 'Plex or the file wasn\'t available. The job status shows whether another attempt is scheduled.' },
-    voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analysed for voice activity.' },
+    voice_skipped:        { label: 'Skipped', cls: 'bg-secondary', tip: 'The file is a trailer or extra. Extras aren\'t analyzed for voice activity.' },
 };
 
 const JOB_KIND_INTRO_CREDITS = 'intro_credits';

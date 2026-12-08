@@ -923,14 +923,19 @@ def register_plex_db(
             elif operation == "blob_ids":
                 result["part_ids"] = sorted(voice_db.blob_part_ids(voice, deadline=deadline))
             else:
-                result["written"] = voice_db.write_part(
-                    voice,
-                    args["part_id"],
-                    args["blob"],
-                    deadline=deadline,
-                    expected=args["expected"],
-                    replace_own=args["replace_own"],
-                )
+                try:
+                    result["written"] = voice_db.write_part(
+                        voice,
+                        args["part_id"],
+                        args["blob"],
+                        deadline=deadline,
+                        expected=args["expected"],
+                        replace_own=args["replace_own"],
+                    )
+                except voice_db.WrittenUnconfirmed as exc:
+                    # Committed: the app records the write, then reports the read-back problem.
+                    result["written"] = True
+                    result["unconfirmed"] = str(exc)
                 logger.info(
                     "voice: part {}: {}", args["part_id"], "written" if result["written"] else "had voice activity"
                 )

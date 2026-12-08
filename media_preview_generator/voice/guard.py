@@ -25,12 +25,14 @@ from ..markers.publishers.plex_db import (
 from .plex_db import (
     LocalVoiceDb,
     VoicePart,
+    WrittenUnconfirmed,
     blob_part_ids,
     check_blobs_schema,
     check_schema,
     part_from_json,
     part_to_json,
     read_parts,
+    write_part,
 )
 
 if TYPE_CHECKING:
@@ -80,6 +82,9 @@ class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
         self._schema_proven_at = None
         check_schema(conn)
         self._schema_proven_at = time.monotonic()
+
+    def _prove_identity(self) -> None:
+        self._identity(trust_recent=False)
 
     @contextmanager
     def _blobs_database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
@@ -169,7 +174,8 @@ class RemoteVoiceDb(RemoteNodeDb):
     audio file, whose fingerprint is checked again just before each write is sent.
 
     A write can't be cancelled or see the audio file while the node waits for Plex's lock, so it is sent a slice of
-    ``WAIT_SLICE_S`` at a time (``_write_in_slices``).
+    ``WAIT_SLICE_S`` at a time (``_write_in_slices``). A slice that finds Plex's lock busy has changed neither
+    database (``plex_db.write_part`` takes the library lock first), so trying again is safe.
     """
 
     WHAT = "voice activity"
@@ -219,7 +225,11 @@ class RemoteVoiceDb(RemoteNodeDb):
         result = self._write_in_slices(
             "write", body, deadline=deadline, source=source, cancel_check=cancel_check, cancelled=CANCELLED
         )
-        return _flag(result, "written", UNREADABLE)
+        written = _flag(result, "written", UNREADABLE)
+        unconfirmed = result.get("unconfirmed")
+        if isinstance(unconfirmed, str):
+            raise WrittenUnconfirmed(unconfirmed)
+        return written
 
     def verify_parts(self, parts: Sequence[VoicePart]) -> None:
         """Require Plex's API to show voice activity on each part's media (see :meth:`GuardedVoiceDb.verify_parts`)."""
@@ -241,6 +251,40 @@ def read_voice_parts(
     if isinstance(db, RemoteVoiceDb):
         return db.read_parts(plex_paths, deadline=deadline)
     return read_parts(db, plex_paths, deadline=deadline)
+
+
+def write_voice_part(
+    db: GuardedVoiceDb | RemoteVoiceDb,
+    part_id: int,
+    blob: bytes,
+    *,
+    deadline: float,
+    expected: VoicePart,
+    source: SourceFingerprint | None = None,
+    cancel_check: Callable[[], bool] | None = None,
+    replace_own: str | None = None,
+) -> bool:
+    """``plex_db.write_part`` on a local database or through the node."""
+    if isinstance(db, RemoteVoiceDb):
+        return db.write_part(
+            part_id,
+            blob,
+            deadline=deadline,
+            expected=expected,
+            source=source,
+            cancel_check=cancel_check,
+            replace_own=replace_own,
+        )
+    return write_part(
+        db,
+        part_id,
+        blob,
+        deadline=deadline,
+        expected=expected,
+        source=source,
+        cancel_check=cancel_check,
+        replace_own=replace_own,
+    )
 
 
 def create_voice_db(

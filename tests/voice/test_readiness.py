@@ -90,6 +90,9 @@ def test_no_libraries():
     check = _check(section, "voice_libraries")
     assert (section["ok"], check["ok"]) == (False, False)
     assert "movie or TV" in check["reason"]
+    assert check["explanation"] == (
+        "<p>Choose at least one movie or TV library in the Voice column of the server's Libraries tab.</p>"
+    )
 
 
 def test_model_missing():

@@ -5,7 +5,7 @@
 
 A process of its own so ONNX Runtime never loads into the web app and a kill (cancel, timeout) takes ffmpeg with it.
 It writes ``progress <audio seconds>`` lines to stderr and, last, one JSON line to stdout:
-``{"bits": "0101...", "audio_s": 123.4}``. Exit 0 on success, 2 when ffmpeg failed, 3 when the model can't be used.
+``{"bits": "0101...", "audio_s": 123.4}``. Exit 0 on success, 2 when ffmpeg failed or the audio is much shorter than ``--seconds``, 3 when the model can't be used.
 """
 
 from __future__ import annotations
@@ -24,6 +24,9 @@ EXIT_FFMPEG = 2
 EXIT_MODEL = 3
 CHUNK_BYTES = 3 * 64 * 1024
 PROGRESS_EVERY_S = 10.0
+# The audio must cover this share of the length Plex lists, less a few seconds for containers that list a longer one.
+MIN_AUDIO_SHARE = 0.95
+MIN_AUDIO_SLACK_S = 2.0
 
 
 def _stream(args: argparse.Namespace, windows: detector.WindowProbabilities) -> tuple[float, int | None]:
@@ -104,6 +107,14 @@ def main(argv: list[str] | None = None) -> int:
     windows = detector.WindowProbabilities(session)
     audio_s, failed = _stream(args, windows)
     if failed is not None:
+        return EXIT_FFMPEG
+    # ffmpeg can decode a truncated file to its end with exit 0: a map of mostly silence would be written as done.
+    if audio_s < args.seconds * MIN_AUDIO_SHARE - MIN_AUDIO_SLACK_S:
+        print(
+            f"the audio has only {audio_s:.1f} s of the {args.seconds} s Plex lists; the file may be truncated",
+            file=sys.stderr,
+            flush=True,
+        )
         return EXIT_FFMPEG
     bits = detector.speech_seconds(detector.speech_segments(windows.probs().tolist()), args.seconds)
     print(json.dumps({"bits": "".join("1" if b else "0" for b in bits), "audio_s": audio_s}), flush=True)

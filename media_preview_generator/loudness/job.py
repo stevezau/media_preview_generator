@@ -134,7 +134,7 @@ class AudioJobKind:
         kind: The job kind (``job_kinds.JOB_KIND_*``).
         label: The title users read on the job and in its log ("Plex loudness").
         noun: The feature's name inside sentences ("loudness").
-        written, up_to_date, waiting, not_in_library, no_owners, skipped: The kind's outcome keys.
+        written, up_to_date, waiting, not_in_library, skipped: The kind's outcome keys.
         enabled: Whether the feature is on for a server.
         libraries: The libraries the feature goes to on a server.
         make_context: Builds the context every item of a job shares, from keyword arguments ``registry``, ``ffmpeg``,
@@ -153,7 +153,6 @@ class AudioJobKind:
     up_to_date: str
     waiting: str
     not_in_library: str
-    no_owners: str
     skipped: str
     enabled: Callable[[ServerConfig], bool]
     libraries: Callable[[ServerConfig], list]
@@ -555,7 +554,7 @@ def check_item(item: ProcessableItem, *, ctx: LoudnessContext) -> ItemOutcome | 
             return None
         else:
             rows.append(_row(cfg, UP_TO_DATE))
-    outcome = _settle(rows)
+    outcome = _settle(rows, LOUDNESS_KIND)
     if outcome.outcome_key == SKIPPED:
         write_line(f"{display_name(path)}: extras aren't analyzed for loudness")
     return outcome
@@ -851,7 +850,7 @@ def process_item(
             rows.append(_row(cfg, UP_TO_DATE, ", ".join(skipped)))
     if not rows:
         return ItemOutcome(NO_OWNERS, "No Plex server has loudness on for its library")
-    outcome = _settle(rows)
+    outcome = _settle(rows, LOUDNESS_KIND)
     if outcome.outcome_key == FAILED and unmeasurable:
         record_failure((Feature.LOUDNESS,), path, outcome.message)
     elif outcome.outcome_key in (WRITTEN, UP_TO_DATE):
@@ -866,11 +865,11 @@ def _cant_measure(exc: Exception) -> bool:
     )
 
 
-def _settle(rows: list[dict], spec: AudioJobKind | None = None) -> ItemOutcome:
+def _settle(rows: list[dict], spec: AudioJobKind) -> ItemOutcome:
     """The file's outcome from its per-server rows (``AudioJobKind.precedence``): a failure anywhere fails it, a server still to
     try again keeps it for the retry, else written beats up to date."""
     statuses = {r["status"] for r in rows}
-    key = next(k for k in (spec or LOUDNESS_KIND).precedence if k in statuses)
+    key = next(k for k in spec.precedence if k in statuses)
     # Two servers saying the same thing ("Extras aren't analysed for loudness") say it once.
     message = "; ".join(dict.fromkeys(r["message"] for r in rows if r["status"] == key and r["message"]))
     return ItemOutcome(key, message, publisher_rows=rows)
@@ -951,10 +950,6 @@ def run_kind_job(job_id: str, spec: AudioJobKind) -> None:
 def run_loudness_job(job_id: str) -> None:
     """Run or resume one loudness job."""
     run_kind_job(job_id, LOUDNESS_KIND)
-
-
-def _run_loudness_pass(job_id: str) -> bool | None:
-    return _run_kind_pass(job_id, LOUDNESS_KIND)
 
 
 def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
@@ -1594,11 +1589,8 @@ def _recount_chain(
     return outcome
 
 
-def _completion(
-    outcome: dict[str, int], warnings: list[str], spec: AudioJobKind | None = None
-) -> tuple[int, str | None]:
+def _completion(outcome: dict[str, int], warnings: list[str], spec: AudioJobKind) -> tuple[int, str | None]:
     """Count verified successes; waiting and missing results can never produce a green completion."""
-    spec = spec or LOUDNESS_KIND
     successes = outcome.get(spec.written, 0) + outcome.get(spec.up_to_date, 0)
     failed = outcome.get(FAILED, 0) + outcome.get(FILE_NOT_FOUND, 0)
     waiting = outcome.get(spec.waiting, 0) + outcome.get(spec.not_in_library, 0)
@@ -1618,7 +1610,7 @@ def _finish(
     *,
     retry_queued: bool = False,
     unretried: int = 0,
-    spec: AudioJobKind | None = None,
+    spec: AudioJobKind,
 ) -> None:
     """Settle one attempt, leaving a scheduled chain's lifecycle to the shared manager.
 
@@ -1626,7 +1618,6 @@ def _finish(
     a warning. A file that truly failed, or one nothing will retry (``unretried``: unresolved files not queued, such as
     a missing file when missing files aren't retried), fails it.
     """
-    spec = spec or LOUDNESS_KIND
     successes, reason = _completion(outcome, warnings, spec)
     unresolved = sum(outcome.get(key, 0) for key in (FAILED, FILE_NOT_FOUND, spec.waiting, spec.not_in_library))
     only_waiting = retry_queued and not outcome.get(FAILED, 0) and not unretried
@@ -1642,7 +1633,7 @@ def _finish_chain(
     *,
     attempt_id: str | None = None,
     completion_ledger: CompletionLedger | None = None,
-    spec: AudioJobKind | None = None,
+    spec: AudioJobKind,
 ) -> None:
     """Finish from all files, preserving earlier failures outside this retry attempt."""
     outcome = _recount_chain(jm, head_id, cfg, attempt_id, completion_ledger=completion_ledger)
@@ -1656,10 +1647,10 @@ def _queue_retry(
     paths: list[str],
     sender_paths: dict[str, str],
     previous: dict[str, dict] | None = None,
-    spec: AudioJobKind | None = None,
+    *,
+    spec: AudioJobKind,
 ) -> list[str]:
     """Queue a hidden attempt using the global policy and original sender paths, as other job kinds do."""
-    spec = spec or LOUDNESS_KIND
     try:
         count, delay_setting = retry_policy(get_settings_manager())
         attempt = int(cfg.get("retry_attempt") or 0) + 1
@@ -1711,7 +1702,6 @@ LOUDNESS_KIND = AudioJobKind(
     up_to_date=UP_TO_DATE,
     waiting=WAITING,
     not_in_library=NOT_IN_LIBRARY,
-    no_owners=NO_OWNERS,
     skipped=SKIPPED,
     enabled=lambda server: server.type is ServerType.PLEX and load_server_loudness(server).enabled,
     libraries=lambda server: loudness_libraries(server),

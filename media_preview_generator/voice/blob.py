@@ -7,6 +7,8 @@ import zlib
 from collections.abc import Sequence
 
 CHARS_PER_SECOND = 25
+# The longest speech map decoded (a week of video): a small blob can't expand past it.
+MAX_SECONDS = 7 * 24 * 3600
 BLOB_TYPE = 8
 LINKED_TYPE = "media_part"
 
@@ -28,12 +30,19 @@ def decode(data: bytes) -> list[bool]:
     """The per-second speech map in a blob.
 
     Raises:
-        ValueError: Not gzip, a length that isn't a whole number of seconds, or characters other than 0 and 1.
+        ValueError: Not gzip, longer than ``MAX_SECONDS``, a length that isn't a whole number of seconds, or
+            characters other than 0 and 1.
     """
+    limit = MAX_SECONDS * CHARS_PER_SECOND
+    inflater = zlib.decompressobj(wbits=31)
     try:
-        text = gzip.decompress(data)
-    except (OSError, EOFError, zlib.error) as exc:
+        text = inflater.decompress(data, limit + 1)
+        if not inflater.eof and not inflater.unconsumed_tail:
+            raise EOFError("the data ends early")
+    except (EOFError, zlib.error) as exc:
         raise ValueError(f"not a gzip blob: {exc}") from exc
+    if len(text) > limit:
+        raise ValueError(f"blob is longer than {MAX_SECONDS} s")
     if len(text) % CHARS_PER_SECOND:
         raise ValueError(f"blob length {len(text)} is not a multiple of {CHARS_PER_SECOND}")
     if text.translate(None, b"01"):

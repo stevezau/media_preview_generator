@@ -78,6 +78,25 @@ def test_ffmpeg_failure_is_voice_error(tmp_path, monkeypatch, capsys):
     assert out.out == ""
 
 
+@pytest.mark.parametrize(("audio_s", "expected_code"), [(10, helper.EXIT_FFMPEG), (92, helper.EXIT_FFMPEG), (93, 0)])
+def test_truncated_audio_is_an_ffmpeg_failure(tmp_path, monkeypatch, capsys, audio_s, expected_code):
+    # A file ffmpeg decodes to its end with exit 0 but far short of Plex's duration gets no map: 100 s is expected, so
+    # the limit is 100 * 0.95 - 2 = 93 s of audio.
+    data = _pcm(audio_s, 0)
+    ffmpeg = _fake_ffmpeg(tmp_path, f"sys.stdout.buffer.write({data!r})")
+    code, out = _run(monkeypatch, capsys, ffmpeg, 100, FakeSession(lambda w: 0.0))
+    assert code == expected_code
+    if expected_code:
+        assert out.out == ""
+        assert "only" in out.err and "100" in out.err
+
+
+def test_truncated_audio_fails_analyze_with_the_message(tmp_path, monkeypatch):
+    body = "print('the audio has only 10.0 s of 100 s', file=sys.stderr); sys.exit(2)"
+    with pytest.raises(analyze.VoiceError, match="only 10.0 s of 100 s"):
+        _run_fake(monkeypatch, tmp_path, body)
+
+
 def test_missing_model_message_names_env(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv(detector.MODEL_ENV, str(tmp_path / "nope.onnx"))
     monkeypatch.setattr(detector, "_sessions", {})

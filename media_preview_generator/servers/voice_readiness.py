@@ -100,7 +100,7 @@ def voice_readiness_section(
             "voice_libraries",
             "Libraries are chosen" if libraries else "No libraries are chosen",
             "The movie and TV libraries this app maps voice activity for.",
-            "<p>Choose at least one movie or TV library on the server's Voice tab.</p>",
+            "<p>Choose at least one movie or TV library in the Voice column of the server's Libraries tab.</p>",
             bool(libraries),
             "recommended",
             "Choose at least one movie or TV library for voice activity.",

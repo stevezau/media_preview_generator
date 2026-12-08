@@ -21,7 +21,7 @@ Plex only. Emby and Jellyfin have no voice activity or subtitle auto-sync.
 
 ## Running it
 
-Files in enabled libraries get a voice activity job from webhooks, scheduled preview scans and the Recently added scan. It starts as soon as a CPU worker is free, without waiting for the file's previews.
+Files in enabled libraries get a voice activity job from webhooks, scheduled preview scans and the Recently added scan. The job is queued when the webhook arrives or the scan lists the file, and starts once a CPU worker is free, without waiting for that file's previews. A webhook's job first waits for the webhook delay, so the server can add the file.
 
 - For a backfill, choose **Start new job** on the Dashboard, then **Plex voice activity**, for chosen libraries or all of them.
 - For specific files or folders, choose **Process a file or folder**, select **Plex voice activity**, and pick or paste the targets.
@@ -37,13 +37,13 @@ Voice activity jobs default to Low priority and use the shared priorities, job l
 
 ## Using it in Plex
 
-Auto-Sync Subtitles is a Plex Pass feature and works on external SRT subtitles. In Plex Web, pick an external subtitle for the video, then choose its auto-sync option. Plex then shifts the subtitle to match the speech and remembers the shift for that subtitle.
+Auto-Sync Subtitles is a Plex Pass feature and works on external SRT subtitles. Plex shifts the subtitle to match the speech and remembers the shift for that subtitle.
 
 When this app writes or replaces a file's voice activity, it clears the shifts Plex remembered for that file's subtitles, so Plex works them out again from the new data.
 
 ## Dolby tracks
 
-Plex decodes Dolby audio (AC3 5.1, EAC3, TrueHD) with its own decoder, so results for those tracks can differ from Plex's by a second here and there.
+Results on Dolby tracks can differ from Plex's on a few percent of seconds. Subtitle sync is as accurate as with Plex's own data.
 
 ## Which audio track
 

@@ -5,6 +5,10 @@ the part's ``pv:voiceActivityDetectionVersion`` mark. Plex caches the shift it c
 ``media_stream_settings``, so a written map also clears those cached shifts. This is the only module that writes any
 of the three. It reuses the Intro & Credits Plex database plumbing (``markers.publishers.plex_db``): this process's
 lock on each file, ``BEGIN IMMEDIATE`` with busy waits, and Plex's own extra_data encoding.
+
+A write takes the library's write lock first and holds it while the blob is swapped and committed in ``blobs.db``,
+then commits the library. The blob is waited for only briefly (``BLOB_LOCK_WAIT_S``), so Plex holding ``blobs.db``
+never keeps the library locked, and a busy file at either step leaves both databases as they were.
 """
 
 from __future__ import annotations
@@ -45,6 +49,8 @@ AUDIO = 2
 SUBTITLE = 3
 CANCELLED = "Voice activity cancelled before publication"
 NOT_ANALYSED = {10: "music has no subtitles", 12: "trailers and other extras aren't analyzed"}
+# How long a write waits for ``blobs.db``'s write lock while it holds the library's.
+BLOB_LOCK_WAIT_S = 2.0
 
 # The columns read or written, as in Plex Media Server 1.43.6.
 _REQUIRED_COLUMNS = {
@@ -67,6 +73,35 @@ class LocalVoiceDb(LocalPlexDb):
     """A Plex library database file with the blobs database beside it (``blobs``), both opened by this process."""
 
     blobs: LocalPlexDb
+
+    def _prove_identity(self) -> None:
+        """Prove the files are the connected Plex's before a write (a guarded database overrides this)."""
+
+    @contextmanager
+    def _write_connections(self, *, deadline: float) -> Iterator[tuple[sqlite3.Connection, sqlite3.Connection]]:
+        """Write connections to the library database and ``blobs.db`` at once, both files proven ready first.
+
+        The file checks run before either opens: their lock probe would drop the POSIX locks of a connection already
+        open on the same file.
+
+        Raises:
+            PublishError: A file isn't ready, or a database isn't in WAL mode.
+        """
+        self._prove_identity()
+        report = self.file_checks(deadline=deadline)
+        if not report.ready:
+            failure = DatabaseBusyError if report.details.get("db_busy") else PublishError
+            raise failure(report.message, state=report.state)
+        with (
+            LocalPlexDb._database(self, read_only=False, deadline=deadline) as library,
+            self.blobs._database(read_only=False, deadline=deadline) as blobs,
+        ):
+            for conn in (library, blobs):
+                if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
+                    raise PublishError(
+                        "Voice activity writes require Plex's live WAL database", state=Capability.NEEDS_LOCAL_DB
+                    )
+            yield library, blobs
 
     @contextmanager
     def _blobs_database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
@@ -176,6 +211,15 @@ def mark_done(mark: str | None) -> bool:
     if not re.fullmatch(r"[0-9]+", mark):
         raise PublishError(f"Plex's voice activity mark {mark!r} isn't a version number; leaving the part unchanged")
     return int(mark) >= int(MARK_VERSION)
+
+
+def mark_newer(mark: str | None) -> bool:
+    """Whether a part's mark is a version newer than ``MARK_VERSION``: Plex's own newer analysis, never touched.
+
+    Raises:
+        PublishError: The mark isn't a version number.
+    """
+    return mark_done(mark) and int(mark or 0) > int(MARK_VERSION)
 
 
 def _refusal(what: str) -> PublishError:
@@ -387,86 +431,129 @@ def _blob_row(conn: sqlite3.Connection, part_id: int) -> tuple | None:
     ).fetchone()
 
 
-def _swap_blob(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> tuple | None:
-    """Replace the part's blob row with ours; returns the row it replaced (None when there was none)."""
-    with db._blobs_database(read_only=False, deadline=deadline) as conn:
-        check_blobs_schema(conn)
-        db._begin_write(conn, deadline)
-        try:
-            previous = _blob_row(conn, part_id)
-            conn.execute(
-                "DELETE FROM blobs WHERE linked_type = ? AND linked_id = ? AND blob_type = ?",
-                (voice_blob.LINKED_TYPE, part_id, voice_blob.BLOB_TYPE),
-            )
-            conn.execute(
-                "INSERT INTO blobs (blob, linked_type, linked_id, linked_guid, created_at, blob_type) "
-                "VALUES (?, ?, ?, NULL, ?, ?)",
-                (blob, voice_blob.LINKED_TYPE, part_id, int(time.time()), voice_blob.BLOB_TYPE),
-            )
-            conn.execute("COMMIT")
-        except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
-            raise
+def _commit(library: sqlite3.Connection) -> None:
+    library.execute("COMMIT")
+
+
+def _swap_blob(blobs: sqlite3.Connection, db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> tuple | None:
+    """Replace the part's blob row with ours and commit; returns the row it replaced (None when there was none).
+
+    Raises:
+        DatabaseBusyError: Plex kept ``blobs.db``'s write lock past ``deadline``; nothing was changed.
+    """
+    db._begin_write(blobs, deadline)
+    try:
+        previous = _blob_row(blobs, part_id)
+        blobs.execute(
+            "DELETE FROM blobs WHERE linked_type = ? AND linked_id = ? AND blob_type = ?",
+            (voice_blob.LINKED_TYPE, part_id, voice_blob.BLOB_TYPE),
+        )
+        blobs.execute(
+            "INSERT INTO blobs (blob, linked_type, linked_id, linked_guid, created_at, blob_type) "
+            "VALUES (?, ?, ?, NULL, ?, ?)",
+            (blob, voice_blob.LINKED_TYPE, part_id, int(time.time()), voice_blob.BLOB_TYPE),
+        )
+        blobs.execute("COMMIT")
+    except BaseException:
+        if blobs.in_transaction:
+            blobs.execute("ROLLBACK")
+        raise
     return previous
 
 
-def _restore_blob(db: LocalVoiceDb, part_id: int, ours: bytes, previous: tuple | None, deadline: float) -> None:
-    """Put the replaced blob row back, or delete ours when there was none. A failure is logged, not raised: the
-    error that made the write fail is the one to report."""
-    wait = max(deadline, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
+def _restore_blob(
+    db: LocalVoiceDb, blobs: sqlite3.Connection, part_id: int, ours: bytes, previous: tuple | None
+) -> None:
+    """Put the replaced blob row back, or delete ours when there was none. Runs on the open ``blobs.db`` connection
+    with no new checks. A failure is logged, not raised: the error that made the write fail is the one to report."""
     try:
-        with db._blobs_database(read_only=False, deadline=wait) as conn:
-            db._begin_write(conn, wait)
-            try:
-                now = _blob_row(conn, part_id)
-                if now is not None and now[1] == ours:
-                    conn.execute("DELETE FROM blobs WHERE id = ?", (now[0],))
-                    if previous is not None:
-                        conn.execute(f"INSERT INTO blobs ({_BLOB_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)", previous)  # noqa: S608
-                conn.execute("COMMIT")
-            except BaseException:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
+        db._begin_write(blobs, time.monotonic() + WORKER_BUSY_TIMEOUT_S)
+        try:
+            now = _blob_row(blobs, part_id)
+            if now is not None and now[1] == ours:
+                blobs.execute("DELETE FROM blobs WHERE id = ?", (now[0],))
+                if previous is not None:
+                    blobs.execute(f"INSERT INTO blobs ({_BLOB_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)", previous)  # noqa: S608
+            blobs.execute("COMMIT")
+        except BaseException:
+            if blobs.in_transaction:
+                blobs.execute("ROLLBACK")
+            raise
     except Exception as exc:
         logger.error("Voice activity: couldn't put back Plex's earlier blob for part {}: {}", part_id, exc)
 
 
-def _mark_part(
+def _already_done(current: VoicePart, existing: tuple | None, replace_own: str | None) -> bool:
+    """Whether the part is done with a blob that isn't this app's to replace.
+
+    Raises:
+        PublishError: The mark is a newer version than this app writes (UNSUPPORTED_SCHEMA), or isn't a version.
+    """
+    if mark_newer(current.mark):
+        raise _refusal("its voice activity mark is a newer version than this app writes")
+    if mark_done(current.mark) and existing is not None:
+        return replace_own is None or hashlib.sha256(existing[1]).hexdigest() != replace_own
+    return False
+
+
+def _merged_extra_data(conn: sqlite3.Connection, part_id: int) -> str | None:
+    """The part's extra_data with the done mark and a zeroed error count; None when it is already so."""
+    before = conn.execute("SELECT extra_data FROM media_parts WHERE id = ?", (part_id,)).fetchone()[0]
+    fields, url_form = decode_extra_data(before)
+    if not mark_done(fields.get(MARK_FIELD)):
+        fields[MARK_FIELD] = MARK_VERSION
+    if ERROR_FIELD in fields:
+        fields[ERROR_FIELD] = "0"
+    after = encode_extra_data(fields, url_form=url_form)
+    return None if _same_extra_data(before, after) else after
+
+
+def _write_both(
     db: LocalVoiceDb,
+    library: sqlite3.Connection,
+    blobs: sqlite3.Connection,
     part_id: int,
+    blob: bytes,
     expected: VoicePart,
     *,
     deadline: float,
     source: SourceFingerprint | None,
     cancel_check: Callable[[], bool] | None,
-) -> None:
-    """The library transaction: identity check, the done mark, the error count and the cached shifts."""
-    with db._database(read_only=False, deadline=deadline) as conn:
-        check_schema(conn)
-        db._begin_write(conn, deadline)
+    replace_own: str | None,
+) -> bool:
+    """The library transaction, with the blob swapped in ``blobs.db`` before it commits. False when the part turned
+    out to be done already."""
+    check_schema(library)
+    check_blobs_schema(blobs)
+    db._begin_write(library, deadline)
+    try:
+        if source is not None:
+            source.verify()
+        current = _same_part(_read_part(library, part_id), expected)
+        if _already_done(current, _blob_row(blobs, part_id), replace_own):
+            library.execute("ROLLBACK")
+            return False
+        if cancel_check and cancel_check():
+            raise PublishError(CANCELLED)
+        after = _merged_extra_data(library, part_id)
+        if after is not None:
+            library.execute("UPDATE media_parts SET extra_data = ? WHERE id = ?", (after, part_id))
+        clear_offsets(library, part_id)
+        previous = _swap_blob(blobs, db, part_id, blob, min(deadline, time.monotonic() + BLOB_LOCK_WAIT_S))
         try:
-            if source is not None:
-                source.verify()
-            _same_part(_read_part(conn, part_id), expected)
-            if cancel_check and cancel_check():
-                raise PublishError(CANCELLED)
-            before = conn.execute("SELECT extra_data FROM media_parts WHERE id = ?", (part_id,)).fetchone()[0]
-            fields, url_form = decode_extra_data(before)
-            if not mark_done(fields.get(MARK_FIELD)):
-                fields[MARK_FIELD] = MARK_VERSION
-            if ERROR_FIELD in fields:
-                fields[ERROR_FIELD] = "0"
-            after = encode_extra_data(fields, url_form=url_form)
-            if not _same_extra_data(before, after):
-                conn.execute("UPDATE media_parts SET extra_data = ? WHERE id = ?", (after, part_id))
-            clear_offsets(conn, part_id)
-            conn.execute("COMMIT")
+            _commit(library)
         except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
+            _restore_blob(db, blobs, part_id, blob, previous)
             raise
+    except BaseException:
+        if library.in_transaction:
+            library.execute("ROLLBACK")
+        raise
+    return True
+
+
+class WrittenUnconfirmed(PublishError):
+    """The blob and the mark are committed, but reading them back didn't show all of it."""
 
 
 def _read_back(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> str | None:
@@ -499,8 +586,10 @@ def write_part(
 ) -> bool:
     """Write a part's voice activity blob and done mark, and drop the cached subtitle shifts.
 
-    The order is fixed so a failure leaves Plex as it was: the blob first (the earlier row is kept), then the mark and
-    the shift clearing in one library transaction, and the earlier blob restored when that transaction fails.
+    The order is fixed so a failure leaves Plex as it was. The library transaction opens first and does every check
+    and edit; then the blob is swapped and committed in ``blobs.db`` (waiting for its lock only ``BLOB_LOCK_WAIT_S``);
+    then the library commits. Busy at either lock rolls the library back with ``blobs.db`` untouched. The earlier blob
+    is put back only when the library commit itself fails.
 
     Args:
         db: The server's Plex database.
@@ -509,7 +598,7 @@ def write_part(
         deadline: When to stop waiting for the database locks.
         expected: The part as read before analysis; checked again inside the transaction.
         source: The audio file's fingerprint from before analysis.
-        cancel_check: Checked before each write and again inside the library transaction.
+        cancel_check: Checked before the write and again inside the library transaction.
         replace_own: The sha256 of the blob this app wrote earlier. A done part with that blob is written again (a
             redo); a done part with any other blob is left alone.
 
@@ -518,8 +607,9 @@ def write_part(
 
     Raises:
         SourceChangedError: The part or the audio file changed since ``expected``.
-        PublishError: The write or its read-back failed; the earlier blob is back unless the failure came after the
-            library commit.
+        WrittenUnconfirmed: Written and committed, but the read-back didn't show all of it.
+        PublishError: The write failed and Plex is as it was (UNSUPPORTED_SCHEMA when the part's mark is a newer
+            version than this app writes).
     """
     _check_blob(blob, expected)
     try:
@@ -529,20 +619,31 @@ def write_part(
         with db._blobs_database(read_only=True, deadline=deadline) as conn:
             check_blobs_schema(conn)
             existing = _blob_row(conn, part_id)
-        if mark_done(current.mark) and existing is not None:
-            if replace_own is None or hashlib.sha256(existing[1]).hexdigest() != replace_own:
-                return False
+        if _already_done(current, existing, replace_own):
+            return False
         if cancel_check and cancel_check():
             raise PublishError(CANCELLED)
-        previous = _swap_blob(db, part_id, blob, deadline)
-        try:
-            _mark_part(db, part_id, expected, deadline=deadline, source=source, cancel_check=cancel_check)
-        except BaseException:
-            _restore_blob(db, part_id, blob, previous, deadline)
-            raise
-        problem = _read_back(db, part_id, blob, deadline)
+        with db._write_connections(deadline=deadline) as (library, blobs):
+            written = _write_both(
+                db,
+                library,
+                blobs,
+                part_id,
+                blob,
+                expected,
+                deadline=deadline,
+                source=source,
+                cancel_check=cancel_check,
+                replace_own=replace_own,
+            )
     except sqlite3.Error as exc:
         raise publish_error_from_sqlite(exc) from exc
+    if not written:
+        return False
+    try:
+        problem = _read_back(db, part_id, blob, deadline)
+    except (sqlite3.Error, PublishError) as exc:
+        problem = f"Couldn't read back what was written: {exc}"
     if problem:
-        raise PublishError(problem)
+        raise WrittenUnconfirmed(problem)
     return True

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import sqlite3
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 from xml.etree.ElementTree import Element
@@ -16,7 +17,7 @@ import pytest
 
 from media_preview_generator.loudness.plex_db import SourceChangedError
 from media_preview_generator.markers.publishers import plex_db, plex_remote
-from media_preview_generator.markers.publishers.base import Capability
+from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.nodes.server import plex_db as plex_db_role
 from media_preview_generator.voice import plex_db as voice_db
@@ -252,3 +253,26 @@ def test_an_old_node_is_never_sent_a_voice_request(node):
     db._remote._client.version = "1.2.3"
     assert db.file_checks(deadline=_deadline()).state is Capability.PLUGIN_OUTDATED
     db._remote._client.post.assert_not_called()
+
+
+def test_a_read_back_problem_reaches_the_app_as_written_but_unconfirmed(node, folder, monkeypatch):
+    monkeypatch.setattr(voice_db, "_read_back", lambda *a, **k: "Plex's database doesn't show the mark")
+    remote, _ = _remote(node)
+    parts, _ = remote.read_parts([FILE], deadline=_deadline())
+    with pytest.raises(voice_db.WrittenUnconfirmed, match="doesn't show the mark"):
+        remote.write_part(1, make_blob(), deadline=_deadline(), expected=parts[0])
+    assert len(query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs")) == 1
+
+
+def test_a_busy_slice_leaves_plex_databases_unchanged(node, folder, monkeypatch):
+    monkeypatch.setattr(voice_db, "_swap_blob", lambda *a, **k: pytest.fail("blobs.db written while busy"))
+    remote, _ = _remote(node)
+    parts, _ = remote.read_parts([FILE], deadline=_deadline())
+    holder = sqlite3.connect(plex_db.plex_db_path(str(folder)), isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    try:
+        with pytest.raises(DatabaseBusyError):
+            remote.write_part(1, make_blob(), deadline=time.monotonic() + 1.5, expected=parts[0])
+    finally:
+        holder.close()
+    assert query(Path(plex_db.plex_blobs_db_path(str(folder))), "SELECT blob FROM blobs") == []

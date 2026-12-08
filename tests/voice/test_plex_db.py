@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.loudness.plex_db import SourceChangedError
-from media_preview_generator.markers.publishers.base import Capability, PublishError
+from media_preview_generator.markers.publishers.base import Capability, DatabaseBusyError, PublishError
 from media_preview_generator.markers.publishers.plex_db import decode_extra_data, encode_extra_data
 from media_preview_generator.voice import plex_db
 from media_preview_generator.voice.plex_db import MARK_FIELD
@@ -179,11 +179,26 @@ def test_write_replaces_own_blob_for_redo(plex):
     assert [r[1] for r in _blob_rows(plex)] == [new]
 
 
-def test_write_mark_without_blob_adds_blob_keeps_mark_3(plex):
+@pytest.mark.parametrize("with_blob", [False, True])
+def test_newer_mark_is_not_ours_to_touch(plex, with_blob):
+    if with_blob:
+        _add_blob(plex)
     _set_part_extra(plex, {MARK_FIELD: "3"})
-    assert _write(plex) is True
-    assert len(_blob_rows(plex)) == 1
-    assert decode_extra_data(_part_extra(plex))[0][MARK_FIELD] == "3"
+    before_extra, before_blobs = _part_extra(plex), _blob_rows(plex)
+    with pytest.raises(PublishError) as refused:
+        _write(plex, replace_own="x")
+    assert refused.value.state is Capability.UNSUPPORTED_SCHEMA
+    assert _part_extra(plex) == before_extra and _blob_rows(plex) == before_blobs
+
+
+@pytest.mark.parametrize(("mark", "newer"), [(None, False), ("1", False), ("2", False), ("3", True), ("10", True)])
+def test_mark_newer_each_value(mark, newer):
+    assert plex_db.mark_newer(mark) is newer
+
+
+def test_mark_newer_junk_raises():
+    with pytest.raises(PublishError):
+        plex_db.mark_newer("x")
 
 
 @pytest.mark.parametrize("present", [True, False])
@@ -252,7 +267,7 @@ def test_clear_offsets_returns_changed_row_count(plex):
 
 
 @pytest.mark.parametrize("had_blob", [True, False])
-def test_identity_change_restores_previous_blob(plex, had_blob, monkeypatch):
+def test_identity_change_leaves_previous_blob(plex, had_blob, monkeypatch):
     if had_blob:
         _add_blob(plex, make_blob(speech=(0,)))
     original_rows = _blob_rows(plex)
@@ -261,9 +276,9 @@ def test_identity_change_restores_previous_blob(plex, had_blob, monkeypatch):
     begun = []
 
     def begin_after_a_rescan(conn, deadline):
-        # The first transaction is blobs.db's; Plex rescans the file before the library one starts.
+        # Plex rescans the file just before the first transaction, the library one.
         begun.append(1)
-        if len(begun) == 2:
+        if len(begun) == 1:
             execute(plex.lib, "UPDATE media_parts SET size = 1 WHERE id = 1")
         begin(conn, deadline)
 
@@ -325,10 +340,62 @@ def test_blob_of_wrong_length_refused(plex):
     assert _blob_rows(plex) == []
 
 
-def test_read_back_mismatch_raises(plex, monkeypatch):
+def test_read_back_mismatch_raises_after_the_write_stands(plex, monkeypatch):
     monkeypatch.setattr(plex_db, "_read_back", lambda *a, **k: "Plex's blob differs")
-    with pytest.raises(PublishError, match="differs"):
-        _write(plex)
+    data = make_blob()
+    with pytest.raises(plex_db.WrittenUnconfirmed, match="differs"):
+        _write(plex, data)
+    assert [r[1] for r in _blob_rows(plex)] == [data]
+    assert decode_extra_data(_part_extra(plex))[0][MARK_FIELD] == "2"
+
+
+def _hold_write_lock(path):
+    holder = sqlite3.connect(path, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    return holder
+
+
+def test_busy_library_never_touches_blobs(plex, monkeypatch):
+    monkeypatch.setattr(plex_db, "_swap_blob", lambda *a, **k: pytest.fail("blobs.db written before the library lock"))
+    holder = _hold_write_lock(plex.lib)
+    try:
+        with pytest.raises(DatabaseBusyError):
+            plex_db.write_part(plex.db, 1, make_blob(), deadline=time.monotonic() + 0.5, expected=_read(plex))
+    finally:
+        holder.close()
+    assert _blob_rows(plex) == [] and _part_extra(plex) is None
+
+
+def test_busy_blobs_rolls_back_library(plex, monkeypatch):
+    monkeypatch.setattr(plex_db, "BLOB_LOCK_WAIT_S", 0.3)
+    _settings(plex, 21, OFFSETS_ONLY)
+    holder = _hold_write_lock(plex.blobs)
+    try:
+        with pytest.raises(DatabaseBusyError):
+            _write(plex)
+    finally:
+        holder.close()
+    assert _blob_rows(plex) == [] and _part_extra(plex) is None
+    assert query(plex.lib, "SELECT extra_data FROM media_stream_settings") == [(OFFSETS_ONLY,)]
+
+
+@pytest.mark.parametrize("had_blob", [True, False])
+def test_library_commit_failure_puts_the_blob_back_without_new_checks(plex, monkeypatch, had_blob):
+    if had_blob:
+        _add_blob(plex, make_blob(speech=(0,)))
+    original = _blob_rows(plex)
+    expected = _read(plex)
+
+    def failing_commit(conn):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(plex_db, "_commit", failing_commit)
+    checks = MagicMock(side_effect=plex.db.file_checks)
+    monkeypatch.setattr(plex.db, "file_checks", checks)
+    with pytest.raises(PublishError):
+        _write(plex, make_blob(speech=(7,)), expected=expected)
+    assert _blob_rows(plex) == original and _part_extra(plex) is None
+    assert checks.call_count == 1
 
 
 def _drop_column(path, table, column):

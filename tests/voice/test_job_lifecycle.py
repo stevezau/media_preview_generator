@@ -213,7 +213,9 @@ def test_retention_sweep_keeps_the_ledger_of_a_voice_job_that_can_still_resume(l
     live.status = JobStatus.RUNNING
     done.status = JobStatus.COMPLETED
     for entry in (live, done):
-        CompletionLedger(lifecycle.manager.config_dir, entry.id).close()
+        CompletionLedger(
+            lifecycle.manager.config_dir, entry.id, success=job.VOICE_KIND.success_keys, up_to_date=job.UP_TO_DATE
+        ).close()
         for suffix in ("", "-wal"):
             path = Path(f"{lifecycle.ledger(entry.id)}{suffix}")
             if path.exists():

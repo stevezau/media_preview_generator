@@ -21,14 +21,12 @@ from ..processing.types import ProcessableItem
 from .chain import previous_result
 from .plex_db import SourceChangedError, SourceFingerprint
 
-_SUCCESS = frozenset({"loudness_written", "loudness_up_to_date"})
-_UP_TO_DATE = "loudness_up_to_date"
 # A revived job re-checks its saved files this many at a time, in groups of ``RESTORE_CHUNK``.
 RESTORE_CHECK_THREADS = 8
 RESTORE_CHUNK = 64
 
 
-def _valid_servers(rows: object, success: frozenset[str] = _SUCCESS) -> bool:
+def _valid_servers(rows: object, success: frozenset[str]) -> bool:
     if not isinstance(rows, list):
         return False
     ids = set()
@@ -117,8 +115,8 @@ class CompletionLedger:
         config_dir: str | Path,
         job_id: str,
         *,
-        success: frozenset[str] = _SUCCESS,
-        up_to_date: str = _UP_TO_DATE,
+        success: frozenset[str],
+        up_to_date: str,
     ) -> None:
         """Open the job's ledger.
 
@@ -221,7 +219,7 @@ class CompletionLedger:
                     )
                 self._accepted.add(item.canonical_path)
         except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
-            self.error = f"Could not save loudness completion ({type(exc).__name__})"
+            self.error = f"Could not save job progress ({type(exc).__name__})"
             raise RuntimeError(self.error) from exc
 
     def _saved_candidate(self, item: ProcessableItem, encoded: str | None) -> dict | None:

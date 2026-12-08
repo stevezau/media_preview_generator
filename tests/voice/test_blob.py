@@ -54,3 +54,24 @@ def test_decode_rejects_other_chars():
 def test_seconds_for_floors():
     assert blob.seconds_for(7_477_999) == 7477
     assert blob.seconds_for(999) == 0
+
+
+def test_a_blob_that_expands_past_the_longest_speech_map_is_refused(monkeypatch):
+    # 4 MiB of zeros gzip to a few KiB; with the limit lowered the same bytes must be refused unread.
+    bomb = gzip.compress(b"0" * (4 * 1024 * 1024), compresslevel=6, mtime=0)
+    assert len(bomb) < 10_000
+    monkeypatch.setattr(blob, "MAX_SECONDS", 1000)
+    with pytest.raises(ValueError, match="longer than"):
+        blob.decode(bomb)
+
+
+def test_a_blob_at_the_limit_decodes(monkeypatch):
+    monkeypatch.setattr(blob, "MAX_SECONDS", 100)
+    assert len(blob.decode(blob.encode([True] * 100))) == 100
+    with pytest.raises(ValueError, match="longer than"):
+        blob.decode(blob.encode([True] * 101))
+
+
+def test_a_truncated_blob_is_refused():
+    with pytest.raises(ValueError, match="not a gzip blob"):
+        blob.decode(blob.encode([True] * 50)[:-8])

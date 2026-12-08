@@ -56,14 +56,8 @@ from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import apply_inverse_path_mappings
 from . import analyze, written
 from . import blob as voice_blob
-from .guard import RemoteVoiceDb, create_voice_db
-from .plex_db import (
-    VoicePart,
-    blob_part_ids,
-    mark_done,
-    read_parts,
-    write_part,
-)
+from .guard import create_voice_db, read_blob_part_ids, read_voice_parts, write_voice_part
+from .plex_db import VoicePart, WrittenUnconfirmed, mark_done, mark_newer
 from .settings import load_server_voice, voice_libraries
 from .tracks import AudioTrack, choose_track, fallback_tracks
 
@@ -75,7 +69,7 @@ NOT_IN_LIBRARY = "voice_not_in_library"
 # Plex's database couldn't be written just then (Plex restarting, its lock busy), or Plex hasn't read the file's length
 # yet: tried again later, like NOT_IN_LIBRARY.
 WAITING = "voice_waiting"
-# Extras and music, which Plex analyses no voice activity for, and files without an audio track.
+# Extras and music, which Plex analyses no voice activity for.
 SKIPPED = "voice_skipped"
 OUTCOME_KEYS = (
     WRITTEN,
@@ -99,7 +93,7 @@ NOT_ANALYSED_FALLBACK = "This kind of item isn't analyzed for voice activity"
 NO_AUDIO = "No audio track"
 TRACK_WHY = {
     "selected": "the track selected in Plex",
-    "language": "the first track in Plex's default language",
+    "language": "the first track in the Plex owner's audio language",
     "first": "the first track",
 }
 
@@ -135,11 +129,7 @@ class VoiceContext(PlexAudioContext):
             if known is not None and time.monotonic() - known[1] < RECHECK_S:
                 return known[0]
             deadline = time.monotonic() + BUSY_TIMEOUT_S
-            ids = (
-                db.blob_part_ids(deadline=deadline)
-                if isinstance(db, RemoteVoiceDb)
-                else blob_part_ids(db, deadline=deadline)
-            )
+            ids = read_blob_part_ids(db, deadline=deadline)
             self._blob_ids[cfg.id] = (ids, time.monotonic())
             return ids
 
@@ -207,11 +197,13 @@ def owners(canonical_path: str, registry, server_id: str | None = None) -> list[
 
 def _needs_work(ctx: VoiceContext, part: VoicePart, with_blob: frozenset[int]) -> bool:
     """Whether a part gets analysed: its mark or its blob is missing, or a redo replaces the blob this app wrote
-    earlier.
+    earlier. A mark of a newer version than this app writes is Plex's own to keep.
 
     Raises:
         PublishError: Plex's mark isn't a version number; the part is left alone.
     """
+    if mark_newer(part.mark):
+        return False
     if not (mark_done(part.mark) and part.part_id in with_blob):
         return True
     return ctx.replace_own(part) is not None
@@ -227,11 +219,7 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
             return _row(cfg, status, why), []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
         deadline = time.monotonic() + BUSY_TIMEOUT_S
-        parts, in_plex = (
-            db.read_parts(plex_paths, deadline=deadline)
-            if isinstance(db, RemoteVoiceDb)
-            else read_parts(db, plex_paths, deadline=deadline)
-        )
+        parts, in_plex = read_voice_parts(db, plex_paths, deadline=deadline)
         if not in_plex:
             if is_extra(path):
                 return _row(cfg, SKIPPED, EXTRAS_NOT_ANALYSED), []
@@ -242,7 +230,7 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
             return _row(cfg, SKIPPED, message), []
         with_audio = [part for part in analysed if part.tracks]
         if not with_audio:
-            return _row(cfg, SKIPPED, NO_AUDIO), []
+            return _row(cfg, UP_TO_DATE, NO_AUDIO), []
         with_blob = ctx.blob_ids(cfg)
         todo = [part for part in with_audio if _needs_work(ctx, part, with_blob)]
     except (DatabaseBusyError, SourceChangedError, OSError) as exc:
@@ -401,6 +389,10 @@ class _FileRun:
 
         return report
 
+    def _record_write(self, cfg: ServerConfig, part: VoicePart, blob: bytes) -> None:
+        self.ctx.note_written(part, hashlib.sha256(blob).hexdigest())
+        self.ctx.note_blob(cfg, part.part_id)
+
     def serve(self, cfg: ServerConfig, todo: list[VoicePart]) -> tuple[dict, bool]:
         """Analyse and write the server's parts that need it.
 
@@ -428,14 +420,26 @@ class _FileRun:
                 blob = voice_blob.encode(bits)
                 replace_own = ctx.replace_own(part)
                 with cancellable_waits(self.cancel_check):
-                    did_write = _write(db, part, blob, source, self.cancel_check, replace_own)
+                    did_write = write_voice_part(
+                        db,
+                        part.part_id,
+                        blob,
+                        deadline=time.monotonic() + BUSY_TIMEOUT_S,
+                        expected=part,
+                        source=source,
+                        cancel_check=self.cancel_check,
+                        replace_own=replace_own,
+                    )
                 if did_write:
                     wrote += 1
-                    ctx.note_written(part, hashlib.sha256(blob).hexdigest())
-                    ctx.note_blob(cfg, part.part_id)
+                    self._record_write(cfg, part, blob)
                 elif replace_own is not None:
                     ctx.forget_record(part)
                 handled.append(part)
+            except WrittenUnconfirmed as exc:
+                # Committed in Plex: kept on record, and the problem reported.
+                self._record_write(cfg, part, blob)
+                errors.append(str(exc))
             except (DatabaseBusyError, SourceChangedError) as exc:
                 waiting.append(str(exc))
                 break
@@ -475,37 +479,6 @@ class _FileRun:
 def _describe(track: AudioTrack) -> str:
     detail = f"{track.codec}, {track.language}" if track.language else track.codec
     return f"{track.index} ({detail})"
-
-
-def _write(
-    db: Any,
-    part: VoicePart,
-    blob: bytes,
-    source: SourceFingerprint,
-    cancel_check: Callable[[], bool] | None,
-    replace_own: str | None,
-) -> bool:
-    deadline = time.monotonic() + BUSY_TIMEOUT_S
-    if isinstance(db, RemoteVoiceDb):
-        return db.write_part(
-            part.part_id,
-            blob,
-            deadline=deadline,
-            expected=part,
-            source=source,
-            cancel_check=cancel_check,
-            replace_own=replace_own,
-        )
-    return write_part(
-        db,
-        part.part_id,
-        blob,
-        deadline=deadline,
-        expected=part,
-        source=source,
-        cancel_check=cancel_check,
-        replace_own=replace_own,
-    )
 
 
 def process_item(
@@ -587,7 +560,6 @@ VOICE_KIND = AudioJobKind(
     up_to_date=UP_TO_DATE,
     waiting=WAITING,
     not_in_library=NOT_IN_LIBRARY,
-    no_owners=NO_OWNERS,
     skipped=SKIPPED,
     enabled=lambda server: server.type is ServerType.PLEX and load_server_voice(server).enabled,
     libraries=lambda server: voice_libraries(server),
