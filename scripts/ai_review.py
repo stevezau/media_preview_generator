@@ -1,13 +1,15 @@
 """The pull request review gate behind .github/workflows/ai-review.yml.
 
 Three steps. The workflow runs the copy from the pull request's base commit, as
-`python3 -I gate/scripts/ai_review.py <step> ...` with the pull request head checked out in the current directory,
+`python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" <step> ...` with the pull request head checked out in the
+current directory (`pr/`),
 so the gate's code, agent prompts and path rules never come from the pull request being judged:
 
 - `select`: which reviewers the pull request needs, and whether this run reviews, is overridden by the owner, or is
   blocked because a fork can't use the model. The path rules come from .claude/hooks/stop_gate.py, the same ones the
   local stop gate uses.
-- `prompt`: the prompt, the diff, the file list and the answer schema for one reviewer.
+- `prompt`: the prompt, the diff, the file list and the answer schema for one reviewer, written into a fresh
+  directory outside the checkout.
 - `aggregate`: reads every reviewer's result and passes or fails the required check. It fails closed: a missing,
   broken or invalid result is a failure, never a pass.
 
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -91,7 +94,7 @@ def stop_gate():
 
 def changed_files(base: str, head: str) -> list[tuple[str, int, int]]:
     """(path, lines added, lines deleted) for the pull request."""
-    return stop_gate().parse_numstat(git("diff", "--numstat", "--no-renames", f"{base}...{head}"))
+    return stop_gate().parse_numstat(git("diff", "--numstat", "-z", "--no-renames", f"{base}...{head}"))
 
 
 def is_gate_file(path: str) -> bool:
@@ -123,6 +126,13 @@ def select(args: argparse.Namespace) -> int:
     return 0
 
 
+def write_new(path: Path, text: str) -> None:
+    """Write a new file: refuses an existing one (O_EXCL) and never follows a symlink (O_NOFOLLOW)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(text)
+
+
 def agent_parts(name: str) -> tuple[str, str]:
     """The model named in an agent file's frontmatter, and the body after it."""
     if not re.fullmatch(AGENT_NAME, name):
@@ -140,13 +150,13 @@ def agent_parts(name: str) -> tuple[str, str]:
 def prompt(args: argparse.Namespace) -> int:
     model, body = agent_parts(args.agent)
     out = Path(args.out)
-    out.mkdir(parents=True, exist_ok=True)
+    out.mkdir()  # fails when it exists: the directory is fresh and ours
     preamble = PREAMBLE.format(pr=args.pr, base_ref=args.base_ref, base=args.base, head=args.head, out=args.out)
-    (out / "prompt.txt").write_text(preamble + body, encoding="utf-8")
-    (out / "diff.patch").write_text(git("diff", f"{args.base}...{args.head}"), encoding="utf-8")
+    write_new(out / "prompt.txt", preamble + body)
+    write_new(out / "diff.patch", git("diff", f"{args.base}...{args.head}"))
     paths = [path for path, _, _ in changed_files(args.base, args.head)]
-    (out / "files.txt").write_text("\n".join(paths) + "\n", encoding="utf-8")
-    (out / "schema.json").write_text(json.dumps(SCHEMA), encoding="utf-8")
+    write_new(out / "files.txt", "\n".join(paths) + "\n")
+    write_new(out / "schema.json", json.dumps(SCHEMA))
     print(f"model={model}")
     return 0
 
@@ -185,6 +195,12 @@ def esc(value: object, limit: int = 600) -> str:
     """Text from a result file for a comment: one line, every Markdown and mention character backslash-escaped."""
     flat = " ".join(str(value).split())[:limit]
     return "".join(f"\\{char}" if char in ESCAPED else char for char in flat)
+
+
+def code(value: object, limit: int = 600) -> str:
+    """Text from a result file as an inline code span, so a URL, a mention or a reference doesn't render."""
+    flat = " ".join(str(value).split())[:limit].replace("`", "'")
+    return f"`{flat}`"
 
 
 def num(value: object) -> str:
@@ -255,14 +271,14 @@ def aggregate(args: argparse.Namespace) -> int:
             ]
         for name, result in results.items():
             for finding in result["findings"]:
-                where = esc(finding["file"], 200) + ("" if finding["line"] is None else f":{finding['line']}")
-                lines.append(f"- **{finding['severity'].upper()}** {esc(name)} {where}: {esc(finding['summary'])}")
+                where = code(finding["file"] + ("" if finding["line"] is None else f":{finding['line']}"), 200)
+                lines.append(f"- **{finding['severity'].upper()}** {esc(name)} {where}: {code(finding['summary'])}")
                 if finding["severity"] == "high":
                     failures.append(f"{esc(name)} found a high-severity problem in {where}.")
         if gate_files:
             failures.append(
                 "This pull request changes the review gate itself ("
-                + ", ".join(esc(path, 200) for path in gate_files)
+                + ", ".join(code(path, 200) for path in gate_files)
                 + f"). The owner reads those files and adds `{OVERRIDE_LABEL}`."
             )
     else:

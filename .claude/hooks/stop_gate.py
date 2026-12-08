@@ -180,25 +180,44 @@ def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
 
 
 def parse_numstat(listing: str) -> list[tuple[str, int, int]]:
-    """`git diff --numstat` rows as (path, added, deleted); binary files show `-` and count as 0."""
+    """`git diff --numstat -z --no-renames` records as (path, added, deleted).
+
+    Records end in NUL, so a name git would quote (`ü.py`) arrives as it is. Binary files show `-` and count as 0.
+    """
     changes = []
-    for row in listing.splitlines():
-        added, _, rest = row.partition("\t")
+    for record in listing.split("\0"):
+        added, _, rest = record.partition("\t")
         deleted, _, path = rest.partition("\t")
         if path:
             changes.append((path, int(added) if added.isdigit() else 0, int(deleted) if deleted.isdigit() else 0))
     return changes
 
 
+def untracked_changes(repo: Path) -> list[tuple[str, int, int]]:
+    """New files git doesn't track yet, as (path, line count, 0); the count is 0 for a binary or unreadable file."""
+    code, listing = run(["git", "ls-files", "--others", "--exclude-standard", "-z"], repo)
+    if code != 0:
+        return []
+    changes = []
+    for name in filter(None, listing.split("\0")):
+        path = repo / name
+        try:
+            data = path.read_bytes() if path.is_file() and not path.is_symlink() else b"\0"
+        except OSError:
+            data = b"\0"
+        changes.append((name, 0 if b"\0" in data else len(data.splitlines()), 0))
+    return changes
+
+
 def required_reviewers(repo: Path, base: str) -> list[str]:
-    """The reviewers deliver-issue requires for the branch's diff from `base`; none when git can't say."""
+    """The reviewers deliver-issue requires for the branch's diff from `base` plus new files; none when git can't say."""
     code, merge_base = run(["git", "merge-base", "HEAD", base], repo)
     if code != 0:
         return []
-    code, listing = run(["git", "diff", "--numstat", "--no-renames", merge_base.strip()], repo)
+    code, listing = run(["git", "diff", "--numstat", "-z", "--no-renames", merge_base.strip()], repo)
     if code != 0:
         return []
-    return reviewers_for(parse_numstat(listing))
+    return reviewers_for([*parse_numstat(listing), *untracked_changes(repo)])
 
 
 def missing_reviewers(transcript_path: str, repo: Path) -> list[str]:

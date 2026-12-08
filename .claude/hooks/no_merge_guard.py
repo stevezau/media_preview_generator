@@ -6,10 +6,11 @@ gets past it, and it is deliberately over-broad on strings: it searches the whol
 `echo "git push origin main" > notes.txt` is denied too. The boundary is server side: the repository ruleset and
 the required `ai-review` check.
 
-Denied (exit 2, one line on stderr): `gh pr merge` (with global flags anywhere between the words); `gh api` on a path
+Denied (exit 2, one line on stderr): `gh pr merge` (the words `gh`, `pr`, `merge` in order in one command, with
+global flags between them; text inside a quoted argument doesn't count); `gh api` on a path
 ending in /merge or /merges, or a GraphQL merge mutation; applying the `ai-review-override` label; `git push` that
 forces, mirrors, pushes all branches, names a protected branch (dev, main, master) as the destination, or names no
-branch while the current branch is protected. Everything else exits 0. A missing or odd payload fails open.
+branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch. Everything else exits 0. A missing or odd payload fails open.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ SEPARATORS = re.compile(r"[;&|\n`()]+")
 GH_PR_MERGE = re.compile(r"\bgh\b.*?\bpr\b.*?\bmerge\b")
 GH_API_MERGE = re.compile(r"\bgh\b[^\n]*?\bapi\b[^\n]*?/merges?(?:/?(?![\w/.-]))")
 GH_GRAPHQL_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?(?:mergePullRequest|enablePullRequestAutoMerge)", re.DOTALL)
+# `cd x && git push origin HEAD` pushes whatever branch x has, which can't be known here.
+DIRECTORY_CHANGE = re.compile(r"(?<![\w./-])(?:cd|pushd)\s")
 QUOTES = re.compile(r"[\"']")
 
 
@@ -53,10 +56,10 @@ def current_branch(directory: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def push_problem(global_options: list[str], arguments: list[str], cwd: str) -> str | None:
+def push_problem(global_options: list[str], arguments: list[str], cwd: str, moved: bool = False) -> str | None:
     """Why this `git push` is refused, or None when it is allowed."""
     positionals: list[str] = []
-    tags_only = False
+    tags_only = remote_given = False
     args = iter(arguments)
     for arg in args:
         if arg in FORCE_FLAGS or arg.startswith("--force-with-lease"):
@@ -65,13 +68,17 @@ def push_problem(global_options: list[str], arguments: list[str], cwd: str) -> s
             return "a force push"
         if arg == "--tags":
             tags_only = True
+        elif arg == "--repo" or arg.startswith("--repo="):
+            remote_given = True  # --repo supplies the remote, so every positional is a refspec
+            if arg == "--repo":
+                next(args, None)
         elif arg in VALUE_OPTIONS:
             next(args, None)
         elif arg.startswith("-"):
             continue
         else:
             positionals.append(arg)
-    refspecs = positionals[1:]
+    refspecs = positionals if remote_given else positionals[1:]
     directory = cwd
     options = iter(global_options)
     for option in options:
@@ -84,53 +91,76 @@ def push_problem(global_options: list[str], arguments: list[str], cwd: str) -> s
             return "a force push"
         dest = destination(refspec)
         if dest in {"HEAD", "@"} and ":" not in refspec:
+            if moved:
+                return "a push of HEAD after a directory change"
             dest = current_branch(directory) or ""
         if dest in PROTECTED:
             return f"a push to {dest}"
     if not refspecs and not tags_only:
+        if moved:
+            return "a push with no branch after a directory change"
         branch = current_branch(directory)
         if branch in PROTECTED:
             return f"a push of {branch}"
     return None
 
 
-def git_push(words: list[str], cwd: str) -> str | None:
+def git_push(words: list[str], cwd: str, moved: bool) -> str | None:
     """Check each `git ... push` in one command's words."""
     for index, word in enumerate(words):
-        if word.lstrip("\\").rsplit("/", 1)[-1] != "git":
+        if not is_command(word, "git"):
             continue
         rest = words[index + 1 :]
         position = 0
         while position < len(rest) and rest[position].startswith("-"):
             position += 2 if rest[position] in GIT_VALUE_OPTIONS else 1
         if position < len(rest) and rest[position] == "push":
-            if problem := push_problem(rest[:position], rest[position + 1 :], cwd):
+            if problem := push_problem(rest[:position], rest[position + 1 :], cwd, moved):
                 return problem
     return None
 
 
-def segment_problem(segment: str, cwd: str, depth: int) -> str | None:
+def is_command(word: str, name: str) -> bool:
+    """True for `name`, `/usr/bin/name` and `\\name`."""
+    return word.lstrip("\\").rsplit("/", 1)[-1] == name
+
+
+def gh_pr_merge(words: list[str]) -> bool:
+    """True when the words `gh`, `pr` and `merge` appear in that order, as whole words."""
+    for index, word in enumerate(words):
+        if is_command(word, "gh"):
+            rest = words[index + 1 :]
+            if "pr" in rest and "merge" in rest[rest.index("pr") + 1 :]:
+                return True
+    return False
+
+
+def segment_problem(segment: str, cwd: str, depth: int, moved: bool) -> str | None:
     """What one command segment does that the owner reserves, or None."""
-    if GH_PR_MERGE.search(segment):
-        return "gh pr merge"
     try:
         words = shlex.split(segment)
     except ValueError:
-        # A quote opened or closed in another segment (`bash -lc "cd x && git push ..."`): drop the quotes.
-        return git_push(QUOTES.sub("", segment).split(), cwd)
-    if problem := git_push(words, cwd):
+        # A quote opened or closed in another segment (`bash -lc "cd x && git push ..."`): search the text, and drop
+        # the quotes for the push check.
+        if GH_PR_MERGE.search(segment):
+            return "gh pr merge"
+        return git_push(QUOTES.sub("", segment).split(), cwd, moved)
+    if gh_pr_merge(words):
+        return "gh pr merge"
+    if problem := git_push(words, cwd, moved):
         return problem
     if depth < 3:
         # A word with spaces is a command inside a string: `sh -c 'git push origin main'`.
         for word in words:
-            if " " in word and (problem := command_problem(word, cwd, depth + 1)):
+            if " " in word and (problem := command_problem(word, cwd, depth + 1, moved)):
                 return problem
     return None
 
 
-def command_problem(command: str, cwd: str, depth: int = 0) -> str | None:
+def command_problem(command: str, cwd: str, depth: int = 0, moved: bool = False) -> str | None:
+    moved = moved or bool(DIRECTORY_CHANGE.search(command))
     for segment in SEPARATORS.split(command):
-        if problem := segment_problem(segment, cwd, depth):
+        if problem := segment_problem(segment, cwd, depth, moved):
             return problem
     return None
 

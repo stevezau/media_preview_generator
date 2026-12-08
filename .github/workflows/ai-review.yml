@@ -13,9 +13,15 @@ name: AI review
 # turns, tokens and cost, which the summary prints.
 #
 # Where the code comes from: every job checks out the pull request's BASE commit into gate/ and runs the gate from
-# there (`python3 -I gate/scripts/ai_review.py`, which reads the path rules from gate/.claude/hooks, the agent
-# prompts from gate/.claude/agents and the CLI from the gate/.github/issue-bot lockfile). The pull request head is
-# checked out beside it only to be read and diffed. So a pull request can't swap the gate's scripts, prompts or CLI.
+# there (`python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py"`, which reads the path rules from
+# gate/.claude/hooks, the agent prompts from gate/.claude/agents and the CLI from the gate/.github/issue-bot
+# lockfile). The pull request head is checked out beside it in pr/, only to be read and diffed. So a pull request
+# can't swap the gate's scripts, prompts or CLI.
+#
+# What the head checkout can't do: right after it, every symlink in pr/ is deleted (a tracked symlink could point at
+# the CLI or at /proc/self/environ), gate/ is made read-only after `npm ci`, and every working file (prompt, diff,
+# schema, result) lives in a fresh directory under $RUNNER_TEMP that the script creates and opens with
+# O_EXCL | O_NOFOLLOW. Nothing is written inside pr/. The model runs with pr/ as its working directory.
 #
 # - Drafts are skipped: a draft can't be merged, and marking it ready starts a fresh run.
 # - Forks: a fork pull request gets no secrets, so the model never runs for it. The check fails for a fork that needs
@@ -36,6 +42,10 @@ name: AI review
 # rule makes a same-repo one fail until the owner has read it; it can't stop an edited workflow from reporting a pass.
 # ai-review is a control on the owner's own and the agent's pull requests, not on strangers. A full fix needs a
 # separate app identity for the check.
+#
+# Residual risk: the model holds the token in its process. Deny rules on /proc, /sys and /dev, and the symlink
+# removal, guard the paths we know; a reviewer steered by text in a same-repo pull request is the exposure that
+# remains. Same-repo pull requests come only from the owner and the agent, and forks never get the token.
 #
 # Runs on the maintainer's Claude subscription (secret CLAUDE_CODE_OAUTH_TOKEN, made with `claude setup-token`).
 
@@ -71,6 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -78,7 +89,12 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: gate
           persist-credentials: false
+      - name: Remove symlinks from the pull request checkout
+        run: |
+          set -euo pipefail
+          find pr -type l -print -delete | sed 's/^/::warning::symlink removed: /'
       - id: select
+        working-directory: pr
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
@@ -87,7 +103,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          python3 -I gate/scripts/ai_review.py select --base "$BASE" --head "$HEAD" --base-ref "$BASE_REF" \
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" select --base "$BASE" --head "$HEAD" --base-ref "$BASE_REF" \
             --event "$GITHUB_EVENT_PATH" --owner "$OWNER" --repo "$REPO" | tee -a "$GITHUB_OUTPUT"
 
   review:
@@ -133,6 +149,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
           fetch-depth: 0
           persist-credentials: false
       - if: steps.secret.outputs.present == 'true'
@@ -141,6 +158,11 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           path: gate
           persist-credentials: false
+      - name: Remove symlinks from the pull request checkout
+        if: steps.secret.outputs.present == 'true'
+        run: |
+          set -euo pipefail
+          find pr -type l -print -delete | sed 's/^/::warning::symlink removed: /'
       - name: Install the Claude Code CLI (no secret in this step)
         if: steps.secret.outputs.present == 'true'
         # The lockfile pins every package by integrity hash, and that hash is the defence: npm refuses a package
@@ -151,8 +173,11 @@ jobs:
           npm ci --prefix gate/.github/issue-bot --ignore-scripts --no-audit --no-fund
           node gate/.github/issue-bot/node_modules/@anthropic-ai/claude-code/install.cjs
           gate/.github/issue-bot/node_modules/.bin/claude --version
+          # Nothing later in the job can rewrite the CLI or its lockfile.
+          chmod -R a-w "$GITHUB_WORKSPACE/gate"
       - id: prompt
         if: steps.secret.outputs.present == 'true'
+        working-directory: pr
         env:
           REVIEWER: ${{ matrix.reviewer }}
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -160,10 +185,11 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           PR: ${{ github.event.pull_request.number }}
         run: |
-          python3 -I gate/scripts/ai_review.py prompt --agent "$REVIEWER" --base "$BASE" --head "$HEAD" \
-            --base-ref "$BASE_REF" --pr "$PR" --out .ai-review >> "$GITHUB_OUTPUT"
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" prompt --agent "$REVIEWER" --base "$BASE" --head "$HEAD" \
+            --base-ref "$BASE_REF" --pr "$PR" --out "$RUNNER_TEMP/ai-review" >> "$GITHUB_OUTPUT"
       - name: Review (Read, Grep and Glob only)
         if: steps.secret.outputs.present == 'true'
+        working-directory: pr
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
@@ -171,22 +197,22 @@ jobs:
         run: |
           set -uo pipefail
           # The aggregate job decides what a failed or invalid result means, so this step never fails the job.
-          gate/.github/issue-bot/node_modules/.bin/claude -p --model "$MODEL" --max-turns 40 --tools "Read,Grep,Glob" \
+          "$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude" -p --model "$MODEL" --max-turns 40 \
+            --tools "Read,Grep,Glob" --add-dir "$RUNNER_TEMP/ai-review" \
             --disallowedTools "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Glob(//proc/**),Glob(//sys/**),Read(//dev/**),Grep(//dev/**),Glob(//dev/**),Grep(./.git/config),Glob(./.git/config)" \
             --strict-mcp-config --setting-sources "" --no-session-persistence --output-format json \
-            --json-schema "$(cat .ai-review/schema.json)" \
-            < .ai-review/prompt.txt > .ai-review/result.json || {
+            --json-schema "$(cat "$RUNNER_TEMP/ai-review/schema.json")" \
+            < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/result.json" || {
             # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.
             jq -r 'select(.is_error) | "::error::Claude call failed: " + (.result | tostring | .[0:200])' \
-              .ai-review/result.json 2>/dev/null | tr -cd '[:print:]\n' || true
+              "$RUNNER_TEMP/ai-review/result.json" 2>/dev/null | tr -cd '[:print:]\n' || true
           }
           exit 0
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ai-review-${{ matrix.reviewer }}
-          path: .ai-review/result.json
-          include-hidden-files: true
+          path: ${{ runner.temp }}/ai-review/result.json
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7
@@ -235,7 +261,7 @@ jobs:
           set +e
           mkdir -p "$RUNNER_TEMP/ai-review"
           mkdir -p ai-review-results
-          python3 -I gate/scripts/ai_review.py aggregate --dir ai-review-results --reviewers "$REVIEWERS" --mode "$MODE" \
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" aggregate --dir ai-review-results --reviewers "$REVIEWERS" --mode "$MODE" \
             --gate-files "$GATE_FILES" --select-result "$SELECT_RESULT" --head "$HEAD" \
             --summary "$RUNNER_TEMP/ai-review/summary.md" --comment "$RUNNER_TEMP/ai-review/comment.md"
           code=$?

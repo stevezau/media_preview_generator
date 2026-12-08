@@ -544,6 +544,22 @@ class TestStopGateReviewers:
     def test_a_run_with_no_changes_stops(self, repo, tmp_path):
         assert self.stop(repo, tmp_path).returncode == 0
 
+    def test_a_new_untracked_python_file_needs_code_review(self, repo, tmp_path):
+        (repo / "media_preview_generator").mkdir()
+        (repo / "media_preview_generator" / "new.py").write_text("X = 1\n")
+
+        blocked = self.stop(repo, tmp_path, work={"type": "tool_use", "name": "Write", "input": {}})
+
+        assert blocked.returncode == 2
+        assert "code-review" in blocked.stderr
+
+    def test_a_large_untracked_file_counts_its_lines_and_a_binary_one_counts_none(self, repo):
+        module = stop_gate_module()
+        (repo / "big.txt").write_text("x\n" * 5)
+        (repo / "img.bin").write_bytes(b"\0\1\2")
+
+        assert sorted(module.untracked_changes(repo)) == [("big.txt", 5, 0), ("img.bin", 0, 0)]
+
     def test_without_the_switch_nothing_is_required(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
 
@@ -603,9 +619,31 @@ class TestReviewersFor:
         assert result == ["code-review", "safety-review", "docs-review", "architecture-review"]
 
     def test_numstat_rows_without_a_path_are_skipped_and_binary_rows_count_as_zero(self):
-        listing = "3\t1\ta.py\n-\t-\timg.png\n5\t5\t\n"
+        listing = "3\t1\ta.py\0-\t-\timg.png\x005\t5\t\0"
 
         assert stop_gate_module().parse_numstat(listing) == [("a.py", 3, 1), ("img.png", 0, 0)]
+
+    def test_a_file_name_git_would_quote_is_read_as_it_is(self, tmp_path):
+        root = tmp_path / "r"
+        (root / ".github" / "workflows").mkdir(parents=True)
+        (root / self.PKG).mkdir()
+        for args in (["init", "-q", "-b", "dev"], ["config", "user.email", "t@e.com"], ["config", "user.name", "t"]):
+            subprocess.run(["git", *args], cwd=root, check=True)
+        (root / "README.md").write_text("x\n")
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
+        (root / ".github" / "workflows" / "ü.yml").write_text("on: x\n")
+        (root / self.PKG / "x_ü.py").write_text("X = 1\n")
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-qm", "change"], cwd=root, check=True)
+        listing = subprocess.run(
+            ["git", "diff", "--numstat", "-z", "--no-renames", "HEAD~1"], cwd=root, check=True, capture_output=True
+        ).stdout.decode()
+
+        paths = [path for path, _, _ in stop_gate_module().parse_numstat(listing)]
+
+        assert paths == [".github/workflows/ü.yml", f"{self.PKG}/x_ü.py"]
+        assert "code-review" in stop_gate_module().required_reviewers(root, "HEAD~1")
 
 
 class TestNoMergeGuard:
@@ -671,6 +709,19 @@ class TestNoMergeGuard:
             "git --namespace n push origin dev",
             "sh -c 'git push origin \"main\"'",
             'git push "origin" "dev"',
+            "git push --repo=origin main",
+            "git push --repo origin main",
+            "git push --repo=origin --receive-pack=x main",
+            "git push --exec=x origin main",
+            "cd /tmp/x && git push origin HEAD",
+            "cd /tmp/x && git push",
+            "pushd /tmp/x; git push origin",
+            "cd /tmp/x && git push origin @",
+            "sh -c 'cd /tmp/x && git push origin HEAD'",
+            "gh pr merge 5 # gh issue comment",
+            "sh -c 'gh -R o/r pr merge 5'",
+            'bash -lc "gh pr merge 5"',
+            "gh pr create --title 'it's' && gh pr merge 5",
         ],
     )
     def test_a_merge_or_protected_push_is_denied(self, project, tmp_path, command):
@@ -700,6 +751,11 @@ class TestNoMergeGuard:
             "gh pr create --draft",
             "git status",
             "git commit -m 'push to dev later'",
+            'gh pr create --title "merge fix"',
+            'gh issue comment 5 -b "pr merge"',
+            "git push --repo=origin feature",
+            "cd /tmp/x && git push origin HEAD:agent/x",
+            "cd /tmp/x && git push --tags",
         ],
     )
     def test_everything_else_is_allowed(self, project, tmp_path, command):

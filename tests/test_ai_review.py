@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import re
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ai_review.py"
 SPEC = importlib.util.spec_from_file_location("ai_review", SCRIPT)
@@ -174,6 +179,16 @@ class TestSelect:
         ]
 
 
+class TestNamesGitWouldQuote:
+    def test_a_gate_file_and_code_with_non_ascii_names_are_found(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{".github__workflows__ü.yml": "on: x\n", f"{PKG}__x_ü.py": "X = 1\n"})
+
+        result = select(capsys, base, head, event_file(tmp_path))
+
+        assert result["gate_files"] == [".github/workflows/ü.yml"]
+        assert "code-review" in result["reviewers"]
+
+
 class TestPrompt:
     def test_it_writes_the_files_and_strips_the_frontmatter(self, repo, tmp_path, capsys):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
@@ -194,6 +209,53 @@ class TestPrompt:
         assert f"{PKG}/config/x.py" in (out / "diff.patch").read_text()
         assert (out / "files.txt").read_text().split() == [f"{PKG}/config/x.py"]
         assert json.loads((out / "schema.json").read_text()) == ai_review.SCHEMA
+
+    def test_an_existing_output_directory_is_refused(self, repo, tmp_path):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        out = tmp_path / "out"
+        out.mkdir()
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
+        )
+
+        with pytest.raises(FileExistsError):
+            ai_review.prompt(args)
+
+    def test_a_write_refuses_an_existing_file_and_a_symlink(self, tmp_path):
+        target = tmp_path / "victim"
+        target.write_text("keep\n")
+        (tmp_path / "link").symlink_to(target)
+        (tmp_path / "there").write_text("old\n")
+
+        with pytest.raises(OSError):
+            ai_review.write_new(tmp_path / "link", "new\n")
+        with pytest.raises(FileExistsError):
+            ai_review.write_new(tmp_path / "there", "new\n")
+        ai_review.write_new(tmp_path / "fresh", "ok\n")
+
+        assert target.read_text() == "keep\n"
+        assert (tmp_path / "fresh").read_text() == "ok\n"
+
+    def test_a_symlinked_working_file_is_not_followed(self, repo, tmp_path):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        out = tmp_path / "out"
+        victim = tmp_path / "victim"
+        victim.write_text("keep\n")
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
+        )
+        real_mkdir = Path.mkdir
+
+        def mkdir_with_planted_link(self, *a, **k):
+            real_mkdir(self, *a, **k)
+            (self / "prompt.txt").symlink_to(victim)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Path, "mkdir", mkdir_with_planted_link)
+            with pytest.raises(OSError):
+                ai_review.prompt(args)
+
+        assert victim.read_text() == "keep\n"
 
     def test_an_agent_without_a_model_is_refused(self, repo, tmp_path, monkeypatch):
         agents = tmp_path / "root" / ".claude" / "agents"
@@ -274,7 +336,7 @@ class TestAggregate:
         summary = (tmp_path / "summary.md").read_text()
         assert "| code-review | 0 | 1 | 1 | 7 | 11 | 22 | 33 | $0.12 |" in summary
         assert "twice" in summary
-        assert "note \\<b\\>\\@owner \\[x\\](u) \\& \\`c\\` next" in summary
+        assert "`note <b>@owner [x](u) & 'c' next`" in summary
         assert "Cost is the CLI's estimate." in summary
 
     def test_a_high_finding_fails(self, tmp_path, capsys):
@@ -337,7 +399,7 @@ class TestAggregate:
 
         summary = (tmp_path / "summary.md").read_text()
         assert "| code-review | 0 | 1 | 0 | ? | ? | ? | ? | ? |" in summary
-        assert "a\\|b\\#c.py:3" in summary
+        assert "`a|b#c.py:3`" in summary
 
     @pytest.mark.parametrize(
         "bad",
@@ -406,20 +468,131 @@ class TestAggregate:
         assert len((tmp_path / "comment.md").read_text()) <= 60_000
 
 
+WORKFLOW_PATH = SCRIPT.parents[1] / ".github" / "workflows" / "ai-review.yml"
+GATE_SCRIPT = 'python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py"'
+
+
+def workflow() -> dict:
+    return yaml.safe_load(WORKFLOW_PATH.read_text())
+
+
+def steps_of(job: str) -> list[dict]:
+    return workflow()["jobs"][job]["steps"]
+
+
+def checks_out_head(step: dict) -> bool:
+    return str(step.get("uses", "")).startswith("actions/checkout@") and step["with"].get("path") == "pr"
+
+
 class TestWorkflow:
     def test_the_workflow_finds_its_comment_by_the_marker_the_script_writes(self):
-        workflow = (SCRIPT.parents[1] / ".github" / "workflows" / "ai-review.yml").read_text()
+        assert ai_review.COMMENT_MARKER in WORKFLOW_PATH.read_text()
 
-        assert ai_review.COMMENT_MARKER in workflow
+    def test_every_step_that_calls_the_script_runs_the_base_copy_in_isolated_mode(self):
+        calls = [
+            step["run"]
+            for job in workflow()["jobs"].values()
+            for step in job["steps"]
+            if "ai_review.py" in step.get("run", "")
+        ]
 
-    def test_every_gate_script_step_runs_the_base_copy_in_isolated_mode(self):
-        workflow = (SCRIPT.parents[1] / ".github" / "workflows" / "ai-review.yml").read_text()
+        assert len(calls) == 3
+        assert all(call.count("ai_review.py") == call.count(GATE_SCRIPT) for call in calls)
 
-        assert "python3 scripts/ai_review.py" not in workflow
-        assert workflow.count("python3 -I gate/scripts/ai_review.py") == 4
+    @pytest.mark.parametrize(("job", "step_id"), [("select", "select"), ("review", "prompt")])
+    def test_select_and_prompt_run_in_the_head_checkout(self, job, step_id):
+        step = next(step for step in steps_of(job) if step.get("id") == step_id)
 
-    def test_the_cancelled_run_is_not_a_pass(self):
-        workflow = (SCRIPT.parents[1] / ".github" / "workflows" / "ai-review.yml").read_text()
+        assert step["working-directory"] == "pr"
 
-        assert "always() &&" not in workflow.split("  ai-review:")[1].split("steps:")[0]
-        assert workflow.count("!cancelled()") == 2
+    def test_the_head_goes_in_pr_and_the_base_in_gate(self):
+        for job in ("select", "review"):
+            paths = [s["with"]["path"] for s in steps_of(job) if str(s.get("uses", "")).startswith("actions/checkout")]
+            assert paths == ["pr", "gate"]
+
+    def test_the_cli_is_installed_and_run_from_the_base_copy(self):
+        runs = " ".join(step.get("run", "") for step in steps_of("review"))
+
+        assert "npm ci --prefix gate/" in runs
+        assert '"$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude" -p' in runs
+        assert 'chmod -R a-w "$GITHUB_WORKSPACE/gate"' in runs
+        assert "pr/.github/issue-bot" not in runs
+
+    @pytest.mark.parametrize("job", ["ai-review", "comment"])
+    def test_a_cancelled_run_is_not_a_pass_and_drafts_are_skipped(self, job):
+        condition = workflow()["jobs"][job]["if"]
+
+        assert "!cancelled()" in condition
+        assert "github.event.pull_request.draft == false" in condition
+        assert "always()" not in condition
+
+    @pytest.mark.parametrize("job", ["select", "review"])
+    def test_symlinks_are_deleted_before_any_step_that_holds_the_token(self, job):
+        steps = steps_of(job)
+        head = next(i for i, step in enumerate(steps) if checks_out_head(step))
+        removal = next(i for i, step in enumerate(steps) if "find pr -type l" in step.get("run", ""))
+        token = [i for i, step in enumerate(steps) if "CLAUDE_CODE_OAUTH_TOKEN" in step.get("env", {})]
+
+        assert "-delete" in steps[removal]["run"]
+        assert head < removal
+        assert all(removal < i for i in token)
+        # No step between the head checkout and the removal runs anything of the pull request's.
+        assert all("run" not in steps[i] or i == removal for i in range(head + 1, removal + 1))
+
+    def test_no_step_writes_inside_the_head_checkout(self):
+        for job in workflow()["jobs"].values():
+            for step in job["steps"]:
+                run = step.get("run", "")
+                assert not re.search(r">\s*\"?(\./)?pr/", run)
+                assert "--out pr" not in run
+                assert ".ai-review" not in run
+        runs = " ".join(step.get("run", "") for step in steps_of("review"))
+        assert '--out "$RUNNER_TEMP/ai-review"' in runs
+        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/result.json"' in runs
+
+    def test_the_model_runs_in_the_head_checkout_with_the_working_files_outside_it(self):
+        step = next(step for step in steps_of("review") if "CLAUDE_CODE_OAUTH_TOKEN" in step.get("env", {}))
+
+        assert step["working-directory"] == "pr"
+        assert '--add-dir "$RUNNER_TEMP/ai-review"' in step["run"]
+        upload = steps_of("review")[-1]["with"]["path"]
+        assert upload == "${{ runner.temp }}/ai-review/result.json"
+
+
+class TestGateFromACopy:
+    """The gate copy supplies the scripts, hooks and agents; the working directory supplies the repository."""
+
+    def test_select_and_prompt_use_the_gate_copy_and_the_current_repository(self, repo, tmp_path):
+        gate = tmp_path / "gate"
+        shutil.copytree(SCRIPT.parents[1] / "scripts", gate / "scripts")
+        shutil.copytree(SCRIPT.parents[1] / ".claude", gate / ".claude")
+        hook = gate / ".claude" / "hooks" / "stop_gate.py"
+        hook.write_text(hook.read_text().replace('"Dockerfile",', '"Dockerfile", "only_in_gate/",', 1))
+        agent = gate / ".claude" / "agents" / "code-review.md"
+        agent.write_text(agent.read_text() + "\nGATE-COPY-MARKER\n")
+        base, head = commit_files(repo, only_in_gate__x="X\n", **{f"{PKG}__config__x.py": "X = 1\n"})
+        event = event_file(tmp_path)
+        script = str(gate / "scripts" / "ai_review.py")
+
+        picked = subprocess.run(
+            [sys.executable, "-I", script, "select", "--base", base, "--head", head, "--base-ref", "dev"]
+            + ["--event", str(event), "--owner", "owner", "--repo", "o/r"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        out = tmp_path / "out"
+        subprocess.run(
+            [sys.executable, "-I", script, "prompt", "--agent", "code-review", "--base", base, "--head", head]
+            + ["--pr", "1", "--out", str(out)],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        assert 'reviewers=["code-review", "safety-review"]' in picked  # only the gate copy's rules know only_in_gate/
+        assert "GATE-COPY-MARKER" in (out / "prompt.txt").read_text()
+        assert "only_in_gate/x" in (out / "diff.patch").read_text()
+        assert os.path.isdir(out)
