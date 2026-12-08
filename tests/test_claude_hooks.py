@@ -384,8 +384,20 @@ class TestStopGateReviewers:
         subprocess.run(["git", "add", relative], cwd=repo, check=True)
         subprocess.run(["git", "commit", "-qm", "change"], cwd=repo, check=True)
 
-    def stop(self, repo: Path, tmp_path: Path, *agents: str, env: dict[str, str] | None = None):
+    def stop(
+        self,
+        repo: Path,
+        tmp_path: Path,
+        *agents: str,
+        env: dict[str, str] | None = None,
+        work: dict | None = None,
+    ):
+        """Stop with a transcript where the session did `work` (a tool_use block); by default it ran git commit."""
+        if work is None:
+            work = {"type": "tool_use", "name": "Bash", "input": {"command": "git commit -m 'change'"}}
         lines = [{"type": "user", "message": {"role": "user", "content": "go"}}]
+        if work:
+            lines.append({"type": "assistant", "message": {"role": "assistant", "content": [work]}})
         for agent in agents:
             block = {"type": "tool_use", "name": "Agent", "input": {"description": "review", "subagent_type": agent}}
             lines.append({"type": "assistant", "message": {"role": "assistant", "content": [block]}})
@@ -404,6 +416,30 @@ class TestStopGateReviewers:
         assert "safety-review" in result.stderr
         assert "docs-review" not in result.stderr
         assert "GitHub" not in result.stderr
+
+    def test_a_chat_only_session_on_a_branch_with_a_diff_is_not_blocked(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
+
+        assert self.stop(repo, tmp_path, work={}).returncode == 0
+
+    def test_a_session_that_ran_git_commit_is_blocked(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Bash", "input": {"command": "cd x && git commit -m 'a b'"}}
+
+        result = self.stop(repo, tmp_path, work=work)
+
+        assert result.returncode == 2
+        assert "code-review" in result.stderr
+        assert "This branch's changes need them" in result.stderr
+
+    def test_a_session_that_edited_a_file_is_blocked(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(repo / "README.md")}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 2
+
+    def test_a_branch_with_no_diff_is_not_blocked(self, repo, tmp_path):
+        assert self.stop(repo, tmp_path).returncode == 0
 
     def test_a_publisher_change_with_its_reviewers_stops(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
