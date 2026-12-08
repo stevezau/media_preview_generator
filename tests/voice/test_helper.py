@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.voice import analyze, detector, helper
 
 
@@ -134,11 +135,9 @@ def test_analyze_failure_carries_message(tmp_path, monkeypatch):
 def test_cancel_kills_helper(tmp_path, monkeypatch):
     pidfile = tmp_path / "pid"
     body = f"import os; open({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)"
-    calls = {"n": 0}
 
     def cancel():
-        calls["n"] += 1
-        return calls["n"] > 2
+        return pidfile.exists()
 
     monkeypatch.setattr(analyze, "_POLL_S", 0.05)
     start = time.monotonic()
@@ -187,20 +186,100 @@ def test_already_cancelled_unpaused_job_never_launches_the_helper(monkeypatch):
     launch.assert_not_called()
 
 
-def test_a_pause_window_holds_the_helper_then_the_bits_return(tmp_path, monkeypatch):
-    monkeypatch.setattr(analyze, "_POLL_S", 0.05)
-    resume_at = time.monotonic() + 0.3
-    body = "time.sleep(0.1)\nprint(json.dumps({'bits': '101', 'audio_s': 3}))"
-    started = time.monotonic()
-    bits = _run_fake(monkeypatch, tmp_path, body, pause_check=lambda: time.monotonic() < resume_at)
+def _ticking_body(marker, ticks, n_ticks):
+    """A helper that says it started, then appends a tick every 20 ms, then prints its bits."""
+    return (
+        f"open({str(marker)!r}, 'w').close()\n"
+        f"for _ in range({n_ticks}):\n"
+        f"    open({str(ticks)!r}, 'a').write('.')\n"
+        "    time.sleep(0.02)\n"
+        "print(json.dumps({'bits': '101', 'audio_s': 3}))"
+    )
+
+
+def _pause_once_started(marker, ticks, pause_s):
+    """A freeze that pauses for ``pause_s`` once the helper has started, noting the ticks seen while paused."""
+    state = {"from": None, "seen": []}
+
+    def paused():
+        if not marker.exists():
+            return False
+        if state["from"] is None:
+            state["from"] = time.monotonic()
+        if time.monotonic() - state["from"] < pause_s:
+            state["seen"].append(len(ticks.read_text()) if ticks.exists() else 0)
+            return True
+        return False
+
+    return Freeze(paused, poll_s=0.02), state["seen"]
+
+
+def test_a_pause_stops_the_running_helper_then_the_bits_return(tmp_path, monkeypatch):
+    monkeypatch.setattr(analyze, "_POLL_S", 0.02)
+    marker, ticks = tmp_path / "started", tmp_path / "ticks"
+    freeze, seen = _pause_once_started(marker, ticks, pause_s=0.4)
+    bits = _run_fake(monkeypatch, tmp_path, _ticking_body(marker, ticks, 30), pause_check=freeze)
     assert bits == [True, False, True]
-    assert time.monotonic() - started >= 0.25
+    # The first answer comes just before the stop; every later one sees the helper where it stopped.
+    assert len(seen) >= 5
+    assert len(set(seen[1:])) == 1
+    assert len(ticks.read_text()) == 30
 
 
 def test_paused_time_does_not_count_toward_the_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(analyze, "_POLL_S", 0.02)
+    marker, ticks = tmp_path / "started", tmp_path / "ticks"
+    # 0.3 s of work inside a 1.5 s limit, with a 2 s pause after the helper starts: wall time alone would time out.
+    freeze, seen = _pause_once_started(marker, ticks, pause_s=2.0)
+    body = _ticking_body(marker, ticks, 15)
+    assert _run_fake(monkeypatch, tmp_path, body, pause_check=freeze, timeout_s=1.5) == [True, False, True]
+    assert seen
+
+
+@pytest.mark.parametrize("setpriv", ["/usr/bin/setpriv", None])
+def test_the_helpers_ffmpeg_dies_with_the_helper(tmp_path, monkeypatch, capsys, setpriv):
+    """A helper killed while a pause holds its ffmpeg would otherwise leave that ffmpeg stopped for good."""
+    started: list[list[str]] = []
+    real_popen = helper.subprocess.Popen
+
+    def popen(args, **kwargs):
+        started.append(list(args))
+        return real_popen(args[4:] if args[0] == "/usr/bin/setpriv" else args, **kwargs)
+
+    monkeypatch.setattr(helper.subprocess, "Popen", popen)
+    monkeypatch.setattr(helper.utils, "_setpriv", lambda: setpriv)
+    monkeypatch.setattr(helper.utils.sys, "platform", "linux")
+    ffmpeg = _fake_ffmpeg(tmp_path, f"sys.stdout.buffer.write({_pcm(1, 0)!r})")
+    code, _ = _run(monkeypatch, capsys, ffmpeg, 1, FakeSession(lambda w: 0.0))
+    assert code == 0
+    if setpriv:
+        assert started[0][:4] == ["/usr/bin/setpriv", "--pdeathsig", "KILL", "--"]
+        assert started[0][4] == ffmpeg
+    else:
+        assert started[0][0] == ffmpeg
+
+
+def test_a_helper_that_dies_takes_its_ffmpeg_with_it(tmp_path, monkeypatch):
+    pidfile = tmp_path / "child"
+    body = (
+        "import os, signal, subprocess\n"
+        # Like the real ffmpeg: its output is a pipe to the helper and its errors go to a file, never the helper's stderr.
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdout=subprocess.PIPE,"
+        " stderr=subprocess.DEVNULL)\n"
+        f"open({str(pidfile)!r}, 'w').write(str(child.pid))\n"
+        "os.kill(os.getpid(), signal.SIGKILL)"
+    )
     monkeypatch.setattr(analyze, "_POLL_S", 0.05)
-    start = time.monotonic()
-    # Paused 0.4 s of a 0.3 s limit, after the helper has started; the helper itself needs 0.2 s.
-    body = "time.sleep(0.2)\nprint(json.dumps({'bits': '1', 'audio_s': 1}))"
-    paused = lambda: start + 0.1 < time.monotonic() < start + 0.5  # noqa: E731
-    assert _run_fake(monkeypatch, tmp_path, body, pause_check=paused, timeout_s=0.3) == [True]
+    with pytest.raises(analyze.VoiceError):
+        _run_fake(monkeypatch, tmp_path, body)
+    pid = int(pidfile.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        os.kill(pid, 9)
+        pytest.fail("the helper's child outlived it")

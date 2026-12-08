@@ -18,6 +18,7 @@ import tempfile
 
 import numpy as np
 
+from .. import utils
 from . import detector, extract
 
 EXIT_FFMPEG = 2
@@ -36,8 +37,9 @@ def _stream(args: argparse.Namespace, windows: detector.WindowProbabilities) -> 
     """
     # ffmpeg's errors go to a file, so a long message can never fill a pipe nobody is reading while stdout is read.
     errors = tempfile.TemporaryFile()
+    # Dies with this helper: one killed while a pause holds them both would leave ffmpeg stopped for good.
     proc = subprocess.Popen(
-        extract.command(args.ffmpeg, args.path, args.index),
+        utils.dies_with_parent(extract.command(args.ffmpeg, args.path, args.index)),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=errors,

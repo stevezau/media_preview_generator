@@ -169,6 +169,9 @@ def _run_helper(
         reader.join(1)
         out.close()
         raise
+    if proc.returncode != 0:
+        # A helper that died (the OOM killer, or a kill while paused) can leave its ffmpeg behind, maybe stopped.
+        _kill_group(proc)
     reader.join(5)
     proc.stderr.close()
     try:
