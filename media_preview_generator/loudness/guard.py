@@ -74,6 +74,10 @@ class LoudnessPlexDb(LocalPlexDb):
     (``plex_machine_identifier``) must name the same server, and the server must be Plex ``MIN_PMS_LABEL`` or newer.
     """
 
+    # What a refusal calls the feature, and what a database that isn't in WAL mode is told; a subclass names its own.
+    FEATURE_NAME = "Loudness analysis"
+    WAL_REFUSAL = "Loudness writes require Plex's live WAL database"
+
     def __init__(
         self,
         folder: str,
@@ -117,7 +121,7 @@ class LoudnessPlexDb(LocalPlexDb):
                 "Cannot prove this database belongs to the connected Plex server", state=Capability.MISCONFIGURED
             )
         if not is_supported_pms_version(version):
-            raise PublishError(pms_version_refusal("Loudness analysis", version), state=Capability.UNSUPPORTED_SCHEMA)
+            raise PublishError(pms_version_refusal(self.FEATURE_NAME, version), state=Capability.UNSUPPORTED_SCHEMA)
         self.machine_identifier = machine
         self._identity_proven_at = time.monotonic()
 
@@ -141,7 +145,7 @@ class LoudnessPlexDb(LocalPlexDb):
                 raise failure(report.message, state=report.state)
         with super()._database(read_only=read_only, deadline=deadline) as conn:
             if conn.execute("PRAGMA journal_mode").fetchone()[0].lower() != "wal":
-                raise PublishError("Loudness writes require Plex's live WAL database", state=Capability.NEEDS_LOCAL_DB)
+                raise PublishError(self.WAL_REFUSAL, state=Capability.NEEDS_LOCAL_DB)
             yield conn
 
     def file_checks(self, *, deadline: float) -> CapabilityReport:

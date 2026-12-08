@@ -60,6 +60,7 @@ The test for every sentence: does the reader need it to decide or do something? 
 - **chapter thumbnails**: the Plex chapter images feature.
 - **Intro & Credits**: the feature. **markers**: what it writes. Not skip markers.
 - **loudness analysis**: the feature.
+- **voice activity**: Plex's map of where people speak, which subtitle auto-sync uses. The feature and the job type.
 - **server**: a Plex, Emby or Jellyfin server; the page is **Servers**. Not vendor, sibling server, destination.
 - **this app**: the app talking about itself. Not we, our, ours. **Media Preview Generator** in titles.
 - **job**: one unit of work on the Dashboard. Not run, sweep, pass, batch, chain. **Scan** means only Plex's own

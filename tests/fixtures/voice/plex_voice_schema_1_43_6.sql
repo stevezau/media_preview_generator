@@ -1,0 +1,5 @@
+-- Library tables voice activity reads and writes besides those in ../markers/plex_schema_1_43.sql (Plex 1.43.6.11212).
+CREATE TABLE 'media_stream_settings' ('id' INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, 'account_id' INTEGER, 'media_stream_id' INTEGER, 'extra_data' VARCHAR(255), created_at dt_integer(8), updated_at dt_integer(8), UNIQUE('media_stream_id', 'account_id'));
+CREATE UNIQUE INDEX 'index_media_stream_settings_on_media_stream_id_and_account_id' ON 'media_stream_settings' ('media_stream_id', 'account_id');
+CREATE TABLE "media_part_settings" ("id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "account_id" integer, "media_part_id" integer, "selected_audio_stream_id" integer, "selected_subtitle_stream_id" integer, "settings" varchar(255), "created_at" dt_integer(8), "updated_at" dt_integer(8), "changed_at" integer(8) DEFAULT 0);
+CREATE TABLE "accounts" ("id" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, "name" varchar(255), "created_at" dt_integer(8), "updated_at" dt_integer(8), "default_audio_language" varchar(255), "default_subtitle_language" varchar(255), "auto_select_subtitle" boolean DEFAULT 't', "auto_select_audio" boolean DEFAULT 't');

@@ -1,0 +1,172 @@
+"""Positively identify Plex's databases before voice activity reads or writes them.
+
+It builds on the loudness guard (``loudness.guard``): the same proof that the files belong to the connected Plex and
+that Plex is new enough, here for the library database and the blobs database beside it. Only the local part lives
+here; a Plex on another machine is reached through its Plex database node.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import TYPE_CHECKING, Any
+
+from ..loudness.guard import TRUST_S, LoudnessPlexDb, plex_identity
+from ..markers.publishers.base import Capability, CapabilityReport, PublishError
+from ..markers.publishers.plex_db import (
+    BUSY_TIMEOUT_S,
+    LocalPlexDb,
+    plex_blobs_db_path,
+    publish_error_from_sqlite,
+)
+from .plex_db import LocalVoiceDb, VoicePart, check_blobs_schema, check_schema
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from ..servers.base import ServerConfig
+
+NODE_NOT_AVAILABLE = "Voice activity can't use a Plex database node yet; use the Plex config folder on this machine"
+
+
+def _voice_wording(message: str) -> str:
+    """The shared file checks talk about markers; this says voice activity."""
+    return (
+        message.replace("Markers are only written", "Voice activity is only written")
+        .replace("markers", "voice activity")
+        .replace("Markers", "Voice activity")
+    )
+
+
+class VoicePlexDb(LocalVoiceDb, LoudnessPlexDb):
+    """The shared SQLite writer for a Plex on this machine: the library database and ``blobs.db``, both proven to be
+    the connected Plex's before each use."""
+
+    FEATURE_NAME = "Voice activity"
+    WAL_REFUSAL = "Voice activity writes require Plex's live WAL database"
+
+    def __init__(
+        self,
+        folder: str,
+        *,
+        label: str,
+        identity: Callable[[], tuple[object, object]],
+        mountinfo_path: str = "/proc/self/mountinfo",
+    ) -> None:
+        super().__init__(folder, label=label, identity=identity, mountinfo_path=mountinfo_path)
+        self.blobs = LocalPlexDb(lambda: plex_blobs_db_path(folder), label=label, mountinfo_path=mountinfo_path)
+
+    def check_schema_for_read(self, conn: sqlite3.Connection) -> None:
+        """``check_schema`` for a read, skipped when it passed in the last ``TRUST_S``."""
+        if self._schema_proven_at is not None and time.monotonic() - self._schema_proven_at < TRUST_S:
+            return
+        self._schema_proven_at = None
+        check_schema(conn)
+        self._schema_proven_at = time.monotonic()
+
+    @contextmanager
+    def _blobs_database(self, *, read_only: bool, deadline: float) -> Iterator[sqlite3.Connection]:
+        self._identity(trust_recent=read_only)
+        with super()._blobs_database(read_only=read_only, deadline=deadline) as conn:
+            yield conn
+
+    def file_checks(self, *, deadline: float) -> CapabilityReport:
+        """Both files found, on a local disk, writable and held open by Plex, in voice activity wording."""
+        report = LocalPlexDb.file_checks(self, deadline=deadline)
+        if report.ready:
+            report = self.blobs.file_checks(deadline=deadline)
+        return CapabilityReport(report.state, _voice_wording(report.message), report.details)
+
+    def capability(self, *, deadline: float) -> CapabilityReport:
+        """The file checks, then the identity and both databases' tables: ready to read and write, or why not."""
+        try:
+            report = self.file_checks(deadline=deadline)
+            if not report.ready:
+                return report
+            with self._database(read_only=True, deadline=deadline) as conn:
+                check_schema(conn)
+            with self._blobs_database(read_only=True, deadline=deadline) as conn:
+                check_blobs_schema(conn)
+        except PublishError as exc:
+            return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
+        except sqlite3.Error as exc:
+            error = publish_error_from_sqlite(exc)
+            return CapabilityReport(error.state or Capability.UNREACHABLE, str(error))
+        return CapabilityReport(Capability.READY, "Plex voice activity is ready")
+
+
+class GuardedVoiceDb(VoicePlexDb):
+    """:class:`VoicePlexDb` for a configured Plex server on this machine."""
+
+    def __init__(self, cfg: ServerConfig, server: Any) -> None:
+        from ..servers.base import ServerType
+
+        if cfg.type is not ServerType.PLEX:
+            raise PublishError("Voice activity requires a Plex server", state=Capability.MISCONFIGURED)
+        folder = str((cfg.output or {}).get("plex_config_folder") or "").strip()
+        if not folder:
+            raise PublishError("Set the local Plex config folder for voice activity", state=Capability.MISCONFIGURED)
+        self.server = server
+        super().__init__(folder, label=cfg.name, identity=lambda: plex_identity(server))
+
+    def verify_parts(self, parts: Sequence[VoicePart]) -> None:
+        """Require Plex's API to show voice activity on each part's media (``hasVoiceActivity="1"``).
+
+        Raises:
+            PublishError: Plex doesn't show it yet; retry later.
+        """
+        self._identity(trust_recent=True)
+        for part in parts:
+            try:
+                metadata = self.server._connect().query(f"/library/metadata/{part.metadata_item_id}")
+                shown = [
+                    media.get("hasVoiceActivity") == "1"
+                    for media in metadata.findall(".//Media")
+                    for listed in media.findall("Part")
+                    if listed.get("id") == str(part.part_id) and listed.get("file") == part.file
+                ]
+            except Exception as exc:
+                raise PublishError(
+                    f"Couldn't confirm the voice activity in Plex: Plex didn't answer ({type(exc).__name__}). "
+                    "It is checked again on the next job.",
+                    state=Capability.UNREACHABLE,
+                ) from exc
+            if len(shown) != 1 or not shown[0]:
+                raise PublishError(
+                    f"Couldn't confirm the voice activity in Plex: Plex doesn't show it for {part.file} yet. "
+                    "It is checked again on the next job.",
+                    state=Capability.UNREACHABLE,
+                )
+
+
+def create_voice_db(
+    cfg: ServerConfig, server: Any, *, live_node_id: Callable[[], str | None] | None = None
+) -> GuardedVoiceDb:
+    """The server's voice activity database: the guarded local files.
+
+    Args:
+        cfg: The server's config.
+        server: The live Plex client.
+        live_node_id: Reserved for the Plex database node path.
+    """
+    from ..servers.base import ServerType
+
+    if cfg.type is not ServerType.PLEX:
+        raise PublishError("Voice activity requires a Plex server", state=Capability.MISCONFIGURED)
+    plex = (cfg.markers or {}).get("plex") or {}
+    agent = plex.get("agent") if isinstance(plex, dict) else None
+    if isinstance(agent, dict) and agent.get("enabled"):
+        # Never fall back to a local folder the user meant not to use.
+        raise PublishError(NODE_NOT_AVAILABLE, state=Capability.MISCONFIGURED)
+    return GuardedVoiceDb(cfg, server)
+
+
+def voice_capability(server: Any, cfg: ServerConfig) -> CapabilityReport:
+    """Check the voice activity backend without changing Plex."""
+    try:
+        db = create_voice_db(cfg, server)
+    except PublishError as exc:
+        return CapabilityReport(exc.state or Capability.UNREACHABLE, str(exc))
+    return db.capability(deadline=time.monotonic() + BUSY_TIMEOUT_S)
