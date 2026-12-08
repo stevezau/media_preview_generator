@@ -113,7 +113,7 @@ def voice_readiness_section(
             "with hours outside the Pause schedule.</p>",
             bool(workers),
             "recommended",
-            "Add CPU workers for voice activity with hours outside the Pause schedule.",
+            "Turn on Plex voice activity for a CPU device in a worker group with hours outside the Pause schedule.",
         ),
         _check(
             "voice_model",
@@ -125,6 +125,9 @@ def voice_readiness_section(
             model_problem,
         ),
     ]
+    # Libraries, workers and the model are fixed in this app, not in Plex: the UI badges them "Fix in this app".
+    for check in checks[1:]:
+        check["fix_where"] = "app"
     checks[2]["help_url"] = None if workers else _WORKERS_URL
     checks[2]["help_label"] = None if workers else "Configure CPU workers"
     return {

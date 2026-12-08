@@ -193,12 +193,13 @@ class TestVoice:
             return [False, True, True, False]
 
         monkeypatch.setattr(voice_analyze, "run", fake_run)
+        # The image's loudness analyser can't write the 24-bit PCM the speech model reads, so voice never takes it.
         monkeypatch.setattr(analyze, "resolve_ffmpeg", lambda fallback: f"loudness:{fallback}")
         result = ops.voice_analyze(ctx, NODE_PATH, self.PARAMS)
 
         assert result == {"bits": "0110"}
         assert (seen["ffmpeg"], seen["path"], seen["index"], seen["n_seconds"]) == (
-            "loudness:/node/ffmpeg",
+            "/node/ffmpeg",
             NODE_PATH,
             2,
             4,

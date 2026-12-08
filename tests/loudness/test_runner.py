@@ -123,6 +123,28 @@ def test_job_selects_loudness_binary_without_changing_preview_config(run, monkey
     assert submitted["kind"] == job.JOB_KIND_LOUDNESS
 
 
+def test_a_voice_job_keeps_the_configured_ffmpeg_when_the_loudness_analyser_is_installed(run, monkeypatch):
+    """The loudness analyser has no 24-bit PCM output, so a voice job given it fails on every file."""
+    from media_preview_generator.voice import job as voice_job
+
+    config = SimpleNamespace(ffmpeg_path="/usr/lib/jellyfin-ffmpeg/ffmpeg")
+    monkeypatch.setattr(job, "load_config", lambda: config)
+    monkeypatch.setattr(job.analyze.os.path, "isfile", lambda path: path == job.analyze._BUNDLED_FFMPEG)
+    monkeypatch.setattr(job.analyze.os, "access", lambda path, mode: path == job.analyze._BUNDLED_FFMPEG)
+    contexts = []
+    original_context = voice_job.VoiceContext
+
+    def capture_context(**kwargs):
+        ctx = original_context(**kwargs)
+        contexts.append(ctx)
+        return ctx
+
+    monkeypatch.setattr(voice_job, "VoiceContext", capture_context)
+    voice_job.run_voice_job("j1")
+    assert [ctx.ffmpeg for ctx in contexts] == ["/usr/lib/jellyfin-ffmpeg/ffmpeg"]
+    assert run["dispatcher"].submit_items.call_args.kwargs["kind"] == voice_job.JOB_KIND_VOICE
+
+
 def test_loudness_callback_preserves_shared_preview_chapter_progress(run, tmp_path, monkeypatch):
     from media_preview_generator.jobs.dispatcher import JobDispatcher
     from media_preview_generator.jobs.worker import WorkerPool

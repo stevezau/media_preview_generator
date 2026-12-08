@@ -266,8 +266,10 @@ def loudness_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
 
 
 def voice_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
-    """``voice.analyze.run`` on one track with the node's FFmpeg; the per-second speech map as 0/1 characters."""
-    from ...loudness import analyze as loudness_analyze
+    """``voice.analyze.run`` on one track with the node's FFmpeg; the per-second speech map as 0/1 characters.
+
+    The node's own FFmpeg, never the loudness analyser: that build has no 24-bit PCM output for the speech model.
+    """
     from ...voice import analyze
 
     n_seconds = int(params["n_seconds"])
@@ -279,7 +281,7 @@ def voice_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
 
     try:
         bits = analyze.run(
-            loudness_analyze.resolve_ffmpeg(_node_ffmpeg()),
+            _node_ffmpeg(),
             node_path,
             int(params["stream_index"]),
             n_seconds,

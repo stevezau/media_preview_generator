@@ -78,8 +78,21 @@ def test_no_cpu_group():
 
     check = _check(section, "voice_workers")
     assert (section["ok"], check["ok"]) == (False, False)
-    assert "CPU workers" in check["reason"]
+    assert "Plex voice activity for a CPU device" in check["reason"]
     assert check["help_url"] == "/settings#section-workers"
+
+
+def test_checks_fixed_in_this_app_are_badged_so():
+    """Without ``fix_where`` the Setup Health card badges a row "Change in Plex", which sends users to the wrong UI."""
+    section = _section(_cfg({"enabled": True}), ready=False, capacity=0, model=ModelError("missing"))
+
+    where = {check["id"]: check.get("fix_where") for check in section["checks"]}
+    assert where == {
+        "voice_registration": None,
+        "voice_libraries": "app",
+        "voice_workers": "app",
+        "voice_model": "app",
+    }
 
 
 def test_no_libraries():

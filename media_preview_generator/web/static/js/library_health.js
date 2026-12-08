@@ -192,7 +192,8 @@
 
     function renderCell(server, lib, feature) {
         const cell = lib.cells && lib.cells[feature];
-        if (!cell) return '<span class="lh-na">—</span>';
+        // A column the last check didn't count yet (a feature turned on since): say so instead of a bare dash.
+        if (!cell) return '<span class="lh-na">Not checked yet</span>';
         const reason = escapeHtml(cell.reason || '');
         if (cell.state === 'off') {
             return `<span class="lh-chip lh-chip-muted">${reason || 'Off for this library'}</span> <a class="lh-link" href="/servers">Change in Servers</a>`;

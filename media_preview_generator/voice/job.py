@@ -563,6 +563,7 @@ VOICE_KIND = AudioJobKind(
     skipped=SKIPPED,
     enabled=lambda server: server.type is ServerType.PLEX and load_server_voice(server).enabled,
     libraries=lambda server: voice_libraries(server),
+    pick_ffmpeg=lambda configured: configured,
     make_context=lambda **kwargs: VoiceContext(**kwargs),
     check_item=lambda *args, **kwargs: check_item(*args, **kwargs),
     handlers=lambda *args, **kwargs: kind_handlers(*args, **kwargs),

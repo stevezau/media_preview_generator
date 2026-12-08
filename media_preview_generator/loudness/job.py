@@ -137,6 +137,8 @@ class AudioJobKind:
         written, up_to_date, waiting, not_in_library, skipped: The kind's outcome keys.
         enabled: Whether the feature is on for a server.
         libraries: The libraries the feature goes to on a server.
+        pick_ffmpeg: The FFmpeg this kind runs, from the configured one. Loudness takes the image's patched analyser,
+            which is built with only what loudness needs; voice activity keeps the configured FFmpeg.
         make_context: Builds the context every item of a job shares, from keyword arguments ``registry``, ``ffmpeg``,
             ``freeze_check``, ``server_id``, ``trust_server_hash``, ``redo_older`` and ``deleted_paths``.
         check_item: The check stage for one file.
@@ -156,6 +158,7 @@ class AudioJobKind:
     skipped: str
     enabled: Callable[[ServerConfig], bool]
     libraries: Callable[[ServerConfig], list]
+    pick_ffmpeg: Callable[[str], str]
     make_context: Callable[..., Any]
     check_item: Callable[..., ItemOutcome | None]
     handlers: Callable[..., KindHandlers]
@@ -1090,11 +1093,11 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                         _finish_chain(jm, chain_head, cfg, warnings, attempt_id=job_id, spec=spec)
                     return None
                 carried: dict[str, int] = {}
-                loudness_ffmpeg = analyze.resolve_ffmpeg(getattr(config, "ffmpeg_path", None) or "ffmpeg")
-                logger.info("{}: using {}", spec.label, loudness_ffmpeg)
+                kind_ffmpeg = spec.pick_ffmpeg(getattr(config, "ffmpeg_path", None) or "ffmpeg")
+                logger.info("{}: using {}", spec.label, kind_ffmpeg)
                 ctx = spec.make_context(
                     registry=registry,
-                    ffmpeg=loudness_ffmpeg,
+                    ffmpeg=kind_ffmpeg,
                     freeze_check=job_freeze_check(jm, job_id),
                     server_id=server_pin(cfg),
                     trust_server_hash=trusts_server_hash(cfg),
@@ -1705,6 +1708,7 @@ LOUDNESS_KIND = AudioJobKind(
     skipped=SKIPPED,
     enabled=lambda server: server.type is ServerType.PLEX and load_server_loudness(server).enabled,
     libraries=lambda server: loudness_libraries(server),
+    pick_ffmpeg=lambda configured: analyze.resolve_ffmpeg(configured),
     make_context=lambda **kwargs: LoudnessContext(**kwargs),
     check_item=lambda *args, **kwargs: check_item(*args, **kwargs),
     handlers=lambda *args, **kwargs: kind_handlers(*args, **kwargs),
