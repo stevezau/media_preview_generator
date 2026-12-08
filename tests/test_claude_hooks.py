@@ -356,7 +356,12 @@ REVIEW_ENV = {**GATE_ENV, "MPG_REQUIRE_REVIEWERS": "1", "MPG_STOP_GATE_BASE": "d
 
 
 class TestStopGateReviewers:
-    """On GitHub (MPG_REQUIRE_REVIEWERS=1) a run may not finish a code change its reviewers never saw."""
+    """With MPG_REQUIRE_REVIEWERS=1 a run may not finish a code change its reviewers never saw."""
+
+    def test_settings_turn_the_reviewer_check_on_for_every_session(self):
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+
+        assert settings["env"]["MPG_REQUIRE_REVIEWERS"] == "1"
 
     @pytest.fixture
     def repo(self, project: Path) -> Path:
@@ -398,6 +403,7 @@ class TestStopGateReviewers:
         assert "code-review" in result.stderr
         assert "safety-review" in result.stderr
         assert "docs-review" not in result.stderr
+        assert "GitHub" not in result.stderr
 
     def test_a_publisher_change_with_its_reviewers_stops(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")

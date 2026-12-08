@@ -30,7 +30,7 @@ the previous stage's output.
    under `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`,
    `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py` or the
    Dockerfile (with `model: opus` when a trigger in its description applies), and `docs-review` when user text or docs
-   changed.
+   changed. The stop gate enforces this locally too, not only on GitHub.
 7. **Fix, at most 2 rounds.** Check each finding against the code yourself; a reviewer can be wrong. Send the
    confirmed ones to `implementer`, re-verify, commit, and re-run only the reviewers that found something. If a
    HIGH finding remains after round 2, stop and hand it to the owner.

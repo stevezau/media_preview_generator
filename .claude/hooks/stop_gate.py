@@ -7,9 +7,10 @@ so a check Claude cannot fix never traps it. Only one pytest may run on the host
 run is in flight the gate waits for it (up to BUSY_WAIT_S); if it is still running, the stop is blocked and
 counts toward the same limit, so a run that never ends can't trap the session either.
 
-On GitHub, the @claude workflow sets MPG_REQUIRE_REVIEWERS=1: the run may not finish while the branch's
-diff from MPG_STOP_GATE_BASE (origin/dev) needs a reviewer the transcript never dispatched. The skill asks
-for them; this makes it a check.
+.claude/settings.json (and the @claude workflow) sets MPG_REQUIRE_REVIEWERS=1, so in every session the run
+may not finish while the branch's diff from MPG_STOP_GATE_BASE (origin/dev) needs a reviewer the transcript
+never dispatched. The skill asks for them; this makes it a check. Opt out for one session with
+MPG_REQUIRE_REVIEWERS=0.
 
 Opt out with MPG_STOP_GATE=0. MPG_STOP_GATE_PYTEST_ARGS adds pytest arguments and
 MPG_STOP_GATE_BUSY_WAIT_S overrides the wait (tests use both). Without MPG_STOP_GATE_PYTEST_ARGS the run uses
@@ -278,10 +279,11 @@ def main() -> int:
     files = edited_python_files(transcript, repo)
     failures = []
     reviewers_required = os.environ.get("MPG_REQUIRE_REVIEWERS") == "1" and not is_subagent
+    base = os.environ.get("MPG_STOP_GATE_BASE", "origin/dev")
     if reviewers_required and (missing := missing_reviewers(transcript, repo)):
         failures.append(
-            f"Reviewers not run: {', '.join(missing)}. On GitHub they are not optional (deliver-issue, On "
-            "GitHub): dispatch them in parallel on this branch's diff, act on their findings, then stop."
+            f"Reviewers not run: {', '.join(missing)}. Every change gets them (deliver-issue, stage 6): "
+            f"dispatch them in parallel on this branch's diff from {base}, act on their findings, then stop."
         )
     if not files and not failures:
         return 0
