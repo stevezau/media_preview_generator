@@ -26,6 +26,8 @@ def test_command_exact(index):
         "20000000",
         "-probesize",
         "20000000",
+        "-core_only",
+        "1",
         "-i",
         "/m/a b.mkv",
         "-filter_complex",

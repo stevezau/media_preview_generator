@@ -102,7 +102,7 @@ def test_deleted_skip_preserves_success_and_unknown_missing_failure_in_chain(lif
     assert child.config["file_paths"] == [missing]
     lifecycle.retry(child)
     assert parent.progress.outcome == {job.WRITTEN: 1, job.SOURCE_GONE: 1, job.FILE_NOT_FOUND: 1}
-    assert parent.error and "1 file(s) failed or missing" in parent.error
+    assert parent.error and "1 file(s) aren't on disk" in parent.error
     assert lifecycle.rows(parent)[deleted]["outcome"] == job.SOURCE_GONE
     assert lifecycle.analyses == [(written, 1)]
 

@@ -32,6 +32,9 @@ def command(ffmpeg: str, path: str, stream_index: int) -> list[str]:
         "20000000",
         "-probesize",
         "20000000",
+        # Plex decodes only the core of a DTS-HD track; the full decode differs on some seconds. Other codecs ignore it.
+        "-core_only",
+        "1",
         "-i",
         path,
         "-filter_complex",

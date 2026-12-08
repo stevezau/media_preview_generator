@@ -4,7 +4,11 @@
 For each part that has a Plex voice activity blob, this decodes Plex's per-second speech map, picks the audio track the
 way Plex does, analyses it with this app's detector, and prints one line per part:
 
-    part|codec|channels|seconds|differing|pct
+    part|codec|channels|seconds|differing|pct|length_gap
+
+``seconds`` are the seconds both maps cover. ``length_gap`` is Plex's map length minus this app's: Plex sizes its map to
+the decoded audio, which can end a little before the file does, and some of its maps run on past the end of the file.
+Neither changes the seconds the file has, so neither counts as differing.
 
 then a summary by codec. Both Plex databases are opened read-only (``mode=ro``) and are never written.
 
@@ -45,6 +49,7 @@ class Row:
     channels: int | None
     seconds: int
     differing: int
+    length_gap: int = 0
 
     @property
     def pct(self) -> float:
@@ -56,7 +61,9 @@ class Row:
 
     def line(self) -> str:
         channels = "" if self.channels is None else str(self.channels)
-        return f"{self.part_id}|{self.codec}|{channels}|{self.seconds}|{self.differing}|{self.pct:.2f}"
+        return (
+            f"{self.part_id}|{self.codec}|{channels}|{self.seconds}|{self.differing}|{self.pct:.2f}|{self.length_gap}"
+        )
 
 
 def is_dolby(codec: str, channels: int | None) -> bool:
@@ -116,10 +123,8 @@ def map_path(path: str, maps: Sequence[tuple[str, str]]) -> str:
 
 
 def count_differing(plex_bits: Sequence[bool], ours: Sequence[bool]) -> int:
-    """Seconds where the two maps disagree. Seconds one map has and the other lacks count as different."""
-    shared = min(len(plex_bits), len(ours))
-    differing = sum(1 for index in range(shared) if plex_bits[index] != ours[index])
-    return differing + abs(len(plex_bits) - len(ours))
+    """Seconds both maps cover where they disagree."""
+    return sum(1 for plex_bit, our_bit in zip(plex_bits, ours, strict=False) if plex_bit != our_bit)
 
 
 def summarize(rows: Iterable[Row]) -> list[tuple[str, int, int, int, float]]:
@@ -147,7 +152,14 @@ def compare_part(part, plex_blob: bytes, channels: int | None, codec: str, track
 
     plex_bits = voice_blob.decode(plex_blob)
     ours = analyze(path, track_index, voice_blob.seconds_for(part.duration_ms or 0))
-    return Row(part.part_id, codec, channels, len(plex_bits), count_differing(plex_bits, ours))
+    return Row(
+        part.part_id,
+        codec,
+        channels,
+        min(len(plex_bits), len(ours)),
+        count_differing(plex_bits, ours),
+        len(plex_bits) - len(ours),
+    )
 
 
 def failed_part_ids(lib: sqlite3.Connection, blobs: sqlite3.Connection) -> list[int]:

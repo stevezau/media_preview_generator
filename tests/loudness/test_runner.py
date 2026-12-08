@@ -46,6 +46,7 @@ def run(monkeypatch, tmp_path):
 
     def submit_items(**kwargs):
         seen["submitted"] = kwargs["items"]
+        kwargs["callbacks"]["progress_callback"](1, 1, "Analysing a.mkv")
         # The dispatcher reports each file through the job's callback, then finishes.
         for path, outcome in seen["outcomes"].items():
             callback["fn"](path, outcome, "", "CPU 1", servers=seen["publisher_rows"].get(path))
@@ -70,7 +71,7 @@ def run(monkeypatch, tmp_path):
         "_ensure_gpu_cache": lambda: [],
         "_build_selected_gpus": lambda *a, **kw: [],
         "get_or_create_dispatcher": lambda config, gpus: dispatcher,
-        "wait_for_retry_time": lambda *a: True,
+        "wait_for_retry_time": lambda *a, **kw: True,
         "wait_for_tracker": lambda *a, **kw: None,
         "set_file_result_callback": lambda fn, job_id: callback.__setitem__("fn", fn),
         "create_loudness_job": create_retry,
@@ -87,6 +88,8 @@ def test_completes_releases_the_slot_and_retries_files_plex_hadnt_added(run):
     run["gate"].release.assert_called_once_with()
     (retry,) = run["retries"]
     assert retry["file_paths"] == ["/m/b.mkv"] and retry["retry_attempt"] == 1
+    # The job dialog says "Retried because Plex was still indexing" from this, not "files were missing on disk".
+    assert retry["retry_reason"] == {"unresolved": 0, "stale_paths": 0, "pending_by_server": {"Plex": 1}}
     assert retry["retry_delay_s"] == scaled_backoff_delay(1, 30)
 
 
@@ -261,11 +264,20 @@ def test_a_job_cancelled_waiting_for_its_slot_holds_none(run):
     run["gate"].release.assert_not_called()
 
 
+def test_a_retry_shows_its_file_on_the_whole_job_but_keeps_the_jobs_file_counts(run):
+    run["jm"].get_job.return_value.config.update(parent_job_id="head", retry_attempt=1)
+    job.run_loudness_job("j1")
+    head = [c.kwargs for c in run["jm"].update_progress.call_args_list if c.args and c.args[0] == "head"]
+    assert {"current_item": "Analysing a.mkv"} in head
+    assert not any("processed_items" in kwargs or "total_items" in kwargs for kwargs in head)
+
+
 def test_a_senders_missing_and_waiting_files_are_retried_and_dont_fail_the_job(run):
     run["outcomes"] = {"/m/a.mkv": job.FILE_NOT_FOUND, "/m/b.mkv": job.WAITING}
     job.run_loudness_job("j1")
     (retry,) = run["retries"]
     assert retry["file_paths"] == ["/m/a.mkv", "/m/b.mkv"]
+    assert retry["retry_reason"] == {"unresolved": 0, "stale_paths": 1, "pending_by_server": {"Plex": 1}}
     assert run["jm"].upsert_retry_chain_job.call_args.kwargs["outcome"] == "scheduled"
     assert run["jm"].upsert_retry_chain_job.call_args.kwargs["originating_job_id"] == "j1"
 
@@ -275,7 +287,15 @@ def test_a_manual_jobs_missing_file_is_not_retried(run):
     run["outcomes"] = {"/m/a.mkv": job.FILE_NOT_FOUND}
     job.run_loudness_job("j1")
     assert run["retries"] == []
-    assert "failed or missing" in run["jm"].complete_job.call_args.kwargs["error"]
+    assert run["jm"].complete_job.call_args.kwargs["error"] == "1 file(s) aren't on disk. Check the Files panel."
+
+
+def test_failed_and_missing_files_are_counted_apart(run):
+    run["jm"].get_job.return_value.config["source"] = "manual"
+    run["outcomes"] = {"/m/a.mkv": job.FILE_NOT_FOUND, "/m/b.mkv": job.FAILED}
+    job.run_loudness_job("j1")
+    error = run["jm"].fail_job.call_args or run["jm"].complete_job.call_args
+    assert "1 file(s) failed. Check the Files panel. 1 file(s) aren't on disk. Check the Files panel." in str(error)
 
 
 def test_a_revived_job_rechecks_files_finished_before_the_restart(run):
@@ -715,6 +735,7 @@ def test_failed_file_keeps_pending_publisher_retries_scoped_and_bounded(run, pin
             "retry_delay_s": scaled_backoff_delay(attempt + 1, 30),
             "parent_job_id": "j1",
             "max_retries": 3,
+            "retry_reason": {"unresolved": 0, "stale_paths": 0, "pending_by_server": {"Plex": 1}},
         }
 
 

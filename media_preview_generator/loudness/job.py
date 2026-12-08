@@ -1004,9 +1004,8 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
         percent = percent_override if percent_override is not None else (current / total * 100 if total else 0)
         jm.update_progress(job_id, percent=percent, processed_items=current, total_items=total, current_item=message)
         if chain_head:
-            jm.update_progress(
-                chain_head, percent=percent, processed_items=current, total_items=total, current_item=message
-            )
+            # The head keeps its own file counts: a retry's "1 of 1" would replace the whole job's.
+            jm.update_progress(chain_head, current_item=message)
 
     def active_files_callback(path: str, started: bool) -> None:
         activity: dict[str, Any] = {"file_started" if started else "file_finished": path}
@@ -1165,6 +1164,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 retry_missing = bool(cfg.get("file_paths")) and sent_by_a_sender(cfg.get("source"))
                 to_retry: list[str] = []
                 retry_previous: dict[str, dict] = {}
+                retry_waits: dict[str, list[str]] = {}  # sender path -> servers it waited on; [] = missing on disk
                 retry_lock = threading.Lock()
 
                 def on_file_result(file_path, outcome, reason, worker, servers=None):
@@ -1182,10 +1182,18 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                         or (outcome == FILE_NOT_FOUND and retry_missing)
                     ):
                         to_retry.append(file_path)
+                        waited_on = [
+                            str(row.get("name") or row.get("type") or "Plex")
+                            for row in (servers or [])
+                            if row.get("status") in (spec.not_in_library, spec.waiting) or row.get("retryable")
+                        ]
+                        if not waited_on and outcome != FILE_NOT_FOUND:
+                            waited_on = ["Plex"]
                         with retry_lock:
                             retry_previous[sender_key] = chain.previous_result(
                                 original.get("file", file_path), outcome, servers
                             )
+                            retry_waits[sender_key] = waited_on
                     jm.record_file_result(
                         chain_head or job_id,
                         original.get("file", file_path),
@@ -1266,7 +1274,9 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     return None
                 if chain_head:
                     _recount_chain(jm, chain_head, cfg, job_id, completion_ledger=completion_ledger)
-                retried = bool(to_retry) and _queue_retry(job, cfg, to_retry, sender_paths, retry_previous, spec=spec)
+                retried = bool(to_retry) and _queue_retry(
+                    job, cfg, to_retry, sender_paths, retry_previous, spec=spec, waits=retry_waits
+                )
                 if to_retry and not retried:
                     warnings.append(f"{len(set(to_retry))} file(s) still waiting for Plex or the disk; not tried again")
                 missing_not_queued = 0 if retry_missing else outcome.get(FILE_NOT_FOUND, 0)
@@ -1411,6 +1421,7 @@ def create_kind_job(
     parent_job_id: str | None = None,
     max_retries: int = 0,
     retry_baseline: dict | None = None,
+    retry_reason: dict | None = None,
     parent_schedule_id: str = "",
     scan_filters: dict | None = None,
     webhook_files: bool = False,
@@ -1434,6 +1445,7 @@ def create_kind_job(
         parent_job_id: Original job whose row represents this hidden retry.
         max_retries: Global retry limit in force when this retry was queued.
         retry_baseline: Immutable aggregate and previous-file counts for this attempt.
+        retry_reason: Why this attempt was queued (``_retry_reason``); the job dialog explains the retry from it.
         parent_schedule_id: Schedule that created it (a stop time pauses and resumes the job by it).
         scan_filters: Scan-filter keys (``scan_filters.FILTER_CONFIG_KEYS``) limiting which library files are listed;
             other keys are ignored. Not used with ``file_paths``.
@@ -1467,6 +1479,8 @@ def create_kind_job(
         config[results_registry.REDO_MARKER] = results_versions_redo
     if retry_attempt:
         config["retry_attempt"] = int(retry_attempt)
+    if retry_reason is not None:
+        config["retry_reason"] = retry_reason
     if webhook_files:
         config[WEBHOOK_FILES] = True
     if retry_attempt or retry_delay_s:
@@ -1595,11 +1609,15 @@ def _recount_chain(
 def _completion(outcome: dict[str, int], warnings: list[str], spec: AudioJobKind) -> tuple[int, str | None]:
     """Count verified successes; waiting and missing results can never produce a green completion."""
     successes = outcome.get(spec.written, 0) + outcome.get(spec.up_to_date, 0)
-    failed = outcome.get(FAILED, 0) + outcome.get(FILE_NOT_FOUND, 0)
+    failed = outcome.get(FAILED, 0)
+    missing = outcome.get(FILE_NOT_FOUND, 0)
     waiting = outcome.get(spec.waiting, 0) + outcome.get(spec.not_in_library, 0)
     details = list(warnings)
+    # Separate counts: a library job's missing files are usually deleted files Plex still lists, not failures.
+    if missing:
+        details.insert(0, f"{missing:,} file(s) aren't on disk. Check the Files panel.")
     if failed:
-        details.insert(0, f"{failed} file(s) failed or missing. Check the Files panel.")
+        details.insert(0, f"{failed:,} file(s) failed. Check the Files panel.")
     if waiting:
         details.insert(0, f"{waiting} file(s) still waiting for Plex or the disk. Check the Files panel.")
     return successes, " ".join(details) or None
@@ -1644,6 +1662,21 @@ def _finish_chain(
     _chain_state(jm, head_id, cfg, "exhausted" if reason else "completed", successes=successes, reason=reason)
 
 
+def _retry_reason(paths: list[str], waits: dict[str, list[str]]) -> dict:
+    """The structured reason of a retry, in the shape preview retries store (``job_runner._spawn_retry_job``)."""
+    pending_by_server: dict[str, int] = {}
+    stale_paths = 0
+    for path in paths:
+        servers = waits.get(path)
+        if servers is None:
+            continue
+        if not servers:
+            stale_paths += 1
+        for name in dict.fromkeys(servers):
+            pending_by_server[name] = pending_by_server.get(name, 0) + 1
+    return {"unresolved": 0, "stale_paths": stale_paths, "pending_by_server": pending_by_server}
+
+
 def _queue_retry(
     job,
     cfg: dict,
@@ -1652,8 +1685,13 @@ def _queue_retry(
     previous: dict[str, dict] | None = None,
     *,
     spec: AudioJobKind,
+    waits: dict[str, list[str]] | None = None,
 ) -> list[str]:
-    """Queue a hidden attempt using the global policy and original sender paths, as other job kinds do."""
+    """Queue a hidden attempt using the global policy and original sender paths, as other job kinds do.
+
+    ``waits`` (sender path -> the servers the file waited on, empty when it was missing on disk) becomes the attempt's
+    ``retry_reason``, which the job dialog's "Retried because ..." line reads.
+    """
     try:
         count, delay_setting = retry_policy(get_settings_manager())
         attempt = int(cfg.get("retry_attempt") or 0) + 1
@@ -1680,6 +1718,7 @@ def _queue_retry(
             parent_job_id=head_id,
             max_retries=count,
             retry_baseline=baseline,
+            retry_reason=_retry_reason(paths, waits) if waits is not None else None,
             **redo_options,
         )
         _chain_state(

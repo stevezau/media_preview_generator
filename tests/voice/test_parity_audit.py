@@ -46,15 +46,26 @@ def test_exact_and_dolby_rows_with_stub_analyzer(plex):
 
     rows, out, _ = _run(plex, exact, ["/data=/media"])
     assert seen == [("/media/movies/Film (2020)/Film (2020).mkv", 2, SECONDS)]
-    assert out.strip() == "1|ac3|6|10|0|0.00"
+    assert out.strip() == "1|ac3|6|10|0|0.00|0"
     assert audit.exit_code(rows) == 0
 
     shifted = [not bit for bit in PLEX_BITS[:2]] + PLEX_BITS[2:]
     rows, out, _ = _run(plex, lambda *_: shifted)
-    assert out.strip() == "1|ac3|6|10|2|20.00"
+    assert out.strip() == "1|ac3|6|10|2|20.00|0"
     assert rows[0].dolby
     assert audit.exit_code(rows) == 0
     assert audit.summarize(rows) == [("ac3", 1, 10, 2, 20.0)]
+
+
+def test_a_plex_map_longer_than_the_file_counts_only_the_files_seconds(plex):
+    """Plex's map for some files runs on past the end of the file; the seconds the file has still match."""
+    _blob_row(plex)
+    execute(plex.lib, "UPDATE media_streams SET channels = 2 WHERE id = 12")
+
+    rows, out, _ = _run(plex, lambda *_: list(PLEX_BITS[:6]))
+
+    assert out.strip() == "1|ac3|2|6|0|0.00|4"
+    assert audit.exit_code(rows) == 0
 
 
 @pytest.mark.parametrize(
@@ -114,7 +125,9 @@ def test_failed_listing(plex, capsys):
 def test_pure_helpers():
     assert audit.map_path("/data/a/b.mkv", audit.parse_maps(["/data=/media", "/data/a=/other"])) == "/other/b.mkv"
     assert audit.map_path("/datax/a.mkv", audit.parse_maps(["/data=/media"])) == "/datax/a.mkv"
-    assert audit.count_differing([True, False], [True, False, True]) == 1
+    # Only seconds both maps cover count: Plex's map can stop with the audio or run on past the end of the file.
+    assert audit.count_differing([True, False], [True, False, True]) == 0
+    assert audit.count_differing([True, False, True, True], [True, True]) == 1
     assert audit.choose_part_ids([5, 1, 3], wanted=[3, 9], sample=None, seed=None) == [3]
     assert audit.choose_part_ids(list(range(50)), wanted=[], sample=5, seed=1) == audit.choose_part_ids(
         list(range(50)), wanted=[], sample=5, seed=1
