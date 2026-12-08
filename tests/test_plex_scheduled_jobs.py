@@ -278,3 +278,23 @@ def test_app_jobs_follow_what_the_app_does_for_the_server():
     )
     everything.output["chapter_thumbnails"] = True
     assert jobs.app_jobs(everything) == {"intro", "credits", "loudness", "chapter_thumbs"}
+
+
+def test_app_jobs_includes_voice():
+    from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+
+    def config(voice):
+        return ServerConfig(
+            id="s1",
+            type=ServerType.PLEX,
+            name="Plex",
+            enabled=True,
+            url="http://x",
+            auth={},
+            libraries=[Library(id="1", name="Movies", remote_paths=(), enabled=True, kind="movie")],
+            output={},
+            voice=voice,
+        )
+
+    assert "voice" not in jobs.app_jobs(config({"enabled": False}))
+    assert jobs.app_jobs(config({"enabled": True, "library_ids": None})) == {"voice"}

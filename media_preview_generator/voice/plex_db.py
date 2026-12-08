@@ -238,7 +238,7 @@ _LIVE = (
 )
 
 
-def _mark_of(extra_data: str | None) -> str | None:
+def mark_of(extra_data: str | None) -> str | None:
     try:
         return decode_extra_data(extra_data)[0].get(MARK_FIELD)
     except PublishError:
@@ -275,7 +275,7 @@ def _parts(conn: sqlite3.Connection, where: str, params: Sequence[object]) -> li
                 row[6],
                 row[7],
                 row[8],
-                _mark_of(row[9]),
+                mark_of(row[9]),
                 tracks,
                 selected[0] or None if selected else None,
                 language[0] if language else None,
@@ -477,7 +477,7 @@ def _read_back(db: LocalVoiceDb, part_id: int, blob: bytes, deadline: float) -> 
         return "Plex's database doesn't hold the voice activity blob just written"
     with db._database(read_only=True, deadline=deadline) as conn:
         mark = conn.execute("SELECT extra_data FROM media_parts WHERE id = ?", (part_id,)).fetchone()
-        if mark is None or not mark_done(_mark_of(mark[0])):
+        if mark is None or not mark_done(mark_of(mark[0])):
             return "Plex's database doesn't show the voice activity mark just written"
         if conn.execute("SELECT 1 FROM media_stream_settings mss JOIN media_streams ms ON ms.id = mss.media_stream_id "
                         "WHERE ms.media_part_id = ? AND ms.stream_type_id = ? AND mss.extra_data LIKE ?",

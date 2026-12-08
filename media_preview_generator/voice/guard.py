@@ -25,10 +25,12 @@ from ..markers.publishers.plex_db import (
 from .plex_db import (
     LocalVoiceDb,
     VoicePart,
+    blob_part_ids,
     check_blobs_schema,
     check_schema,
     part_from_json,
     part_to_json,
+    read_parts,
 )
 
 if TYPE_CHECKING:
@@ -223,6 +225,22 @@ class RemoteVoiceDb(RemoteNodeDb):
         """Require Plex's API to show voice activity on each part's media (see :meth:`GuardedVoiceDb.verify_parts`)."""
         self._identity(trust_recent=True)
         _verify_parts(self.server, parts)
+
+
+def read_blob_part_ids(db: GuardedVoiceDb | RemoteVoiceDb, *, deadline: float) -> frozenset[int]:
+    """The ids of the parts with a voice activity blob, from a local database or through the node."""
+    if isinstance(db, RemoteVoiceDb):
+        return db.blob_part_ids(deadline=deadline)
+    return blob_part_ids(db, deadline=deadline)
+
+
+def read_voice_parts(
+    db: GuardedVoiceDb | RemoteVoiceDb, plex_paths: list[str], *, deadline: float
+) -> tuple[list[VoicePart], bool]:
+    """``plex_db.read_parts`` on a local database or through the node."""
+    if isinstance(db, RemoteVoiceDb):
+        return db.read_parts(plex_paths, deadline=deadline)
+    return read_parts(db, plex_paths, deadline=deadline)
 
 
 def create_voice_db(
