@@ -13,7 +13,7 @@ from collections.abc import Callable
 
 from loguru import logger
 
-from ..markers.probe import kill_and_collect
+from ..markers.probe import NO_DECODER_HINTS, kill_and_collect
 from ..utils import dies_with_node, niced
 
 MIN_TIMEOUT_S = 600.0
@@ -22,10 +22,17 @@ _POLL_S = 0.5
 KILL_WAIT_S = 5.0
 REAPER = "voice-reaper"
 _ERROR_TAIL = 300
+# What ffmpeg says when no decoder opens the chosen track. The filter graph binds the track before any audio decodes,
+# so a track with no decoder (AV3A) fails there with the binding error as well as, on some builds, the no-decoder line.
+_UNDECODABLE_HINTS = (*NO_DECODER_HINTS, "Error binding filtergraph inputs/outputs")
 
 
 class VoiceError(Exception):
     """The audio couldn't be analysed."""
+
+
+class VoiceNoDecoder(VoiceError):
+    """ffmpeg has no decoder for the track; another track of the file may have one."""
 
 
 class VoiceCancelled(VoiceError):
@@ -160,6 +167,8 @@ def _run_helper(
             raise VoiceCancelled(f"Voice activity analysis of {name} cancelled")
         if proc.returncode != 0:
             detail = tail[-1] if tail else f"exit {proc.returncode}"
+            if any(hint in "\n".join(tail) for hint in _UNDECODABLE_HINTS):
+                raise VoiceNoDecoder(f"Voice activity analysis of {name} failed: {detail[-_ERROR_TAIL:]}")
             raise VoiceError(f"Voice activity analysis of {name} failed: {detail[-_ERROR_TAIL:]}")
         out.seek(0)
         try:

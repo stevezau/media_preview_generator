@@ -74,3 +74,21 @@ def test_no_tracks_none():
 )  # fmt: skip
 def test_language_key(code, key):
     assert language_key(code) == key
+
+
+def test_fallback_tracks_same_language_then_the_rest():
+    from media_preview_generator.voice.tracks import fallback_tracks
+
+    tracks = [
+        AudioTrack(1, 1, "av3a", "chi"),
+        AudioTrack(2, 2, "aac", "eng"),
+        AudioTrack(3, 3, "eac3", "zh-CN"),
+        AudioTrack(4, 4, "ac3", None),
+    ]
+    assert [(track.index, why) for track, why in fallback_tracks(tracks, tracks[0])] == [
+        (3, "another track in the same language"),
+        (2, "the next track"),
+        (4, "the next track"),
+    ]
+    assert [track.index for track, _ in fallback_tracks(tracks, tracks[3])] == [1, 2, 3]
+    assert fallback_tracks(tracks[:1], tracks[0]) == []

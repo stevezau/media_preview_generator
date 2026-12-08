@@ -89,3 +89,23 @@ def choose_track(
             if language_key(track.language) == wanted:
                 return track, "language"
     return ordered[0], "first"
+
+
+def fallback_tracks(tracks: Sequence[AudioTrack], chosen: AudioTrack) -> list[tuple[AudioTrack, str]]:
+    """The other tracks to try, in order, when ffmpeg can't decode the chosen one.
+
+    Args:
+        tracks: The part's audio tracks.
+        chosen: The track ``choose_track`` picked.
+
+    Returns:
+        Each other track with why it comes next: first the tracks in the chosen track's language (by index), then the
+        rest (by index). A chosen track without a language has no same-language tracks.
+    """
+    wanted = language_key(chosen.language)
+    others = [track for track in sorted(tracks, key=lambda track: track.index) if track.stream_id != chosen.stream_id]
+    same = [track for track in others if wanted is not None and language_key(track.language) == wanted]
+    rest = [track for track in others if track not in same]
+    return [(track, "another track in the same language") for track in same] + [
+        (track, "the next track") for track in rest
+    ]

@@ -265,6 +265,34 @@ def loudness_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
     return {"fields": fields}
 
 
+def voice_analyze(ctx: TaskContext, node_path: str, params: dict) -> dict:
+    """``voice.analyze.run`` on one track with the node's FFmpeg; the per-second speech map as 0/1 characters."""
+    from ...loudness import analyze as loudness_analyze
+    from ...voice import analyze
+
+    n_seconds = int(params["n_seconds"])
+    reporter = _Reporter(ctx)
+
+    def on_progress(seconds: float) -> None:
+        percent = min(100.0, seconds / n_seconds * 100) if n_seconds > 0 else 0.0
+        reporter.worker_progress(percent, seconds)
+
+    try:
+        bits = analyze.run(
+            loudness_analyze.resolve_ffmpeg(_node_ffmpeg()),
+            node_path,
+            int(params["stream_index"]),
+            n_seconds,
+            cancel_check=ctx.cancel_check,
+            on_progress=on_progress,
+            nice_level=int(params.get("nice_level", 10)),
+            timeout_s=float(params.get("timeout_s", analyze.MIN_TIMEOUT_S)),
+        )
+    except analyze.VoiceError as exc:
+        raise _op_error(ctx, exc) from exc
+    return {"bits": "".join("1" if bit else "0" for bit in bits)}
+
+
 def intro_fingerprint(ctx: TaskContext, node_path: str, params: dict) -> dict:
     """``compute_fingerprint`` with the node's chromaprint FFmpeg; the points as base64 little-endian u32."""
     from ...markers.audio import fingerprint
@@ -440,11 +468,13 @@ def load_op_code() -> None:
     from ...markers.audio import end_picture, fingerprint  # noqa: F401
     from ...markers.credits import detector, frames, textdet_helper  # noqa: F401
     from ...processing import generator  # noqa: F401
+    from ...voice import analyze as voice_analyze  # noqa: F401
 
 
 OPS: dict[str, OpFn] = {
     protocol.OP_PREVIEW_FRAMES: preview_frames,
     protocol.OP_LOUDNESS_ANALYZE: loudness_analyze,
+    protocol.OP_VOICE_ANALYZE: voice_analyze,
     protocol.OP_INTRO_FINGERPRINT: intro_fingerprint,
     protocol.OP_INTRO_END_PICTURE: intro_end_picture,
     protocol.OP_CREDITS_FIND: credits_find,

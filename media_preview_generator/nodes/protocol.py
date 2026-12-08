@@ -200,10 +200,18 @@ def not_visible_text(reason: str) -> str:
 # Ops: the heavy steps a worker node runs.
 OP_PREVIEW_FRAMES = "preview.frames"
 OP_LOUDNESS_ANALYZE = "loudness.analyze"
+OP_VOICE_ANALYZE = "voice.analyze"
 OP_INTRO_FINGERPRINT = "intro.fingerprint"
 OP_INTRO_END_PICTURE = "intro.end_picture"
 OP_CREDITS_FIND = "credits.find"
-OPS = (OP_PREVIEW_FRAMES, OP_LOUDNESS_ANALYZE, OP_INTRO_FINGERPRINT, OP_INTRO_END_PICTURE, OP_CREDITS_FIND)
+OPS = (
+    OP_PREVIEW_FRAMES,
+    OP_LOUDNESS_ANALYZE,
+    OP_VOICE_ANALYZE,
+    OP_INTRO_FINGERPRINT,
+    OP_INTRO_END_PICTURE,
+    OP_CREDITS_FIND,
+)
 
 # TASK_SPEC's optional ``client_task_id``: the app's own id for the task, which the node uses as the task id. A
 # repeated start with the same id answers the existing task instead of starting another, and the app can cancel a

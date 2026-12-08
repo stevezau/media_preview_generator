@@ -82,6 +82,7 @@ REQUEUE_NOT_VISIBLE = "not_visible"
 _OP_LABELS = {
     protocol.OP_PREVIEW_FRAMES: "preview frames",
     protocol.OP_LOUDNESS_ANALYZE: "loudness analysis",
+    protocol.OP_VOICE_ANALYZE: "voice activity",
     protocol.OP_INTRO_FINGERPRINT: "season audio fingerprint",
     protocol.OP_INTRO_END_PICTURE: "end-picture frames",
     protocol.OP_CREDITS_FIND: "credit text",
