@@ -21,7 +21,7 @@ Plex only. Emby and Jellyfin have no voice activity or subtitle auto-sync.
 
 ## Running it
 
-Files in enabled libraries get a voice activity job from webhooks, scheduled preview scans and the Recently added scan. The job is queued when the webhook arrives or the scan lists the file, and starts once a CPU worker is free, without waiting for that file's previews. A webhook's job first waits for the webhook delay, so the server can add the file.
+Files in enabled libraries get a voice activity job from webhooks, scheduled preview scans and the Recently added scan. Each job starts once a CPU worker is free, without waiting for that file's previews. A webhook's job first waits for the webhook delay, so the server can add the file.
 
 - For a backfill, choose **Start new job** on the Dashboard, then **Plex voice activity**, for chosen libraries or all of them.
 - For specific files or folders, choose **Process a file or folder**, select **Plex voice activity**, and pick or paste the targets.
@@ -43,7 +43,7 @@ When this app writes or replaces a file's voice activity, it clears the shifts P
 
 ## Dolby tracks
 
-Results on Dolby tracks can differ from Plex's on a few percent of seconds. Subtitle sync is as accurate as with Plex's own data.
+Results on Dolby tracks (AC3, EAC3, TrueHD) can differ from Plex's on a few percent of seconds, because Plex decodes Dolby audio with its own decoder.
 
 ## Which audio track
 

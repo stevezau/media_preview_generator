@@ -643,7 +643,7 @@ def write_part(
     try:
         problem = _read_back(db, part_id, blob, deadline)
     except (sqlite3.Error, PublishError) as exc:
-        problem = f"Couldn't read back what was written: {exc}"
+        problem = f"Voice activity was saved, but reading it back to confirm failed: {exc}"
     if problem:
         raise WrittenUnconfirmed(problem)
     return True

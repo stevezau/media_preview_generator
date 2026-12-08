@@ -977,7 +977,7 @@ File outcomes:
 | `voice_no_owners` | No Plex server with voice activity on has the file in a chosen library. |
 | `voice_not_in_library` | Plex hasn't added the file yet. A hidden retry attempt checks again using the global retry count and backoff. |
 | `voice_waiting` | Plex's database couldn't be written just then (Plex restarting or busy). The retry job checks again. |
-| `voice_skipped` | Plex lists the file as a trailer or other extra. Extras aren't analyzed for voice activity. |
+| `voice_skipped` | Plex lists the file as a trailer or other extra. |
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
 | `skipped_source_gone` | The file isn't on disk because a newer file replaced it, or an import webhook said it was deleted. No retry. |
 | `failed` | The audio couldn't be analysed or stored (the reason says why). |
