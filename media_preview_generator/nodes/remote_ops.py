@@ -331,6 +331,7 @@ def voice_run(
     n_seconds: int,
     *,
     cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
     on_progress: Callable[[float], None] | None = None,
     nice_level: int = 10,
     timeout_s: float | None = None,
@@ -353,6 +354,7 @@ def voice_run(
             params,
             gpu=None,  # voice activity is CPU work everywhere
             cancel_check=cancel_check,
+            pause_check=pause_check,
             progress_callback=relay,
         )
     except OSError as exc:

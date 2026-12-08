@@ -205,6 +205,7 @@ class TestVoice:
             4,
         )
         assert (seen["nice_level"], seen["timeout_s"]) == (15, 900.0)
+        assert seen["pause_check"] == ctx.pause_check
         assert ctx.progress_calls[-1] == {"percent": 50.0, "args": [2.0]}
 
     @pytest.mark.parametrize(("cancelled", "kind"), [(False, protocol.KIND_FAILED), (True, protocol.KIND_CANCELLED)])

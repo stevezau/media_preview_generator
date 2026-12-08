@@ -320,10 +320,27 @@ def dies_with_node(args: list[str]) -> tuple[list[str], Callable[[], None] | Non
     """
     if not sys.platform.startswith("linux") or not is_node_mode():
         return args, None
-    setpriv = _setpriv()
-    if setpriv is not None:
-        return [setpriv, *_PDEATHSIG_KILL, *args], None
+    if _setpriv() is not None:
+        return dies_with_parent(args), None
     return args, _set_parent_death_signal()
+
+
+def dies_with_parent(args: list[str]) -> list[str]:
+    """The command behind ``setpriv --pdeathsig KILL`` on Linux, so it is killed when the process that started it dies.
+
+    For a child of a process with threads of its own (the voice helper's model), where a ``preexec_fn`` isn't safe.
+    Without such a ``setpriv`` (older util-linux, off Linux) the command as it is.
+
+    Args:
+        args: The command.
+
+    Returns:
+        The command to start.
+    """
+    if not sys.platform.startswith("linux"):
+        return args
+    setpriv = _setpriv()
+    return [setpriv, *_PDEATHSIG_KILL, *args] if setpriv else args
 
 
 def _set_parent_death_signal() -> Callable[[], None] | None:
