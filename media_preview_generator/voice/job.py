@@ -110,8 +110,9 @@ class VoiceContext(PlexAudioContext):
     # server id → (the part ids that have a blob, when they were read): one blobs.db query per server per RECHECK_S.
     _blob_ids: dict[str, tuple[frozenset[int], float]] = field(default_factory=dict)
     _blob_locks: dict[str, threading.Lock] = field(default_factory=dict)
-    # The ``(results version, blob sha256)`` recorded per part hash (``written``), read once per job and kept current.
-    _records: dict[str, tuple[int, str]] | None = None
+    # The ``(results version, blob sha256)`` recorded per ``(server id, part hash)`` (``written``), read once per job
+    # and kept current.
+    _records: dict[written.Key, tuple[int, str]] | None = None
     _records_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def _create_db(self, cfg: ServerConfig) -> Any:
@@ -145,8 +146,9 @@ class VoiceContext(PlexAudioContext):
             if known is not None:
                 self._blob_ids[cfg.id] = (known[0] | {part_id}, known[1])
 
-    def records(self) -> dict[str, tuple[int, str]]:
-        """The ``(results version, blob sha256)`` recorded for each part hash this app wrote."""
+    def records(self) -> dict[written.Key, tuple[int, str]]:
+        """The ``(results version, blob sha256)`` recorded for each ``(server id, part hash)`` this app wrote; server
+        ``""`` holds the rows from before records were per server."""
         with self._records_lock:
             if self._records is None:
                 read = written.read_records()
@@ -155,30 +157,39 @@ class VoiceContext(PlexAudioContext):
                 self._records = read
             return self._records
 
-    def note_written(self, part: VoicePart, sha256: str) -> None:
-        """Record that this job wrote a part's blob with the current results version."""
-        if part.part_hash and written.record(part.part_hash, sha256):
+    def note_written(self, cfg: ServerConfig, part: VoicePart, sha256: str) -> None:
+        """Record that this job wrote a part's blob on the server with the current results version. Only the server's
+        own record: a legacy row is left for the other server."""
+        if part.part_hash and written.record(cfg.id, part.part_hash, sha256):
             with self._records_lock:
                 if self._records is not None:
-                    self._records = {**self._records, part.part_hash: (registry.VOICE_VERSION, sha256)}
+                    self._records = {**self._records, (cfg.id, part.part_hash): (registry.VOICE_VERSION, sha256)}
 
-    def forget_record(self, part: VoicePart) -> None:
-        """Drop a part's record: its blob is no longer the app's to redo."""
+    def forget_record(self, cfg: ServerConfig, part: VoicePart) -> None:
+        """Settle a refused redo: Plex's blob is not the one the record names, so it is no longer the app's to redo.
+        When a legacy record exists, which another server may still need, it stays and the server gets its own
+        current-version row with an empty sha256 (matches no blob), replacing any own row, so its next redo finds the
+        part current instead of analysing it again. With no legacy record the server's own record is dropped."""
         if not part.part_hash:
             return
-        written.forget([part.part_hash])
+        if ("", part.part_hash) in self.records():
+            self.note_written(cfg, part, "")  # replaces the own row too, so the redo never falls back to the legacy one
+            return
+        written.forget(cfg.id, [part.part_hash])
         with self._records_lock:
             if self._records is not None:
-                self._records = {k: v for k, v in self._records.items() if k != part.part_hash}
+                self._records = {k: v for k, v in self._records.items() if k != (cfg.id, part.part_hash)}
 
-    def replace_own(self, part: VoicePart) -> str | None:
-        """The sha256 of the earlier blob a ``redo_older`` job replaces for this part: the one this app wrote with an
-        earlier results version. None when the job isn't a redo or the part has no such record."""
+    def replace_own(self, cfg: ServerConfig, part: VoicePart) -> str | None:
+        """The sha256 of the earlier blob a ``redo_older`` job replaces for this part on the server: the one this app
+        wrote with an earlier results version, by the server's own record or else the legacy one. None when the job
+        isn't a redo or the part has no such record. The sha256 is only a thing to look for: Plex's blob is rewritten
+        only if it is exactly that one."""
         if not self.redo_older or not part.part_hash:
             return None
-        recorded = self.records().get(part.part_hash)
-        if recorded is None or recorded[0] >= registry.VOICE_VERSION:
-            return None
+        recorded = written.lookup(self.records(), cfg.id, part.part_hash)
+        if recorded is None or recorded[0] >= registry.VOICE_VERSION or not recorded[1]:
+            return None  # no record, current, or a refusal's sentinel (no sha): nothing to replace
         return recorded[1]
 
 
@@ -198,7 +209,7 @@ def owners(canonical_path: str, registry, server_id: str | None = None) -> list[
     return found
 
 
-def _needs_work(ctx: VoiceContext, part: VoicePart, with_blob: frozenset[int]) -> bool:
+def _needs_work(ctx: VoiceContext, cfg: ServerConfig, part: VoicePart, with_blob: frozenset[int]) -> bool:
     """Whether a part gets analysed: its mark or its blob is missing, or a redo replaces the blob this app wrote
     earlier. A mark of a newer version than this app writes is Plex's own to keep.
 
@@ -209,7 +220,7 @@ def _needs_work(ctx: VoiceContext, part: VoicePart, with_blob: frozenset[int]) -
         return False
     if not (mark_done(part.mark) and part.part_id in with_blob):
         return True
-    return ctx.replace_own(part) is not None
+    return ctx.replace_own(cfg, part) is not None
 
 
 def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | None, list[VoicePart]]:
@@ -235,7 +246,7 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
         if not with_audio:
             return server_row(cfg, UP_TO_DATE, NO_AUDIO), []
         with_blob = ctx.blob_ids(cfg)
-        todo = [part for part in with_audio if _needs_work(ctx, part, with_blob)]
+        todo = [part for part in with_audio if _needs_work(ctx, cfg, part, with_blob)]
     except (DatabaseBusyError, SourceChangedError, OSError) as exc:
         return server_row(cfg, WAITING, str(exc)), []
     except PublishError as exc:
@@ -408,7 +419,7 @@ class _FileRun:
         return report
 
     def _record_write(self, cfg: ServerConfig, part: VoicePart, blob: bytes) -> None:
-        self.ctx.note_written(part, hashlib.sha256(blob).hexdigest())
+        self.ctx.note_written(cfg, part, hashlib.sha256(blob).hexdigest())
         self.ctx.note_blob(cfg, part.part_id)
 
     def serve(self, cfg: ServerConfig, todo: list[VoicePart]) -> tuple[dict, bool]:
@@ -436,7 +447,7 @@ class _FileRun:
             try:
                 bits = self.speech_map(part, cfg.name)
                 blob = voice_blob.encode(bits)
-                replace_own = ctx.replace_own(part)
+                replace_own = ctx.replace_own(cfg, part)
                 with cancellable_waits(self.cancel_check):
                     did_write = write_voice_part(
                         db,
@@ -452,7 +463,7 @@ class _FileRun:
                     wrote += 1
                     self._record_write(cfg, part, blob)
                 elif replace_own is not None:
-                    ctx.forget_record(part)
+                    ctx.forget_record(cfg, part)
                 handled.append(part)
             except WrittenUnconfirmed as exc:
                 # Committed in Plex: kept on record, and the problem reported.

@@ -4,6 +4,8 @@ from dataclasses import replace
 from unittest.mock import MagicMock, patch
 from xml.etree import ElementTree as ET
 
+import pytest
+
 from media_preview_generator.inspector import voice as inspector_voice
 from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
@@ -72,7 +74,7 @@ def test_has_voice_and_autosync():
     db = _db([_voice_part()])
     with (
         patch.object(inspector_voice, "create_voice_db", return_value=db),
-        patch.object(inspector_voice.written, "read_records", return_value={"hash66": (1, "x")}),
+        patch.object(inspector_voice.written, "read_records", return_value={("s1", "hash66"): (1, "x")}),
     ):
         rows = _read([_owner(cfg, _server())])
 
@@ -136,3 +138,26 @@ def test_not_listed_by_plex():
 
     assert (row["state"], row["parts"]) == ("unavailable", [])
     assert "doesn't list" in row["note"]
+
+
+@pytest.mark.parametrize(
+    ("records", "shown"),
+    [
+        ({("s1", "hash66"): (2, "x"), ("", "hash66"): (1, "y")}, 2),
+        ({("", "hash66"): (1, "y")}, 1),
+        ({("other", "hash66"): (3, "z")}, None),
+        ({("s1", "hash66"): (2, "")}, None),  # a refusal's sentinel: not a blob the app wrote
+    ],
+)
+def test_written_by_app_reads_this_servers_record_then_the_legacy_one(records, shown):
+    cfg = _cfg()
+    with (
+        patch.object(inspector_voice, "create_voice_db", return_value=_db([_voice_part()])),
+        patch.object(inspector_voice.written, "read_records", return_value=records),
+    ):
+        (row,) = _read([_owner(cfg, _server())])
+
+    written_by_app = row["parts"][0]["database"]["written_by_app"]
+    assert (written_by_app or {}).get("version") == shown
+    if shown is None:
+        assert written_by_app is None
