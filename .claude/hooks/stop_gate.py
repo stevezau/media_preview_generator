@@ -11,9 +11,8 @@ counts toward the same limit, so a run that never ends can't trap the session ei
 ran `git commit` or dispatched the implementer may not finish while the branch's diff from
 MPG_STOP_GATE_BASE needs a reviewer the transcript never dispatched. A chat-only or review-only
 session is not gated. The base is origin/dev, so a stale fork origin/dev widens the diff; fetch first.
-The skill asks for the reviewers; this makes it a check. The settings env overrides the shell, so opt out
-with .claude/settings.local.json (gitignored):
-{"env": {"MPG_REQUIRE_REVIEWERS": "0"}}.
+The skill asks for the reviewers; this makes it a check. To turn it off, set
+{"env": {"MPG_REQUIRE_REVIEWERS": "0"}} in .claude/settings.local.json (gitignored).
 
 Opt out with MPG_STOP_GATE=0. MPG_STOP_GATE_PYTEST_ARGS adds pytest arguments and
 MPG_STOP_GATE_BUSY_WAIT_S overrides the wait (tests use both). Without MPG_STOP_GATE_PYTEST_ARGS the run uses
@@ -149,11 +148,15 @@ def dispatched_agents(transcript_path: str) -> set[str]:
 
 
 def area_of(path: str) -> str | None:
-    """The package area a path belongs to (`<pkg>/jobs/x.py` -> `jobs`, `<pkg>/utils.py` -> `utils`), else None."""
+    """The package area of a path (`<pkg>/jobs/x.py` -> `jobs`, `<pkg>/utils.py` -> `utils`), else None.
+
+    A package's `__init__` and `__main__` are glue, not an area.
+    """
     parts = Path(path).parts
     if len(parts) < 2 or parts[0] != PACKAGE:
         return None
-    return Path(parts[1]).stem if len(parts) == 2 else parts[1]
+    area = Path(parts[1]).stem if len(parts) == 2 else parts[1]
+    return None if area in {"__init__", "__main__"} else area
 
 
 def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
@@ -170,7 +173,7 @@ def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
     if any(path.startswith(DOCS_PATHS) or path == "README.md" for path in paths):
         needed.append("docs-review")
     areas = {area for path in paths if (area := area_of(path))}
-    lines = sum(added + deleted for path, added, deleted in changes if not path.startswith("tests/"))
+    lines = sum(added + deleted for path, added, deleted in changes if path.startswith(f"{PACKAGE}/"))
     if len(areas) > 1 or lines > ARCH_MAX_LINES:
         needed.append("architecture-review")
     return needed

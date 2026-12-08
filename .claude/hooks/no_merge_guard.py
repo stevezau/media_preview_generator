@@ -6,30 +6,34 @@ gets past it, and it is deliberately over-broad on strings: it searches the whol
 `echo "git push origin main" > notes.txt` is denied too. The boundary is server side: the repository ruleset and
 the required `ai-review` check.
 
-Denied (exit 2, one line on stderr): `gh pr merge`; `gh api` on a path ending in /merge or /merges; the text
-`ai-review-override` (applying that label is the owner's call); `git push` that forces, mirrors, pushes all
-branches, names a protected branch (dev, main, master) as the destination, or names no branch while the current
-branch is protected. Everything else exits 0. A missing or odd payload fails open.
+Denied (exit 2, one line on stderr): `gh pr merge` (with global flags anywhere between the words); `gh api` on a path
+ending in /merge or /merges, or a GraphQL merge mutation; applying the `ai-review-override` label; `git push` that
+forces, mirrors, pushes all branches, names a protected branch (dev, main, master) as the destination, or names no
+branch while the current branch is protected. Everything else exits 0. A missing or odd payload fails open.
 """
 
 from __future__ import annotations
 
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
 
 from _hooklib import read_payload
 
+OVERRIDE_LABEL = "ai-review-override"
 PROTECTED = {"dev", "main", "master"}
 FORCE_FLAGS = {"-f", "--force", "--force-if-includes", "--mirror", "--all"}
 VALUE_OPTIONS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
-GH_PR_MERGE = re.compile(r"\bgh\s+pr\s+merge\b")
-GH_API_MERGE = re.compile(r"\bgh\s+api\b[^\n]*?/merges?(?![\w/.-])")
-# `git`, `/usr/bin/git` or `\git`, then global options (`-C dir`, `-c k=v`, `--no-pager`, `-P`, `--git-dir=x`), then
-# `push` and its arguments up to a command separator, closing parenthesis, backtick or quote.
-GIT_PUSH = re.compile(r"(?<![\w.-])(?:[\w./-]*/)?git((?:\s+(?:-C\s+\S+|-c\s+\S+|-\S+))*)\s+push\b([^;&|\n)`\"']*)")
-GIT_DIR_OPTION = re.compile(r"-C\s+(\S+)")
+# git global options that take their value as the next word.
+GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+# A command segment ends at one of these. Quotes are not boundaries, so `sh -c '...'` and `$(...)` are searched too.
+SEPARATORS = re.compile(r"[;&|\n`()]+")
+GH_PR_MERGE = re.compile(r"\bgh\b.*?\bpr\b.*?\bmerge\b")
+GH_API_MERGE = re.compile(r"\bgh\b[^\n]*?\bapi\b[^\n]*?/merges?(?:/?(?![\w/.-]))")
+GH_GRAPHQL_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?(?:mergePullRequest|enablePullRequestAutoMerge)", re.DOTALL)
+QUOTES = re.compile(r"[\"']")
 
 
 def destination(refspec: str) -> str:
@@ -49,11 +53,11 @@ def current_branch(directory: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
-def push_problem(global_options: str, arguments: str, cwd: str) -> str | None:
+def push_problem(global_options: list[str], arguments: list[str], cwd: str) -> str | None:
     """Why this `git push` is refused, or None when it is allowed."""
     positionals: list[str] = []
     tags_only = False
-    args = iter(arguments.split())
+    args = iter(arguments)
     for arg in args:
         if arg in FORCE_FLAGS or arg.startswith("--force-with-lease"):
             return "a force push"
@@ -69,13 +73,17 @@ def push_problem(global_options: str, arguments: str, cwd: str) -> str | None:
             positionals.append(arg)
     refspecs = positionals[1:]
     directory = cwd
-    if given := GIT_DIR_OPTION.findall(global_options):
-        directory = given[-1]
+    options = iter(global_options)
+    for option in options:
+        if option == "-C":
+            directory = str(Path(cwd, next(options, "")))
+        elif option in GIT_VALUE_OPTIONS:
+            next(options, None)
     for refspec in refspecs:
         if refspec.startswith("+"):
             return "a force push"
         dest = destination(refspec)
-        if dest == "HEAD":
+        if dest in {"HEAD", "@"} and ":" not in refspec:
             dest = current_branch(directory) or ""
         if dest in PROTECTED:
             return f"a push to {dest}"
@@ -86,18 +94,55 @@ def push_problem(global_options: str, arguments: str, cwd: str) -> str | None:
     return None
 
 
-def blocked(command: str, cwd: str) -> str | None:
-    """What this command would do that the owner reserves, or None."""
-    if GH_PR_MERGE.search(command):
+def git_push(words: list[str], cwd: str) -> str | None:
+    """Check each `git ... push` in one command's words."""
+    for index, word in enumerate(words):
+        if word.lstrip("\\").rsplit("/", 1)[-1] != "git":
+            continue
+        rest = words[index + 1 :]
+        position = 0
+        while position < len(rest) and rest[position].startswith("-"):
+            position += 2 if rest[position] in GIT_VALUE_OPTIONS else 1
+        if position < len(rest) and rest[position] == "push":
+            if problem := push_problem(rest[:position], rest[position + 1 :], cwd):
+                return problem
+    return None
+
+
+def segment_problem(segment: str, cwd: str, depth: int) -> str | None:
+    """What one command segment does that the owner reserves, or None."""
+    if GH_PR_MERGE.search(segment):
         return "gh pr merge"
-    if GH_API_MERGE.search(command):
-        return "a merge through gh api"
-    if "ai-review-override" in command:
-        return "the ai-review-override label"
-    for match in GIT_PUSH.finditer(command):
-        if problem := push_problem(match.group(1), match.group(2), cwd):
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        # A quote opened or closed in another segment (`bash -lc "cd x && git push ..."`): drop the quotes.
+        return git_push(QUOTES.sub("", segment).split(), cwd)
+    if problem := git_push(words, cwd):
+        return problem
+    if depth < 3:
+        # A word with spaces is a command inside a string: `sh -c 'git push origin main'`.
+        for word in words:
+            if " " in word and (problem := command_problem(word, cwd, depth + 1)):
+                return problem
+    return None
+
+
+def command_problem(command: str, cwd: str, depth: int = 0) -> str | None:
+    for segment in SEPARATORS.split(command):
+        if problem := segment_problem(segment, cwd, depth):
             return problem
     return None
+
+
+def blocked(command: str, cwd: str) -> str | None:
+    """What this command would do that the owner reserves, or None."""
+    command = command.replace("\\\n", " ")
+    if GH_API_MERGE.search(command) or GH_GRAPHQL_MERGE.search(command):
+        return "a merge through gh api"
+    if OVERRIDE_LABEL in command and "label" in command:
+        return "the ai-review-override label"
+    return command_problem(command, cwd)
 
 
 def main() -> int:
@@ -111,7 +156,8 @@ def main() -> int:
     if what is None:
         return 0
     print(
-        f"Blocked {what}: the owner merges in the GitHub UI; push a branch and open a PR instead.",
+        f"Blocked {what}. Merging, force pushes, pushes to dev or main, and the {OVERRIDE_LABEL} label are the "
+        "owner's. Push a branch and open a PR.",
         file=sys.stderr,
     )
     return 2

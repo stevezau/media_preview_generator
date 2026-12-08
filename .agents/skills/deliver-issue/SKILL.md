@@ -43,9 +43,9 @@ the previous stage's output.
 10. **Compound.** For each confirmed finding, propose how to stop it recurring, using "Where a new rule goes" in
     `AGENTS.md`. The owner decides; it ships as its own PR.
 
-**Enforced vs judgement.** Enforced: the reviewers the diff needs (the stop gate locally, `ai-review` in CI), and no
-merge or protected-branch push (the guard locally, the ruleset on GitHub). Judgement: using `implementer` and
-`verifier` instead of doing the work inline, and the 2-round fix cap.
+**Enforced vs judgement.** Enforced: the reviewers the diff needs (stop gate locally, `ai-review` in CI) and the
+GitHub ruleset against merges and protected pushes. The local guard is a speed bump.
+Judgement: using `implementer` and `verifier` instead of doing the work inline, and the 2-round fix cap.
 
 One implementer at a time; parallelism is for reviewers. If a stage fails twice for the same reason, stop and
 report instead of retrying.

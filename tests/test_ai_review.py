@@ -47,11 +47,13 @@ def commit_files(repo: Path, **files: str) -> tuple[str, str]:
     return base, git(repo, "rev-parse", "HEAD")
 
 
-def event_file(tmp_path: Path, action="opened", label=None, sender="owner", head_repo="o/r") -> Path:
+def event_file(
+    tmp_path: Path, action="opened", label=None, sender="owner", head_repo="o/r", head_ref="feature"
+) -> Path:
     event = {
         "action": action,
         "sender": {"login": sender},
-        "pull_request": {"head": {"repo": {"full_name": head_repo}}},
+        "pull_request": {"head": {"ref": head_ref, "repo": {"full_name": head_repo}}},
     }
     if label:
         event["label"] = {"name": label}
@@ -74,10 +76,28 @@ class TestSelect:
     def test_a_release_pull_request_gets_only_the_architecture_review(self, repo, tmp_path, capsys):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
 
-        result = select(capsys, base, head, event_file(tmp_path), base_ref="main")
+        result = select(capsys, base, head, event_file(tmp_path, head_ref="dev"), base_ref="main")
 
         assert result["reviewers"] == ["architecture-review"]
         assert result["mode"] == "review"
+
+    def test_a_release_pull_request_is_exempt_from_the_gate_files_rule(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{".claude__settings.json": "{}\n"})
+
+        result = select(capsys, base, head, event_file(tmp_path, head_ref="dev"), base_ref="main")
+
+        assert result["gate_files"] == []
+
+    @pytest.mark.parametrize(("head_ref", "head_repo"), [("feature", "o/r"), ("dev", "fork/r")])
+    def test_any_other_pull_request_into_main_is_a_normal_review(self, repo, tmp_path, capsys, head_ref, head_repo):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n", ".claude__settings.json": "{}\n"})
+
+        result = select(
+            capsys, base, head, event_file(tmp_path, head_ref=head_ref, head_repo=head_repo), base_ref="main"
+        )
+
+        assert result["reviewers"] == ["code-review"]
+        assert result["gate_files"] == [".claude/settings.json"]
 
     def test_a_normal_pull_request_uses_the_stop_gate_rules(self, repo, tmp_path, capsys):
         base, head = commit_files(
@@ -128,9 +148,15 @@ class TestSelect:
             repo,
             **{
                 ".github__workflows__ai-review.yml": "on: x\n",
+                ".github__workflows__second.yml": "on: x\n",
+                ".github__issue-bot__package-lock.json": "{}\n",
                 ".claude__agents__code-review.md": "x\n",
+                ".claude__hooks___hooklib.py": "X = 1\n",
+                ".claude__hooks__stop_gate.py": "X = 1\n",
+                ".claude__settings.json": "{}\n",
                 "scripts__ai_review.py": "X = 1\n",
                 "scripts__other.py": "X = 1\n",
+                ".github__dependabot.yml": "x\n",
             },
         )
 
@@ -138,7 +164,12 @@ class TestSelect:
 
         assert sorted(result["gate_files"]) == [
             ".claude/agents/code-review.md",
+            ".claude/hooks/_hooklib.py",
+            ".claude/hooks/stop_gate.py",
+            ".claude/settings.json",
+            ".github/issue-bot/package-lock.json",
             ".github/workflows/ai-review.yml",
+            ".github/workflows/second.yml",
             "scripts/ai_review.py",
         ]
 
@@ -163,6 +194,18 @@ class TestPrompt:
         assert f"{PKG}/config/x.py" in (out / "diff.patch").read_text()
         assert (out / "files.txt").read_text().split() == [f"{PKG}/config/x.py"]
         assert json.loads((out / "schema.json").read_text()) == ai_review.SCHEMA
+
+    def test_an_agent_without_a_model_is_refused(self, repo, tmp_path, monkeypatch):
+        agents = tmp_path / "root" / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "no-model.md").write_text("---\nname: no-model\n---\nbody\n")
+        monkeypatch.setattr(ai_review, "ROOT", tmp_path / "root")
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "no-model", "--base", "a", "--head", "b", "--pr", "1", "--out", str(tmp_path / "o")]
+        )
+
+        with pytest.raises(SystemExit):
+            ai_review.prompt(args)
 
     def test_an_agent_name_with_a_path_is_refused(self, repo, tmp_path):
         args = ai_review.parser().parse_args(
@@ -191,7 +234,16 @@ def write_result(directory: Path, reviewer: str, **overrides) -> None:
 
 
 class TestAggregate:
-    def run(self, tmp_path, capsys, reviewers=("code-review",), mode="review", gate=(), select_result="success"):
+    def run(
+        self,
+        tmp_path,
+        capsys,
+        reviewers=("code-review",),
+        mode="review",
+        gate=(),
+        select_result="success",
+        head="0123456789abcdef",
+    ):
         argv = [
             "aggregate",
             *("--dir", str(tmp_path / "results")),
@@ -199,6 +251,7 @@ class TestAggregate:
             *("--mode", mode),
             *("--gate-files", json.dumps(list(gate))),
             *("--select-result", select_result),
+            *("--head", head),
             *("--summary", str(tmp_path / "summary.md")),
             *("--comment", str(tmp_path / "comment.md")),
         ]
@@ -212,7 +265,7 @@ class TestAggregate:
         assert (tmp_path / "comment.md").read_text().startswith("<!-- ai-review -->\n")
 
     def test_only_med_and_low_findings_pass_and_are_listed(self, tmp_path, capsys):
-        findings = [GOOD, {**GOOD, "severity": "low", "line": None, "summary": "note <b>@owner"}]
+        findings = [GOOD, {**GOOD, "severity": "low", "line": None, "summary": "note <b>@owner [x](u) & `c`\nnext"}]
         write_result(tmp_path / "results", "code-review", structured_output={"findings": findings})
 
         code, _ = self.run(tmp_path, capsys)
@@ -221,7 +274,8 @@ class TestAggregate:
         summary = (tmp_path / "summary.md").read_text()
         assert "| code-review | 0 | 1 | 1 | 7 | 11 | 22 | 33 | $0.12 |" in summary
         assert "twice" in summary
-        assert "&lt;b>@​owner" in summary
+        assert "note \\<b\\>\\@owner \\[x\\](u) \\& \\`c\\` next" in summary
+        assert "Cost is the CLI's estimate." in summary
 
     def test_a_high_finding_fails(self, tmp_path, capsys):
         write_result(
@@ -236,7 +290,54 @@ class TestAggregate:
         code, _ = self.run(tmp_path, capsys, reviewers=("code-review", "safety-review"))
 
         assert code == 1
-        assert "code-review: no valid result: fail closed" in (tmp_path / "comment.md").read_text()
+        comment = (tmp_path / "comment.md").read_text()
+        assert "code-review: no valid result, so the check fails." in comment
+        assert "safety-review: no valid result, so the check fails." in comment
+
+    def test_a_failed_select_job_says_so(self, tmp_path, capsys):
+        self.run(tmp_path, capsys, select_result="failure")
+
+        assert "The select job did not succeed (failure), so the check fails." in (tmp_path / "comment.md").read_text()
+
+    @pytest.mark.parametrize("field", ["reviewers", "gate"])
+    @pytest.mark.parametrize("bad", ["{not json", '"code-review"', "[1]"])
+    def test_a_malformed_list_fails_with_a_comment(self, tmp_path, capsys, field, bad):
+        argv = [
+            "aggregate",
+            *("--dir", str(tmp_path)),
+            *("--reviewers", bad if field == "reviewers" else "[]"),
+            *("--mode", "review"),
+            *("--gate-files", bad if field == "gate" else "[]"),
+            *("--select-result", "success"),
+            *("--head", "0123456"),
+            *("--summary", str(tmp_path / "summary.md")),
+            *("--comment", str(tmp_path / "comment.md")),
+        ]
+
+        assert ai_review.aggregate(ai_review.parser().parse_args(argv)) == 1
+        assert "not valid JSON" in (tmp_path / "comment.md").read_text()
+
+    def test_a_reviewer_name_that_is_a_path_fails(self, tmp_path, capsys):
+        code, _ = self.run(tmp_path, capsys, reviewers=("../x",))
+
+        assert code == 1
+        assert "not valid JSON" in (tmp_path / "comment.md").read_text()
+
+    def test_values_from_a_result_file_are_validated_and_escaped(self, tmp_path, capsys):
+        write_result(
+            tmp_path / "results",
+            "code-review",
+            num_turns="<b>x",
+            total_cost_usd="free",
+            usage={"input_tokens": "@a", "output_tokens": True, "cache_read_input_tokens": None},
+            structured_output={"findings": [{**GOOD, "file": "a|b#c.py", "summary": "x"}]},
+        )
+
+        self.run(tmp_path, capsys)
+
+        summary = (tmp_path / "summary.md").read_text()
+        assert "| code-review | 0 | 1 | 0 | ? | ? | ? | ? | ? |" in summary
+        assert "a\\|b\\#c.py:3" in summary
 
     @pytest.mark.parametrize(
         "bad",
@@ -272,15 +373,18 @@ class TestAggregate:
         code, _ = self.run(tmp_path, capsys, mode="blocked-fork")
 
         assert code == 1
-        assert "ai-review-override" in (tmp_path / "comment.md").read_text()
+        comment = (tmp_path / "comment.md").read_text()
+        assert "The owner reviews it by hand and adds `ai-review-override`." in comment
 
     def test_an_override_passes_with_a_notice(self, tmp_path, capsys):
         code, out = self.run(tmp_path, capsys, mode="override", gate=[".claude/settings.json"])
 
         assert code == 0
-        assert "::notice::ai-review overridden by the owner" in out
-        assert "overridden by the owner" in (tmp_path / "summary.md").read_text()
-        assert "overridden by the owner" in (tmp_path / "comment.md").read_text()
+        assert "::notice::ai-review overridden by the owner at commit 0123456" in out
+        for name in ("summary.md", "comment.md"):
+            text = (tmp_path / name).read_text()
+            assert "overridden by the owner at commit 0123456" in text
+            assert "Check this is the commit you read." in text
 
     def test_a_change_to_the_gate_fails_even_when_every_reviewer_is_clean(self, tmp_path, capsys):
         write_result(tmp_path / "results", "code-review")
@@ -300,3 +404,22 @@ class TestAggregate:
         self.run(tmp_path, capsys)
 
         assert len((tmp_path / "comment.md").read_text()) <= 60_000
+
+
+class TestWorkflow:
+    def test_the_workflow_finds_its_comment_by_the_marker_the_script_writes(self):
+        workflow = (SCRIPT.parents[1] / ".github" / "workflows" / "ai-review.yml").read_text()
+
+        assert ai_review.COMMENT_MARKER in workflow
+
+    def test_every_gate_script_step_runs_the_base_copy_in_isolated_mode(self):
+        workflow = (SCRIPT.parents[1] / ".github" / "workflows" / "ai-review.yml").read_text()
+
+        assert "python3 scripts/ai_review.py" not in workflow
+        assert workflow.count("python3 -I gate/scripts/ai_review.py") == 4
+
+    def test_the_cancelled_run_is_not_a_pass(self):
+        workflow = (SCRIPT.parents[1] / ".github" / "workflows" / "ai-review.yml").read_text()
+
+        assert "always() &&" not in workflow.split("  ai-review:")[1].split("steps:")[0]
+        assert workflow.count("!cancelled()") == 2

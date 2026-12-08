@@ -1,6 +1,8 @@
 """The pull request review gate behind .github/workflows/ai-review.yml.
 
-Three steps, each run at the repo root as `python3 scripts/ai_review.py <step> ...`:
+Three steps. The workflow runs the copy from the pull request's base commit, as
+`python3 -I gate/scripts/ai_review.py <step> ...` with the pull request head checked out in the current directory,
+so the gate's code, agent prompts and path rules never come from the pull request being judged:
 
 - `select`: which reviewers the pull request needs, and whether this run reviews, is overridden by the owner, or is
   blocked because a fork can't use the model. The path rules come from .claude/hooks/stop_gate.py, the same ones the
@@ -21,21 +23,19 @@ import subprocess
 import sys
 from pathlib import Path
 
+# The checkout this file sits in (the base copy in CI): hooks and agent prompts are read from here.
 ROOT = Path(__file__).resolve().parents[1]
 OVERRIDE_LABEL = "ai-review-override"
+# A release pull request merges dev into one of these. Only that one gets the architecture review alone.
 RELEASE_BASES = {"main", "master"}
+RELEASE_HEAD = "dev"
 # Changing any of these changes the gate itself, so the owner reads the change and overrides.
-GATE_FILES = {
-    ".github/workflows/ai-review.yml",
-    "scripts/ai_review.py",
-    ".claude/hooks/stop_gate.py",
-    ".claude/hooks/no_merge_guard.py",
-    ".claude/settings.json",
-}
-GATE_PREFIXES = (".claude/agents/",)
+GATE_FILES = {".claude/settings.json", "scripts/ai_review.py"}
+GATE_PREFIXES = (".github/workflows/", ".github/issue-bot/", ".claude/hooks/", ".claude/agents/")
 COMMENT_MARKER = "<!-- ai-review -->"
 COMMENT_LIMIT = 60_000
 SEVERITIES = ("high", "med", "low")
+AGENT_NAME = r"[a-z][a-z-]*"
 FINDING_KEYS = {"severity", "file", "line", "summary"}
 SCHEMA = {
     "type": "object",
@@ -100,9 +100,13 @@ def is_gate_file(path: str) -> bool:
 
 def select(args: argparse.Namespace) -> int:
     changes = changed_files(args.base, args.head)
-    reviewers = ["architecture-review"] if args.base_ref in RELEASE_BASES else stop_gate().reviewers_for(changes)
     event = json.loads(Path(args.event).read_text(encoding="utf-8"))
-    head_repo = ((event.get("pull_request") or {}).get("head") or {}).get("repo") or {}
+    head = (event.get("pull_request") or {}).get("head") or {}
+    head_repo = head.get("repo") or {}
+    release = (
+        args.base_ref in RELEASE_BASES and head.get("ref") == RELEASE_HEAD and head_repo.get("full_name") == args.repo
+    )
+    reviewers = ["architecture-review"] if release else stop_gate().reviewers_for(changes)
     label = (event.get("label") or {}).get("name")
     sender = (event.get("sender") or {}).get("login") or ""
     if event.get("action") == "labeled" and label == OVERRIDE_LABEL and sender.casefold() == args.owner.casefold():
@@ -111,7 +115,8 @@ def select(args: argparse.Namespace) -> int:
         mode = "blocked-fork"
     else:
         mode = "review"
-    gate_files = [path for path, _, _ in changes if is_gate_file(path)]
+    # A release pull request carries changes that already passed this gate on dev, so it is exempt.
+    gate_files = [] if release else [path for path, _, _ in changes if is_gate_file(path)]
     print(f"reviewers={json.dumps(reviewers)}")
     print(f"mode={mode}")
     print(f"gate_files={json.dumps(gate_files)}")
@@ -120,7 +125,7 @@ def select(args: argparse.Namespace) -> int:
 
 def agent_parts(name: str) -> tuple[str, str]:
     """The model named in an agent file's frontmatter, and the body after it."""
-    if not re.fullmatch(r"[a-z][a-z-]*", name):
+    if not re.fullmatch(AGENT_NAME, name):
         raise SystemExit(f"not an agent name: {name!r}")
     text = (ROOT / ".claude" / "agents" / f"{name}.md").read_text(encoding="utf-8")
     match = re.match(r"---\n(.*?)\n---\n(.*)", text, re.DOTALL)
@@ -173,46 +178,69 @@ def load_result(path: Path) -> dict | None:
     return None if findings is None else {**result, "findings": findings}
 
 
-def plain(text: str, limit: int = 600) -> str:
-    """Model text for a comment: one line, no HTML, no mentions."""
-    flat = " ".join(text.split())[:limit]
-    return flat.replace("<", "&lt;").replace("@", "@​")
+ESCAPED = "\\`[]!#|<>@*_~&"
+
+
+def esc(value: object, limit: int = 600) -> str:
+    """Text from a result file for a comment: one line, every Markdown and mention character backslash-escaped."""
+    flat = " ".join(str(value).split())[:limit]
+    return "".join(f"\\{char}" if char in ESCAPED else char for char in flat)
+
+
+def num(value: object) -> str:
+    """A number from a result file as text, or `?` when it isn't one."""
+    return "?" if isinstance(value, bool) or not isinstance(value, int | float) else str(value)
 
 
 def reviewer_row(reviewer: str, result: dict) -> str:
     counts = [sum(1 for f in result["findings"] if f["severity"] == s) for s in SEVERITIES]
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
-    tokens = [usage.get(key, 0) for key in ("input_tokens", "output_tokens", "cache_read_input_tokens")]
+    tokens = [num(usage.get(key)) for key in ("input_tokens", "output_tokens", "cache_read_input_tokens")]
     cost = result.get("total_cost_usd")
-    cost_text = f"${cost:.2f}" if isinstance(cost, int | float) else "n/a"
-    cells = [reviewer, *counts, result.get("num_turns", "n/a"), *tokens, cost_text]
+    cost_text = "?" if num(cost) == "?" else f"${cost:.2f}"
+    cells = [esc(reviewer), *counts, num(result.get("num_turns")), *tokens, cost_text]
     return "| " + " | ".join(str(cell) for cell in cells) + " |"
+
+
+def string_list(text: str, pattern: str | None = None) -> list[str] | None:
+    """A JSON list of strings (each matching `pattern` when given), or None when `text` is anything else."""
+    try:
+        items = json.loads(text or "[]")
+    except ValueError:
+        return None
+    if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+        return None
+    if pattern and not all(re.fullmatch(pattern, item) for item in items):
+        return None
+    return items
 
 
 def aggregate(args: argparse.Namespace) -> int:
     failures: list[str] = []
     lines: list[str] = []
-    gate_files = json.loads(args.gate_files or "[]")
+    reviewers = string_list(args.reviewers, AGENT_NAME)
+    gate_files = string_list(args.gate_files)
     if args.select_result != "success":
-        failures.append(f"The select job did not succeed ({args.select_result}): fail closed.")
+        failures.append(f"The select job did not succeed ({esc(args.select_result)}), so the check fails.")
+    elif reviewers is None or gate_files is None:
+        failures.append("The reviewer list or the gate file list is not valid JSON, so the check fails.")
     elif args.mode == "override":
-        message = "ai-review overridden by the owner"
+        short = args.head[:7] if re.fullmatch(r"[0-9a-f]{7,40}", args.head) else "?"
+        message = f"ai-review overridden by the owner at commit {short}"
         print(f"::notice::{message}")
-        write_outputs(args, 0, [f"**{message}.** No review ran for this push."])
+        write_outputs(args, 0, [f"**{message}.** Check this is the commit you read. No review ran."])
         return 0
     elif args.mode == "blocked-fork":
         failures.append(
             "This pull request comes from a fork and changes code that needs review. Fork pull requests get no "
-            f"secrets, so the model can't run. The owner reviews it with the review-pr skill and adds the "
-            f"`{OVERRIDE_LABEL}` label."
+            f"secrets, so the model can't run. The owner reviews it by hand and adds `{OVERRIDE_LABEL}`."
         )
     elif args.mode == "review":
-        reviewers = json.loads(args.reviewers)
         results = {}
         for reviewer in reviewers:
             result = load_result(Path(args.dir) / f"ai-review-{reviewer}" / "result.json")
             if result is None:
-                failures.append(f"{reviewer}: no valid result: fail closed.")
+                failures.append(f"{esc(reviewer)}: no valid result, so the check fails.")
             else:
                 results[reviewer] = result
         if not reviewers:
@@ -223,24 +251,22 @@ def aggregate(args: argparse.Namespace) -> int:
                 "|---|---|---|---|---|---|---|---|---|",
                 *(reviewer_row(name, result) for name, result in results.items()),
                 "",
-                "Cost is the CLI's estimate; on a subscription token nothing is billed per call.",
+                "Cost is the CLI's estimate.",
             ]
         for name, result in results.items():
             for finding in result["findings"]:
-                where = f"{finding['file']}:{finding['line']}" if finding["line"] is not None else finding["file"]
-                lines.append(
-                    f"- **{finding['severity'].upper()}** `{name}` {plain(where, 200)}: {plain(finding['summary'])}"
-                )
+                where = esc(finding["file"], 200) + ("" if finding["line"] is None else f":{finding['line']}")
+                lines.append(f"- **{finding['severity'].upper()}** {esc(name)} {where}: {esc(finding['summary'])}")
                 if finding["severity"] == "high":
-                    failures.append(f"{name} found a high-severity problem in {plain(where, 200)}.")
+                    failures.append(f"{esc(name)} found a high-severity problem in {where}.")
         if gate_files:
             failures.append(
                 "This pull request changes the review gate itself ("
-                + ", ".join(f"`{plain(path, 200)}`" for path in gate_files)
+                + ", ".join(esc(path, 200) for path in gate_files)
                 + f"). The owner reads those files and adds `{OVERRIDE_LABEL}`."
             )
     else:
-        failures.append(f"Unknown review mode {args.mode!r}: fail closed.")
+        failures.append(f"Unknown review mode {esc(args.mode)}, so the check fails.")
     write_outputs(args, 1 if failures else 0, [*(f"**Failed:** {f}" for f in failures), "", *lines])
     return 1 if failures else 0
 
@@ -268,7 +294,7 @@ def parser() -> argparse.ArgumentParser:
     two.add_argument("--base-ref", default="the base branch")
     two.set_defaults(run=prompt)
     three = steps.add_parser("aggregate")
-    for name in ("dir", "reviewers", "mode", "gate-files", "select-result", "summary", "comment"):
+    for name in ("dir", "reviewers", "mode", "gate-files", "select-result", "head", "summary", "comment"):
         three.add_argument(f"--{name}", required=True)
     three.set_defaults(run=aggregate)
     return top

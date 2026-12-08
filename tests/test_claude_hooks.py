@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -501,6 +502,16 @@ class TestStopGateReviewers:
         assert "safety-review" in blocked.stderr
         assert self.stop(repo, tmp_path, "code-review", "safety-review").returncode == 0
 
+    def test_a_change_across_two_areas_needs_the_architecture_review(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        self.commit(repo, "media_preview_generator/web/y.py", "Y = 1\n")
+
+        blocked = self.stop(repo, tmp_path, "code-review")
+
+        assert blocked.returncode == 2
+        assert "architecture-review" in blocked.stderr
+        assert self.stop(repo, tmp_path, "code-review", "architecture-review").returncode == 0
+
     def test_a_dockerfile_change_needs_only_safety_review(self, repo, tmp_path):
         self.commit(repo, "Dockerfile", "FROM scratch\n")
 
@@ -537,6 +548,64 @@ class TestStopGateReviewers:
         self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
 
         assert self.stop(repo, tmp_path, env=GATE_ENV).returncode == 0
+
+
+def stop_gate_module():
+    spec = importlib.util.spec_from_file_location("stop_gate_under_test", HOOKS / "stop_gate.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(HOOKS))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(HOOKS))
+    return module
+
+
+class TestReviewersFor:
+    """The pure path rules the stop gate and the ai-review check share."""
+
+    PKG = "media_preview_generator"
+
+    def reviewers(self, *changes):
+        return stop_gate_module().reviewers_for(list(changes))
+
+    def test_a_small_change_in_one_area_needs_no_architecture_review(self):
+        assert self.reviewers((f"{self.PKG}/config/x.py", 10, 2)) == ["code-review"]
+
+    def test_two_areas_need_the_architecture_review(self):
+        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/web/y.py", 1, 0))
+
+        assert result == ["code-review", "architecture-review"]
+
+    def test_a_top_level_module_is_an_area(self):
+        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/plex_client.py", 1, 0))
+
+        assert "architecture-review" in result
+
+    def test_init_and_main_are_not_areas(self):
+        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/__init__.py", 1, 0))
+
+        assert "architecture-review" not in result
+
+    def test_more_than_400_package_lines_in_one_area_need_it(self):
+        assert "architecture-review" in self.reviewers((f"{self.PKG}/config/x.py", 300, 101))
+        assert "architecture-review" not in self.reviewers((f"{self.PKG}/config/x.py", 300, 100))
+
+    @pytest.mark.parametrize("path", ["tests/test_x.py", "docs/guide.md", "package-lock.json", "CHANGELOG.md"])
+    def test_lines_outside_the_package_do_not_count(self, path):
+        assert "architecture-review" not in self.reviewers((path, 1000, 0))
+
+    def test_the_order_is_code_safety_docs_architecture(self):
+        result = self.reviewers(
+            (f"{self.PKG}/output/x.py", 1, 0), (f"{self.PKG}/config/y.py", 1, 0), ("docs/a.md", 1, 0)
+        )
+
+        assert result == ["code-review", "safety-review", "docs-review", "architecture-review"]
+
+    def test_numstat_rows_without_a_path_are_skipped_and_binary_rows_count_as_zero(self):
+        listing = "3\t1\ta.py\n-\t-\timg.png\n5\t5\t\n"
+
+        assert stop_gate_module().parse_numstat(listing) == [("a.py", 3, 1), ("img.png", 0, 0)]
 
 
 class TestNoMergeGuard:
@@ -583,6 +652,25 @@ class TestNoMergeGuard:
             "echo hi && git push origin refs/heads/dev",
             "git push origin x:refs/heads/main",
             "git push -o ci.skip origin dev",
+            "gh -R o/r pr merge 5",
+            "gh pr -R o/r merge 5",
+            "gh --repo o/r pr merge",
+            "gh api -X PUT \\\n  repos/o/r/pulls/5/merge",
+            "gh api -X PUT repos/o/r/pulls/5/merge/",
+            "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+            "gh issue edit 5 --add-label ai-review-override",
+            "gh api repos/o/r/issues/5/labels -f 'labels[]=ai-review-override'",
+            'git push origin "main"',
+            'git push origin HEAD:"main"',
+            "git -C /tmp/x push origin main",
+            'git -C "/tmp/x y" push origin main',
+            "git -c push.default=current -C . push origin dev",
+            "git --git-dir /tmp/x/.git push origin dev",
+            "git --work-tree /tmp/x push origin dev",
+            "git --namespace n push origin dev",
+            "sh -c 'git push origin \"main\"'",
+            'git push "origin" "dev"',
         ],
     )
     def test_a_merge_or_protected_push_is_denied(self, project, tmp_path, command):
@@ -590,7 +678,7 @@ class TestNoMergeGuard:
 
         assert result.returncode == 2
         assert len(result.stderr.strip().splitlines()) == 1
-        assert "GitHub UI" in result.stderr
+        assert "are the owner's. Push a branch and open a PR." in result.stderr
 
     @pytest.mark.parametrize(
         "command",
@@ -601,6 +689,13 @@ class TestNoMergeGuard:
             "git push origin feature/dev-tools",
             "git push origin --delete feature",
             "git push --tags",
+            "git push --tags origin",
+            "git -C /tmp/x push origin feature",
+            'git push origin "feature"',
+            "grep ai-review-override notes.txt",
+            "gh pr view 5 --json mergeable",
+            "gh api repos/o/r/pulls/5",
+            "gh api repos/o/r/merge-queue",
             "gh pr view 5",
             "gh pr create --draft",
             "git status",
@@ -617,6 +712,12 @@ class TestNoMergeGuard:
 
     @pytest.mark.parametrize("command", ["git push", "git push origin", "git push -u origin", "git push origin HEAD"])
     def test_a_push_with_no_branch_is_denied_on_a_protected_branch(self, project, tmp_path, command):
+        self.repo_on(project, "dev")
+
+        assert self.guard(command, project, tmp_path).returncode == 2
+
+    @pytest.mark.parametrize("command", ["git push origin HEAD", "git push origin @", "git push -u origin HEAD"])
+    def test_head_means_the_current_branch(self, project, tmp_path, command):
         self.repo_on(project, "dev")
 
         assert self.guard(command, project, tmp_path).returncode == 2
@@ -643,6 +744,20 @@ class TestNoMergeGuard:
         self, project, tmp_path
     ):
         assert self.guard('echo "git push origin main" > notes.txt', project, tmp_path).returncode == 2
+
+    def test_the_override_label_the_guard_names_is_the_one_the_workflow_uses(self):
+        spec = importlib.util.spec_from_file_location("ai_review", REPO / "scripts" / "ai_review.py")
+        ai_review = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ai_review)
+        guard = importlib.util.spec_from_file_location("no_merge_guard", HOOKS / "no_merge_guard.py")
+        module = importlib.util.module_from_spec(guard)
+        sys.path.insert(0, str(HOOKS))
+        try:
+            guard.loader.exec_module(module)
+        finally:
+            sys.path.remove(str(HOOKS))
+
+        assert module.OVERRIDE_LABEL == ai_review.OVERRIDE_LABEL
 
     @pytest.mark.parametrize("payload", [{}, {"tool_input": None}, {"tool_input": {"command": 5}}, {"tool_input": {}}])
     def test_a_missing_or_odd_payload_fails_open(self, project, tmp_path, payload):

@@ -7,9 +7,9 @@ description: Use when the user wants to cut a release of media_preview_generator
 
 Cuts a release: opens a release pull request from `dev` to `main`, waits for the owner to merge it in the GitHub UI,
 then publishes a GitHub release (which creates the version tag atomically). The agent never pushes `dev` or `main`.
-The merge creates a merge commit on `main`, so `main` contains `dev` but is no longer identical to it. The git tag drives the package
-version — `pyproject.toml` uses setuptools-scm with `write_to = _version.py` —
-so the tag must be bare semver with **no `v` prefix** (`4.1.0`, not `v4.1.0`).
+The owner merges the release PR with a merge commit, not squash or rebase, so `main` contains `dev` but is no
+longer identical to it. The git tag drives the package version (`pyproject.toml` uses setuptools-scm with
+`write_to = _version.py`), so the tag must be bare semver with **no `v` prefix** (`4.1.0`, not `v4.1.0`).
 
 Run only when the user explicitly asks to release. Per project policy, "finish"
 or "do it all" does NOT authorize a release on its own.
@@ -32,13 +32,14 @@ or "do it all" does NOT authorize a release on its own.
 git rev-parse --abbrev-ref HEAD          # must be "dev"
 git status --porcelain                   # must be empty (clean tree)
 git fetch origin --quiet
-git rev-list --count origin/dev..dev                  # must be 0: no unpushed commits on local dev
+git rev-list --left-right --count origin/dev...dev    # must print "0<TAB>0": local dev equals origin/dev
 git log origin/dev..origin/main --no-merges --oneline # must be empty: main has nothing dev lacks but merge commits
 ```
 
 - Branch is not `dev` → stop, tell the user to switch to `dev`.
 - Tree is dirty → stop, list the uncommitted files.
-- Local `dev` has unpushed commits → stop. The agent can't push `dev`; the owner pushes or merges them first.
+- Local `dev` is ahead of or behind `origin/dev` (either count is not 0) → stop. The agent can't push `dev`; the
+  owner pushes or merges first.
 - `main` has commits `dev` lacks (other than merge commits from earlier releases) → stop. It has diverged. Report and
   let the user resolve it.
 
@@ -78,9 +79,10 @@ python scripts/node_release_check.py --ref dev
 
 - Exit 0: the node is unchanged since its last release. Nothing to do; say so in the confirmation block.
 - Exit 1, "Node code changed": the node goes out with this release. Run it again with `--bump`, check the diff (only
-  `AGENT_VERSION` and the two image tags change), and commit on dev before step 4:
-  `git commit -am "chore(nodes): Plex database node <NEW>"`. If the commits since the last node tag changed what a node
-  user sees, add a line to the notes telling them to update the node (link the node release).
+  `AGENT_VERSION` and the two image tags change), and put the bump on a branch with its own PR to `dev`
+  (`chore(nodes): Plex database node <NEW>`). The owner merges it; then restart from step 1. If the commits since
+  the last node tag changed what a node user sees, add a line to the notes telling them to update the node (link the
+  node release).
 - Exit 1, "AGENT_VERSION is X but the last node release is Y": dev was bumped and never tagged. Release X with it.
 - Exit 2: stop and report.
 
