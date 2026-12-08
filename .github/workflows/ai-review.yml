@@ -198,6 +198,7 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
           MODEL: ${{ steps.prompt.outputs.model }}
+          REVIEWER: ${{ matrix.reviewer }}
         run: |
           set -uo pipefail
           # The aggregate job decides what a failed or invalid result means, so this step never fails the job.
@@ -206,17 +207,17 @@ jobs:
             --disallowedTools "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Glob(//proc/**),Glob(//sys/**),Read(//dev/**),Grep(//dev/**),Glob(//dev/**),Grep(./.git/config),Glob(./.git/config)" \
             --strict-mcp-config --setting-sources "" --no-session-persistence --output-format json \
             --json-schema "$(cat "$RUNNER_TEMP/ai-review/schema.json")" \
-            < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/result.json" || {
+            < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.json" || {
             # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.
             jq -r 'select(.is_error) | "::error::Claude call failed: " + (.result | tostring | .[0:200])' \
-              "$RUNNER_TEMP/ai-review/result.json" 2>/dev/null | tr -cd '[:print:]\n' || true
+              "$RUNNER_TEMP/ai-review/$REVIEWER.json" 2>/dev/null | tr -cd '[:print:]\n' || true
           }
           exit 0
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ai-review-${{ matrix.reviewer }}
-          path: ${{ runner.temp }}/ai-review/result.json
+          path: ${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.json
           if-no-files-found: ignore
           overwrite: true
           retention-days: 7
@@ -253,7 +254,7 @@ jobs:
         with:
           pattern: ai-review-*
           path: ai-review-results
-          merge-multiple: false
+          merge-multiple: true
       - id: aggregate
         env:
           SELECT_RESULT: ${{ needs.select.result }}

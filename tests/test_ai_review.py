@@ -476,9 +476,8 @@ def write_result(directory: Path, reviewer: str, **overrides) -> None:
         "structured_output": {"findings": []},
     }
     result.update(overrides)
-    folder = directory / f"ai-review-{reviewer}"
-    folder.mkdir(parents=True)
-    (folder / "result.json").write_text(json.dumps(result))
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{reviewer}.json").write_text(json.dumps(result))
 
 
 class TestAggregate:
@@ -511,6 +510,14 @@ class TestAggregate:
 
         assert code == 0
         assert (tmp_path / "comment.md").read_text().startswith("<!-- ai-review -->\n")
+
+    def test_one_reviewer_with_its_file_passes(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "code-review")
+
+        code, _ = self.run(tmp_path, capsys)
+
+        assert code == 0
+        assert "no valid result" not in (tmp_path / "comment.md").read_text()
 
     def test_only_med_and_low_findings_pass_and_are_listed(self, tmp_path, capsys):
         findings = [GOOD, {**GOOD, "severity": "low", "line": None, "summary": "note <b>@owner [x](u) & `c`\nnext"}]
@@ -608,9 +615,9 @@ class TestAggregate:
         assert self.run(tmp_path, capsys)[0] == 1
 
     def test_an_unreadable_result_fails(self, tmp_path, capsys):
-        folder = tmp_path / "results" / "ai-review-code-review"
+        folder = tmp_path / "results"
         folder.mkdir(parents=True)
-        (folder / "result.json").write_text("{not json")
+        (folder / "code-review.json").write_text("{not json")
 
         assert self.run(tmp_path, capsys)[0] == 1
 
@@ -735,7 +742,7 @@ class TestWorkflow:
                 assert ".ai-review" not in run
         runs = " ".join(step.get("run", "") for step in steps_of("review"))
         assert '--out "$RUNNER_TEMP/ai-review"' in runs
-        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/result.json"' in runs
+        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.json"' in runs
 
     def test_the_model_runs_in_the_head_checkout_with_the_working_files_outside_it(self):
         step = next(step for step in steps_of("review") if "CLAUDE_CODE_OAUTH_TOKEN" in step.get("env", {}))
@@ -743,7 +750,12 @@ class TestWorkflow:
         assert step["working-directory"] == "pr"
         assert '--add-dir "$RUNNER_TEMP/ai-review"' in step["run"]
         upload = steps_of("review")[-1]["with"]["path"]
-        assert upload == "${{ runner.temp }}/ai-review/result.json"
+        assert upload == "${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.json"
+
+    def test_the_aggregate_download_puts_every_result_in_one_folder(self):
+        # Without merge-multiple the layout depends on the artifact count: one artifact is not put in a subfolder.
+        download = next(s for s in steps_of("ai-review") if "download-artifact" in s.get("uses", ""))
+        assert download["with"]["merge-multiple"] is True
 
 
 class TestGateFromACopy:

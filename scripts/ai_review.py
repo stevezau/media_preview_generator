@@ -306,7 +306,7 @@ def aggregate(args: argparse.Namespace) -> int:
     elif args.mode == "review":
         results = {}
         for reviewer in reviewers:
-            result = load_result(Path(args.dir) / f"ai-review-{reviewer}" / "result.json")
+            result = load_result(Path(args.dir) / f"{reviewer}.json")
             if result is None:
                 failures.append(f"{esc(reviewer)}: no valid result, so the check fails.")
             else:
