@@ -7,10 +7,10 @@ so a check Claude cannot fix never traps it. Only one pytest may run on the host
 run is in flight the gate waits for it (up to BUSY_WAIT_S); if it is still running, the stop is blocked and
 counts toward the same limit, so a run that never ends can't trap the session either.
 
-.claude/settings.json (and the @claude workflow) sets MPG_REQUIRE_REVIEWERS=1: a session that edited a file or
-ran `git commit` may not finish while the branch's diff from MPG_STOP_GATE_BASE needs a reviewer the transcript
-never dispatched. A chat-only or review-only session is not gated. The base is origin/dev, so a stale fork
-origin/dev widens the diff; fetch first. The skill asks for the reviewers; this makes it a check. The settings
+.claude/settings.json (and the @claude workflow) sets MPG_REQUIRE_REVIEWERS=1: a session that edited a file,
+ran `git commit` or dispatched the implementer may not finish while the branch's diff from
+MPG_STOP_GATE_BASE needs a reviewer the transcript never dispatched. A chat-only or review-only
+session is not gated. The base is origin/dev, so a stale fork origin/dev widens the diff; fetch first. The skill asks for the reviewers; this makes it a check. The settings
 env overrides the shell, so opt out with .claude/settings.local.json (gitignored):
 {"env": {"MPG_REQUIRE_REVIEWERS": "0"}}.
 
@@ -36,6 +36,7 @@ from _hooklib import find_ruff, read_payload, relative_to_repo, repo_root, trim
 MAX_BLOCKS = 3
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
 CHANGE_TOOLS = EDIT_TOOLS | {"NotebookEdit"}
+GIT_COMMIT = re.compile(r"\bgit\b[^;&|\n]*\scommit\b")
 AGENT_TOOLS = {"Agent", "Task"}
 PYTEST_TIMEOUT_S = 540
 PACKAGE = "media_preview_generator"
@@ -107,8 +108,11 @@ def session_changed_branch(transcript_path: str) -> bool:
                 continue
             if block.get("name") in CHANGE_TOOLS:
                 return True
-            command = (block.get("input") or {}).get("command")
-            if block.get("name") == "Bash" and isinstance(command, str) and re.search(r"\bgit\s+commit\b", command):
+            tool_input = block.get("input") or {}
+            command = tool_input.get("command")
+            if block.get("name") == "Bash" and isinstance(command, str) and GIT_COMMIT.search(command):
+                return True
+            if block.get("name") in AGENT_TOOLS and tool_input.get("subagent_type") == "implementer":
                 return True
     return False
 

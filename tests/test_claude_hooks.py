@@ -432,6 +432,25 @@ class TestStopGateReviewers:
         assert "code-review" in result.stderr
         assert "This branch's changes need them" in result.stderr
 
+    @pytest.mark.parametrize("command", ["git -C sub commit -m x", "git -c k=v commit -m x"])
+    def test_git_commit_with_options_before_the_verb_is_blocked(self, repo, tmp_path, command):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Bash", "input": {"command": command}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 2
+
+    def test_git_status_alone_is_not_a_change(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Bash", "input": {"command": "git status && echo commit"}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 0
+
+    def test_dispatching_the_implementer_counts_as_changing_the_branch(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Agent", "input": {"subagent_type": "implementer"}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 2
+
     def test_a_session_that_edited_a_file_is_blocked(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
         work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(repo / "README.md")}}
