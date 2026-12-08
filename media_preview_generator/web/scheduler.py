@@ -659,6 +659,7 @@ def _start_scheduled_intro_credits_job(
 def _start_scheduled_audio_job(
     load: Callable[[], tuple[Any, Callable[..., Any]]],
     pin_key: str,
+    noun: str,
     schedule_id: str,
     library_ids: list[str],
     library_name: str,
@@ -678,23 +679,22 @@ def _start_scheduled_audio_job(
         load: Imports the kind's ``AudioJobKind`` and its job creator when the tick runs, so a test's replaced creator
             applies.
         pin_key: The name ``_pin_server_for_libraries`` logs for this kind.
+        noun: The feature's name in log lines ("voice activity"); passed in so a failing ``load`` still logs it.
 
     Returns:
         True when a job was created.
     """
     with _FIND_MARKERS_TICK_LOCK:
-        noun = pin_key
         try:
             from .jobs import PRIORITY_LOW, parse_priority
 
             spec, create = load()
-            noun = spec.noun
             unfinished = _unfinished_schedule_job(schedule_id, spec.kind)
             if unfinished is not None:
                 logger.info(
                     "Schedule {}: {} job {} from an earlier run hasn't finished; not starting another",
                     schedule_id,
-                    spec.noun,
+                    noun,
                     unfinished.id[:8],
                 )
                 return False
@@ -753,7 +753,17 @@ def _start_scheduled_loudness_job(
         return LOUDNESS_KIND, create_loudness_job
 
     return _start_scheduled_audio_job(
-        load, "loudness", schedule_id, library_ids, library_name, priority, server_id, scan_filters, pairs, sort_by
+        load,
+        "loudness",
+        "loudness",
+        schedule_id,
+        library_ids,
+        library_name,
+        priority,
+        server_id,
+        scan_filters,
+        pairs,
+        sort_by,
     )
 
 
@@ -775,7 +785,17 @@ def _start_scheduled_voice_job(
         return VOICE_KIND, create_voice_job
 
     return _start_scheduled_audio_job(
-        load, "voice", schedule_id, library_ids, library_name, priority, server_id, scan_filters, pairs, sort_by
+        load,
+        "voice",
+        "voice activity",
+        schedule_id,
+        library_ids,
+        library_name,
+        priority,
+        server_id,
+        scan_filters,
+        pairs,
+        sort_by,
     )
 
 

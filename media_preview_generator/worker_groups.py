@@ -328,9 +328,9 @@ def _clean_member(
     # still load; a device with only unknown types keeps its place but takes no jobs.
     kinds = [k for k in raw_kinds if k in JOB_KINDS]
     if resource == "gpu":
-        for kind, why in _CPU_ONLY_WHY.items():
+        for kind in sorted(CPU_ONLY_KINDS):
             if kind in kinds:
-                raise ValueError(f"{name} ({label}): {why} needs CPU workers")
+                raise ValueError(f"{name} ({label}): {_CPU_ONLY_WHY[kind]} needs CPU workers")
     member = {
         "id": member_id,
         "resource": resource,

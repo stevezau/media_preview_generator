@@ -135,8 +135,8 @@ def voice_readiness_section(
             "Voice activity can be stored" if ready else "Voice activity cannot be stored",
             "Checks Plex's databases and server identity without changing them.",
             "<p>Voice activity needs Plex's config folder mounted locally on the same machine, or a Plex database "
-            f"node (version {VOICE_AGENT_VERSION} or newer) beside a Plex on another machine. The databases must match the connected "
-            "server and a supported Plex version.</p>",
+            f"node (version {VOICE_AGENT_VERSION} or newer) beside a Plex on another machine. The databases must "
+            "match the connected server and a supported Plex version.</p>",
             ready,
             "critical",
             reason,

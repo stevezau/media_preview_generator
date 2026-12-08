@@ -704,7 +704,7 @@ def create_loudness_job(**kwargs: Any):
     return create_kind_job(LOUDNESS_KIND, **kwargs)
 
 
-# Late-bound, so a replaced module name (a test's, or ``check_item`` itself) applies to a running kind.
+# Late-bound, so a replaced module name (a test's) applies to a running kind.
 LOUDNESS_KIND = AudioJobKind(
     kind=JOB_KIND_LOUDNESS,
     label=LABEL,

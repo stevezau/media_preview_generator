@@ -136,3 +136,29 @@ def test_a_failing_create_is_logged_with_the_kinds_words_and_returns_false(tick)
     assert errors[0].startswith(
         f"Scheduled {tick.noun} job s1 could not start. It will try again on its next scheduled tick."
     )
+
+
+def test_a_load_that_raises_is_logged_with_the_kinds_words(tick, monkeypatch):
+    """The kind's module failing to import still names the feature as the old per-kind functions did."""
+    import builtins
+
+    real_import = builtins.__import__
+    module = "loudness" if tick.kind == "loudness" else "voice"
+
+    def failing_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level == 2 and name == f"{module}.job":
+            raise ImportError("boom")
+        return real_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", failing_import)
+    errors: list[str] = []
+    sink = logger.add(lambda message: errors.append(str(message).strip()), level="ERROR", format="{message}")
+    try:
+        assert tick.run("s1", [], "All", None, None) is False
+    finally:
+        logger.remove(sink)
+
+    assert len(errors) == 1
+    assert errors[0].startswith(
+        f"Scheduled {tick.noun} job s1 could not start. It will try again on its next scheduled tick."
+    )

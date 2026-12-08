@@ -35,7 +35,7 @@ class AudioJobKind:
     """What one audio job kind (loudness, voice activity) supplies to the shared runner (``run_kind_job``).
 
     The callables are late-bound lambdas on purpose: each looks its module's name up when a job runs, so a name a test
-    (or ``check_item`` itself) replaces applies to a kind already built. Direct references would keep the originals.
+    replaces applies to a kind already built. Direct references would keep the originals.
 
     Attributes:
         kind: The job kind (``job_kinds.JOB_KIND_*``).
