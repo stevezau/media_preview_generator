@@ -7,9 +7,13 @@ so a check Claude cannot fix never traps it. Only one pytest may run on the host
 run is in flight the gate waits for it (up to BUSY_WAIT_S); if it is still running, the stop is blocked and
 counts toward the same limit, so a run that never ends can't trap the session either.
 
-On GitHub, the @claude workflow sets MPG_REQUIRE_REVIEWERS=1: the run may not finish while the branch's
-diff from MPG_STOP_GATE_BASE (origin/dev) needs a reviewer the transcript never dispatched. The skill asks
-for them; this makes it a check.
+.claude/settings.json (and the @claude workflow) sets MPG_REQUIRE_REVIEWERS=1: a session that edited a file,
+ran `git commit` or dispatched the implementer may not finish while the branch's diff from
+MPG_STOP_GATE_BASE needs a reviewer the transcript never dispatched. A chat-only or review-only
+session is not gated. The base is origin/dev, so a stale fork origin/dev widens the diff; fetch first.
+The skill asks for the reviewers; this makes it a check. The settings env overrides the shell, so opt out
+with .claude/settings.local.json (gitignored):
+{"env": {"MPG_REQUIRE_REVIEWERS": "0"}}.
 
 Opt out with MPG_STOP_GATE=0. MPG_STOP_GATE_PYTEST_ARGS adds pytest arguments and
 MPG_STOP_GATE_BUSY_WAIT_S overrides the wait (tests use both). Without MPG_STOP_GATE_PYTEST_ARGS the run uses
@@ -32,6 +36,8 @@ from _hooklib import find_ruff, read_payload, relative_to_repo, repo_root, trim
 
 MAX_BLOCKS = 3
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
+CHANGE_TOOLS = EDIT_TOOLS | {"NotebookEdit"}
+GIT_COMMIT = re.compile(r"\bgit\b[^;&|\n]*\scommit\b")
 AGENT_TOOLS = {"Agent", "Task"}
 PYTEST_TIMEOUT_S = 540
 PACKAGE = "media_preview_generator"
@@ -81,6 +87,38 @@ def edited_python_files(transcript_path: str, repo: Path) -> list[Path]:
             if relative_to_repo(file_path, repo) is not None and Path(file_path).is_file():
                 found[Path(file_path).resolve()] = None
     return list(found)
+
+
+def session_changed_branch(transcript_path: str) -> bool:
+    """True when the session edited a file, ran `git commit` or dispatched the implementer.
+
+    A chat-only or review-only session isn't gated.
+    """
+    try:
+        lines = Path(transcript_path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        message = entry.get("message") if isinstance(entry, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict) or block.get("type") != "tool_use":
+                continue
+            if block.get("name") in CHANGE_TOOLS:
+                return True
+            tool_input = block.get("input") or {}
+            command = tool_input.get("command")
+            if block.get("name") == "Bash" and isinstance(command, str) and GIT_COMMIT.search(command):
+                return True
+            if block.get("name") in AGENT_TOOLS and tool_input.get("subagent_type") == "implementer":
+                return True
+    return False
 
 
 def dispatched_agents(transcript_path: str) -> set[str]:
@@ -277,11 +315,14 @@ def main() -> int:
     transcript = payload.get("agent_transcript_path" if is_subagent else "transcript_path") or ""
     files = edited_python_files(transcript, repo)
     failures = []
-    reviewers_required = os.environ.get("MPG_REQUIRE_REVIEWERS") == "1" and not is_subagent
+    reviewers_required = (
+        os.environ.get("MPG_REQUIRE_REVIEWERS") == "1" and not is_subagent and session_changed_branch(transcript)
+    )
+    base = os.environ.get("MPG_STOP_GATE_BASE", "origin/dev")
     if reviewers_required and (missing := missing_reviewers(transcript, repo)):
         failures.append(
-            f"Reviewers not run: {', '.join(missing)}. On GitHub they are not optional (deliver-issue, On "
-            "GitHub): dispatch them in parallel on this branch's diff, act on their findings, then stop."
+            f"Reviewers not run: {', '.join(missing)}. This branch's changes need them (deliver-issue, stage 6): "
+            f"dispatch them in parallel on this branch's diff from {base}, act on their findings, then stop."
         )
     if not files and not failures:
         return 0
