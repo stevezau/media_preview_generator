@@ -218,7 +218,7 @@ def _lookup(ctx: VoiceContext, cfg: ServerConfig, path: str) -> tuple[dict | Non
     try:
         db, why = ctx.db(cfg)
         if why:
-            status = WAITING if ctx._states.get(cfg.id, Capability.UNREACHABLE) is Capability.UNREACHABLE else FAILED
+            status = WAITING if ctx.state(cfg.id) is Capability.UNREACHABLE else FAILED
             return server_row(cfg, status, why), []
         plex_paths = apply_inverse_path_mappings(path, cfg.path_mappings or [])
         deadline = time.monotonic() + BUSY_TIMEOUT_S
@@ -472,10 +472,9 @@ class _FileRun:
                     waiting.append(str(exc))
                     break
                 errors.append(str(exc))
-        verify = getattr(db, "verify_parts", None)
-        if not errors and not waiting and handled and verify is not None:
+        if not errors and not waiting and handled:
             try:
-                verify(handled)
+                db.verify_parts(handled)
                 source.verify()
             except (DatabaseBusyError, SourceChangedError) as exc:
                 waiting.append(str(exc))

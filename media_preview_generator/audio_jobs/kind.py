@@ -34,8 +34,8 @@ RECHECK_S = 60.0
 class AudioJobKind:
     """What one audio job kind (loudness, voice activity) supplies to the shared runner (``run_kind_job``).
 
-    The callables are read when a job runs, so a kind built from late-bound lambdas follows whatever its module's
-    names point at then.
+    The callables are late-bound lambdas on purpose: each looks its module's name up when a job runs, so a name a test
+    replaces applies to a kind already built. Direct references would keep the originals.
 
     Attributes:
         kind: The job kind (``job_kinds.JOB_KIND_*``).
@@ -105,6 +105,10 @@ class PlexAudioContext:
     _locks_lock: threading.Lock = field(default_factory=threading.Lock)
     # (server id, folder) pairs Plex was already asked to scan in this job.
     _scan_requested: set[tuple[str, str]] = field(default_factory=set)
+
+    def state(self, server_id: str) -> Capability:
+        """What the server's last database check found; UNREACHABLE when it hasn't been checked."""
+        return self._states.get(server_id, Capability.UNREACHABLE)
 
     def _create_db(self, cfg: ServerConfig) -> Any:
         """The server's guarded database for this feature (loudness or voice activity)."""
