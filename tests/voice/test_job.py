@@ -56,6 +56,7 @@ class Env:
         self.add_server("plex1", plex.db)
         self.analysed: list[tuple[int, int]] = []
         self.lines: list[str] = []
+        self.levels: dict[str, str] = {}
         self.failures: list[tuple] = []
         self.cleared: list[tuple] = []
         self.progress_reports: list[float] = []
@@ -63,7 +64,7 @@ class Env:
         monkeypatch.setattr(job, "owners", lambda path, registry, server_id=None: list(self.cfgs))
         monkeypatch.setattr(job.analyze, "run", self._run)
         monkeypatch.setattr(job, "loudness_nice_level", lambda: 10)
-        monkeypatch.setattr(job, "write_line", lambda text, level="INFO": self.lines.append(text))
+        monkeypatch.setattr(job, "write_line", self._write_line)
         monkeypatch.setattr(job, "record_failure", lambda *args: self.failures.append(args))
         monkeypatch.setattr(job, "clear_failure", lambda *args: self.cleared.append(args))
 
@@ -78,6 +79,10 @@ class Env:
     def add_server(self, server_id: str, db) -> None:
         self.ctx._dbs[server_id] = db
         self.ctx._ready[server_id] = ("", time.monotonic())
+
+    def _write_line(self, text: str, level: str = "INFO") -> None:
+        self.lines.append(text)
+        self.levels[text] = level
 
     def _run(self, ffmpeg, path, index, n_seconds, *, on_progress=None, **kwargs):
         self.analysed.append((index, n_seconds))
@@ -474,9 +479,10 @@ def test_undecodable_first_track_falls_back_to_same_language(env):
     outcome = env.process()
     assert outcome.outcome_key == job.WRITTEN
     assert env.analysed == [(1, SECONDS), (2, SECONDS)]
-    assert any(
-        "can't decode audio track 1 (av3a)" in line and "audio track 2 (eac3, chi)" in line for line in env.lines
-    )
+    (line,) = [line for line in env.lines if "can't decode audio track 1 (av3a)" in line]
+    assert "audio track 2 (eac3, chi)" in line
+    # A fallback that works is information; WARNING lines are for something the user should look at.
+    assert env.levels[line] == "INFO"
     assert len(env.blobs()) == 1
 
 

@@ -333,8 +333,7 @@ class _FileRun:
             if previous is not None:
                 self.say(
                     f"FFmpeg can't decode audio track {previous.index} ({previous.codec}); "
-                    f"trying audio track {_describe(track)}, {why}",
-                    "WARNING",
+                    f"trying audio track {_describe(track)}, {why}"
                 )
             previous = track
             known = self._results.get((track.index, seconds))
