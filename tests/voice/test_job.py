@@ -332,6 +332,11 @@ def test_progress_never_shows_a_made_up_speed(monkeypatch, steps):
     assert all(report[3] is None and report[4] is None for report in _progress_reports(monkeypatch, steps))
 
 
+def test_progress_shows_a_speed_from_two_seconds_of_measuring(monkeypatch):
+    assert _progress_reports(monkeypatch, [(0, 0), (1.9, 190)])[1][3] is None
+    assert _progress_reports(monkeypatch, [(0, 0), (2.0, 200)])[1][3] == "100.0x"
+
+
 def test_process_done_part_is_up_to_date(env):
     env.process()
     env.analysed.clear()
