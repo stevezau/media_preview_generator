@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -16,9 +17,10 @@ from media_preview_generator.markers.publishers.plex_db import (
     plex_blobs_db_path,
     plex_db_path,
 )
+from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.servers.base import ServerType
 from media_preview_generator.voice import plex_db
-from media_preview_generator.voice.guard import GuardedVoiceDb, create_voice_db, voice_capability
+from media_preview_generator.voice.guard import GuardedVoiceDb, RemoteVoiceDb, create_voice_db, voice_capability
 from tests.voice.conftest import FILE, FIXTURES, make_blob
 
 READY = CapabilityReport(Capability.READY, "")
@@ -190,5 +192,81 @@ def test_missing_folder_refused(guarded):
 def test_a_node_switched_on_never_falls_back_to_the_local_folder(guarded):
     _, cfg, server = guarded
     cfg.markers = {"plex": {"agent": {"enabled": True}}}
-    with pytest.raises(PublishError, match="Plex database node"):
-        create_voice_db(cfg, server)
+    assert isinstance(create_voice_db(cfg, server), RemoteVoiceDb)
+    # Refused as a node that is gone is: nothing reaches a database, and the local folder is never opened.
+    report = voice_capability(server, cfg)
+    assert report.state is Capability.AGENT_UNAVAILABLE and "no Plex database node" in report.message
+
+
+def test_a_node_with_an_address_is_used_instead_of_the_local_folder(guarded, monkeypatch):
+    _, cfg, server = guarded
+    monkeypatch.setattr(
+        "media_preview_generator.nodes.settings.node_address", lambda node_id: ("http://node:9494", "k", "node")
+    )
+    cfg.markers = {"plex": {"agent": {"enabled": True, "node_id": "n1"}}}
+    assert isinstance(create_voice_db(cfg, server), RemoteVoiceDb)
+
+
+class _Session:
+    """A ``requests.Session`` for a node that is down, or one that answers from a script."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.posted: list[dict] = []
+
+    def post(self, url, json=None, **_kwargs):
+        self.posted.append({"url": url, "json": json})
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    get = post
+
+
+def _remote(session, *, capabilities=(), version=None):
+    server = MagicMock()
+    server._connect.return_value.query.return_value = Element(
+        "MediaContainer", machineIdentifier="plex-a", version="1.43.6.11212-abc123"
+    )
+    remote = RemotePlexDb("http://node:9494", "k" * 32, session=session)
+    remote._client.capabilities = list(capabilities)
+    remote._client.version = version or ""
+    return RemoteVoiceDb(server, remote, server_name="Plex A"), session
+
+
+def test_remote_old_node_says_update_to_1_3_0():
+    ping = MagicMock(side_effect=lambda **_: None)
+    db, session = _remote(_Session(), version="1.2.3")
+    db._remote._client.ping = ping
+    report = db.file_checks(deadline=time.monotonic() + 5)
+    assert report.state is Capability.PLUGIN_OUTDATED
+    assert "voice activity needs version 1.3.0 or newer. Update the node." in report.message
+    with pytest.raises(PublishError, match="voice activity needs version 1.3.0 or newer") as caught:
+        db.read_parts([FILE], deadline=time.monotonic() + 5)
+    assert caught.value.state is Capability.PLUGIN_OUTDATED
+    assert session.posted == []
+
+
+def test_remote_unreachable_is_waiting():
+    import requests
+
+    db, _ = _remote(_Session(*[requests.ConnectionError("refused")] * 3), capabilities=["voice_v1"])
+    assert db.file_checks(deadline=time.monotonic() + 5).state is Capability.UNREACHABLE
+    # The node answered earlier in the job, so the next request goes straight to its route.
+    db._remote._client.capabilities = ["voice_v1"]
+    db._remote._client.version = "1.3.0"
+    with pytest.raises(PublishError, match="Voice activity waits until it answers again; nothing is lost") as caught:
+        db.blob_part_ids(deadline=time.monotonic() + 5)
+    assert caught.value.state is Capability.UNREACHABLE
+    assert "Loudness" not in str(caught.value)
+
+
+def test_remote_beside_another_plex():
+    db, _ = _remote(_Session(), capabilities=["voice_v1"])
+    db._remote.node_machine_identifier = lambda **_: "plex-b"
+    db._remote.agent_details = lambda: {"url": "http://node:9494", "name": "node"}
+    message = db._beside_another_plex("plex-a", Capability.MISCONFIGURED)
+    assert "voice activity" in message and "Plex A" in message and "node" in message
+    assert db._beside_another_plex("plex-b", Capability.MISCONFIGURED) == ""
+    assert db._beside_another_plex("plex-a", Capability.UNREACHABLE) == ""

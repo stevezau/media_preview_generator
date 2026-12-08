@@ -15,7 +15,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from loguru import logger
 
@@ -108,6 +108,61 @@ class VoicePart(NamedTuple):
     def identity(self) -> tuple:
         """Everything that ties a result to this file and this track choice: all but the mark."""
         return self[:9] + self[10:]
+
+
+def _optional(value: Any, kind: type, name: str) -> Any:
+    if value is not None and type(value) is not kind:
+        raise ValueError(f"{name} must be {kind.__name__} or null")
+    return value
+
+
+def part_to_json(part: VoicePart) -> dict:
+    """A part for the wire (the Plex database node's answer, and the ``expected`` of its write)."""
+    fields = part._asdict()
+    fields["tracks"] = [list(track) for track in part.tracks]
+    return fields
+
+
+def part_from_json(raw: Any) -> VoicePart:
+    """The inverse of :func:`part_to_json`: equal to the part it was made from (its identity is compared field by
+    field).
+
+    Raises:
+        ValueError: The value isn't a part.
+    """
+    if not isinstance(raw, dict) or set(raw) != set(VoicePart._fields):
+        raise ValueError("not a voice activity part")
+    for name in ("part_id", "media_item_id", "metadata_item_id", "metadata_type"):
+        if type(raw[name]) is not int:
+            raise ValueError(f"{name} must be a whole number")
+    if not isinstance(raw["file"], str):
+        raise ValueError("file must be a string")
+    tracks = raw["tracks"]
+    if not isinstance(tracks, list):
+        raise ValueError("tracks must be a list")
+    rebuilt = []
+    for track in tracks:
+        if not isinstance(track, list) or len(track) != len(AudioTrack._fields):
+            raise ValueError("not an audio track")
+        stream_id, index, codec, language = track
+        if type(stream_id) is not int or type(index) is not int or not isinstance(codec, str):
+            raise ValueError("not an audio track")
+        rebuilt.append(AudioTrack(stream_id, index, codec, _optional(language, str, "language")))
+    return VoicePart(
+        raw["part_id"],
+        raw["media_item_id"],
+        raw["metadata_item_id"],
+        raw["metadata_type"],
+        raw["file"],
+        _optional(raw["part_hash"], str, "part_hash"),
+        _optional(raw["size"], int, "size"),
+        _optional(raw["updated_at"], int, "updated_at"),
+        _optional(raw["duration_ms"], int, "duration_ms"),
+        _optional(raw["mark"], str, "mark"),
+        tuple(rebuilt),
+        _optional(raw["selected_stream_id"], int, "selected_stream_id"),
+        _optional(raw["default_language"], str, "default_language"),
+    )
 
 
 def mark_done(mark: str | None) -> bool:

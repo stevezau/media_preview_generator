@@ -31,6 +31,8 @@ Import-light on purpose: Flask, loguru and the app's ``markers/publishers``, ``l
 
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
 import itertools
 import json
@@ -67,18 +69,26 @@ from ...markers.publishers.plex_db import (
     plex_machine_identifier,
     publish_error_from_sqlite,
 )
+from ...voice import plex_db as voice_db
+from ...voice.guard import VoicePlexDb
 from ..protocol import KIND_PROTOCOL, KIND_RATE_LIMITED, KIND_WRONG_NODE, NODE_UID_HEADER, sendable_key, whole_number
 from .app import SERVER_THREADS
 from .identity import wrong_key_limit
 
 # This build's version. The app refuses an agent older than its ``plex_remote.MIN_AGENT_VERSION`` and says both
 # numbers, so an image left behind on the Plex host is a message, never a wrong write.
-AGENT_VERSION = "1.2.3"
+AGENT_VERSION = "1.3.0"
 # The wire contracts this build implements. Add to it (never replace) while older apps are still in the wild.
 PROTOCOLS = [plex_remote.AGENT_PROTOCOL, plex_remote.AGENT_PROTOCOL_NODE_UID]
 # Optional operations beyond markers. The app asks for one (``AgentClient.require``) before sending its requests, so
 # an older helper is an "update the helper" message, never a request it can't answer.
-CAPABILITIES = [CHAPTER_CAPABILITY, loudness_db.LOUDNESS_CAPABILITY, LIBRARY_HEALTH_CAPABILITY, REMOVE_OWN_CAPABILITY]
+CAPABILITIES = [
+    CHAPTER_CAPABILITY,
+    loudness_db.LOUDNESS_CAPABILITY,
+    LIBRARY_HEALTH_CAPABILITY,
+    REMOVE_OWN_CAPABILITY,
+    voice_db.VOICE_CAPABILITY,
+]
 # A request body is a marker set and one item's parts: kilobytes. Anything larger is refused before it is parsed.
 MAX_BODY_BYTES = 2 * 1024 * 1024
 # The longest any one request may make this process wait for the database locks, whatever the caller asks for.
@@ -90,6 +100,9 @@ READ_BACK_MAX_ITEMS = 200
 LOUDNESS_MAX_PATHS = 64
 MAX_PATH_CHARS = 32768
 LOUDNESS_OPERATIONS = frozenset({"file_checks", "check", "streams", "snapshot", "write", "mark"})
+VOICE_OPERATIONS = ("file_checks", "check", "parts", "blob_ids", "write")
+# A speech map is one bit per second of audio, a few kilobytes; Plex's own are no larger than this by a wide margin.
+VOICE_MAX_BLOB_BYTES = 1024 * 1024
 DEFAULT_PORT = 9494
 # Each request here can wait minutes for Plex's database on one of the server's threads (a nightly Optimize or a big
 # scan holds its write lock), so at most half the threads run them. A request that finds them all taken waits for one
@@ -485,6 +498,36 @@ def _loudness_args(operation: str, body: dict) -> dict[str, Any]:
     return args
 
 
+def _voice_args(operation: str, body: dict) -> dict[str, Any]:
+    """The validated arguments of one voice activity operation (beyond the identity, which the database checks itself).
+
+    Raises:
+        ValueError: A field is missing or not what it should be, or the blob is larger than a speech map can be.
+    """
+    args: dict[str, Any] = {}
+    if operation == "parts":
+        args["plex_paths"] = _paths(body.get("plex_paths"))
+    if operation == "write":
+        args["part_id"] = _whole(body.get("part_id"), "part_id", minimum=1)
+        args["expected"] = voice_db.part_from_json(body.get("expected"))
+        raw = body.get("blob_b64")
+        # Four characters carry three bytes: refuse an oversize text before decoding it.
+        if not isinstance(raw, str) or len(raw) > 4 * ((VOICE_MAX_BLOB_BYTES + 2) // 3):
+            raise ValueError("blob_b64 must be base64 text of at most 1 MiB")
+        try:
+            blob = base64.b64decode(raw, validate=True)
+        except (binascii.Error, ValueError) as exc:
+            raise ValueError("blob_b64 isn't valid base64") from exc
+        if not blob or len(blob) > VOICE_MAX_BLOB_BYTES:
+            raise ValueError("blob_b64 must be base64 text of at most 1 MiB")
+        args["blob"] = blob
+        replace_own = body.get("replace_own")
+        if replace_own is not None and not isinstance(replace_own, str):
+            raise ValueError("replace_own must be a string")
+        args["replace_own"] = replace_own
+    return args
+
+
 def _check_key(key: str) -> bytes:
     # The node server always hands over a key: NODE_KEY, AGENT_TOKEN, or the one it generated into node.json and
     # printed once (``identity.load_identity``). Only a caller that builds the role itself can get here without one.
@@ -842,6 +885,54 @@ def register_plex_db(
                 )
                 logger.info(
                     "loudness: item {}: {}", args["item_id"], "marked analyzed" if result["marked"] else "not marked"
+                )
+        except PublishError as exc:
+            return _refused(exc)
+        return _ok(result)
+
+    @bp.post("/v1/voice/<operation>")
+    def voice_operation(operation: str) -> Any:
+        """Voice activity reads and writes, run with the app's own functions (``voice.plex_db``) on both databases
+        (Plex's library and ``blobs.db``), proven to belong to the Plex whose identity the app sends. A write
+        compares against the part the app read before analysis, inside the write's transaction.
+
+        As for loudness, the cancel and the source-file check can't run here while the write waits for Plex's lock:
+        the app checks both before each attempt and sends short deadlines (``voice.guard.RemoteVoiceDb``).
+        """
+        if operation not in VOICE_OPERATIONS:
+            return _bad_request("Unknown voice activity operation")
+        body = request.get_json(silent=True) or {}
+        deadline = _deadline(body)
+        # Passed through as sent: VoicePlexDb refuses a missing or mismatched identity the same way in-process.
+        identity = (body.get("machine_identifier"), body.get("pms_version"))
+        try:
+            args = _voice_args(operation, body)
+        except ValueError as exc:
+            return _bad_request(str(exc))
+        voice = VoicePlexDb(folder, label="node", identity=lambda: identity, mountinfo_path=mountinfo_path)
+        result: dict = {"capability": voice_db.VOICE_CAPABILITY}
+        try:
+            if operation == "file_checks":
+                result["report"] = plex_remote.report_to_json(voice.file_checks(deadline=deadline))
+            elif operation == "check":
+                result["report"] = plex_remote.report_to_json(voice.capability(deadline=deadline))
+            elif operation == "parts":
+                parts, in_plex = voice_db.read_parts(voice, args["plex_paths"], deadline=deadline)
+                result["parts"] = [voice_db.part_to_json(part) for part in parts]
+                result["in_plex"] = in_plex
+            elif operation == "blob_ids":
+                result["part_ids"] = sorted(voice_db.blob_part_ids(voice, deadline=deadline))
+            else:
+                result["written"] = voice_db.write_part(
+                    voice,
+                    args["part_id"],
+                    args["blob"],
+                    deadline=deadline,
+                    expected=args["expected"],
+                    replace_own=args["replace_own"],
+                )
+                logger.info(
+                    "voice: part {}: {}", args["part_id"], "written" if result["written"] else "had voice activity"
                 )
         except PublishError as exc:
             return _refused(exc)

@@ -1,19 +1,20 @@
 """Positively identify Plex's databases before voice activity reads or writes them.
 
 It builds on the loudness guard (``loudness.guard``): the same proof that the files belong to the connected Plex and
-that Plex is new enough, here for the library database and the blobs database beside it. Only the local part lives
-here; a Plex on another machine is reached through its Plex database node.
+that Plex is new enough, here for the library database and the blobs database beside it. A Plex on another machine
+is reached through its Plex database node (``RemoteVoiceDb``).
 """
 
 from __future__ import annotations
 
+import base64
 import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
-from ..loudness.guard import TRUST_S, LoudnessPlexDb, plex_identity
+from ..loudness.guard import TRUST_S, LoudnessPlexDb, RemoteNodeDb, _flag, plex_identity
 from ..markers.publishers.base import Capability, CapabilityReport, PublishError
 from ..markers.publishers.plex_db import (
     BUSY_TIMEOUT_S,
@@ -21,14 +22,26 @@ from ..markers.publishers.plex_db import (
     plex_blobs_db_path,
     publish_error_from_sqlite,
 )
-from .plex_db import LocalVoiceDb, VoicePart, check_blobs_schema, check_schema
+from .plex_db import (
+    LocalVoiceDb,
+    VoicePart,
+    check_blobs_schema,
+    check_schema,
+    part_from_json,
+    part_to_json,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from ..loudness.plex_db import SourceFingerprint
+    from ..markers.publishers.plex_remote import RemotePlexDb
     from ..servers.base import ServerConfig
 
-NODE_NOT_AVAILABLE = "Voice activity can't use a Plex database node yet; use the Plex config folder on this machine"
+# The Plex database node version that first ran voice activity.
+VOICE_AGENT_VERSION = "1.3.0"
+UNREADABLE = "The Plex database node sent a voice activity answer this app can't read"
+CANCELLED = "Voice activity cancelled before publication"
 
 
 def _voice_wording(message: str) -> str:
@@ -118,48 +131,133 @@ class GuardedVoiceDb(VoicePlexDb):
             PublishError: Plex doesn't show it yet; retry later.
         """
         self._identity(trust_recent=True)
-        for part in parts:
-            try:
-                metadata = self.server._connect().query(f"/library/metadata/{part.metadata_item_id}")
-                shown = [
-                    media.get("hasVoiceActivity") == "1"
-                    for media in metadata.findall(".//Media")
-                    for listed in media.findall("Part")
-                    if listed.get("id") == str(part.part_id) and listed.get("file") == part.file
-                ]
-            except Exception as exc:
-                raise PublishError(
-                    f"Couldn't confirm the voice activity in Plex: Plex didn't answer ({type(exc).__name__}). "
-                    "It is checked again on the next job.",
-                    state=Capability.UNREACHABLE,
-                ) from exc
-            if len(shown) != 1 or not shown[0]:
-                raise PublishError(
-                    f"Couldn't confirm the voice activity in Plex: Plex doesn't show it for {part.file} yet. "
-                    "It is checked again on the next job.",
-                    state=Capability.UNREACHABLE,
-                )
+        _verify_parts(self.server, parts)
+
+
+def _verify_parts(server: Any, parts: Sequence[VoicePart]) -> None:
+    for part in parts:
+        try:
+            metadata = server._connect().query(f"/library/metadata/{part.metadata_item_id}")
+            shown = [
+                media.get("hasVoiceActivity") == "1"
+                for media in metadata.findall(".//Media")
+                for listed in media.findall("Part")
+                if listed.get("id") == str(part.part_id) and listed.get("file") == part.file
+            ]
+        except Exception as exc:
+            raise PublishError(
+                f"Couldn't confirm the voice activity in Plex: Plex didn't answer ({type(exc).__name__}). "
+                "It is checked again on the next job.",
+                state=Capability.UNREACHABLE,
+            ) from exc
+        if len(shown) != 1 or not shown[0]:
+            raise PublishError(
+                f"Couldn't confirm the voice activity in Plex: Plex doesn't show it for {part.file} yet. "
+                "It is checked again on the next job.",
+                state=Capability.UNREACHABLE,
+            )
+
+
+class RemoteVoiceDb(RemoteNodeDb):
+    """Plex's databases through its Plex database node, for a Plex on another machine.
+
+    The node runs the very functions a local database runs (``plex_db.read_parts``, ``blob_part_ids`` and
+    ``write_part``) on a :class:`VoicePlexDb` there, proving both files against the identity this app reads from Plex's
+    API on every request. What needs this machine stays here: Plex's API (its identity and the read-back) and the
+    audio file, whose fingerprint is checked again just before each write is sent.
+
+    A write can't be cancelled or see the audio file while the node waits for Plex's lock, so it is sent a slice of
+    ``WAIT_SLICE_S`` at a time (``_write_in_slices``).
+    """
+
+    WHAT = "voice activity"
+    UNREADABLE = UNREADABLE
+
+    def _node(self, operation: str, body: dict, *, deadline: float) -> dict:
+        return self._remote.voice(operation, body, deadline=deadline, needs=VOICE_AGENT_VERSION)
+
+    def read_parts(self, plex_paths: list[str], *, deadline: float) -> tuple[list[VoicePart], bool]:
+        """``plex_db.read_parts``, run on the node."""
+        result = self._call("parts", {"plex_paths": list(plex_paths)}, deadline=deadline)
+        try:
+            raw = result["parts"]
+            if not isinstance(raw, list):
+                raise ValueError("parts must be a list")
+            return [part_from_json(part) for part in raw], _flag(result, "in_plex", UNREADABLE)
+        except (KeyError, ValueError) as exc:
+            raise PublishError(UNREADABLE, state=Capability.AGENT_UNAVAILABLE) from exc
+
+    def blob_part_ids(self, *, deadline: float) -> frozenset[int]:
+        """``plex_db.blob_part_ids``, run on the node."""
+        result = self._call("blob_ids", {}, deadline=deadline)
+        raw = result.get("part_ids")
+        if not isinstance(raw, list) or any(type(part_id) is not int for part_id in raw):
+            raise PublishError(UNREADABLE, state=Capability.AGENT_UNAVAILABLE)
+        return frozenset(raw)
+
+    def write_part(
+        self,
+        part_id: int,
+        blob: bytes,
+        *,
+        deadline: float,
+        expected: VoicePart,
+        source: SourceFingerprint | None = None,
+        cancel_check: Callable[[], bool] | None = None,
+        replace_own: str | None = None,
+    ) -> bool:
+        """``plex_db.write_part``, run on the node; the audio file and the cancel are checked here before each
+        attempt."""
+        body = {
+            "part_id": part_id,
+            "blob_b64": base64.b64encode(blob).decode("ascii"),
+            "expected": part_to_json(expected),
+            "replace_own": replace_own,
+        }
+        result = self._write_in_slices(
+            "write", body, deadline=deadline, source=source, cancel_check=cancel_check, cancelled=CANCELLED
+        )
+        return _flag(result, "written", UNREADABLE)
+
+    def verify_parts(self, parts: Sequence[VoicePart]) -> None:
+        """Require Plex's API to show voice activity on each part's media (see :meth:`GuardedVoiceDb.verify_parts`)."""
+        self._identity(trust_recent=True)
+        _verify_parts(self.server, parts)
 
 
 def create_voice_db(
     cfg: ServerConfig, server: Any, *, live_node_id: Callable[[], str | None] | None = None
-) -> GuardedVoiceDb:
-    """The server's voice activity database: the guarded local files.
+) -> GuardedVoiceDb | RemoteVoiceDb:
+    """The server's voice activity database: through its Plex database node when one is set up, else the guarded
+    local files.
 
     Args:
         cfg: The server's config.
         server: The live Plex client.
-        live_node_id: Reserved for the Plex database node path.
+        live_node_id: A job's: the node the saved server uses now (``plex_remote.node_refusal``).
     """
+    from ..markers.publishers.plex_db import PlexMarkerPublisher
+    from ..markers.publishers.plex_remote import NO_NODE_REFUSAL, plex_database
+    from ..markers.settings import load_server
     from ..servers.base import ServerType
 
     if cfg.type is not ServerType.PLEX:
         raise PublishError("Voice activity requires a Plex server", state=Capability.MISCONFIGURED)
+    settings = load_server(cfg.markers, "plex")
+    if settings.agent_enabled:
+        db = plex_database(
+            settings,
+            path_provider=lambda: PlexMarkerPublisher.db_path_for(cfg),
+            label=cfg.name or "",
+            live_node_id=live_node_id,
+        )
+        return RemoteVoiceDb(server, cast("RemotePlexDb", db), server_name=cfg.name or "")
     plex = (cfg.markers or {}).get("plex") or {}
     agent = plex.get("agent") if isinstance(plex, dict) else None
     if isinstance(agent, dict) and agent.get("enabled"):
-        # Never fall back to a local folder the user meant not to use.
-        raise PublishError(NODE_NOT_AVAILABLE, state=Capability.MISCONFIGURED)
+        # Switched on in a block that doesn't load (no node chosen): never fall back to a local folder the user
+        # meant not to use.
+        raise PublishError(NO_NODE_REFUSAL.message, state=Capability.MISCONFIGURED)
     return GuardedVoiceDb(cfg, server)
 
 
