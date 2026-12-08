@@ -636,6 +636,59 @@ class TestDiesWithNode:
         assert not still_running
 
 
+class TestDiesWithParent:
+    COMMAND = ["/usr/bin/ffmpeg", "-i", "/data/a.mkv"]
+
+    def test_off_linux_the_command_is_as_it_is(self, monkeypatch):
+        from media_preview_generator import utils
+
+        monkeypatch.setattr(utils.sys, "platform", "darwin")
+        assert utils.dies_with_parent(self.COMMAND) == self.COMMAND
+
+    def test_without_a_setpriv_that_can_the_command_is_as_it_is(self, monkeypatch):
+        from media_preview_generator import utils
+
+        monkeypatch.setattr(utils.sys, "platform", "linux")
+        monkeypatch.setattr(utils, "_setpriv", lambda: None)
+        assert utils.dies_with_parent(self.COMMAND) == self.COMMAND
+
+    @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="PR_SET_PDEATHSIG is Linux's")
+    def test_the_child_dies_with_the_process_that_started_it(self):
+        from media_preview_generator import utils
+
+        # The voice helper's FFmpeg: the helper is killed (the OOM killer, or a kill while a pause holds them both).
+        if utils._setpriv() is None:
+            pytest.skip("no setpriv with --pdeathsig on this machine")
+        parent = (
+            "import subprocess, sys, time\n"
+            "from media_preview_generator import utils\n"
+            "args = utils.dies_with_parent([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+            "child = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+            "print(child.pid, flush=True)\n"
+            "time.sleep(60)\n"
+        )
+        repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        started = subprocess.Popen([sys.executable, "-c", parent], cwd=repo, stdout=subprocess.PIPE, text=True)
+        try:
+            pid = int(started.stdout.readline().strip())
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and not _is_the_child(pid):
+                time.sleep(0.02)
+            assert _is_the_child(pid)
+            started.kill()
+            started.wait(10)
+        finally:
+            started.stdout.close()
+        deadline = time.monotonic() + 10
+        while _running(pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        still_running = _running(pid)
+        if still_running:
+            os.kill(pid, signal.SIGKILL)
+
+        assert not still_running
+
+
 class TestIsWindows:
     """Test Windows platform detection."""
 

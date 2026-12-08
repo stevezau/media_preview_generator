@@ -320,9 +320,8 @@ def dies_with_node(args: list[str]) -> tuple[list[str], Callable[[], None] | Non
     """
     if not sys.platform.startswith("linux") or not is_node_mode():
         return args, None
-    setpriv = _setpriv()
-    if setpriv is not None:
-        return [setpriv, *_PDEATHSIG_KILL, *args], None
+    if _setpriv() is not None:
+        return dies_with_parent(args), None
     return args, _set_parent_death_signal()
 
 

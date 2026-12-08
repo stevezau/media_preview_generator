@@ -134,7 +134,11 @@ def test_analyze_failure_carries_message(tmp_path, monkeypatch):
 
 def test_cancel_kills_helper(tmp_path, monkeypatch):
     pidfile = tmp_path / "pid"
-    body = f"import os; open({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(60)"
+    # Written aside and renamed, so the pid file never exists half written.
+    body = (
+        f"import os; open({str(pidfile)!r} + '.tmp', 'w').write(str(os.getpid()))\n"
+        f"os.replace({str(pidfile)!r} + '.tmp', {str(pidfile)!r})\ntime.sleep(60)"
+    )
 
     def cancel():
         return pidfile.exists()
@@ -229,10 +233,10 @@ def test_a_pause_stops_the_running_helper_then_the_bits_return(tmp_path, monkeyp
 def test_paused_time_does_not_count_toward_the_timeout(tmp_path, monkeypatch):
     monkeypatch.setattr(analyze, "_POLL_S", 0.02)
     marker, ticks = tmp_path / "started", tmp_path / "ticks"
-    # 0.3 s of work inside a 1.5 s limit, with a 2 s pause after the helper starts: wall time alone would time out.
-    freeze, seen = _pause_once_started(marker, ticks, pause_s=2.0)
+    # 0.3 s of work inside a 3 s limit, with a 4 s pause after the helper starts: wall time alone would time out.
+    freeze, seen = _pause_once_started(marker, ticks, pause_s=4.0)
     body = _ticking_body(marker, ticks, 15)
-    assert _run_fake(monkeypatch, tmp_path, body, pause_check=freeze, timeout_s=1.5) == [True, False, True]
+    assert _run_fake(monkeypatch, tmp_path, body, pause_check=freeze, timeout_s=3) == [True, False, True]
     assert seen
 
 
@@ -276,8 +280,10 @@ def test_a_helper_that_dies_takes_its_ffmpeg_with_it(tmp_path, monkeypatch):
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
+            with open(f"/proc/{pid}/stat", encoding="ascii") as handle:
+                if handle.read().rsplit(")", 1)[1].split()[0] == "Z":  # dead, waiting for its new parent to reap it
+                    break
+        except OSError:
             break
         time.sleep(0.05)
     else:
