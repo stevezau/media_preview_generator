@@ -12,7 +12,7 @@ Plex: Skip Intro and Skip Credits buttons. The server needs Plex Pass, and so do
 
 Jellyfin 10.11 or 12.0: Jellyfin has no intro detection of its own. It shows skip segments that a plugin provides ([Jellyfin docs](https://jellyfin.org/docs/general/server/metadata/media-segments/)), and this app's [Media Preview Bridge plugin](guides.md#jellyfin-the-media-preview-bridge-plugin), the one trickplay uses, provides them. Viewers get Skip Intro and Skip Credits, plus Skip Recap and Skip Preview.
 
-Emby 4.9 or 4.10: Skip Intro, and Skip Credits through Emby's Up Next prompt. It works through this app's [Media Preview Bridge for Emby plugin](guides.md#emby-the-media-preview-bridge-for-emby-plugin). Skip Intro also needs Emby Premiere. The credits prompt doesn't. Emby has no credits end, so skipping credits goes to the end of the file, past any scene after the credits.
+Emby 4.9, 4.10 or 4.11: Skip Intro, and Skip Credits through Emby's Up Next prompt. It works through this app's [Media Preview Bridge for Emby plugin](guides.md#emby-the-media-preview-bridge-for-emby-plugin). Skip Intro also needs Emby Premiere. The credits prompt doesn't. Emby before 4.11.0.14 has no credits end, so skipping credits goes to the end of the file, past any scene after the credits. On 4.11.0.14 or newer the plugin sends the credits end too, so a scene after the credits stays.
 
 Plex and Emby can have markers of their own. With **Use this app's markers**, the default, this app's markers replace them. **Keep Plex's** or **Keep Emby's** leaves them alone. For what each server offers by itself, see the [comparison](comparison.md).
 

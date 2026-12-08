@@ -280,10 +280,14 @@
                 : ` · <a class="markers-manual-install" href="${EMBY_MANUAL_GUIDE_URL}" target="_blank" rel="noopener">Install by hand</a>`;
             rows.push(kvRow('Plugin', badge('bad', 'Not installed') + action));
         }
-        // Owner decision R1: Emby always gets the decided credits start (even one that ends before the file does) —
-        // "Can show" never says otherwise; the info icon explains why viewers still see the whole file after it.
-        rows.push(kvRow('Can show', 'Intro · credits start'
-            + infoIcon('Emby has no credits end: Skip Credits always skips to the end of the file, past any scene after the credits.')));
+        // The plugin reports a credits end only when it runs on an Emby that has one (4.11.0.14 or newer). Until it answers
+        // (not installed, outdated, unreachable) the row says what every Emby can show.
+        if (details.credits_end === true) {
+            rows.push(kvRow('Can show', 'Intro · credits'));
+        } else {
+            rows.push(kvRow('Can show', 'Intro · credits start'
+                + infoIcon('Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after the credits. On 4.11.0.14 or newer, the newest plugin sends the credits end too.')));
+        }
         // Only a confirmed "no key": null (Emby couldn't be asked, or has no such route) shows nothing.
         if (details.intro_skip_registered === false) {
             rows.push(kvRow('Emby Premiere', badge('warn', EMBY_NO_PREMIERE_NOTE, 'text-wrap text-start lh-base markers-premiere-note')
