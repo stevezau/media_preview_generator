@@ -30,7 +30,7 @@ Health how many files are missing it. The owner's bar: the app's results must be
 - Anti-goal: data that differs from Plex's where the input is the same, or anything that makes Plex re-analyse or
   distrust a file.
 
-## How Plex does it (measured on sflix, Plex 1.43.6.11212, and in `plexinc/pms-docker:1.43.6.11212-fa660d0cd`)
+## How Plex does it (measured on a production Plex server, Plex 1.43.6.11212, and in `plexinc/pms-docker:1.43.6.11212-fa660d0cd`)
 
 - **Model:** Silero VAD v4, `silero_vad.onnx`, 1,807,522 bytes, sha256
   `a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28`, MIT. Identical to upstream
@@ -40,7 +40,7 @@ Health how many files are missing it. The owner's bar: the app's results must be
   (`-analyzeduration 20000000 -probesize 20000000`).
 - **Track:** Plex logs "Selecting best audio stream for part ID N (language: en)": the first audio track in the owner
   account's language (`accounts.default_audio_language`, id 1), else the first audio track. Plex's support page says
-  "first track"; that is wrong (14 of 14 multi-language sflix files followed the language rule, e.g. Japanese first,
+  "first track"; that is wrong (14 of 14 multi-language files followed the language rule, e.g. Japanese first,
   English second → English analysed).
 - **Detector:** `Plex Media Scanner --voice-activity-detection --print-voice-activity --files <flac>` prints
   `{"timestamps":[{"start":"mm:ss","end":"mm:ss"}]}`. Reproduced exactly (0 seconds different on 4 episodes, ~2 h) by
@@ -69,21 +69,21 @@ Health how many files are missing it. The owner's bar: the app's results must be
 ## Evidence that the app's results are as good or better
 
 - **Exact on identical audio:** see Detector above.
-- **32 random sflix files, 8 codecs:** AAC 5/5, DTS 5/5, FLAC and stereo AC3 exact once the track rule is applied.
+- **32 random files from a production library, 8 codecs:** AAC 5/5, DTS 5/5, FLAC and stereo AC3 exact once the track rule is applied.
   Dolby (AC3 5.1, EAC3, TrueHD) differ on 0–3.9 % of seconds because Plex decodes Dolby with its own EAE decoder.
 - **Dolby differences don't hurt sync:** against each file's own English subtitles, the app's and Plex's speech maps
   scored within ±0.01 F1 on 6 Dolby files (either way), and every simulated subtitle offset (21 per file, −30..+30 s)
   was recovered by both.
-- **Live proof on sflix, 2026-12-08, "Father Stu (2022)", AC3 5.1, 124 min, part 425903:** Plex had failed on it 4 times.
+- **Live proof on a production server, 2026-12-08, one 124 min film with AC3 5.1:** Plex had failed on it 4 times.
   The app's data written → `hasVoiceActivity` 0→1, both SRTs `canAutoSync` 0→1, Plex shifted the external SRT by
   −0.5 s. App data moved +6 s / −4 s → Plex shifted +5.5 s / −4.5 s. Plex's own data for the same file (generated once a
   working subtitle was selected) was byte-identical to the app's, and gave the same three shifts.
-- **Where Plex fails and the app doesn't:** all 744 sflix files without voice data carry `pv:vadErrorCount`. Plex's
+- **Where Plex fails and the app doesn't:** all 744 files on that server without voice data carry `pv:vadErrorCount`. Plex's
   detection starts a transcode that includes the account's selected subtitle; when that subtitle is broken (a
   downloaded subtitle that returns 404), the transcode and the detection fail, forever. The app reads only the audio.
 - **Cost:** about 4 s to extract and 6 s to detect per 22-minute episode on one CPU thread. No GPU needed.
 
-## Facts measured before build (T0, sflix, 2026-12-08, read-only)
+## Facts measured before build (T0, production server, 2026-12-08, read-only)
 
 - `blobs.db` schema, verbatim:
   ```sql
@@ -99,7 +99,7 @@ Health how many files are missing it. The owner's bar: the app's results must be
 - Parts with the mark but no blob: 1. Blobs without the mark: 0.
 - The proven extraction's FLAC is `s32` with 24 significant bits.
 - Plex's own log for the forced run: "We're going to try to auto-select an audio stream for account 1" /
-  "Selecting best audio stream for part ID 425903 (language: en)".
+  "Selecting best audio stream for part ID N (language: en)".
 
 ## Decisions
 
@@ -109,6 +109,6 @@ Health how many files are missing it. The owner's bar: the app's results must be
 - Plex only. Default off, per server and per library like loudness.
 - When the app writes or replaces a part's voice data it clears Plex's cached `at:autoOffset*` for that part's subtitle
   streams, so Plex recomputes the shift from the new data.
-- Track: owner account's explicitly selected audio stream for the part if set (unverified on sflix, no such part), else
+- Track: owner account's explicitly selected audio stream for the part if set (unverified, no such part on the test server), else
   the language rule above.
 - Model shipped in the image from the upstream v4.0 URL, pinned by sha256 like the credits OCR models.
