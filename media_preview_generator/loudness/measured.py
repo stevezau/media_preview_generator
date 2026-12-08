@@ -70,42 +70,36 @@ def fingerprint(fields: Mapping[str, str]) -> str | None:
     return hashlib.sha256("\n".join(f"{name}={fields[name]}" for name in names).encode()).hexdigest()
 
 
-def _add_fingerprint_column(path: str) -> None:
+def _add_fingerprint_column(conn: sqlite3.Connection) -> None:
     """Give the table of a release from before fingerprints its column, so the one-time copy can read it."""
-    with closing(sqlite3.connect(path, timeout=store.TIMEOUT_S)) as conn:
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = ?", (_TABLE,)).fetchone():
-            return
-        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({_LEGACY_TABLE})")}
-        if columns and "fingerprint" not in columns:
-            try:
-                conn.execute(f"ALTER TABLE {_LEGACY_TABLE} ADD COLUMN fingerprint TEXT")
-                conn.commit()
-            except sqlite3.OperationalError as exc:
-                if "duplicate column" not in str(exc):  # another worker added it first
-                    raise
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({_LEGACY_TABLE})")}
+    if "fingerprint" not in columns:
+        conn.execute(f"ALTER TABLE {_LEGACY_TABLE} ADD COLUMN fingerprint TEXT")
 
 
 def _connect(path: str | None) -> sqlite3.Connection:
-    path = path or db_path()
-    _add_fingerprint_column(path)
-    return store.connect(path, _TABLE, _SCHEMA, migrate_from=(_LEGACY_TABLE, _COPY_LEGACY))
+    return store.connect(
+        path or db_path(),
+        _TABLE,
+        _SCHEMA,
+        migrate_from=(_LEGACY_TABLE, _COPY_LEGACY),
+        before_copy=_add_fingerprint_column,
+    )
 
 
 def lookup(
     records: Mapping[Key, tuple[int, str | None]], server_id: str, part_hash: str, stream_index: int, codec: str
-) -> tuple[int, str | None, bool] | None:
+) -> tuple[int, str | None] | None:
     """The record a server acts on for a stream: its own, else the unattributed legacy one.
 
     Returns:
-        ``(version, fingerprint, is_legacy)``; None when neither exists.
+        ``(version, fingerprint)``; None when neither exists.
     """
     own = records.get((server_id, part_hash, stream_index, codec))
     if own is not None:
-        return own[0], own[1], False
+        return own
     legacy = records.get((LEGACY_SERVER, part_hash, stream_index, codec))
-    if legacy is not None:
-        return legacy[0], legacy[1], True
-    return None
+    return legacy
 
 
 def record(

@@ -319,7 +319,7 @@ def _redo_older_stream(
     recorded = measured.lookup(ctx.measured_records(), cfg.id, stream.part_hash, stream.index, stream.codec)
     if recorded is None:
         return False
-    version, written, _is_legacy = recorded
+    version, written = recorded
     if written == measured.NEVER_MATCHES:
         return False  # a refusal's sentinel: no values of the app's to compare
     if written is None or written != measured.fingerprint(decode_extra_data(stream.extra_data)[0]):
