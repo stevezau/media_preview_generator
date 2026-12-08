@@ -37,10 +37,15 @@ the previous stage's output.
    HIGH finding remains after round 2, stop and hand it to the owner.
 8. **Draft PR.** Push the branch and open a draft PR against `dev` that links the issue, the plan, and each finding
    with what was done about it. CI runs on the PR.
-9. **Gate 2: the owner reads the code and merges.** Never merge, never push `dev` or `main`. A `dev` push
-    publishes the `:dev` image that users run.
+9. **Gate 2: the owner reads the code and merges.** The owner merges in the GitHub UI; "merge" in chat means ready
+    for them to merge. Never merge, never push `dev` or `main`. A `dev` push publishes the `:dev` image that users
+    run.
 10. **Compound.** For each confirmed finding, propose how to stop it recurring, using "Where a new rule goes" in
     `AGENTS.md`. The owner decides; it ships as its own PR.
+
+**Enforced vs judgement.** Enforced: the reviewers the diff needs (the stop gate locally, `ai-review` in CI), and no
+merge or protected-branch push (the guard locally, the ruleset on GitHub). Judgement: using `implementer` and
+`verifier` instead of doing the work inline, and the 2-round fix cap.
 
 One implementer at a time; parallelism is for reviewers. If a stage fails twice for the same reason, stop and
 report instead of retrying.

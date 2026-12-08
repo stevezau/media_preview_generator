@@ -108,8 +108,14 @@ don't read that folder, follow the same split by hand. The main session orchestr
 `.agents/skills/deliver-issue/SKILL.md`, and to review a pull request `.agents/skills/review-pr/SKILL.md`, which
 never runs the pull request's code. The `safety-review` agent's description says when it runs on Opus.
 
-Never paste raw command output or whole files into the main session. Agents never merge, never push `dev` or
-`main`, and never touch a real media server or the user's library.
+Never paste raw command output or whole files into the main session. Agents never merge pull requests and
+never push to `dev` or `main`. The owner merges in the GitHub UI. "Merge" in chat means "ready for me to merge". Agents
+never touch a real media server or the user's library.
+
+Three things enforce this: the `ai-review` required check runs the reviewers a pull request needs, the stop gate
+(`.claude/hooks/stop_gate.py`) asks for the same reviewers in a local session, and a local guard
+(`.claude/hooks/no_merge_guard.py`) refuses merge commands and pushes to `dev` or `main`. The guard is a speed bump,
+not a boundary; the GitHub ruleset and `ai-review` are the boundary.
 
 ## Where a new rule goes
 
