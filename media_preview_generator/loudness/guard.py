@@ -49,6 +49,8 @@ if TYPE_CHECKING:
 # again. Checks run on several threads: each stamp is one assignment, so two threads meeting an expired stamp both
 # prove it again, which is harmless.
 TRUST_S = 60.0
+# How long a node write waits after a busy slice before sending the next, so Plex can take the library lock between them.
+BUSY_SLICE_PAUSE_S = 0.4
 # The Plex helper build that first runs loudness on Plex's machine; named in the "update the helper" message.
 LOUDNESS_AGENT_VERSION = "1.2.0"
 
@@ -265,6 +267,12 @@ def _flag(
     return value
 
 
+def _pause_after_busy_slice(deadline: float) -> None:
+    """Let go of Plex's library lock between slices: a node write holds it while waiting on another file, so retrying
+    at once would keep it taken ``WAIT_SLICE_S`` at a time."""
+    time.sleep(max(0.0, min(BUSY_SLICE_PAUSE_S, deadline - time.monotonic())))
+
+
 class RemoteNodeDb:
     """What a Plex database node needs on the app's side for any feature: the Plex identity read from Plex's API, the
     node call that turns a node that doesn't answer into an UNREACHABLE wait, the "next to another Plex" refusal and
@@ -424,6 +432,7 @@ class RemoteNodeDb:
                         raise plex_busy_error(time.monotonic() - started) from exc
                     raise
             trust_recent = True
+            _pause_after_busy_slice(deadline)
 
 
 class RemoteLoudnessDb(RemoteNodeDb):

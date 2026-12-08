@@ -455,3 +455,58 @@ def test_schema_refusal_blobs_missing_column(plex):
     execute(plex.blobs, "ALTER TABLE blobs DROP COLUMN linked_guid")
     with pytest.raises(PublishError, match="looks different"):
         plex_db.blob_part_ids(plex.db, deadline=DEADLINE)
+
+
+def test_a_busy_library_is_worded_as_plex_busy_to_another_task(plex):
+    """While the writer waits for Plex's library lock, the library lock (not blobs.db's) is the one marked waiting."""
+    import threading
+
+    from media_preview_generator.markers.publishers.plex_db import PLEX_BUSY_PREFIX, _holding_db_lock
+
+    holder = _hold_write_lock(plex.lib)
+    outcome: dict = {}
+
+    def writer():
+        try:
+            plex_db.write_part(plex.db, 1, make_blob(), deadline=time.monotonic() + 3, expected=expected)
+        except DatabaseBusyError as exc:
+            outcome["writer"] = exc
+
+    expected = _read(plex)
+    thread = threading.Thread(target=writer)
+    thread.start()
+    try:
+        time.sleep(1.2)
+        with pytest.raises(DatabaseBusyError) as caught:
+            with _holding_db_lock(str(plex.lib), time.monotonic() + 0.3):
+                pass
+    finally:
+        thread.join(10)
+        holder.close()
+    assert str(caught.value).startswith(PLEX_BUSY_PREFIX)
+    assert "writer" in outcome
+
+
+def test_library_commit_failure_releases_the_library_before_restoring(plex, monkeypatch):
+    expected = _read(plex)
+    seen = {}
+
+    def failing_commit(conn):
+        raise sqlite3.OperationalError("disk I/O error")
+
+    def restore(db, blobs, part_id, ours, previous):
+        probe = sqlite3.connect(plex.lib, timeout=0, isolation_level=None)
+        try:
+            probe.execute("BEGIN IMMEDIATE")
+            seen["free"] = True
+            probe.execute("ROLLBACK")
+        except sqlite3.OperationalError:
+            seen["free"] = False
+        finally:
+            probe.close()
+
+    monkeypatch.setattr(plex_db, "_commit", failing_commit)
+    monkeypatch.setattr(plex_db, "_restore_blob", restore)
+    with pytest.raises(PublishError):
+        _write(plex, expected=expected)
+    assert seen == {"free": True}

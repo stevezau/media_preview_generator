@@ -29,7 +29,9 @@ from ..markers.publishers.plex_db import (
     NEWER_PLEX_HINT,
     WORKER_BUSY_TIMEOUT_S,
     LocalPlexDb,
+    _db_lock,
     _same_extra_data,
+    _thread_state,
     decode_extra_data,
     encode_extra_data,
     publish_error_from_sqlite,
@@ -508,6 +510,17 @@ def _merged_extra_data(conn: sqlite3.Connection, part_id: int) -> str | None:
     return None if _same_extra_data(before, after) else after
 
 
+def _begin_library_write(db: LocalVoiceDb, library: sqlite3.Connection, deadline: float) -> None:
+    """``BEGIN IMMEDIATE`` on the library, with the library's process lock (not ``blobs.db``'s, opened after it) as the
+    one marked waiting for Plex, so another task's busy message names Plex."""
+    held_before = getattr(_thread_state, "holding", None)
+    _thread_state.holding = _db_lock(db._path() or "")  # the library is open, so its path is known
+    try:
+        db._begin_write(library, deadline)
+    finally:
+        _thread_state.holding = held_before
+
+
 def _write_both(
     db: LocalVoiceDb,
     library: sqlite3.Connection,
@@ -525,7 +538,7 @@ def _write_both(
     out to be done already."""
     check_schema(library)
     check_blobs_schema(blobs)
-    db._begin_write(library, deadline)
+    _begin_library_write(db, library, deadline)
     try:
         if source is not None:
             source.verify()
@@ -543,6 +556,9 @@ def _write_both(
         try:
             _commit(library)
         except BaseException:
+            # Plex's library lock must not stay held through the restore's wait for blobs.db.
+            if library.in_transaction:
+                library.execute("ROLLBACK")
             _restore_blob(db, blobs, part_id, blob, previous)
             raise
     except BaseException:
