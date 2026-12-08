@@ -1,0 +1,114 @@
+"""The voice activity helper process: ffmpeg's audio in, one speech bit per second out.
+
+    python -m media_preview_generator.voice.helper --ffmpeg F --path P --index N --seconds S
+    python -m media_preview_generator.voice.helper --check
+
+A process of its own so ONNX Runtime never loads into the web app and a kill (cancel, timeout) takes ffmpeg with it.
+It writes ``progress <audio seconds>`` lines to stderr and, last, one JSON line to stdout:
+``{"bits": "0101...", "audio_s": 123.4}``. Exit 0 on success, 2 when ffmpeg failed, 3 when the model can't be used.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+
+import numpy as np
+
+from . import detector, extract
+
+EXIT_FFMPEG = 2
+EXIT_MODEL = 3
+CHUNK_BYTES = 3 * 64 * 1024
+PROGRESS_EVERY_S = 10.0
+
+
+def _stream(args: argparse.Namespace, windows: detector.WindowProbabilities) -> tuple[float, int | None]:
+    """Run ffmpeg and feed its audio to ``windows``; returns the seconds of audio and ffmpeg's exit code.
+
+    A trailing partial window, and a partial trailing sample, are dropped.
+    """
+    # ffmpeg's errors go to a file, so a long message can never fill a pipe nobody is reading while stdout is read.
+    errors = tempfile.TemporaryFile()
+    proc = subprocess.Popen(
+        extract.command(args.ffmpeg, args.path, args.index),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=errors,
+    )
+    assert proc.stdout is not None
+    samples = 0
+    reported = 0.0
+    leftover = b""
+    try:
+        while chunk := proc.stdout.read(CHUNK_BYTES):
+            data = leftover + chunk
+            whole = len(data) // extract.BYTES_PER_SAMPLE * extract.BYTES_PER_SAMPLE
+            leftover = data[whole:]
+            if whole:
+                windows.feed(extract.s24le_to_float32(data[:whole]))
+                samples += whole // extract.BYTES_PER_SAMPLE
+            audio_s = samples / detector.SAMPLE_RATE
+            if audio_s - reported >= PROGRESS_EVERY_S:
+                reported = audio_s
+                print(f"progress {audio_s:.1f}", file=sys.stderr, flush=True)
+        code = proc.wait()
+        errors.seek(0)
+        error = errors.read().decode("utf-8", errors="replace").strip()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        errors.close()
+    if code != 0:
+        print(f"ffmpeg exited {code}: {error[-300:]}", file=sys.stderr, flush=True)
+        return samples / detector.SAMPLE_RATE, code
+    return samples / detector.SAMPLE_RATE, None
+
+
+def check() -> int:
+    """Load the model and run it on one second of silence; 0 when it finds no speech."""
+    try:
+        bits = detector.detect(np.zeros(detector.SAMPLE_RATE, dtype=np.float32), 1)
+    except detector.ModelError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_MODEL
+    if any(bits):
+        print("the voice activity model found speech in silence", file=sys.stderr)
+        return EXIT_MODEL
+    print("voice activity model ok")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the helper; returns the exit code."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--ffmpeg")
+    parser.add_argument("--path")
+    parser.add_argument("--index", type=int)
+    parser.add_argument("--seconds", type=int)
+    args = parser.parse_args(argv)
+    if args.check:
+        return check()
+    if args.ffmpeg is None or args.path is None or args.index is None or args.seconds is None:
+        parser.error("--ffmpeg, --path, --index and --seconds are required")
+    try:
+        session = detector.load_session()
+    except detector.ModelError as exc:
+        print(str(exc), file=sys.stderr)
+        return EXIT_MODEL
+    windows = detector.WindowProbabilities(session)
+    audio_s, failed = _stream(args, windows)
+    if failed is not None:
+        return EXIT_FFMPEG
+    bits = detector.speech_seconds(detector.speech_segments(windows.probs().tolist()), args.seconds)
+    print(json.dumps({"bits": "".join("1" if b else "0" for b in bits), "audio_s": audio_s}), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
