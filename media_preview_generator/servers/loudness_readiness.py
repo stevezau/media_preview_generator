@@ -46,10 +46,13 @@ def _library_action(libraries_on: list[Library]) -> dict[str, Any]:
     }
 
 
-def _plex_library_state(server: MediaServer, selected: list[Library]) -> tuple[list[Library], bool | None]:
-    """The selected libraries Plex's own analysis is still on for, and whether Plex has other libraries.
+def _plex_library_state(
+    server: MediaServer, selected: list[Library], library_pref: str = _LIBRARY_PREF, music_counts: bool = True
+) -> tuple[list[Library], bool | None]:
+    """The selected libraries Plex's own job is still on for, and whether Plex has other libraries.
 
-    Other libraries are music, or movie and TV libraries this app doesn't measure; photo libraries don't count.
+    Other libraries are music (when ``music_counts``), or movie and TV libraries this app doesn't use; photo
+    libraries don't count. ``library_pref`` is the per-library switch to read.
     A library whose switch can't be read counts as still on. The flag is None when Plex's library list can't be read.
     """
     from ..plex_client import retry_plex_call
@@ -62,16 +65,17 @@ def _plex_library_state(server: MediaServer, selected: list[Library]) -> tuple[l
         return list(selected), None
     selected_ids = {lib.id for lib in selected}
     has_other = any(
-        section_type == "artist" or (section_type in ("movie", "show") and str(section.key) not in selected_ids)
+        (music_counts and section_type == "artist")
+        or (section_type in ("movie", "show") and str(section.key) not in selected_ids)
         for section in sections
         for section_type in [str(getattr(section, "type", "") or "")]
     )
     try:
         switches = plex_scheduled_jobs.read_library_prefs(cast(Any, server), sections)
     except Exception as exc:
-        logger.debug("Plex library loudness switches unavailable for {} ({})", server.id, type(exc).__name__)
+        logger.debug("Plex library switches unavailable for {} ({})", server.id, type(exc).__name__)
         switches = {}
-    still_on = [lib for lib in selected if switches.get(lib.id, {}).get(_LIBRARY_PREF) is not False]
+    still_on = [lib for lib in selected if switches.get(lib.id, {}).get(library_pref) is not False]
     return still_on, has_other
 
 

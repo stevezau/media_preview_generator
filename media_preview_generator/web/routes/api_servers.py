@@ -38,6 +38,9 @@ from ._helpers import SERVER_CLIENT_FAILED, SERVER_NOT_FOUND
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
 LOUDNESS_CHECK_FAILED = "Couldn't check loudness analysis. Check the Plex connection, then check Setup Health again."
+VOICE_NO_LIBRARIES = "Choose at least one movie or TV library for voice activity first."
+VOICE_NO_CPU_GROUP = "Add a CPU worker group for voice activity with hours outside the Pause schedule first."
+VOICE_CHECK_FAILED = "Couldn't check voice activity. Check the Plex connection, then check Setup Health again."
 
 _SECRET_AUTH_KEYS = ("token", "api_key", "password", "access_token")
 _REDACTED_PLACEHOLDER = "***REDACTED***"
@@ -1659,6 +1662,99 @@ def set_plex_loudness_analysis_never(server_id: str):
     except Exception as exc:
         logger.warning("Setting Plex's loudness analysis to Never on {!r} raised: {}", cfg.name or cfg.id, exc)
         return jsonify({"ok": False, "error": str(exc)}), 200
+    return jsonify({"ok": not error, "error": error or ""}), 200
+
+
+def _plex_voice_target(server_id: str, library_ids: list[str] | None = None):
+    """Check a request to change Plex's own voice activity job; returns ``(live client, None)`` or ``(None, refusal)``.
+
+    The refusals mirror the loudness fixes: voice on for the server, libraries chosen (and ``library_ids`` among
+    them), a CPU worker group, and a writer that is ready right now.
+    """
+    from ...utils import redact_secrets
+    from ...voice import guard
+    from ...voice.settings import load_server_voice, voice_libraries
+    from ..settings_manager import get_settings_manager
+    from .api_worker_groups import future_job_capacity
+
+    cfg, refused = _plex_marker_target(server_id)
+    if refused is not None:
+        return None, refused
+    cfg = cast(ServerConfig, cfg)
+    if not load_server_voice(cfg).enabled:
+        return None, (jsonify({"ok": False, "error": "Voice activity is off for this server"}), 400)
+    selected = voice_libraries(cfg)
+    if not selected:
+        return None, (jsonify({"ok": False, "error": VOICE_NO_LIBRARIES}), 409)
+    if library_ids is not None and not set(library_ids) <= {str(lib.id) for lib in selected}:
+        return None, (
+            jsonify({"ok": False, "error": "library_ids must be libraries this app's voice activity uses"}),
+            400,
+        )
+    if not future_job_capacity(get_settings_manager(), "voice"):
+        return None, (jsonify({"ok": False, "error": VOICE_NO_CPU_GROUP}), 409)
+    live = _instantiate_for_probe(cfg)
+    if live is None or not hasattr(live, "set_voice_activity_never"):
+        return None, (jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400)
+    # Setup Health may have been opened before a settings, mount or Plex change: check the writer again now.
+    try:
+        report = guard.voice_capability(live, cfg)
+    except Exception as exc:
+        logger.debug("Voice activity readiness probe failed for {} ({})", cfg.id, type(exc).__name__)
+        return None, (jsonify({"ok": False, "error": VOICE_CHECK_FAILED}), 409)
+    if not report.ready:
+        return None, (jsonify({"ok": False, "error": redact_secrets(report.message)}), 409)
+    return live, None
+
+
+@api.route("/servers/<server_id>/plex-voice-activity", methods=["POST"])
+@setup_or_auth_required
+def set_plex_voice_activity_never(server_id: str):
+    """Set Plex's server-wide voice activity detection to Never (Setup Health's "Set to Never" on the voice row).
+
+    Same guards as :func:`set_plex_loudness_analysis_never`. Returns ``{"ok": bool, "error": str}``.
+    """
+    from ...utils import redact_secrets
+
+    live, refused = _plex_voice_target(server_id)
+    if refused is not None:
+        return refused
+    try:
+        error = live.set_voice_activity_never()
+    except Exception as exc:
+        logger.warning("Setting Plex's voice activity to Never on {!r} raised: {}", server_id, redact_secrets(str(exc)))
+        return jsonify({"ok": False, "error": redact_secrets(str(exc))}), 200
+    return jsonify({"ok": not error, "error": error or ""}), 200
+
+
+@api.route("/servers/<server_id>/plex-voice-library-activity", methods=["POST"])
+@setup_or_auth_required
+def set_plex_voice_library_activity_off(server_id: str):
+    """Turn Plex's per-library voice activity off in this app's voice libraries (Setup Health's fix).
+
+    Body: ``{"library_ids": [...]}``, each one of the server's selected voice libraries. Same guards as
+    :func:`set_plex_loudness_library_analysis_off`. Returns ``{"ok": bool, "error": str}``.
+    """
+    from ...utils import redact_secrets
+
+    body = request.get_json(silent=True) or {}
+    library_ids = body.get("library_ids")
+    if (
+        not isinstance(library_ids, list)
+        or not library_ids
+        or not all(isinstance(i, str) and i.strip() for i in library_ids)
+    ):
+        return jsonify({"ok": False, "error": "library_ids must be a non-empty list of library ids"}), 400
+    live, refused = _plex_voice_target(server_id, library_ids)
+    if refused is not None:
+        return refused
+    try:
+        error = live.set_library_voice_activity_off(library_ids)
+    except Exception as exc:
+        logger.warning(
+            "Turning off Plex's voice activity per library on {!r} raised: {}", server_id, redact_secrets(str(exc))
+        )
+        return jsonify({"ok": False, "error": redact_secrets(str(exc))}), 200
     return jsonify({"ok": not error, "error": error or ""}), 200
 
 

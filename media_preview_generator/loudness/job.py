@@ -978,8 +978,13 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     cfg = dict(job.config or {})
     chain_head = cfg.get("parent_job_id")
     jm.update_progress(job_id, current_files=[])
+    head_counts_kept = False
     if chain_head:
         jm.update_progress(chain_head, current_files=[])
+        head = jm.get_job(chain_head)
+        # A head that counted its own files keeps them: a retry's "1 of 1" would replace a library job's total. A head
+        # whose files all waited for the retry has no counts, so it shows the retry's.
+        head_counts_kept = bool(head and getattr(head.progress, "total_items", 0))
 
     def cancel_check() -> bool:
         parent = jm.get_job(chain_head) if chain_head else None
@@ -1003,9 +1008,12 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     def progress_callback(current, total, message, percent_override=None):
         percent = percent_override if percent_override is not None else (current / total * 100 if total else 0)
         jm.update_progress(job_id, percent=percent, processed_items=current, total_items=total, current_item=message)
-        if chain_head:
-            # The head keeps its own file counts: a retry's "1 of 1" would replace the whole job's.
+        if chain_head and head_counts_kept:
             jm.update_progress(chain_head, current_item=message)
+        elif chain_head:
+            jm.update_progress(
+                chain_head, percent=percent, processed_items=current, total_items=total, current_item=message
+            )
 
     def active_files_callback(path: str, started: bool) -> None:
         activity: dict[str, Any] = {"file_started" if started else "file_finished": path}

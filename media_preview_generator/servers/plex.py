@@ -2700,14 +2700,23 @@ class PlexServer(MediaServer):
         """Set Plex's server-wide loudness analysis to Never (``PUT /:/prefs``); None on success, else why not."""
         from .loudness_readiness import PLEX_LOUDNESS_PREF
 
+        return self._set_pref_never(PLEX_LOUDNESS_PREF, "loudness analysis")
+
+    def set_voice_activity_never(self) -> str | None:
+        """Set Plex's server-wide voice activity detection to Never (``PUT /:/prefs``); None on success, else why not."""
+        from .voice_readiness import PLEX_VOICE_PREF
+
+        return self._set_pref_never(PLEX_VOICE_PREF, "voice activity detection")
+
+    def _set_pref_never(self, pref: str, label: str) -> str | None:
         try:
             plex = self._connect()
-            plex.query(f"/:/prefs?{PLEX_LOUDNESS_PREF}=never", method=plex._session.put)
+            plex.query(f"/:/prefs?{pref}=never", method=plex._session.put)
         except Exception as exc:
             error = redact_secrets(str(exc))
-            logger.warning("Could not set Plex's own loudness analysis to Never on {!r}: {}", self.name, error)
+            logger.warning("Could not set Plex's own {} to Never on {!r}: {}", label, self.name, error)
             return error
-        logger.info("Set {} to never on {!r}", PLEX_LOUDNESS_PREF, self.name)
+        logger.info("Set {} to never on {!r}", pref, self.name)
         return None
 
     def set_library_loudness_analysis_off(self, library_ids: Collection[str]) -> str | None:
@@ -2722,6 +2731,24 @@ class PlexServer(MediaServer):
         Returns:
             None on success, otherwise a plain reason naming the library that failed.
         """
+        return self._turn_library_job_off("loudness", "loudness analysis", library_ids)
+
+    def set_library_voice_activity_off(self, library_ids: Collection[str]) -> str | None:
+        """Turn Plex's per-library voice activity switch off for the given movie and TV libraries.
+
+        ``PUT /library/sections/{id}/prefs?enableVoiceActivityGeneration=0`` per library; the server-wide
+        setting stays as it is.
+
+        Args:
+            library_ids: Section keys.
+
+        Returns:
+            None on success, otherwise a plain reason naming the library that failed.
+        """
+        return self._turn_library_job_off("voice", "voice activity", library_ids)
+
+    def _turn_library_job_off(self, job_key: str, label: str, library_ids: Collection[str]) -> str | None:
+        """Write one Plex job's per-library switch to 0 in each given movie or TV library."""
         from urllib.parse import quote
 
         from ..plex_client import retry_plex_call
@@ -2733,7 +2760,7 @@ class PlexServer(MediaServer):
         except Exception as exc:
             return f"couldn't list Plex's libraries: {redact_secrets(str(exc))}"
         by_key = {str(getattr(s, "key", "") or ""): s for s in sections}
-        pref = next(job.library_pref for job in plex_scheduled_jobs.PLEX_JOBS if job.key == "loudness")
+        pref = next(job.library_pref for job in plex_scheduled_jobs.PLEX_JOBS if job.key == job_key)
         try:
             for library_id in dict.fromkeys(str(i) for i in library_ids):
                 section = by_key.get(library_id)
@@ -2749,16 +2776,15 @@ class PlexServer(MediaServer):
                 except Exception as exc:
                     error = redact_secrets(str(exc))
                     logger.warning(
-                        "Could not turn off Plex's loudness analysis in library {} ({}) on {!r}: {}",
+                        "Could not turn off Plex's {} in library {} ({}) on {!r}: {}",
+                        label,
                         library_id,
                         title,
                         self.name,
                         error,
                     )
                     return f"{title}: {error}"
-                logger.info(
-                    "Turned off Plex's loudness analysis in library {} ({}) on {!r}", library_id, title, self.name
-                )
+                logger.info("Turned off Plex's {} in library {} ({}) on {!r}", label, library_id, title, self.name)
             return None
         finally:
             plex_scheduled_jobs.invalidate(self.id)

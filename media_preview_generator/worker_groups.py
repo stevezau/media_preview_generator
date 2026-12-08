@@ -313,9 +313,12 @@ def _clean_member(
     limit = MAX_CPU_WORKERS if resource == "cpu" else MAX_GPU_WORKERS
     if type(count) is not int or not 1 <= count <= limit:
         raise ValueError(f"{name} ({label}): worker count must be between 1 and {limit}; remove the device to use zero")
-    kinds = raw.get("job_types")
-    if not isinstance(kinds, list) or not kinds or any(k not in JOB_KINDS for k in kinds):
+    raw_kinds = raw.get("job_types")
+    if not isinstance(raw_kinds, list) or not raw_kinds or not all(isinstance(k, str) for k in raw_kinds):
         raise ValueError(f"{name} ({label}): select at least one supported job type")
+    # A newer version may have saved job types this one doesn't know (a rollback). Ignore them, so the rest of the
+    # settings still load; a device with only unknown types keeps its place but takes no jobs.
+    kinds = [k for k in raw_kinds if k in JOB_KINDS]
     if resource == "gpu" and JOB_KIND_LOUDNESS in kinds:
         raise ValueError(f"{name} ({label}): loudness analysis on Plex needs CPU workers")
     if resource == "gpu" and JOB_KIND_VOICE in kinds:
