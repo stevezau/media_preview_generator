@@ -180,7 +180,8 @@ def test_write_replaces_own_blob_for_redo(plex):
 
 
 def test_an_empty_replace_own_never_replaces_a_blob(plex):
-    """ "" is the sentinel of a record that names no blob: it matches nothing, whatever Plex holds."""
+    """ "" is the sentinel of a record that names no blob: it matches nothing, whatever Plex holds. A sha256 is never
+    "", so the compare alone already holds; this pins the explicit guard for callers that pass ""."""
     old = make_blob(speech=(0,))
     _add_blob(plex, old)
     _set_part_extra(plex, {MARK_FIELD: "2"})

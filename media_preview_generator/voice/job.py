@@ -167,13 +167,13 @@ class VoiceContext(PlexAudioContext):
 
     def forget_record(self, cfg: ServerConfig, part: VoicePart) -> None:
         """Settle a refused redo: Plex's blob is not the one the record names, so it is no longer the app's to redo.
-        The server's own record is dropped. When the record was the legacy one, which another server may still need,
-        it stays and the server gets its own current-version row with an empty sha256 (matches no blob), so its next
-        redo finds the part current instead of analysing it again."""
+        When a legacy record exists, which another server may still need, it stays and the server gets its own
+        current-version row with an empty sha256 (matches no blob), replacing any own row, so its next redo finds the
+        part current instead of analysing it again. With no legacy record the server's own record is dropped."""
         if not part.part_hash:
             return
-        if (cfg.id, part.part_hash) not in self.records():
-            self.note_written(cfg, part, "")
+        if ("", part.part_hash) in self.records():
+            self.note_written(cfg, part, "")  # replaces the own row too, so the redo never falls back to the legacy one
             return
         written.forget(cfg.id, [part.part_hash])
         with self._records_lock:

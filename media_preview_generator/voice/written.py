@@ -123,11 +123,11 @@ def forget_older(version: int, path: str | None = None) -> None:
 
 
 def count_older(version: int, path: str | None = None) -> int | None:
-    """How many records a redo could write again: below ``version``, on any server or legacy. None when the store
-    can't be read."""
+    """How many records a redo could write again: below ``version``, on any server or legacy, leaving out a refusal's
+    sentinel row (empty sha256), which names no blob. None when the store can't be read."""
     try:
         with _lock, closing(_connect(path)) as conn:
-            return store.count_older(conn, _TABLE, version)
+            return store.count_older(conn, _TABLE, version, "blob_sha256 != ''")
     except (sqlite3.Error, OSError) as exc:
         logger.debug("Voice activity results-version store unreadable: {}", exc)
         return None

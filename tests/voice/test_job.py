@@ -542,6 +542,23 @@ def test_legacy_row_with_a_blob_that_isnt_the_apps_is_not_replaced(env, monkeypa
     assert set(written.read_records()) == {("", part_hash), ("plex1", part_hash)}
 
 
+def test_a_refused_own_row_with_a_legacy_row_is_replaced_by_the_sentinel(env, monkeypatch):
+    """The own row is not just dropped: the redo would then fall back to the legacy row and analyse again."""
+    env.process()
+    part_hash = calculate_plex_hash(str(env.path))
+    written.record("", part_hash, hashlib.sha256(b"what the app wrote").hexdigest())
+    execute(env.plex.blobs, "UPDATE blobs SET blob = ?", (make_blob(speech=(0,)),))  # Plex's own, since
+    plex_blob = env.blobs()[0][1]
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert written.read_records()[("plex1", part_hash)] == (2, "")
+    env.analysed.clear()
+    _redo_at_version_2(env, monkeypatch)
+    assert env.process().outcome_key == job.UP_TO_DATE
+    assert env.analysed == []
+    assert env.blobs()[0][1] == plex_blob
+
+
 def test_a_refused_legacy_row_is_remembered_so_later_redos_skip_the_part(env, monkeypatch):
     """The refusal leaves an own row at the current version with a sha that matches nothing: this server's lookup stops
     at it, while the other server still uses the legacy row."""
@@ -554,7 +571,6 @@ def test_a_refused_legacy_row_is_remembered_so_later_redos_skip_the_part(env, mo
     _redo_at_version_2(env, monkeypatch)
     assert env.process().outcome_key == job.UP_TO_DATE
     assert written.read_records()[("plex1", part_hash)] == (2, "")
-    assert hashlib.sha256(plex_blob).hexdigest() != ""
     env.analysed.clear()
     _redo_at_version_2(env, monkeypatch)
     assert env.process().outcome_key == job.UP_TO_DATE

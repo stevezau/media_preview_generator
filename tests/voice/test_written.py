@@ -87,6 +87,18 @@ def test_count_and_forget_older_cover_every_server_and_legacy(store, monkeypatch
     assert set(written.read_records(store)) == {("plex1", "new")}
 
 
+def test_sentinel_rows_are_not_counted_as_older(store, monkeypatch):
+    """A refusal's sentinel row (empty sha256) names no blob, so a redo has nothing to write again for it."""
+    written.record("plex1", "real", "sha", store)
+    written.record("", "legacy", "sha", store)
+    written.record("plex1", "refused", "", store)
+    written.record("plex2", "refused2", "", store)
+    monkeypatch.setattr(registry, "VOICE_VERSION", 2)
+    assert written.count_older(2, store) == 2
+    written.forget_older(2, store)  # still drops every row
+    assert written.read_records(store) == {}
+
+
 def test_old_schema_rows_become_legacy_rows(store):
     _old_store(store, [("h1", 1, "sha-1", "t1"), ("h2", 2, "sha-2", "t2")])
     assert written.read_records(store) == {("", "h1"): (1, "sha-1"), ("", "h2"): (2, "sha-2")}
