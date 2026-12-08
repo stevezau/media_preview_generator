@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import gzip
+import struct
 import zlib
 from collections.abc import Sequence
 
@@ -11,6 +11,8 @@ CHARS_PER_SECOND = 25
 MAX_SECONDS = 7 * 24 * 3600
 BLOB_TYPE = 8
 LINKED_TYPE = "media_part"
+# Magic, deflate, no flags, mtime 0, no extra flags, OS 255 (unknown): Plex's header for every blob.
+_GZIP_HEADER = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
 
 
 def encode(bits: Sequence[bool]) -> bytes:
@@ -22,8 +24,11 @@ def encode(bits: Sequence[bool]) -> bytes:
     Returns:
         The gzip bytes.
     """
-    text = "".join(("1" if bit else "0") * CHARS_PER_SECOND for bit in bits)
-    return gzip.compress(text.encode("ascii"), compresslevel=6, mtime=0)
+    raw = "".join(("1" if bit else "0") * CHARS_PER_SECOND for bit in bits).encode("ascii")
+    deflate = zlib.compressobj(6, zlib.DEFLATED, -zlib.MAX_WBITS)
+    body = deflate.compress(raw) + deflate.flush()
+    # The header is built by hand: gzip.compress writes OS byte 3 on Python 3.12 and 255 on 3.14; Plex writes 255.
+    return _GZIP_HEADER + body + struct.pack("<II", zlib.crc32(raw), len(raw) & 0xFFFFFFFF)
 
 
 def decode(data: bytes) -> list[bool]:

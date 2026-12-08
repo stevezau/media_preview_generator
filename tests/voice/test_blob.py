@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import zlib
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,8 @@ def test_known_bits_bytes_are_gzip6_mtime0():
     bits = [True, False, True]
     data = blob.encode(bits)
     text = ("1" * 25 + "0" * 25 + "1" * 25).encode("ascii")
-    assert data == gzip.compress(text, compresslevel=6, mtime=0)
+    assert gzip.decompress(data) == text
+    assert data[10:-8] == zlib.compress(text, 6)[2:-4]
     assert data[:10] == bytes.fromhex("1f8b08000000000000ff")
     assert data[4:8] == b"\x00\x00\x00\x00"
 
