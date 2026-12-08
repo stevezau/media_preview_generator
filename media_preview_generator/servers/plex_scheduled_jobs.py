@@ -281,12 +281,15 @@ def app_jobs(config: ServerConfig) -> set[str]:
     """Keys of the jobs from :data:`PLEX_JOBS` that this app does itself for this server."""
     from ..loudness.settings import load_server_loudness
     from ..markers.ownership import marker_libraries
+    from ..voice.settings import load_server_voice
 
     jobs: set[str] = set()
     if marker_libraries(config):
         jobs |= {"intro", "credits"}
     if load_server_loudness(config).enabled:
         jobs.add("loudness")
+    if load_server_voice(config).enabled:
+        jobs.add("voice")
     if config.output.get("chapter_thumbnails") is True:
         jobs.add("chapter_thumbs")
     return jobs

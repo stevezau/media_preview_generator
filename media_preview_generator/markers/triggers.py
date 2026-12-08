@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import pick_filter_config
@@ -464,11 +464,11 @@ def submit_webhook_jobs(
     item_id_hints: dict[str, dict[str, str]] | None = None,
     delay_s: int = 0,
 ) -> list[str]:
-    """Queue a webhook's Intro & Credits and Plex loudness jobs, each only where that feature is on for the files.
+    """Queue a webhook's Intro & Credits, Plex loudness and Plex voice activity jobs, each only where that feature is on for the files.
 
     The webhook calls this when it arrives, beside its preview job (queued only when Previews is on for the files):
     none of these jobs waits for another. Each starts ``delay_s`` later, so the servers can add the files first.
-    Never raises: a markers or loudness problem must not cost the files their previews.
+    Never raises: a markers, loudness or voice activity problem must not cost the files their previews.
 
     Args:
         paths: The webhook's file paths.
@@ -495,7 +495,39 @@ def submit_webhook_jobs(
         queued += submit_follow_ups(preview_job_id=None, items=items, source=source, pin=pin, delay_s=delay_s)
     except Exception:
         logger.exception("Couldn't create the Intro & Credits job for a {} webhook", source)
-    return queued + _submit_loudness_follow_up(None, paths, source, pin, delay_s=delay_s)
+    return (
+        queued
+        + _submit_loudness_follow_up(None, paths, source, pin, delay_s=delay_s)
+        + _submit_voice_follow_up(None, paths, source, pin, delay_s=delay_s)
+    )
+
+
+def _audio_kind(kind: str) -> SimpleNamespace:
+    """What the loudness and voice activity follow-ups differ by: label, join lock, job factory and settings checks."""
+    if kind == JOB_KIND_VOICE:
+        from ..loudness.job import WEBHOOK_JOIN_LOCK
+        from ..voice.job import create_voice_job
+        from ..voice.settings import voice_enabled_anywhere, voice_matches
+
+        return SimpleNamespace(
+            kind=kind,
+            label="Plex voice activity",
+            lock=WEBHOOK_JOIN_LOCK,
+            create=create_voice_job,
+            enabled_anywhere=voice_enabled_anywhere,
+            matches=voice_matches,
+        )
+    from ..loudness.job import WEBHOOK_JOIN_LOCK, create_loudness_job
+    from ..loudness.settings import loudness_enabled_anywhere, loudness_matches
+
+    return SimpleNamespace(
+        kind=kind,
+        label="Plex loudness",
+        lock=WEBHOOK_JOIN_LOCK,
+        create=create_loudness_job,
+        enabled_anywhere=loudness_enabled_anywhere,
+        matches=loudness_matches,
+    )
 
 
 def _submit_loudness_follow_up(
@@ -506,21 +538,51 @@ def _submit_loudness_follow_up(
     *,
     delay_s: int = 0,
 ) -> list[str]:
-    """Queue Plex loudness for a webhook's files, or for eligible files enumerated by a preview run. Never raises:
-    a failure here must not cost the files their Intro & Credits job.
+    """Queue Plex loudness for a webhook's files, or for eligible files enumerated by a preview run.
+
+    See :func:`_submit_audio_follow_up`.
+    """
+    return _submit_audio_follow_up(JOB_KIND_LOUDNESS, preview_job_id, paths, source, pin, delay_s=delay_s)
+
+
+def _submit_voice_follow_up(
+    preview_job_id: str | None,
+    paths: list[str],
+    source: str,
+    pin: str | None,
+    *,
+    delay_s: int = 0,
+) -> list[str]:
+    """Queue Plex voice activity for a webhook's files, or for eligible files enumerated by a preview run.
+
+    See :func:`_submit_audio_follow_up`.
+    """
+    return _submit_audio_follow_up(JOB_KIND_VOICE, preview_job_id, paths, source, pin, delay_s=delay_s)
+
+
+def _submit_audio_follow_up(
+    kind: str,
+    preview_job_id: str | None,
+    paths: list[str],
+    source: str,
+    pin: str | None,
+    *,
+    delay_s: int = 0,
+) -> list[str]:
+    """Queue a loudness or voice activity job for a webhook's files, or for eligible files a preview run listed.
+
+    Never raises: a failure here must not cost the files their Intro & Credits job.
 
     Returns:
-        The id of the loudness job queued, as a list; empty when nothing was queued.
+        The id of the job queued, as a list; empty when nothing was queued.
 
-    The job starts as soon as a loudness worker is free; it doesn't wait for the preview or Intro & Credits jobs. A file
+    The job starts as soon as a worker is free; it doesn't wait for the preview or Intro & Credits jobs. A file
     Plex hasn't added yet comes back "Not in Plex yet" and is retried.
     """
+    spec = _audio_kind(kind)
     try:
-        from ..loudness.job import WEBHOOK_JOIN_LOCK, create_loudness_job
-        from ..loudness.settings import loudness_enabled_anywhere, loudness_matches
-
         configs = _server_configs()
-        if not paths or not loudness_enabled_anywhere(configs):
+        if not paths or not spec.enabled_anywhere(configs):
             return []
         # A known non-Plex originator can ask enabled Plex owners. A Plex pin never grants another server access.
         if pin is not None:
@@ -528,7 +590,7 @@ def _submit_loudness_follow_up(
             if pinned is None:
                 return []
             if pinned.type is ServerType.PLEX:
-                if not loudness_enabled_anywhere([pinned]):
+                if not spec.enabled_anywhere([pinned]):
                     return []
             else:
                 pin = None
@@ -538,35 +600,33 @@ def _submit_loudness_follow_up(
             dict.fromkeys(
                 path
                 for path in paths
-                if any(loudness_matches(candidate, eligible) for candidate in _local_candidates(path, configs))
+                if any(spec.matches(candidate, eligible) for candidate in _local_candidates(path, configs))
             )
         )
         if not paths:
             return []
-        with WEBHOOK_JOIN_LOCK:
-            return _queue_loudness_paths(
-                jm, configs, preview_job_id, paths, source, pin, create_loudness_job, delay_s=delay_s
-            )
+        with spec.lock:
+            return _queue_audio_paths(jm, configs, preview_job_id, paths, source, pin, spec, delay_s=delay_s)
     except Exception as exc:
         origin = f"preview job {preview_job_id[:8]}" if preview_job_id else f"a {source} webhook"
-        logger.warning("Couldn't create the Plex loudness job for {}: {}", origin, exc)
+        logger.warning("Couldn't create the {} job for {}: {}", spec.label, origin, exc)
         return []
 
 
-def _queue_loudness_paths(
+def _queue_audio_paths(
     jm: JobManager,
     configs: list[ServerConfig],
     preview_job_id: str | None,
     paths: list[str],
     source: str,
     pin: str | None,
-    create_job: Callable[..., Job],
+    spec: SimpleNamespace,
     *,
     delay_s: int = 0,
 ) -> list[str]:
-    """Persist one loudness job, deduplicating only a preview's own work under the creation lock.
+    """Persist one job of the kind, deduplicating only a preview's own work under the creation lock.
 
-    A webhook's files (no preview job) join a waiting loudness job from the same sender with the same pin instead,
+    A webhook's files (no preview job) join a waiting job of the kind from the same sender with the same pin instead,
     as they'd share a webhook batch.
 
     Returns:
@@ -575,7 +635,7 @@ def _queue_loudness_paths(
     from ..loudness.inputs import read_file_paths
 
     if not preview_job_id:
-        joined = _join_waiting_loudness(jm, configs, paths, source, pin)
+        joined = _join_waiting_audio_job(jm, configs, paths, source, pin, spec)
         if joined:
             return [joined]
 
@@ -584,7 +644,7 @@ def _queue_loudness_paths(
         cfg = earlier.config or {}
         # Jobs queued before loudness stopped waiting list the preview in follows_job_ids instead.
         origins = [cfg.get("follows_job_id"), *(cfg.get("follows_job_ids") or [])]
-        if earlier.kind == JOB_KIND_LOUDNESS and preview_job_id in origins and server_pin(cfg) in (None, pin):
+        if earlier.kind == spec.kind and preview_job_id in origins and server_pin(cfg) in (None, pin):
             for path in read_file_paths(jm.config_dir, cfg):
                 queued |= _local_candidates(path, configs)
     rest = [path for path in paths if not (_local_candidates(path, configs) & queued)]
@@ -592,12 +652,12 @@ def _queue_loudness_paths(
         return []
     preview = jm.get_job(preview_job_id) if preview_job_id else None
     if len(rest) == len(paths) and preview is not None and preview.library_name:
-        name = f"Plex loudness · {preview.library_name}"
+        name = f"{spec.label} · {preview.library_name}"
     elif len(rest) == 1:
-        name = f"Plex loudness · {os.path.basename(rest[0])}"
+        name = f"{spec.label} · {os.path.basename(rest[0])}"
     else:
-        name = f"Plex loudness · {len(rest)} files"
-    job = create_job(
+        name = f"{spec.label} · {len(rest)} files"
+    job = spec.create(
         library_name=name,
         priority=max(PRIORITY_NORMAL, preview.priority if preview is not None else incoming_job_priority()),
         source=source,
@@ -610,19 +670,25 @@ def _queue_loudness_paths(
     return [job.id]
 
 
-def _join_waiting_loudness(
-    jm: JobManager, configs: list[ServerConfig], paths: list[str], source: str, pin: str | None
+def _join_waiting_audio_job(
+    jm: JobManager,
+    configs: list[ServerConfig],
+    paths: list[str],
+    source: str,
+    pin: str | None,
+    spec: SimpleNamespace,
 ) -> str | None:
-    """Add a webhook's files to a waiting loudness job from the same sender with the same pin.
+    """Add a webhook's files to a waiting job of the kind from the same sender with the same pin.
 
-    Call under ``loudness.job.WEBHOOK_JOIN_LOCK``, which the runner holds to seal its files.
+    Call under ``loudness.job.WEBHOOK_JOIN_LOCK``, which the runner holds to seal its files (voice jobs run on the
+    same runner).
 
     Returns:
         The id of the job that now lists the files; None when no waiting job could take them.
     """
     for job in jm.get_pending_jobs():
         cfg = job.config or {}
-        if job.kind != JOB_KIND_LOUDNESS or job.started_at is not None or not cfg.get(WEBHOOK_FILES):
+        if job.kind != spec.kind or job.started_at is not None or not cfg.get(WEBHOOK_FILES):
             continue
         if cfg.get(FILES_SEALED) or cfg.get("retry_attempt") or cfg.get("file_paths_ref") is not None:
             continue
@@ -636,7 +702,7 @@ def _join_waiting_loudness(
         if new:
             if not jm.update_job_config_if_pending(job.id, {**cfg, "file_paths": listed + new}):
                 continue
-            jm.update_job_library_name(job.id, f"Plex loudness · {len(listed) + len(new)} files")
+            jm.update_job_library_name(job.id, f"{spec.label} · {len(listed) + len(new)} files")
         return job.id
     return None
 

@@ -724,6 +724,74 @@ def _start_scheduled_loudness_job(
             return False
 
 
+def _start_scheduled_voice_job(
+    schedule_id: str,
+    library_ids: list[str],
+    library_name: str,
+    priority: int | str | None,
+    server_id: str | None,
+    scan_filters: dict | None = None,
+    pairs: list[dict] | None = None,
+    sort_by: str | None = None,
+) -> bool:
+    """Create the voice activity job for a schedule tick (LOW unless the schedule sets a priority).
+
+    Nothing is created while a voice activity job of this schedule is still pending or running. Libraries voice activity isn't on
+    for are left out by the job itself when it lists its files. ``pairs`` (exact picks on several servers) go to the
+    job as they are, as in Start new job.
+
+    Returns:
+        True when a job was created.
+    """
+    with _FIND_MARKERS_TICK_LOCK:
+        try:
+            from ..job_kinds import JOB_KIND_VOICE
+            from ..voice.job import create_voice_job
+            from .jobs import PRIORITY_LOW, parse_priority
+
+            unfinished = _unfinished_schedule_job(schedule_id, JOB_KIND_VOICE)
+            if unfinished is not None:
+                logger.info(
+                    "Schedule {}: voice activity job {} from an earlier run hasn't finished; not starting another",
+                    schedule_id,
+                    unfinished.id[:8],
+                )
+                return False
+            if pairs:
+                create_voice_job(
+                    library_name=f"Plex voice activity: {library_name or 'all libraries'}",
+                    priority=parse_priority(priority) if priority is not None else PRIORITY_LOW,
+                    source="schedule",
+                    libraries=pairs,
+                    server_id=None,
+                    parent_schedule_id=schedule_id,
+                    scan_filters=scan_filters,
+                    sort_by=sort_by,
+                )
+                return True
+            server_id = _pin_server_for_libraries(schedule_id, "voice", library_ids, server_id)
+            if library_ids and not server_id:
+                return False
+            libraries = [{"server_id": server_id, "library_id": str(lid)} for lid in library_ids] if server_id else []
+            create_voice_job(
+                library_name=f"Plex voice activity: {library_name or 'all libraries'}",
+                priority=parse_priority(priority) if priority is not None else PRIORITY_LOW,
+                source="schedule",
+                libraries=libraries,
+                server_id=server_id,
+                parent_schedule_id=schedule_id,
+                scan_filters=scan_filters,
+                sort_by=sort_by,
+            )
+            return True
+        except Exception:
+            logger.exception(
+                "Scheduled voice activity job {} could not start. It will try again on its next scheduled tick.",
+                schedule_id,
+            )
+            return False
+
+
 def _resume_orphaned_check_servers_jobs() -> None:
     """Clear the schedule hold on paused Check servers jobs whose schedule no longer exists.
 
@@ -828,7 +896,7 @@ def execute_scheduled_job(
     else:
         library_ids = []
 
-    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
+    from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
     from ..scan_filters import pick_filter_config
 
     if is_retired_check_servers_config(config):
@@ -1013,6 +1081,17 @@ def execute_scheduled_job(
                 )
             elif kind == JOB_KIND_LOUDNESS:
                 queued |= _start_scheduled_loudness_job(
+                    schedule_id,
+                    library_ids,
+                    library_name,
+                    priority,
+                    server_id,
+                    scan_filters,
+                    pairs=pairs,
+                    sort_by=cfg.get("sort_by"),
+                )
+            elif kind == JOB_KIND_VOICE:
+                queued |= _start_scheduled_voice_job(
                     schedule_id,
                     library_ids,
                     library_name,
