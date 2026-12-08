@@ -3122,7 +3122,9 @@
     async function _runCheckAction(serverId, serverType, check, direction, btn) {
         const action = (check.actions || {})[direction];
         if (!action) return;
-        await _runAction(serverId, serverType, check, action, btn, `${check.label || 'Setting'} updated.`);
+        // Name the change made: a row's label describes the state before the fix ("Plex also analyzes loudness").
+        const done = direction === check.fix_action && check.fix_label ? `${check.fix_label}: done.` : `${check.label || 'Setting'} updated.`;
+        await _runAction(serverId, serverType, check, action, btn, done);
     }
 
     async function _runAction(serverId, serverType, check, action, btn, successText) {
