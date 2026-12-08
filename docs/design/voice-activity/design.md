@@ -103,7 +103,7 @@ Health how many files are missing it. The owner's bar: the app's results must be
 
 ## Decisions
 
-- Job kind `voice`, CPU workers, built like `loudness` (`loudness/job.py`, `loudness/guard.py`, `loudness/plex_db.py`).
+- Job kind `voice`, CPU workers, built like `loudness` (`audio_jobs/runner.py`, `loudness/guard.py`, `loudness/plex_db.py`).
 - Writes go through the existing local Plex database and Plex database node paths; the node gains capability
   `voice_v1` and a version bump.
 - Plex only. Default off, per server and per library like loudness.
@@ -126,9 +126,10 @@ Plex's job was set to Never, and none in the 24 h after. So the owner decided Se
 
 - `servers/voice_readiness.py` builds the Plex voice activity section: four checks (databases and node, libraries,
   CPU workers, model) and, when `/:/prefs` is readable, the row for Plex's `GenerateVADBehavior`.
-- `servers/plex_native_job_row.py` is the row's shape, shared with loudness. Fixes: `set_plex_voice_never` (Plex's
-  server-wide setting to Never) when no other library needs Plex's job, else `set_plex_voice_library_off` (the
-  per-library `enableVoiceActivityGeneration` in this app's libraries only). Both ask for confirmation and are never
+- `servers/plex_native_job_row.py` is the row's shape, shared with loudness. Fix actions: `set_plex_voice_never` (Plex's
+  server-wide setting to Never, route `set_plex_voice_activity_never` in `web/routes/api_servers.py`) when no other
+  library needs Plex's job, else `set_plex_voice_library_off` (the per-library `enableVoiceActivityGeneration` in this
+  app's libraries only, route `set_plex_voice_library_activity_off`). Both ask for confirmation and are never
   part of a bulk fix. The fix shows only when voice activity can be stored, a library is chosen and a CPU worker group
   takes the job.
 
@@ -153,8 +154,8 @@ backend sends `0.0x` for "not measured yet"; `app.js` shows that as a dash.
 holds the recorded sha256 (`plex_db.write_part(replace_own=...)`), so Plex's own data is never overwritten. A clean
 redo ends with `forget_older`.
 
-On `dev` the key is Plex's part hash alone, so two servers holding the same file share a record. The branch
-`stevezau/voice-ledger-per-server` (no pull request yet) re-keys it per `(server_id, part_hash)` in a new table,
+On `dev` the key is Plex's part hash alone, so two servers holding the same file share a record. PR #540
+re-keys it per `(server_id, part_hash)` in a new table,
 `written_by_server`. Old `written_parts` rows are copied once as server `""` (unattributed, since nothing says which
 server wrote them) and the old table stays for a rolled-back release. A server looks up its own record, then `""`.
 Forgetting acts on one server's rows only; `forget_older` and `count_older` cover every row. After that change,
@@ -176,14 +177,16 @@ model problem. Timeout is three times the file's length, between 10 min and 4 h;
 
 ### Node operation `voice.analyze`
 
-`nodes/server/ops.py` `voice_analyze` runs `analyze.run` with the node's own FFmpeg on one track and returns the bits.
-A job on a remote worker analyses on the node (`remote_ops.voice_run`); the Plex database writes stay on the app side.
+`media_preview_generator/nodes/server/ops.py` `voice_analyze`, op `voice.analyze` (`OP_VOICE_ANALYZE`), runs `analyze.run` with the node's own FFmpeg on one track and returns the bits.
+A job on a remote worker analyses on the node (`voice_run` in `nodes/remote_ops.py`); the Plex database writes stay on the app side.
 
 ### Retry and "Retried because"
 
-Voice shares loudness's runner, so a file that can't be done yet (Plex hasn't indexed it as it is now, or it is
-missing on disk) is retried in a hidden attempt under the global retry settings. The attempt's `retry_reason`
-(`_retry_reason` in `loudness/job.py`: `pending_by_server`, `stale_paths`) feeds the job dialog's "Retried N× because
+Voice shares loudness's runner (`audio_jobs/runner.py`), so a file that can't be done yet (a server hasn't indexed
+it as it is now, or the file wasn't found and missing-file retry is on) is retried in a hidden attempt under the
+global retry settings. The attempt's `retry_reason` (`_retry_reason` in `audio_jobs/runner.py`) counts
+`pending_by_server` (files per server they waited on) and `stale_paths` (retried files with no server named as
+waiting, which in practice are files not found) and feeds the job dialog's "Retried N× because
 ..." line (`job_modal.js`).
 
 ### Fallback to another audio track (departs from Plex)
@@ -194,11 +197,11 @@ same language as the chosen track by index, then the rest by index. `VoiceContex
 reuses a result across servers. The data then describes a different track than Plex would have picked; for a file Plex
 can't analyse at all, that beats no data.
 
-### Shared runner (PR #537)
+### Shared runner (PR #537, merged)
 
-Open pull request #537 moves the runner both kinds use out of `loudness/job.py` into `audio_jobs/` (`kind.py`,
-`runner.py`, plus `chain`, `inputs`, `deleted_sources`) under public names. It is a pure move. After it lands, the
-paths above that name `loudness/job.py` become `audio_jobs/runner.py`.
+PR #537 moved the runner both kinds use out of `loudness/job.py` into `audio_jobs/` (`kind.py`, `runner.py`, plus
+`chain`, `inputs`, `deleted_sources`) under public names. It was a pure move. Loudness records get the same
+per-server keying in the loudness per-server PR.
 
 ### Evaluation against Plex
 
