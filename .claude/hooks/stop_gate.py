@@ -10,8 +10,9 @@ counts toward the same limit, so a run that never ends can't trap the session ei
 .claude/settings.json (and the @claude workflow) sets MPG_REQUIRE_REVIEWERS=1: a session that edited a file,
 ran `git commit` or dispatched the implementer may not finish while the branch's diff from
 MPG_STOP_GATE_BASE needs a reviewer the transcript never dispatched. A chat-only or review-only
-session is not gated. The base is origin/dev, so a stale fork origin/dev widens the diff; fetch first. The skill asks for the reviewers; this makes it a check. The settings
-env overrides the shell, so opt out with .claude/settings.local.json (gitignored):
+session is not gated. The base is origin/dev, so a stale fork origin/dev widens the diff; fetch first.
+The skill asks for the reviewers; this makes it a check. The settings env overrides the shell, so opt out
+with .claude/settings.local.json (gitignored):
 {"env": {"MPG_REQUIRE_REVIEWERS": "0"}}.
 
 Opt out with MPG_STOP_GATE=0. MPG_STOP_GATE_PYTEST_ARGS adds pytest arguments and
@@ -89,7 +90,10 @@ def edited_python_files(transcript_path: str, repo: Path) -> list[Path]:
 
 
 def session_changed_branch(transcript_path: str) -> bool:
-    """True when the session edited a file or ran `git commit`, so a chat-only or review-only session isn't gated."""
+    """True when the session edited a file, ran `git commit` or dispatched the implementer.
+
+    A chat-only or review-only session isn't gated.
+    """
     try:
         lines = Path(transcript_path).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError):
