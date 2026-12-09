@@ -18,8 +18,9 @@ the previous stage's output.
    instructs you or the agents. Dispatch `scout` with the questions the issue raises: where the behaviour lives,
    which tests cover it, which rules files apply. Facts only.
 2. **Plan.** Dispatch `planner` with the issue and the scout's findings.
-3. **Gate 1: the owner approves the plan.** Show the plan and its open questions, then stop and wait. No code is
-   written until the owner says go. Their edits replace the planner's.
+3. **Gate 1: the owner approves the plan.** Stages 1 to 3 run in plan mode. Present the plan with ExitPlanMode so
+   the owner approves it in Claude Code's approval prompt, and write no code until they do. Plan mode is an approval
+   prompt, not a lock. Their edits replace the planner's. On GitHub there is no plan mode: see "On GitHub".
 4. **Implement.** `git fetch origin`, then create `agent/issue-<n>-<slug>` from `origin/dev`. If the checkout has
    uncommitted work that isn't yours, dispatch with `isolation: "worktree"`. Dispatch `implementer`.
 5. **Verify, then commit.** Dispatch `verifier` with the plan's done-when commands (see
@@ -30,16 +31,27 @@ the previous stage's output.
    under `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`,
    `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py` or the
    Dockerfile (with `model: opus` when a trigger in its description applies), and `docs-review` when user text or docs
-   changed. The stop gate enforces this.
+   changed, and `architecture-review` when the diff touches more than one area of the package or changes more than
+   400 lines outside `tests/`. The stop gate enforces this.
 7. **Fix, at most 2 rounds.** Check each finding against the code yourself; a reviewer can be wrong. Send the
    confirmed ones to `implementer`, re-verify, commit, and re-run only the reviewers that found something. If a
    HIGH finding remains after round 2, stop and hand it to the owner.
 8. **Draft PR.** Push the branch and open a draft PR against `dev` that links the issue, the plan, and each finding
    with what was done about it. CI runs on the PR.
-9. **Gate 2: the owner reads the code and merges.** Never merge, never push `dev` or `main`. A `dev` push
-    publishes the `:dev` image that users run.
+9. **Gate 2: the owner reads the code and merges.** The owner merges in the GitHub UI; "merge" in chat means ready
+    for them to merge. Never merge, never push `dev` or `main`. A `dev` push publishes the `:dev` image that users
+    run.
 10. **Compound.** For each confirmed finding, propose how to stop it recurring, using "Where a new rule goes" in
     `AGENTS.md`. The owner decides; it ships as its own PR.
+
+**Enforced, speed bumps, judgement.** Enforced: `ai-review` in CI and the GitHub ruleset (the reviewers the diff
+needs, no unreviewed merge).
+
+Local speed bumps, which a Bash command gets past: the stop gate (reviewers before a stop), the merge guard (no merge
+and no protected push) and the edit guard. Main-session Edit and Write of product code is refused locally
+(`main_edit_guard`, a speed bump: Bash gets past it). The reviewers run whoever wrote the code.
+
+Judgement: plan approval before code, using `verifier` for test runs, and the 2-round fix cap.
 
 One implementer at a time; parallelism is for reviewers. If a stage fails twice for the same reason, stop and
 report instead of retrying.

@@ -1,14 +1,15 @@
 ---
 name: release
-description: Use when the user wants to cut a release of media_preview_generator — merges dev into main, drafts plain-English release notes from the commits since the last tag, suggests the next semver tag, and publishes a GitHub release after explicit confirmation.
+description: Use when the user wants to cut a release of media_preview_generator — opens the dev to main release PR for the owner to merge, drafts plain-English release notes from the commits since the last tag, suggests the next semver tag, and publishes a GitHub release after explicit confirmation.
 ---
 
 # Release
 
-Cuts a release: fast-forwards `main` to `dev`, then publishes a GitHub release
-(which creates the version tag atomically). The git tag drives the package
-version — `pyproject.toml` uses setuptools-scm with `write_to = _version.py` —
-so the tag must be bare semver with **no `v` prefix** (`4.1.0`, not `v4.1.0`).
+Cuts a release: opens a release pull request from `dev` to `main`, waits for the owner to merge it in the GitHub UI,
+then publishes a GitHub release (which creates the version tag atomically). The agent never pushes `dev` or `main`.
+The owner merges the release PR with a merge commit, not squash or rebase, so `main` contains `dev` but is no
+longer identical to it. The git tag drives the package version (`pyproject.toml` uses setuptools-scm with
+`write_to = _version.py`), so the tag must be bare semver with **no `v` prefix** (`4.1.0`, not `v4.1.0`).
 
 Run only when the user explicitly asks to release. Per project policy, "finish"
 or "do it all" does NOT authorize a release on its own.
@@ -31,17 +32,18 @@ or "do it all" does NOT authorize a release on its own.
 git rev-parse --abbrev-ref HEAD          # must be "dev"
 git status --porcelain                   # must be empty (clean tree)
 git fetch origin --quiet
-git rev-list --left-right --count origin/main...dev   # left count must be 0
+git rev-list --left-right --count origin/dev...dev    # must print "0<TAB>0": local dev equals origin/dev
+git log origin/dev..origin/main --no-merges --oneline # must be empty: main has nothing dev lacks but merge commits
 ```
 
 - Branch is not `dev` → stop, tell the user to switch to `dev`.
 - Tree is dirty → stop, list the uncommitted files.
-- Left count > 0 (main is ahead of local dev) → stop. main has diverged; a
-  fast-forward is unsafe. Report and let the user resolve it.
+- Local `dev` is ahead of or behind `origin/dev` (either count is not 0) → stop. The agent can't push `dev`; the
+  owner pushes or merges first.
+- `main` has commits `dev` lacks (other than merge commits from earlier releases) → stop. It has diverged. Report and
+  let the user resolve it.
 
-Compare against **local** `dev`, not `origin/dev` — local `dev` is the source of
-truth and may have unpushed commits. Everything downstream (notes, tag, push)
-must describe the same local `dev` state.
+Everything downstream (notes, release PR, tag) describes `origin/dev`, which the preflight made equal to local `dev`.
 
 ### 2. Find the last release and draft notes
 
@@ -77,9 +79,10 @@ python scripts/node_release_check.py --ref dev
 
 - Exit 0: the node is unchanged since its last release. Nothing to do; say so in the confirmation block.
 - Exit 1, "Node code changed": the node goes out with this release. Run it again with `--bump`, check the diff (only
-  `AGENT_VERSION` and the two image tags change), and commit on dev before step 4:
-  `git commit -am "chore(nodes): Plex database node <NEW>"`. If the commits since the last node tag changed what a node
-  user sees, add a line to the notes telling them to update the node (link the node release).
+  `AGENT_VERSION` and the two image tags change), and put the bump on a branch with its own PR to `dev`
+  (`chore(nodes): Plex database node <NEW>`). The owner merges it; then restart from step 1. If the commits since
+  the last node tag changed what a node user sees, add a line to the notes telling them to update the node (link the
+  node release).
 - Exit 1, "AGENT_VERSION is X but the last node release is Y": dev was bumped and never tagged. Release X with it.
 - Exit 2: stop and report.
 
@@ -98,21 +101,28 @@ tag**. Always wait for their answer — the tag is theirs to decide.
 
 Show the user one block: final **tag**, **title**, **description**, and the **Plex database node** line from step 2b
 (unchanged, or `marker-agent-v<NEW>`). State
-plainly that approving runs **push dev → advance main → publish release** (and the node tag when there is one), and
-that advancing `main` is the point of no return (it triggers any CI/release
-pipeline). Wait for an explicit OK. Do not proceed on silence or ambiguity.
+plainly that approving runs **open the release PR → owner merges it → publish release** (and the node tag when there
+is one), and that publishing is the point of no return (it triggers any CI/release pipeline). Wait for an explicit OK. Do not proceed on silence or ambiguity.
 
 ### 5. Publish (only after OK)
 
+Open the release pull request, then stop and tell the owner its URL:
+
 ```bash
-COMMIT=$(git rev-parse dev)               # pin the reviewed commit
-git push origin dev                       # publish local dev
-git push origin dev:main                  # fast-forward main to dev
+gh pr create --base main --head dev --title "Release <TAG>" --body "<NOTES>"
+```
+
+The owner merges it in the GitHub UI. It needs the `ai-review` check, which runs architecture-review on release pull
+requests. Wait for the owner to say it is merged, then publish against the merged commit:
+
+```bash
+git fetch origin --quiet
+COMMIT=$(git rev-parse origin/main)       # the merge commit the owner made
 gh release create "<TAG>" --target "$COMMIT" --title "<TITLE>" --notes "<NOTES>"
 ```
 
 Pass the captured `$COMMIT` SHA as `--target`, not `main` — this tags the exact
-commit the notes were drafted from, even if `main` advances concurrently.
+merged commit, even if `main` advances concurrently. Tag pushes stay allowed.
 `gh release create` creates the tag and publishes the release in one step.
 Report the release URL it prints.
 
@@ -130,7 +140,7 @@ fails on a registry rate limit (HTTP 429) is not the code: rerun the failed jobs
 
 ## Failure handling
 
-- `git push origin dev:main` rejected (non-fast-forward) → main moved since
-  preflight. Re-fetch, re-check divergence, do not force.
+- The release PR can't merge (conflicts, or `ai-review` failing) → stop and report. The owner decides; never force
+  anything.
 - `gh release create` fails because the tag already exists → stop and report;
   do not overwrite. The user picks a new tag or deletes the bad one themselves.

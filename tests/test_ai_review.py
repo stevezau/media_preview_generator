@@ -1,0 +1,797 @@
+"""scripts/ai_review.py: reviewer selection, prompt building and the fail-closed aggregate."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ai_review.py"
+SPEC = importlib.util.spec_from_file_location("ai_review", SCRIPT)
+ai_review = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(ai_review)
+
+PKG = "media_preview_generator"
+
+
+def git(repo: Path, *args: str) -> str:
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "dev")
+    git(root, "config", "user.email", "t@example.com")
+    git(root, "config", "user.name", "t")
+    (root / "README.md").write_text("base\n")
+    git(root, "add", ".")
+    git(root, "commit", "-qm", "base")
+    monkeypatch.chdir(root)
+    return root
+
+
+def commit_files(repo: Path, **files: str) -> tuple[str, str]:
+    """Commit files (path with / written as __) on top of the base; the (base, head) shas."""
+    base = git(repo, "rev-parse", "HEAD")
+    for name, text in files.items():
+        path = repo / name.replace("__", "/")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        git(repo, "add", str(path))
+    git(repo, "commit", "-qm", "change")
+    return base, git(repo, "rev-parse", "HEAD")
+
+
+def event_file(
+    tmp_path: Path, action="opened", label=None, sender="owner", head_repo="o/r", head_ref="feature"
+) -> Path:
+    event = {
+        "action": action,
+        "sender": {"login": sender},
+        "pull_request": {"head": {"ref": head_ref, "repo": {"full_name": head_repo}}},
+    }
+    if label:
+        event["label"] = {"name": label}
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(event))
+    return path
+
+
+def select(capsys, base, head, event, base_ref="dev", owner="owner", repo="o/r") -> dict[str, object]:
+    args = ai_review.parser().parse_args(
+        ["select", "--base", base, "--head", head, "--base-ref", base_ref, "--event", str(event)]
+        + ["--owner", owner, "--repo", repo]
+    )
+    assert ai_review.select(args) == 0
+    pairs = (line.partition("=") for line in capsys.readouterr().out.splitlines())
+    return {key: json.loads(value) if key != "mode" else value for key, _, value in pairs}
+
+
+class TestSelect:
+    def test_a_release_pull_request_gets_only_the_architecture_review(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+
+        result = select(capsys, base, head, event_file(tmp_path, head_ref="dev"), base_ref="main")
+
+        assert result["reviewers"] == ["architecture-review"]
+        assert result["mode"] == "review"
+
+    def test_a_release_pull_request_is_exempt_from_the_gate_files_rule(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{".claude__settings.json": "{}\n"})
+
+        result = select(capsys, base, head, event_file(tmp_path, head_ref="dev"), base_ref="main")
+
+        assert result["gate_files"] == []
+
+    @pytest.mark.parametrize(("head_ref", "head_repo"), [("feature", "o/r"), ("dev", "fork/r")])
+    def test_any_other_pull_request_into_main_is_a_normal_review(self, repo, tmp_path, capsys, head_ref, head_repo):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n", ".claude__settings.json": "{}\n"})
+
+        result = select(
+            capsys, base, head, event_file(tmp_path, head_ref=head_ref, head_repo=head_repo), base_ref="main"
+        )
+
+        assert result["reviewers"] == ["code-review"]
+        assert result["gate_files"] == [".claude/settings.json"]
+
+    def test_a_normal_pull_request_uses_the_stop_gate_rules(self, repo, tmp_path, capsys):
+        base, head = commit_files(
+            repo, **{f"{PKG}__output__x.py": "X = 1\n", f"{PKG}__config__y.py": "Y = 1\n", "docs__a.md": "words\n"}
+        )
+
+        result = select(capsys, base, head, event_file(tmp_path))
+
+        assert result["reviewers"] == ["code-review", "safety-review", "docs-review", "architecture-review"]
+        assert result["gate_files"] == []
+
+    def test_the_owner_adding_the_label_overrides(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        event = event_file(tmp_path, action="labeled", label="ai-review-override", sender="Owner")
+
+        assert select(capsys, base, head, event)["mode"] == "override"
+
+    @pytest.mark.parametrize(
+        ("action", "label", "sender"),
+        [
+            ("labeled", "ai-review-override", "stranger"),
+            ("labeled", "bug", "owner"),
+            ("synchronize", "ai-review-override", "owner"),
+        ],
+    )
+    def test_anything_else_is_a_review(self, repo, tmp_path, capsys, action, label, sender):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+
+        result = select(capsys, base, head, event_file(tmp_path, action=action, label=label, sender=sender))
+
+        assert result["mode"] == "review"
+
+    def test_a_fork_that_needs_reviewers_is_blocked(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+
+        assert select(capsys, base, head, event_file(tmp_path, head_repo="fork/r"))["mode"] == "blocked-fork"
+
+    def test_a_fork_that_needs_no_reviewers_is_a_review(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{"notes.txt": "words\n"})
+
+        result = select(capsys, base, head, event_file(tmp_path, head_repo="fork/r"))
+
+        assert result["reviewers"] == []
+        assert result["mode"] == "review"
+
+    def test_changes_to_the_gate_are_listed(self, repo, tmp_path, capsys):
+        base, head = commit_files(
+            repo,
+            **{
+                ".github__workflows__ai-review.yml": "on: x\n",
+                ".github__workflows__second.yml": "on: x\n",
+                ".github__issue-bot__package-lock.json": "{}\n",
+                ".claude__agents__code-review.md": "x\n",
+                ".claude__hooks___hooklib.py": "X = 1\n",
+                ".claude__hooks__stop_gate.py": "X = 1\n",
+                ".claude__settings.json": "{}\n",
+                "scripts__ai_review.py": "X = 1\n",
+                "scripts__other.py": "X = 1\n",
+                ".github__dependabot.yml": "x\n",
+            },
+        )
+
+        result = select(capsys, base, head, event_file(tmp_path))
+
+        assert sorted(result["gate_files"]) == [
+            ".claude/agents/code-review.md",
+            ".claude/hooks/_hooklib.py",
+            ".claude/hooks/stop_gate.py",
+            ".claude/settings.json",
+            ".github/issue-bot/package-lock.json",
+            ".github/workflows/ai-review.yml",
+            ".github/workflows/second.yml",
+            "scripts/ai_review.py",
+        ]
+
+
+class TestAttributesComeFromTheBase:
+    """A pull request's own .gitattributes can't hide its code from the gate or the reviewers."""
+
+    def hiding_change(self, repo: Path) -> tuple[str, str]:
+        return commit_files(repo, **{".gitattributes": "*.py -diff\n", f"{PKG}__config__big.py": "X = 1\n" * 500})
+
+    def test_the_line_count_and_the_reviewers_ignore_a_diff_attribute_the_pull_request_adds(
+        self, repo, tmp_path, capsys
+    ):
+        base, head = self.hiding_change(repo)
+
+        assert (f"{PKG}/config/big.py", 500, 0) in ai_review.changed_files(base, head)
+        picked = select(capsys, base, head, event_file(tmp_path))
+        assert picked["reviewers"] == ["code-review", "architecture-review"]
+
+    def test_the_patch_the_reviewers_read_has_the_lines(self, repo, tmp_path):
+        base, head = self.hiding_change(repo)
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
+        )
+
+        assert ai_review.prompt(args) == 0
+
+        patch = (out / "diff.patch").read_text()
+        assert "Binary files" not in patch
+        assert patch.count("+X = 1") == 500
+
+    def test_an_attribute_already_on_the_base_still_applies(self, repo):
+        (repo / ".gitattributes").write_text("*.py -diff\n")
+        git(repo, "add", ".gitattributes")
+        git(repo, "commit", "-qm", "base attributes")
+        base, head = commit_files(repo, **{f"{PKG}__config__big.py": "X = 1\n" * 500})
+
+        # Git still reports "binary" for it; the new version's lines are counted anyway.
+        assert (f"{PKG}/config/big.py", 500, 0) in ai_review.changed_files(base, head)
+
+
+class TestFilesGitCallsBinaryByContent:
+    """A NUL byte or a UTF-16 BOM hides a file from numstat and the patch; the gate counts and shows it anyway."""
+
+    def commit_binary(self, repo: Path, names: dict[str, bytes]) -> tuple[str, str]:
+        base = git(repo, "rev-parse", "HEAD")
+        for name, data in names.items():
+            path = repo / name.replace("__", "/")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            git(repo, "add", str(path))
+        git(repo, "commit", "-qm", "change")
+        return base, git(repo, "rev-parse", "HEAD")
+
+    def pair(self) -> dict[str, bytes]:
+        nul = ("// a\0b\n" + "X = 1;\n" * 299).encode()
+        wide = ("x = 1;\n" * 300).encode("utf-16")
+        return {f"{PKG}__web__nul.js": nul, f"{PKG}__web__wide.js": wide}
+
+    def test_each_file_counts_its_newlines(self, repo):
+        base, head = self.commit_binary(repo, self.pair())
+
+        counts = {path: added for path, added, _ in ai_review.changed_files(base, head)}
+
+        assert counts[f"{PKG}/web/nul.js"] == 300
+        assert counts[f"{PKG}/web/wide.js"] == 300
+
+    def test_two_of_them_over_the_threshold_pick_the_architecture_review(self, repo, tmp_path, capsys):
+        base, head = self.commit_binary(repo, self.pair())
+
+        picked = select(capsys, base, head, event_file(tmp_path))
+
+        assert "architecture-review" in picked["reviewers"]
+
+    def test_the_patch_has_the_lines_of_the_nul_file(self, repo, tmp_path):
+        base, head = self.commit_binary(repo, self.pair())
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
+        )
+
+        assert ai_review.prompt(args) == 0
+
+        patch = (out / "diff.patch").read_text(errors="replace")
+        assert "Binary files" not in patch
+        assert patch.count("+X = 1;") == 299
+
+    def test_a_deleted_file_counts_none_added(self, repo):
+        self.commit_binary(repo, {f"{PKG}__web__gone.js": b"a\0\n" * 5})
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "rm", "-q", f"{PKG}/web/gone.js")
+        git(repo, "commit", "-qm", "delete")
+
+        changes = ai_review.changed_files(base, git(repo, "rev-parse", "HEAD"))
+
+        assert [added for path, added, _ in changes if path == f"{PKG}/web/gone.js"] == [0]
+
+
+class TestUnlinkSymlinks:
+    """Every symlink in the checkout goes; only one the pull request adds or changes is a warning."""
+
+    def run_it(self, base: str, head: str, capsys) -> str:
+        args = ai_review.parser().parse_args(["unlink-symlinks", "--base", base, "--head", head])
+        assert ai_review.unlink_symlinks(args) == 0
+        return capsys.readouterr().out
+
+    def test_a_link_the_pull_request_adds_is_deleted_and_warned_about(self, repo, capsys):
+        base = git(repo, "rev-parse", "HEAD")
+        (repo / "planted").symlink_to("/etc/passwd")
+        git(repo, "add", "planted")
+        git(repo, "commit", "-qm", "link")
+
+        out = self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
+
+        assert not (repo / "planted").is_symlink()
+        assert out.splitlines() == [
+            "::warning::the pull request adds or changes a symlink; removed before review: planted"
+        ]
+
+    def test_a_link_the_base_already_has_is_deleted_without_a_warning(self, repo, capsys):
+        (repo / "skills").symlink_to("elsewhere")
+        git(repo, "add", "skills")
+        git(repo, "commit", "-qm", "tracked link")
+        base, head = commit_files(repo, other__file="x\n")
+
+        out = self.run_it(base, head, capsys)
+
+        assert not (repo / "skills").is_symlink()
+        assert out == ""
+
+    def test_a_link_to_a_directory_is_deleted_and_the_directory_kept(self, repo, tmp_path, capsys):
+        target = tmp_path / "target"
+        target.mkdir()
+        (target / "keep.txt").write_text("keep\n")
+        base = git(repo, "rev-parse", "HEAD")
+        (repo / "dirlink").symlink_to(target)
+        git(repo, "add", "dirlink")
+        git(repo, "commit", "-qm", "dir link")
+
+        self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
+
+        assert not (repo / "dirlink").is_symlink()
+        assert (target / "keep.txt").read_text() == "keep\n"
+
+    def test_a_link_changed_to_another_target_is_warned_about(self, repo, capsys):
+        (repo / "link").symlink_to("one")
+        git(repo, "add", "link")
+        git(repo, "commit", "-qm", "link")
+        base = git(repo, "rev-parse", "HEAD")
+        (repo / "link").unlink()
+        (repo / "link").symlink_to("two")
+        git(repo, "add", "link")
+        git(repo, "commit", "-qm", "retarget")
+
+        out = self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
+
+        assert "removed before review: link" in out
+
+    def test_a_failing_git_still_deletes_the_links_and_warns_once(self, repo, capsys):
+        (repo / "planted").symlink_to("/etc/passwd")
+
+        out = self.run_it("nosuchbase", "nosuchhead", capsys)
+
+        assert not (repo / "planted").is_symlink()
+        assert out.count("::warning::") == 1
+        assert "unavailable" in out
+
+    def test_a_link_the_pull_request_renames_is_warned_about(self, repo, capsys):
+        (repo / "old").symlink_to("target")
+        git(repo, "add", "old")
+        git(repo, "commit", "-qm", "link")
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "mv", "old", "new")
+        git(repo, "commit", "-qm", "rename")
+
+        out = self.run_it(base, git(repo, "rev-parse", "HEAD"), capsys)
+
+        assert not (repo / "new").is_symlink()
+        assert "removed before review: new" in out
+
+    def test_a_regular_file_the_pull_request_adds_is_kept_and_silent(self, repo, capsys):
+        base, head = commit_files(repo, plain="x\n")
+
+        out = self.run_it(base, head, capsys)
+
+        assert (repo / "plain").read_text() == "x\n"
+        assert out == ""
+
+
+class TestNamesGitWouldQuote:
+    def test_a_gate_file_and_code_with_non_ascii_names_are_found(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{".github__workflows__ü.yml": "on: x\n", f"{PKG}__x_ü.py": "X = 1\n"})
+
+        result = select(capsys, base, head, event_file(tmp_path))
+
+        assert result["gate_files"] == [".github/workflows/ü.yml"]
+        assert "code-review" in result["reviewers"]
+
+
+class TestPrompt:
+    def test_it_writes_the_files_and_strips_the_frontmatter(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "architecture-review", "--base", base, "--head", head, "--pr", "7"]
+            + ["--base-ref", "dev", "--out", str(out)]
+        )
+
+        assert ai_review.prompt(args) == 0
+
+        assert capsys.readouterr().out.strip() == "model=sonnet"
+        text = (out / "prompt.txt").read_text()
+        assert f"pull request #7, base dev@{base}, head {head}" in text
+        assert "only Read, Grep and Glob" in text
+        assert "# Architecture review" in text
+        assert "tools:" not in text
+        assert f"{PKG}/config/x.py" in (out / "diff.patch").read_text()
+        assert (out / "files.txt").read_text().split() == [f"{PKG}/config/x.py"]
+        assert json.loads((out / "schema.json").read_text()) == ai_review.SCHEMA
+
+    def test_an_existing_output_directory_is_refused(self, repo, tmp_path):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        out = tmp_path / "out"
+        out.mkdir()
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
+        )
+
+        with pytest.raises(FileExistsError):
+            ai_review.prompt(args)
+
+    def test_a_write_refuses_an_existing_file_and_a_symlink(self, tmp_path):
+        target = tmp_path / "victim"
+        target.write_text("keep\n")
+        (tmp_path / "link").symlink_to(target)
+        (tmp_path / "there").write_text("old\n")
+
+        with pytest.raises(OSError):
+            ai_review.write_new(tmp_path / "link", "new\n")
+        with pytest.raises(FileExistsError):
+            ai_review.write_new(tmp_path / "there", "new\n")
+        ai_review.write_new(tmp_path / "fresh", "ok\n")
+
+        assert target.read_text() == "keep\n"
+        assert (tmp_path / "fresh").read_text() == "ok\n"
+
+    def test_a_symlinked_working_file_is_not_followed(self, repo, tmp_path):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        out = tmp_path / "out"
+        victim = tmp_path / "victim"
+        victim.write_text("keep\n")
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
+        )
+        real_mkdir = Path.mkdir
+
+        def mkdir_with_planted_link(self, *a, **k):
+            real_mkdir(self, *a, **k)
+            (self / "prompt.txt").symlink_to(victim)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(Path, "mkdir", mkdir_with_planted_link)
+            with pytest.raises(OSError):
+                ai_review.prompt(args)
+
+        assert victim.read_text() == "keep\n"
+
+    def test_an_agent_without_a_model_is_refused(self, repo, tmp_path, monkeypatch):
+        agents = tmp_path / "root" / ".claude" / "agents"
+        agents.mkdir(parents=True)
+        (agents / "no-model.md").write_text("---\nname: no-model\n---\nbody\n")
+        monkeypatch.setattr(ai_review, "ROOT", tmp_path / "root")
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "no-model", "--base", "a", "--head", "b", "--pr", "1", "--out", str(tmp_path / "o")]
+        )
+
+        with pytest.raises(SystemExit):
+            ai_review.prompt(args)
+
+    def test_an_agent_name_with_a_path_is_refused(self, repo, tmp_path):
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "../x", "--base", "a", "--head", "b", "--pr", "1", "--out", str(tmp_path)]
+        )
+
+        with pytest.raises(SystemExit):
+            ai_review.prompt(args)
+
+
+GOOD = {"severity": "med", "file": "a.py", "line": 3, "summary": "twice"}
+
+
+def write_result(directory: Path, reviewer: str, **overrides) -> None:
+    result = {
+        "is_error": False,
+        "num_turns": 7,
+        "total_cost_usd": 0.1234,
+        "usage": {"input_tokens": 11, "output_tokens": 22, "cache_read_input_tokens": 33},
+        "structured_output": {"findings": []},
+    }
+    result.update(overrides)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{reviewer}.json").write_text(json.dumps(result))
+
+
+class TestAggregate:
+    def run(
+        self,
+        tmp_path,
+        capsys,
+        reviewers=("code-review",),
+        mode="review",
+        gate=(),
+        select_result="success",
+        head="0123456789abcdef",
+    ):
+        argv = [
+            "aggregate",
+            *("--dir", str(tmp_path / "results")),
+            *("--reviewers", json.dumps(list(reviewers))),
+            *("--mode", mode),
+            *("--gate-files", json.dumps(list(gate))),
+            *("--select-result", select_result),
+            *("--head", head),
+            *("--summary", str(tmp_path / "summary.md")),
+            *("--comment", str(tmp_path / "comment.md")),
+        ]
+        code = ai_review.aggregate(ai_review.parser().parse_args(argv))
+        return code, capsys.readouterr().out
+
+    def test_no_reviewers_passes(self, tmp_path, capsys):
+        code, _ = self.run(tmp_path, capsys, reviewers=())
+
+        assert code == 0
+        assert (tmp_path / "comment.md").read_text().startswith("<!-- ai-review -->\n")
+
+    def test_one_reviewer_with_its_file_passes(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "code-review")
+
+        code, _ = self.run(tmp_path, capsys)
+
+        assert code == 0
+        assert "no valid result" not in (tmp_path / "comment.md").read_text()
+
+    def test_only_med_and_low_findings_pass_and_are_listed(self, tmp_path, capsys):
+        findings = [GOOD, {**GOOD, "severity": "low", "line": None, "summary": "note <b>@owner [x](u) & `c`\nnext"}]
+        write_result(tmp_path / "results", "code-review", structured_output={"findings": findings})
+
+        code, _ = self.run(tmp_path, capsys)
+
+        assert code == 0
+        summary = (tmp_path / "summary.md").read_text()
+        assert "| code-review | 0 | 1 | 1 | 7 | 11 | 22 | 33 | $0.12 |" in summary
+        assert "twice" in summary
+        assert "`note <b>@owner [x](u) & 'c' next`" in summary
+        assert "Cost is the CLI's estimate." in summary
+
+    def test_a_high_finding_fails(self, tmp_path, capsys):
+        write_result(
+            tmp_path / "results", "code-review", structured_output={"findings": [{**GOOD, "severity": "high"}]}
+        )
+
+        assert self.run(tmp_path, capsys)[0] == 1
+
+    def test_a_missing_result_fails_naming_the_reviewer(self, tmp_path, capsys):
+        (tmp_path / "results").mkdir()
+
+        code, _ = self.run(tmp_path, capsys, reviewers=("code-review", "safety-review"))
+
+        assert code == 1
+        comment = (tmp_path / "comment.md").read_text()
+        assert "code-review: no valid result, so the check fails." in comment
+        assert "safety-review: no valid result, so the check fails." in comment
+
+    def test_a_failed_select_job_says_so(self, tmp_path, capsys):
+        self.run(tmp_path, capsys, select_result="failure")
+
+        assert "The select job did not succeed (failure), so the check fails." in (tmp_path / "comment.md").read_text()
+
+    @pytest.mark.parametrize("field", ["reviewers", "gate"])
+    @pytest.mark.parametrize("bad", ["{not json", '"code-review"', "[1]"])
+    def test_a_malformed_list_fails_with_a_comment(self, tmp_path, capsys, field, bad):
+        argv = [
+            "aggregate",
+            *("--dir", str(tmp_path)),
+            *("--reviewers", bad if field == "reviewers" else "[]"),
+            *("--mode", "review"),
+            *("--gate-files", bad if field == "gate" else "[]"),
+            *("--select-result", "success"),
+            *("--head", "0123456"),
+            *("--summary", str(tmp_path / "summary.md")),
+            *("--comment", str(tmp_path / "comment.md")),
+        ]
+
+        assert ai_review.aggregate(ai_review.parser().parse_args(argv)) == 1
+        assert "not valid JSON" in (tmp_path / "comment.md").read_text()
+
+    def test_a_reviewer_name_that_is_a_path_fails(self, tmp_path, capsys):
+        code, _ = self.run(tmp_path, capsys, reviewers=("../x",))
+
+        assert code == 1
+        assert "not valid JSON" in (tmp_path / "comment.md").read_text()
+
+    def test_values_from_a_result_file_are_validated_and_escaped(self, tmp_path, capsys):
+        write_result(
+            tmp_path / "results",
+            "code-review",
+            num_turns="<b>x",
+            total_cost_usd="free",
+            usage={"input_tokens": "@a", "output_tokens": True, "cache_read_input_tokens": None},
+            structured_output={"findings": [{**GOOD, "file": "a|b#c.py", "summary": "x"}]},
+        )
+
+        self.run(tmp_path, capsys)
+
+        summary = (tmp_path / "summary.md").read_text()
+        assert "| code-review | 0 | 1 | 0 | ? | ? | ? | ? | ? |" in summary
+        assert "`a|b#c.py:3`" in summary
+
+    @pytest.mark.parametrize(
+        "bad",
+        [
+            {"is_error": True},
+            {"is_error": None},
+            {"structured_output": None},
+            {"structured_output": {}},
+            {"structured_output": {"findings": [{**GOOD, "severity": "critical"}]}},
+            {"structured_output": {"findings": [{**GOOD, "extra": 1}]}},
+            {"structured_output": {"findings": [{k: v for k, v in GOOD.items() if k != "file"}]}},
+            {"structured_output": {"findings": [{**GOOD, "line": "3"}]}},
+            {"structured_output": {"findings": [{**GOOD, "line": True}]}},
+            {"structured_output": {"findings": "none"}},
+        ],
+    )
+    def test_an_invalid_result_fails(self, tmp_path, capsys, bad):
+        write_result(tmp_path / "results", "code-review", **bad)
+
+        assert self.run(tmp_path, capsys)[0] == 1
+
+    def test_an_unreadable_result_fails(self, tmp_path, capsys):
+        folder = tmp_path / "results"
+        folder.mkdir(parents=True)
+        (folder / "code-review.json").write_text("{not json")
+
+        assert self.run(tmp_path, capsys)[0] == 1
+
+    def test_a_failed_select_job_fails_even_with_nothing_to_review(self, tmp_path, capsys):
+        assert self.run(tmp_path, capsys, reviewers=(), select_result="failure")[0] == 1
+
+    def test_a_blocked_fork_fails(self, tmp_path, capsys):
+        code, _ = self.run(tmp_path, capsys, mode="blocked-fork")
+
+        assert code == 1
+        comment = (tmp_path / "comment.md").read_text()
+        assert "The owner reviews it by hand and adds `ai-review-override`." in comment
+
+    def test_an_override_passes_with_a_notice(self, tmp_path, capsys):
+        code, out = self.run(tmp_path, capsys, mode="override", gate=[".claude/settings.json"])
+
+        assert code == 0
+        assert "::notice::ai-review overridden by the owner at commit 0123456" in out
+        for name in ("summary.md", "comment.md"):
+            text = (tmp_path / name).read_text()
+            assert "overridden by the owner at commit 0123456" in text
+            assert "Check this is the commit you read." in text
+
+    def test_a_change_to_the_gate_fails_even_when_every_reviewer_is_clean(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "code-review")
+
+        code, _ = self.run(tmp_path, capsys, gate=[".claude/settings.json"])
+
+        assert code == 1
+        assert "changes the review gate itself" in (tmp_path / "comment.md").read_text()
+
+    def test_an_unknown_mode_fails(self, tmp_path, capsys):
+        assert self.run(tmp_path, capsys, mode="")[0] == 1
+
+    def test_the_comment_stays_under_the_limit(self, tmp_path, capsys):
+        findings = [{**GOOD, "summary": "x" * 500} for _ in range(300)]
+        write_result(tmp_path / "results", "code-review", structured_output={"findings": findings})
+
+        self.run(tmp_path, capsys)
+
+        assert len((tmp_path / "comment.md").read_text()) <= 60_000
+
+
+WORKFLOW_PATH = SCRIPT.parents[1] / ".github" / "workflows" / "ai-review.yml"
+GATE_SCRIPT = 'python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py"'
+
+
+def workflow() -> dict:
+    return yaml.safe_load(WORKFLOW_PATH.read_text())
+
+
+def steps_of(job: str) -> list[dict]:
+    return workflow()["jobs"][job]["steps"]
+
+
+def checks_out_head(step: dict) -> bool:
+    return str(step.get("uses", "")).startswith("actions/checkout@") and step["with"].get("path") == "pr"
+
+
+class TestWorkflow:
+    def test_the_workflow_finds_its_comment_by_the_marker_the_script_writes(self):
+        assert ai_review.COMMENT_MARKER in WORKFLOW_PATH.read_text()
+
+    def test_every_step_that_calls_the_script_runs_the_base_copy_in_isolated_mode(self):
+        calls = [
+            step["run"]
+            for job in workflow()["jobs"].values()
+            for step in job["steps"]
+            if "ai_review.py" in step.get("run", "")
+        ]
+
+        assert len(calls) == 5
+        assert all(call.count("ai_review.py") == call.count(GATE_SCRIPT) for call in calls)
+
+    @pytest.mark.parametrize(("job", "step_id"), [("select", "select"), ("review", "prompt")])
+    def test_select_and_prompt_run_in_the_head_checkout(self, job, step_id):
+        step = next(step for step in steps_of(job) if step.get("id") == step_id)
+
+        assert step["working-directory"] == "pr"
+
+    def test_the_head_goes_in_pr_and_the_base_in_gate(self):
+        for job in ("select", "review"):
+            paths = [s["with"]["path"] for s in steps_of(job) if str(s.get("uses", "")).startswith("actions/checkout")]
+            assert paths == ["pr", "gate"]
+
+    def test_the_cli_is_installed_and_run_from_the_base_copy(self):
+        runs = " ".join(step.get("run", "") for step in steps_of("review"))
+
+        assert "npm ci --prefix gate/" in runs
+        assert '"$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude" -p' in runs
+        assert 'chmod -R a-w "$GITHUB_WORKSPACE/gate"' in runs
+        assert "pr/.github/issue-bot" not in runs
+
+    @pytest.mark.parametrize("job", ["ai-review", "comment"])
+    def test_a_cancelled_run_is_not_a_pass_and_drafts_are_skipped(self, job):
+        condition = workflow()["jobs"][job]["if"]
+
+        assert "!cancelled()" in condition
+        assert "github.event.pull_request.draft == false" in condition
+        assert "always()" not in condition
+
+    @pytest.mark.parametrize("job", ["select", "review"])
+    def test_symlinks_are_deleted_before_any_step_that_holds_the_token(self, job):
+        steps = steps_of(job)
+        head = next(i for i, step in enumerate(steps) if checks_out_head(step))
+        removal = next(i for i, step in enumerate(steps) if "unlink-symlinks" in step.get("run", ""))
+        token = [i for i, step in enumerate(steps) if "CLAUDE_CODE_OAUTH_TOKEN" in step.get("env", {})]
+
+        assert steps[removal]["working-directory"] == "pr"
+        assert GATE_SCRIPT in steps[removal]["run"]
+        assert head < removal
+        assert all(removal < i for i in token)
+        # No step between the head checkout and the removal runs anything of the pull request's.
+        assert all("run" not in steps[i] or i == removal for i in range(head + 1, removal + 1))
+
+    def test_no_step_writes_inside_the_head_checkout(self):
+        for job in workflow()["jobs"].values():
+            for step in job["steps"]:
+                run = step.get("run", "")
+                assert not re.search(r">\s*\"?(\./)?pr/", run)
+                assert "--out pr" not in run
+                assert ".ai-review" not in run
+        runs = " ".join(step.get("run", "") for step in steps_of("review"))
+        assert '--out "$RUNNER_TEMP/ai-review"' in runs
+        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.json"' in runs
+
+    def test_the_model_runs_in_the_head_checkout_with_the_working_files_outside_it(self):
+        step = next(step for step in steps_of("review") if "CLAUDE_CODE_OAUTH_TOKEN" in step.get("env", {}))
+
+        assert step["working-directory"] == "pr"
+        assert '--add-dir "$RUNNER_TEMP/ai-review"' in step["run"]
+        upload = steps_of("review")[-1]["with"]["path"]
+        assert upload == "${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.json"
+
+    def test_the_aggregate_download_puts_every_result_in_one_folder(self):
+        # Without merge-multiple the layout depends on the artifact count: one artifact is not put in a subfolder.
+        download = next(s for s in steps_of("ai-review") if "download-artifact" in s.get("uses", ""))
+        assert download["with"]["merge-multiple"] is True
+
+
+class TestGateFromACopy:
+    """The gate copy supplies the scripts, hooks and agents; the working directory supplies the repository."""
+
+    def test_select_and_prompt_use_the_gate_copy_and_the_current_repository(self, repo, tmp_path):
+        gate = tmp_path / "gate"
+        shutil.copytree(SCRIPT.parents[1] / "scripts", gate / "scripts")
+        shutil.copytree(SCRIPT.parents[1] / ".claude", gate / ".claude")
+        hook = gate / ".claude" / "hooks" / "stop_gate.py"
+        hook.write_text(hook.read_text().replace('"Dockerfile",', '"Dockerfile", "only_in_gate/",', 1))
+        agent = gate / ".claude" / "agents" / "code-review.md"
+        agent.write_text(agent.read_text() + "\nGATE-COPY-MARKER\n")
+        base, head = commit_files(repo, only_in_gate__x="X\n", **{f"{PKG}__config__x.py": "X = 1\n"})
+        event = event_file(tmp_path)
+        script = str(gate / "scripts" / "ai_review.py")
+
+        picked = subprocess.run(
+            [sys.executable, "-I", script, "select", "--base", base, "--head", head, "--base-ref", "dev"]
+            + ["--event", str(event), "--owner", "owner", "--repo", "o/r"],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout
+        out = tmp_path / "out"
+        subprocess.run(
+            [sys.executable, "-I", script, "prompt", "--agent", "code-review", "--base", base, "--head", head]
+            + ["--pr", "1", "--out", str(out)],
+            cwd=repo,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        assert 'reviewers=["code-review", "safety-review"]' in picked  # only the gate copy's rules know only_in_gate/
+        assert "GATE-COPY-MARKER" in (out / "prompt.txt").read_text()
+        assert "only_in_gate/x" in (out / "diff.patch").read_text()
+        assert os.path.isdir(out)

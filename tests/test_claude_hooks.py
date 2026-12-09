@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import shutil
@@ -501,6 +502,16 @@ class TestStopGateReviewers:
         assert "safety-review" in blocked.stderr
         assert self.stop(repo, tmp_path, "code-review", "safety-review").returncode == 0
 
+    def test_a_change_across_two_areas_needs_the_architecture_review(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        self.commit(repo, "media_preview_generator/web/y.py", "Y = 1\n")
+
+        blocked = self.stop(repo, tmp_path, "code-review")
+
+        assert blocked.returncode == 2
+        assert "architecture-review" in blocked.stderr
+        assert self.stop(repo, tmp_path, "code-review", "architecture-review").returncode == 0
+
     def test_a_dockerfile_change_needs_only_safety_review(self, repo, tmp_path):
         self.commit(repo, "Dockerfile", "FROM scratch\n")
 
@@ -533,10 +544,500 @@ class TestStopGateReviewers:
     def test_a_run_with_no_changes_stops(self, repo, tmp_path):
         assert self.stop(repo, tmp_path).returncode == 0
 
+    def test_a_new_untracked_python_file_needs_code_review(self, repo, tmp_path):
+        (repo / "media_preview_generator").mkdir()
+        (repo / "media_preview_generator" / "new.py").write_text("X = 1\n")
+
+        blocked = self.stop(repo, tmp_path, work={"type": "tool_use", "name": "Write", "input": {}})
+
+        assert blocked.returncode == 2
+        assert "code-review" in blocked.stderr
+
+    def test_a_diff_attribute_the_branch_adds_cannot_hide_its_code(self, repo, tmp_path):
+        self.commit(repo, ".gitattributes", "*.py -diff\n")
+        self.commit(repo, "media_preview_generator/config/big.py", "X = 1\n" * 500)
+
+        needed = stop_gate_module().required_reviewers(repo, "dev")
+
+        assert needed == ["code-review", "architecture-review"]
+
+    def test_an_untracked_package_file_counts_its_lines_and_a_binary_one_counts_none(self, repo):
+        module = stop_gate_module()
+        package = repo / "media_preview_generator"
+        package.mkdir()
+        (package / "big.py").write_text("x = 1\n" * 5)
+        (package / "no_newline.py").write_text("x = 1\ny = 2")
+        (package / "img.bin").write_bytes(b"\0\1\2")
+
+        assert sorted(module.untracked_changes(repo)) == [
+            ("media_preview_generator/big.py", 5, 0),
+            ("media_preview_generator/img.bin", 0, 0),
+            ("media_preview_generator/no_newline.py", 2, 0),
+        ]
+
+    def test_an_untracked_file_outside_the_package_is_not_read(self, repo):
+        (repo / "big.txt").write_text("x\n" * 5000)
+
+        assert stop_gate_module().untracked_changes(repo) == [("big.txt", 0, 0)]
+
+    def test_an_untracked_symlink_to_a_device_is_not_followed(self, repo):
+        package = repo / "media_preview_generator"
+        package.mkdir()
+        (package / "zero.py").symlink_to("/dev/zero")
+
+        # Regression check: the old code never read a link either, and read_bytes() on /dev/zero would never return.
+        assert stop_gate_module().untracked_changes(repo) == [("media_preview_generator/zero.py", 0, 0)]
+
+    def test_a_fifo_does_not_block_the_count(self, repo):
+        fifo = repo / "pipe"
+        os.mkfifo(fifo)
+
+        assert stop_gate_module().count_lines(fifo) == 0
+
+    def test_a_file_over_one_chunk_counts_lines_across_the_boundary(self, repo):
+        module = stop_gate_module()
+        text = repo / "big.txt"
+        text.write_text("line\n" * 20000)  # 100000 bytes: two chunks, and a chunk edge falls inside a line
+        assert module.UNTRACKED_CHUNK < text.stat().st_size
+        no_newline = repo / "big2.txt"
+        no_newline.write_text("line\n" * 20000 + "tail")
+
+        assert module.count_lines(text) == 20000
+        assert module.count_lines(no_newline) == 20001
+
+    def test_a_file_with_a_nul_byte_counts_only_when_asked(self, repo):
+        path = repo / "nul.js"
+        path.write_bytes(b"a\0\nb\n")
+
+        module = stop_gate_module()
+
+        assert module.count_lines(path) == 0
+        assert module.count_lines(path, binary_ok=True) == 2
+
+    def test_git_without_attr_source_still_gates(self, repo, tmp_path):
+        real = shutil.which("git")
+        fake = tmp_path / "fakebin"
+        fake.mkdir()
+        shim = fake / "git"
+        shim.write_text(f'#!/bin/sh\ncase "$1" in --attr-source*) exit 129;; esac\nexec {real} "$@"\n')
+        shim.chmod(0o755)
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n" * 500)
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+            needed = stop_gate_module().required_reviewers(repo, "dev")
+
+        assert needed == ["code-review", "architecture-review"]
+
+    def test_binary_by_content_files_count_their_newlines(self, repo):
+        web = repo / "media_preview_generator" / "web"
+        web.mkdir(parents=True)
+        (web / "a.js").write_bytes(("// a\0b\n" + "X;\n" * 299).encode())
+        (web / "b.js").write_bytes(("y;\n" * 300).encode("utf-16"))
+        subprocess.run(["git", "add", "."], cwd=repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "change"], cwd=repo, check=True)
+
+        needed = stop_gate_module().required_reviewers(repo, "dev")
+
+        assert "architecture-review" in needed
+
     def test_without_the_switch_nothing_is_required(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
 
         assert self.stop(repo, tmp_path, env=GATE_ENV).returncode == 0
+
+
+def stop_gate_module():
+    spec = importlib.util.spec_from_file_location("stop_gate_under_test", HOOKS / "stop_gate.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(HOOKS))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(HOOKS))
+    return module
+
+
+class TestReviewersFor:
+    """The pure path rules the stop gate and the ai-review check share."""
+
+    PKG = "media_preview_generator"
+
+    def reviewers(self, *changes):
+        return stop_gate_module().reviewers_for(list(changes))
+
+    def test_a_small_change_in_one_area_needs_no_architecture_review(self):
+        assert self.reviewers((f"{self.PKG}/config/x.py", 10, 2)) == ["code-review"]
+
+    def test_two_areas_need_the_architecture_review(self):
+        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/web/y.py", 1, 0))
+
+        assert result == ["code-review", "architecture-review"]
+
+    def test_a_top_level_module_is_an_area(self):
+        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/plex_client.py", 1, 0))
+
+        assert "architecture-review" in result
+
+    def test_init_and_main_are_not_areas(self):
+        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/__init__.py", 1, 0))
+
+        assert "architecture-review" not in result
+
+    def test_more_than_400_package_lines_in_one_area_need_it(self):
+        assert "architecture-review" in self.reviewers((f"{self.PKG}/config/x.py", 300, 101))
+        assert "architecture-review" not in self.reviewers((f"{self.PKG}/config/x.py", 300, 100))
+
+    @pytest.mark.parametrize("path", ["tests/test_x.py", "docs/guide.md", "package-lock.json", "CHANGELOG.md"])
+    def test_lines_outside_the_package_do_not_count(self, path):
+        assert "architecture-review" not in self.reviewers((path, 1000, 0))
+
+    def test_the_order_is_code_safety_docs_architecture(self):
+        result = self.reviewers(
+            (f"{self.PKG}/output/x.py", 1, 0), (f"{self.PKG}/config/y.py", 1, 0), ("docs/a.md", 1, 0)
+        )
+
+        assert result == ["code-review", "safety-review", "docs-review", "architecture-review"]
+
+    def test_numstat_rows_without_a_path_are_skipped_and_binary_rows_count_as_zero(self):
+        listing = "3\t1\ta.py\0-\t-\timg.png\x005\t5\t\0"
+
+        assert stop_gate_module().parse_numstat(listing) == [("a.py", 3, 1), ("img.png", 0, 0)]
+
+    def test_a_file_name_git_would_quote_is_read_as_it_is(self, tmp_path):
+        root = tmp_path / "r"
+        (root / ".github" / "workflows").mkdir(parents=True)
+        (root / self.PKG).mkdir()
+        for args in (["init", "-q", "-b", "dev"], ["config", "user.email", "t@e.com"], ["config", "user.name", "t"]):
+            subprocess.run(["git", *args], cwd=root, check=True)
+        (root / "README.md").write_text("x\n")
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
+        (root / ".github" / "workflows" / "ü.yml").write_text("on: x\n")
+        (root / self.PKG / "x_ü.py").write_text("X = 1\n")
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        subprocess.run(["git", "commit", "-qm", "change"], cwd=root, check=True)
+        listing = subprocess.run(
+            ["git", "diff", "--numstat", "-z", "--no-renames", "HEAD~1"], cwd=root, check=True, capture_output=True
+        ).stdout.decode()
+
+        paths = [path for path, _, _ in stop_gate_module().parse_numstat(listing)]
+
+        assert paths == [".github/workflows/ü.yml", f"{self.PKG}/x_ü.py"]
+        assert "code-review" in stop_gate_module().required_reviewers(root, "HEAD~1")
+
+
+class TestNoMergeGuard:
+    """no_merge_guard denies a merge or a protected-branch push; it is a speed bump, so it matches on strings."""
+
+    def guard(self, command: str, cwd: Path, tmp_path: Path, **payload) -> subprocess.CompletedProcess[str]:
+        data = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd), **payload}
+        return run_hook("no_merge_guard", data, cwd, tmp_path)
+
+    def repo_on(self, project: Path, branch: str) -> Path:
+        for args in (
+            ["init", "-q", "-b", branch],
+            ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x", "--allow-empty"],
+        ):
+            subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
+        return project
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "gh pr merge 5 --squash",
+            "GH_PAGER= gh  pr   merge 5",
+            "gh api -X PUT repos/o/r/pulls/5/merge",
+            "gh api repos/o/r/merges -f base=dev",
+            "gh pr edit 5 --add-label ai-review-override",
+            "git push origin dev",
+            "git push origin HEAD:dev",
+            "git -C . push origin HEAD:dev",
+            "git -c push.default=current push origin main",
+            "/usr/bin/git push origin main",
+            "\\git push origin main",
+            "git --no-pager push origin main",
+            "sh -c 'git push origin main'",
+            'bash -lc "cd x && git push -f origin feature"',
+            "echo $(git push origin master)",
+            "git push --force-with-lease origin feature",
+            "git push --force-with-lease=feature origin feature",
+            "git push --force-if-includes origin feature",
+            "git push origin +feature",
+            "git push origin :master",
+            "git push origin --delete dev",
+            "git push --mirror",
+            "git push --all origin",
+            "echo hi && git push origin refs/heads/dev",
+            "git push origin x:refs/heads/main",
+            "git push -o ci.skip origin dev",
+            "gh -R o/r pr merge 5",
+            "gh pr -R o/r merge 5",
+            "gh --repo o/r pr merge",
+            "gh api -X PUT \\\n  repos/o/r/pulls/5/merge",
+            "gh api -X PUT repos/o/r/pulls/5/merge/",
+            "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
+            "gh issue edit 5 --add-label ai-review-override",
+            "gh api repos/o/r/issues/5/labels -f 'labels[]=ai-review-override'",
+            'git push origin "main"',
+            'git push origin HEAD:"main"',
+            "git -C /tmp/x push origin main",
+            'git -C "/tmp/x y" push origin main',
+            "git -c push.default=current -C . push origin dev",
+            "git --git-dir /tmp/x/.git push origin dev",
+            "git --work-tree /tmp/x push origin dev",
+            "git --namespace n push origin dev",
+            "sh -c 'git push origin \"main\"'",
+            'git push "origin" "dev"',
+            "git push --repo=origin main",
+            "git push --repo origin main",
+            "git push --repo=origin --receive-pack=x main",
+            "git push --exec=x origin main",
+            "cd /tmp/x && git push origin HEAD",
+            "cd /tmp/x && git push",
+            "pushd /tmp/x; git push origin",
+            "cd /tmp/x && git push origin @",
+            "sh -c 'cd /tmp/x && git push origin HEAD'",
+            "gh pr merge 5 # gh issue comment",
+            "sh -c 'gh -R o/r pr merge 5'",
+            'bash -lc "gh pr merge 5"',
+            "gh pr create --title 'it's' && gh pr merge 5",
+        ],
+    )
+    def test_a_merge_or_protected_push_is_denied(self, project, tmp_path, command):
+        result = self.guard(command, project, tmp_path)
+
+        assert result.returncode == 2
+        assert len(result.stderr.strip().splitlines()) == 1
+        assert "are the owner's. Push a branch and open a PR." in result.stderr
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "git push -u origin stevezau/x",
+            "git push origin 5.2.3",
+            "git push origin HEAD:agent/issue-1",
+            "git push origin feature/dev-tools",
+            "git push origin --delete feature",
+            "git push --tags",
+            "git push --tags origin",
+            "git -C /tmp/x push origin feature",
+            'git push origin "feature"',
+            "grep ai-review-override notes.txt",
+            "gh pr view 5 --json mergeable",
+            "gh api repos/o/r/pulls/5",
+            "gh api repos/o/r/merge-queue",
+            "gh pr view 5",
+            "gh pr create --draft",
+            "git status",
+            "git commit -m 'push to dev later'",
+            'gh pr create --title "merge fix"',
+            'gh issue comment 5 -b "pr merge"',
+            "git push --repo=origin feature",
+            "cd /tmp/x && git push origin HEAD:agent/x",
+            "cd /tmp/x && git push --tags",
+        ],
+    )
+    def test_everything_else_is_allowed(self, project, tmp_path, command):
+        self.repo_on(project, "feature")
+
+        result = self.guard(command, project, tmp_path)
+
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ""
+
+    @pytest.mark.parametrize("command", ["git push", "git push origin", "git push -u origin", "git push origin HEAD"])
+    def test_a_push_with_no_branch_is_denied_on_a_protected_branch(self, project, tmp_path, command):
+        self.repo_on(project, "dev")
+
+        assert self.guard(command, project, tmp_path).returncode == 2
+
+    @pytest.mark.parametrize("command", ["git push origin HEAD", "git push origin @", "git push -u origin HEAD"])
+    def test_head_means_the_current_branch(self, project, tmp_path, command):
+        self.repo_on(project, "dev")
+
+        assert self.guard(command, project, tmp_path).returncode == 2
+
+    @pytest.mark.parametrize("command", ["git push", "git push origin", "git push origin HEAD"])
+    def test_a_push_with_no_branch_is_allowed_on_a_feature_branch(self, project, tmp_path, command):
+        self.repo_on(project, "feature")
+
+        assert self.guard(command, project, tmp_path).returncode == 0
+
+    def test_the_branch_comes_from_dash_c_when_given(self, project, tmp_path):
+        other = project / "other"
+        other.mkdir()
+        self.repo_on(other, "dev")
+        self.repo_on(project, "feature")
+
+        assert self.guard(f"git -C {other} push origin", project, tmp_path).returncode == 2
+
+    def test_a_push_when_git_cannot_name_the_branch_is_allowed(self, project, tmp_path):
+        # not a repository, so rev-parse fails
+        assert self.guard("git push origin", project, tmp_path).returncode == 0
+
+    def test_a_push_text_inside_a_string_is_denied_because_the_guard_is_deliberately_over_broad(
+        self, project, tmp_path
+    ):
+        assert self.guard('echo "git push origin main" > notes.txt', project, tmp_path).returncode == 2
+
+    def test_the_override_label_the_guard_names_is_the_one_the_workflow_uses(self):
+        spec = importlib.util.spec_from_file_location("ai_review", REPO / "scripts" / "ai_review.py")
+        ai_review = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ai_review)
+        guard = importlib.util.spec_from_file_location("no_merge_guard", HOOKS / "no_merge_guard.py")
+        module = importlib.util.module_from_spec(guard)
+        sys.path.insert(0, str(HOOKS))
+        try:
+            guard.loader.exec_module(module)
+        finally:
+            sys.path.remove(str(HOOKS))
+
+        assert module.OVERRIDE_LABEL == ai_review.OVERRIDE_LABEL
+
+    @pytest.mark.parametrize("payload", [{}, {"tool_input": None}, {"tool_input": {"command": 5}}, {"tool_input": {}}])
+    def test_a_missing_or_odd_payload_fails_open(self, project, tmp_path, payload):
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+
+    def test_settings_wire_the_guard_and_deny_the_merge_commands(self):
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+
+        commands = [h["command"] for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
+        assert any("no_merge_guard.py" in command for command in commands)
+        assert {"Bash(gh pr merge *)", "Bash(gh pr review *)", "Bash(gh api *)"} <= set(settings["permissions"]["deny"])
+
+
+class TestMainEditGuard:
+    """main_edit_guard keeps product code edits with the implementer; it is a speed bump, so Bash gets past it."""
+
+    ON = {"MPG_REQUIRE_IMPLEMENTER": "1"}
+
+    @pytest.fixture
+    def project(self, project: Path) -> Path:
+        (project / ".git").mkdir()
+        return project
+
+    def edit(self, project: Path, tmp_path: Path, relative: str, tool="Edit", key="file_path", env=None, **extra):
+        payload = {"tool_name": tool, "tool_input": {key: str(project / relative)}, **extra}
+        return run_hook("main_edit_guard", payload, project, tmp_path, **(self.ON if env is None else env))
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "media_preview_generator/web/app.py",
+            "tests/test_x.py",
+            "nodes/worker/main.py",
+            "emby-plugin/Plugin.cs",
+            "jellyfin-plugin/Plugin.cs",
+        ],
+    )
+    def test_the_main_session_is_denied_in_each_product_folder(self, project, tmp_path, relative):
+        result = self.edit(project, tmp_path, relative)
+
+        assert result.returncode == 2
+        assert "dispatch the implementer" in result.stderr
+
+    @pytest.mark.parametrize("tool", ["Write", "MultiEdit"])
+    def test_every_file_edit_tool_is_covered(self, project, tmp_path, tool):
+        assert self.edit(project, tmp_path, "tests/test_x.py", tool=tool).returncode == 2
+
+    def test_a_notebook_edit_is_denied_by_its_notebook_path(self, project, tmp_path):
+        result = self.edit(project, tmp_path, "tests/n.ipynb", tool="NotebookEdit", key="notebook_path")
+
+        assert result.returncode == 2
+
+    @pytest.mark.parametrize("agent_id", ["abc123", "x"])
+    def test_a_call_from_a_subagent_is_allowed(self, project, tmp_path, agent_id):
+        result = self.edit(
+            project, tmp_path, "media_preview_generator/x.py", agent_id=agent_id, agent_type="implementer"
+        )
+
+        assert result.returncode == 0
+
+    @pytest.mark.parametrize("agent_id", ["", None])
+    def test_an_empty_agent_id_is_the_main_session(self, project, tmp_path, agent_id):
+        assert self.edit(project, tmp_path, "tests/x.py", agent_id=agent_id).returncode == 2
+
+    @pytest.mark.parametrize(
+        "relative", ["docs/index.md", ".claude/hooks/x.py", ".agents/skills/a/SKILL.md", "scripts/x.py", "README.md"]
+    )
+    def test_everything_else_in_the_repo_is_allowed(self, project, tmp_path, relative):
+        assert self.edit(project, tmp_path, relative).returncode == 0
+
+    def test_a_path_outside_the_repo_is_allowed(self, project, tmp_path):
+        payload = {"tool_name": "Edit", "tool_input": {"file_path": str(tmp_path / "other" / "tests" / "x.py")}}
+
+        assert run_hook("main_edit_guard", payload, project, tmp_path, **self.ON).returncode == 0
+
+    def test_a_worktree_inside_the_repo_is_guarded_by_its_own_top_level(self, project, tmp_path):
+        tree = project / ".claude" / "worktrees" / "w1"
+        (tree / "tests").mkdir(parents=True)
+        (tree / ".git").write_text("gitdir: elsewhere\n")
+
+        assert self.edit(project, tmp_path, ".claude/worktrees/w1/tests/x.py").returncode == 2
+        assert self.edit(project, tmp_path, ".claude/worktrees/w1/docs/x.py").returncode == 0
+
+    def test_a_checkout_outside_the_project_is_guarded_too(self, project, tmp_path):
+        other = tmp_path / "scratch" / "checkout"
+        (other / ".git").mkdir(parents=True)
+        payload = {"tool_name": "Edit", "tool_input": {"file_path": str(other / "tests" / "x.py")}}
+
+        assert run_hook("main_edit_guard", payload, project, tmp_path, **self.ON).returncode == 2
+
+    @pytest.mark.parametrize(
+        "relative", ["nodes/README.md", "emby-plugin/docs/guide.md", "jellyfin-plugin/CHANGELOG.md", "tests/NOTES.md"]
+    )
+    def test_a_markdown_file_is_allowed_anywhere(self, project, tmp_path, relative):
+        assert self.edit(project, tmp_path, relative).returncode == 0
+
+    def test_a_dotdot_path_that_resolves_into_the_package_is_denied(self, project, tmp_path):
+        result = self.edit(project, tmp_path, "docs/../media_preview_generator/x.py")
+
+        assert result.returncode == 2
+
+    def test_a_link_into_the_package_is_denied(self, project, tmp_path):
+        (project / "media_preview_generator").mkdir()
+        (project / "docs").mkdir()
+        (project / "docs" / "link.py").symlink_to(project / "media_preview_generator" / "x.py")
+
+        assert self.edit(project, tmp_path, "docs/link.py").returncode == 2
+
+    @pytest.mark.parametrize("env", [{}, {"MPG_REQUIRE_IMPLEMENTER": "0"}, {"MPG_REQUIRE_IMPLEMENTER": ""}])
+    def test_it_does_nothing_unless_the_switch_is_one(self, project, tmp_path, env):
+        result = self.edit(project, tmp_path, "tests/test_x.py", env=env)
+
+        assert result.returncode == 0
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {},
+            {"tool_input": None},
+            {"tool_input": {}},
+            {"tool_input": {"file_path": 5}},
+            {"tool_input": {"file_path": ""}},
+        ],
+    )
+    def test_a_missing_or_odd_payload_fails_open(self, project, tmp_path, payload):
+        assert run_hook("main_edit_guard", payload, project, tmp_path, **self.ON).returncode == 0
+
+    def test_settings_turn_it_on_and_wire_it_to_every_edit_tool(self):
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+
+        assert settings["env"]["MPG_REQUIRE_IMPLEMENTER"] == "1"
+        entry = next(
+            e for e in settings["hooks"]["PreToolUse"] if any("main_edit_guard.py" in h["command"] for h in e["hooks"])
+        )
+        assert entry["matcher"] == "Edit|Write|MultiEdit|NotebookEdit"
+        assert entry["hooks"][0]["timeout"] == 10
+
+    def test_it_is_a_gate_file_so_a_pull_request_can_not_loosen_it_unreviewed(self):
+        spec = importlib.util.spec_from_file_location("ai_review", REPO / "scripts" / "ai_review.py")
+        ai_review = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ai_review)
+
+        assert ai_review.is_gate_file(".claude/hooks/main_edit_guard.py")
 
 
 class TestPytestSerialize:

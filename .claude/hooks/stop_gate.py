@@ -11,9 +11,8 @@ counts toward the same limit, so a run that never ends can't trap the session ei
 ran `git commit` or dispatched the implementer may not finish while the branch's diff from
 MPG_STOP_GATE_BASE needs a reviewer the transcript never dispatched. A chat-only or review-only
 session is not gated. The base is origin/dev, so a stale fork origin/dev widens the diff; fetch first.
-The skill asks for the reviewers; this makes it a check. The settings env overrides the shell, so opt out
-with .claude/settings.local.json (gitignored):
-{"env": {"MPG_REQUIRE_REVIEWERS": "0"}}.
+The skill asks for the reviewers; this makes it a check. To turn it off, set
+{"env": {"MPG_REQUIRE_REVIEWERS": "0"}} in .claude/settings.local.json (gitignored).
 
 Opt out with MPG_STOP_GATE=0. MPG_STOP_GATE_PYTEST_ARGS adds pytest arguments and
 MPG_STOP_GATE_BUSY_WAIT_S overrides the wait (tests use both). Without MPG_STOP_GATE_PYTEST_ARGS the run uses
@@ -26,10 +25,12 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from _hooklib import find_ruff, read_payload, relative_to_repo, repo_root, trim
@@ -59,6 +60,10 @@ SAFETY_PATHS = (
     "Dockerfile",
 )
 DOCS_PATHS = ("docs/", f"{PACKAGE}/web/templates/", f"{PACKAGE}/web/static/")
+# Cross-module duplication and key mismatches are what per-file reviewers miss; about 400 lines is where one
+# reviewer reading file by file stops seeing the whole change.
+ARCH_MAX_LINES = 400
+UNTRACKED_CHUNK = 1 << 16
 BUSY_WAIT_S = 240  # the test run gets what is left of PYTEST_TIMEOUT_S, so both fit the 600s hook timeout
 
 
@@ -145,23 +150,113 @@ def dispatched_agents(transcript_path: str) -> set[str]:
     return found
 
 
+def area_of(path: str) -> str | None:
+    """The package area of a path (`<pkg>/jobs/x.py` -> `jobs`, `<pkg>/utils.py` -> `utils`), else None.
+
+    A package's `__init__` and `__main__` are glue, not an area.
+    """
+    parts = Path(path).parts
+    if len(parts) < 2 or parts[0] != PACKAGE:
+        return None
+    area = Path(parts[1]).stem if len(parts) == 2 else parts[1]
+    return None if area in {"__init__", "__main__"} else area
+
+
+def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
+    """The reviewers deliver-issue requires for a change.
+
+    changes = (repo-relative path, lines added, lines deleted).
+    """
+    paths = [path for path, _, _ in changes]
+    needed = []
+    if any(path.endswith((".py", ".js")) for path in paths):
+        needed.append("code-review")
+    if any(path.startswith(SAFETY_PATHS) for path in paths):
+        needed.append("safety-review")
+    if any(path.startswith(DOCS_PATHS) or path == "README.md" for path in paths):
+        needed.append("docs-review")
+    areas = {area for path in paths if (area := area_of(path))}
+    lines = sum(added + deleted for path, added, deleted in changes if path.startswith(f"{PACKAGE}/"))
+    if len(areas) > 1 or lines > ARCH_MAX_LINES:
+        needed.append("architecture-review")
+    return needed
+
+
+def parse_numstat(listing: str, count_binary: Callable[[str], int] | None = None) -> list[tuple[str, int, int]]:
+    """`git diff --numstat -z --no-renames` records as (path, added, deleted).
+
+    Records end in NUL, so a name git would quote (`ü.py`) arrives as it is. A binary file shows `-`: it counts as
+    `count_binary(path)` added lines when given (git also calls a file with a NUL byte or a UTF-16 BOM binary), else 0.
+    """
+    changes = []
+    for record in listing.split("\0"):
+        added, _, rest = record.partition("\t")
+        deleted, _, path = rest.partition("\t")
+        if path:
+            if added == "-" and count_binary is not None:
+                lines = count_binary(path)
+            else:
+                lines = int(added) if added.isdigit() else 0
+            changes.append((path, lines, int(deleted) if deleted.isdigit() else 0))
+    return changes
+
+
+def count_lines(path: Path, binary_ok: bool = False) -> int:
+    """Lines in a regular file, read in chunks; 0 for a link, a device or anything unreadable.
+
+    A file with a NUL byte counts 0 unless `binary_ok`, which counts its newline bytes anyway.
+    """
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return 0
+        # O_NOFOLLOW and O_NONBLOCK: a link swapped in after the lstat can't be followed, and a FIFO can't block.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return 0
+    lines = 0
+    last = b"\n"
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            while chunk := handle.read(UNTRACKED_CHUNK):
+                if b"\0" in chunk and not binary_ok:
+                    return 0
+                lines += chunk.count(b"\n")
+                last = chunk[-1:]
+    except OSError:
+        return 0
+    return lines + (last != b"\n")
+
+
+def untracked_changes(repo: Path) -> list[tuple[str, int, int]]:
+    """New files git doesn't track yet, as (path, line count, 0).
+
+    Only a regular file under the package is read: line counts matter for the architecture threshold, which counts
+    package lines alone. Everything else counts 0, so a link to /dev/zero or a huge file elsewhere costs nothing.
+    """
+    code, listing = run(["git", "ls-files", "--others", "--exclude-standard", "-z"], repo)
+    if code != 0:
+        return []
+    return [
+        (name, count_lines(repo / name) if name.startswith(f"{PACKAGE}/") else 0, 0)
+        for name in filter(None, listing.split("\0"))
+    ]
+
+
 def required_reviewers(repo: Path, base: str) -> list[str]:
-    """The reviewers deliver-issue requires for the branch's diff from `base`; none when git can't say."""
+    """The reviewers deliver-issue requires for the branch's diff from `base` plus new files; none when git can't say."""
     code, merge_base = run(["git", "merge-base", "HEAD", base], repo)
     if code != 0:
         return []
-    code, listing = run(["git", "diff", "--name-only", merge_base.strip()], repo)
+    # Attributes come from the merge base: a branch that adds `*.py -diff` must not hide its own code (git 2.40+).
+    diff = ["diff", "--numstat", "-z", "--no-renames", merge_base.strip()]
+    code, listing = run(["git", f"--attr-source={merge_base.strip()}", *diff], repo)
+    if code != 0:
+        # Older git has no --attr-source: still gate, just without the attribute protection.
+        code, listing = run(["git", *diff], repo)
     if code != 0:
         return []
-    changed = listing.split()
-    needed = []
-    if any(path.endswith((".py", ".js")) for path in changed):
-        needed.append("code-review")
-    if any(path.startswith(SAFETY_PATHS) for path in changed):
-        needed.append("safety-review")
-    if any(path.startswith(DOCS_PATHS) or path == "README.md" for path in changed):
-        needed.append("docs-review")
-    return needed
+    changes = parse_numstat(listing, lambda name: count_lines(repo / name, binary_ok=True))
+    return reviewers_for([*changes, *untracked_changes(repo)])
 
 
 def missing_reviewers(transcript_path: str, repo: Path) -> list[str]:
