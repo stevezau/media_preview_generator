@@ -10,6 +10,7 @@ import pytest
 
 from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
+from media_preview_generator.markers import job_runner as markers_runner
 from media_preview_generator.processing.retry_queue import scaled_backoff_delay
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library
@@ -297,6 +298,45 @@ def test_a_retry_fills_the_whole_jobs_file_counts_only_when_it_has_none(run, hea
         assert counted == []
 
 
+@pytest.mark.parametrize(
+    ("head_total", "head_config", "head_kept"),
+    [(130336, {}, True), (0, {}, False), (5, {"file_counts_from_retry": True}, False)],
+    ids=["library job keeps its total", "no counts of its own", "second retry replaces the first retry's counts"],
+)
+def test_a_retry_wait_leaves_a_head_that_kept_its_counts_alone(run, monkeypatch, head_total, head_config, head_kept):
+    """The countdown shows on the whole job, but must not zero the counts the whole job counted itself."""
+    jm = run["jm"]
+    attempt = jm.get_job.return_value
+    attempt.config.update(parent_job_id="head", retry_attempt=1, retry_not_before="2099-01-01T00:00:00+00:00")
+    head_job = MagicMock(status=JobStatus.RUNNING)
+    head_job.progress.total_items = head_total
+    head_job.config = dict(head_config)
+    jm.get_job.side_effect = lambda job_id: head_job if job_id == "head" else attempt
+    monkeypatch.setattr(audio_runner, "wait_for_retry_time", markers_runner.wait_for_retry_time)
+    monkeypatch.setattr(markers_runner, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(markers_runner, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(markers_runner, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(markers_runner, "_is_force_fire_now_set", lambda *_: True)
+
+    job.run_loudness_job("j1")
+
+    head = [c.kwargs for c in jm.update_progress.call_args_list if c.args and c.args[0] == "head"]
+    analysing = [kwargs.get("current_item") for kwargs in head].index("Analysing a.mkv")
+    waiting = [kwargs for kwargs in head[:analysing] if "retry_eta" in kwargs]
+    assert waiting[0]["retry_eta"] == "2099-01-01T00:00:00+00:00"
+    counted = [kwargs for kwargs in head[:analysing] if {"percent", "processed_items", "total_items"} & kwargs.keys()]
+    if head_kept:
+        assert counted == []
+    else:
+        assert counted[0] == {"percent": 0, "processed_items": 0, "total_items": 0, **waiting[0]}
+        assert head[analysing] == {
+            "percent": 100.0,
+            "processed_items": 1,
+            "total_items": 1,
+            "current_item": "Analysing a.mkv",
+        }
+
+
 def test_a_senders_missing_and_waiting_files_are_retried_and_dont_fail_the_job(run):
     run["outcomes"] = {"/m/a.mkv": job.FILE_NOT_FOUND, "/m/b.mkv": job.WAITING}
     job.run_loudness_job("j1")
@@ -351,7 +391,7 @@ def test_a_job_started_while_processing_is_paused_stays_pending(run, monkeypatch
 def test_a_job_cancelled_while_it_waits_to_start_holds_no_slot(run, monkeypatch, wait):
     run["jm"].get_job.return_value.paused = True
     monkeypatch.setattr(audio_runner, "hold_pause_from_before_restart", lambda *a: True)
-    monkeypatch.setattr(audio_runner, wait, lambda *a: False)
+    monkeypatch.setattr(audio_runner, wait, lambda *a, **kw: False)
     job.run_loudness_job("j1")
     run["jm"].cancel_job.assert_called_once_with("j1")
     run["gate"].acquire.assert_not_called()

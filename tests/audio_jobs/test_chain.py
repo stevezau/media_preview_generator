@@ -88,9 +88,33 @@ def test_retry_countdown_after_global_pause_is_mirrored_to_visible_head(monkeypa
     monkeypatch.setattr(shared.time, "sleep", advance)
     due = now + timedelta(seconds=2)
     assert shared.wait_for_retry_time(
-        "child", {"retry_not_before": due.isoformat()}, lambda: False, progress_job_id="head"
+        "child",
+        {"retry_not_before": due.isoformat()},
+        lambda: False,
+        mirror=lambda **kwargs: manager.update_progress("head", **kwargs),
     )
     child = [call.kwargs for call in manager.update_progress.call_args_list if call.args == ("child",)]
     head = [call.kwargs for call in manager.update_progress.call_args_list if call.args == ("head",)]
     assert head == child
     assert [row["retry_eta"] for row in head] == [due.isoformat(), (due + timedelta(seconds=1)).isoformat(), None]
+
+
+def test_a_retry_wait_hands_the_mirror_every_write_the_job_gets(monkeypatch):
+    manager = MagicMock()
+    monkeypatch.setattr(shared, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(shared, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(shared, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(shared, "_is_force_fire_now_set", lambda *_: True)
+    due = (datetime.now(UTC) + timedelta(seconds=60)).isoformat()
+    mirrored = []
+    assert shared.wait_for_retry_time(
+        "child",
+        {"retry_not_before": due, "retry_delay": 60},
+        lambda: False,
+        mirror=lambda **kwargs: mirrored.append(kwargs),
+    )
+    child = [call.kwargs for call in manager.update_progress.call_args_list if call.args == ("child",)]
+    assert mirrored == child
+    assert child[0]["percent"] == 0 and child[0]["total_items"] == 0
+    assert child[0]["retry_eta"] == due and child[0]["retry_wait_total"] == 60
+    assert [row["retry_eta"] for row in mirrored] == [due, None]

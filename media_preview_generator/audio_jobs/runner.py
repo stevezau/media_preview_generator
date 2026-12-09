@@ -56,6 +56,9 @@ WEBHOOK_JOIN_LOCK = threading.Lock()
 # Read-only lookups share the dispatcher's checking threads with preview checks: half of them at most.
 CHECK_SHARE = 0.5
 
+# The progress fields a retry chain's head keeps when it counted its own files.
+HEAD_COUNT_KEYS = ("percent", "processed_items", "total_items")
+
 
 def audio_handlers(
     ctx: Any,
@@ -164,15 +167,19 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
     def held_by_pause() -> bool:
         return jm.is_pause_requested(job_id) or get_settings_manager().processing_paused
 
+    def write_head(**kwargs) -> None:
+        # A head with counts of its own keeps them; one without (or borrowing the last retry's) shows this attempt's.
+        if head_counts_kept:
+            kwargs = {key: value for key, value in kwargs.items() if key not in HEAD_COUNT_KEYS}
+        if chain_head:
+            jm.update_progress(chain_head, **kwargs)
+
     def progress_callback(current, total, message, percent_override=None):
         percent = percent_override if percent_override is not None else (current / total * 100 if total else 0)
-        jm.update_progress(job_id, percent=percent, processed_items=current, total_items=total, current_item=message)
-        if chain_head and head_counts_kept:
-            jm.update_progress(chain_head, current_item=message)
-        elif chain_head:
-            jm.update_progress(
-                chain_head, percent=percent, processed_items=current, total_items=total, current_item=message
-            )
+        counts = {"percent": percent, "processed_items": current, "total_items": total, "current_item": message}
+        jm.update_progress(job_id, **counts)
+        if chain_head:
+            write_head(**counts)
 
     def active_files_callback(path: str, started: bool) -> None:
         activity: dict[str, Any] = {"file_started" if started else "file_finished": path}
@@ -203,8 +210,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
         with failure_scope(job_id):
             try:
                 cfg = load_file_input(jm.config_dir, cfg)
-                retry_wait_kwargs = {"progress_job_id": chain_head} if chain_head else {}
-                if not wait_for_retry_time(job_id, cfg, cancel_check, **retry_wait_kwargs):
+                if not wait_for_retry_time(job_id, cfg, cancel_check, mirror=write_head if chain_head else None):
                     jm.cancel_job(job_id)
                     return None
                 if job.paused and not hold_pause_from_before_restart(job_id, cancel_check):
