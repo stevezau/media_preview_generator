@@ -2207,6 +2207,8 @@ def generate_images(
     # pattern).  Intel's VAAPI→Vulkan libplacebo path is broken upstream on
     # Mesa ANV — see path_kind doc above.
     use_intel_opencl_dv5_path = False
+    # True when an Apple GPU decodes DV5 with VideoToolbox and tone maps with libplacebo.
+    use_apple_dv5_path = False
     # DV5 content + software/missing Vulkan: skip both libplacebo AND
     # the zscale fallback, because zscale on a DV5 stream produces a
     # green overlay (no HDR10 base layer to read).  The SDR path_kind
@@ -2247,8 +2249,8 @@ def generate_images(
             #    NVIDIA/software libplacebo) puts the fps filter first.
             #  - No forced colorspace (apply_dolbyvision sets it)
             #  - No -skip_frame (RPU has inter-frame dependencies)
-            #  - HW decode: NVDEC and VAAPI (Intel, AMD) are used;
-            #    QSV/D3D11VA/VideoToolbox stay on software decode.  See
+            #  - HW decode: NVDEC, VAAPI (Intel, AMD) and VideoToolbox are
+            #    used; QSV/D3D11VA stay on software decode.  See
             #    the vendor gate below and _run_ffmpeg in ffmpeg_runner.
             #  - Vulkan MUST be hardware.  libplacebo on a software
             #    rasterizer (llvmpipe/lavapipe) produces a green
@@ -2331,6 +2333,7 @@ def generate_images(
                         and gpu_device_path.startswith("/dev/dri/")
                     )
                     path_kind = DV5_PATH_VAAPI_VULKAN if use_vaapi_dv5_path else DV5_PATH_LIBPLACEBO
+                    use_apple_dv5_path = gpu == "APPLE" and path_kind == DV5_PATH_LIBPLACEBO
                 logger.info(
                     "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
                     video_file,
@@ -2757,15 +2760,19 @@ def generate_images(
         and not partial_discarded
         and not no_decoder
         and not input_unreadable
-        and (use_vaapi_dv5_path or use_intel_opencl_dv5_path)
+        and (use_vaapi_dv5_path or use_intel_opencl_dv5_path or use_apple_dv5_path)
     ):
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_sw_libplacebo_retry = True
-        hw_name = "Intel OpenCL" if use_intel_opencl_dv5_path else "VAAPI+Vulkan"
-        if use_intel_opencl_dv5_path:
+        if use_apple_dv5_path:
+            hw_name = "VideoToolbox"
+            reason = "VideoToolbox decoding, or passing its frames to Vulkan for tone mapping, failed"
+        elif use_intel_opencl_dv5_path:
+            hw_name = "Intel OpenCL"
             reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
         else:
+            hw_name = "VAAPI+Vulkan"
             reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
         logger.warning(
             "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
@@ -2790,6 +2797,7 @@ def generate_images(
             use_skip=False,
             init_vulkan=True,
             disable_vaapi_dv5=True,
+            disable_videotoolbox_dv5=True,
             vf_override=sw_libplacebo_vf,
         )
         if stderr_lines:

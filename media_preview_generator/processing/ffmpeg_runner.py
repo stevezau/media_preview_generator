@@ -295,6 +295,7 @@ def create_ffmpeg_runner(
         vf_override: str | None = None,
         init_vulkan: bool = False,
         disable_vaapi_dv5: bool = False,
+        disable_videotoolbox_dv5: bool = False,
         path_kind_override: str | None = None,
     ) -> tuple[int, float, str, list[str]]:
         """Run FFmpeg once and return (returncode, seconds, speed, stderr_lines).
@@ -354,8 +355,8 @@ def create_ffmpeg_runner(
         # downloads the frames and uploads them to Vulkan, tonemap_cuda
         # keeps them as CUDA surfaces.  Apple VideoToolbox decodes to
         # system memory too, so hwupload works there the same way and
-        # the DOVI RPU side data stays on the frames (bench on an M2 Max:
-        # ~19x faster than software decode, equivalent thumbnails).
+        # the DOVI RPU side data stays on the frames (60 s 4K clip on an
+        # M2 Max: 133 s software decode vs 7 s VideoToolbox, PSNR ~53 dB).
         effective_gpu_device_path = (
             gpu_device_path_override if gpu_device_path_override is not None else gpu_device_path
         )
@@ -418,14 +419,16 @@ def create_ffmpeg_runner(
 
         # Paths that can keep frames on the GPU end-to-end: scale_cuda /
         # scale_vaapi, or NVIDIA's tonemap_cuda DV5 chain.  DV5 libplacebo
-        # uses hwupload from CPU frames (NVIDIA) or hwmap from VAAPI
+        # uses hwupload from CPU frames (NVIDIA, Apple) or hwmap from VAAPI
         # frames (Intel/AMD), so -hwaccel_output_format is either harmful
-        # (NVIDIA, Apple — breaks hwupload) or already set (VAAPI DV5 branch
+        # (NVIDIA — breaks hwupload) or already set (VAAPI DV5 branch
         # below).
         keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"} or use_nvidia_cuda_dv5
 
         hw_decode_active = False
-        if use_gpu and effective_gpu in ("NVIDIA", "APPLE"):
+        # The software libplacebo retry sets disable_videotoolbox_dv5 so Apple decodes on the CPU there.
+        apple_dv5_software_decode = effective_gpu == "APPLE" and init_vulkan and disable_videotoolbox_dv5
+        if use_gpu and effective_gpu in ("NVIDIA", "APPLE") and not apple_dv5_software_decode:
             decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
             args += list(decode.args)
             hw_decode_active = decode.active
@@ -1050,6 +1053,7 @@ def create_ffmpeg_runner(
                 vf_override=vf_override,
                 init_vulkan=init_vulkan,
                 disable_vaapi_dv5=disable_vaapi_dv5,
+                disable_videotoolbox_dv5=disable_videotoolbox_dv5,
                 path_kind_override=path_kind_override,
             )
         return returncode, seconds_local, speed_local, ffmpeg_output_lines
