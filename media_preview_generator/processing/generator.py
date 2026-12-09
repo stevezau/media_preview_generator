@@ -2746,7 +2746,7 @@ def generate_images(
         did_sw_libplacebo_retry = True
         if use_apple_dv5_path:
             hw_name = "VideoToolbox"
-            reason = "VideoToolbox decoding, or passing its frames to Vulkan for tone mapping, failed"
+            reason = "decoding on the GPU or handing its frames to Vulkan for tone mapping failed"
         elif use_intel_opencl_dv5_path:
             hw_name = "Intel OpenCL"
             reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"

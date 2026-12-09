@@ -426,7 +426,8 @@ def create_ffmpeg_runner(
         keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"} or use_nvidia_cuda_dv5
 
         hw_decode_active = False
-        # The software libplacebo retry sets disable_videotoolbox_dv5 so Apple decodes on the CPU there.
+        # Apple decodes on the CPU in the software libplacebo retry, which
+        # sets disable_videotoolbox_dv5.
         apple_dv5_software_decode = effective_gpu == "APPLE" and init_vulkan and disable_videotoolbox_dv5
         if use_gpu and effective_gpu in ("NVIDIA", "APPLE") and not apple_dv5_software_decode:
             decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
@@ -452,7 +453,7 @@ def create_ffmpeg_runner(
             hw_decode_active = decode.active
         elif use_gpu and init_vulkan:
             logger.debug(
-                "Skipping HW decode for DV Profile 5 ({}) on {}: no VAAPI render device available; using software decode + Vulkan/libplacebo tone mapping",
+                "Skipping HW decode for DV Profile 5 ({}) on {}: using software decode + Vulkan/libplacebo tone mapping",
                 video_file,
                 effective_gpu,
             )
