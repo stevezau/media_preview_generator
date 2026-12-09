@@ -1,5 +1,6 @@
-"""Preview ffmpeg command lines stay byte for byte what they were before the hwaccel arguments moved to hwaccel.py,
-except the on-purpose changes listed below.
+"""Preview ffmpeg command lines match the golden file, except the on-purpose changes listed below.
+
+They stay byte for byte what they were before the hwaccel arguments moved to hwaccel.py.
 
 The golden file was written from the runner at 7f86d3d, before the move. It covers the first run's matrix (vendor ×
 device path × path kind × Vulkan/DV5 flags × keyframe skip, plus thread caps and the DEBUG log level) and the retries
