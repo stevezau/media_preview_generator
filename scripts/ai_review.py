@@ -352,6 +352,18 @@ def string_list(text: str, pattern: str | None = None) -> list[str] | None:
     return items
 
 
+def newest_result(directory: Path, reviewer: str) -> Path | None:
+    """The reviewer's file from the highest run attempt (`<reviewer>.<attempt>.json`), ignoring any other name.
+
+    A re-run keeps the earlier attempt's artifacts, so the file name carries the attempt and the newest one wins."""
+    best: tuple[int, Path] | None = None
+    for path in directory.glob(f"{reviewer}.*.json"):
+        match = re.fullmatch(re.escape(reviewer) + r"\.([0-9]+)\.json", path.name)
+        if match and (best is None or int(match.group(1)) > best[0]):
+            best = (int(match.group(1)), path)
+    return None if best is None else best[1]
+
+
 def aggregate(args: argparse.Namespace) -> int:
     failures: list[str] = []
     lines: list[str] = []
@@ -375,7 +387,8 @@ def aggregate(args: argparse.Namespace) -> int:
     elif args.mode == "review":
         results = {}
         for reviewer in reviewers:
-            result = load_result(Path(args.dir) / f"{reviewer}.json")
+            path = newest_result(Path(args.dir), reviewer)
+            result = None if path is None else load_result(path)
             if result is None:
                 failures.append(f"{esc(reviewer)}: no valid result, so the check fails.")
             else:

@@ -571,7 +571,7 @@ class TestPrompt:
 GOOD = {"severity": "med", "file": "a.py", "line": 3, "summary": "twice"}
 
 
-def write_result(directory: Path, reviewer: str, **overrides) -> None:
+def write_result(directory: Path, reviewer: str, attempt: int = 1, **overrides) -> None:
     result = {
         "is_error": False,
         "num_turns": 7,
@@ -581,7 +581,7 @@ def write_result(directory: Path, reviewer: str, **overrides) -> None:
     }
     result.update(overrides)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{reviewer}.json").write_text(json.dumps(result))
+    (directory / f"{reviewer}.{attempt}.json").write_text(json.dumps(result))
 
 
 class TestAggregate:
@@ -622,6 +622,49 @@ class TestAggregate:
 
         assert code == 0
         assert "no valid result" not in (tmp_path / "comment.md").read_text()
+
+    def test_a_newer_attempt_replaces_the_older_one_for_the_same_reviewer(self, tmp_path, capsys):
+        write_result(
+            tmp_path / "results", "docs-review", 1, structured_output={"findings": [{**GOOD, "severity": "high"}]}
+        )
+        write_result(tmp_path / "results", "docs-review", 2)
+
+        code, _ = self.run(tmp_path, capsys, reviewers=("docs-review",))
+
+        assert code == 0
+        assert "high-severity" not in (tmp_path / "summary.md").read_text()
+
+    def test_the_newest_attempt_counts_even_when_it_is_the_worse_one(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "docs-review", 9)
+        write_result(
+            tmp_path / "results", "docs-review", 10, structured_output={"findings": [{**GOOD, "severity": "high"}]}
+        )
+
+        code, _ = self.run(tmp_path, capsys, reviewers=("docs-review",))
+
+        assert code == 1
+
+    def test_each_reviewer_uses_its_own_newest_file(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "code-review", 1)
+        write_result(tmp_path / "results", "docs-review", 2)
+
+        code, _ = self.run(tmp_path, capsys, reviewers=("code-review", "docs-review"))
+
+        assert code == 0
+        summary = (tmp_path / "summary.md").read_text()
+        assert "| code-review |" in summary and "| docs-review |" in summary
+
+    @pytest.mark.parametrize(
+        "name", ["code-review.json", "code-review.x.json", "code-review.-1.json", "code-review.1.2.json"]
+    )
+    def test_a_file_name_without_a_numeric_attempt_is_ignored(self, tmp_path, capsys, name):
+        write_result(tmp_path / "results", "code-review", 1)
+        (tmp_path / "results" / "code-review.1.json").rename(tmp_path / "results" / name)
+
+        code, _ = self.run(tmp_path, capsys)
+
+        assert code == 1
+        assert "no valid result" in (tmp_path / "summary.md").read_text()
 
     def test_only_med_and_low_findings_pass_and_are_listed(self, tmp_path, capsys):
         findings = [GOOD, {**GOOD, "severity": "low", "line": None, "summary": "note <b>@owner [x](u) & `c`\nnext"}]
@@ -748,7 +791,7 @@ class TestAggregate:
     def test_an_unreadable_result_fails(self, tmp_path, capsys):
         folder = tmp_path / "results"
         folder.mkdir(parents=True)
-        (folder / "code-review.json").write_text("{not json")
+        (folder / "code-review.1.json").write_text("{not json")
 
         assert self.run(tmp_path, capsys)[0] == 1
 
@@ -876,7 +919,7 @@ class TestWorkflow:
                 assert ".ai-review" not in run
         runs = " ".join(step.get("run", "") for step in steps_of("review"))
         assert '--out "$RUNNER_TEMP/ai-review"' in runs
-        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.json"' in runs
+        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"' in runs
 
     def test_the_model_runs_in_the_head_checkout_with_the_working_files_outside_it(self):
         step = next(step for step in steps_of("review") if "CLAUDE_CODE_OAUTH_TOKEN" in step.get("env", {}))
@@ -884,7 +927,20 @@ class TestWorkflow:
         assert step["working-directory"] == "pr"
         assert '--add-dir "$RUNNER_TEMP/ai-review"' in step["run"]
         upload = steps_of("review")[-1]["with"]["path"]
-        assert upload == "${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.json"
+        assert upload == "${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.${{ github.run_attempt }}.json"
+        assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
+        assert "[0-9]" in step["run"]
+
+    def test_artifact_names_carry_the_attempt_and_the_comment_is_fetched_by_exact_name(self):
+        upload = steps_of("review")[-1]["with"]
+        assert upload["name"] == "ai-review-${{ matrix.reviewer }}-${{ github.run_attempt }}"
+        comment_upload = next(s for s in steps_of("ai-review") if "upload-artifact" in s.get("uses", ""))
+        assert comment_upload["with"]["name"] == "comment-${{ github.run_attempt }}"
+        results = next(s for s in steps_of("ai-review") if "download-artifact" in s.get("uses", ""))
+        assert results["with"]["pattern"] == "ai-review-*"
+        fetch = next(s for s in steps_of("comment") if "download-artifact" in s.get("uses", ""))
+        assert fetch["with"]["name"] == "comment-${{ github.run_attempt }}"
+        assert "pattern" not in fetch["with"]
 
     def test_the_aggregate_download_puts_every_result_in_one_folder(self):
         # Without merge-multiple the layout depends on the artifact count: one artifact is not put in a subfolder.
