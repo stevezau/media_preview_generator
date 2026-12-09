@@ -51,6 +51,11 @@ Each agent uses the cheapest model that does its job well.
   under `docs/` and README files, safety-review for output, processing, server, GPU, job, publisher, webhook, auth,
   migration and Dockerfile changes, docs-review for docs and user text, architecture-review for a change across more
   than one area or over 400 lines outside tests.
+- A pull request that changes a gate file fails `ai-review` until the owner reads it and overrides. Gate files are
+  anything that runs commands or steers agents: `.github/workflows/`, `.github/actions/`, `.github/issue-bot/`,
+  `.github/instructions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `scripts/ai_review.py`,
+  `ARCHITECTURE.md`, `.github/copilot-instructions.md`, `.mcp.json`, `.pre-commit-config.yaml` and every agent
+  instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`). Paths match without regard to case.
 - CI checks the workflows and tests the rules for any job that runs Claude (`tests/test_ai_workflow_policy.py`).
 
 ## On GitHub

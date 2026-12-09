@@ -986,6 +986,7 @@ class TestNoMergeGuard:
             ("mcp__GitHub__merge_pull_request", {"pullNumber": 5}, 2),
             ("mcp__gh__issue_write", {"labels": ["ai-review-override"]}, 2),
             ("mcp__gh__merge_pull_request", {"pullNumber": 5}, 2),
+            ("mcp__GH__merge_pull_request", {"pullNumber": 5}, 2),
             ("mcp__exa__web_search_exa", {"query": "ai-review-override"}, 0),
         ],
     )

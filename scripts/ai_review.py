@@ -35,8 +35,25 @@ OVERRIDE_LABEL = "ai-review-override"
 RELEASE_BASES = {"main", "master"}
 RELEASE_HEAD = "dev"
 # Changing any of these changes the gate or what the agents are told, so the owner reads the change and overrides.
-GATE_FILES = {"scripts/ai_review.py", "ARCHITECTURE.md", ".github/copilot-instructions.md"}
-GATE_PREFIXES = (".github/workflows/", ".github/issue-bot/", ".claude/", ".agents/")
+# Lowercase: is_gate_file lowercases the path, so a case-insensitive clone can't slip `.Claude/` past it.
+GATE_FILES = {
+    "scripts/ai_review.py",
+    "architecture.md",
+    ".github/copilot-instructions.md",
+    ".mcp.json",
+    ".pre-commit-config.yaml",
+}
+GATE_PREFIXES = (
+    ".github/workflows/",
+    ".github/actions/",
+    ".github/issue-bot/",
+    ".github/instructions/",
+    ".claude/",
+    ".agents/",
+    ".codex/",
+    ".gemini/",
+    ".cursor/",
+)
 # Real binaries stay out of the patch the reviewer reads; numstat still counts them. A file is left out only when
 # its suffix is listed here and git reports it as binary, so a text file named `x.PNG` stays in.
 BINARY_SUFFIXES = (
@@ -158,8 +175,9 @@ def changed_files(base: str, head: str) -> list[tuple[str, int, int]]:
 
 
 def is_gate_file(path: str) -> bool:
-    name = path.lower().rsplit("/", 1)[-1]
-    return path in GATE_FILES or path.startswith(GATE_PREFIXES) or name in stop_gate().AGENT_INSTRUCTION_NAMES
+    lowered = path.lower()
+    name = lowered.rsplit("/", 1)[-1]
+    return lowered in GATE_FILES or lowered.startswith(GATE_PREFIXES) or name in stop_gate().AGENT_INSTRUCTION_NAMES
 
 
 def select(args: argparse.Namespace) -> int:

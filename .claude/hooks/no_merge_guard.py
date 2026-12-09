@@ -220,7 +220,7 @@ def main() -> int:
     tool_name = payload.get("tool_name")
     if isinstance(tool_name, str) and tool_name.startswith("mcp__"):
         server = tool_name.split("__")[1]
-        if "github" not in tool_name.casefold() and server != "gh":
+        if "github" not in tool_name.casefold() and server.casefold() != "gh":
             return 0
         if tool_name.endswith(MCP_WRITE_TOOLS):
             return deny(f"the GitHub tool {tool_name}")

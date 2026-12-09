@@ -195,6 +195,14 @@ class TestSelect:
             ".claude/README.md",
             ".claude/skills",
             ".github/copilot-instructions.md",
+            ".Claude/settings.json",
+            ".mcp.json",
+            ".pre-commit-config.yaml",
+            ".github/actions/setup/action.yml",
+            ".github/instructions/python.instructions.md",
+            ".codex/config.toml",
+            ".gemini/settings.json",
+            ".cursor/rules/x.mdc",
         ],
     )
     def test_the_files_the_reviewers_follow_are_gate_files(self, path):
