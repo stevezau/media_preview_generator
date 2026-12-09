@@ -512,24 +512,24 @@ class TestStopGateReviewers:
         assert "architecture-review" in blocked.stderr
         assert self.stop(repo, tmp_path, "code-review", "architecture-review").returncode == 0
 
-    def test_a_dockerfile_change_needs_only_safety_review(self, repo, tmp_path):
+    def test_a_dockerfile_change_needs_safety_and_code_review(self, repo, tmp_path):
         self.commit(repo, "Dockerfile", "FROM scratch\n")
 
         blocked = self.stop(repo, tmp_path)
 
         assert blocked.returncode == 2
         assert "safety-review" in blocked.stderr
-        assert "code-review" not in blocked.stderr
-        assert self.stop(repo, tmp_path, "safety-review").returncode == 0
+        assert "code-review" in blocked.stderr
+        assert self.stop(repo, tmp_path, "safety-review", "code-review").returncode == 0
 
-    def test_a_template_change_needs_docs_review(self, repo, tmp_path):
+    def test_a_template_change_needs_docs_review_and_code_review(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/web/templates/x.html", "words\n")
 
         blocked = self.stop(repo, tmp_path)
 
         assert blocked.returncode == 2
         assert "docs-review" in blocked.stderr
-        assert "code-review" not in blocked.stderr
+        assert "code-review" in blocked.stderr
 
     def test_a_docs_change_needs_only_docs_review(self, repo, tmp_path):
         self.commit(repo, "docs/guide.md", "words\n")
@@ -691,6 +691,33 @@ class TestReviewersFor:
     @pytest.mark.parametrize("path", ["tests/test_x.py", "docs/guide.md", "package-lock.json", "CHANGELOG.md"])
     def test_lines_outside_the_package_do_not_count(self, path):
         assert "architecture-review" not in self.reviewers((path, 1000, 0))
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "scripts/run.sh",
+            "jellyfin-plugin/Plugin.cs",
+            "pyproject.toml",
+            "requirements.txt",
+            "Dockerfile",
+            ".github/workflows/ci.yml",
+            "AGENTS.md",
+            "docs/AGENTS.md",
+            "CLAUDE.local.md",
+            ".claude/agents/x.md",
+            ".agents/skills/y/SKILL.md",
+        ],
+    )
+    def test_any_changed_file_that_is_not_prose_or_an_image_gets_a_code_review(self, path):
+        assert "code-review" in self.reviewers((path, 1, 0))
+
+    @pytest.mark.parametrize("path", ["docs/x.md", "README.md"])
+    def test_a_prose_file_gets_only_the_docs_review(self, path):
+        assert self.reviewers((path, 1, 0)) == ["docs-review"]
+
+    @pytest.mark.parametrize("path", ["a.png", "b.JPG", "c.jpeg", "d.gif", "e.webp", "f.ico"])
+    def test_an_image_alone_needs_no_review(self, path):
+        assert self.reviewers((path, 0, 0)) == []
 
     def test_the_order_is_code_safety_docs_architecture(self):
         result = self.reviewers(

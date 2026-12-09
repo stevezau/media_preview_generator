@@ -162,14 +162,27 @@ def area_of(path: str) -> str | None:
     return None if area in {"__init__", "__main__"} else area
 
 
+PROSE_NAMES = {"AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"}
+IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico")
+
+
+def needs_code_review(path: str) -> bool:
+    """True for every file except prose and images. Agent instructions (`.claude/`, `.agents/`, AGENTS.md) are behaviour."""
+    if path.lower().endswith(IMAGE_SUFFIXES):
+        return False
+    is_prose = path.endswith(".md") and path.rsplit("/", 1)[-1] not in PROSE_NAMES
+    return not is_prose or path.startswith((".claude/", ".agents/"))
+
+
 def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
     """The reviewers deliver-issue requires for a change.
 
-    changes = (repo-relative path, lines added, lines deleted).
+    changes = (repo-relative path, lines added, lines deleted). code-review covers every changed file except prose
+    (`.md` other than AGENTS.md, CLAUDE.md, CLAUDE.local.md, and nothing under `.claude/` or `.agents/`) and images.
     """
     paths = [path for path, _, _ in changes]
     needed = []
-    if any(path.endswith((".py", ".js")) for path in paths):
+    if any(needs_code_review(path) for path in paths):
         needed.append("code-review")
     if any(path.startswith(SAFETY_PATHS) for path in paths):
         needed.append("safety-review")

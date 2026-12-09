@@ -27,7 +27,8 @@ the previous stage's output.
    `.agents/skills/scoped-tests/SKILL.md`). When it passes, commit the work to the branch (Conventional Commit
    message), so reviewers see it in `git diff origin/dev...HEAD`.
 6. **Review.** In one message, dispatch in parallel the reviewers the diff needs, by the paths the stop gate
-   checks (`.claude/hooks/stop_gate.py`): `code-review` for any `.py` or `.js` change, `safety-review` for changes
+   checks (`.claude/hooks/stop_gate.py`): `code-review` for every changed file except prose
+   (`.md` outside `.claude/` and `.agents/`, and not AGENTS.md or CLAUDE.md) and images, `safety-review` for changes
    under `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`,
    `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py` or the
    Dockerfile (with `model: opus` when a trigger in its description applies), and `docs-review` when user text or docs

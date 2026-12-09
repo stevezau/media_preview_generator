@@ -141,7 +141,7 @@ class TestSelect:
         assert select(capsys, base, head, event_file(tmp_path, head_repo="fork/r"))["mode"] == "blocked-fork"
 
     def test_a_fork_that_needs_no_reviewers_is_a_review(self, repo, tmp_path, capsys):
-        base, head = commit_files(repo, **{"notes.txt": "words\n"})
+        base, head = commit_files(repo, **{"notes.md": "words\n"})
 
         result = select(capsys, base, head, event_file(tmp_path, head_repo="fork/r"))
 
