@@ -8,7 +8,9 @@ the required `ai-review (dev)` and `ai-review (main)` checks.
 
 Denied (exit 2, one line on stderr): `gh pr merge` (the words `gh`, `pr`, `merge` in order in one command, with
 global flags between them; text inside a quoted argument doesn't count); `gh api` on a path ending in /merge or
-/merges, or a GraphQL merge mutation; applying the `ai-review-override` label (any letter case); `git push` that
+/merges, a GraphQL merge mutation, or a label change through GraphQL (`addLabelsToLabelable` or `labelIds`, since
+label IDs hide the label's name); other `gh api` calls are allowed, and a label edit over REST is allowed unless it
+names the override label; applying the `ai-review-override` label (any letter case); `git push` that
 forces, mirrors, pushes all branches, names a protected branch (dev, main, master) as the destination, or names no
 branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch.
 
@@ -50,6 +52,7 @@ GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 SEPARATORS = re.compile(r"[;&|\n`()]+")
 GH_PR_MERGE = re.compile(r"\bgh\b.*?\bpr\b.*?\bmerge\b")
 GH_API_MERGE = re.compile(r"\bgh\b[^\n]*?\bapi\b[^\n]*?/merges?(?:/?(?![\w/.-]))")
+GH_GRAPHQL_LABEL = re.compile(r"\bgh\b.*?\bapi\b.*?(?:addLabelsToLabelable|labelIds)", re.DOTALL)
 GH_GRAPHQL_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?(?:mergePullRequest|enablePullRequestAutoMerge)", re.DOTALL)
 # `cd x && git push origin HEAD` pushes whatever branch x has, which can't be known here.
 DIRECTORY_CHANGE = re.compile(r"(?<![\w./-])(?:cd|pushd)\s")
@@ -187,6 +190,8 @@ def blocked(command: str, cwd: str) -> str | None:
     command = command.replace("\\\n", " ")
     if GH_API_MERGE.search(command) or GH_GRAPHQL_MERGE.search(command):
         return "a merge through gh api"
+    if GH_GRAPHQL_LABEL.search(command):
+        return "a label change through GraphQL"
     folded = command.casefold()
     if OVERRIDE_LABEL in folded and "label" in folded:
         return "the ai-review-override label"
