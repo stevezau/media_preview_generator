@@ -46,9 +46,10 @@ Each agent uses the cheapest model that does its job well.
 - Only one test run at a time on a machine.
 - A session can't finish while the Python it changed fails ruff or its scoped tests. The gate lets go after three
   tries so a check that can't be fixed never traps a session.
-- On GitHub, `@claude` can't finish a change until its reviewers have run: code-review for everything except prose and images, safety-review for
-  output, processing, server, GPU, job, publisher, webhook, auth, migration and Dockerfile changes, docs-review for
-  docs and user text, architecture-review for a change across more than one area or over 400 lines outside tests.
+- On GitHub, `@claude` can't finish a change until its reviewers have run: code-review for any file except `.md`
+  under `docs/` and README files, safety-review for output, processing, server, GPU, job, publisher, webhook, auth,
+  migration and Dockerfile changes, docs-review for docs and user text, architecture-review for a change across more
+  than one area or over 400 lines outside tests.
 - CI checks the workflows and tests the rules for any job that runs Claude (`tests/test_ai_workflow_policy.py`).
 
 ## On GitHub

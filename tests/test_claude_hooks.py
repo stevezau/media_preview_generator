@@ -702,22 +702,29 @@ class TestReviewersFor:
             "Dockerfile",
             ".github/workflows/ci.yml",
             "AGENTS.md",
-            "docs/AGENTS.md",
             "CLAUDE.local.md",
+            "AGENTS.override.md",
+            "GEMINI.md",
+            "CLAUDE-extra.md",
+            "CHANGELOG.md",
+            ".github/copilot-instructions.md",
             ".claude/agents/x.md",
             ".agents/skills/y/SKILL.md",
+            "a.png",
+            "docs/img/b.JPG",
+            "docs/notes.txt",
         ],
     )
-    def test_any_changed_file_that_is_not_prose_or_an_image_gets_a_code_review(self, path):
+    def test_any_changed_file_that_is_not_docs_markdown_or_a_readme_gets_a_code_review(self, path):
         assert "code-review" in self.reviewers((path, 1, 0))
 
-    @pytest.mark.parametrize("path", ["docs/x.md", "README.md"])
+    @pytest.mark.parametrize("path", ["docs/x.md", "docs/sub/y.MD", "README.md"])
     def test_a_prose_file_gets_only_the_docs_review(self, path):
         assert self.reviewers((path, 1, 0)) == ["docs-review"]
 
-    @pytest.mark.parametrize("path", ["a.png", "b.JPG", "c.jpeg", "d.gif", "e.webp", "f.ico"])
-    def test_an_image_alone_needs_no_review(self, path):
-        assert self.reviewers((path, 0, 0)) == []
+    @pytest.mark.parametrize("path", ["nodes/README.md", "emby-plugin/readme.MD", "docs/AGENTS.md"])
+    def test_a_readme_in_any_folder_and_docs_markdown_need_no_code_review(self, path):
+        assert "code-review" not in self.reviewers((path, 1, 0))
 
     def test_the_order_is_code_safety_docs_architecture(self):
         result = self.reviewers(
@@ -806,6 +813,7 @@ class TestNoMergeGuard:
             "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
             "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
             "gh issue edit 5 --add-label ai-review-override",
+            "gh pr edit 5 --add-label AI-Review-Override",
             "gh api repos/o/r/issues/5/labels -f 'labels[]=ai-review-override'",
             'git push origin "main"',
             'git push origin HEAD:"main"',
@@ -928,6 +936,9 @@ class TestNoMergeGuard:
         [
             ("mcp__github__issue_write", {"method": "update", "labels": ["bug", "ai-review-override"]}),
             ("mcp__github__update_pull_request", {"pullNumber": 5, "labels": ["ai-review-override"]}),
+            ("mcp__github__issue_write", {"labels": ["AI-Review-Override"]}),
+            ("mcp__plugin_github_github__issue_write", {"labels": ["ai-review-override"]}),
+            ("mcp__github__issue_write", {"nested": [{"add_labels": {"x": "AI-review-override"}}]}),
         ],
     )
     def test_a_github_mcp_call_applying_the_override_label_is_denied(self, project, tmp_path, tool, tool_input):
@@ -941,6 +952,34 @@ class TestNoMergeGuard:
 
         assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
 
+    @pytest.mark.parametrize(
+        "tool_input",
+        [
+            {"pullNumber": 5, "body": "Do not add the ai-review-override label yet."},
+            {"issue_number": 5, "body": "ai-review-override", "title": "ai-review-override"},
+        ],
+    )
+    def test_a_github_mcp_call_that_only_mentions_the_override_label_is_allowed(self, project, tmp_path, tool_input):
+        payload = {"tool_name": "mcp__github__update_pull_request", "tool_input": tool_input}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+
+    def test_a_github_merge_tool_under_another_server_prefix_is_denied(self, project, tmp_path):
+        payload = {"tool_name": "mcp__plugin_github_github__merge_pull_request", "tool_input": {"pullNumber": 5}}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 2
+
+    def test_a_github_tool_that_is_not_a_write_the_owner_reserves_is_allowed(self, project, tmp_path):
+        payload = {"tool_name": "mcp__github__create_pull_request", "tool_input": {"title": "x"}}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+
+    def test_settings_route_every_github_server_name_to_the_guard(self):
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+        matchers = [entry["matcher"] for entry in settings["hooks"]["PreToolUse"]]
+
+        assert "mcp__.*github.*" in matchers
+
     def test_settings_deny_the_github_mcp_write_tools_and_route_them_to_the_guard(self):
         settings = json.loads((REPO / ".claude" / "settings.json").read_text())
 
@@ -951,7 +990,7 @@ class TestNoMergeGuard:
             "mcp__github__create_or_update_file",
             "mcp__github__delete_file",
         } <= set(settings["permissions"]["deny"])
-        entries = [e for e in settings["hooks"]["PreToolUse"] if e["matcher"] == "mcp__github__.*"]
+        entries = [e for e in settings["hooks"]["PreToolUse"] if e["matcher"] == "mcp__.*github.*"]
         assert entries
         assert any("no_merge_guard.py" in h["command"] for e in entries for h in e["hooks"])
 

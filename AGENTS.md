@@ -112,13 +112,15 @@ Never paste raw command output or whole files into the main session. Agents neve
 never push to `dev` or `main`. The owner merges in the GitHub UI. "Merge" in chat means "ready for me to merge". Agents
 never touch a real media server or the user's library.
 
-Four things enforce this: the required checks `ai-review (dev)` and `ai-review (main)` (one per base branch, so
-retargeting a pull request needs a new review) run the reviewers a pull request needs, the stop gate
+Four things enforce this: the required checks `ai-review (dev)` and `ai-review (main)` (one per base branch; after
+changing a pull request's base, push a commit or close and reopen it so the new base's check runs) run the reviewers
+a pull request needs, the stop gate
 (`.claude/hooks/stop_gate.py`) asks for the same reviewers in a local session, a local hook
 (`.claude/hooks/main_edit_guard.py`, off with `MPG_REQUIRE_IMPLEMENTER=0` in `.claude/settings.local.json`) keeps the
 main session from editing product code, and a local guard (`.claude/hooks/no_merge_guard.py`) refuses a pull request
-merge, `gh api`, `gh pr review`, a force push, a push to `dev` or `main`, and applying `ai-review-override`. The two
-hooks are speed bumps, not boundaries; the GitHub ruleset and `ai-review` are the boundary.
+merge, `gh api`, `gh pr review`, a force push, a push to `dev` or `main`, and applying `ai-review-override`, and the
+GitHub MCP equivalents. The two
+hooks are speed bumps, not boundaries; the GitHub ruleset and the `ai-review` checks are the boundary.
 
 ## Where a new rule goes
 

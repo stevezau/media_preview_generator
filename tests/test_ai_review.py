@@ -141,7 +141,7 @@ class TestSelect:
         assert select(capsys, base, head, event_file(tmp_path, head_repo="fork/r"))["mode"] == "blocked-fork"
 
     def test_a_fork_that_needs_no_reviewers_is_a_review(self, repo, tmp_path, capsys):
-        base, head = commit_files(repo, **{"notes.md": "words\n"})
+        base, head = commit_files(repo, **{"nodes__README.md": "words\n"})
 
         result = select(capsys, base, head, event_file(tmp_path, head_repo="fork/r"))
 
@@ -179,6 +179,16 @@ class TestSelect:
             ".github/workflows/second.yml",
             "scripts/ai_review.py",
         ]
+
+    @pytest.mark.parametrize(
+        "path", ["AGENTS.md", "ARCHITECTURE.md", ".agents/skills/release/SKILL.md", ".agents/skills/x/y.md"]
+    )
+    def test_the_files_the_reviewers_follow_are_gate_files(self, path):
+        assert ai_review.is_gate_file(path)
+
+    def test_other_agents_and_docs_files_are_not_gate_files(self):
+        assert not ai_review.is_gate_file("docs/AGENTS.md")
+        assert not ai_review.is_gate_file(".agents/other.md")
 
 
 class TestAttributesComeFromTheBase:
@@ -422,6 +432,33 @@ class TestPrompt:
         assert "code.js" in patch
         assert "var a = 1;" in patch
         assert sorted((out / "files.txt").read_text().split()) == ["code.js", "pic.png", "sub/font.WOFF2"]
+
+    def patch_of(self, repo, tmp_path, files):
+        for name, content in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_bytes(content)
+        git(repo, "add", ".")
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "commit", "-qm", "change")
+        head = git(repo, "rev-parse", "HEAD")
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7"]
+            + ["--base-ref", "dev", "--out", str(out)]
+        )
+        ai_review.prompt(args)
+        return (out / "diff.patch").read_text(errors="replace")
+
+    @pytest.mark.parametrize("suffix", ai_review.BINARY_SUFFIXES)
+    def test_real_binary_content_is_excluded_for_every_listed_suffix(self, repo, tmp_path, suffix):
+        patch = self.patch_of(repo, tmp_path, {f"blob.{suffix}": b"\x00\x01RAWBYTES\x00"})
+
+        assert "RAWBYTES" not in patch
+
+    def test_a_text_file_with_a_binary_suffix_stays_in_the_patch(self, repo, tmp_path):
+        patch = self.patch_of(repo, tmp_path, {"tests/helper.PNG": b"def helper():\n    return 1\n"})
+
+        assert "def helper():" in patch
 
     def test_an_existing_output_directory_is_refused(self, repo, tmp_path):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})

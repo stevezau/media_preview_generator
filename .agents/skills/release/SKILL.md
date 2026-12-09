@@ -112,8 +112,9 @@ Open the release pull request, then stop and tell the owner its URL:
 gh pr create --base main --head dev --title "Release <TAG>" --body "<NOTES>"
 ```
 
-The owner merges it in the GitHub UI. It needs the `ai-review (main)` check, which runs architecture-review on release pull
-requests. Wait for the owner to say it is merged, then publish against the merged commit:
+The owner merges it in the GitHub UI. It needs the `ai-review (main)` check, which runs
+architecture-review on release pull requests. After changing a pull request's base, push a commit or close and reopen
+it so the new base's check runs. Wait for the owner to say it is merged, then publish against the merged commit:
 
 ```bash
 git fetch origin --quiet

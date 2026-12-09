@@ -35,14 +35,17 @@ OVERRIDE_LABEL = "ai-review-override"
 RELEASE_BASES = {"main", "master"}
 RELEASE_HEAD = "dev"
 # Changing any of these changes the gate itself, so the owner reads the change and overrides.
-GATE_FILES = {".claude/settings.json", "scripts/ai_review.py"}
-GATE_PREFIXES = (".github/workflows/", ".github/issue-bot/", ".claude/hooks/", ".claude/agents/", ".claude/rules/")
-# Real binaries stay out of the patch the reviewer reads; numstat still counts them.
+GATE_FILES = {".claude/settings.json", "scripts/ai_review.py", "AGENTS.md", "ARCHITECTURE.md"}
+GATE_PREFIXES = (
+    *(".github/workflows/", ".github/issue-bot/", ".claude/hooks/", ".claude/agents/", ".claude/rules/"),
+    ".agents/skills/",
+)
+# Real binaries stay out of the patch the reviewer reads; numstat still counts them. A file is left out only when
+# its suffix is listed here and git reports it as binary, so a text file named `x.PNG` stays in.
 BINARY_SUFFIXES = (
     *("png", "jpg", "jpeg", "gif", "webp", "ico", "bif", "woff", "woff2", "ttf", "otf"),
     *("zip", "gz", "tgz", "mp4", "mkv", "pdf"),
 )
-BINARY_EXCLUDES = tuple(f":(exclude,icase,glob)**/*.{suffix}" for suffix in BINARY_SUFFIXES)
 COMMENT_MARKER = "<!-- ai-review -->"
 COMMENT_LIMIT = 60_000
 SEVERITIES = ("high", "med", "low")
@@ -99,6 +102,16 @@ def diff(base: str, head: str, *options: str, paths: tuple[str, ...] = ()) -> st
     count of 0. `--attr-source` needs git 2.40; the runners and the Docker image have it.
     """
     return git(f"--attr-source={base}", "diff", *options, f"{base}...{head}", *(("--", *paths) if paths else ()))
+
+
+def binary_excludes(base: str, head: str) -> tuple[str, ...]:
+    """Pathspecs that leave out the files git calls binary (`-\\t-` in numstat) whose suffix is in BINARY_SUFFIXES."""
+    excludes = []
+    for record in diff(base, head, "--numstat", "-z", "--no-renames").split("\0"):
+        counts, _, path = record.lstrip("\n").rpartition("\t")
+        if counts == "-\t-" and path.lower().endswith(tuple(f".{suffix}" for suffix in BINARY_SUFFIXES)):
+            excludes.append(f":(exclude,literal){path}")
+    return tuple(excludes)
 
 
 def stop_gate():
@@ -211,7 +224,7 @@ def prompt(args: argparse.Namespace) -> int:
     out.mkdir()  # fails when it exists: the directory is fresh and ours
     preamble = PREAMBLE.format(pr=args.pr, base_ref=args.base_ref, base=args.base, head=args.head, out=args.out)
     write_new(out / "prompt.txt", preamble + body)
-    write_new(out / "diff.patch", diff(args.base, args.head, "--text", paths=BINARY_EXCLUDES))
+    write_new(out / "diff.patch", diff(args.base, args.head, "--text", paths=binary_excludes(args.base, args.head)))
     paths = [path for path, _, _ in changed_files(args.base, args.head)]
     write_new(out / "files.txt", "\n".join(paths) + "\n")
     write_new(out / "schema.json", json.dumps(SCHEMA))

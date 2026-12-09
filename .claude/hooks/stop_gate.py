@@ -162,23 +162,21 @@ def area_of(path: str) -> str | None:
     return None if area in {"__init__", "__main__"} else area
 
 
-PROSE_NAMES = {"AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"}
-IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico")
-
-
 def needs_code_review(path: str) -> bool:
-    """True for every file except prose and images. Agent instructions (`.claude/`, `.agents/`, AGENTS.md) are behaviour."""
-    if path.lower().endswith(IMAGE_SUFFIXES):
-        return False
-    is_prose = path.endswith(".md") and path.rsplit("/", 1)[-1] not in PROSE_NAMES
-    return not is_prose or path.startswith((".claude/", ".agents/"))
+    """True for every file except `.md` under docs/ and README files.
+
+    AGENTS.md, other agent instruction files (`.claude/`, `.agents/`) and images are behaviour or binary: they get one.
+    """
+    lower = path.lower()
+    is_prose = (lower.startswith("docs/") and lower.endswith(".md")) or lower.rsplit("/", 1)[-1] == "readme.md"
+    return not is_prose
 
 
 def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
     """The reviewers deliver-issue requires for a change.
 
-    changes = (repo-relative path, lines added, lines deleted). code-review covers every changed file except prose
-    (`.md` other than AGENTS.md, CLAUDE.md, CLAUDE.local.md, and nothing under `.claude/` or `.agents/`) and images.
+    changes = (repo-relative path, lines added, lines deleted). code-review covers every changed file except
+    `.md` under docs/ and README files.
     """
     paths = [path for path, _, _ in changes]
     needed = []
