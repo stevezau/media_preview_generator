@@ -7,6 +7,9 @@ device path × path kind × Vulkan/DV5 flags × keyframe skip, plus thread caps 
 
 NVIDIA's tonemap_cuda Dolby Vision Profile 5 path came later: its cells (first run, DV-safe retry, and the libplacebo
 retry after it fails) were added to the fixture without changing any older entry.
+
+Apple's Dolby Vision Profile 5 cells (``APPLE|...|vulkan=True|...``) changed on purpose: they now decode with
+VideoToolbox instead of in software, as NVIDIA's libplacebo path does.
 """
 
 from __future__ import annotations
@@ -202,6 +205,17 @@ def test_libplacebo_retry_after_tonemap_cuda_is_the_libplacebo_first_run(device:
         retry["args"][:vf_at] + retry["args"][vf_at + 1 :] == first_run["args"][:vf_at] + first_run["args"][vf_at + 1 :]
     )
     assert retry["vk_driver_files"] == first_run["vk_driver_files"] == "/icd.json"
+
+
+@pytest.mark.parametrize("use_skip", [False, True])
+def test_apple_dv5_libplacebo_decodes_with_videotoolbox_to_system_memory(use_skip: bool) -> None:
+    """VideoToolbox frames reach hwupload from system memory, so no ``-hwaccel_output_format`` is passed."""
+    args = _argv(_case("APPLE", None, DV5_PATH_LIBPLACEBO, init_vulkan=True, use_skip=use_skip))["args"]
+    assert args[args.index("-hwaccel") + 1] == "videotoolbox"
+    assert args.index("-hwaccel") < args.index("-i")
+    assert "-hwaccel_output_format" not in args
+    assert args[args.index("-threads:v") + 1] == "1"
+    assert "-skip_frame:v" not in args
 
 
 def write_golden_file() -> None:
