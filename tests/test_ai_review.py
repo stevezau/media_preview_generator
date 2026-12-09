@@ -511,6 +511,48 @@ class TestPrompt:
         with pytest.raises(FileExistsError):
             ai_review.prompt(args)
 
+    def prompt_args(self, repo, out):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+        return ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7", "--out", str(out)]
+        )
+
+    def test_a_private_directory_holding_only_the_placeholder_is_accepted(self, repo, tmp_path):
+        out = tmp_path / "out"
+        out.mkdir(mode=0o700)
+        (out / "code-review.2.json").write_text("{}")
+
+        assert ai_review.prompt(self.prompt_args(repo, out)) == 0
+
+        assert (out / "prompt.txt").is_file()
+        assert (out / "code-review.2.json").read_text() == "{}"
+
+    @pytest.mark.parametrize("extra", ["prompt.txt", "notes.txt", "code-review.x.json"])
+    def test_a_private_directory_holding_anything_else_is_refused(self, repo, tmp_path, extra):
+        out = tmp_path / "out"
+        out.mkdir(mode=0o700)
+        (out / extra).write_text("x")
+
+        with pytest.raises(FileExistsError):
+            ai_review.prompt(self.prompt_args(repo, out))
+
+    def test_a_placeholder_that_is_a_symlink_is_refused(self, repo, tmp_path):
+        out = tmp_path / "out"
+        out.mkdir(mode=0o700)
+        (out / "code-review.2.json").symlink_to(tmp_path)
+
+        with pytest.raises(FileExistsError):
+            ai_review.prompt(self.prompt_args(repo, out))
+
+    def test_a_symlink_in_place_of_the_directory_is_refused(self, repo, tmp_path):
+        real = tmp_path / "real"
+        real.mkdir(mode=0o700)
+        out = tmp_path / "out"
+        out.symlink_to(real)
+
+        with pytest.raises(FileExistsError):
+            ai_review.prompt(self.prompt_args(repo, out))
+
     def test_a_write_refuses_an_existing_file_and_a_symlink(self, tmp_path):
         target = tmp_path / "victim"
         target.write_text("keep\n")
@@ -571,7 +613,7 @@ class TestPrompt:
 GOOD = {"severity": "med", "file": "a.py", "line": 3, "summary": "twice"}
 
 
-def write_result(directory: Path, reviewer: str, **overrides) -> None:
+def write_result(directory: Path, reviewer: str, attempt: int = 1, **overrides) -> None:
     result = {
         "is_error": False,
         "num_turns": 7,
@@ -581,7 +623,7 @@ def write_result(directory: Path, reviewer: str, **overrides) -> None:
     }
     result.update(overrides)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{reviewer}.json").write_text(json.dumps(result))
+    (directory / f"{reviewer}.{attempt}.json").write_text(json.dumps(result))
 
 
 class TestAggregate:
@@ -622,6 +664,58 @@ class TestAggregate:
 
         assert code == 0
         assert "no valid result" not in (tmp_path / "comment.md").read_text()
+
+    def test_a_newer_attempt_replaces_the_older_one_for_the_same_reviewer(self, tmp_path, capsys):
+        write_result(
+            tmp_path / "results", "docs-review", 1, structured_output={"findings": [{**GOOD, "severity": "high"}]}
+        )
+        write_result(tmp_path / "results", "docs-review", 2)
+
+        code, _ = self.run(tmp_path, capsys, reviewers=("docs-review",))
+
+        assert code == 0
+        assert "high-severity" not in (tmp_path / "summary.md").read_text()
+
+    def test_a_rerun_that_left_only_the_placeholder_does_not_inherit_the_older_pass(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "code-review", 1)
+        (tmp_path / "results" / "code-review.2.json").write_text("{}")
+
+        code, _ = self.run(tmp_path, capsys)
+
+        assert code == 1
+        assert "code-review: no valid result" in (tmp_path / "summary.md").read_text()
+
+    def test_the_newest_attempt_counts_even_when_it_is_the_worse_one(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "docs-review", 9)
+        write_result(
+            tmp_path / "results", "docs-review", 10, structured_output={"findings": [{**GOOD, "severity": "high"}]}
+        )
+
+        code, _ = self.run(tmp_path, capsys, reviewers=("docs-review",))
+
+        assert code == 1
+
+    def test_each_reviewer_uses_its_own_newest_file(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "code-review", 1)
+        write_result(tmp_path / "results", "docs-review", 2)
+
+        code, _ = self.run(tmp_path, capsys, reviewers=("code-review", "docs-review"))
+
+        assert code == 0
+        summary = (tmp_path / "summary.md").read_text()
+        assert "| code-review |" in summary and "| docs-review |" in summary
+
+    @pytest.mark.parametrize(
+        "name", ["code-review.json", "code-review.x.json", "code-review.-1.json", "code-review.1.2.json"]
+    )
+    def test_a_file_name_without_a_numeric_attempt_is_ignored(self, tmp_path, capsys, name):
+        write_result(tmp_path / "results", "code-review", 1)
+        (tmp_path / "results" / "code-review.1.json").rename(tmp_path / "results" / name)
+
+        code, _ = self.run(tmp_path, capsys)
+
+        assert code == 1
+        assert "no valid result" in (tmp_path / "summary.md").read_text()
 
     def test_only_med_and_low_findings_pass_and_are_listed(self, tmp_path, capsys):
         findings = [GOOD, {**GOOD, "severity": "low", "line": None, "summary": "note <b>@owner [x](u) & `c`\nnext"}]
@@ -748,7 +842,7 @@ class TestAggregate:
     def test_an_unreadable_result_fails(self, tmp_path, capsys):
         folder = tmp_path / "results"
         folder.mkdir(parents=True)
-        (folder / "code-review.json").write_text("{not json")
+        (folder / "code-review.1.json").write_text("{not json")
 
         assert self.run(tmp_path, capsys)[0] == 1
 
@@ -820,7 +914,7 @@ class TestWorkflow:
             if "ai_review.py" in step.get("run", "")
         ]
 
-        assert len(calls) == 5
+        assert len(calls) == 6
         assert all(call.count("ai_review.py") == call.count(GATE_SCRIPT) for call in calls)
 
     @pytest.mark.parametrize(("job", "step_id"), [("select", "select"), ("review", "prompt")])
@@ -876,7 +970,7 @@ class TestWorkflow:
                 assert ".ai-review" not in run
         runs = " ".join(step.get("run", "") for step in steps_of("review"))
         assert '--out "$RUNNER_TEMP/ai-review"' in runs
-        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.json"' in runs
+        assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"' in runs
 
     def test_the_model_runs_in_the_head_checkout_with_the_working_files_outside_it(self):
         step = next(step for step in steps_of("review") if "CLAUDE_CODE_OAUTH_TOKEN" in step.get("env", {}))
@@ -884,12 +978,77 @@ class TestWorkflow:
         assert step["working-directory"] == "pr"
         assert '--add-dir "$RUNNER_TEMP/ai-review"' in step["run"]
         upload = steps_of("review")[-1]["with"]["path"]
-        assert upload == "${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.json"
+        assert upload == "${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.${{ github.run_attempt }}.json"
+        assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
+        assert "[0-9]" in step["run"]
+
+    def test_artifact_names_carry_the_attempt_and_the_comment_is_fetched_by_exact_name(self):
+        upload = steps_of("review")[-1]["with"]
+        assert upload["name"] == "ai-review-${{ matrix.reviewer }}-${{ github.run_attempt }}"
+        comment_upload = next(s for s in steps_of("ai-review") if "upload-artifact" in s.get("uses", ""))
+        assert comment_upload["with"]["name"] == "comment-${{ github.run_attempt }}"
+        assert comment_upload["with"]["path"] == "${{ runner.temp }}/ai-review/comment.${{ github.run_attempt }}.md"
+        results = next(s for s in steps_of("ai-review") if "download-artifact" in s.get("uses", ""))
+        assert results["with"]["pattern"] == "ai-review-*"
+        fetch = next(s for s in steps_of("comment") if "download-artifact" in s.get("uses", ""))
+        # A re-run of the comment job alone has no artifact of its own attempt, so it takes every attempt's.
+        assert fetch["with"]["pattern"] == "comment-*"
+        assert fetch["with"]["merge-multiple"] is True
+        assert "name" not in fetch["with"]
+        post = next(s for s in steps_of("comment") if "newest-comment" in s.get("run", ""))
+        assert GATE_SCRIPT in post["run"]
+
+    def test_the_aggregate_names_the_comment_file_by_attempt(self):
+        step = next(s for s in steps_of("ai-review") if s.get("id") == "aggregate")
+
+        assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
+        assert '--comment "$RUNNER_TEMP/ai-review/comment.$ATTEMPT.md"' in step["run"]
+        assert "[0-9]" in step["run"]
+
+    def test_the_placeholder_is_written_before_the_checkout_and_the_upload_always_runs(self):
+        steps = steps_of("review")
+        placeholder = next(i for i, s in enumerate(steps) if "{}" in s.get("run", ""))
+        first_checkout = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("actions/checkout@"))
+        run = steps[placeholder]["run"]
+
+        assert placeholder < first_checkout
+        assert "mkdir -m 700" in run
+        assert '"$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"' in run
+        assert steps[placeholder]["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
+        assert steps[placeholder].get("if") is None
+        assert steps[-1]["if"] == "always()"
+        assert "upload-artifact" in steps[-1]["uses"]
 
     def test_the_aggregate_download_puts_every_result_in_one_folder(self):
         # Without merge-multiple the layout depends on the artifact count: one artifact is not put in a subfolder.
         download = next(s for s in steps_of("ai-review") if "download-artifact" in s.get("uses", ""))
         assert download["with"]["merge-multiple"] is True
+
+
+class TestNewestComment:
+    def run(self, tmp_path, capsys):
+        args = ai_review.parser().parse_args(["newest-comment", "--dir", str(tmp_path)])
+        code = ai_review.newest_comment_step(args)
+        return code, capsys.readouterr().out.strip()
+
+    def test_the_highest_attempt_wins_by_number_not_by_text(self, tmp_path, capsys):
+        for attempt in (1, 2, 10):
+            (tmp_path / f"comment.{attempt}.md").write_text("x")
+
+        assert self.run(tmp_path, capsys) == (0, str(tmp_path / "comment.10.md"))
+
+    @pytest.mark.parametrize("name", ["comment.md", "comment.x.md", "comment.-1.md", "comment.1.2.md", "other.9.md"])
+    def test_other_names_are_ignored(self, tmp_path, capsys, name):
+        (tmp_path / name).write_text("x")
+        (tmp_path / "comment.3.md").write_text("x")
+
+        assert self.run(tmp_path, capsys) == (0, str(tmp_path / "comment.3.md"))
+
+    def test_no_comment_file_fails(self, tmp_path, capsys):
+        assert self.run(tmp_path, capsys) == (1, "")
+
+    def test_a_missing_folder_fails(self, tmp_path, capsys):
+        assert self.run(tmp_path / "none", capsys) == (1, "")
 
 
 class TestGateFromACopy:

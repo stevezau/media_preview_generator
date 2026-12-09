@@ -20,8 +20,16 @@ RUFF = shutil.which("ruff", path=os.pathsep.join([BIN_DIR, os.environ.get("PATH"
 needs_ruff = pytest.mark.skipif(RUFF is None, reason="ruff is not installed")
 
 
+SWITCHES = ("MPG_REQUIRE_IMPLEMENTER", "MPG_REQUIRE_REVIEWERS")
+
+
+def clean_env() -> dict[str, str]:
+    """os.environ without the switches settings.json exports to every session; a test sets only what it asks for."""
+    return {k: v for k, v in os.environ.items() if k not in SWITCHES}
+
+
 def run_hook(name: str, payload: dict, project: Path, tmp: Path, **env_extra: str) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "MPG_STOP_GATE")) and k != "PYTHONPATH"}
+    env = {k: v for k, v in clean_env().items() if not k.startswith(("PYTEST_", "MPG_STOP_GATE")) and k != "PYTHONPATH"}
     env["PATH"] = os.pathsep.join([BIN_DIR, env.get("PATH", "")])
     env["CLAUDE_PROJECT_DIR"] = str(project)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -821,6 +829,18 @@ class TestNoMergeGuard:
             "gh issue edit 5 --add-label ai-review-override",
             "gh pr edit 5 --add-label AI-Review-Override",
             "gh api repos/o/r/issues/5/labels -f 'labels[]=ai-review-override'",
+            "gh api -X PUT repos/o/r/rulesets/123 -f enforcement=disabled",
+            "gh api -X DELETE repos/o/r/rulesets/123",
+            "gh api -X DELETE repos/o/r/branches/dev/protection",
+            "gh api -X PATCH repos/o/r -F allow_auto_merge=true",
+            "gh api -X PUT repos/o/r/actions/secrets/X -f encrypted_value=1",
+            "gh api -X PUT repos/o/r/actions/permissions/workflow -f default_workflow_permissions=write",
+            "gh api -X PUT repos/o/r/pulls/5/mer''ge",
+            "gh api graphql -F query=@m.graphql",
+            "gh api -X POST repos/o/r/issues/5/labels --input l.json",
+            "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=ai-review-''over''ride'",
+            "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=AI-Review-Override'",
+            'gh api graphql -f query=\'mutation{addLabelsToLabelable(input:{labelableId:"x",labelIds:["y"]}){clientMutationId}}\'',
             'git push origin "main"',
             'git push origin HEAD:"main"',
             "git -C /tmp/x push origin main",
@@ -868,6 +888,12 @@ class TestNoMergeGuard:
             "grep ai-review-override notes.txt",
             "gh pr view 5 --json mergeable",
             "gh api repos/o/r/pulls/5",
+            "gh api repos/o/r/actions/runs/1/logs",
+            "gh api repos/o/r/rulesets",
+            "gh api repos/o/r",
+            "gh api -X POST repos/o/r/issues/5/comments -f body=hi",
+            "gh api -X PATCH repos/o/r/pulls/5 -F body=@b.md",
+            "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=bug'",
             "gh api repos/o/r/merge-queue",
             "gh pr view 5",
             "gh pr create --draft",
@@ -1026,7 +1052,8 @@ class TestNoMergeGuard:
 
         commands = [h["command"] for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
         assert any("no_merge_guard.py" in command for command in commands)
-        assert {"Bash(gh pr merge *)", "Bash(gh pr review *)", "Bash(gh api *)"} <= set(settings["permissions"]["deny"])
+        assert {"Bash(gh pr merge *)", "Bash(gh pr review *)"} <= set(settings["permissions"]["deny"])
+        assert "Bash(gh api *)" not in settings["permissions"]["deny"]
 
 
 class TestMainEditGuard:
@@ -1167,7 +1194,7 @@ class TestPytestSerialize:
     PAYLOAD = json.dumps({"tool_name": "Bash", "tool_input": {"command": "pytest tests/test_x.py"}})
 
     def _hook(self, project: Path) -> str:
-        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project), "PYTHONDONTWRITEBYTECODE": "1"}
+        env = {**clean_env(), "CLAUDE_PROJECT_DIR": str(project), "PYTHONDONTWRITEBYTECODE": "1"}
         done = subprocess.run(
             ["bash", str(HOOKS / "pytest-serialize.sh")],
             input=self.PAYLOAD,
