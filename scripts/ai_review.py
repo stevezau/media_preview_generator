@@ -243,15 +243,23 @@ def load_result(path: Path) -> dict | None:
 ESCAPED = "\\`[]!#|<>@*_~&"
 
 
+TOKEN_SHAPES = re.compile(r"sk-ant-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}")
+
+
+def flatten(value: object, limit: int) -> str:
+    """Result-file text as one line cut to `limit`, with anything shaped like a token replaced by `[redacted]`."""
+    return " ".join(TOKEN_SHAPES.sub("[redacted]", str(value)).split())[:limit]
+
+
 def esc(value: object, limit: int = 600) -> str:
     """Text from a result file for a comment: one line, every Markdown and mention character backslash-escaped."""
-    flat = " ".join(str(value).split())[:limit]
+    flat = flatten(value, limit)
     return "".join(f"\\{char}" if char in ESCAPED else char for char in flat)
 
 
 def code(value: object, limit: int = 600) -> str:
     """Text from a result file as an inline code span, so a URL, a mention or a reference doesn't render."""
-    flat = " ".join(str(value).split())[:limit].replace("`", "'")
+    flat = flatten(value, limit).replace("`", "'")
     return f"`{flat}`"
 
 

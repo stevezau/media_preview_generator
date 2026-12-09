@@ -595,6 +595,33 @@ class TestAggregate:
         assert "`a|b#c.py:3`" in summary
 
     @pytest.mark.parametrize(
+        "token",
+        [
+            "sk-ant-oat01-abc_DEF-123",
+            "ghp_" + "a" * 36,
+            "gho_" + "b" * 25,
+            "ghu_" + "c" * 25,
+            "ghs_" + "d" * 25,
+            "ghr_" + "e" * 25,
+            "github_pat_" + "F1_" * 10,
+        ],
+    )
+    def test_a_token_in_a_finding_is_redacted_from_the_comment_and_summary(self, tmp_path, capsys, token):
+        write_result(
+            tmp_path / "results",
+            "code-review",
+            structured_output={"findings": [{**GOOD, "file": f"{token}.py", "summary": f"leaks {token} here"}]},
+        )
+
+        self.run(tmp_path, capsys)
+
+        for name in ("comment.md", "summary.md"):
+            text = (tmp_path / name).read_text()
+            assert token not in text
+            assert token[:12] not in text
+        assert "[redacted]" in (tmp_path / "comment.md").read_text()
+
+    @pytest.mark.parametrize(
         "bad",
         [
             {"is_error": True},
