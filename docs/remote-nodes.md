@@ -53,6 +53,9 @@ One container on the Plex machine can be both.
 5. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
    name.
 
+On a Mac with Apple silicon, install the worker node natively instead of in Docker to use the GPU. See the
+[macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md).
+
 Update every worker node to the same tag whenever you update the app. Until then it says **Update needed** and gets
 no work.
 
