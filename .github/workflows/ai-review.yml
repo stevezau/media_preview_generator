@@ -34,8 +34,8 @@ name: AI review
 #   label, say) runs the review again and fails closed; add the override label again. The workflow compares the
 #   label's sender with `github.repository_owner`, so the override works for user-owned repositories only.
 # - The gate-files rule: a pull request that changes anything under .github/workflows/ or .github/issue-bot/,
-#   .claude/hooks/, .claude/agents/, .claude/settings.json or scripts/ai_review.py fails until the owner reads those
-#   files and overrides.
+#   .claude/hooks/, .claude/agents/, .claude/rules/, .claude/settings.json or scripts/ai_review.py fails until the
+#   owner reads those files and overrides.
 # - A cancelled run reports "cancelled", which is not a pass.
 #
 # Known limit: under `pull_request`, GitHub runs the pull request's own copy of this workflow file, for a same-repo

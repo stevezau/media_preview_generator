@@ -36,7 +36,7 @@ RELEASE_BASES = {"main", "master"}
 RELEASE_HEAD = "dev"
 # Changing any of these changes the gate itself, so the owner reads the change and overrides.
 GATE_FILES = {".claude/settings.json", "scripts/ai_review.py"}
-GATE_PREFIXES = (".github/workflows/", ".github/issue-bot/", ".claude/hooks/", ".claude/agents/")
+GATE_PREFIXES = (".github/workflows/", ".github/issue-bot/", ".claude/hooks/", ".claude/agents/", ".claude/rules/")
 COMMENT_MARKER = "<!-- ai-review -->"
 COMMENT_LIMIT = 60_000
 SEVERITIES = ("high", "med", "low")
