@@ -11,7 +11,7 @@ Hooks in `.claude/settings.json` may block you:
 - An Edit or Write of product code (`media_preview_generator/`, `tests/`, `nodes/`, the plugins) from the main
   session: the implementer writes it. It applies on GitHub too (`@claude` runs load the same settings) and exempts
   `.md` files. `{"env": {"MPG_REQUIRE_IMPLEMENTER": "0"}}` in the same local file turns it off locally.
-- A pull request merge, a merge or a label change through `gh api`, `gh pr review`, a force push, a push to `dev`, `main` or `master`, or
+- A pull request merge, a merge, a label change, or a ruleset, settings or secret change through `gh api`, `gh pr review`, a force push, a push to `dev`, `main` or `master`, or
   applying the `ai-review-override` label. The owner merges in the GitHub UI. This is a speed bump, not a boundary.
 
 After each edit to a Python file, ruff formats and lints it. Unused imports are left until the stop gate.

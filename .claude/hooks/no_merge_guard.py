@@ -9,7 +9,12 @@ the required `ai-review (dev)` and `ai-review (main)` checks.
 Denied (exit 2, one line on stderr): `gh pr merge` (the words `gh`, `pr`, `merge` in order in one command, with
 global flags between them; text inside a quoted argument doesn't count); `gh api` on a path ending in /merge or
 /merges, a GraphQL merge mutation, or a label change through GraphQL (`addLabelsToLabelable` or `labelIds`, since
-label IDs hide the label's name); other `gh api` calls are allowed, and a label edit over REST is allowed unless it
+label IDs hide the label's name); a `gh api graphql` query read from a file, or `--input` on a /labels path (the
+guard can't read the payload); a write (an explicit non-GET method, or `-f`, `-F`, `--field`, `--raw-field` or
+`--input`) to an admin path (rulesets, rules, branch protection, Actions secrets, variables and permissions,
+environments, bypass requests, collaborators, hooks, keys, transfer, a workflow rerun, `.github`, `.claude` or
+`.agents` contents, or the bare repo path that holds the repo settings). Quotes are stripped before these checks, so
+`mer''ge` is still a merge. Other `gh api` calls are allowed, and a label edit over REST is allowed unless it
 names the override label; applying the `ai-review-override` label (any letter case); `git push` that
 forces, mirrors, pushes all branches, names a protected branch (dev, main, master) as the destination, or names no
 branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch.
@@ -53,6 +58,16 @@ SEPARATORS = re.compile(r"[;&|\n`()]+")
 GH_PR_MERGE = re.compile(r"\bgh\b.*?\bpr\b.*?\bmerge\b")
 GH_API_MERGE = re.compile(r"\bgh\b[^\n]*?\bapi\b[^\n]*?/merges?(?:/?(?![\w/.-]))")
 GH_GRAPHQL_LABEL = re.compile(r"\bgh\b.*?\bapi\b.*?(?:addLabelsToLabelable|labelIds)", re.DOTALL)
+GH_API = re.compile(r"\bgh\b[^\n]*?\bapi\b")
+GH_GRAPHQL_FILE = re.compile(r"\bapi\b\s+graphql\b.*?(?:=@|--input)", re.DOTALL)
+GH_API_LABELS_INPUT = re.compile(r"/labels\b.*?--input|--input.*?/labels\b", re.DOTALL)
+GH_API_WRITE = re.compile(r"(?:^|\s)(?:(?:-X|--method)[\s=]*(?!GET\b)[A-Za-z]|-[fF]|--field|--raw-field|--input)", re.I)
+GH_API_ADMIN_PATH = re.compile(
+    r"/(?:rulesets|rules/|branches/[^/\s]+/protection|actions/(?:secrets|variables|permissions)|environments"
+    r"|bypass-requests|collaborators|hooks|keys|transfer|actions/runs/\d+/rerun|contents/\.(?:github|claude|agents))"
+    r"(?![\w-])|\brepos/[^/\s]+/[^/\s]+(?=\s|$)",
+    re.I,
+)
 GH_GRAPHQL_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?(?:mergePullRequest|enablePullRequestAutoMerge)", re.DOTALL)
 # `cd x && git push origin HEAD` pushes whatever branch x has, which can't be known here.
 DIRECTORY_CHANGE = re.compile(r"(?<![\w./-])(?:cd|pushd)\s")
@@ -185,14 +200,26 @@ def command_problem(command: str, cwd: str, depth: int = 0, moved: bool = False)
     return None
 
 
+def gh_api_problem(text: str) -> str | None:
+    """What a `gh api` call does that the owner reserves, or None. `text` has its quotes stripped."""
+    if not GH_API.search(text):
+        return None
+    if GH_API_MERGE.search(text) or GH_GRAPHQL_MERGE.search(text) or GH_GRAPHQL_LABEL.search(text):
+        return "a merge or label change through gh api"
+    if GH_GRAPHQL_FILE.search(text) or GH_API_LABELS_INPUT.search(text):
+        return "a gh api payload the guard can't read"
+    if GH_API_WRITE.search(text) and GH_API_ADMIN_PATH.search(text):
+        return "a ruleset, settings, secret or workflow change through gh api"
+    return None
+
+
 def blocked(command: str, cwd: str) -> str | None:
     """What this command would do that the owner reserves, or None."""
     command = command.replace("\\\n", " ")
-    if GH_API_MERGE.search(command) or GH_GRAPHQL_MERGE.search(command):
-        return "a merge through gh api"
-    if GH_GRAPHQL_LABEL.search(command):
-        return "a label change through GraphQL"
-    folded = command.casefold()
+    text = QUOTES.sub("", command)
+    if problem := gh_api_problem(text):
+        return problem
+    folded = text.casefold()
     if OVERRIDE_LABEL in folded and "label" in folded:
         return "the ai-review-override label"
     return command_problem(command, cwd)
