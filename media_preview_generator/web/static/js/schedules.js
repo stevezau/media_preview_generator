@@ -150,7 +150,7 @@ function updateQuickRunTile() {
     tile.disabled = !next;
     tile.dataset.scheduleId = next ? next.id : '';
     document.getElementById('quickRunNextTitle').textContent = next ? 'Run ' + next.name + ' now' : 'No schedules';
-    document.getElementById('quickRunNextSub').textContent = next ? 'Next schedule' : 'Nothing to run';
+    document.getElementById('quickRunNextSub').textContent = next ? 'Next schedule' : 'Nothing scheduled';
     tile.setAttribute('aria-label', next ? 'Run schedule ' + next.name + ' now' : 'No schedule to run');
 }
 
