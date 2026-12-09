@@ -77,8 +77,8 @@ from .filter_chain import (
     build_hdr10_zscale_chain,
 )
 from .hdr_detection import (
-    dynamic_range,
     is_dolby_vision,
+    track_dynamic_range,
 )
 from .retry_cascade import (
     classify_cpu_fallback_reason,
@@ -2224,7 +2224,7 @@ def generate_images(
     if media_info.video_tracks:
         hdr_fmt = media_info.video_tracks[0].hdr_format
         transfer = media_info.video_tracks[0].transfer_characteristics
-        range_kind = dynamic_range(hdr_fmt, getattr(media_info.video_tracks[0], "hdr_format_profile", None), transfer)
+        range_kind = track_dynamic_range(media_info.video_tracks[0])
         if range_kind == "dv_profile5":
             # Dolby Vision Profile 5 (no HDR10 base layer).
             # Only an RPU-aware tone mapper can handle these — there

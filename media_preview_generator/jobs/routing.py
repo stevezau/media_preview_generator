@@ -27,7 +27,7 @@ from typing import Any
 from loguru import logger
 
 from ..processing.generator import read_media_info
-from ..processing.hdr_detection import dynamic_range
+from ..processing.hdr_detection import track_dynamic_range
 
 NEEDS = "needs"
 PREFERS = "prefers"
@@ -83,11 +83,7 @@ def dolby_vision_reason(media_info: Any) -> str | None:
     curve is SDR.
     """
     track = _video_track(media_info)
-    if (
-        track is not None
-        and dynamic_range(track.hdr_format, getattr(track, "hdr_format_profile", None), track.transfer_characteristics)
-        == "dv_profile5"
-    ):
+    if track is not None and track_dynamic_range(track) == "dv_profile5":
         return "Dolby Vision Profile 5"
     return None
 
@@ -99,11 +95,7 @@ def hdr_reason(media_info: Any) -> str | None:
     maps them in software: correct, a few times slower than SDR. Profile 5 is :func:`dolby_vision_reason`'s.
     """
     track = _video_track(media_info)
-    if (
-        track is not None
-        and dynamic_range(track.hdr_format, getattr(track, "hdr_format_profile", None), track.transfer_characteristics)
-        == "hdr"
-    ):
+    if track is not None and track_dynamic_range(track) == "hdr":
         return "HDR"
     return None
 

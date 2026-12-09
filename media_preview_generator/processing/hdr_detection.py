@@ -66,7 +66,7 @@ def is_dolby_vision(hdr_format: str | None) -> bool:
 _SDR_TRANSFERS = frozenset({"bt.709", "bt.601", "bt.470 system m", "bt.470 system b/g", "smpte 240m", "srgb/sycc"})
 # Dolby Vision profile tags (MediaInfo's HDR_Format_Profile, e.g. "dvhe.05 / ") whose base layer isn't viewable:
 # Profile 5, and AV1 10 (10.0 can't be told from 10.2).
-_NO_BASE_LAYER_TAG = re.compile(r"^(?:(?:dvhe|dvh1|dvav|dva1)\.05|dav1\.10)$")
+_NO_BASE_LAYER_TAG = re.compile(r"^(?:(?:dvhe|dvh1|dvav|dva1)\.05|dav1\.10)(?:\.\d+)?$")
 
 DynamicRange = Literal["sdr", "hdr", "dv_profile5"]
 
@@ -116,6 +116,15 @@ def dynamic_range(
     if hdr_format and hdr_format != "None":
         return "hdr"
     return "sdr"
+
+
+def track_dynamic_range(track: object) -> DynamicRange:
+    """:func:`dynamic_range` of a MediaInfo video track, reading its fields in one place."""
+    return dynamic_range(
+        getattr(track, "hdr_format", None),
+        getattr(track, "hdr_format_profile", None),
+        getattr(track, "transfer_characteristics", None),
+    )
 
 
 def detect_dolby_vision_rpu_error(stderr_lines: list[str]) -> bool:

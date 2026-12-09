@@ -40,7 +40,7 @@ from .ffmpeg_runner import (
 )
 from .filter_chain import build_hdr10_zscale_chain
 from .generator import CancellationError, read_media_info
-from .hdr_detection import dynamic_range
+from .hdr_detection import track_dynamic_range
 
 if TYPE_CHECKING:
     from ..servers.plex_chapters import ChapterTarget
@@ -656,7 +656,7 @@ def extract_chapter_frame(
         raise UnsupportedChapterFormatError("No video stream for chapter thumbnails")
     track = media_info.video_tracks[0]
     transfer = track.transfer_characteristics
-    kind = dynamic_range(track.hdr_format, getattr(track, "hdr_format_profile", None), transfer)
+    kind = track_dynamic_range(track)
     if kind == "dv_profile5":
         raise UnsupportedChapterFormatError(
             "Chapter thumbnails do not yet support Dolby Vision without an HDR10/HLG base layer; previews are preserved."

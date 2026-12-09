@@ -1661,6 +1661,9 @@ class TestDynamicRange:
             # Either signal missing or disagreeing keeps the Profile 5 path.
             pytest.param("Dolby Vision", "dvhe.05", "BT.709", "dv_profile5", id="p5-tag-bt709"),
             pytest.param("Dolby Vision", "dvh1.05", "BT.709", "dv_profile5", id="p5-dvh1-bt709"),
+            pytest.param("Dolby Vision", "dvhe.05.06", "BT.709", "dv_profile5", id="p5-tag-with-level"),
+            pytest.param("Dolby Vision", "dav1.10.09", "BT.709", "dv_profile5", id="av1-10-tag-with-level"),
+            pytest.param("Dolby Vision", "dvhe.08.06", "BT.709", "sdr", id="p8-tag-with-level"),
             pytest.param("Dolby Vision", None, "BT.709", "dv_profile5", id="no-profile-bt709"),
             pytest.param("Dolby Vision", "", "BT.709", "dv_profile5", id="empty-profile-bt709"),
             pytest.param("Dolby Vision", " / ", "BT.709", "dv_profile5", id="blank-profile-bt709"),
