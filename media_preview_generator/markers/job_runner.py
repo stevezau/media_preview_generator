@@ -533,9 +533,20 @@ def _seal_files(jm, job_id: str, job, cfg: dict) -> dict:
 
 
 def wait_for_retry_time(
-    job_id: str, cfg: dict, cancel_check: Callable[[], bool], *, progress_job_id: str | None = None
+    job_id: str,
+    cfg: dict,
+    cancel_check: Callable[[], bool],
+    *,
+    mirror: Callable[..., None] | None = None,
 ) -> bool:
     """Hold a retry, a verify or a webhook's job until it is due. Runs before the gate, so waiting costs no slot.
+
+    Args:
+        job_id: The job that waits.
+        cfg: The job's config; ``retry_not_before`` says when it is due.
+        cancel_check: Returns True once the wait should stop.
+        mirror: Called with every progress write of the waiting job, to show the countdown elsewhere (a retry
+            chain's head). It decides which of the keys it keeps.
 
     Returns:
         False if the job was cancelled while waiting.
@@ -553,8 +564,8 @@ def wait_for_retry_time(
 
     def update_wait(**kwargs) -> None:
         jm.update_progress(job_id, **kwargs)
-        if progress_job_id:
-            jm.update_progress(progress_job_id, **kwargs)
+        if mirror:
+            mirror(**kwargs)
 
     if cfg.get("verify"):
         waiting_for = (
