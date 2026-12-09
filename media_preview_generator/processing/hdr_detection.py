@@ -62,26 +62,46 @@ def is_dolby_vision(hdr_format: str | None) -> bool:
     return "dolby vision" in hdr_format.lower()
 
 
-_UNDECLARED_TRANSFERS = frozenset({"", "none", "unspecified"})
+# MediaInfo's names for the transfer curves of an SDR picture.
+_SDR_TRANSFERS = frozenset({"bt.709", "bt.601", "bt.470 system m", "bt.470 system b/g", "smpte 240m", "srgb/sycc"})
+# Dolby Vision profile tags (MediaInfo's HDR_Format_Profile, e.g. "dvhe.05 / ") whose base layer isn't viewable:
+# Profile 5, and AV1 10 (10.0 can't be told from 10.2).
+_NO_BASE_LAYER_TAG = re.compile(r"^(?:(?:dvhe|dvh1|dvav|dva1)\.05|dav1\.10)$")
+
+DynamicRange = Literal["sdr", "hdr", "dv_profile5"]
 
 
-def dynamic_range(hdr_format: str | None, transfer_characteristics: str | None) -> Literal["sdr", "hdr", "dv_profile5"]:
-    """Classify a video by the transfer curve it declares; every routing decision uses this one answer.
+def _profile_allows_sdr(hdr_format_profile: object) -> bool:
+    """Whether the profile tag is present and none of its tags is Profile 5 or AV1 10."""
+    if not isinstance(hdr_format_profile, str):
+        return False
+    tags = [tag.strip().lower() for tag in hdr_format_profile.split("/")]
+    tags = [tag for tag in tags if tag]
+    return bool(tags) and not any(_NO_BASE_LAYER_TAG.match(tag) for tag in tags)
+
+
+def dynamic_range(
+    hdr_format: str | None, hdr_format_profile: object, transfer_characteristics: str | None
+) -> DynamicRange:
+    """Classify a video; every routing decision uses this one answer.
 
     * ``"hdr"``: a PQ or HLG transfer, or any non-Dolby-Vision HDR format (``SMPTE ST 2086``, HDR10+).
-    * ``"dv_profile5"``: Dolby Vision that declares no transfer.  A Profile 5 base layer is IPTPQc2, so its stream
-      declares no curve, and only libplacebo's Dolby Vision reshaping (or tonemap_cuda) gives correct colours.
-    * ``"sdr"``: no HDR format, or Dolby Vision that declares another transfer (BT.709).  The picture is SDR and
-      the Dolby Vision record is extra data a non-Dolby-Vision player ignores; some re-encodes of Dolby Vision
-      sources keep the record but carry no RPU.
+    * ``"sdr"``: no HDR format, or Dolby Vision whose video declares an SDR curve (BT.709...) and whose profile
+      tag is present and isn't Profile 5 or AV1 10.  Some re-encodes of Dolby Vision sources keep the record but
+      carry no RPU; their picture is SDR and a non-Dolby-Vision player ignores the record.
+    * ``"dv_profile5"``: every other Dolby Vision file.  A Profile 5 base layer is IPTPQc2, so its stream declares
+      no curve, and only libplacebo's Dolby Vision reshaping (or tonemap_cuda) gives correct colours.
 
-    A library survey of 4,344 Dolby Vision files found every true Profile 5 declares no curve and none declares
-    BT.709.  Profile 5 files that declare PQ take the HDR path correctly.  MediaInfo keeps the profile tag in
-    ``HDR_Format_Profile``, and an ``SMPTE ST 2086`` entry in ``hdr_format`` only means HDR10 static metadata, so
-    neither decides.
+    Dolby Vision needs both signals to count as SDR: the record's profile says whether a viewable base layer
+    exists, and the declared curve says what that layer is.  When they disagree the file keeps the Profile 5
+    path, which is slower but never wrong-coloured.  A library survey of 4,344 Dolby Vision files found every true
+    Profile 5 declares no curve and none declares BT.709; Profile 5 files that declare PQ take the HDR path
+    correctly.  An ``SMPTE ST 2086`` entry in ``hdr_format`` only means HDR10 static metadata, so it doesn't decide.
 
     Args:
         hdr_format: Value of ``MediaInfo.video_tracks[0].hdr_format``.
+        hdr_format_profile: Value of ``MediaInfo.video_tracks[0].hdr_format_profile``; anything but a string counts
+            as absent.
         transfer_characteristics: Value of
             ``MediaInfo.video_tracks[0].transfer_characteristics``.
 
@@ -91,27 +111,11 @@ def dynamic_range(hdr_format: str | None, transfer_characteristics: str | None) 
     if is_hdr_transfer(transfer_characteristics):
         return "hdr"
     if is_dolby_vision(hdr_format):
-        declared = (transfer_characteristics or "").strip().lower() not in _UNDECLARED_TRANSFERS
-        return "sdr" if declared else "dv_profile5"
+        declared_sdr = (transfer_characteristics or "").strip().lower() in _SDR_TRANSFERS
+        return "sdr" if declared_sdr and _profile_allows_sdr(hdr_format_profile) else "dv_profile5"
     if hdr_format and hdr_format != "None":
         return "hdr"
     return "sdr"
-
-
-def is_dv_no_backward_compat(hdr_format: str | None, transfer_characteristics: str | None) -> bool:
-    """Whether the video is Dolby Vision Profile 5: Dolby Vision whose stream declares no transfer curve.
-
-    See :func:`dynamic_range` for the rule.  AV1 Profile 10.0 has no compatible base either.
-
-    Args:
-        hdr_format: Value of ``MediaInfo.video_tracks[0].hdr_format``.
-        transfer_characteristics: Value of
-            ``MediaInfo.video_tracks[0].transfer_characteristics``.
-
-    Returns:
-        bool: ``True`` for Dolby Vision that declares no transfer, ``False`` otherwise.
-    """
-    return dynamic_range(hdr_format, transfer_characteristics) == "dv_profile5"
 
 
 def detect_dolby_vision_rpu_error(stderr_lines: list[str]) -> bool:

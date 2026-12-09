@@ -79,7 +79,6 @@ from .filter_chain import (
 from .hdr_detection import (
     dynamic_range,
     is_dolby_vision,
-    is_hdr_transfer,
 )
 from .retry_cascade import (
     classify_cpu_fallback_reason,
@@ -1988,8 +1987,16 @@ def _thumbnails_lost_their_colour(output_folder: str) -> bool:
     return True
 
 
-_FFPROBE_TRANSFER_TO_MEDIAINFO = {"smpte2084": "PQ", "arib-std-b67": "HLG", "bt709": "BT.709"}
-_FFPROBE_UNDECLARED_TRANSFERS = frozenset({"", "none", "unknown", "unspecified"})
+_FFPROBE_TRANSFER_TO_MEDIAINFO = {
+    "smpte2084": "PQ",
+    "arib-std-b67": "HLG",
+    "bt709": "BT.709",
+    "smpte170m": "BT.601",
+    "bt470m": "BT.470 System M",
+    "bt470bg": "BT.470 System B/G",
+    "smpte240m": "SMPTE 240M",
+    "iec61966-2-1": "sRGB/sYCC",
+}
 _FFPROBE_FALLBACK_TIMEOUT_S = 30
 
 
@@ -2000,7 +2007,8 @@ def _video_details_from_ffprobe(video_file: str) -> dict[str, str]:
         video_file: The file.
 
     Returns:
-        ``Transfer_characteristics`` (PQ or HLG) and ``HDR_format`` (Dolby Vision), for those the stream declares.
+        ``Transfer_characteristics``, ``HDR_format`` (Dolby Vision) and ``HDR_Format_Profile``, for those the stream
+        declares.
     """
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_streams", "-of", "json", video_file]
     try:
@@ -2009,16 +2017,16 @@ def _video_details_from_ffprobe(video_file: str) -> dict[str, str]:
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError, TypeError):
         return {}
     details: dict[str, str] = {}
-    declared = str(stream.get("color_transfer") or "")
-    # Other declared curves (bt2020-10, smpte170m...) pass through by name: any declared curve means SDR to the rules.
-    transfer = (
-        None
-        if declared.strip().lower() in _FFPROBE_UNDECLARED_TRANSFERS
-        else _FFPROBE_TRANSFER_TO_MEDIAINFO.get(declared, declared)
-    )
+    # A curve not in the table (unknown, unspecified, bt2020-10, reserved...) counts as undeclared.
+    transfer = _FFPROBE_TRANSFER_TO_MEDIAINFO.get(str(stream.get("color_transfer")))
     for side_data in stream.get("side_data_list") or []:
         if "dv_profile" in side_data:
             details["HDR_format"] = "Dolby Vision"
+            try:
+                prefix = "dav1" if stream.get("codec_name") == "av1" else "dvhe"
+                details["HDR_Format_Profile"] = f"{prefix}.{int(side_data['dv_profile']):02d}"
+            except (TypeError, ValueError):
+                pass
             # The stream's own curve wins: a Dolby Vision record on a BT.709 stream is SDR.  Only a stream that
             # declares none falls back on the record: Profile 5 (id 0) has no base layer, so no transfer.
             if transfer is None:
@@ -2216,141 +2224,131 @@ def generate_images(
     if media_info.video_tracks:
         hdr_fmt = media_info.video_tracks[0].hdr_format
         transfer = media_info.video_tracks[0].transfer_characteristics
-        range_kind = dynamic_range(hdr_fmt, transfer)
-        dv_declares_sdr = range_kind == "sdr" and is_dolby_vision(hdr_fmt)
-        if hdr_fmt != "None" and hdr_fmt is not None:
-            if range_kind == "dv_profile5":
-                # Dolby Vision Profile 5 (no HDR10 base layer).
-                # Only an RPU-aware tone mapper can handle these — there
-                # is no backward-compat HDR10 stream for zscale/tonemap
-                # to read.  libplacebo's apply_dolbyvision (enabled by
-                # default) applies DV RPU reshaping, outputs BT.2020+PQ,
-                # then tonemapping converts to SDR; jellyfin-ffmpeg's
-                # tonemap_opencl (Intel) and tonemap_cuda apply_dovi
-                # (NVIDIA) read the RPU themselves.
-                #
-                # Constraints for correct output:
-                #  - No expensive pixel-touching filters before hwupload.
-                #    The fps dropper IS OK (timestamp-only, preserves RPU
-                #    side-data) and is required on NVIDIA Turing — placing
-                #    fps inside libplacebo makes FFmpeg hwupload every
-                #    decoded frame (24 fps × 4K p010) before libplacebo
-                #    drops them, which exhausts the Vulkan allocator with
-                #    VK_ERROR_OUT_OF_DEVICE_MEMORY.  Every DV5 path
-                #    (Intel OpenCL, AMD VAAPI→Vulkan, NVIDIA CUDA,
-                #    NVIDIA/software libplacebo) puts the fps filter first.
-                #  - No forced colorspace (apply_dolbyvision sets it)
-                #  - No -skip_frame (RPU has inter-frame dependencies)
-                #  - HW decode: NVDEC and VAAPI (Intel, AMD) are used;
-                #    QSV/D3D11VA/VideoToolbox stay on software decode.  See
-                #    the vendor gate below and _run_ffmpeg in ffmpeg_runner.
-                #  - Vulkan MUST be hardware.  libplacebo on a software
-                #    rasterizer (llvmpipe/lavapipe) produces a green
-                #    overlay on DV5 output.  Probe the Vulkan state
-                #    first and drop to the DV-safe filter when software,
-                #    unless NVIDIA can use tonemap_cuda, which needs no
-                #    Vulkan (Docker Desktop's WSL2 has only Mesa Dozen,
-                #    whose hwupload can't take p010 frames).
-                from ..gpu.ffmpeg_capabilities import dv5_uses_cuda
-                from ..gpu.vulkan_probe import dv5_no_vulkan_fix, get_vulkan_device_info
+        range_kind = dynamic_range(hdr_fmt, getattr(media_info.video_tracks[0], "hdr_format_profile", None), transfer)
+        if range_kind == "dv_profile5":
+            # Dolby Vision Profile 5 (no HDR10 base layer).
+            # Only an RPU-aware tone mapper can handle these — there
+            # is no backward-compat HDR10 stream for zscale/tonemap
+            # to read.  libplacebo's apply_dolbyvision (enabled by
+            # default) applies DV RPU reshaping, outputs BT.2020+PQ,
+            # then tonemapping converts to SDR; jellyfin-ffmpeg's
+            # tonemap_opencl (Intel) and tonemap_cuda apply_dovi
+            # (NVIDIA) read the RPU themselves.
+            #
+            # Constraints for correct output:
+            #  - No expensive pixel-touching filters before hwupload.
+            #    The fps dropper IS OK (timestamp-only, preserves RPU
+            #    side-data) and is required on NVIDIA Turing — placing
+            #    fps inside libplacebo makes FFmpeg hwupload every
+            #    decoded frame (24 fps × 4K p010) before libplacebo
+            #    drops them, which exhausts the Vulkan allocator with
+            #    VK_ERROR_OUT_OF_DEVICE_MEMORY.  Every DV5 path
+            #    (Intel OpenCL, AMD VAAPI→Vulkan, NVIDIA CUDA,
+            #    NVIDIA/software libplacebo) puts the fps filter first.
+            #  - No forced colorspace (apply_dolbyvision sets it)
+            #  - No -skip_frame (RPU has inter-frame dependencies)
+            #  - HW decode: NVDEC and VAAPI (Intel, AMD) are used;
+            #    QSV/D3D11VA/VideoToolbox stay on software decode.  See
+            #    the vendor gate below and _run_ffmpeg in ffmpeg_runner.
+            #  - Vulkan MUST be hardware.  libplacebo on a software
+            #    rasterizer (llvmpipe/lavapipe) produces a green
+            #    overlay on DV5 output.  Probe the Vulkan state
+            #    first and drop to the DV-safe filter when software,
+            #    unless NVIDIA can use tonemap_cuda, which needs no
+            #    Vulkan (Docker Desktop's WSL2 has only Mesa Dozen,
+            #    whose hwupload can't take p010 frames).
+            from ..gpu.ffmpeg_capabilities import dv5_uses_cuda
+            from ..gpu.vulkan_probe import dv5_no_vulkan_fix, get_vulkan_device_info
 
-                vulkan_info = get_vulkan_device_info()
-                vk_device = vulkan_info.device
-                vk_is_software = vulkan_info.is_software
-                dv5_vulkan_is_hardware = not vk_is_software and vk_device is not None
-                use_cuda_dv5_path = dv5_uses_cuda(gpu)
-                if not dv5_vulkan_is_hardware and not use_cuda_dv5_path:
-                    # A node has no dashboard: the fix is for its own container, so it is said here.
-                    how_to_fix = (
-                        (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
-                        if is_node_mode()
-                        else "See Notifications (the bell) for steps to enable Vulkan."
-                    )
-                    logger.warning(
-                        "{} is Dolby Vision profile 5 (HDR format: {}, transfer: {}), which needs a GPU with working Vulkan. "
-                        "No working Vulkan device was found (detected device: {!r}), so its thumbnails will "
-                        "come out green and purple. It is still processed. {}",
-                        video_file,
-                        hdr_fmt,
-                        transfer,
-                        vk_device,
-                        how_to_fix,
-                    )
-                    dv5_software_fallback = True
-                else:
-                    use_libplacebo = True
-                    # Pick the DV5 filter chain based on GPU vendor.
-                    #
-                    # Intel (iGPU + Arc DG2): use VAAPI decode + OpenCL tonemap.
-                    #   Intel's VAAPI→Vulkan DMA-BUF interop path is broken
-                    #   upstream (libplacebo's vkCreateImage returns
-                    #   VK_ERROR_OUT_OF_DEVICE_MEMORY on Mesa ANV for the
-                    #   format+modifier combinations used for DV5 hwmap —
-                    #   reproduces on an Intel iGPU in-container and on
-                    #   the reporter's Arc A380).  Jellyfin-ffmpeg's
-                    #   patched tonemap_opencl reads DV RPU side-data and
-                    #   produces correct colours — benchmarked 17x/0 CPU
-                    #   on that iGPU.  See issue #212.
-                    #
-                    # AMD Radeon: use VAAPI→Vulkan DMA-BUF libplacebo.
-                    #   Jellyfin ships this pattern in production for
-                    #   discrete AMD cards; untested locally but FFmpeg
-                    #   flags are vendor-agnostic.
-                    #
-                    # NVIDIA with tonemap_cuda apply_dovi in FFmpeg: CUDA
-                    #   decode with frames kept on the GPU (set in
-                    #   _run_ffmpeg) + tonemap_cuda, no Vulkan.  A failed
-                    #   run retries on libplacebo below when Vulkan is
-                    #   hardware.
-                    #
-                    # NVIDIA without it: CUDA decode (set in _run_ffmpeg)
-                    #   + Vulkan libplacebo via hwupload of CPU frames.
-                    #
-                    # Other / no device path: software decode + libplacebo
-                    #   via plain vulkan=vk + hwupload.
-                    # Filter-chain assembly for each vendor's DV5 path lives
-                    # in :func:`build_dv5_vf` at module top.  The reasoning
-                    # about fps-first placement, contrast/saturation, and
-                    # per-vendor hwmap/hwupload choices is documented there.
-                    if use_cuda_dv5_path:
-                        path_kind = DV5_PATH_NVIDIA_CUDA
-                    elif gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/"):
-                        use_intel_opencl_dv5_path = True
-                        path_kind = DV5_PATH_INTEL_OPENCL
-                    else:
-                        use_vaapi_dv5_path = bool(
-                            gpu is not None
-                            and gpu != "NVIDIA"
-                            and gpu_device_path is not None
-                            and gpu_device_path.startswith("/dev/dri/")
-                        )
-                        path_kind = DV5_PATH_VAAPI_VULKAN if use_vaapi_dv5_path else DV5_PATH_LIBPLACEBO
-                    logger.info(
-                        "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
-                        video_file,
-                        hdr_fmt,
-                        transfer,
-                        {DV5_PATH_NVIDIA_CUDA: "CUDA", DV5_PATH_INTEL_OPENCL: "OpenCL"}.get(path_kind, "libplacebo"),
-                    )
-                    # The VAAPI and CUDA paths' frames stay on the GPU until their download, which FFmpeg doesn't
-                    # turn upright; the libplacebo path uploads frames FFmpeg has already turned.
-                    turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
-                    libplacebo_vf = build_dv5_vf(
-                        path_kind=path_kind,
-                        tonemap_algorithm=config.tonemap_algorithm,
-                        fps_value=fps_value,
-                        base_scale=f"{turn},{base_scale}" if turn else base_scale,
-                    )
-            elif dv_declares_sdr:
-                # A Dolby Vision record on a video that declares an SDR curve: the picture is ordinary SDR, so
-                # the normal SDR chain (path_kind "sdr") gives correct colours and tone mapping would ruin them.
-                logger.info(
-                    "{} carries a Dolby Vision tag, but its video declares an SDR curve ({}). "
-                    "It is processed as SDR with no tone mapping.",
-                    video_file,
-                    transfer,
+            vulkan_info = get_vulkan_device_info()
+            vk_device = vulkan_info.device
+            vk_is_software = vulkan_info.is_software
+            dv5_vulkan_is_hardware = not vk_is_software and vk_device is not None
+            use_cuda_dv5_path = dv5_uses_cuda(gpu)
+            if not dv5_vulkan_is_hardware and not use_cuda_dv5_path:
+                # A node has no dashboard: the fix is for its own container, so it is said here.
+                how_to_fix = (
+                    (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
+                    if is_node_mode()
+                    else "See Notifications (the bell) for steps to enable Vulkan."
                 )
-            elif is_dolby_vision(hdr_fmt):
+                logger.warning(
+                    "{} is Dolby Vision profile 5 (HDR format: {}, transfer: {}), which needs a GPU with working Vulkan. "
+                    "No working Vulkan device was found (detected device: {!r}), so its thumbnails will "
+                    "come out green and purple. It is still processed. {}",
+                    video_file,
+                    hdr_fmt,
+                    transfer,
+                    vk_device,
+                    how_to_fix,
+                )
+                dv5_software_fallback = True
+            else:
+                use_libplacebo = True
+                # Pick the DV5 filter chain based on GPU vendor.
+                #
+                # Intel (iGPU + Arc DG2): use VAAPI decode + OpenCL tonemap.
+                #   Intel's VAAPI→Vulkan DMA-BUF interop path is broken
+                #   upstream (libplacebo's vkCreateImage returns
+                #   VK_ERROR_OUT_OF_DEVICE_MEMORY on Mesa ANV for the
+                #   format+modifier combinations used for DV5 hwmap —
+                #   reproduces on an Intel iGPU in-container and on
+                #   the reporter's Arc A380).  Jellyfin-ffmpeg's
+                #   patched tonemap_opencl reads DV RPU side-data and
+                #   produces correct colours — benchmarked 17x/0 CPU
+                #   on that iGPU.  See issue #212.
+                #
+                # AMD Radeon: use VAAPI→Vulkan DMA-BUF libplacebo.
+                #   Jellyfin ships this pattern in production for
+                #   discrete AMD cards; untested locally but FFmpeg
+                #   flags are vendor-agnostic.
+                #
+                # NVIDIA with tonemap_cuda apply_dovi in FFmpeg: CUDA
+                #   decode with frames kept on the GPU (set in
+                #   _run_ffmpeg) + tonemap_cuda, no Vulkan.  A failed
+                #   run retries on libplacebo below when Vulkan is
+                #   hardware.
+                #
+                # NVIDIA without it: CUDA decode (set in _run_ffmpeg)
+                #   + Vulkan libplacebo via hwupload of CPU frames.
+                #
+                # Other / no device path: software decode + libplacebo
+                #   via plain vulkan=vk + hwupload.
+                # Filter-chain assembly for each vendor's DV5 path lives
+                # in :func:`build_dv5_vf` at module top.  The reasoning
+                # about fps-first placement, contrast/saturation, and
+                # per-vendor hwmap/hwupload choices is documented there.
+                if use_cuda_dv5_path:
+                    path_kind = DV5_PATH_NVIDIA_CUDA
+                elif gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/"):
+                    use_intel_opencl_dv5_path = True
+                    path_kind = DV5_PATH_INTEL_OPENCL
+                else:
+                    use_vaapi_dv5_path = bool(
+                        gpu is not None
+                        and gpu != "NVIDIA"
+                        and gpu_device_path is not None
+                        and gpu_device_path.startswith("/dev/dri/")
+                    )
+                    path_kind = DV5_PATH_VAAPI_VULKAN if use_vaapi_dv5_path else DV5_PATH_LIBPLACEBO
+                logger.info(
+                    "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
+                    video_file,
+                    hdr_fmt,
+                    transfer,
+                    {DV5_PATH_NVIDIA_CUDA: "CUDA", DV5_PATH_INTEL_OPENCL: "OpenCL"}.get(path_kind, "libplacebo"),
+                )
+                # The VAAPI and CUDA paths' frames stay on the GPU until their download, which FFmpeg doesn't
+                # turn upright; the libplacebo path uploads frames FFmpeg has already turned.
+                turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
+                libplacebo_vf = build_dv5_vf(
+                    path_kind=path_kind,
+                    tonemap_algorithm=config.tonemap_algorithm,
+                    fps_value=fps_value,
+                    base_scale=f"{turn},{base_scale}" if turn else base_scale,
+                )
+        elif range_kind == "hdr":
+            if is_dolby_vision(hdr_fmt):
                 # Dolby Vision Profile 7/8/10 with an HDR10 or HLG
                 # backward-compat base layer.  FFmpeg reads the base layer
                 # by default, so the standard zscale/tonemap chain works
@@ -2362,30 +2360,33 @@ def generate_images(
                     hdr_fmt,
                     transfer,
                 )
-            # For both DV-with-fallback (above) and non-DV HDR, use
-            # the zscale/tonemap chain.  Skip for DV5 software fallback:
-            # zscale on a DV5 stream (no HDR10 base) produces a green
-            # overlay, so the default fps+scale chain is used instead.
-            if not use_libplacebo and not dv5_software_fallback and not dv_declares_sdr:
-                # HDR10, HLG or DV with an HDR10/HLG base layer.  zscale
-                # tonemap chain.  npl=100 (SDR reference white) is the
-                # standard value for PQ-to-linear conversion.  Using
-                # MaxCLL here would normalise all luminance to the
-                # content peak, making typical scene content
-                # (50-200 nits) map to tiny linear values that barely
-                # get tone mapped → dark output.
-                path_kind = "hdr10_zscale"
-        elif is_hdr_transfer(transfer):
-            # PQ or HLG with no HDR metadata, so MediaInfo leaves
-            # HDR_Format empty.  Without tone mapping the thumbnails come
-            # out washed out.  The tonemap filter falls back to a default
-            # peak when there is no mastering-display / MaxCLL data.
+            elif hdr_fmt in (None, "None"):
+                # PQ or HLG with no HDR metadata, so MediaInfo leaves
+                # HDR_Format empty.  Without tone mapping the thumbnails come
+                # out washed out.  The tonemap filter falls back to a default
+                # peak when there is no mastering-display / MaxCLL data.
+                logger.info(
+                    "HDR transfer detected for {} without HDR metadata; using zscale tone mapping (transfer={!r})",
+                    video_file,
+                    transfer,
+                )
+            # HDR10, HLG or DV with an HDR10/HLG base layer.  zscale
+            # tonemap chain.  npl=100 (SDR reference white) is the
+            # standard value for PQ-to-linear conversion.  Using
+            # MaxCLL here would normalise all luminance to the
+            # content peak, making typical scene content
+            # (50-200 nits) map to tiny linear values that barely
+            # get tone mapped → dark output.
+            path_kind = "hdr10_zscale"
+        elif is_dolby_vision(hdr_fmt):
+            # A Dolby Vision record on a video that declares an SDR curve: the picture is ordinary SDR, so
+            # the normal SDR chain (path_kind "sdr") gives correct colours and tone mapping would ruin them.
             logger.info(
-                "HDR transfer detected for {} without HDR metadata; using zscale tone mapping (transfer={!r})",
+                "{} has a Dolby Vision tag, but its video declares {}, which is SDR. "
+                "It is processed as SDR without tone mapping.",
                 video_file,
                 transfer,
             )
-            path_kind = "hdr10_zscale"
 
     # FFmpeg subprocess machinery (previously three nested closures:
     # _gpu_scale_segment, _assemble_vf, _run_ffmpeg — ~540 lines) now lives

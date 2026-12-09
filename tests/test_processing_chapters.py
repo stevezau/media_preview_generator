@@ -486,7 +486,12 @@ def test_dv_without_compatible_base_fails_without_starting_unselected_gpu(tmp_pa
 
 
 def test_dv_record_on_an_sdr_curve_is_extracted_as_sdr(tmp_path, config, monkeypatch):
-    track = SimpleNamespace(hdr_format="Dolby Vision", transfer_characteristics="BT.709", color_primaries="BT.709")
+    track = SimpleNamespace(
+        hdr_format="Dolby Vision",
+        hdr_format_profile="dvhe.08",
+        transfer_characteristics="BT.709",
+        color_primaries="BT.709",
+    )
     output = tmp_path / "frame.jpg"
     runner = MagicMock(side_effect=lambda **_kw: (_image(output), (0, 0.1, 1, []))[1])
     factory = MagicMock(return_value=runner)
@@ -497,6 +502,17 @@ def test_dv_record_on_an_sdr_curve_is_extracted_as_sdr(tmp_path, config, monkeyp
     kwargs = factory.call_args.kwargs
     assert kwargs["path_kind"] == "sdr"
     assert kwargs["base_scale"] == "scale=w=1280:h=-2"
+
+
+def test_dv_profile5_tag_on_a_bt709_video_is_still_refused(tmp_path, config, monkeypatch):
+    track = SimpleNamespace(hdr_format="Dolby Vision", hdr_format_profile="dvhe.05", transfer_characteristics="BT.709")
+    factory = MagicMock()
+    monkeypatch.setattr(chapters, "create_ffmpeg_runner", factory)
+    with pytest.raises(chapters.UnsupportedChapterFormatError, match="Dolby Vision"):
+        chapters.extract_chapter_frame(
+            "movie.mkv", 0, tmp_path / "frame.jpg", config, media_info=SimpleNamespace(video_tracks=[track])
+        )
+    factory.assert_not_called()
 
 
 def test_no_chapters_code_maps_to_none_outcome():

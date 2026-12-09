@@ -74,6 +74,9 @@ REAL_ROWS = [
     # The #491 reporter's SDR x265 re-encodes keep the source's Dolby Vision record but carry no RPU and declare
     # BT.709.  Reproduced from a real Profile 8 file by stripping the RPU and tagging BT.709.
     pytest.param(Row("Dolby Vision", "dvhe.08", None, "BT.709", SDR), id="dv_record_on_sdr_reencode"),
+    # Synthetic: the Dolby Vision tag says Profile 5 although the video declares BT.709.  The two signals disagree,
+    # so the file keeps the Profile 5 path.
+    pytest.param(Row("Dolby Vision", "dvhe.05", None, "BT.709", DV5), id="p5_tag_declaring_bt709"),
     # Non-DV HDR10, synthetic (MediaInfo's shape for a mastering-display HDR10 stream).
     pytest.param(Row("SMPTE ST 2086", None, "HDR10", "PQ", HDR), id="hdr10"),
     # SDR: Spring Forward (2000) DVD.

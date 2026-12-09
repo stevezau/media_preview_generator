@@ -352,7 +352,8 @@ Chapter thumbnails are optional images for the chapters Plex already knows about
    itself is left as it is. **Regenerate** rebuilds the enabled outputs, including those.
 
 Extraction handles SDR, HDR10, HLG and Dolby Vision with a compatible HDR base layer, and tone-maps HDR chapter images to
-SDR. Dolby Vision without that base layer, such as Profile 5, is skipped and the preview is kept. With several versions of
+SDR. Dolby Vision whose video declares an SDR curve (such as BT.709) and isn't Profile 5 is extracted as plain SDR.
+Other Dolby Vision without that base layer, such as Profile 5, is skipped and the preview is kept. With several versions of
 a title, the thumbnails come from one version, as in Plex. A version split into several files is skipped.
 
 Worker cards show the chapter count and percentage as images are checked or attempted, followed by **Registering with
@@ -1559,6 +1560,7 @@ layer). The one setup step you may need is on NVIDIA; see the warning below.
 |--------|--------------|
 | HDR10, HLG, HDR10+ (without Dolby Vision) | Tone-mapped to SDR with the algorithm you choose (default: Hable). |
 | Dolby Vision Profile 7/8 (with HDR10 fallback) | The HDR10 fallback layer is tone-mapped with hardware decode. No Vulkan needed. |
+| Dolby Vision whose video declares an SDR curve (such as BT.709), not Profile 5 | Processed as plain SDR, with no tone mapping. |
 | Dolby Vision Profile 5 (no fallback layer) | Handled per GPU vendor (see below). NVIDIA uses CUDA; the other paths and the fallbacks use a working Vulkan driver. |
 
 ### Tone-map algorithm

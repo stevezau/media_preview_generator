@@ -656,7 +656,7 @@ def extract_chapter_frame(
         raise UnsupportedChapterFormatError("No video stream for chapter thumbnails")
     track = media_info.video_tracks[0]
     transfer = track.transfer_characteristics
-    kind = dynamic_range(track.hdr_format, transfer)
+    kind = dynamic_range(track.hdr_format, getattr(track, "hdr_format_profile", None), transfer)
     if kind == "dv_profile5":
         raise UnsupportedChapterFormatError(
             "Chapter thumbnails do not yet support Dolby Vision without an HDR10/HLG base layer; previews are preserved."
