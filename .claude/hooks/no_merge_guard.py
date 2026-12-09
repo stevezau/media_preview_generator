@@ -10,10 +10,16 @@ Denied (exit 2, one line on stderr): `gh pr merge` (the words `gh`, `pr`, `merge
 global flags between them; text inside a quoted argument doesn't count); `gh api` on a path ending in /merge or
 /merges, or a GraphQL merge mutation; applying the `ai-review-override` label (any letter case); `git push` that
 forces, mirrors, pushes all branches, names a protected branch (dev, main, master) as the destination, or names no
-branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch. A call
-to a tool whose name contains `github` is denied too when it ends in `merge_pull_request`,
-`pull_request_review_write`, `push_files`, `create_or_update_file` or `delete_file`, or when a label field of its
-input holds the override label (a body or comment that only mentions it is allowed). Everything else exits 0. A missing or odd payload fails open.
+branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch.
+
+An MCP tool (the settings matcher is `mcp__.*`) is checked here only when its name, casefolded, contains `github`
+or its server segment (between `mcp__` and the next `__`) is `gh`; any other MCP tool exits 0 at once. Such a call
+is denied when the name ends in `merge_pull_request`, `pull_request_review_write`, `push_files`,
+`create_or_update_file` or `delete_file`, or when a label field of its input holds the override label (a body or
+comment that only mentions it is allowed). The label walk is key-based, so known gaps remain: the label inside a
+JSON string under another key, and GraphQL `labelIds`.
+
+Everything else exits 0. A missing or odd payload fails open.
 """
 
 from __future__ import annotations
@@ -29,7 +35,11 @@ from _hooklib import read_payload
 OVERRIDE_LABEL = "ai-review-override"
 # GitHub MCP tools the settings deny list names under `mcp__github__`; a server under another prefix is caught here.
 MCP_WRITE_TOOLS = (
-    *("merge_pull_request", "pull_request_review_write", "push_files", "create_or_update_file", "delete_file"),
+    "merge_pull_request",
+    "pull_request_review_write",
+    "push_files",
+    "create_or_update_file",
+    "delete_file",
 )
 PROTECTED = {"dev", "main", "master"}
 FORCE_FLAGS = {"-f", "--force", "--force-if-includes", "--mirror", "--all"}
@@ -208,7 +218,10 @@ def deny(what: str) -> int:
 def main() -> int:
     payload = read_payload()
     tool_name = payload.get("tool_name")
-    if isinstance(tool_name, str) and "github" in tool_name.casefold():
+    if isinstance(tool_name, str) and tool_name.startswith("mcp__"):
+        server = tool_name.split("__")[1]
+        if "github" not in tool_name.casefold() and server != "gh":
+            return 0
         if tool_name.endswith(MCP_WRITE_TOOLS):
             return deny(f"the GitHub tool {tool_name}")
         if names_override_label(payload.get("tool_input")):

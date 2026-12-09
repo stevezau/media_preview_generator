@@ -708,6 +708,12 @@ class TestReviewersFor:
             "CLAUDE-extra.md",
             "CHANGELOG.md",
             ".github/copilot-instructions.md",
+            "docs/CLAUDE.md",
+            "docs/AGENTS.md",
+            "sub/GEMINI.md",
+            ".claude/CLAUDE.md",
+            ".claude/README.md",
+            ".claude/skills",
             ".claude/agents/x.md",
             ".agents/skills/y/SKILL.md",
             "a.png",
@@ -722,7 +728,7 @@ class TestReviewersFor:
     def test_a_prose_file_gets_only_the_docs_review(self, path):
         assert self.reviewers((path, 1, 0)) == ["docs-review"]
 
-    @pytest.mark.parametrize("path", ["nodes/README.md", "emby-plugin/readme.MD", "docs/AGENTS.md"])
+    @pytest.mark.parametrize("path", ["nodes/README.md", "emby-plugin/readme.MD", "docs/guide.md"])
     def test_a_readme_in_any_folder_and_docs_markdown_need_no_code_review(self, path):
         assert "code-review" not in self.reviewers((path, 1, 0))
 
@@ -974,11 +980,27 @@ class TestNoMergeGuard:
 
         assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
 
-    def test_settings_route_every_github_server_name_to_the_guard(self):
+    @pytest.mark.parametrize(
+        ("tool", "tool_input", "code"),
+        [
+            ("mcp__GitHub__merge_pull_request", {"pullNumber": 5}, 2),
+            ("mcp__gh__issue_write", {"labels": ["ai-review-override"]}, 2),
+            ("mcp__gh__merge_pull_request", {"pullNumber": 5}, 2),
+            ("mcp__exa__web_search_exa", {"query": "ai-review-override"}, 0),
+        ],
+    )
+    def test_the_guard_decides_by_server_name_inside_not_by_the_matcher(
+        self, project, tmp_path, tool, tool_input, code
+    ):
+        payload = {"tool_name": tool, "tool_input": tool_input}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == code
+
+    def test_settings_route_every_mcp_tool_to_the_guard(self):
         settings = json.loads((REPO / ".claude" / "settings.json").read_text())
         matchers = [entry["matcher"] for entry in settings["hooks"]["PreToolUse"]]
 
-        assert "mcp__.*github.*" in matchers
+        assert "mcp__.*" in matchers
 
     def test_settings_deny_the_github_mcp_write_tools_and_route_them_to_the_guard(self):
         settings = json.loads((REPO / ".claude" / "settings.json").read_text())
@@ -990,7 +1012,7 @@ class TestNoMergeGuard:
             "mcp__github__create_or_update_file",
             "mcp__github__delete_file",
         } <= set(settings["permissions"]["deny"])
-        entries = [e for e in settings["hooks"]["PreToolUse"] if e["matcher"] == "mcp__.*github.*"]
+        entries = [e for e in settings["hooks"]["PreToolUse"] if e["matcher"] == "mcp__.*"]
         assert entries
         assert any("no_merge_guard.py" in h["command"] for e in entries for h in e["hooks"])
 

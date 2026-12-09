@@ -47,7 +47,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*github.*",
+        "matcher": "mcp__.*",
         "hooks": [
           {
             "type": "command",

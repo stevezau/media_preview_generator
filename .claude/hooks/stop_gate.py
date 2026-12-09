@@ -36,6 +36,8 @@ from pathlib import Path
 from _hooklib import find_ruff, read_payload, relative_to_repo, repo_root, trim
 
 MAX_BLOCKS = 3
+# Agent instruction files in any folder, matched on the lowercase basename.
+AGENT_INSTRUCTION_NAMES = {"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"}
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
 CHANGE_TOOLS = EDIT_TOOLS | {"NotebookEdit"}
 GIT_COMMIT = re.compile(r"\bgit\b[^;&|\n]*\scommit\b")
@@ -163,12 +165,16 @@ def area_of(path: str) -> str | None:
 
 
 def needs_code_review(path: str) -> bool:
-    """True for every file except `.md` under docs/ and README files.
+    """True for every file except prose: `.md` under docs/ and README.md files.
 
-    AGENTS.md, other agent instruction files (`.claude/`, `.agents/`) and images are behaviour or binary: they get one.
+    Agent instruction files (AGENTS.md, CLAUDE.md, GEMINI.md and the like, in any folder) and everything under
+    `.claude/` and `.agents/` are behaviour, not prose, so they get one even when they end in `.md`.
     """
     lower = path.lower()
-    is_prose = (lower.startswith("docs/") and lower.endswith(".md")) or lower.rsplit("/", 1)[-1] == "readme.md"
+    name = lower.rsplit("/", 1)[-1]
+    if lower.startswith((".claude/", ".agents/")) or name in AGENT_INSTRUCTION_NAMES:
+        return True
+    is_prose = (lower.startswith("docs/") and lower.endswith(".md")) or name == "readme.md"
     return not is_prose
 
 

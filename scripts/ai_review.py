@@ -34,18 +34,31 @@ OVERRIDE_LABEL = "ai-review-override"
 # A release pull request merges dev into one of these. Only that one gets the architecture review alone.
 RELEASE_BASES = {"main", "master"}
 RELEASE_HEAD = "dev"
-# Changing any of these changes the gate itself, so the owner reads the change and overrides.
-GATE_FILES = {".claude/settings.json", "scripts/ai_review.py", "AGENTS.md", "ARCHITECTURE.md"}
-GATE_PREFIXES = (
-    *(".github/workflows/", ".github/issue-bot/", ".claude/hooks/", ".claude/agents/", ".claude/rules/"),
-    ".agents/skills/",
-)
+# Changing any of these changes the gate or what the agents are told, so the owner reads the change and overrides.
+GATE_FILES = {"scripts/ai_review.py", "ARCHITECTURE.md", ".github/copilot-instructions.md"}
+GATE_PREFIXES = (".github/workflows/", ".github/issue-bot/", ".claude/", ".agents/")
 # Real binaries stay out of the patch the reviewer reads; numstat still counts them. A file is left out only when
 # its suffix is listed here and git reports it as binary, so a text file named `x.PNG` stays in.
 BINARY_SUFFIXES = (
-    *("png", "jpg", "jpeg", "gif", "webp", "ico", "bif", "woff", "woff2", "ttf", "otf"),
-    *("zip", "gz", "tgz", "mp4", "mkv", "pdf"),
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "ico",
+    "bif",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "zip",
+    "gz",
+    "tgz",
+    "mp4",
+    "mkv",
+    "pdf",
 )
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 COMMENT_MARKER = "<!-- ai-review -->"
 COMMENT_LIMIT = 60_000
 SEVERITIES = ("high", "med", "low")
@@ -107,9 +120,19 @@ def diff(base: str, head: str, *options: str, paths: tuple[str, ...] = ()) -> st
 def binary_excludes(base: str, head: str) -> tuple[str, ...]:
     """Pathspecs that leave out the files git calls binary (`-\\t-` in numstat) whose suffix is in BINARY_SUFFIXES."""
     excludes = []
-    for record in diff(base, head, "--numstat", "-z", "--no-renames").split("\0"):
-        counts, _, path = record.lstrip("\n").rpartition("\t")
-        if counts == "-\t-" and path.lower().endswith(tuple(f".{suffix}" for suffix in BINARY_SUFFIXES)):
+    # Binary means binary by content: no .gitattributes from the base (or the machine) may call a text file binary.
+    listing = git(
+        "-c",
+        "core.attributesFile=/dev/null",
+        f"--attr-source={EMPTY_TREE}",
+        *("diff", "--numstat", "-z", "--no-renames", f"{base}...{head}"),
+    )
+    for record in listing.split("\0"):
+        parts = record.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        added, deleted, path = parts
+        if (added, deleted) == ("-", "-") and path.lower().endswith(tuple(f".{suffix}" for suffix in BINARY_SUFFIXES)):
             excludes.append(f":(exclude,literal){path}")
     return tuple(excludes)
 
@@ -135,7 +158,8 @@ def changed_files(base: str, head: str) -> list[tuple[str, int, int]]:
 
 
 def is_gate_file(path: str) -> bool:
-    return path in GATE_FILES or path.startswith(GATE_PREFIXES)
+    name = path.lower().rsplit("/", 1)[-1]
+    return path in GATE_FILES or path.startswith(GATE_PREFIXES) or name in stop_gate().AGENT_INSTRUCTION_NAMES
 
 
 def select(args: argparse.Namespace) -> int:

@@ -38,7 +38,8 @@ Each agent uses the cheapest model that does its job well.
 - `hooks/`: scripts that enforce rules instead of asking. See below.
 - `skills/`: a link to [`.agents/skills/`](../.agents/skills/), step-by-step procedures shared with other AI tools
   (`deliver-issue`, `review-pr`, `scoped-tests`, `settings-migration`, `release`).
-- `settings.json`: wires up the hooks and caps pytest at 8 workers. `CLAUDE.md`: loads AGENTS.md into Claude Code.
+- `settings.json`: wires up the hooks (the MCP guard matches `mcp__.*` and decides by server name inside) and
+  caps pytest at 8 workers. `CLAUDE.md`: loads AGENTS.md into Claude Code.
 
 ## What's enforced, not just asked
 

@@ -100,9 +100,9 @@ tag**. Always wait for their answer — the tag is theirs to decide.
 ### 4. Confirmation gate
 
 Show the user one block: final **tag**, **title**, **description**, and the **Plex database node** line from step 2b
-(unchanged, or `marker-agent-v<NEW>`). State
-plainly that approving runs **open the release PR → owner merges it → publish release** (and the node tag when there
-is one), and that publishing is the point of no return (it triggers any CI/release pipeline). Wait for an explicit OK. Do not proceed on silence or ambiguity.
+(unchanged, or `marker-agent-v<NEW>`). State plainly that approving runs **open the release PR → owner merges it →
+publish release** (and the node tag when there is one), and that publishing is the point of no return (it triggers any
+CI/release pipeline). Wait for an explicit OK. Do not proceed on silence or ambiguity.
 
 ### 5. Publish (only after OK)
 

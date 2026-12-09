@@ -28,7 +28,8 @@ the previous stage's output.
    message), so reviewers see it in `git diff origin/dev...HEAD`.
 6. **Review.** In one message, dispatch in parallel the reviewers the diff needs, by the paths the stop gate
    checks (`.claude/hooks/stop_gate.py`): `code-review` for any file except `.md`
-   under `docs/` and README files, `safety-review` for changes
+   under `docs/` and README files (agent instruction files such as AGENTS.md or CLAUDE.md, and anything under
+   `.claude/` or `.agents/`, still get it), `safety-review` for changes
    under `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`,
    `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py` or the
    Dockerfile (with `model: opus` when a trigger in its description applies), and `docs-review` when user text or docs

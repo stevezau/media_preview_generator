@@ -181,14 +181,28 @@ class TestSelect:
         ]
 
     @pytest.mark.parametrize(
-        "path", ["AGENTS.md", "ARCHITECTURE.md", ".agents/skills/release/SKILL.md", ".agents/skills/x/y.md"]
+        "path",
+        [
+            "AGENTS.md",
+            "ARCHITECTURE.md",
+            ".agents/skills/release/SKILL.md",
+            ".agents/skills/x/y.md",
+            "docs/CLAUDE.md",
+            "docs/AGENTS.md",
+            "sub/GEMINI.md",
+            "sub/agents.OVERRIDE.md",
+            ".claude/CLAUDE.md",
+            ".claude/README.md",
+            ".claude/skills",
+            ".github/copilot-instructions.md",
+        ],
     )
     def test_the_files_the_reviewers_follow_are_gate_files(self, path):
         assert ai_review.is_gate_file(path)
 
     def test_other_agents_and_docs_files_are_not_gate_files(self):
-        assert not ai_review.is_gate_file("docs/AGENTS.md")
-        assert not ai_review.is_gate_file(".agents/other.md")
+        assert not ai_review.is_gate_file("docs/guide.md")
+        assert not ai_review.is_gate_file("nodes/README.md")
 
 
 class TestAttributesComeFromTheBase:
@@ -459,6 +473,24 @@ class TestPrompt:
         patch = self.patch_of(repo, tmp_path, {"tests/helper.PNG": b"def helper():\n    return 1\n"})
 
         assert "def helper():" in patch
+
+    def test_a_base_gitattributes_binary_rule_cannot_hide_a_text_file(self, repo, tmp_path):
+        (repo / ".gitattributes").write_text("*.png binary\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "attrs")
+
+        patch = self.patch_of(
+            repo, tmp_path, {"evil.png": b"def evil():\n    return 1\n", "real.png": b"\x00\x01RAWBYTES\x00"}
+        )
+
+        assert "def evil():" in patch
+        assert "RAWBYTES" not in patch
+
+    def test_a_path_with_a_tab_is_parsed(self, repo, tmp_path):
+        patch = self.patch_of(repo, tmp_path, {"a\tb.png": b"\x00\x01RAWBYTES\x00", "keep.py": b"X = 1\n"})
+
+        assert "RAWBYTES" not in patch
+        assert "X = 1" in patch
 
     def test_an_existing_output_directory_is_refused(self, repo, tmp_path):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
