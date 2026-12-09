@@ -352,8 +352,10 @@ def create_ffmpeg_runner(
         # Radeon) we now use zero-copy VAAPI→Vulkan DMA-BUF interop.
         # NVIDIA keeps CUDA decode on both its DV5 paths: libplacebo
         # downloads the frames and uploads them to Vulkan, tonemap_cuda
-        # keeps them as CUDA surfaces.  Non-Linux platforms don't reach
-        # the libplacebo branch and are unaffected.
+        # keeps them as CUDA surfaces.  Apple VideoToolbox decodes to
+        # system memory too, so hwupload works there the same way and
+        # the DOVI RPU side data stays on the frames (bench on an M2 Max:
+        # ~19x faster than software decode, equivalent thumbnails).
         effective_gpu_device_path = (
             gpu_device_path_override if gpu_device_path_override is not None else gpu_device_path
         )
@@ -418,12 +420,12 @@ def create_ffmpeg_runner(
         # scale_vaapi, or NVIDIA's tonemap_cuda DV5 chain.  DV5 libplacebo
         # uses hwupload from CPU frames (NVIDIA) or hwmap from VAAPI
         # frames (Intel/AMD), so -hwaccel_output_format is either harmful
-        # (NVIDIA — breaks hwupload) or already set (VAAPI DV5 branch
+        # (NVIDIA, Apple — breaks hwupload) or already set (VAAPI DV5 branch
         # below).
         keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"} or use_nvidia_cuda_dv5
 
         hw_decode_active = False
-        if use_gpu and effective_gpu == "NVIDIA":
+        if use_gpu and effective_gpu in ("NVIDIA", "APPLE"):
             decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
             args += list(decode.args)
             hw_decode_active = decode.active
@@ -456,14 +458,14 @@ def create_ffmpeg_runner(
         # to a hardware accelerator.  With hwaccel the CPU thread is just
         # an orchestrator and the cap prevents thread oversubscription
         # across parallel GPU workers.  For software decode — pure CPU
-        # workers, or DV Profile 5 on non-NVIDIA GPUs where the vendor
+        # workers, or DV Profile 5 on GPUs other than NVIDIA and Apple, where the vendor
         # gate above skips hwaccel — let FFmpeg pick the default thread
         # count so 4K HEVC can saturate available cores.  Fixes issue
         # #212 (DV P5 pinned to one core at ~0.8x before this gate).
         if hw_decode_active:
             args += ["-threads:v", "1"]
         elif init_vulkan and use_gpu:
-            # DV Profile 5 on non-NVIDIA GPUs: the vendor gate above
+            # DV Profile 5 on GPUs other than NVIDIA and Apple: the vendor gate above
             # fell through to software decode, but the global
             # "-threads N" / "-filter_threads N" above is still in the
             # command.  FFmpeg treats "-threads N" as the default for
