@@ -398,6 +398,31 @@ class TestPrompt:
         assert (out / "files.txt").read_text().split() == [f"{PKG}/config/x.py"]
         assert json.loads((out / "schema.json").read_text()) == ai_review.SCHEMA
 
+    def test_a_binary_file_is_left_out_of_the_patch_but_a_nul_byte_in_code_is_shown(self, repo, tmp_path):
+        png = b"\x89PNG\r\n\x1a\n\x00\x00RAWPNGBYTES"
+        (repo / "pic.png").write_bytes(png)
+        (repo / "sub").mkdir()
+        (repo / "sub" / "font.WOFF2").write_bytes(b"wOF2\x00RAWFONTBYTES")
+        (repo / "code.js").write_bytes(b"var a = 1;\x00\n")
+        git(repo, "add", ".")
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "commit", "-qm", "change")
+        head = git(repo, "rev-parse", "HEAD")
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "architecture-review", "--base", base, "--head", head, "--pr", "7"]
+            + ["--base-ref", "dev", "--out", str(out)]
+        )
+
+        ai_review.prompt(args)
+
+        patch = (out / "diff.patch").read_text(errors="replace")
+        assert "RAWPNGBYTES" not in patch
+        assert "RAWFONTBYTES" not in patch
+        assert "code.js" in patch
+        assert "var a = 1;" in patch
+        assert sorted((out / "files.txt").read_text().split()) == ["code.js", "pic.png", "sub/font.WOFF2"]
+
     def test_an_existing_output_directory_is_refused(self, repo, tmp_path):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
         out = tmp_path / "out"

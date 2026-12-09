@@ -37,6 +37,12 @@ RELEASE_HEAD = "dev"
 # Changing any of these changes the gate itself, so the owner reads the change and overrides.
 GATE_FILES = {".claude/settings.json", "scripts/ai_review.py"}
 GATE_PREFIXES = (".github/workflows/", ".github/issue-bot/", ".claude/hooks/", ".claude/agents/", ".claude/rules/")
+# Real binaries stay out of the patch the reviewer reads; numstat still counts them.
+BINARY_SUFFIXES = (
+    *("png", "jpg", "jpeg", "gif", "webp", "ico", "bif", "woff", "woff2", "ttf", "otf"),
+    *("zip", "gz", "tgz", "mp4", "mkv", "pdf"),
+)
+BINARY_EXCLUDES = tuple(f":(exclude,icase,glob)**/*.{suffix}" for suffix in BINARY_SUFFIXES)
 COMMENT_MARKER = "<!-- ai-review -->"
 COMMENT_LIMIT = 60_000
 SEVERITIES = ("high", "med", "low")
@@ -86,13 +92,13 @@ def git(*args: str) -> str:
     return done.stdout
 
 
-def diff(base: str, head: str, *options: str) -> str:
+def diff(base: str, head: str, *options: str, paths: tuple[str, ...] = ()) -> str:
     """`git diff base...head`, with .gitattributes read from `base`.
 
     A pull request that adds `*.py -diff` would otherwise turn its own code into "Binary files differ" and a line
     count of 0. `--attr-source` needs git 2.40; the runners and the Docker image have it.
     """
-    return git(f"--attr-source={base}", "diff", *options, f"{base}...{head}")
+    return git(f"--attr-source={base}", "diff", *options, f"{base}...{head}", *(("--", *paths) if paths else ()))
 
 
 def stop_gate():
@@ -205,7 +211,7 @@ def prompt(args: argparse.Namespace) -> int:
     out.mkdir()  # fails when it exists: the directory is fresh and ours
     preamble = PREAMBLE.format(pr=args.pr, base_ref=args.base_ref, base=args.base, head=args.head, out=args.out)
     write_new(out / "prompt.txt", preamble + body)
-    write_new(out / "diff.patch", diff(args.base, args.head, "--text"))
+    write_new(out / "diff.patch", diff(args.base, args.head, "--text", paths=BINARY_EXCLUDES))
     paths = [path for path, _, _ in changed_files(args.base, args.head)]
     write_new(out / "files.txt", "\n".join(paths) + "\n")
     write_new(out / "schema.json", json.dumps(SCHEMA))
