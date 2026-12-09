@@ -139,14 +139,19 @@ def test_the_owners_agent_runs_without_secrets_in_subprocesses_and_cannot_finish
     assert "--allowedTools" in invocation
 
 
-def _denied_tools(body: str, tmp_path: Path) -> set[str]:
-    """Run claude.yml's mode step for a comment body and return the tools it denies."""
+def _denied_tools(body: str, tmp_path: Path, fork: str | None = None) -> set[str]:
+    """Run claude.yml's mode step for a comment body and return the tools it denies.
+
+    `fork` sets FORK as the fork step's output would; None leaves it unset."""
     job = _load("claude.yml")["jobs"]["claude"]
     (step,) = [s for s in job["steps"] if s.get("id") == "mode"]
     out = tmp_path / "out"
+    env = {k: v for k, v in os.environ.items() if k != "FORK"}
+    if fork is not None:
+        env["FORK"] = fork
     subprocess.run(
         ["bash", "-c", step["run"]],
-        env={**os.environ, "BODY": body, "GITHUB_OUTPUT": str(out)},
+        env={**env, "BODY": body, "GITHUB_OUTPUT": str(out)},
         check=True,
         capture_output=True,
     )
@@ -209,6 +214,18 @@ def test_go_and_other_requests_may_edit(body, tmp_path):
     assert not READ_ONLY & _denied_tools(body, tmp_path)
 
 
+def test_a_fork_review_may_not_run_the_forks_scripts_or_git(tmp_path):
+    denied = _denied_tools("@claude review", tmp_path, fork="true")
+
+    assert READ_ONLY <= denied
+    assert {"Bash(git *)", "Bash(python *)", "Bash(ruff *)"} <= denied
+
+
+@pytest.mark.parametrize("fork", [None, ""])
+def test_a_same_repo_review_may_still_use_git(fork, tmp_path):
+    assert "Bash(git *)" not in _denied_tools("@claude review", tmp_path, fork=fork)
+
+
 def test_the_owners_agent_reaches_only_the_hosts_it_needs():
     first = _load("claude.yml")["jobs"]["claude"]["steps"][0]
     hosts = set(first["with"]["allowed-endpoints"].split())
@@ -230,17 +247,73 @@ def test_the_owners_agent_reaches_only_the_hosts_it_needs():
     }
 
 
-def test_the_owners_agent_refuses_fork_pull_requests_before_checking_anything_out():
+def _fork_step() -> dict:
     steps = _load("claude.yml")["jobs"]["claude"]["steps"]
-    index = next(i for i, step in enumerate(steps) if step.get("name") == "Refuse fork pull requests")
+    (step,) = [s for s in steps if s.get("name") == "Fork pull requests get review only"]
+    return step
+
+
+def test_fork_pull_requests_get_review_only_before_anything_is_checked_out():
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    index = next(i for i, step in enumerate(steps) if step.get("name") == "Fork pull requests get review only")
     step = steps[index]
 
+    assert step["id"] == "fork"
     assert steps[index - 1]["uses"].startswith("step-security/harden-runner@")
     assert not any("uses" in other and "checkout" in other["uses"] for other in steps[:index])
     assert "${{" not in step["run"], "pass values through env, not into the script"
     assert 'gh api "repos/$REPO/pulls/$NUMBER" --jq .head.repo.full_name' in step["run"]
-    assert '[ "$head" = "$REPO" ]' in step["run"] and "exit 1" in step["run"]
-    assert set(step["env"]) == {"GH_TOKEN", "REPO", "NUMBER"}
+    assert '[ "$head" = "$REPO" ] && exit 0' in step["run"] and "exit 1" in step["run"]
+    assert set(step["env"]) == {"GH_TOKEN", "REPO", "EVENT", "NUMBER", "BODY"}
+
+
+@pytest.mark.parametrize(
+    ("head", "event", "body", "exit_code", "fork_output"),
+    [
+        ("owner/repo", "issue_comment", "@claude go", 0, False),
+        ("owner/repo", "pull_request_review", "@claude review", 0, False),
+        ("someone/repo", "issue_comment", "@claude review", 0, True),
+        ("someone/repo", "issue_comment", "@claude go", 1, False),
+        ("someone/repo", "pull_request_review", "@claude review", 1, False),
+        ("someone/repo", "pull_request_review_comment", "@claude review", 1, False),
+    ],
+)
+def test_the_fork_step_lets_only_a_review_comment_on_the_conversation_through(
+    head, event, body, exit_code, fork_output, tmp_path
+):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    gh = fake_bin / "gh"
+    gh.write_text('#!/bin/sh\necho "$FAKE_HEAD"\n')
+    gh.chmod(0o755)
+    out = tmp_path / "out"
+    out.touch()
+
+    result = subprocess.run(
+        ["bash", "-c", _fork_step()["run"]],
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "FAKE_HEAD": head,
+            "REPO": "owner/repo",
+            "NUMBER": "7",
+            "EVENT": event,
+            "BODY": body,
+            "GITHUB_OUTPUT": str(out),
+        },
+        capture_output=True,
+    )
+
+    assert result.returncode == exit_code, result.stderr
+    assert ("fork=true" in out.read_text().splitlines()) is fork_output
+
+
+def test_the_action_allows_fork_prs_and_turns_the_stop_gate_off_for_them():
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    (action,) = [s for s in steps if s.get("uses", "").startswith("anthropics/claude-code-action@")]
+
+    assert action["with"]["allow_fork_prs"] == "true"
+    assert action["env"]["MPG_STOP_GATE"] == "${{ steps.fork.outputs.fork == 'true' && '0' || '1' }}"
 
 
 def test_triage_serializes_label_moves_per_job_not_per_workflow():

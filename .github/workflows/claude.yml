@@ -127,7 +127,7 @@ jobs:
           fi
           # A fork's review reads with gh, Read, Grep and Glob only. Its scripts/ and ruff config are its own, and git
           # can write files (`git log --output=`) or read .git/config (`git diff --no-index`), so none of them run.
-          [ "$FORK" = true ] && deny="$deny,Bash(python *),Bash(ruff *),Bash(git *)"
+          [ "${FORK:-}" = true ] && deny="$deny,Bash(python *),Bash(ruff *),Bash(git *)"
           echo "deny=$deny" >> "$GITHUB_OUTPUT"
       - uses: anthropics/claude-code-action@79726e053e92242dd7646f03bbe761ca2a2a6aa6 # v1.0.293
         env:
