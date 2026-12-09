@@ -126,3 +126,5 @@ the boundary.
 When a review finds a mistake worth preventing, encode it at the highest rung that can hold it: a lint rule or CI
 check, then a test, then a hook in `.claude/settings.json`, then a skill in `.agents/skills/`, and only last a line
 in this file. Prose is a request; the rest are enforced.
+
+Reviewers may skip tests for small changes.
