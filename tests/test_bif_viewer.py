@@ -4,6 +4,7 @@ import array
 import json
 import os
 import struct
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -104,7 +105,23 @@ class TestReadBifMetadata:
         # Valid magic, but only 8 bytes total — every subsequent uint32
         # read should fail.
         bad.write_bytes(b"\x89BIF\r\n\x1a\n")
-        with pytest.raises((ValueError, struct.error)):
+        with pytest.raises(ValueError, match="truncated"):
+            read_bif_metadata(str(bad))
+
+    def test_truncated_index_table_raises(self, tmp_path):
+        """A BIF whose index table is cut short must raise, not fail in struct.unpack.
+
+        The endpoints catch ValueError and OSError to answer 400. A struct.error
+        from a partial read went past them and gave a 500 instead.
+        """
+        bad = tmp_path / "short_index.bif"
+        with open(bad, "wb") as f:
+            f.write(b"\x89BIF\r\n\x1a\n")
+            f.write(struct.pack("<III", 0, 2, 1000))
+            f.write(b"\x00" * 44)
+            # One entry of the two the header promises.
+            f.write(struct.pack("<II", 0, 80))
+        with pytest.raises(ValueError, match="truncated"):
             read_bif_metadata(str(bad))
 
     def test_missing_sentinel_in_index_table_raises(self, tmp_path):
@@ -329,6 +346,16 @@ class TestBifInfoEndpoint:
     def test_missing_path(self, client):
         resp = client.get("/api/bif/info", headers=_api_headers())
         assert resp.status_code == 400
+
+    def test_truncated_bif_answers_400(self, client, sample_bif):
+        """A BIF cut short is a file the viewer can't read, not a server error."""
+        magic = bytes([0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A])
+        Path(sample_bif).write_bytes(magic + struct.pack("<III", 0, 2, 1000) + b"\x00" * 44)
+
+        resp = client.get(f"/api/bif/info?path={sample_bif}", headers=_api_headers())
+
+        assert resp.status_code == 400
+        assert "Couldn't read BIF" in resp.get_json()["error"]
 
     def test_media_file_path_gets_helpful_message(self, client):
         """Pasting a .mkv path should steer the user to the search box.
