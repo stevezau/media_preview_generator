@@ -1,4 +1,5 @@
 #!/bin/bash
+# Regenerates the README screenshots from a running dev server.
 #
 # regen_readme_screenshots.sh — regenerate the 5 tour screenshots plus the Nodes one (docs site and README)
 # (dark mode, sanitized) and offer to prune stray PNGs at repo root.
