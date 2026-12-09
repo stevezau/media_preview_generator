@@ -1,6 +1,6 @@
 """The pull request review gate behind .github/workflows/ai-review.yml.
 
-Four steps. The workflow runs the copy from the pull request's base commit, as
+Five steps. The workflow runs the copy from the pull request's base commit, as
 `python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" <step> ...` with the pull request head checked out in the
 current directory (`pr/`),
 so the gate's code, agent prompts and path rules never come from the pull request being judged:
@@ -14,6 +14,7 @@ so the gate's code, agent prompts and path rules never come from the pull reques
   directory outside the checkout.
 - `aggregate`: reads every reviewer's result and passes or fails the required check. It fails closed: a missing,
   broken or invalid result is a failure, never a pass.
+- `newest-comment`: prints the path of the comment file from the highest run attempt.
 
 Standard library only.
 """
@@ -24,6 +25,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -260,10 +262,26 @@ def agent_parts(name: str) -> tuple[str, str]:
     return model.group(1), match.group(2).lstrip("\n")
 
 
+def fresh_directory(out: Path) -> None:
+    """Create `out`, or accept the one the review job's first step made: ours, private, holding only placeholders.
+
+    That step writes `<reviewer>.<attempt>.json` there before the checkout, so a reviewer that dies early still
+    leaves a newest (invalid) file. Anything else already there, or a link, is refused."""
+    try:
+        out.mkdir(mode=0o700)
+    except FileExistsError:
+        info = out.lstat()
+        if not (stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700):
+            raise
+        for entry in out.iterdir():
+            if not re.fullmatch(AGENT_NAME + r"\.[0-9]+\.json", entry.name) or not stat.S_ISREG(entry.lstat().st_mode):
+                raise
+
+
 def prompt(args: argparse.Namespace) -> int:
     model, body = agent_parts(args.agent)
     out = Path(args.out)
-    out.mkdir()  # fails when it exists: the directory is fresh and ours
+    fresh_directory(out)
     preamble = PREAMBLE.format(pr=args.pr, base_ref=args.base_ref, base=args.base, head=args.head, out=args.out)
     write_new(out / "prompt.txt", preamble + body)
     write_new(out / "diff.patch", diff(args.base, args.head, "--text", paths=binary_excludes(args.base, args.head)))
@@ -352,16 +370,31 @@ def string_list(text: str, pattern: str | None = None) -> list[str] | None:
     return items
 
 
-def newest_result(directory: Path, reviewer: str) -> Path | None:
-    """The reviewer's file from the highest run attempt (`<reviewer>.<attempt>.json`), ignoring any other name.
+def newest_attempt(directory: Path, stem: str, suffix: str) -> Path | None:
+    """The file `<stem>.<attempt><suffix>` with the highest attempt number, ignoring any other name.
 
     A re-run keeps the earlier attempt's artifacts, so the file name carries the attempt and the newest one wins."""
     best: tuple[int, Path] | None = None
-    for path in directory.glob(f"{reviewer}.*.json"):
-        match = re.fullmatch(re.escape(reviewer) + r"\.([0-9]+)\.json", path.name)
+    for path in directory.glob(f"{stem}.*{suffix}"):
+        match = re.fullmatch(re.escape(stem) + r"\.([0-9]+)" + re.escape(suffix), path.name)
         if match and (best is None or int(match.group(1)) > best[0]):
             best = (int(match.group(1)), path)
     return None if best is None else best[1]
+
+
+def newest_result(directory: Path, reviewer: str) -> Path | None:
+    """The reviewer's file from the highest run attempt (`<reviewer>.<attempt>.json`)."""
+    return newest_attempt(directory, reviewer, ".json")
+
+
+def newest_comment_step(args: argparse.Namespace) -> int:
+    """Print the newest `comment.<attempt>.md` in the folder; fail when there is none."""
+    path = newest_attempt(Path(args.dir), "comment", ".md")
+    if path is None:
+        print("::error::no comment file from any attempt", file=sys.stderr)
+        return 1
+    print(path)
+    return 0
 
 
 def aggregate(args: argparse.Namespace) -> int:
@@ -451,6 +484,9 @@ def parser() -> argparse.ArgumentParser:
     for name in ("dir", "reviewers", "mode", "gate-files", "select-result", "head", "summary", "comment"):
         three.add_argument(f"--{name}", required=True)
     three.set_defaults(run=aggregate)
+    five = steps.add_parser("newest-comment")
+    five.add_argument("--dir", required=True)
+    five.set_defaults(run=newest_comment_step)
     return top
 
 
