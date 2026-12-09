@@ -77,8 +77,8 @@ from .filter_chain import (
     build_hdr10_zscale_chain,
 )
 from .hdr_detection import (
+    dynamic_range,
     is_dolby_vision,
-    is_dv_no_backward_compat,
     is_hdr_transfer,
 )
 from .retry_cascade import (
@@ -1988,7 +1988,8 @@ def _thumbnails_lost_their_colour(output_folder: str) -> bool:
     return True
 
 
-_FFPROBE_TRANSFER_TO_MEDIAINFO = {"smpte2084": "PQ", "arib-std-b67": "HLG"}
+_FFPROBE_TRANSFER_TO_MEDIAINFO = {"smpte2084": "PQ", "arib-std-b67": "HLG", "bt709": "BT.709"}
+_FFPROBE_UNDECLARED_TRANSFERS = frozenset({"", "none", "unknown", "unspecified"})
 _FFPROBE_FALLBACK_TIMEOUT_S = 30
 
 
@@ -2008,12 +2009,20 @@ def _video_details_from_ffprobe(video_file: str) -> dict[str, str]:
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, IndexError, TypeError):
         return {}
     details: dict[str, str] = {}
-    transfer = _FFPROBE_TRANSFER_TO_MEDIAINFO.get(str(stream.get("color_transfer")))
+    declared = str(stream.get("color_transfer") or "")
+    # Other declared curves (bt2020-10, smpte170m...) pass through by name: any declared curve means SDR to the rules.
+    transfer = (
+        None
+        if declared.strip().lower() in _FFPROBE_UNDECLARED_TRANSFERS
+        else _FFPROBE_TRANSFER_TO_MEDIAINFO.get(declared, declared)
+    )
     for side_data in stream.get("side_data_list") or []:
         if "dv_profile" in side_data:
             details["HDR_format"] = "Dolby Vision"
-            # Profile 5 (compatibility id 0) has no HDR10/HLG base layer: MediaInfo declares no transfer for it.
-            transfer = {0: None, 1: "PQ", 4: "HLG"}.get(side_data.get("dv_bl_signal_compatibility_id"), transfer)
+            # The stream's own curve wins: a Dolby Vision record on a BT.709 stream is SDR.  Only a stream that
+            # declares none falls back on the record: Profile 5 (id 0) has no base layer, so no transfer.
+            if transfer is None:
+                transfer = {1: "PQ", 4: "HLG"}.get(side_data.get("dv_bl_signal_compatibility_id"))
     if transfer:
         details["Transfer_characteristics"] = transfer
     return details
@@ -2207,8 +2216,10 @@ def generate_images(
     if media_info.video_tracks:
         hdr_fmt = media_info.video_tracks[0].hdr_format
         transfer = media_info.video_tracks[0].transfer_characteristics
+        range_kind = dynamic_range(hdr_fmt, transfer)
+        dv_declares_sdr = range_kind == "sdr" and is_dolby_vision(hdr_fmt)
         if hdr_fmt != "None" and hdr_fmt is not None:
-            if is_dv_no_backward_compat(hdr_fmt, transfer):
+            if range_kind == "dv_profile5":
                 # Dolby Vision Profile 5 (no HDR10 base layer).
                 # Only an RPU-aware tone mapper can handle these — there
                 # is no backward-compat HDR10 stream for zscale/tonemap
@@ -2330,6 +2341,15 @@ def generate_images(
                         fps_value=fps_value,
                         base_scale=f"{turn},{base_scale}" if turn else base_scale,
                     )
+            elif dv_declares_sdr:
+                # A Dolby Vision record on a video that declares an SDR curve: the picture is ordinary SDR, so
+                # the normal SDR chain (path_kind "sdr") gives correct colours and tone mapping would ruin them.
+                logger.info(
+                    "{} carries a Dolby Vision tag, but its video declares an SDR curve ({}). "
+                    "It is processed as SDR with no tone mapping.",
+                    video_file,
+                    transfer,
+                )
             elif is_dolby_vision(hdr_fmt):
                 # Dolby Vision Profile 7/8/10 with an HDR10 or HLG
                 # backward-compat base layer.  FFmpeg reads the base layer
@@ -2346,7 +2366,7 @@ def generate_images(
             # the zscale/tonemap chain.  Skip for DV5 software fallback:
             # zscale on a DV5 stream (no HDR10 base) produces a green
             # overlay, so the default fps+scale chain is used instead.
-            if not use_libplacebo and not dv5_software_fallback:
+            if not use_libplacebo and not dv5_software_fallback and not dv_declares_sdr:
                 # HDR10, HLG or DV with an HDR10/HLG base layer.  zscale
                 # tonemap chain.  npl=100 (SDR reference white) is the
                 # standard value for PQ-to-linear conversion.  Using

@@ -37,6 +37,8 @@ class TestReasons:
         ("hdr_format", "transfer", "dolby_vision", "hdr"),
         [
             ("Dolby Vision", None, "Dolby Vision Profile 5", None),
+            ("Dolby Vision", "BT.709", None, None),  # DV record on an SDR re-encode
+            ("Dolby Vision", "Unspecified", "Dolby Vision Profile 5", None),
             ("Dolby Vision", "PQ", None, "HDR"),  # Profile 8.1
             ("Dolby Vision", "HLG", None, "HDR"),  # Profile 8.4
             ("Dolby Vision / SMPTE ST 2094 App 4", "PQ", None, "HDR"),

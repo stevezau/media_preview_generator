@@ -46,9 +46,9 @@ from media_preview_generator.processing.hdr_detection import (
 from media_preview_generator.processing.hdr_detection import (
     detect_zscale_colorspace_error as _detect_zscale_colorspace_error,
 )
+from media_preview_generator.processing.hdr_detection import dynamic_range, is_hdr_transfer
 from media_preview_generator.processing.hdr_detection import is_dolby_vision as _is_dolby_vision
 from media_preview_generator.processing.hdr_detection import is_dv_no_backward_compat as _is_dv_no_backward_compat
-from media_preview_generator.processing.hdr_detection import is_hdr_transfer
 from media_preview_generator.utils import FFMPEG_LOG_PREFIX
 
 
@@ -1535,6 +1535,32 @@ class TestDetailsMediaInfoCantReadKeepsHdr:
         with patch("media_preview_generator.processing.generator.subprocess.run", return_value=done):
             assert _video_details_from_ffprobe("x.mkv") == expected
 
+    @pytest.mark.parametrize(
+        "color_transfer,compat_id,expected",
+        [
+            pytest.param(
+                "bt709", 1, {"HDR_format": "Dolby Vision", "Transfer_characteristics": "BT.709"}, id="sdr-curve"
+            ),
+            pytest.param("smpte2084", 0, {"HDR_format": "Dolby Vision", "Transfer_characteristics": "PQ"}, id="pq"),
+            pytest.param(
+                "arib-std-b67", 1, {"HDR_format": "Dolby Vision", "Transfer_characteristics": "HLG"}, id="hlg"
+            ),
+            pytest.param("unspecified", 0, {"HDR_format": "Dolby Vision"}, id="p5-unspecified"),
+            pytest.param(None, 0, {"HDR_format": "Dolby Vision"}, id="p5-absent"),
+            pytest.param(None, 1, {"HDR_format": "Dolby Vision", "Transfer_characteristics": "PQ"}, id="p81-absent"),
+            pytest.param(
+                "unknown", 4, {"HDR_format": "Dolby Vision", "Transfer_characteristics": "HLG"}, id="p84-unknown"
+            ),
+        ],
+    )
+    def test_the_streams_declared_transfer_beats_the_dv_compatibility_id(self, color_transfer, compat_id, expected):
+        stream = {"side_data_list": [{"dv_profile": 8, "dv_bl_signal_compatibility_id": compat_id}]}
+        if color_transfer is not None:
+            stream["color_transfer"] = color_transfer
+        done = subprocess.CompletedProcess([], 0, stdout=json.dumps({"streams": [stream]}))
+        with patch("media_preview_generator.processing.generator.subprocess.run", return_value=done):
+            assert _video_details_from_ffprobe("x.mkv") == expected
+
     def test_a_file_ffprobe_cant_read_is_one_track_with_no_details(self):
         with patch("media_preview_generator.processing.generator.subprocess.run", side_effect=OSError):
             assert _video_details_from_ffprobe("x.mkv") == {}
@@ -1567,8 +1593,11 @@ class TestDVNoBackwardCompat:
             pytest.param("Dolby Vision / SMPTE ST 2086 / SMPTE ST 2086", "PQ", False, id="p7-or-av1-p10"),
             # Standards' names for the transfer curves are accepted too.
             pytest.param("Dolby Vision", "SMPTE ST 2084", False, id="p8-transfer-standard-name"),
-            # Profile 8.2/9 (SDR base) takes the Profile 5 path; no such file was seen in the library survey.
-            pytest.param("Dolby Vision", "BT.709", True, id="p82-or-p9-sdr-base"),
+            # A declared SDR curve is trusted: no true Profile 5 file declares one (4,344-file survey).
+            pytest.param("Dolby Vision", "BT.709", False, id="dv-record-on-sdr-curve"),
+            pytest.param("Dolby Vision", "Unspecified", True, id="p5-unspecified"),
+            pytest.param("Dolby Vision", "None", True, id="p5-none-string"),
+            pytest.param("Dolby Vision", "", True, id="p5-empty"),
             # Not Dolby Vision.
             pytest.param("SMPTE ST 2086", "PQ", False, id="hdr10"),
             pytest.param("SMPTE ST 2094 App 4", "PQ", False, id="hdr10plus"),
@@ -1582,6 +1611,35 @@ class TestDVNoBackwardCompat:
     def test_detection(self, hdr_format: str | None, transfer: str | None, expected: bool) -> None:
         """_is_dv_no_backward_compat classifies each real MediaInfo field pair."""
         assert _is_dv_no_backward_compat(hdr_format, transfer) is expected
+
+
+class TestDynamicRange:
+    """The one classifier every decision site shares."""
+
+    @pytest.mark.parametrize(
+        "hdr_format,transfer,expected",
+        [
+            pytest.param("Dolby Vision", "PQ", "hdr", id="dv-pq"),
+            pytest.param("Dolby Vision", "HLG", "hdr", id="dv-hlg"),
+            pytest.param(None, "PQ", "hdr", id="pq-no-format"),
+            pytest.param("SMPTE ST 2086", "PQ", "hdr", id="hdr10"),
+            pytest.param("Dolby Vision", None, "dv_profile5", id="dv-no-transfer"),
+            pytest.param("Dolby Vision", "", "dv_profile5", id="dv-empty-transfer"),
+            pytest.param("Dolby Vision", "None", "dv_profile5", id="dv-none-string"),
+            pytest.param("Dolby Vision", "Unspecified", "dv_profile5", id="dv-unspecified"),
+            pytest.param("Dolby Vision", " unspecified ", "dv_profile5", id="dv-unspecified-lowercase"),
+            pytest.param("Dolby Vision", "BT.709", "sdr", id="dv-bt709"),
+            pytest.param("Dolby Vision / Dolby Vision", "BT.2020 (10-bit)", "sdr", id="dv-bt2020-sdr-curve"),
+            pytest.param("SMPTE ST 2086", None, "hdr", id="other-format-no-transfer"),
+            pytest.param("SMPTE ST 2086", "BT.709", "hdr", id="other-format-sdr-transfer"),
+            pytest.param(None, "BT.709", "sdr", id="sdr"),
+            pytest.param(None, None, "sdr", id="nothing"),
+            pytest.param("None", None, "sdr", id="none-string-format"),
+            pytest.param("", "", "sdr", id="empty"),
+        ],
+    )
+    def test_classification(self, hdr_format: str | None, transfer: str | None, expected: str) -> None:
+        assert dynamic_range(hdr_format, transfer) == expected
 
 
 class TestIsDolbyVision:
