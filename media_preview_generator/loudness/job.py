@@ -113,7 +113,7 @@ class LoudnessContext(PlexAudioContext):
     redo_older: bool = False
     # The results version and fingerprint recorded per stream (``measured``), read once per job and kept current as it
     # writes.
-    _measured: dict[tuple[str, int, str], tuple[int, str | None]] | None = None
+    _measured: dict[measured.Key, tuple[int, str | None]] | None = None
     _measured_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def undecodable_keys(self) -> frozenset[tuple[str, int, str]]:
@@ -153,9 +153,9 @@ class LoudnessContext(PlexAudioContext):
             if self._silent is not None:
                 self._silent = self._silent | {(s.part_hash, s.index, s.codec) for s in streams if s.part_hash}
 
-    def measured_records(self) -> dict[tuple[str, int, str], tuple[int, str | None]]:
-        """The ``(results version, fingerprint)`` recorded for each ``(part hash, stream index, codec)`` this app
-        measured."""
+    def measured_records(self) -> dict[measured.Key, tuple[int, str | None]]:
+        """The ``(results version, fingerprint)`` recorded for each ``(server id, part hash, stream index, codec)`` this
+        app measured; server ``""`` holds the rows from before records were per server."""
         with self._measured_lock:
             if self._measured is None:
                 read = measured.read_records()
@@ -164,24 +164,35 @@ class LoudnessContext(PlexAudioContext):
                 self._measured = read
             return self._measured
 
-    def note_measured(self, stream: AudioStream, fingerprint: str | None) -> None:
-        """Record that this job measured a stream with the current results version."""
+    def note_measured(self, cfg: ServerConfig, stream: AudioStream, fingerprint: str | None) -> None:
+        """Record that this job measured a stream on the server with the current results version. Only the server's
+        own record: a legacy row is left for the other server."""
         with self._measured_lock:
             if self._measured is not None and stream.part_hash:
                 self._measured = {
                     **self._measured,
-                    (stream.part_hash, stream.index, stream.codec): (results_registry.LOUDNESS_VERSION, fingerprint),
+                    (cfg.id, stream.part_hash, stream.index, stream.codec): (
+                        results_registry.LOUDNESS_VERSION,
+                        fingerprint,
+                    ),
                 }
 
-    def forget_measured(self, stream: AudioStream) -> None:
-        """Drop a stream's record: it is no longer the app's to redo."""
+    def forget_measured(self, cfg: ServerConfig, stream: AudioStream) -> None:
+        """Settle a stream that is no longer the app's to redo on this server. When a legacy record exists, which
+        another server may still need, it stays and the server gets its own current-version row with a fingerprint
+        that never matches (replacing any own row), so its next redo finds nothing to do instead of reading the legacy
+        row again. With no legacy record the server's own record is dropped."""
         if not stream.part_hash:
             return
         key = (stream.part_hash, stream.index, stream.codec)
-        measured.forget([key])
+        if (measured.LEGACY_SERVER, *key) in self.measured_records():
+            if measured.record(cfg.id, *key, results_registry.LOUDNESS_VERSION, fingerprint=measured.NEVER_MATCHES):
+                self.note_measured(cfg, stream, measured.NEVER_MATCHES)
+            return
+        measured.forget(cfg.id, [key])
         with self._measured_lock:
             if self._measured is not None:
-                self._measured = {k: v for k, v in self._measured.items() if k != key}
+                self._measured = {k: v for k, v in self._measured.items() if k != (cfg.id, *key)}
 
     def _create_db(self, cfg: ServerConfig) -> LocalPlexDb | RemoteLoudnessDb:
         # Kept for the job: the saved server's node is read per request, so a re-pointed server stops it.
@@ -254,7 +265,7 @@ def _lookup(
             s
             for s in streams
             if not undecodable.is_skipped(s, skipped)
-            and (needs_analysis(s) or _remeasure_silent(ctx, db, s) or _redo_older_stream(ctx, db, s))
+            and (needs_analysis(s) or _remeasure_silent(ctx, db, s) or _redo_older_stream(ctx, cfg, db, s))
         ]
         if (
             streams
@@ -295,19 +306,24 @@ def _remeasure_silent(ctx: LoudnessContext, db: LocalPlexDb | RemoteLoudnessDb, 
     )
 
 
-def _redo_older_stream(ctx: LoudnessContext, db: LocalPlexDb | RemoteLoudnessDb, stream: AudioStream) -> bool:
-    """Whether a ``redo_older`` job measures a stream again: this app measured it with an earlier results version and
-    Plex's row still holds what the app wrote. A row Plex measured again since is Plex's: its record is dropped. A
-    stream with no record (Plex's own, or this app's before versions were recorded) is never redone, and neither is
-    one on a Plex database node, which can't replace stored loudness."""
+def _redo_older_stream(
+    ctx: LoudnessContext, cfg: ServerConfig, db: LocalPlexDb | RemoteLoudnessDb, stream: AudioStream
+) -> bool:
+    """Whether a ``redo_older`` job measures a stream again: this app measured it with an earlier results version
+    (by the server's own record, else the legacy one) and Plex's row still holds what the app wrote. A row Plex
+    measured again since is Plex's: this server's record is settled (``forget_measured``) and a legacy record is left
+    for the other servers. A stream with no record (Plex's own, or this app's before versions were recorded) is never
+    redone, and neither is one on a Plex database node, which can't replace stored loudness."""
     if not ctx.redo_older or isinstance(db, RemoteLoudnessDb) or not stream.part_hash:
         return False
-    recorded = ctx.measured_records().get((stream.part_hash, stream.index, stream.codec))
+    recorded = measured.lookup(ctx.measured_records(), cfg.id, stream.part_hash, stream.index, stream.codec)
     if recorded is None:
         return False
     version, written = recorded
+    if written == measured.NEVER_MATCHES:
+        return False  # a refusal's sentinel: no values of the app's to compare
     if written is None or written != measured.fingerprint(decode_extra_data(stream.extra_data)[0]):
-        ctx.forget_measured(stream)
+        ctx.forget_measured(cfg, stream)
         return False
     return version < results_registry.LOUDNESS_VERSION
 
@@ -561,19 +577,20 @@ def process_item(
                                 source=source,
                                 cancel_check=cancel_check,
                                 replace_silent=has_silent_loudness(stream.extra_data),
-                                replace_stored=_redo_older_stream(ctx, db, stream),
+                                replace_stored=_redo_older_stream(ctx, cfg, db, stream),
                             )
                             written += did_write
                             if did_write and not isinstance(db, RemoteLoudnessDb):
                                 stored_fingerprint = measured.fingerprint(fields)
                                 if measured.record(
+                                    cfg.id,
                                     stream.part_hash,
                                     stream.index,
                                     stream.codec,
                                     results_registry.LOUDNESS_VERSION,
                                     fingerprint=stored_fingerprint,
                                 ):
-                                    ctx.note_measured(stream, stored_fingerprint)
+                                    ctx.note_measured(cfg, stream, stored_fingerprint)
                     if fields["ln:loudness"] == "-inf" and all(
                         silent.record(s.part_hash, s.index, s.codec) for s in same
                     ):
@@ -592,7 +609,7 @@ def process_item(
                     if remembered:
                         ctx.note_undecodable(same)
                         for undecodable_stream in same:
-                            ctx.forget_measured(undecodable_stream)
+                            ctx.forget_measured(cfg, undecodable_stream)
                     (skipped if remembered else errors).append(text)
                 except (analyze.LoudnessError, PublishError) as exc:
                     if isinstance(exc, PublishError) and exc.state is Capability.UNREACHABLE:
