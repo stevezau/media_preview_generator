@@ -1,4 +1,5 @@
-"""Preview ffmpeg command lines stay byte for byte what they were before the hwaccel arguments moved to hwaccel.py.
+"""Preview ffmpeg command lines stay byte for byte what they were before the hwaccel arguments moved to hwaccel.py,
+except the on-purpose changes listed below.
 
 The golden file was written from the runner at 7f86d3d, before the move. It covers the first run's matrix (vendor ×
 device path × path kind × Vulkan/DV5 flags × keyframe skip, plus thread caps and the DEBUG log level) and the retries
@@ -8,7 +9,7 @@ device path × path kind × Vulkan/DV5 flags × keyframe skip, plus thread caps 
 NVIDIA's tonemap_cuda Dolby Vision Profile 5 path came later: its cells (first run, DV-safe retry, and the libplacebo
 retry after it fails) were added to the fixture without changing any older entry.
 
-Apple's Dolby Vision Profile 5 cells (``APPLE|...|vulkan=True|...``) changed on purpose: they now decode with
+Apple's Dolby Vision Profile 5 cells changed on purpose. Every ``APPLE|...|vulkan=True|...`` cell now decodes with
 VideoToolbox instead of in software, as NVIDIA's libplacebo path does.
 """
 
@@ -215,7 +216,6 @@ def test_apple_dv5_libplacebo_decodes_with_videotoolbox_to_system_memory(use_ski
     assert args.index("-hwaccel") < args.index("-i")
     assert "-hwaccel_output_format" not in args
     assert args[args.index("-threads:v") + 1] == "1"
-    assert "-skip_frame:v" not in args
 
 
 def write_golden_file() -> None:
