@@ -20,7 +20,12 @@
       "Read(./secrets/**)",
       "Bash(gh pr merge *)",
       "Bash(gh pr review *)",
-      "Bash(gh api *)"
+      "Bash(gh api *)",
+      "mcp__github__merge_pull_request",
+      "mcp__github__pull_request_review_write",
+      "mcp__github__push_files",
+      "mcp__github__create_or_update_file",
+      "mcp__github__delete_file"
     ]
   },
   "env": {
@@ -38,6 +43,17 @@
             "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/main_edit_guard.py\"",
             "timeout": 10,
             "statusMessage": "Checking who is editing product code"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/no_merge_guard.py\"",
+            "timeout": 10,
+            "statusMessage": "Checking for the override label"
           }
         ]
       },

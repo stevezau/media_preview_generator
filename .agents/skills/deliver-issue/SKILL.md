@@ -27,7 +27,9 @@ the previous stage's output.
    `.agents/skills/scoped-tests/SKILL.md`). When it passes, commit the work to the branch (Conventional Commit
    message), so reviewers see it in `git diff origin/dev...HEAD`.
 6. **Review.** In one message, dispatch in parallel the reviewers the diff needs, by the paths the stop gate
-   checks (`.claude/hooks/stop_gate.py`): `code-review` for any `.py` or `.js` change, `safety-review` for changes
+   checks (`.claude/hooks/stop_gate.py`): `code-review` for any file except `.md`
+   under `docs/` and README files (agent instruction files such as AGENTS.md or CLAUDE.md, and anything under
+   `.claude/` or `.agents/`, still get it), `safety-review` for changes
    under `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`,
    `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py` or the
    Dockerfile (with `model: opus` when a trigger in its description applies), and `docs-review` when user text or docs
@@ -45,7 +47,9 @@ the previous stage's output.
     `AGENTS.md`. The owner decides; it ships as its own PR.
 
 **Enforced, speed bumps, judgement.** Enforced: `ai-review` in CI and the GitHub ruleset (the reviewers the diff
-needs, no unreviewed merge).
+needs, no unreviewed merge; a change to a gate file, meaning anything that runs commands or steers agents, such as
+`.github/workflows/`, `.github/actions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `.mcp.json`,
+`.pre-commit-config.yaml` or an agent instruction file, fails until the owner reads it and overrides).
 
 Local speed bumps, which a Bash command gets past: the stop gate (reviewers before a stop), the merge guard (no merge
 and no protected push) and the edit guard. Main-session Edit and Write of product code is refused locally

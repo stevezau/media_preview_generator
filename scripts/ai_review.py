@@ -34,9 +34,48 @@ OVERRIDE_LABEL = "ai-review-override"
 # A release pull request merges dev into one of these. Only that one gets the architecture review alone.
 RELEASE_BASES = {"main", "master"}
 RELEASE_HEAD = "dev"
-# Changing any of these changes the gate itself, so the owner reads the change and overrides.
-GATE_FILES = {".claude/settings.json", "scripts/ai_review.py"}
-GATE_PREFIXES = (".github/workflows/", ".github/issue-bot/", ".claude/hooks/", ".claude/agents/")
+# Changing any of these changes the gate or what the agents are told, so the owner reads the change and overrides.
+# Lowercase: is_gate_file lowercases the path, so a case-insensitive clone can't slip `.Claude/` past it.
+GATE_FILES = {
+    "scripts/ai_review.py",
+    "architecture.md",
+    ".github/copilot-instructions.md",
+    ".mcp.json",
+    ".pre-commit-config.yaml",
+}
+GATE_PREFIXES = (
+    ".github/workflows/",
+    ".github/actions/",
+    ".github/issue-bot/",
+    ".github/instructions/",
+    ".claude/",
+    ".agents/",
+    ".codex/",
+    ".gemini/",
+    ".cursor/",
+)
+# Real binaries stay out of the patch the reviewer reads; numstat still counts them. A file is left out only when
+# its suffix is listed here and git reports it as binary, so a text file named `x.PNG` stays in.
+BINARY_SUFFIXES = (
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "ico",
+    "bif",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "zip",
+    "gz",
+    "tgz",
+    "mp4",
+    "mkv",
+    "pdf",
+)
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 COMMENT_MARKER = "<!-- ai-review -->"
 COMMENT_LIMIT = 60_000
 SEVERITIES = ("high", "med", "low")
@@ -86,13 +125,33 @@ def git(*args: str) -> str:
     return done.stdout
 
 
-def diff(base: str, head: str, *options: str) -> str:
+def diff(base: str, head: str, *options: str, paths: tuple[str, ...] = ()) -> str:
     """`git diff base...head`, with .gitattributes read from `base`.
 
     A pull request that adds `*.py -diff` would otherwise turn its own code into "Binary files differ" and a line
     count of 0. `--attr-source` needs git 2.40; the runners and the Docker image have it.
     """
-    return git(f"--attr-source={base}", "diff", *options, f"{base}...{head}")
+    return git(f"--attr-source={base}", "diff", *options, f"{base}...{head}", *(("--", *paths) if paths else ()))
+
+
+def binary_excludes(base: str, head: str) -> tuple[str, ...]:
+    """Pathspecs that leave out the files git calls binary (`-\\t-` in numstat) whose suffix is in BINARY_SUFFIXES."""
+    excludes = []
+    # Binary means binary by content: no .gitattributes from the base (or the machine) may call a text file binary.
+    listing = git(
+        "-c",
+        "core.attributesFile=/dev/null",
+        f"--attr-source={EMPTY_TREE}",
+        *("diff", "--numstat", "-z", "--no-renames", f"{base}...{head}"),
+    )
+    for record in listing.split("\0"):
+        parts = record.split("\t", 2)
+        if len(parts) < 3:
+            continue
+        added, deleted, path = parts
+        if (added, deleted) == ("-", "-") and path.lower().endswith(tuple(f".{suffix}" for suffix in BINARY_SUFFIXES)):
+            excludes.append(f":(exclude,literal){path}")
+    return tuple(excludes)
 
 
 def stop_gate():
@@ -116,7 +175,9 @@ def changed_files(base: str, head: str) -> list[tuple[str, int, int]]:
 
 
 def is_gate_file(path: str) -> bool:
-    return path in GATE_FILES or path.startswith(GATE_PREFIXES)
+    lowered = path.lower()
+    name = lowered.rsplit("/", 1)[-1]
+    return lowered in GATE_FILES or lowered.startswith(GATE_PREFIXES) or name in stop_gate().AGENT_INSTRUCTION_NAMES
 
 
 def select(args: argparse.Namespace) -> int:
@@ -205,7 +266,7 @@ def prompt(args: argparse.Namespace) -> int:
     out.mkdir()  # fails when it exists: the directory is fresh and ours
     preamble = PREAMBLE.format(pr=args.pr, base_ref=args.base_ref, base=args.base, head=args.head, out=args.out)
     write_new(out / "prompt.txt", preamble + body)
-    write_new(out / "diff.patch", diff(args.base, args.head, "--text"))
+    write_new(out / "diff.patch", diff(args.base, args.head, "--text", paths=binary_excludes(args.base, args.head)))
     paths = [path for path, _, _ in changed_files(args.base, args.head)]
     write_new(out / "files.txt", "\n".join(paths) + "\n")
     write_new(out / "schema.json", json.dumps(SCHEMA))
@@ -243,15 +304,23 @@ def load_result(path: Path) -> dict | None:
 ESCAPED = "\\`[]!#|<>@*_~&"
 
 
+TOKEN_SHAPES = re.compile(r"sk-ant-[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}")
+
+
+def flatten(value: object, limit: int) -> str:
+    """Result-file text as one line cut to `limit`, with anything shaped like a token replaced by `[redacted]`."""
+    return " ".join(TOKEN_SHAPES.sub("[redacted]", str(value)).split())[:limit]
+
+
 def esc(value: object, limit: int = 600) -> str:
     """Text from a result file for a comment: one line, every Markdown and mention character backslash-escaped."""
-    flat = " ".join(str(value).split())[:limit]
+    flat = flatten(value, limit)
     return "".join(f"\\{char}" if char in ESCAPED else char for char in flat)
 
 
 def code(value: object, limit: int = 600) -> str:
     """Text from a result file as an inline code span, so a URL, a mention or a reference doesn't render."""
-    flat = " ".join(str(value).split())[:limit].replace("`", "'")
+    flat = flatten(value, limit).replace("`", "'")
     return f"`{flat}`"
 
 

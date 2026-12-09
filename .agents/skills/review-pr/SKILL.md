@@ -31,7 +31,7 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
 
    | Changed paths | Reviewer |
    |---|---|
-   | any `.py` or `.js` | `code-review` |
+   | any file except `.md` under `docs/` and README files | `code-review` |
    | `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`, `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py`, `Dockerfile` | `safety-review` (reads only; it runs nothing on a fork PR) |
    | `docs/`, `web/templates/`, `web/static/`, `README.md` | `docs-review` |
 

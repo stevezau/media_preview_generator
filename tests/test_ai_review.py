@@ -141,7 +141,7 @@ class TestSelect:
         assert select(capsys, base, head, event_file(tmp_path, head_repo="fork/r"))["mode"] == "blocked-fork"
 
     def test_a_fork_that_needs_no_reviewers_is_a_review(self, repo, tmp_path, capsys):
-        base, head = commit_files(repo, **{"notes.txt": "words\n"})
+        base, head = commit_files(repo, **{"nodes__README.md": "words\n"})
 
         result = select(capsys, base, head, event_file(tmp_path, head_repo="fork/r"))
 
@@ -156,6 +156,7 @@ class TestSelect:
                 ".github__workflows__second.yml": "on: x\n",
                 ".github__issue-bot__package-lock.json": "{}\n",
                 ".claude__agents__code-review.md": "x\n",
+                ".claude__rules__library-safety.md": "x\n",
                 ".claude__hooks___hooklib.py": "X = 1\n",
                 ".claude__hooks__stop_gate.py": "X = 1\n",
                 ".claude__settings.json": "{}\n",
@@ -171,12 +172,45 @@ class TestSelect:
             ".claude/agents/code-review.md",
             ".claude/hooks/_hooklib.py",
             ".claude/hooks/stop_gate.py",
+            ".claude/rules/library-safety.md",
             ".claude/settings.json",
             ".github/issue-bot/package-lock.json",
             ".github/workflows/ai-review.yml",
             ".github/workflows/second.yml",
             "scripts/ai_review.py",
         ]
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "AGENTS.md",
+            "ARCHITECTURE.md",
+            ".agents/skills/release/SKILL.md",
+            ".agents/skills/x/y.md",
+            "docs/CLAUDE.md",
+            "docs/AGENTS.md",
+            "sub/GEMINI.md",
+            "sub/agents.OVERRIDE.md",
+            ".claude/CLAUDE.md",
+            ".claude/README.md",
+            ".claude/skills",
+            ".github/copilot-instructions.md",
+            ".Claude/settings.json",
+            ".mcp.json",
+            ".pre-commit-config.yaml",
+            ".github/actions/setup/action.yml",
+            ".github/instructions/python.instructions.md",
+            ".codex/config.toml",
+            ".gemini/settings.json",
+            ".cursor/rules/x.mdc",
+        ],
+    )
+    def test_the_files_the_reviewers_follow_are_gate_files(self, path):
+        assert ai_review.is_gate_file(path)
+
+    def test_other_agents_and_docs_files_are_not_gate_files(self):
+        assert not ai_review.is_gate_file("docs/guide.md")
+        assert not ai_review.is_gate_file("nodes/README.md")
 
 
 class TestAttributesComeFromTheBase:
@@ -396,6 +430,76 @@ class TestPrompt:
         assert (out / "files.txt").read_text().split() == [f"{PKG}/config/x.py"]
         assert json.loads((out / "schema.json").read_text()) == ai_review.SCHEMA
 
+    def test_a_binary_file_is_left_out_of_the_patch_but_a_nul_byte_in_code_is_shown(self, repo, tmp_path):
+        png = b"\x89PNG\r\n\x1a\n\x00\x00RAWPNGBYTES"
+        (repo / "pic.png").write_bytes(png)
+        (repo / "sub").mkdir()
+        (repo / "sub" / "font.WOFF2").write_bytes(b"wOF2\x00RAWFONTBYTES")
+        (repo / "code.js").write_bytes(b"var a = 1;\x00\n")
+        git(repo, "add", ".")
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "commit", "-qm", "change")
+        head = git(repo, "rev-parse", "HEAD")
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "architecture-review", "--base", base, "--head", head, "--pr", "7"]
+            + ["--base-ref", "dev", "--out", str(out)]
+        )
+
+        ai_review.prompt(args)
+
+        patch = (out / "diff.patch").read_text(errors="replace")
+        assert "RAWPNGBYTES" not in patch
+        assert "RAWFONTBYTES" not in patch
+        assert "code.js" in patch
+        assert "var a = 1;" in patch
+        assert sorted((out / "files.txt").read_text().split()) == ["code.js", "pic.png", "sub/font.WOFF2"]
+
+    def patch_of(self, repo, tmp_path, files):
+        for name, content in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_bytes(content)
+        git(repo, "add", ".")
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "commit", "-qm", "change")
+        head = git(repo, "rev-parse", "HEAD")
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "7"]
+            + ["--base-ref", "dev", "--out", str(out)]
+        )
+        ai_review.prompt(args)
+        return (out / "diff.patch").read_text(errors="replace")
+
+    @pytest.mark.parametrize("suffix", ai_review.BINARY_SUFFIXES)
+    def test_real_binary_content_is_excluded_for_every_listed_suffix(self, repo, tmp_path, suffix):
+        patch = self.patch_of(repo, tmp_path, {f"blob.{suffix}": b"\x00\x01RAWBYTES\x00"})
+
+        assert "RAWBYTES" not in patch
+
+    def test_a_text_file_with_a_binary_suffix_stays_in_the_patch(self, repo, tmp_path):
+        patch = self.patch_of(repo, tmp_path, {"tests/helper.PNG": b"def helper():\n    return 1\n"})
+
+        assert "def helper():" in patch
+
+    def test_a_base_gitattributes_binary_rule_cannot_hide_a_text_file(self, repo, tmp_path):
+        (repo / ".gitattributes").write_text("*.png binary\n")
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "attrs")
+
+        patch = self.patch_of(
+            repo, tmp_path, {"evil.png": b"def evil():\n    return 1\n", "real.png": b"\x00\x01RAWBYTES\x00"}
+        )
+
+        assert "def evil():" in patch
+        assert "RAWBYTES" not in patch
+
+    def test_a_path_with_a_tab_is_parsed(self, repo, tmp_path):
+        patch = self.patch_of(repo, tmp_path, {"a\tb.png": b"\x00\x01RAWBYTES\x00", "keep.py": b"X = 1\n"})
+
+        assert "RAWBYTES" not in patch
+        assert "X = 1" in patch
+
     def test_an_existing_output_directory_is_refused(self, repo, tmp_path):
         base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
         out = tmp_path / "out"
@@ -595,6 +699,33 @@ class TestAggregate:
         assert "`a|b#c.py:3`" in summary
 
     @pytest.mark.parametrize(
+        "token",
+        [
+            "sk-ant-oat01-abc_DEF-123",
+            "ghp_" + "a" * 36,
+            "gho_" + "b" * 25,
+            "ghu_" + "c" * 25,
+            "ghs_" + "d" * 25,
+            "ghr_" + "e" * 25,
+            "github_pat_" + "F1_" * 10,
+        ],
+    )
+    def test_a_token_in_a_finding_is_redacted_from_the_comment_and_summary(self, tmp_path, capsys, token):
+        write_result(
+            tmp_path / "results",
+            "code-review",
+            structured_output={"findings": [{**GOOD, "file": f"{token}.py", "summary": f"leaks {token} here"}]},
+        )
+
+        self.run(tmp_path, capsys)
+
+        for name in ("comment.md", "summary.md"):
+            text = (tmp_path / name).read_text()
+            assert token not in text
+            assert token[:12] not in text
+        assert "[redacted]" in (tmp_path / "comment.md").read_text()
+
+    @pytest.mark.parametrize(
         "bad",
         [
             {"is_error": True},
@@ -710,6 +841,9 @@ class TestWorkflow:
         assert '"$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude" -p' in runs
         assert 'chmod -R a-w "$GITHUB_WORKSPACE/gate"' in runs
         assert "pr/.github/issue-bot" not in runs
+
+    def test_the_check_name_includes_the_base_branch_so_a_retarget_needs_a_new_review(self):
+        assert workflow()["jobs"]["ai-review"]["name"] == "ai-review (${{ github.event.pull_request.base.ref }})"
 
     @pytest.mark.parametrize("job", ["ai-review", "comment"])
     def test_a_cancelled_run_is_not_a_pass_and_drafts_are_skipped(self, job):

@@ -1,9 +1,11 @@
 name: AI review
 
 # The required pull request check. The `ai-review` job at the bottom of the chain is the check the owner pins to
-# the GitHub Actions app in the ruleset. It runs the same reviewers the local stop gate requires
-# (.claude/hooks/stop_gate.py holds the one set of path rules; scripts/ai_review.py imports it), each as a separate
-# model call, and passes only when every expected reviewer returned a valid result with no high-severity finding.
+# the GitHub Actions app in the ruleset, once as `ai-review (dev)` and once as `ai-review (main)`: the base branch is
+# in the name so a retargeted pull request has no result until a new commit or a close and reopen runs the new base's
+# check. It runs the same reviewers the local stop gate requires (.claude/hooks/stop_gate.py holds the one set of
+# path rules; scripts/ai_review.py imports it), each as a separate model call, and passes only when every expected
+# reviewer returned a valid result with no high-severity finding.
 # A release pull request (dev into main, from this repository) gets architecture-review alone and is exempt from the
 # gate-files rule below: those changes already passed this check on dev.
 #
@@ -32,9 +34,11 @@ name: AI review
 #   name the commit that was overridden: check it is the commit you read. Any later event on the same commit (another
 #   label, say) runs the review again and fails closed; add the override label again. The workflow compares the
 #   label's sender with `github.repository_owner`, so the override works for user-owned repositories only.
-# - The gate-files rule: a pull request that changes anything under .github/workflows/ or .github/issue-bot/,
-#   .claude/hooks/, .claude/agents/, .claude/settings.json or scripts/ai_review.py fails until the owner reads those
-#   files and overrides.
+# - The gate-files rule: a pull request that changes anything under .github/workflows/, .github/actions/,
+#   .github/issue-bot/, .github/instructions/, .claude/, .agents/, .codex/, .gemini/ or .cursor/, or changes
+#   scripts/ai_review.py, ARCHITECTURE.md, .github/copilot-instructions.md, .mcp.json, .pre-commit-config.yaml or an
+#   agent instruction file in any folder (AGENTS.md, AGENTS.override.md, CLAUDE.md, CLAUDE.local.md, GEMINI.md), fails
+#   until the owner reads those files and overrides. Paths match without regard to case.
 # - A cancelled run reports "cancelled", which is not a pass.
 #
 # Known limit: under `pull_request`, GitHub runs the pull request's own copy of this workflow file, for a same-repo
@@ -223,7 +227,7 @@ jobs:
           retention-days: 7
 
   ai-review:
-    name: ai-review
+    name: ai-review (${{ github.event.pull_request.base.ref }})
     needs: [select, review]
     if: ${{ !cancelled() && github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest

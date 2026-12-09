@@ -100,9 +100,9 @@ tag**. Always wait for their answer — the tag is theirs to decide.
 ### 4. Confirmation gate
 
 Show the user one block: final **tag**, **title**, **description**, and the **Plex database node** line from step 2b
-(unchanged, or `marker-agent-v<NEW>`). State
-plainly that approving runs **open the release PR → owner merges it → publish release** (and the node tag when there
-is one), and that publishing is the point of no return (it triggers any CI/release pipeline). Wait for an explicit OK. Do not proceed on silence or ambiguity.
+(unchanged, or `marker-agent-v<NEW>`). State plainly that approving runs **open the release PR → owner merges it →
+publish release** (and the node tag when there is one), and that publishing is the point of no return (it triggers any
+CI/release pipeline). Wait for an explicit OK. Do not proceed on silence or ambiguity.
 
 ### 5. Publish (only after OK)
 
@@ -112,8 +112,9 @@ Open the release pull request, then stop and tell the owner its URL:
 gh pr create --base main --head dev --title "Release <TAG>" --body "<NOTES>"
 ```
 
-The owner merges it in the GitHub UI. It needs the `ai-review` check, which runs architecture-review on release pull
-requests. Wait for the owner to say it is merged, then publish against the merged commit:
+The owner merges it in the GitHub UI. It needs the `ai-review (main)` check, which runs
+architecture-review on release pull requests. After changing a pull request's base, push a commit or close and reopen
+it so the new base's check runs. Wait for the owner to say it is merged, then publish against the merged commit:
 
 ```bash
 git fetch origin --quiet

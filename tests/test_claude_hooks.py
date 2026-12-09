@@ -512,24 +512,24 @@ class TestStopGateReviewers:
         assert "architecture-review" in blocked.stderr
         assert self.stop(repo, tmp_path, "code-review", "architecture-review").returncode == 0
 
-    def test_a_dockerfile_change_needs_only_safety_review(self, repo, tmp_path):
+    def test_a_dockerfile_change_needs_safety_and_code_review(self, repo, tmp_path):
         self.commit(repo, "Dockerfile", "FROM scratch\n")
 
         blocked = self.stop(repo, tmp_path)
 
         assert blocked.returncode == 2
         assert "safety-review" in blocked.stderr
-        assert "code-review" not in blocked.stderr
-        assert self.stop(repo, tmp_path, "safety-review").returncode == 0
+        assert "code-review" in blocked.stderr
+        assert self.stop(repo, tmp_path, "safety-review", "code-review").returncode == 0
 
-    def test_a_template_change_needs_docs_review(self, repo, tmp_path):
+    def test_a_template_change_needs_docs_review_and_code_review(self, repo, tmp_path):
         self.commit(repo, "media_preview_generator/web/templates/x.html", "words\n")
 
         blocked = self.stop(repo, tmp_path)
 
         assert blocked.returncode == 2
         assert "docs-review" in blocked.stderr
-        assert "code-review" not in blocked.stderr
+        assert "code-review" in blocked.stderr
 
     def test_a_docs_change_needs_only_docs_review(self, repo, tmp_path):
         self.commit(repo, "docs/guide.md", "words\n")
@@ -692,6 +692,46 @@ class TestReviewersFor:
     def test_lines_outside_the_package_do_not_count(self, path):
         assert "architecture-review" not in self.reviewers((path, 1000, 0))
 
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "scripts/run.sh",
+            "jellyfin-plugin/Plugin.cs",
+            "pyproject.toml",
+            "requirements.txt",
+            "Dockerfile",
+            ".github/workflows/ci.yml",
+            "AGENTS.md",
+            "CLAUDE.local.md",
+            "AGENTS.override.md",
+            "GEMINI.md",
+            "CLAUDE-extra.md",
+            "CHANGELOG.md",
+            ".github/copilot-instructions.md",
+            "docs/CLAUDE.md",
+            "docs/AGENTS.md",
+            "sub/GEMINI.md",
+            ".claude/CLAUDE.md",
+            ".claude/README.md",
+            ".claude/skills",
+            ".claude/agents/x.md",
+            ".agents/skills/y/SKILL.md",
+            "a.png",
+            "docs/img/b.JPG",
+            "docs/notes.txt",
+        ],
+    )
+    def test_any_changed_file_that_is_not_docs_markdown_or_a_readme_gets_a_code_review(self, path):
+        assert "code-review" in self.reviewers((path, 1, 0))
+
+    @pytest.mark.parametrize("path", ["docs/x.md", "docs/sub/y.MD", "README.md"])
+    def test_a_prose_file_gets_only_the_docs_review(self, path):
+        assert self.reviewers((path, 1, 0)) == ["docs-review"]
+
+    @pytest.mark.parametrize("path", ["nodes/README.md", "emby-plugin/readme.MD", "docs/guide.md"])
+    def test_a_readme_in_any_folder_and_docs_markdown_need_no_code_review(self, path):
+        assert "code-review" not in self.reviewers((path, 1, 0))
+
     def test_the_order_is_code_safety_docs_architecture(self):
         result = self.reviewers(
             (f"{self.PKG}/output/x.py", 1, 0), (f"{self.PKG}/config/y.py", 1, 0), ("docs/a.md", 1, 0)
@@ -779,6 +819,7 @@ class TestNoMergeGuard:
             "gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'",
             "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: {}) { clientMutationId } }'",
             "gh issue edit 5 --add-label ai-review-override",
+            "gh pr edit 5 --add-label AI-Review-Override",
             "gh api repos/o/r/issues/5/labels -f 'labels[]=ai-review-override'",
             'git push origin "main"',
             'git push origin HEAD:"main"',
@@ -895,6 +936,86 @@ class TestNoMergeGuard:
             sys.path.remove(str(HOOKS))
 
         assert module.OVERRIDE_LABEL == ai_review.OVERRIDE_LABEL
+
+    @pytest.mark.parametrize(
+        ("tool", "tool_input"),
+        [
+            ("mcp__github__issue_write", {"method": "update", "labels": ["bug", "ai-review-override"]}),
+            ("mcp__github__update_pull_request", {"pullNumber": 5, "labels": ["ai-review-override"]}),
+            ("mcp__github__issue_write", {"labels": ["AI-Review-Override"]}),
+            ("mcp__plugin_github_github__issue_write", {"labels": ["ai-review-override"]}),
+            ("mcp__github__issue_write", {"nested": [{"add_labels": {"x": "AI-review-override"}}]}),
+        ],
+    )
+    def test_a_github_mcp_call_applying_the_override_label_is_denied(self, project, tmp_path, tool, tool_input):
+        result = run_hook("no_merge_guard", {"tool_name": tool, "tool_input": tool_input}, project, tmp_path)
+
+        assert result.returncode == 2
+        assert "ai-review-override label" in result.stderr
+
+    def test_a_github_mcp_call_without_the_override_label_is_allowed(self, project, tmp_path):
+        payload = {"tool_name": "mcp__github__issue_write", "tool_input": {"labels": ["bug"], "title": "x"}}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+
+    @pytest.mark.parametrize(
+        "tool_input",
+        [
+            {"pullNumber": 5, "body": "Do not add the ai-review-override label yet."},
+            {"issue_number": 5, "body": "ai-review-override", "title": "ai-review-override"},
+        ],
+    )
+    def test_a_github_mcp_call_that_only_mentions_the_override_label_is_allowed(self, project, tmp_path, tool_input):
+        payload = {"tool_name": "mcp__github__update_pull_request", "tool_input": tool_input}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+
+    def test_a_github_merge_tool_under_another_server_prefix_is_denied(self, project, tmp_path):
+        payload = {"tool_name": "mcp__plugin_github_github__merge_pull_request", "tool_input": {"pullNumber": 5}}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 2
+
+    def test_a_github_tool_that_is_not_a_write_the_owner_reserves_is_allowed(self, project, tmp_path):
+        payload = {"tool_name": "mcp__github__create_pull_request", "tool_input": {"title": "x"}}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+
+    @pytest.mark.parametrize(
+        ("tool", "tool_input", "code"),
+        [
+            ("mcp__GitHub__merge_pull_request", {"pullNumber": 5}, 2),
+            ("mcp__gh__issue_write", {"labels": ["ai-review-override"]}, 2),
+            ("mcp__gh__merge_pull_request", {"pullNumber": 5}, 2),
+            ("mcp__GH__merge_pull_request", {"pullNumber": 5}, 2),
+            ("mcp__exa__web_search_exa", {"query": "ai-review-override"}, 0),
+        ],
+    )
+    def test_the_guard_decides_by_server_name_inside_not_by_the_matcher(
+        self, project, tmp_path, tool, tool_input, code
+    ):
+        payload = {"tool_name": tool, "tool_input": tool_input}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == code
+
+    def test_settings_route_every_mcp_tool_to_the_guard(self):
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+        matchers = [entry["matcher"] for entry in settings["hooks"]["PreToolUse"]]
+
+        assert "mcp__.*" in matchers
+
+    def test_settings_deny_the_github_mcp_write_tools_and_route_them_to_the_guard(self):
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+
+        assert {
+            "mcp__github__merge_pull_request",
+            "mcp__github__pull_request_review_write",
+            "mcp__github__push_files",
+            "mcp__github__create_or_update_file",
+            "mcp__github__delete_file",
+        } <= set(settings["permissions"]["deny"])
+        entries = [e for e in settings["hooks"]["PreToolUse"] if e["matcher"] == "mcp__.*"]
+        assert entries
+        assert any("no_merge_guard.py" in h["command"] for e in entries for h in e["hooks"])
 
     @pytest.mark.parametrize("payload", [{}, {"tool_input": None}, {"tool_input": {"command": 5}}, {"tool_input": {}}])
     def test_a_missing_or_odd_payload_fails_open(self, project, tmp_path, payload):

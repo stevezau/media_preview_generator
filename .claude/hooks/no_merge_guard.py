@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
-"""PreToolUse (Bash): refuse a command that merges a pull request or pushes to a protected branch.
+"""PreToolUse (Bash and GitHub MCP tools): refuse a command that merges a pull request or pushes to a protected branch.
 
 This is a speed bump, not a security boundary. A determined command (an alias, a script file, a different binary)
 gets past it, and it is deliberately over-broad on strings: it searches the whole command text, so
 `echo "git push origin main" > notes.txt` is denied too. The boundary is server side: the repository ruleset and
-the required `ai-review` check.
+the required `ai-review (dev)` and `ai-review (main)` checks.
 
 Denied (exit 2, one line on stderr): `gh pr merge` (the words `gh`, `pr`, `merge` in order in one command, with
-global flags between them; text inside a quoted argument doesn't count); `gh api` on a path
-ending in /merge or /merges, or a GraphQL merge mutation; applying the `ai-review-override` label; `git push` that
+global flags between them; text inside a quoted argument doesn't count); `gh api` on a path ending in /merge or
+/merges, or a GraphQL merge mutation; applying the `ai-review-override` label (any letter case); `git push` that
 forces, mirrors, pushes all branches, names a protected branch (dev, main, master) as the destination, or names no
-branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch. Everything else exits 0. A missing or odd payload fails open.
+branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch.
+
+An MCP tool (the settings matcher is `mcp__.*`) is checked here only when its name, casefolded, contains `github`
+or its server segment (between `mcp__` and the next `__`) is `gh`; any other MCP tool exits 0 at once. Such a call
+is denied when the name ends in `merge_pull_request`, `pull_request_review_write`, `push_files`,
+`create_or_update_file` or `delete_file`, or when a label field of its input holds the override label (a body or
+comment that only mentions it is allowed). The label walk is key-based, so known gaps remain: the label inside a
+JSON string under another key, and GraphQL `labelIds`.
+
+Everything else exits 0. A missing or odd payload fails open.
 """
 
 from __future__ import annotations
@@ -24,6 +33,14 @@ from pathlib import Path
 from _hooklib import read_payload
 
 OVERRIDE_LABEL = "ai-review-override"
+# GitHub MCP tools the settings deny list names under `mcp__github__`; a server under another prefix is caught here.
+MCP_WRITE_TOOLS = (
+    "merge_pull_request",
+    "pull_request_review_write",
+    "push_files",
+    "create_or_update_file",
+    "delete_file",
+)
 PROTECTED = {"dev", "main", "master"}
 FORCE_FLAGS = {"-f", "--force", "--force-if-includes", "--mirror", "--all"}
 VALUE_OPTIONS = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
@@ -170,27 +187,53 @@ def blocked(command: str, cwd: str) -> str | None:
     command = command.replace("\\\n", " ")
     if GH_API_MERGE.search(command) or GH_GRAPHQL_MERGE.search(command):
         return "a merge through gh api"
-    if OVERRIDE_LABEL in command and "label" in command:
+    folded = command.casefold()
+    if OVERRIDE_LABEL in folded and "label" in folded:
         return "the ai-review-override label"
     return command_problem(command, cwd)
 
 
+def names_override_label(value: object, in_label: bool = False) -> bool:
+    """True when a value under a key with "label" in its name holds the override label; other fields may mention it."""
+    if isinstance(value, str):
+        return in_label and OVERRIDE_LABEL in value.casefold()
+    if isinstance(value, dict):
+        return any(
+            names_override_label(item, in_label or "label" in str(key).casefold()) for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(names_override_label(item, in_label) for item in value)
+    return False
+
+
+def deny(what: str) -> int:
+    print(
+        f"Blocked {what}. Merging, force pushes, pushes to dev or main, and the {OVERRIDE_LABEL} label are "
+        "the owner's. Push a branch and open a PR.",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def main() -> int:
     payload = read_payload()
+    tool_name = payload.get("tool_name")
+    if isinstance(tool_name, str) and tool_name.startswith("mcp__"):
+        server = tool_name.split("__")[1]
+        if "github" not in tool_name.casefold() and server.casefold() != "gh":
+            return 0
+        if tool_name.endswith(MCP_WRITE_TOOLS):
+            return deny(f"the GitHub tool {tool_name}")
+        if names_override_label(payload.get("tool_input")):
+            return deny("applying the ai-review-override label")
+        return 0
     tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not isinstance(command, str):
         return 0
     cwd = payload.get("cwd")
     what = blocked(command, cwd if isinstance(cwd, str) and cwd else str(Path.cwd()))
-    if what is None:
-        return 0
-    print(
-        f"Blocked {what}. Merging, force pushes, pushes to dev or main, and the {OVERRIDE_LABEL} label are the "
-        "owner's. Push a branch and open a PR.",
-        file=sys.stderr,
-    )
-    return 2
+    return 0 if what is None else deny(what)
 
 
 if __name__ == "__main__":

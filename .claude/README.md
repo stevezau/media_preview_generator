@@ -38,7 +38,8 @@ Each agent uses the cheapest model that does its job well.
 - `hooks/`: scripts that enforce rules instead of asking. See below.
 - `skills/`: a link to [`.agents/skills/`](../.agents/skills/), step-by-step procedures shared with other AI tools
   (`deliver-issue`, `review-pr`, `scoped-tests`, `settings-migration`, `release`).
-- `settings.json`: wires up the hooks and caps pytest at 8 workers. `CLAUDE.md`: loads AGENTS.md into Claude Code.
+- `settings.json`: wires up the hooks (the MCP guard matches `mcp__.*` and decides by server name inside) and
+  caps pytest at 8 workers. `CLAUDE.md`: loads AGENTS.md into Claude Code.
 
 ## What's enforced, not just asked
 
@@ -46,9 +47,15 @@ Each agent uses the cheapest model that does its job well.
 - Only one test run at a time on a machine.
 - A session can't finish while the Python it changed fails ruff or its scoped tests. The gate lets go after three
   tries so a check that can't be fixed never traps a session.
-- On GitHub, `@claude` can't finish a change until its reviewers have run: code-review for code, safety-review for
-  output, processing, server, GPU, job, publisher, webhook, auth, migration and Dockerfile changes, docs-review for
-  docs and user text, architecture-review for a change across more than one area or over 400 lines outside tests.
+- On GitHub, `@claude` can't finish a change until its reviewers have run: code-review for any file except `.md`
+  under `docs/` and README files, safety-review for output, processing, server, GPU, job, publisher, webhook, auth,
+  migration and Dockerfile changes, docs-review for docs and user text, architecture-review for a change across more
+  than one area or over 400 lines outside tests.
+- A pull request that changes a gate file fails `ai-review` until the owner reads it and overrides. Gate files are
+  anything that runs commands or steers agents: `.github/workflows/`, `.github/actions/`, `.github/issue-bot/`,
+  `.github/instructions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `scripts/ai_review.py`,
+  `ARCHITECTURE.md`, `.github/copilot-instructions.md`, `.mcp.json`, `.pre-commit-config.yaml` and every agent
+  instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`). Paths match without regard to case.
 - CI checks the workflows and tests the rules for any job that runs Claude (`tests/test_ai_workflow_policy.py`).
 
 ## On GitHub
