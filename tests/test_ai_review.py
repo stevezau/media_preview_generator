@@ -711,6 +711,9 @@ class TestWorkflow:
         assert 'chmod -R a-w "$GITHUB_WORKSPACE/gate"' in runs
         assert "pr/.github/issue-bot" not in runs
 
+    def test_the_check_name_includes_the_base_branch_so_a_retarget_needs_a_new_review(self):
+        assert workflow()["jobs"]["ai-review"]["name"] == "ai-review (${{ github.event.pull_request.base.ref }})"
+
     @pytest.mark.parametrize("job", ["ai-review", "comment"])
     def test_a_cancelled_run_is_not_a_pass_and_drafts_are_skipped(self, job):
         condition = workflow()["jobs"][job]["if"]

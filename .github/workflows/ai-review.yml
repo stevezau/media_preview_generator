@@ -1,7 +1,8 @@
 name: AI review
 
 # The required pull request check. The `ai-review` job at the bottom of the chain is the check the owner pins to
-# the GitHub Actions app in the ruleset. It runs the same reviewers the local stop gate requires
+# the GitHub Actions app in the ruleset, once as `ai-review (dev)` and once as `ai-review (main)`: the base branch is
+# in the name so a retargeted pull request has no result until it is reviewed again. It runs the same reviewers the local stop gate requires
 # (.claude/hooks/stop_gate.py holds the one set of path rules; scripts/ai_review.py imports it), each as a separate
 # model call, and passes only when every expected reviewer returned a valid result with no high-severity finding.
 # A release pull request (dev into main, from this repository) gets architecture-review alone and is exempt from the
@@ -223,7 +224,7 @@ jobs:
           retention-days: 7
 
   ai-review:
-    name: ai-review
+    name: ai-review (${{ github.event.pull_request.base.ref }})
     needs: [select, review]
     if: ${{ !cancelled() && github.event.pull_request.draft == false }}
     runs-on: ubuntu-latest
