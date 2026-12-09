@@ -896,6 +896,38 @@ class TestNoMergeGuard:
 
         assert module.OVERRIDE_LABEL == ai_review.OVERRIDE_LABEL
 
+    @pytest.mark.parametrize(
+        ("tool", "tool_input"),
+        [
+            ("mcp__github__issue_write", {"method": "update", "labels": ["bug", "ai-review-override"]}),
+            ("mcp__github__update_pull_request", {"pullNumber": 5, "labels": ["ai-review-override"]}),
+        ],
+    )
+    def test_a_github_mcp_call_applying_the_override_label_is_denied(self, project, tmp_path, tool, tool_input):
+        result = run_hook("no_merge_guard", {"tool_name": tool, "tool_input": tool_input}, project, tmp_path)
+
+        assert result.returncode == 2
+        assert "ai-review-override label" in result.stderr
+
+    def test_a_github_mcp_call_without_the_override_label_is_allowed(self, project, tmp_path):
+        payload = {"tool_name": "mcp__github__issue_write", "tool_input": {"labels": ["bug"], "title": "x"}}
+
+        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+
+    def test_settings_deny_the_github_mcp_write_tools_and_route_them_to_the_guard(self):
+        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
+
+        assert {
+            "mcp__github__merge_pull_request",
+            "mcp__github__pull_request_review_write",
+            "mcp__github__push_files",
+            "mcp__github__create_or_update_file",
+            "mcp__github__delete_file",
+        } <= set(settings["permissions"]["deny"])
+        entries = [e for e in settings["hooks"]["PreToolUse"] if e["matcher"] == "mcp__github__.*"]
+        assert entries
+        assert any("no_merge_guard.py" in h["command"] for e in entries for h in e["hooks"])
+
     @pytest.mark.parametrize("payload", [{}, {"tool_input": None}, {"tool_input": {"command": 5}}, {"tool_input": {}}])
     def test_a_missing_or_odd_payload_fails_open(self, project, tmp_path, payload):
         assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0

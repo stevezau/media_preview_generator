@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse (Bash): refuse a command that merges a pull request or pushes to a protected branch.
+"""PreToolUse (Bash and GitHub MCP tools): refuse a command that merges a pull request or pushes to a protected branch.
 
 This is a speed bump, not a security boundary. A determined command (an alias, a script file, a different binary)
 gets past it, and it is deliberately over-broad on strings: it searches the whole command text, so
@@ -10,11 +10,13 @@ Denied (exit 2, one line on stderr): `gh pr merge` (the words `gh`, `pr`, `merge
 global flags between them; text inside a quoted argument doesn't count); `gh api` on a path
 ending in /merge or /merges, or a GraphQL merge mutation; applying the `ai-review-override` label; `git push` that
 forces, mirrors, pushes all branches, names a protected branch (dev, main, master) as the destination, or names no
-branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch. Everything else exits 0. A missing or odd payload fails open.
+branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch. A
+`mcp__github__*` tool call whose input names the override label is denied too. Everything else exits 0. A missing or odd payload fails open.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import shlex
 import subprocess
@@ -175,22 +177,29 @@ def blocked(command: str, cwd: str) -> str | None:
     return command_problem(command, cwd)
 
 
+def deny(what: str) -> int:
+    print(
+        f"Blocked {what}. Merging, force pushes, pushes to dev or main, and the {OVERRIDE_LABEL} label are "
+        "the owner's. Push a branch and open a PR.",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def main() -> int:
     payload = read_payload()
+    tool_name = payload.get("tool_name")
+    if isinstance(tool_name, str) and tool_name.startswith("mcp__github__"):
+        if OVERRIDE_LABEL in json.dumps(payload.get("tool_input")):
+            return deny("applying the ai-review-override label")
+        return 0
     tool_input = payload.get("tool_input")
     command = tool_input.get("command") if isinstance(tool_input, dict) else None
     if not isinstance(command, str):
         return 0
     cwd = payload.get("cwd")
     what = blocked(command, cwd if isinstance(cwd, str) and cwd else str(Path.cwd()))
-    if what is None:
-        return 0
-    print(
-        f"Blocked {what}. Merging, force pushes, pushes to dev or main, and the {OVERRIDE_LABEL} label are the "
-        "owner's. Push a branch and open a PR.",
-        file=sys.stderr,
-    )
-    return 2
+    return 0 if what is None else deny(what)
 
 
 if __name__ == "__main__":
