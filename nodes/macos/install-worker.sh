@@ -96,6 +96,23 @@ download() {
     curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time "$_seconds" "$@"
 }
 
+# Download a big file to <out>, retrying when the connection drops or stalls (under 1 kB/s for a minute), so a
+# reset mid-stream doesn't end the install. <not found> is the message for an HTTP 404.
+download_file() {
+    local _url="$1" _out="$2" _what="$3" _not_found="$4" _status
+    if _status="$(download 300 --retry 5 --retry-delay 3 --retry-all-errors --speed-limit 1000 --speed-time 60 \
+        -o "$_out" -w '%{http_code}' "$_url")"; then
+        return 0
+    fi
+    _status="${_status: -3}"
+    [[ "$_status" == 404 ]] && fail "$_not_found"
+    if [[ "$_status" =~ ^[45] ]]; then
+        fail "Couldn't download $_what: the server answered HTTP $_status. Run the installer again later."
+    fi
+    fail "Couldn't download $_what: the network connection failed or stalled, even after 5 retries. Check the" \
+        "Mac's internet connection and run the installer again."
+}
+
 # "<type> <sha>" of the object a GitHub git ref or tag answer (on stdin) points at.
 json_object() {
     "$py" -I -c 'import json, sys; o = json.load(sys.stdin)["object"]; print(o["type"], o["sha"])' \
@@ -261,7 +278,7 @@ export MAMBA_ROOT_PREFIX="$mamba_dir"
 micromamba="$mamba_dir/bin/micromamba"
 if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1)" != "$micromamba_sha256" ]]; then
     echo "Downloading micromamba $micromamba_version."
-    download 300 -o "$src_dir/micromamba" "$micromamba_url" || fail "Couldn't download micromamba from $micromamba_url."
+    download_file "$micromamba_url" "$src_dir/micromamba" "micromamba" "Couldn't find micromamba at $micromamba_url."
     actual="$(shasum -a 256 "$src_dir/micromamba" | cut -d' ' -f1)"
     [[ "$actual" == "$micromamba_sha256" ]] \
         || fail "The micromamba download doesn't match its checksum (got $actual, expected $micromamba_sha256)."
@@ -303,8 +320,11 @@ else
         "can't tell when this node needs an update." >&2
 fi
 mkdir -p "$src_dir/source"
-download 600 "$source_url" | tar -xz -C "$src_dir/source" --strip-components=1 \
-    || fail "Couldn't download version $version. Check that it is the app's version."
+download_file "$source_url" "$src_dir/source.tar.gz" "version $version" \
+    "Couldn't find version $version. Check that it is the app's version."
+tar -xzf "$src_dir/source.tar.gz" -C "$src_dir/source" --strip-components=1 \
+    || fail "Couldn't unpack version $version's download. Run the installer again."
+rm -f "$src_dir/source.tar.gz"
 # The release archive has no .git, so setuptools-scm is told the version. The app has no lock file for its Python
 # dependencies (the Docker image installs them unpinned too), so pip resolves them as the image does, here into wheels
 # that the real environment installs from without the network.
