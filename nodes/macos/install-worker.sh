@@ -2,18 +2,19 @@
 set -euo pipefail
 umask 077
 # Install a worker node for this macOS user, start it now and at every login, and print the address and key to paste
-# into the app. usage() is the --help text. It sources _common.sh, which must sit next to it.
+# into the app. usage() is the --help text. It sources _common.sh and reads worker-env.lock, which must sit next to it.
 #
 # Docker on a Mac can't reach the GPU, so the node runs natively: FFmpeg decodes with VideoToolbox, and MoltenVK gives
-# libplacebo a hardware Vulkan device. A pinned micromamba builds a private conda-forge environment with pinned
-# Python, FFmpeg and MoltenVK; the app's release (fetched by its tag's commit) and its models go into it, and a
-# launchd agent (no admin needed) runs it. It mounts nothing: the user mounts the media and maps it in the app.
+# libplacebo a hardware Vulkan device. A pinned micromamba builds a private conda-forge environment from worker-env.lock
+# (every package with its URL and sha256; lock-worker-env.sh writes it): Python, FFmpeg and MoltenVK. The app's release
+# (fetched by its tag's commit) and its models go into it, and a launchd agent (no admin needed) runs it. It mounts
+# nothing: the user mounts the media and maps it in the app.
 #
 # macOS asks to let a program reach network volumes per binary, and every new environment has new binaries. So an
-# update keeps $install_dir/env while its recorded conda pins (env/.mpg-pins) match this script's, and only replaces
-# the app in it. Everything is downloaded and built while the old node runs: the release and its dependencies become
-# wheels (and, when the environment is rebuilt, a throwaway one proves the solve and fills micromamba's cache). Then
-# the node stops for the install and starts again.
+# update keeps $install_dir/env while the hash of worker-env.lock recorded in it (env/.mpg-pins) matches the lock next
+# to this script, and only replaces the app in it. Everything is downloaded and built while the old node runs: the
+# release and its dependencies become wheels (and, when the environment is rebuilt, a throwaway one proves the solve and
+# fills micromamba's cache). Then the node stops for the install and starts again.
 #
 # Rollback after the stop: a kept environment gets its site-packages back from a clone taken just before pip ran (an
 # APFS clone costs no space). Console scripts pip writes into env/bin stay; nothing the node runs uses them. A rebuilt
@@ -39,6 +40,10 @@ readonly here
 }
 # shellcheck source=nodes/macos/_common.sh
 source "$here/_common.sh"
+readonly lock="$here/worker-env.lock"
+[[ -f "$lock" ]] || fail "Couldn't find worker-env.lock next to $0. Download it from the same folder as this script."
+lock_sha="$(shasum -a 256 "$lock" | cut -d' ' -f1)"
+readonly lock_sha
 
 readonly label="dev.mediapreviewgenerator.workernode"
 readonly install_dir="$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode"
@@ -57,17 +62,20 @@ readonly archive_url="https://github.com/$repo/archive"
 readonly micromamba_version="2.10.0-0"
 readonly micromamba_url="https://github.com/mamba-org/micromamba-releases/releases/download/$micromamba_version/micromamba-osx-arm64"
 readonly micromamba_sha256="c547639f5caf742236641c362746abb4a3505774753ecd08fe341643670c4c01"
-# Exact conda-forge osx-arm64 builds (name=version=build), so one --version always gets the same tools. This FFmpeg
-# build has VideoToolbox, Vulkan and the libplacebo filter; libplacebo and the Vulkan loader are pinned with it.
-packages=(
-    # uninstall-worker.sh names env/bin/python3.12 for its firewall entry: change it with the minor.
-    python=3.12.16=hd05a0c4_0_cpython
-    pip=26.3=pyh8b19718_0
-    ffmpeg=9.1.0=gpl_hc5df374_101
-    libplacebo=7.387.0=hdbc5398_1
-    libvulkan-loader=1.4.363.0=hfbe1efa_0
-    moltenvk=1.4.2=h372eee9_0
-)
+# The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects.
+readonly min_version="5.4.0"
+
+# version_at_least <X.Y.Z> <minimum X.Y.Z>
+version_at_least() {
+    local _c_have _c_need _c_i
+    IFS=. read -r -a _c_have <<<"$1"
+    IFS=. read -r -a _c_need <<<"$2"
+    for _c_i in 0 1 2; do
+        (( 10#${_c_have[_c_i]} == 10#${_c_need[_c_i]} )) && continue
+        (( 10#${_c_have[_c_i]} > 10#${_c_need[_c_i]} ))
+        return
+    done
+}
 
 version=""
 port=9494
@@ -87,6 +95,8 @@ require_mac "This installs the macOS worker node. For Linux, use the Docker imag
     "Run this as the macOS user who will run the node, without sudo."
 [[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z."
+version_at_least "$version" "$min_version" \
+    || fail "This installer supports app version $min_version and later. For an older app, update the app first."
 require_port "$port"
 port="$((10#$port))"
 
@@ -139,26 +149,14 @@ tag_commit() {
     echo "${BASH_REMATCH[1]}"
 }
 
-# Where an older release, whose fetch script can't name them, looks for its models: the app's own variables, each
-# pointing at the file that release's fetch script wrote (MODEL_FILE, or the app's default name) in this node's
-# models folder.
-legacy_model_env() {
-    "$py" -I -c '
-import importlib, os, runpy, sys
-models, module, script = sys.argv[1], sys.argv[2], sys.argv[3]
-m = importlib.import_module(module)
-written = runpy.run_path(script).get("MODEL_FILE")
-pairs = {
-    "textdet_helper": [("MODEL_ENV", "DEFAULT_MODEL_PATH"), ("REC_MODEL_ENV", "DEFAULT_REC_MODEL_PATH"),
-                       ("SCRIPT_DIR_ENV", "DEFAULT_SCRIPT_DIR")],
-    "detector": [("MODEL_ENV", "DEFAULT_MODEL_PATH")],
-}[module.rsplit(".", 1)[1]]
-for env, default in pairs:
-    relative = os.path.relpath(getattr(m, default), "/app/models")
-    if module.endswith(".detector") and written:
-        relative = written
-    print(getattr(m, env) + "=" + os.path.normpath(os.path.join(models, relative)))
-' "$models_dir" "$1" "$2"
+# The variables version 5.4.0 reads for the models its fetch script writes into $models_dir: that release's script has
+# no --print-env. Delete this table when the first release with --print-env is the minimum version.
+# models_env_5_4_0 <script name>: fails for a script 5.4.0 didn't have.
+models_env_5_4_0() {
+    [[ "$1" == fetch_textdet_model.py ]] || return 1
+    echo "MEDIA_PREVIEW_TEXTDET_MODEL=$models_dir/ch_PP-OCRv4_det_infer.onnx"
+    echo "MEDIA_PREVIEW_TEXTREC_MODEL=$models_dir/latin_PP-OCRv5_rec_mobile.onnx"
+    echo "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR=$models_dir"
 }
 
 mkdir -p "$install_dir"
@@ -197,8 +195,8 @@ for clone in "$env_dir"/lib/python3.*/site-packages.previous; do
 done
 rm -rf "$install_dir/wheels"
 
-# The environment stays when it was built from these pins and its Python, pip and FFmpeg run.
-pins="$(printf '%s\n' "${packages[@]}")"
+# The environment stays when it was built from this lock and its Python, pip and FFmpeg run.
+pins="$lock_sha"
 keep_env=false
 if [[ -f "$pins_file" && "$(cat "$pins_file")" == "$pins" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
     && "$env_dir/bin/python" -I -m pip --version >/dev/null 2>&1 \
@@ -276,27 +274,11 @@ if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1
     mv -f "$src_dir/micromamba" "$micromamba"
 fi
 
-# An environment from an earlier build of this installer has no pins file: it is adopted when micromamba lists every
-# pinned package at exactly its version and build, and its Python, pip and FFmpeg run.
-if [[ "$keep_env" != true && ! -f "$pins_file" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
-    && "$env_dir/bin/python" -I -m pip --version >/dev/null 2>&1 \
-    && "$env_dir/bin/ffmpeg" -hide_banner -version >/dev/null 2>&1 \
-    && "$micromamba" list -p "$env_dir" --json 2>/dev/null | "$env_dir/bin/python" -I -c '
-import json, sys
-listed = json.load(sys.stdin)
-listed = listed["packages"] if isinstance(listed, dict) else listed
-have = {"=".join((p["name"], p["version"], p["build_string"])) for p in listed}
-sys.exit(0 if set(sys.argv[1:]) <= have else 1)
-' "${packages[@]}" 2>/dev/null; then
-    printf '%s\n' "$pins" >"$pins_file"
-    keep_env=true
-    py="$env_dir/bin/python"
-fi
 if [[ "$keep_env" == true ]]; then
     echo "Keeping Python and FFmpeg: they are already this installer's build."
 else
     echo "Setting up Python and FFmpeg (the first run takes a few minutes)."
-    "$micromamba" create --no-rc --override-channels -y -q -p "$build_env" -c conda-forge "${packages[@]}" \
+    "$micromamba" create --no-rc --no-env -y -q -p "$build_env" -f "$lock" \
         || fail "Couldn't set up Python and FFmpeg with micromamba (see above)."
 fi
 
@@ -332,9 +314,7 @@ trial=(-I -m pip install --isolated -q --no-input --no-index --find-links "$whee
 # names the variables that point the app at the models it writes (--print-env).
 echo "Checking the Intro & Credits and voice activity models."
 model_env=()
-for fetch in fetch_textdet_model:media_preview_generator.markers.credits.textdet_helper \
-    fetch_voice_model:media_preview_generator.voice.detector; do
-    name="${fetch%%:*}.py"
+for name in fetch_textdet_model.py fetch_voice_model.py; do
     script="$src_dir/source/scripts/$name"
     if [[ ! -f "$script" ]]; then
         echo "Skipped $name: version $version doesn't have it."
@@ -343,7 +323,7 @@ for fetch in fetch_textdet_model:media_preview_generator.markers.credits.textdet
     # The scripts keep a model already there with the pinned size and sha256, and download the rest.
     "$py" -I "$script" --out "$models_dir" >/dev/null || fail "Couldn't download the models with $name."
     lines="$("$py" -I "$script" --out "$models_dir" --print-env 2>/dev/null)" \
-        || lines="$(legacy_model_env "${fetch#*:}" "$script")" \
+        || lines="$(models_env_5_4_0 "$name")" \
         || fail "Couldn't work out where version $version looks for the models of $name."
     while IFS= read -r line; do
         [[ -z "$line" ]] || model_env+=("$line")
@@ -410,7 +390,7 @@ else
         env_moved=true
     fi
     env_created=true
-    "$micromamba" create --no-rc --override-channels --offline -y -q -p "$env_dir" -c conda-forge "${packages[@]}" \
+    "$micromamba" create --no-rc --no-env --offline -y -q -p "$env_dir" -f "$lock" \
         || fail "Couldn't set up the environment from micromamba's cache (see above)."
     printf '%s\n' "$pins" >"$pins_file"
 fi
@@ -441,7 +421,7 @@ fi
 for previous in "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; do
     [[ ! -e "$previous" ]] || rm -rf "$previous"
 done
-"$micromamba" clean -a -y -q >/dev/null 2>&1 || true
+"$micromamba" clean --no-rc --no-env -a -y -q >/dev/null 2>&1 || true
 [[ -z "$site_packages" ]] || rm -rf "$site_packages.previous"
 
 print_connection "worker node" "$port" "$key"
