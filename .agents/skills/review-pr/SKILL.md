@@ -57,9 +57,15 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
 
 ## On GitHub
 
-`@claude review` works on pull requests from this repo and from forks; on a fork it is the only request that runs,
-and the run has no edit, commit, push, test, python, ruff or git tools, so read the diff with `gh pr diff`. The action may have checked out the branch: read files in place
-if you need a whole file, and still run none of them. Reply with the report.
+`@claude review` works on pull requests from this repo and from forks. On a fork it is the only request that runs, and
+`ai-review-fork.yml` answers it, not `claude.yml`: it runs the same reviewers `ai-review` runs, read-only, on the head
+commit it pins, then records the required `ai-review (<base>)` check on that commit and posts the `ai-review` comment.
+If the fork pushes first, no check is written and the comment says to comment again. A fork that changes a gate file
+runs no reviewer: review it locally, then add the override label. Any other `@claude` request on a fork fails with a
+pointer to this.
+
+On a pull request from this repo the run has the review-pr skill: read the diff with `gh pr diff` and files in place,
+and reply with the report.
 
 `@claude review` is read-only. `@claude go` on a pull request is how the owner has the agent fix review findings on
 its own branch.
