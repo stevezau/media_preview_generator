@@ -460,33 +460,23 @@ def create_ffmpeg_runner(
                 effective_gpu,
             )
 
-        # Cap the video decoder to 1 thread ONLY when decode is offloaded
-        # to a hardware accelerator.  With hwaccel the CPU thread is just
-        # an orchestrator and the cap prevents thread oversubscription
-        # across parallel GPU workers.  For software decode — pure CPU
-        # workers, or DV Profile 5 where the vendor gate above skips hwaccel
-        # (Quick Sync, or any GPU in the software retry) — let FFmpeg pick the default thread
-        # count so 4K HEVC can saturate available cores.  Fixes issue
-        # #212 (DV P5 pinned to one core at ~0.8x before this gate).
+        # Cap the video decoder to 1 thread when decode is offloaded to a
+        # hardware accelerator: the CPU thread is just an orchestrator, and
+        # the cap prevents thread oversubscription across parallel GPU
+        # workers.  A DV Profile 5 decoder that may run in software (the
+        # software retry, Quick Sync, or Apple's first run, where
+        # VideoToolbox can drop to software inside the run without failing)
+        # must not inherit the global "-threads N" / "-filter_threads N"
+        # above: FFmpeg applies "-threads N" to every codec pool including
+        # the video decoder, so a 4K 10-bit HEVC decode would run on only N
+        # threads (2 by default).  "-threads:v 0" lets the decoder pick its
+        # own count while the global cap keeps filter-graph and libplacebo
+        # threads bounded.  Fixes issue #212 (DV P5 pinned to one core at
+        # ~0.8x).  Pure CPU workers have no such override and keep the
+        # default.
         if hw_decode_active and not (init_vulkan and effective_gpu == "APPLE"):
             args += ["-threads:v", "1"]
         elif init_vulkan and use_gpu:
-            # Apple hardware-decodes its DV5 run too, but VideoToolbox can fall back to software decode inside the
-            # same run without failing, and one thread then makes 4K Profile 5 crawl (#212).
-            #
-            # Otherwise DV Profile 5 where the vendor gate above
-            # fell through to software decode, but the global
-            # "-threads N" / "-filter_threads N" above is still in the
-            # command.  FFmpeg treats "-threads N" as the default for
-            # every codec pool including the video decoder, so without
-            # an explicit override the HEVC 4K 10-bit decoder would
-            # run on only N threads (2 by default).  Set "-threads:v 0"
-            # to tell FFmpeg "pick the optimal count for this decoder",
-            # which lets it saturate available cores while the global
-            # "-threads N" keeps filter-graph / libplacebo threads
-            # bounded.  Fixes issue #212 second-order: bfa67e2 removed
-            # the explicit "-threads:v 1" cap but left the global cap
-            # bleeding into the decoder.
             args += ["-threads:v", "0"]
 
         # Add skip_frame option for faster decoding (if safe).

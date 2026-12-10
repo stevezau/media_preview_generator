@@ -2742,7 +2742,7 @@ def generate_images(
 
     # Hardware DV5 path unavailable — retry with software decode + libplacebo.
     #
-    # Two known upstream scenarios trigger this:
+    # Three known scenarios trigger this:
     #   * Intel iGPU/dGPU under NVIDIA Container Runtime (before the
     #     init-dri-by-path s6 fixup lands on the host): NEO enumerates
     #     GPUs via /dev/dri/by-path/, which the NVIDIA runtime only
@@ -2752,6 +2752,8 @@ def generate_images(
     #     import succeeds but libplacebo's vkCreateImage returns
     #     VK_ERROR_OUT_OF_DEVICE_MEMORY (see libplacebo!117, mpv#8702)
     #     — generic format/modifier-not-supported, not real OOM.
+    #   * Apple: VideoToolbox decode, or its hwupload of the frames to
+    #     Vulkan, failed.
     #
     # Software decode + libplacebo still produces correct DV tonemapping
     # at ~5-10× (CPU-bound HEVC) — preferable to falling through to the

@@ -3107,6 +3107,15 @@ class TestDV5NvidiaTonemapCuda:
             for m in messages
         )
 
+    def test_apple_with_software_vulkan_runs_once_without_a_videotoolbox_retry(self, temp_dir, mock_config):
+        success, runs, messages, _ = self._run(
+            temp_dir, mock_config, gpu="APPLE", device=None, vulkan=self._SW_VULKAN, tonemap_cuda=False
+        )
+
+        assert success is True
+        assert len(runs) == 1
+        assert not any("VideoToolbox" in m for m in messages)
+
     def test_apple_videotoolbox_dv5_failure_retries_with_software_decode_and_libplacebo(self, temp_dir, mock_config):
         result, runs, messages, _ = self._run(
             temp_dir,
