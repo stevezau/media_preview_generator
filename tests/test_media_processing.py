@@ -3126,7 +3126,7 @@ class TestDV5NvidiaTonemapCuda:
         assert self._after(retry, "-threads:v") == "0"
         assert self._after(retry, "-vf") == self._vf(DV5_PATH_LIBPLACEBO)
         assert self._after(retry, "-init_hw_device") == "vulkan=vk"
-        assert any("Hardware Dolby Vision (VideoToolbox) failed" in m for m in messages)
+        assert any("Hardware Dolby Vision (VideoToolbox) didn't work" in m for m in messages)
 
     @pytest.mark.parametrize(
         "generator_patches",

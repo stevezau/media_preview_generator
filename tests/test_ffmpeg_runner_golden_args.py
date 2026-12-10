@@ -11,7 +11,12 @@ NVIDIA's tonemap_cuda Dolby Vision Profile 5 path came later: its cells (first r
 retry after it fails) were added to the fixture without changing any older entry.
 
 Apple's Dolby Vision Profile 5 cells changed on purpose. Every ``APPLE|...|vulkan=True|...`` cell now decodes with
-VideoToolbox instead of in software, as NVIDIA's libplacebo path does.
+VideoToolbox instead of in software, as NVIDIA's libplacebo path does, with ``-threads:v 0``, and the software
+libplacebo retry has its own Apple cell.
+
+Every ``NVIDIA|...|vulkan=True|...|no_vaapi_dv5=True`` cell changed on purpose too: ``dv5_software_decode`` now means no
+hardware decode for any vendor. Production sets it only on the AMD, Intel and Apple software retry, so these cells are
+synthetic.
 """
 
 from __future__ import annotations
@@ -101,11 +106,14 @@ def _cases() -> dict[str, dict]:
     ):
         cases[f"{gpu}|{device}|{kind}|dv_safe_retry"] = _case(gpu, device, kind, use_skip=False, kind_override="sdr")
     # generator.py's software libplacebo retry after a VAAPI DV5 failure. Intel's OpenCL trigger collapses to the same
-    # argv: disable_vaapi_dv5 turns off both hardware DV5 paths, and vf_override replaces the vendor filter chain.
+    # argv: dv5_software_decode turns off all hardware decode, and vf_override replaces the vendor filter chain.
     cases[f"AMD|/dev/dri/renderD129|{DV5_PATH_VAAPI_VULKAN}|sw_libplacebo_retry"] = _case(
         "AMD", "/dev/dri/renderD129", DV5_PATH_VAAPI_VULKAN, init_vulkan=True, use_skip=False, no_dv5=True,
         vf_override=SW_LIBPLACEBO_VF,
     )  # fmt: skip
+    cases[f"APPLE|None|{DV5_PATH_LIBPLACEBO}|sw_libplacebo_retry"] = _case(
+        "APPLE", None, DV5_PATH_LIBPLACEBO, init_vulkan=True, use_skip=False, no_dv5=True, vf_override=SW_LIBPLACEBO_VF
+    )
     # One override cell per hwaccel call site: the NVIDIA branch, then the non-Vulkan VAAPI branch.
     cases["INTEL|/dev/dri/renderD128|sdr|override=NVIDIA,cuda:1"] = _case(
         "INTEL", "/dev/dri/renderD128", "sdr", gpu_override="NVIDIA", device_override="cuda:1"
@@ -171,7 +179,7 @@ def _argv(case: dict) -> dict:
             gpu_device_path_override=case["device_override"],
             vf_override=case["vf_override"],
             init_vulkan=case["init_vulkan"],
-            disable_vaapi_dv5=case["no_dv5"],
+            dv5_software_decode=case["no_dv5"],
             path_kind_override=case["kind_override"],
         )
     env = popen.call_args.kwargs["env"]
@@ -216,7 +224,25 @@ def test_apple_dv5_libplacebo_decodes_with_videotoolbox_to_system_memory(use_ski
     assert args[args.index("-hwaccel") + 1] == "videotoolbox"
     assert args.index("-hwaccel") < args.index("-i")
     assert "-hwaccel_output_format" not in args
-    assert args[args.index("-threads:v") + 1] == "1"
+    assert args[args.index("-threads:v") + 1] == "0"
+
+
+def test_apple_sw_libplacebo_retry_has_no_hardware_decode() -> None:
+    args = _golden()[f"APPLE|None|{DV5_PATH_LIBPLACEBO}|sw_libplacebo_retry"]["args"]
+    assert "-hwaccel" not in args
+    assert args[args.index("-threads:v") + 1] == "0"
+
+
+@pytest.mark.parametrize(
+    ("gpu", "device"),
+    [("NVIDIA", "cuda:0"), ("APPLE", None), ("INTEL", "/dev/dri/renderD128"), ("AMD", "/dev/dri/renderD129")],
+)
+def test_dv5_software_decode_adds_no_hardware_decode_for_any_vendor(gpu: str, device: str | None) -> None:
+    """The flag is one check ahead of every vendor's decode, so each vendor ends up with no ``-hwaccel``."""
+    case = _case(gpu, device, DV5_PATH_LIBPLACEBO, init_vulkan=True, use_skip=False, no_dv5=True)
+    args = _argv(case)["args"]
+    assert "-hwaccel" not in args
+    assert args[args.index("-threads:v") + 1] == "0"
 
 
 def write_golden_file() -> None:

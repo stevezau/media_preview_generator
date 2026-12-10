@@ -2314,6 +2314,9 @@ def generate_images(
                 # NVIDIA without it: CUDA decode (set in _run_ffmpeg)
                 #   + Vulkan libplacebo via hwupload of CPU frames.
                 #
+                # Apple: VideoToolbox decode + Vulkan libplacebo via
+                #   hwupload of the frames it decodes to system memory.
+                #
                 # Other / no device path: software decode + libplacebo
                 #   via plain vulkan=vk + hwupload.
                 # Filter-chain assembly for each vendor's DV5 path lives
@@ -2766,21 +2769,26 @@ def generate_images(
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_sw_libplacebo_retry = True
         if use_apple_dv5_path:
-            hw_name = "VideoToolbox"
-            reason = "decoding on the GPU or handing its frames to Vulkan for tone mapping failed"
-        elif use_intel_opencl_dv5_path:
-            hw_name = "Intel OpenCL"
-            reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
+            logger.warning(
+                "Hardware Dolby Vision (VideoToolbox) didn't work for {}: the GPU couldn't decode the video or pass "
+                "its frames to Vulkan for tone mapping. Using the CPU with software tone mapping, which is slower. "
+                "If this happens for every Dolby Vision file, update macOS.",
+                video_file,
+            )
         else:
-            hw_name = "VAAPI+Vulkan"
-            reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
-        logger.warning(
-            "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
-            "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
-            hw_name,
-            video_file,
-            reason,
-        )
+            if use_intel_opencl_dv5_path:
+                hw_name = "Intel OpenCL"
+                reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
+            else:
+                hw_name = "VAAPI+Vulkan"
+                reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
+            logger.warning(
+                "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
+                "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
+                hw_name,
+                video_file,
+                reason,
+            )
         stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
         logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
         _clean_output_images(output_folder)
@@ -2796,8 +2804,7 @@ def generate_images(
         rc, seconds, speed, stderr_lines = _run_ffmpeg(
             use_skip=False,
             init_vulkan=True,
-            disable_vaapi_dv5=True,
-            disable_videotoolbox_dv5=True,
+            dv5_software_decode=True,
             vf_override=sw_libplacebo_vf,
         )
         if stderr_lines:

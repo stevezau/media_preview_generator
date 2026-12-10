@@ -980,7 +980,7 @@ class TestTheHandOffJudgesTheDecoderTheRunAskedFor:
             pytest.param(
                 "AMD",
                 "/dev/dri/renderD128",
-                {"init_vulkan": True, "disable_vaapi_dv5": True},
+                {"init_vulkan": True, "dv5_software_decode": True},
                 None,
                 id="amd-software-dv",
             ),

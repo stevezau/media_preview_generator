@@ -294,8 +294,7 @@ def create_ffmpeg_runner(
         gpu_device_path_override: str | None = None,
         vf_override: str | None = None,
         init_vulkan: bool = False,
-        disable_vaapi_dv5: bool = False,
-        disable_videotoolbox_dv5: bool = False,
+        dv5_software_decode: bool = False,
         path_kind_override: str | None = None,
     ) -> tuple[int, float, str, list[str]]:
         """Run FFmpeg once and return (returncode, seconds, speed, stderr_lines).
@@ -355,8 +354,7 @@ def create_ffmpeg_runner(
         # downloads the frames and uploads them to Vulkan, tonemap_cuda
         # keeps them as CUDA surfaces.  Apple VideoToolbox decodes to
         # system memory too, so hwupload works there the same way and
-        # the DOVI RPU side data stays on the frames (60 s 4K clip on an
-        # M2 Max: 133 s software decode vs 7 s VideoToolbox, PSNR ~53 dB).
+        # the Dolby Vision RPU stays on the frames.
         effective_gpu_device_path = (
             gpu_device_path_override if gpu_device_path_override is not None else gpu_device_path
         )
@@ -367,7 +365,7 @@ def create_ffmpeg_runner(
             and effective_gpu == "INTEL"
             and effective_gpu_device_path is not None
             and effective_gpu_device_path.startswith("/dev/dri/")
-            and not disable_vaapi_dv5
+            and not dv5_software_decode
         )
         use_vaapi_dv5 = (
             init_vulkan
@@ -375,7 +373,7 @@ def create_ffmpeg_runner(
             and effective_gpu not in ("NVIDIA", "INTEL")
             and effective_gpu_device_path is not None
             and effective_gpu_device_path.startswith("/dev/dri/")
-            and not disable_vaapi_dv5
+            and not dv5_software_decode
         )
         # The DV5 run on tonemap_cuda: ``init_vulkan`` still marks it as a DV5 run (no keyframe skip), but the filter
         # works on the decoder's own CUDA frames, so no Vulkan device is opened and none of its env is injected. A
@@ -426,10 +424,14 @@ def create_ffmpeg_runner(
         keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"} or use_nvidia_cuda_dv5
 
         hw_decode_active = False
-        # Apple decodes on the CPU in the software libplacebo retry, which
-        # sets disable_videotoolbox_dv5.
-        apple_dv5_software_decode = effective_gpu == "APPLE" and init_vulkan and disable_videotoolbox_dv5
-        if use_gpu and effective_gpu in ("NVIDIA", "APPLE") and not apple_dv5_software_decode:
+        if init_vulkan and dv5_software_decode:
+            if use_gpu:
+                logger.debug(
+                    "Skipping HW decode for DV Profile 5 ({}) on {}: software decode + Vulkan/libplacebo retry",
+                    video_file,
+                    effective_gpu,
+                )
+        elif use_gpu and effective_gpu in ("NVIDIA", "APPLE"):
             decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
             args += list(decode.args)
             hw_decode_active = decode.active
@@ -462,14 +464,17 @@ def create_ffmpeg_runner(
         # to a hardware accelerator.  With hwaccel the CPU thread is just
         # an orchestrator and the cap prevents thread oversubscription
         # across parallel GPU workers.  For software decode — pure CPU
-        # workers, or DV Profile 5 on GPUs other than NVIDIA and Apple, where the vendor
-        # gate above skips hwaccel — let FFmpeg pick the default thread
+        # workers, or DV Profile 5 where the vendor gate above skips hwaccel
+        # (Quick Sync, or any GPU in the software retry) — let FFmpeg pick the default thread
         # count so 4K HEVC can saturate available cores.  Fixes issue
         # #212 (DV P5 pinned to one core at ~0.8x before this gate).
-        if hw_decode_active:
+        if hw_decode_active and not (init_vulkan and effective_gpu == "APPLE"):
             args += ["-threads:v", "1"]
         elif init_vulkan and use_gpu:
-            # DV Profile 5 on GPUs other than NVIDIA and Apple: the vendor gate above
+            # Apple hardware-decodes its DV5 run too, but VideoToolbox can fall back to software decode inside the
+            # same run without failing, and one thread then makes 4K Profile 5 crawl (#212).
+            #
+            # Otherwise DV Profile 5 where the vendor gate above
             # fell through to software decode, but the global
             # "-threads N" / "-filter_threads N" above is still in the
             # command.  FFmpeg treats "-threads N" as the default for
@@ -1053,8 +1058,7 @@ def create_ffmpeg_runner(
                 gpu_device_path_override=gpu_device_path_override,
                 vf_override=vf_override,
                 init_vulkan=init_vulkan,
-                disable_vaapi_dv5=disable_vaapi_dv5,
-                disable_videotoolbox_dv5=disable_videotoolbox_dv5,
+                dv5_software_decode=dv5_software_decode,
                 path_kind_override=path_kind_override,
             )
         return returncode, seconds_local, speed_local, ffmpeg_output_lines
