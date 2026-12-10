@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 import threading
 from collections.abc import Callable, Sequence
-from typing import Any, cast
+from typing import Any
 
 import requests
 from loguru import logger
@@ -78,6 +78,11 @@ def is_key_refusal(detail: str) -> bool:
 def is_forbidden(detail: str) -> bool:
     """Whether a key refusal was HTTP 403, which for TheIntroDB means the account is locked."""
     return is_key_refusal(detail) and detail.endswith("(HTTP 403)")
+
+
+def is_rate_limited(detail: str) -> bool:
+    """Whether an ``unavailable`` lookup's detail says TheIntroDB answered 429 (a rate limit, not an outage)."""
+    return detail == f"{_LABEL} HTTP 429"
 
 
 def is_different_item(detail: str) -> bool:
@@ -149,8 +154,8 @@ class TheIntroDbClient:
             mapping: The episode order the season and episode numbers follow; sent only for an episode asked by its
                 tvdb id.
             tvdb_episode_id: TheTVDB's id for the episode; TheIntroDB then judges that exact episode, whatever the
-                numbers say. With a ``mapping`` the answer's numbers are not compared with the request's, since they
-                may follow another order.
+                numbers say. The answer's own numbers
+                then decide: only its type, series id and episode id are compared with the request's.
             reject_bad_requests: Answer a 400 or 422 as ``not_applicable`` with TheIntroDB's error text, so the
                 caller can treat it as permanent.
 
@@ -168,8 +173,8 @@ class TheIntroDbClient:
             params["details"] = "true"
         if mapping and ids.is_episode and "tvdb_id" in params:
             params["mapping"] = mapping
-        if tvdb_episode_id and ids.is_episode:
-            params["tvdb_episode_id"] = int(cast(str, tvdb_episode_id))
+        if ids.is_episode and tvdb_episode_id and str(tvdb_episode_id).isdigit():
+            params["tvdb_episode_id"] = int(str(tvdb_episode_id))
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         auth_refused = _KEY_REJECTED if self._api_key else _KEY_REQUIRED
         body = paced_get_json(
@@ -194,9 +199,9 @@ class TheIntroDbClient:
             return LookupResult("no_data")
         if not _has_echo_fields(body, ids):
             return LookupResult("unavailable", detail=f"{_LABEL} returned an unexpected response")
-        if not _answer_matches(body, ids, params, numbered="mapping" not in params):
+        if not _answer_matches(body, ids, params, numbered="tvdb_episode_id" not in params):
             return LookupResult("unavailable", detail=_DIFFERENT_ITEM)
-        return result_from(self._candidates(body, ids, params), _present(body))
+        return result_from(self._candidates(body, ids, params), _present(body), _marked_none(body))
 
     def _candidates(self, body: dict[str, Any], ids: MediaIds, params: dict[str, object]) -> list[Candidate]:
         """The body's usable rows, less the ones that match a span this app sent."""
@@ -241,9 +246,9 @@ def id_param(ids: MediaIds) -> tuple[str, str] | None:
     Returns:
         ``(parameter name, value)``, or None when no usable id is known.
     """
-    if ids.is_episode and ids.tvdb:  # tvdb ids are a separate id space for movies
+    if ids.is_episode and ids.tvdb and ids.tvdb.isdigit():  # tvdb ids are a separate id space for movies
         return "tvdb_id", ids.tvdb
-    if ids.tmdb:
+    if ids.tmdb and ids.tmdb.isdigit():
         return "tmdb_id", ids.tmdb
     if ids.imdb and _IMDB_RE.fullmatch(ids.imdb):
         return "imdb_id", ids.imdb
@@ -295,6 +300,9 @@ def _answer_matches(body: dict[str, Any], ids: MediaIds, params: dict[str, objec
         return False
     if "tvdb_id" in params and body.get("tvdb_id") is not None and str(body["tvdb_id"]) != str(params["tvdb_id"]):
         return False
+    if "tvdb_episode_id" in params and body.get("tvdb_episode_id") is not None:
+        if str(body["tvdb_episode_id"]) != str(params["tvdb_episode_id"]):
+            return False
     if ids.is_episode and numbered:
         for key in ("season", "episode"):
             if body[key] != params[key]:
@@ -324,6 +332,27 @@ def _candidates(body: dict[str, Any]) -> list[Candidate]:
                 continue
             candidates.append(Candidate(mtype, start, end, Source.THEINTRODB, confidence_value(seg.get("confidence"))))
     return candidates
+
+
+def _is_no_segment(segment: Any, mtype: MarkerType) -> bool:
+    """A row that is TheIntroDB's "no segment" verdict: 0/0, both null, or credits/preview starting at 0."""
+    if not isinstance(segment, dict):
+        return False
+    start, end = segment.get("start_ms"), segment.get("end_ms")
+    if start is None and end is None:
+        return True
+    if start == 0 and end == 0:
+        return True
+    return mtype in _START_ZERO_IS_NONE and start == 0 and not isinstance(start, bool)
+
+
+def _marked_none(body: dict[str, Any]) -> frozenset[MarkerType]:
+    """Types whose array holds only "no segment" rows, read from the raw body."""
+    return frozenset(
+        mtype
+        for key, mtype in _SEGMENT_KEYS
+        if isinstance(body.get(key), list) and body[key] and all(_is_no_segment(seg, mtype) for seg in body[key])
+    )
 
 
 def _present(body: dict[str, Any]) -> frozenset[MarkerType]:

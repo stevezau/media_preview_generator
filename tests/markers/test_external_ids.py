@@ -578,7 +578,7 @@ def test_server_identity_reads_episode_tvdb_order_and_multi():
     assert server_identity({"kind": "movie", "tmdb": "5"}).episode_tvdb is None
 
 
-@pytest.mark.parametrize("value", ["0", "", 0, None, "  "])
+@pytest.mark.parametrize("value", ["0", "", 0, None, "  ", "abc", "12a", "-5", "1.5", "９００１"])
 def test_server_identity_drops_a_zero_episode_tvdb(value):
     from media_preview_generator.markers.external_ids import server_identity
 
@@ -598,6 +598,9 @@ def test_server_identity_drops_a_zero_episode_tvdb(value):
         "Show S01E01+E02.mkv",
         "Show S01E01 & S01E02.mkv",
         "Show S01E01 & E02.mkv",
+        "Show S01E01+02.mkv",
+        "Show S01E01xE02.mkv",
+        "Show S01E01-03.mkv",
     ],
 )
 def test_multi_episode_forms(name):
@@ -617,6 +620,13 @@ def test_multi_episode_forms(name):
         "Show.S01E01.1080p.mkv",
         "Show S01E01 (2009).mkv",
         "Show S01E01 Episode 5.mkv",
+        "Show S01E01-4K.mkv",
+        "Show S01E01-10bit.mkv",
+        "Show S01E01-2024.mkv",
+        "Show S01E01-1080p.mkv",
+        "Show S01E01-1984.mkv",
+        "Show S01E01-5.1.mkv",
+        "Show S01E05-02.mkv",
     ],
 )
 def test_single_episode_and_resolution_suffix_are_not_multi(name):

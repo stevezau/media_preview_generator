@@ -458,9 +458,11 @@ _MIN_INTERVALS = {"theintrodb": 10.0 / 30.0 + 0.01, "introdb": 0.5, "skipdb": 0.
 # TheIntroDB limits each endpoint separately (/media: 30 per 10 s anonymous, 120 with a key; /map and /submit: 40 per
 # 10 s), so each has its own limiter. Lookups are paced by the "theintrodb" limiter above. Sharing alternates map and
 # submit calls; 0.51 s apart that is about 39 requests per 10 s across both, and fewer than 40 for each.
-_MIN_INTERVALS["theintrodb_submit"] = _MIN_INTERVALS["theintrodb_map"] = 0.51
-_SHARE_LIMITERS = frozenset({"theintrodb_submit", "theintrodb_map"})
-_TRUSTED_RESET = frozenset({"theintrodb"}) | _SHARE_LIMITERS
+SUBMIT_LIMITER = "theintrodb_submit"
+MAP_LIMITER = "theintrodb_map"
+SHARE_LIMITER_NAMES = (SUBMIT_LIMITER, MAP_LIMITER)
+_MIN_INTERVALS[SUBMIT_LIMITER] = _MIN_INTERVALS[MAP_LIMITER] = 0.51
+_TRUSTED_RESET = frozenset({"theintrodb", *SHARE_LIMITER_NAMES})
 _limiters: dict[str, SourceLimiter] = {}
 _limiters_lock = threading.Lock()
 
@@ -493,7 +495,7 @@ def get_limiter(source_id: str) -> SourceLimiter:
                 source_id,
                 min_interval_s=_MIN_INTERVALS.get(source_id, 1.0),
                 on_usage=_persist_usage,
-                reserve_fraction=0.0 if source_id in _SHARE_LIMITERS else DEFAULT_RESERVE_FRACTION,
+                reserve_fraction=0.0 if source_id in SHARE_LIMITER_NAMES else DEFAULT_RESERVE_FRACTION,
                 trust_usage_reset=source_id in _TRUSTED_RESET,
             )
             day = limiter.usage()["day"]

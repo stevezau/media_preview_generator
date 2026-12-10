@@ -1220,3 +1220,59 @@ class TestPacedPostJson:
         assert self._post(session, limiter).detail == "theintrodb request could not be sent: ValueError"
         limiter.refund.assert_called_once()
         limiter.record.assert_not_called()
+
+
+class TestRound2Reads:
+    @staticmethod
+    def _lookup(body, **kw):
+        session = _session(_resp(200, body))
+        result = TheIntroDbClient("k", limiter=_limiter(), session=session).lookup(
+            RM_S01E01, duration_ms=1_321_000, priority=2, **kw
+        )
+        return result, session.get.call_args.kwargs["params"]
+
+    @pytest.mark.parametrize(
+        ("rows", "none"),
+        [
+            ([{"start_ms": 0, "end_ms": 0}], True),
+            ([{"start_ms": None, "end_ms": None}], True),
+            ([{"start_ms": 0, "end_ms": 0}, {"start_ms": None, "end_ms": None}], True),
+            ([{"start_ms": 9000, "end_ms": 1000}], False),
+            ([{"start_ms": 0, "end_ms": 0}, {"start_ms": 9000, "end_ms": 1000}], False),
+            ([{"start_ms": 1000, "end_ms": 5000}], False),
+        ],
+    )
+    def test_marked_none_is_read_from_the_raw_rows(self, rows, none):
+        result, _ = self._lookup({**TIDB_EP, "intro": rows})
+        assert (T.INTRO in result.marked_none) is none
+        assert T.INTRO in result.present
+
+    def test_a_credits_row_starting_at_zero_is_marked_none(self):
+        result, _ = self._lookup({**TIDB_EP, "credits": [{"start_ms": 0, "end_ms": None}]})
+        assert T.CREDITS in result.marked_none
+
+    def test_a_pinned_episode_id_ignores_the_echoed_numbers(self):
+        body = {**TIDB_EP, "season": 4, "episode": 7, "tvdb_episode_id": 9001, "intro": [{"start_ms": 1, "end_ms": 9}]}
+        result, params = self._lookup(body, tvdb_episode_id="9001", mapping="dvd")
+        assert params["tvdb_episode_id"] == 9001
+        assert result.status == "ok"
+
+    def test_a_pinned_episode_id_the_answer_contradicts_is_a_different_item(self):
+        body = {**TIDB_EP, "tvdb_episode_id": 5, "intro": [{"start_ms": 1, "end_ms": 9}]}
+        result, _ = self._lookup(body, tvdb_episode_id="9001")
+        assert result.status == "unavailable" and "different" in result.detail
+
+    def test_a_pinned_episode_id_without_an_echo_checks_the_series_only(self):
+        body = {**TIDB_EP, "season": 4, "intro": [{"start_ms": 1, "end_ms": 9}]}
+        result, _ = self._lookup(body, tvdb_episode_id="9001")
+        assert result.status == "ok"
+
+    @pytest.mark.parametrize("junk", ["abc", "12a", "", None, "-3"])
+    def test_a_junk_episode_id_is_not_sent(self, junk):
+        _, params = self._lookup({**TIDB_EP, "intro": []}, tvdb_episode_id=junk)
+        assert "tvdb_episode_id" not in params
+
+    def test_a_junk_show_id_is_not_asked(self):
+        ids = MediaIds("episode", tvdb="abc", season=1, episode=1)
+        result = TheIntroDbClient("k", limiter=_limiter(), session=_session()).lookup(ids, duration_ms=1000, priority=2)
+        assert result.status == "not_applicable"

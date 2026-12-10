@@ -693,7 +693,7 @@ class TestSharingLines:
             ),
             (
                 {"status": "already_there", "at": None, "detail": "no_segment"},
-                "Not sent: TheIntroDB users marked that this episode has no intro.",
+                "Not sent: TheIntroDB has this episode marked as having no intro.",
             ),
             (
                 {"status": "not_sure", "at": None, "detail": ""},

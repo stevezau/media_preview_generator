@@ -3446,7 +3446,7 @@
                 if (detail === 'changed') return `Sent earlier times to TheIntroDB on ${day(share.at)}. The new times aren't sent.`;
                 return `Sent to TheIntroDB ${when(share.at)}`.trim();
             case 'already_there':
-                if (detail === 'no_segment') return `Not sent: TheIntroDB users marked that this ${fileWord()} has no ${word}.`;
+                if (detail === 'no_segment') return `Not sent: TheIntroDB has this ${fileWord()} marked as having no ${word}.`;
                 return `Not sent: TheIntroDB already has ${article} ${word} for this ${fileWord()}`;
             case 'from_source':
             case 'copied': return `Not sent: these times came from ${detail || 'another source'}`;

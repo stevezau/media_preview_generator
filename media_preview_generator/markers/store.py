@@ -635,7 +635,7 @@ class ShareRow:
     @property
     def identity_complete(self) -> bool:
         """Whether the row holds what an episode is sent with (a movie needs no episode id)."""
-        return self.kind != "episode" or self.episode_tvdb is not None
+        return self.kind != "episode" or (self.episode_tvdb is not None and self.episode_tvdb.isdigit())
 
 
 @dataclass(frozen=True)

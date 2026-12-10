@@ -1475,7 +1475,7 @@ class TestOnlineLookups:
         cancelled = threading.Event()
         clients = _clients()
 
-        def lookup(ids, *, duration_ms, priority, cancel_check=None):
+        def lookup(ids, *, duration_ms, priority, cancel_check=None, **_):
             cancelled.set()
             return LookupResult("unavailable", detail="TheIntroDB cancelled")
 
@@ -5398,7 +5398,7 @@ class TestConcurrentJobs:
 
         clients["introdb"].lookup = introdb_lookup
 
-        def lookup(ids, *, duration_ms, priority, cancel_check=None):
+        def lookup(ids, *, duration_ms, priority, cancel_check=None, **_):
             if duration_ms == old_duration and "N" not in results:
                 with open(media, "wb") as f:
                     f.write(b"y" * 200)
@@ -5603,7 +5603,7 @@ class TestWorkerStageWaits:
         client = FakeClient(result)
         caps = []
 
-        def lookup(ids, *, duration_ms, priority, cancel_check=None):
+        def lookup(ids, *, duration_ms, priority, cancel_check=None, **_):
             caps.append(ratelimit.wait_cap())
             client.calls.append({"ids": ids})
             return client.result
@@ -6357,18 +6357,38 @@ class TestShareQueue:
         self._check(store, media, server_ids={**self.SERVER_IDS, "episode_tvdb": None})
         assert store.share_rows(store.get_file(media).id) == {}
 
-    def test_known_ref_is_given_only_when_the_server_already_answered(self, store, media):
+    def test_ref_is_free_only_when_the_server_already_answered(self, store, media):
         seen = []
         real = pipeline.share.queue_file
 
         def spy(*args, **kwargs):
-            seen.append(kwargs["known_ref"])
+            seen.append(kwargs["ref_is_free"])
             return real(*args, **kwargs)
 
         with patch.object(pipeline.share, "queue_file", side_effect=spy):
             _, reg = self._check(store, media)
             self._check(store, media, reg=reg)
-        assert seen[1] is None  # the rerun didn't ask the server, so a ref would cost a request
+        assert seen == [True, False]  # the rerun didn't ask the server, so a ref would cost a request
+
+    def _read_calls(self, store, media, server_ids):
+        reg = _registry(media, ServerType.PLEX)
+        reg.get("plex-1").get_external_ids.return_value = server_ids
+        clients = _clients()
+        _run(_ctx(store, reg, clients=clients), media, {"plex-1": ready_publisher()}, probe=_probe(CHAPTERS_BOTH))
+        return clients["theintrodb"].calls
+
+    def test_the_read_is_pinned_to_the_episode_id_when_the_server_has_one(self, store, media):
+        (call,) = self._read_calls(store, media, {**self.SERVER_IDS, "episode_order": "dvd"})
+        assert call["tvdb_episode_id"] == "9001"
+
+    @pytest.mark.parametrize("order", ["dvd", "absolute", "tmdbAiring", "mystery", "?"])
+    def test_a_non_default_order_without_an_episode_id_skips_the_read(self, store, media, order):
+        ids = {**self.SERVER_IDS, "episode_tvdb": None, "episode_order": order}
+        assert self._read_calls(store, media, ids) == []
+
+    def test_the_default_order_without_an_episode_id_reads_as_before(self, store, media):
+        (call,) = self._read_calls(store, media, {**self.SERVER_IDS, "episode_tvdb": None})
+        assert "tvdb_episode_id" not in call
 
     def test_nothing_is_queued_when_sharing_is_off(self, store, media):
         self._check(store, media, settings_raw={"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k"}]})

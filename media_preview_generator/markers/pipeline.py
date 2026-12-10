@@ -1931,6 +1931,7 @@ def _lookup(
     cancel_check,
     *,
     max_wait_s: float | None = None,
+    identity: ServerIdentity | None = None,
 ) -> LookupResult | None:
     """Ask one online source and store what it found.
 
@@ -1941,6 +1942,9 @@ def _lookup(
         rec: The file.
         ctx: The job's context.
         cancel_check: True once the job is cancelled.
+        identity: What the file's server said about the episode. TheIntroDB is then asked by the episode's TheTVDB id
+            when there is one, and not asked at all for a non-default episode order without one (its numbers are
+            TheTVDB's aired order).
         max_wait_s: The longest the source's limiter may wait for a request slot (``ratelimit.capped_waits``); None
             leaves the limiter's own wait.
 
@@ -1948,9 +1952,17 @@ def _lookup(
         The source's answer (stored when ``ok`` or ``no_data``), or None when the client raised or answered with
         something that isn't a ``LookupResult``.
     """
+    extra: dict[str, str] = {}
+    if source is Source.THEINTRODB and ids.is_episode and identity is not None:
+        if identity.episode_tvdb:
+            extra["tvdb_episode_id"] = identity.episode_tvdb
+        elif share.episode_address(identity.episode_order) != ("tvdb", None):  # also an unreadable order
+            return LookupResult("not_applicable", detail=f"{_ONLINE_LABELS[source]} is skipped for this episode order")
     try:
         with capped_waits(max_wait_s):
-            result = client.lookup(ids, duration_ms=rec.duration_ms, priority=ctx.priority(), cancel_check=cancel_check)
+            result = client.lookup(
+                ids, duration_ms=rec.duration_ms, priority=ctx.priority(), cancel_check=cancel_check, **extra
+            )
     except Exception as exc:
         logger.warning("{} lookup failed for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, type(exc).__name__)
         return None
@@ -3205,6 +3217,7 @@ def _queue_shares(
         servers.server_ids()
         return share.share_ref(rec.canonical_path, servers.answered_identity())
 
+    answered = servers.answered_identity()
     try:
         share.queue_file(
             ctx.store,
@@ -3214,7 +3227,7 @@ def _queue_shares(
             ref=ref,
             log_title=title,
             now=ctx.now(),
-            known_ref=ref if servers.answered_identity() is not None else None,
+            ref_is_free=answered is not None and share.identity_is_definite(answered),
         )
     except Exception as exc:
         logger.warning("Couldn't queue {} for sharing with TheIntroDB: {}", rec.canonical_path, type(exc).__name__)
@@ -3466,6 +3479,7 @@ def _attempt(
                         ctx,
                         cancel_check,
                         max_wait_s=WORKER_LOOKUP_WAIT_S if local else None,
+                        identity=servers.answered_identity(),
                     )
                     _note_series_answer(ctx, source, lookup_ids, path, result)
                     refusal = _job_wide_refusal(source, result)

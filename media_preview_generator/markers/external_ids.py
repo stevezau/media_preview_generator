@@ -310,21 +310,26 @@ def server_identity(raw: dict | None) -> ServerIdentity:
     order = str(raw.get("episode_order") or "").strip()
     return ServerIdentity(
         ids,
-        tvdb if tvdb and tvdb != "0" else None,
+        tvdb if tvdb.isascii() and tvdb.isdigit() and int(tvdb) > 0 else None,
         order or None,
         raw.get("multi_episode") is True,
     )
 
 
-# A second episode token after the first: "S01E01-E02", "S01E01E02", "S01E01 E02", "S01E01+E02", "S01E01 & E02",
-# "S01E01-02". "-720p" and "-1080i" don't match: the number must not be followed by a digit or resolution letters.
-_MULTI_EPISODE_RE = re.compile(r"s\d{1,4}e\d{1,4}(?:[-_ .&+]*e\d{1,4}|-\d{1,4}(?![0-9pi]))", re.IGNORECASE)
+# A second episode token after the first: "S01E01-E02", "S01E01E02", "S01E01 E02", "S01E01+E02", "S01E01xE02",
+# "S01E01 & E02", or a bare "S01E01-02" / "S01E01+02" (a number of up to 3 digits, not followed by a letter, a digit
+# or ".digit" as in "-5.1", and above the first episode). "-720p", "-4K", "-10bit" and "-2024" are not episodes.
+_MULTI_EPISODE_RE = re.compile(
+    r"s\d{1,4}e(\d{1,4})(?:[-_ .&+x]*e\d{1,4}|[-+](\d{1,3})(?![0-9a-z]|\.\d))", re.IGNORECASE
+)
 
 
 def is_multi_episode_file(canonical_path: str) -> bool:
     """Whether the file name holds more than one episode."""
     stem = os.path.splitext(os.path.basename(canonical_path))[0]
-    return len(_SXXEYY_RE.findall(stem)) > 1 or _MULTI_EPISODE_RE.search(stem) is not None
+    if len(_SXXEYY_RE.findall(stem)) > 1:
+        return True
+    return any(m.group(2) is None or int(m.group(2)) > int(m.group(1)) for m in _MULTI_EPISODE_RE.finditer(stem))
 
 
 def merge_ids(primary: MediaIds, fallback: MediaIds) -> MediaIds:

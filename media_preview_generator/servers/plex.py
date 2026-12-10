@@ -2473,20 +2473,21 @@ class PlexServer(MediaServer):
         with self._show_ordering_lock:
             if section_id in self._show_ordering_defaults:
                 return self._show_ordering_defaults[section_id]
-            value: str | None = None
-            try:
-                root = retry_plex_call(self._connect().query, f"/library/sections/{section_id}/prefs")
-            except Exception as exc:
-                logger.debug("[{}] Can't read the library's episode order: {}", self.name, type(exc).__name__)
-                return ORDER_UNKNOWN
-            if root is None:
-                return ORDER_UNKNOWN
-            for setting in root.iter("Setting"):
-                if setting.get("id") == "showOrdering":
-                    value = (setting.get("value") or setting.get("default") or "").strip() or None
-                    break
+        value: str | None = None
+        try:
+            root = retry_plex_call(self._connect().query, f"/library/sections/{section_id}/prefs")
+        except Exception as exc:
+            logger.debug("[{}] Can't read the library's episode order: {}", self.name, type(exc).__name__)
+            return ORDER_UNKNOWN
+        if root is None:
+            return ORDER_UNKNOWN
+        for setting in root.iter("Setting"):
+            if setting.get("id") == "showOrdering":
+                value = (setting.get("value") or setting.get("default") or "").strip() or None
+                break
+        with self._show_ordering_lock:
             self._show_ordering_defaults[section_id] = value
-            return value
+        return value
 
     def get_external_ids(self, item_id: str) -> dict[str, Any] | None:
         """Plex guids (``includeGuids=1``).
