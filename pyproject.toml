@@ -8,7 +8,7 @@ dynamic = ["version"]
 authors = [
     {name = "Steve Adams", email = "stevezau@gmail.com"},
 ]
-description = "GPU previews, Skip Intro and Credits, volume levelling and subtitle sync for Plex, Emby and Jellyfin. Self-hosted Docker."
+description = "GPU previews and Skip Intro and Credits for Plex, Emby and Jellyfin, plus volume levelling and subtitle sync for Plex. Self-hosted Docker."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"

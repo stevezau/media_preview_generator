@@ -1,9 +1,9 @@
 title: Media Preview Generator
-tagline: Previews made on your GPU, plus Skip Intro, Skip Credits, volume levelling and subtitle sync, for Plex, Emby and Jellyfin
+tagline: Previews made on your GPU, plus Skip Intro and Skip Credits, for Plex, Emby and Jellyfin. Plex also gets volume levelling and subtitle sync
 description: >-
   Self-hosted, GPU-accelerated preview thumbnails for Plex, Emby and Jellyfin, made as soon as
-  Sonarr or Radarr import a file, plus Skip Intro and Skip Credits markers. HDR tone-mapped, runs in
-  Docker.
+  Sonarr or Radarr import a file, plus Skip Intro and Skip Credits markers. Plex also gets chapter
+  thumbnails, volume levelling and subtitle sync. HDR tone-mapped, runs in Docker.
 
 # Where the site lives. Every template link derives from these two through relative_url /
 # absolute_url; CNAME and the llms files name the host as text (tests/test_site_urls.py). The Pages
