@@ -51,6 +51,7 @@ readonly micromamba_sha256="c547639f5caf742236641c362746abb4a3505774753ecd08fe34
 # Exact conda-forge osx-arm64 builds (name=version=build), so one --version always gets the same tools. This FFmpeg
 # build has VideoToolbox, Vulkan and the libplacebo filter; libplacebo and the Vulkan loader are pinned with it.
 packages=(
+    # uninstall-worker.sh names env-a/env-b's bin/python3.12 for their firewall entries: change it with the minor.
     python=3.12.16=hd05a0c4_0_cpython
     pip=26.3=pyh8b19718_0
     ffmpeg=9.1.0=gpl_hc5df374_101
@@ -168,6 +169,9 @@ fi
 # Two fixed environment folders, used in turn: the update builds into the one the running node doesn't use. macOS
 # remembers a program's network-volume permission and firewall entry by its path, so fixed paths keep both across
 # updates. A node from an older install runs from env, which counts as neither.
+if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
+    fail "launchd runs the node ($label), but its agent $agent can't be read. Run uninstall-worker.sh, then this again."
+fi
 if [[ "$old_python" == "$install_dir/env-a/"* ]]; then
     env_dir="$install_dir/env-b"
 else

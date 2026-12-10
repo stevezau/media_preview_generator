@@ -34,6 +34,7 @@ done
 
 # install-worker.sh --allow-firewall adds each environment's python by its real file: the ones still there, and the
 # python3.12 of both environment folders it uses in turn.
+# python3.12: the minor install-worker.sh pins.
 programs=("$install_dir/env-a/bin/python3.12" "$install_dir/env-b/bin/python3.12")
 for python in "$install_dir"/env*/bin/python; do
     [[ -x "$python" ]] || continue
