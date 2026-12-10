@@ -8,7 +8,8 @@ hash counter).  A separate integration block at the bottom exercises the
 wiring inside ``generate_images`` itself, asserting that the right
 retry-cascade tier fires for each probe/validator branch:
 
-1. probe inconclusive → first FFmpeg call uses ``use_skip=False``,
+1. probe inconclusive → first FFmpeg call keeps ``use_skip=True`` and the
+   post-extract validator decides,
 2. probe says unsafe → first FFmpeg call uses ``use_skip=False`` + WARN,
 3. probe clears + post-extract validator detects duplicates → first
    FFmpeg call uses ``use_skip=True``, then a second call fires with
@@ -924,7 +925,7 @@ def test_integration_probe_unsafe_disables_skip_frame(
 @patch("media_preview_generator.processing.generator.glob.glob")
 @patch("media_preview_generator.processing.generator._detect_codec_error")
 @patch("media_preview_generator.processing.generator._has_duplicate_thumbnails")
-def test_integration_probe_inconclusive_disables_skip_frame(
+def test_integration_probe_inconclusive_keeps_skip_frame_and_checks_the_output(
     mock_has_dupes,
     mock_detect,
     mock_glob,
@@ -939,10 +940,10 @@ def test_integration_probe_inconclusive_disables_skip_frame(
     tmp_path,
     loguru_caplog,
 ):
-    """Probe returns no usable keyframes (corrupt headers, no I-frames)
-    → ``_probe_max_keyframe_gap`` returns ``None`` → callers treat it
-    as unsafe and disable -skip_frame.  This is the "can't verify the
-    file is safe, so take the slow path" branch.
+    """Probe returns no usable keyframes (corrupt headers, no I-frames, or a
+    read that timed out on slow storage) → ``_probe_max_keyframe_gap``
+    returns ``None`` → the quick pass still runs, and the post-extract
+    duplicate check decides whether the file needs a full decode.
     """
     mock_has_dupes.return_value = False
     cfg = _make_integration_config(tmp_path)
@@ -963,11 +964,11 @@ def test_integration_probe_inconclusive_disables_skip_frame(
 
     assert mock_popen.call_count == 1
     args = mock_popen.call_args_list[0][0][0]
-    assert "-skip_frame:v" not in args
-    slow_path_lines = [r for r in loguru_caplog.records if "Slow path" in r.message]
-    assert [r.levelname for r in slow_path_lines] == ["INFO"]
-    assert "couldn't read" in slow_path_lines[0].message.lower()
-    mock_has_dupes.assert_not_called()
+    assert args[args.index("-skip_frame:v") + 1] == "nokey"
+    assert [r for r in loguru_caplog.records if "Slow path" in r.message] == []
+    measured = [r for r in loguru_caplog.records if "Couldn't measure" in r.message]
+    assert [r.levelname for r in measured] == ["INFO"]
+    mock_has_dupes.assert_called_once()
 
 
 @patch("media_preview_generator.processing.generator.MediaInfo")

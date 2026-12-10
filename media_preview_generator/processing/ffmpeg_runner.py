@@ -58,6 +58,8 @@ from .hwaccel import hwaccel_decode_args
 # Added to the stderr lines a run returns when the stall watchdog stopped it: the exit code (-9) alone reads like an OOM
 # kill, and the retry cascade words its CPU hand-off by the real cause (``generator._gpu_hand_off``).
 STALL_WATCHDOG_LINE = "[media_preview_generator] FFmpeg stopped making progress and was stopped by the stall watchdog"
+# Added to the stderr lines of a run its caller's ``stop_check`` stopped (see ``_run_ffmpeg``).
+STOPPED_BY_CHECK_LINE = "[media_preview_generator] FFmpeg was stopped early by the caller's check"
 ACTIVE_TIMEOUT_LINE = "[media_preview_generator] FFmpeg exceeded its active attempt time limit"
 PROCESS_EXIT_PENDING_LINE = "[media_preview_generator] FFmpeg did not exit after termination; cleanup is pending"
 DIAGNOSTIC_LIMIT_LINE = "[media_preview_generator] FFmpeg exceeded the chapter diagnostic output limit"
@@ -296,8 +298,12 @@ def create_ffmpeg_runner(
         init_vulkan: bool = False,
         dv5_software_decode: bool = False,
         path_kind_override: str | None = None,
+        stop_check: Callable[[], bool] | None = None,
     ) -> tuple[int, float, str, list[str]]:
         """Run FFmpeg once and return (returncode, seconds, speed, stderr_lines).
+
+        ``stop_check`` is asked while FFmpeg runs; once it returns True, FFmpeg is stopped and the returned stderr
+        lines end with ``STOPPED_BY_CHECK_LINE``. Such a stop is the caller's decision, so no failure is logged.
 
         A 3D video FFmpeg refuses as it is (``h264_side_data_twice``) is run again at once without its H.264 SEI, and
         so is every later run of this runner, decoding every frame: the SEI also carries the recovery points that let
@@ -580,6 +586,7 @@ def create_ffmpeg_runner(
             last_progress_time = time.time()
             stalled = False
             gpu_cant_decode = False
+            stopped_by_check = False
             wrote_frame = False
             unfinished_line = ""
 
@@ -777,6 +784,16 @@ def create_ffmpeg_runner(
                         proc.wait()
                     ffmpeg_output_lines.append(GPU_CANT_DECODE_LINE)
                     break
+                if stop_check is not None and stop_check():
+                    stopped_by_check = True
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    ffmpeg_output_lines.append(STOPPED_BY_CHECK_LINE)
+                    break
                 if time.time() - last_progress_time > FFMPEG_STALL_TIMEOUT_SEC:
                     logger.warning(
                         "FFmpeg stopped making progress for {}s on {} and was killed. The file is marked failed. "
@@ -848,8 +865,10 @@ def create_ffmpeg_runner(
                 proc.returncode,
             )
         # A normal hand-off to the CPU, the same on every try: no error lines, stderr dump or failure log.
-        gpu_lacks_decoder = not stalled and _gpu_lacks_the_decoder(
-            proc.returncode, ffmpeg_output_lines, hwaccel_in(args), ffmpeg_output_lines
+        gpu_lacks_decoder = (
+            not stalled
+            and not stopped_by_check
+            and _gpu_lacks_the_decoder(proc.returncode, ffmpeg_output_lines, hwaccel_in(args), ffmpeg_output_lines)
         )
         if gpu_lacks_decoder:
             logger.info(
@@ -860,7 +879,10 @@ def create_ffmpeg_runner(
             )
         # A normal rerun too: the caller reads the video again without its SEI, so this run is no failure yet.
         side_data_twice = (
-            not stalled and not read_without_sei and h264_side_data_twice(proc.returncode, ffmpeg_output_lines)
+            not stalled
+            and not stopped_by_check
+            and not read_without_sei
+            and h264_side_data_twice(proc.returncode, ffmpeg_output_lines)
         )
         if side_data_twice:
             logger.info(
@@ -873,6 +895,7 @@ def create_ffmpeg_runner(
         if (
             proc.returncode != 0
             and not stalled
+            and not stopped_by_check
             and not gpu_cant_decode
             and not gpu_lacks_decoder
             and not side_data_twice

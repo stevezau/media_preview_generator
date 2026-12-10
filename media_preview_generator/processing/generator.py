@@ -33,6 +33,7 @@ import glob
 import hashlib
 import itertools
 import json
+import math
 import os
 import re
 import shutil
@@ -66,6 +67,7 @@ from .ffmpeg_runner import (
     GPU_CANT_DECODE_VERDICT,
     SAYS_NOTHING_RE,
     STALL_WATCHDOG_LINE,
+    STOPPED_BY_CHECK_LINE,
 )
 from .filter_chain import (
     DV5_PATH_INTEL_OPENCL,
@@ -141,6 +143,18 @@ KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 # the default 10 s interval reported a 30 s gap and slow-decoded — precisely
 # the #283 symptom this change exists to remove).
 KEYFRAME_PROBE_MIN_SPACING_FACTOR = 2.5
+
+# When the probe gave no verdict, the quick pass is watched: once its first this-many thumbnails are written they are
+# checked for repeats, and a duplicate-heavy start stops the pass for a full decode instead of finishing a pass whose
+# output would be thrown away. A file whose keyframes are too sparse repeats about every other thumbnail.
+KEYFRAME_EARLY_CHECK_THUMBNAILS = 20
+# ...and at least this many seconds of them, so at a short interval a static intro can't fill the whole window.
+KEYFRAME_EARLY_CHECK_MIN_S = 120
+
+# Share of repeats in those first thumbnails that stops the pass. Higher than the whole-run tolerance because a film's
+# opening is where a black or logo intro sits: 2 or 3 repeats in 20 come from that, not from sparse keyframes, which
+# repeat about half. The whole-run check, which keeps KEYFRAME_DUPLICATE_TOLERANCE, still catches anything milder.
+KEYFRAME_EARLY_DUPLICATE_TOLERANCE = 0.25
 
 
 class ProcessingResult(Enum):
@@ -1921,7 +1935,37 @@ def _has_duplicate_thumbnails(output_folder: str, threshold: float = KEYFRAME_DU
     Hashing ~7000 JPGs of a 4-hour movie takes ~150 ms on warm cache,
     so this runs unconditionally on every successful fast-path output.
     """
+    return _duplicate_heavy(sorted(glob.glob(os.path.join(glob.escape(output_folder), "img-*.jpg"))), threshold)
+
+
+def _early_check_thumbnails(interval: float) -> int:
+    """How many thumbnails the early duplicate check judges: ``KEYFRAME_EARLY_CHECK_THUMBNAILS``, or more at an interval
+    so short that those cover less than ``KEYFRAME_EARLY_CHECK_MIN_S``."""
+    return max(KEYFRAME_EARLY_CHECK_THUMBNAILS, math.ceil(KEYFRAME_EARLY_CHECK_MIN_S / interval))
+
+
+def _first_thumbnails_repeat(output_folder: str, count: int) -> bool | None:
+    """Whether the first ``count`` thumbnails of a pass still running are duplicate-heavy.
+
+    Judged only once thumbnail ``count + 1`` exists: FFmpeg finishes each file before it starts the next, so the
+    first ``count`` are then complete.
+
+    Args:
+        output_folder: The folder the pass writes ``img-*.jpg`` into.
+        count: How many thumbnails to judge (``_early_check_thumbnails``).
+
+    Returns:
+        ``None`` while fewer than ``count + 1`` thumbnails exist, else whether the first ``count`` repeat more than
+        ``KEYFRAME_EARLY_DUPLICATE_TOLERANCE`` allows.
+    """
     paths = sorted(glob.glob(os.path.join(glob.escape(output_folder), "img-*.jpg")))
+    if len(paths) <= count:
+        return None
+    return _duplicate_heavy(paths[:count], KEYFRAME_EARLY_DUPLICATE_TOLERANCE)
+
+
+def _duplicate_heavy(paths: list[str], threshold: float) -> bool:
+    """Whether more than ``threshold`` of ``paths`` are byte-identical to the one before them."""
     if len(paths) < 2:
         return False
     dup_pairs = 0
@@ -2136,7 +2180,8 @@ def generate_images(
         cancel_check: Optional callable returning ``True`` when the job is cancelled.
         slow_path_callback: Optional callable invoked when this file's snapshot frames are too far apart for the
             interval, so it is fully decoded (decided up front, or after the fast pass produced duplicate thumbnails).
-            Not for a file whose layout couldn't be read: the interval isn't why that one is slow.
+            Called only when the file ends up decoded in full: a file whose keyframe spacing couldn't be measured is
+            reported only once its keyframe-only pass shows duplicates.
 
     Returns:
         Tuple of ``(success, image_count, hw_used, seconds, speed, error_summary)``.
@@ -2477,6 +2522,10 @@ def generate_images(
     # ``interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)`` — the point at which
     # the duplicate fraction ``(1 - interval / gap)`` reaches the tolerance —
     # matching the post-extract duplicate check's threshold.
+    #
+    # A probe with no verdict keeps the fast path: the pass is watched (``_first_thumbnails_repeat``) and the
+    # post-extract duplicate check decides, so an unreadable layout costs one fast pass at most.
+    probe_inconclusive = False
     if use_skip_initial:
         # No upfront cancel-check before the probe: ffprobe has its own
         # 120-second timeout and the existing cancel-checks inside the
@@ -2491,12 +2540,12 @@ def generate_images(
             gap_limit=gap_limit,
         )
         if max_gap is None:
+            probe_inconclusive = True
             logger.info(
-                "Slow path for '{}': couldn't read this file's snapshot frame layout. "
-                "Decoding every frame instead of reusing snapshot frames (slower).",
+                "Couldn't measure how far apart the snapshot frames of '{}' are. Trying the quick pass and checking "
+                "its thumbnails for repeats.",
                 os.path.basename(video_file),
             )
-            use_skip_initial = False
         elif max_gap > gap_limit:
             logger.info(
                 "Slow path for '{}': this video stores a fresh snapshot frame every ~{:.1f}s, "
@@ -2608,9 +2657,47 @@ def generate_images(
         partial_discarded = True
         return 0
 
-    # First attempt
-    rc, seconds, speed, stderr_lines = _run_ffmpeg(use_skip_initial, init_vulkan=use_libplacebo)
-    stderr_lines_all: list[str] = list(stderr_lines) if stderr_lines else []
+    def _decode_in_full(*, report_slow_path: bool = True) -> tuple[int, float, str, list[str]]:
+        """Throw away the last run's thumbnails and decode every frame instead."""
+        _clean_output_images(output_folder)
+        if report_slow_path:
+            _report_slow_path()
+        return _run_ffmpeg(use_skip=False, init_vulkan=use_libplacebo)
+
+    early_check_done = False
+    early_count = _early_check_thumbnails(config.plex_bif_frame_interval)
+
+    def _quick_pass_repeats_early() -> bool:
+        nonlocal early_check_done
+        if early_check_done:
+            return False
+        verdict = _first_thumbnails_repeat(output_folder, early_count)
+        early_check_done = verdict is not None
+        return bool(verdict)
+
+    # First attempt. Only a quick pass the probe couldn't vouch for is watched; a measured gap leaves the rare miss to
+    # the whole-run check below.
+    watch = use_skip_initial and probe_inconclusive
+    rc, seconds, speed, stderr_lines = _run_ffmpeg(
+        use_skip_initial,
+        init_vulkan=use_libplacebo,
+        stop_check=_quick_pass_repeats_early if watch else None,
+    )
+    if STOPPED_BY_CHECK_LINE in stderr_lines:
+        logger.info(
+            "Stopped the quick pass of '{}' after its first {} thumbnails: they repeat, so its snapshot frames are "
+            "too far apart for the thumbnail interval. Decoding every frame instead (slower).",
+            os.path.basename(video_file),
+            early_count,
+        )
+        # The quick pass is over: the retries below that follow a quick pass don't apply to the full decode.
+        use_skip_initial = False
+        # Its stderr stays with the full decode's, for the CPU hand-off's diagnosis.
+        quick_stderr = stderr_lines
+        rc, seconds, speed, stderr_lines = _decode_in_full()
+        stderr_lines_all: list[str] = [*quick_stderr, *(stderr_lines or [])]
+    else:
+        stderr_lines_all = list(stderr_lines or [])
 
     # Retry once without skip_frame only if FFmpeg returned non-zero and we tried with skip
     # (If we didn't use skip initially, retrying without skip would just repeat the same command)
@@ -2636,9 +2723,8 @@ def generate_images(
             "Fast keyframe-only decode produced no thumbnails for {}. Retrying with a full decode (slower). This is automatic. No action needed.",
             video_file,
         )
-        # Clean up any partial files from first attempt (no need to rename if we're retrying)
-        _clean_output_images(output_folder)
-        retry_rc, seconds, speed, retry_stderr_lines = _run_ffmpeg(use_skip=False, init_vulkan=use_libplacebo)
+        # Its stderr is in stderr_lines_all already.
+        retry_rc, seconds, speed, retry_stderr_lines = _decode_in_full(report_slow_path=False)
         # Update rc and stderr_lines to retry results for codec error detection
         rc = retry_rc
         stderr_lines = retry_stderr_lines
@@ -2671,6 +2757,12 @@ def generate_images(
                     written,
                     f" of the ~{expected_frames:.0f} this video needs" if expected_frames else "",
                 )
+            elif probe_inconclusive:
+                logger.warning(
+                    "Re-running '{}' with a full decode: the quick pass produced duplicate thumbnails, so its "
+                    "snapshot frames are too far apart for the thumbnail interval.",
+                    os.path.basename(video_file),
+                )
             else:
                 logger.warning(
                     "Re-running '{}' without snapshot reuse: the first pass produced duplicate "
@@ -2678,11 +2770,9 @@ def generate_images(
                     "snapshot spacing, so it is decoded in full.",
                     os.path.basename(video_file),
                 )
-                # Only here: the job's slow-path note says a longer interval helps, which no interval does for a
-                # file whose snapshot frames can't be decoded alone.
-                _report_slow_path()
-            _clean_output_images(output_folder)
-            retry_rc, seconds, speed, retry_stderr_lines = _run_ffmpeg(use_skip=False, init_vulkan=use_libplacebo)
+            # Not for a short pass: the job's slow-path note says a longer interval helps, which no interval does for a
+            # file whose snapshot frames can't be decoded alone.
+            retry_rc, seconds, speed, retry_stderr_lines = _decode_in_full(report_slow_path=not came_up_short)
             rc = retry_rc
             stderr_lines = retry_stderr_lines
             if retry_stderr_lines:
