@@ -316,19 +316,21 @@ def parse_time(text: object) -> datetime | None:
 
 
 def head_arrival(runs: dict | None, head_sha: str) -> datetime | None:
-    """When the head commit reached the pull request: the oldest `pull_request` run of ai-review.yml for it.
+    """When the head commit last reached a pull request: the newest `pull_request` run of ai-review.yml for it.
 
-    GitHub starts that run the moment a push, an open or a reopen puts the commit on the pull request, so its
-    created_at is GitHub's own clock. The oldest one is the arrival: a label or a ready-for-review later starts a
-    newer run for the same commit. The pull request timeline has no such time for an ordinary push (its commit
-    events carry the author's date, which the author sets), so it can't answer this."""
+    GitHub starts that run (whatever its status, `action_required` included, since a fork's run waits for approval)
+    the moment a push, an open or a reopen puts the commit on a pull request, so its created_at is GitHub's own
+    clock. The newest one counts, not the oldest: a fork that pushed the commit early (or on a throwaway pull
+    request), reverted, waited for the owner's comment and pushed it again would otherwise keep its early time.
+    The pull request timeline has no such time for an ordinary push (its commit events carry the author's date,
+    which the author sets), so it can't answer this."""
     found = []
     for run in (runs or {}).get("workflow_runs") or []:
         if isinstance(run, dict) and run.get("head_sha") == head_sha and run.get("event") == "pull_request":
             when = parse_time(run.get("created_at"))
             if when is not None:
                 found.append(when)
-    return min(found) if found else None
+    return max(found) if found else None
 
 
 def requested_commit(body: str) -> tuple[str | None, bool]:
@@ -362,7 +364,8 @@ def head_matches_request(head_sha: str, named: str | None, comment_at: str, runs
     commented, arrived = parse_time(comment_at), head_arrival(runs, head_sha)
     if commented is None or arrived is None:
         return "the head's arrival is unknown"
-    return "ok" if arrived <= commented else "the branch moved after the comment"
+    # Strictly before: a run created in the same instant as the comment is not known to pre-date it.
+    return "ok" if arrived < commented else "the branch moved after the comment"
 
 
 def pin_reason(
@@ -684,7 +687,7 @@ def export(args: argparse.Namespace) -> int:
     if (
         not re.fullmatch(AGENT_NAME, args.reviewer)
         or not re.fullmatch("[0-9]+", args.attempt)
-        or not re.fullmatch(r"[0-9a-f]{7,40}", args.head)
+        or not re.fullmatch(GIT_SHA, args.head)
     ):
         print("::error::bad reviewer, attempt or commit for the export step")
         return 0

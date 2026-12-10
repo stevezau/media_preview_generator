@@ -613,7 +613,7 @@ class TestPrompt:
 GOOD = {"severity": "med", "file": "a.py", "line": 3, "summary": "twice"}
 
 
-DEFAULT_HEAD = "0123456789abcdef"
+DEFAULT_HEAD = "0123456789abcdef0123456789abcdef01234567"
 
 
 def result_json(**overrides) -> dict:
@@ -1224,7 +1224,8 @@ class TestVerify:
     def test_the_review_step_takes_its_deny_rules_from_the_script_and_loads_no_settings(self):
         step = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
 
-        assert f'--disallowedTools "$({GATE_SCRIPT} deny-rules)"' in step["run"]
+        assert f"rules=$({GATE_SCRIPT} deny-rules)" in step["run"]
+        assert '--disallowedTools "$rules"' in step["run"]
         assert '--setting-sources ""' in step["run"]
         assert '--tools "Read,Grep,Glob"' in step["run"]
         assert "Read(//" not in RUN_PATH.read_text(), "one copy of the rules, in the script"
@@ -1846,13 +1847,25 @@ class TestPin:
         assert out["message"].startswith("The branch moved after your comment; comment again.")
         assert "head_sha" not in out
 
-    def test_the_oldest_run_is_when_the_head_arrived_not_a_later_label_or_ready_run(self, tmp_path, capsys):
-        runs = runs_json(tmp_path, "2026-12-10T08:45:00Z", ARRIVED, "2026-12-10T09:30:00Z")
+    def test_the_newest_run_is_when_the_head_arrived_so_a_repush_after_the_comment_is_refused(self, tmp_path, capsys):
+        # Pushed early, reverted, pushed again after the owner's comment: the early run must not count.
+        runs = runs_json(tmp_path, ARRIVED, "2026-12-10T08:45:00Z")
 
-        assert run_pin(capsys, pr_json(tmp_path), runs=runs)["proceed"] == "true"
+        out = run_pin(capsys, pr_json(tmp_path), runs=runs)
 
-    def test_the_comment_and_the_head_in_the_same_second_proceeds(self, tmp_path, capsys):
-        assert run_pin(capsys, pr_json(tmp_path), commented=ARRIVED)["proceed"] == "true"
+        assert out["proceed"] == "false"
+        assert out["reason"] == "the branch moved after the comment"
+
+    def test_an_earlier_throwaway_pull_request_run_does_not_hide_a_push_after_the_comment(self, tmp_path, capsys):
+        runs = runs_json(tmp_path, "2026-12-10T07:00:00Z", "2026-12-10T09:30:00Z")
+
+        assert run_pin(capsys, pr_json(tmp_path), runs=runs)["proceed"] == "false"
+
+    def test_the_comment_and_the_head_in_the_same_second_is_refused(self, tmp_path, capsys):
+        out = run_pin(capsys, pr_json(tmp_path), commented=ARRIVED)
+
+        assert out["proceed"] == "false"
+        assert out["reason"] == "the branch moved after the comment"
 
     @pytest.mark.parametrize(
         "case",
@@ -2217,6 +2230,14 @@ class TestExport:
 
         assert json.loads(self.run(tmp_path).read_text()) == {}
 
+    def test_a_short_commit_writes_nothing(self, tmp_path):
+        write_result(tmp_path / "raw", "code-review")
+        argv = ["export", "--reviewer", "code-review", "--attempt", "1", "--head", SHA_A[:7]]
+        argv += ["--out", str(tmp_path / "raw"), "--dest", str(tmp_path / "export")]
+
+        assert ai_review.export(ai_review.parser().parse_args(argv)) == 0
+        assert not (tmp_path / "export").exists()
+
     def test_a_missing_raw_file_exports_an_empty_object(self, tmp_path):
         (tmp_path / "raw").mkdir()
 
@@ -2260,3 +2281,75 @@ class TestNewestSummary:
             args = ai_review.parser().parse_args(["newest-comment", "--dir", str(tmp_path), "--stem", stem])
             assert ai_review.newest_comment_step(args) == 0
             assert capsys.readouterr().out.strip() == str(tmp_path / expected)
+
+
+def aggregate_flags_dev_accepts() -> set[str]:
+    """The options dev's current script gives `aggregate`, read from its argparse source."""
+    shown = subprocess.run(
+        ["git", "show", "origin/dev:scripts/ai_review.py"], capture_output=True, text=True, cwd=SCRIPT.parent
+    )
+    if shown.returncode != 0:
+        pytest.skip("origin/dev is not available")
+    block = shown.stdout.split('steps.add_parser("aggregate")', 1)[1].split("set_defaults", 1)[0]
+    names = re.findall(r"for name in \(([^)]*)\)", block)[0]
+    return {"--" + n for n in re.findall(r'"([a-z-]+)"', names)}
+
+
+def run_step_with_fake_python(step: dict, tmp_path: Path, env: dict[str, str]) -> list[str]:
+    """Run a workflow step's bash with a `python3` that only records its arguments; returns them."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    record = tmp_path / "args.txt"
+    fake = fake_bin / "python3"
+    fake.write_text('#!/bin/sh\nif [ "$3" = deny-rules ]; then exit 3; fi\nprintf "%s\\n" "$@" >> "$RECORD"\n')
+    fake.chmod(0o755)
+    full = {
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+        "RECORD": str(record),
+        "GITHUB_WORKSPACE": str(tmp_path),
+        "GITHUB_OUTPUT": str(tmp_path / "out.txt"),
+        "RUNNER_TEMP": str(tmp_path / "tmp"),
+        **env,
+    }
+    subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=full, check=False, capture_output=True)
+    return record.read_text().splitlines() if record.exists() else []
+
+
+class TestOlderBaseScript:
+    def test_a_same_repo_override_calls_aggregate_with_only_flags_dev_accepts(self, tmp_path):
+        step = next(s for s in steps_of("aggregate") if s.get("id") == "aggregate")
+        env = {
+            "SELECT_RESULT": "success", "REVIEW_RESULT": "skipped", "REVIEWERS": "[]", "MODE": "override",
+            "GATE_FILES": "[]", "HEAD": DEFAULT_HEAD, "FORK": "false", "ATTEMPT": "1",
+        }  # fmt: skip
+
+        argv = run_step_with_fake_python(step, tmp_path, env)
+
+        flags = {a for a in argv if a.startswith("--")}
+        assert flags and flags <= aggregate_flags_dev_accepts()
+
+    def test_review_mode_and_fork_runs_still_pass_the_new_flags(self, tmp_path):
+        step = next(s for s in steps_of("aggregate") if s.get("id") == "aggregate")
+        env = {
+            "SELECT_RESULT": "success", "REVIEW_RESULT": "success", "REVIEWERS": "[]", "MODE": "review",
+            "GATE_FILES": "[]", "HEAD": DEFAULT_HEAD, "FORK": "true", "ATTEMPT": "1",
+        }  # fmt: skip
+
+        argv = run_step_with_fake_python(step, tmp_path, env)
+
+        assert "--fork" in argv and "--review-result" in argv
+
+    def test_the_model_does_not_start_when_the_base_script_gives_no_deny_rules(self, tmp_path):
+        step = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
+        gate = tmp_path / "gate"
+        (gate / ".github" / "issue-bot" / "node_modules" / ".bin").mkdir(parents=True)
+        started = tmp_path / "started"
+        cli = gate / ".github" / "issue-bot" / "node_modules" / ".bin" / "claude"
+        cli.write_text(f"#!/bin/sh\ntouch {started}\n")
+        cli.chmod(0o755)
+        (tmp_path / "tmp" / "ai-review").mkdir(parents=True)
+        env = {"MODEL": "m", "REVIEWER": "code-review", "ATTEMPT": "1", "CLAUDE_CODE_OAUTH_TOKEN": "x"}
+
+        run_step_with_fake_python(step, tmp_path, env)
+
+        assert not started.exists()

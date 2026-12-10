@@ -51,8 +51,8 @@ concurrency:
   # own, so it can't cancel or replace the owner's queued review.
   group: >-
     ai-review-fork-${{ github.event.issue.number }}-${{
-    github.event.comment.author_association == 'OWNER' && contains(github.event.comment.body, '@claude') && 'owner' ||
-    github.run_id }}
+    github.event.issue.pull_request && github.event.comment.author_association == 'OWNER' &&
+    contains(github.event.comment.body, '@claude') && 'owner' || github.run_id }}
   # A second comment queues behind a running review instead of cancelling it.
   cancel-in-progress: false
 
@@ -105,7 +105,7 @@ jobs:
           set -euo pipefail
           [[ "$NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::not a pull request number"; exit 1; }
           gh api "repos/$REPO/pulls/$NUMBER" > "$RUNNER_TEMP/pr.json"
-          # The first ai-review.yml run for this head commit is when it reached the pull request.
+          # The newest ai-review.yml run (any status) for this head commit is when it last reached a pull request.
           head=$(jq -r '.head.sha // empty' "$RUNNER_TEMP/pr.json" 2>/dev/null || true)
           echo '{}' > "$RUNNER_TEMP/runs.json"
           if [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then

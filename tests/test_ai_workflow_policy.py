@@ -752,7 +752,8 @@ def test_only_the_owners_review_comments_share_a_concurrency_group_and_everyone_
 
     assert match, group
     condition = match.group(1)
-    assert condition == f"{OWNER} && contains(github.event.comment.body, '@claude')"
+    # The same condition as the job `if`, so another owner comment can't replace a queued review.
+    assert condition == f"github.event.issue.pull_request && {OWNER} && contains(github.event.comment.body, '@claude')"
     # `a && b && 'owner' || run_id` is `owner` only when both hold; anything else gets the unique run id, so a
     # stranger's (or an unrelated) comment can't cancel or replace the owner's queued run.
     assert "||" not in condition
@@ -903,7 +904,7 @@ def test_the_comment_text_reaches_the_pin_step_only_through_the_environment():
     assert 'python3 -I "$GITHUB_WORKSPACE/trusted/scripts/ai_review.py" pin' in step["run"]
 
 
-def test_the_pin_compares_the_comment_time_with_the_first_ai_review_run_for_the_head():
+def test_the_pin_compares_the_comment_time_with_the_newest_ai_review_run_for_the_head():
     step = next(s for s in _fork_steps("pin-select") if s.get("id") == "pin")
 
     assert '--comment-created-at "$COMMENT_AT"' in step["run"]

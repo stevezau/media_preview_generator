@@ -179,9 +179,14 @@ jobs:
           [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo "::error::run_attempt is not a number"; exit 0; }
           # The aggregate job decides what a failed or invalid result means, so this step never fails the job.
           # The deny rules come from the gate script (system folders and the git config); no settings file loads.
+          # The model never starts without its deny rules: a base script with no such step fails the check closed.
+          rules=$(python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" deny-rules) && [ -n "$rules" ] || {
+            echo "::warning::no deny rules from the base script; not starting the model"
+            exit 0
+          }
           "$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude" -p --model "$MODEL" --max-turns 40 \
             --tools "Read,Grep,Glob" --add-dir "$RUNNER_TEMP/ai-review" \
-            --disallowedTools "$(python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" deny-rules)" \
+            --disallowedTools "$rules" \
             --strict-mcp-config --setting-sources "" --no-session-persistence --output-format json \
             --json-schema "$(cat "$RUNNER_TEMP/ai-review/schema.json")" \
             < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" || {
@@ -277,11 +282,14 @@ jobs:
           [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo "::error::run_attempt is not a number"; echo "code=1" >> "$GITHUB_OUTPUT"; exit 0; }
           mkdir -p "$RUNNER_TEMP/ai-review-report"
           mkdir -p ai-review-results
-          fork=()
-          [ "$FORK" = true ] && fork=(--fork)
-          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" aggregate "${fork[@]}" --dir ai-review-results \
+          # Only the flags this mode reads: for the same-repo override the base commit's script may be an older copy
+          # that knows neither.
+          extra=()
+          [ "$FORK" = true ] && extra+=(--fork)
+          [ "$MODE" = review ] && extra+=(--review-result "$REVIEW_RESULT")
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" aggregate "${extra[@]}" --dir ai-review-results \
             --reviewers "$REVIEWERS" --mode "$MODE" --gate-files "$GATE_FILES" --select-result "$SELECT_RESULT" \
-            --review-result "$REVIEW_RESULT" --head "$HEAD" \
+            --head "$HEAD" \
             --summary "$RUNNER_TEMP/ai-review-report/summary.$ATTEMPT.md" --comment "$RUNNER_TEMP/ai-review-report/comment.$ATTEMPT.md"
           code=$?
           echo "code=$code" >> "$GITHUB_OUTPUT"
