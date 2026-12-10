@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Generator
-from pathlib import Path
 from urllib.parse import quote
 
 import pytest
@@ -21,7 +20,6 @@ from media_preview_generator.library_health.models import (
 )
 from media_preview_generator.library_health.store import HealthStore
 
-SCREENSHOT = Path(__file__).resolve().parents[2] / ".superpowers/sdd/implementation-plan/task-9-screenshot.png"
 TODO_PATHS = [f"/media/Movies/Film {n}/Film {n}.mkv" for n in (1, 2, 3)]
 
 
@@ -87,9 +85,6 @@ class TestLibraryHealthPage:
         expect(authed_page.locator("#lhSide")).to_contain_text("Last checked")
         expect(authed_page.get_by_role("button", name="3 not showing in Plex")).to_be_visible()
         expect(authed_page.get_by_role("progressbar")).to_have_count(0)
-
-        SCREENSHOT.parent.mkdir(parents=True, exist_ok=True)
-        authed_page.screenshot(path=str(SCREENSHOT), full_page=True)
 
     def test_empty_library_says_no_files_instead_of_all_done(
         self, authed_page: Page, app_url: str, seeded_health: HealthStore
