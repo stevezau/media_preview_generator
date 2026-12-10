@@ -40,6 +40,28 @@ bootout_agent() {
     return 1
 }
 
+# settle_update_leftovers <env> <env.previous> <marker>: what an update that stopped halfway left behind. With the marker
+# the node was stopped mid-update, so the last working environment (or site-packages) goes back. Without it the update
+# finished and these are copies it didn't get to delete.
+settle_update_leftovers() {
+    local _c_env="$1" _c_previous="$2" _c_marker="$3" _c_clone
+    if [[ -f "$_c_marker" ]]; then
+        if [[ -e "$_c_previous" ]]; then
+            rm -rf "$_c_env"
+            mv "$_c_previous" "$_c_env" || return 1
+        fi
+        for _c_clone in "$_c_env"/lib/python3.*/site-packages.previous; do
+            [[ -d "$_c_clone" ]] || continue
+            rm -rf "${_c_clone%.previous}"
+            mv "$_c_clone" "${_c_clone%.previous}" || return 1
+        done
+        rm -rf "$_c_env"/lib/python3.*/site-packages.copying
+        rm -f "$_c_marker"
+    else
+        rm -rf "$_c_previous" "$_c_env"/lib/python3.*/site-packages.previous "$_c_env"/lib/python3.*/site-packages.copying
+    fi
+}
+
 # A value as plist XML text. sed, not ${var//&/...}: bash 5.2 reads & in a replacement as the match.
 xml() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'

@@ -18,7 +18,12 @@ umask 077
 #
 # Rollback after the stop: a kept environment gets its site-packages back from a clone taken just before pip ran (an
 # APFS clone costs no space). Console scripts pip writes into env/bin stay; nothing the node runs uses them. A rebuilt
-# environment gets env.previous moved back. The old agent is put back and started either way.
+# environment gets env.previous moved back. The old agent is put back and started either way. While the node is stopped,
+# $install_dir/update-in-progress exists: a later run restores the rollback copies only when it finds that file, and
+# deletes them otherwise.
+#
+# MPG_WORKER_TEST_FAIL_AFTER_STOP=1 makes the install fail once the node is stopped and the new app is installed. It is
+# test-only: macos-worker-node.yml sets it to prove the rollback; nothing else does.
 
 usage() {
     cat <<'EOF'
@@ -50,6 +55,7 @@ readonly install_dir="$HOME/Library/Application Support/MediaPreviewGenerator/Wo
 readonly mamba_dir="$install_dir/micromamba"
 readonly env_dir="$install_dir/env"
 readonly previous_env="$install_dir/env.previous"
+readonly marker="$install_dir/update-in-progress"
 readonly pins_file="$env_dir/.mpg-pins"
 readonly config_dir="$install_dir/config"
 readonly temp_dir="$install_dir/tmp"
@@ -130,21 +136,42 @@ json_object() {
         2>/dev/null
 }
 
+# api_get <url> <body file>: the HTTP status of a GitHub API call, its body in the file. A GITHUB_TOKEN only lifts the
+# API's rate limit; it goes to curl as a config on stdin, because argv shows in ps, and one GitHub refuses is dropped.
+api_get() {
+    local _status=""
+    if [[ "${GITHUB_TOKEN:-}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+        _status="$(printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" \
+            | download 30 --config - -o "$2" -w '%{http_code}' "$1" 2>/dev/null)" || true
+        [[ "${_status: -3}" == 401 ]] || { echo "${_status: -3}"; return 0; }
+    fi
+    _status="$(download 30 -o "$2" -w '%{http_code}' "$1" 2>/dev/null)" || true
+    echo "${_status: -3}"
+}
+
 # The commit the version's tag points at, as the Docker image carries it in GIT_SHA: the app compares it to its own to
 # tell when a node needs an update. An annotated tag points at a tag object, which points at the commit.
-# A GITHUB_TOKEN, when set, only lifts the API's rate limit; a token GitHub refuses is dropped.
+# Returns 2 when GitHub has no such tag, 1 when the lookup failed.
 tag_commit() {
-    local _api="https://api.github.com/repos/$repo/git" _object
-    local _auth=()
-    [[ -z "${GITHUB_TOKEN:-}" ]] || _auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-    _object="$(download 30 ${_auth[@]+"${_auth[@]}"} "$_api/ref/tags/$version" 2>/dev/null | json_object)" || {
-        _auth=()
-        _object="$(download 30 "$_api/ref/tags/$version" 2>/dev/null | json_object)" || return 1
-    }
+    local _api="https://api.github.com/repos/$repo/git" _object _file _status
+    _file="$(mktemp)"
+    _status="$(api_get "$_api/ref/tags/$version" "$_file")"
+    if [[ "$_status" == 404 ]]; then
+        rm -f "$_file"
+        return 2
+    fi
+    if [[ "$_status" != 200 ]] || ! _object="$(json_object <"$_file")"; then
+        rm -f "$_file"
+        return 1
+    fi
     while [[ "$_object" == "tag "* ]]; do
-        _object="$(download 30 ${_auth[@]+"${_auth[@]}"} "$_api/tags/${_object#tag }" 2>/dev/null | json_object)" \
-            || return 1
+        _status="$(api_get "$_api/tags/${_object#tag }" "$_file")"
+        if [[ "$_status" != 200 ]] || ! _object="$(json_object <"$_file")"; then
+            rm -f "$_file"
+            return 1
+        fi
     done
+    rm -f "$_file"
     [[ "$_object" =~ ^commit\ ([0-9a-f]{40})$ ]] || return 1
     echo "${BASH_REMATCH[1]}"
 }
@@ -171,6 +198,8 @@ if [[ -f "$agent" ]]; then
     old_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw -o - "$agent" 2>/dev/null || true)"
 fi
 old_real_python="$(real_python "$old_python" || true)"
+listed_before=false
+firewall_lists "$old_real_python" && listed_before=true
 health="http://127.0.0.1:$port/v1/health"
 # Checked again once the old node is stopped; this only saves a long build when another program has the port.
 if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
@@ -180,19 +209,12 @@ fi
 if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
     fail "launchd runs the node ($label), but its agent $agent can't be read. Run uninstall-worker.sh, then this again."
 fi
-# A run that stopped halfway left the last working environment aside, and env may be half-built: put it back first.
-rm -rf "$install_dir/env.trash"
-if [[ -e "$previous_env" ]]; then
-    rm -rf "$env_dir"
-    mv "$previous_env" "$env_dir"
+if [[ -f "$marker" ]]; then
+    # The node was stopped mid-update: nothing may run from the folders that are about to be put back.
+    bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
 fi
-# A clone still being copied is incomplete, so it never counts.
-rm -rf "$env_dir"/lib/python3.*/site-packages.copying
-for clone in "$env_dir"/lib/python3.*/site-packages.previous; do
-    [[ -d "$clone" ]] || continue
-    rm -rf "${clone%.previous}"
-    mv "$clone" "${clone%.previous}"
-done
+settle_update_leftovers "$env_dir" "$previous_env" "$marker" \
+    || fail "Couldn't put back the last working node after an update that stopped halfway. See $install_dir."
 rm -rf "$install_dir/wheels"
 
 # The environment stays when it was built from this lock and its Python, pip and FFmpeg run.
@@ -208,6 +230,7 @@ fi
 install_wheels() {
     local _app=("$1"/media_preview_generator-*.whl)
     [[ -f "${_app[0]}" ]] || return 1
+    # Step one installs every wheel, so a new release's new dependencies arrive in a kept environment too.
     "$env_dir/bin/python" -I -m pip install --isolated -q --no-input --no-index --find-links "$1" "$1"/*.whl \
         && "$env_dir/bin/python" -I -m pip install --isolated -q --no-input --no-index --force-reinstall --no-deps \
             "${_app[0]}"
@@ -221,6 +244,7 @@ env_moved=false
 env_created=false
 done_ok=false
 firewall_added=false
+rollback_failed=false
 new_real_python=""
 # On any failure: when the old node was already stopped, put its environment and agent back.
 finish() {
@@ -232,11 +256,11 @@ finish() {
             if [[ "$app_replaced" == true ]]; then
                 echo "Putting the previous release back into $env_dir." >&2
                 { rm -rf "$site_packages" && mv "$site_packages.previous" "$site_packages"; } \
-                    || echo "Warning: couldn't put the previous release back. Run this again with its --version." >&2
+                    || { rollback_failed=true; echo "Warning: couldn't put the previous release back. Run this again with its --version." >&2; }
             fi
             [[ "$env_created" != true ]] || rm -rf "$env_dir"
             [[ "$env_moved" != true ]] || mv "$previous_env" "$env_dir" \
-                || echo "Warning: couldn't move $previous_env back to $env_dir." >&2
+                || { rollback_failed=true; echo "Warning: couldn't move $previous_env back to $env_dir." >&2; }
             if [[ -n "$src_dir" && -f "$src_dir/previous.plist" ]]; then
                 cp -f "$src_dir/previous.plist" "$agent" || true
                 echo "Starting the previous node again." >&2
@@ -245,8 +269,14 @@ finish() {
             else
                 rm -f "$agent"
             fi
+            # A next run restores the copies when this one couldn't.
+            [[ "$rollback_failed" == true ]] || rm -f "$marker"
         fi
         [[ "$firewall_added" != true ]] || firewall_remove "$new_real_python"
+        # A rebuilt environment at the same path shares its firewall entry with the one just put back.
+        if [[ "$stopped" == true && "$listed_before" == true ]] && ! firewall_lists "$old_real_python"; then
+            allow_through_firewall "$old_real_python"
+        fi
     fi
     [[ -z "$src_dir" ]] || rm -rf "$src_dir"
     exit "$_code"
@@ -287,6 +317,7 @@ echo "Downloading Media Preview Generator $version."
 if git_sha="$(tag_commit)"; then
     source_url="$archive_url/$git_sha.tar.gz"
 else
+    [[ $? -ne 2 ]] || fail "Couldn't find version $version. Check that it is the app's version."
     git_sha=""
     source_url="$archive_url/refs/tags/$version.tar.gz"
     echo "Warning: couldn't look up version $version's commit on GitHub, so this installs it by its tag, and the app" \
@@ -365,6 +396,7 @@ rm -rf "$build_env"
 
 # Everything is downloaded and built: only now is the running node stopped.
 [[ ! -f "$agent" ]] || cp -f "$agent" "$src_dir/previous.plist"
+: >"$marker"
 stopped=true
 bootout_agent "$label" || fail "launchd didn't stop the running node ($label). Run this again in a minute."
 if port_busy "$port"; then
@@ -377,9 +409,10 @@ if [[ "$keep_env" == true ]]; then
     site_packages="$("$env_dir/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
     # Copied under another name first, so a .previous clone is always complete when rollback uses it.
     rm -rf "$site_packages.previous" "$site_packages.copying"
-    if ! cp -Rc "$site_packages" "$site_packages.copying" 2>/dev/null; then
+    # -p keeps the modification times that pip's caches and .pyc files compare.
+    if ! cp -Rpc "$site_packages" "$site_packages.copying" 2>/dev/null; then
         rm -rf "$site_packages.copying"
-        cp -R "$site_packages" "$site_packages.copying" \
+        cp -Rp "$site_packages" "$site_packages.copying" \
             || fail "Couldn't copy $site_packages before replacing the app in it."
     fi
     mv "$site_packages.copying" "$site_packages.previous"
@@ -395,14 +428,19 @@ else
     printf '%s\n' "$pins" >"$pins_file"
 fi
 install_wheels "$wheels" || fail "Couldn't install version $version."
+[[ "${MPG_WORKER_TEST_FAIL_AFTER_STOP:-}" != 1 ]] \
+    || fail "Test-only failure after the node was stopped (MPG_WORKER_TEST_FAIL_AFTER_STOP=1)."
 mkdir -p "$(dirname "$agent")"
 mv -f "$src_dir/$label.plist" "$agent"
 load_agent "$agent"
 
 new_real_python="$(real_python "$env_dir/bin/python")"
-if [[ "$allow_firewall" == true ]] || firewall_lists "$old_real_python"; then
+if [[ "$allow_firewall" == true || "$listed_before" == true ]]; then
+    # A rebuilt python at the same path is a new binary, and macOS ties the entry to its signature.
+    if [[ "$keep_env" != true ]] && firewall_lists "$new_real_python"; then
+        firewall_remove "$new_real_python" || true
+    fi
     if ! firewall_lists "$new_real_python"; then
-        # The firewall allows a program by its real file, which stays the same across updates.
         allow_through_firewall "$new_real_python"
         firewall_added=true
     fi
@@ -411,18 +449,16 @@ fi
 wait_healthy "$health" 120 || fail "The node didn't answer on $health; see the logs in $log_dir."
 done_ok=true
 
-# The new node answers. The previous environment goes, and so do the env-a, env-b and env.* folders and the firewall
-# entry of earlier builds of this installer. micromamba's download cache goes too.
+# The new node answers. The marker goes first: a crash while deleting a partial copy must not make the next run put that
+# copy back over a good environment.
+rm -f "$marker"
+rm -rf "$previous_env"
+[[ -z "$site_packages" ]] || rm -rf "$site_packages.previous"
 if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then
     firewall_remove "$old_real_python" || true
 fi
-# Renamed first, so a crash while deleting can't leave a partial env.previous for the next run to put back.
-[[ ! -e "$previous_env" ]] || mv "$previous_env" "$install_dir/env.trash"
-for previous in "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; do
-    [[ ! -e "$previous" ]] || rm -rf "$previous"
-done
+# micromamba's download cache goes too.
 "$micromamba" clean --no-rc --no-env -a -y -q >/dev/null 2>&1 || true
-[[ -z "$site_packages" ]] || rm -rf "$site_packages.previous"
 
 print_connection "worker node" "$port" "$key"
 if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
