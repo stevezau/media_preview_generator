@@ -1,8 +1,8 @@
 # Worker node for macOS
 
 Docker on a Mac can't use the GPU. A worker node installed natively gets GPU decoding. Use it for previews,
-Intro & Credits and loudness analysis on a Mac with Apple silicon while the app runs anywhere. It keeps the Mac from
-idle sleep while it runs.
+Intro & Credits and loudness analysis on a Mac with Apple silicon while the app runs anywhere. It keeps the Mac awake
+while it runs.
 
 ## What you need
 
@@ -17,8 +17,8 @@ idle sleep while it runs.
 ## Install
 
 Download [`install-worker.sh`](install-worker.sh), [`uninstall-worker.sh`](uninstall-worker.sh),
-[`_common.sh`](_common.sh) and [`worker-env.lock`](worker-env.lock) from this folder into one folder, then in Terminal,
-from that folder:
+[`_common.sh`](_common.sh), [`micromamba.pins`](micromamba.pins) and [`worker-env.lock`](worker-env.lock) from this
+folder into one folder, then in Terminal, from that folder:
 
 ```bash
 chmod +x install-worker.sh uninstall-worker.sh
@@ -32,7 +32,9 @@ key stays. An update stops the node for a short time while it installs.
 | Option | What it does |
 |---|---|
 | `--port 9495` | Listens on another port (default 9494). Use another port if the Plex database node runs on the same Mac. |
-| `--allow-firewall` | Lets other machines reach the node when the macOS firewall is on. Asks for your password once. The entry names the environment's `python`. |
+| `--allow-firewall` | Lets other machines reach the node when the macOS firewall is on. Asks for your password once. |
+
+The firewall entry names the environment's `python`.
 
 ## Add it in the app
 
@@ -46,5 +48,5 @@ tab, map each library's folder to where it is mounted on this Mac, then add the 
 ./uninstall-worker.sh
 ```
 
-This removes the node, its login item, its firewall entry (if you added one) and its folder, including the key. Then delete the node
-under **Settings → Nodes**.
+This removes the node, its login item, its firewall entry (if you added one) and its folder, including the key. Then
+delete the node under **Settings → Nodes**.
