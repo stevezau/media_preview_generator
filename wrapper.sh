@@ -68,6 +68,7 @@ run_as_user gunicorn \
     --timeout 300 \
     --graceful-timeout 2 \
     --keep-alive 65 \
+    --no-control-socket \
     --error-logfile - \
     --log-level info \
     $RELOAD_FLAG \

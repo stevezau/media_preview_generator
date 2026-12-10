@@ -230,7 +230,7 @@ class TestGetShape:
     def test_group_lists_members_and_limits(self, client, hardware):
         save(client, [group()])
         payload = stored(client)
-        assert payload["limits"] == {"cpu": 64, "gpu": 64, "members": 8}
+        assert payload["limits"] == {"cpu": 64, "gpu": 64}
         assert [m["id"] for m in payload["groups"][0]["members"]] == ["g1", "c1"]
         assert payload["groups"][0]["members"][0] == gpu_member()
 
@@ -402,6 +402,10 @@ class TestPut:
             (
                 group(members=[member(count=65)]),
                 "Off-hours (CPU): worker count must be between 1 and 64; remove the device to use zero",
+            ),
+            (
+                group(members=[member(job_types=["loudness", "previewz"])]),
+                "Off-hours (CPU): select at least one supported job type",
             ),
         ],
     )

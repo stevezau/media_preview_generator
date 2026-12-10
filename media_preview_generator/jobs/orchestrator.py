@@ -8,13 +8,13 @@ by the web layer (job_runner.py).
 import os
 import random
 import shutil
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import datetime
 from typing import Any, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS
+from ..job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_VOICE
 from ..markers.models import utcnow as _utcnow
 from ..processing.generator import ProcessingResult, clear_failures, log_failure_summary
 from ..processing.retry_queue import CHAPTER_PUBLISHER_STATUSES, publisher_needs_retry
@@ -688,6 +688,7 @@ def _dispatch_processable_items(
         return empty
     if job_id and not (cancel_check and cancel_check()):
         _queue_loudness_follow_up(job_id, plain_items, server_id_filter)
+        _queue_voice_follow_up(job_id, plain_items, server_id_filter)
 
     # Reuse the shared dispatcher's pool when one already exists (e.g. a
     # concurrent webhook created it); otherwise build one sized from the
@@ -1131,7 +1132,7 @@ def _run_recently_added_multi_server(
     Emby/Jellyfin's ``DateCreated`` sort) so the orchestrator stays
     vendor-agnostic.
 
-    ``follow_up_kinds`` limits the Intro & Credits / loudness jobs queued for the new files (None = both);
+    ``follow_up_kinds`` limits the Intro & Credits / loudness / voice activity jobs queued for the new files (None = all);
     ``make_previews=False`` only lists the files and queues those follow-ups, with no preview dispatch.
 
     Returns the aggregated ProcessingResult counts. ``warnings_out``
@@ -1276,7 +1277,11 @@ def _remember_item_origins(job_id: str, items: list, config, registry) -> None:
         )
 
 
-_FOLLOW_UP_NAMES = ((JOB_KIND_INTRO_CREDITS, "Intro & Credits"), (JOB_KIND_LOUDNESS, "Plex loudness"))
+_FOLLOW_UP_NAMES = (
+    (JOB_KIND_INTRO_CREDITS, "Intro & Credits"),
+    (JOB_KIND_LOUDNESS, "Plex loudness"),
+    (JOB_KIND_VOICE, "Plex voice activity"),
+)
 
 
 def _queue_intro_credits_follow_ups(
@@ -1294,7 +1299,7 @@ def _queue_intro_credits_follow_ups(
         job_id: The Recently Added preview job.
         items: The files it listed, with the server each came from.
         pin: The scan's server pin (``server_id_filter``); None when unpinned.
-        kinds: Which follow-ups to queue (``JOB_KIND_INTRO_CREDITS`` / ``JOB_KIND_LOUDNESS``); None = both.
+        kinds: Which follow-ups to queue (``JOB_KIND_INTRO_CREDITS`` / ``JOB_KIND_LOUDNESS`` / ``JOB_KIND_VOICE``); None = all.
 
     Returns:
         The ids of the jobs queued or joined, by kind; a kind that queued nothing is absent.
@@ -1310,6 +1315,8 @@ def _queue_intro_credits_follow_ups(
             )
         if kinds is None or JOB_KIND_LOUDNESS in kinds:
             queued[JOB_KIND_LOUDNESS] = _queue_loudness_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE)
+        if kinds is None or JOB_KIND_VOICE in kinds:
+            queued[JOB_KIND_VOICE] = _queue_voice_follow_up(job_id, items, pin, source=RECENTLY_ADDED_SOURCE)
     except Exception:
         logger.exception("Could not queue the Intro & Credits jobs for the files Recently added scan {} listed", job_id)
     return queued
@@ -1324,16 +1331,48 @@ def _queue_loudness_follow_up(
 ) -> list[str]:
     """Queue opted-in loudness for this preview's enumerated files, without another library scan.
 
+    See :func:`_queue_audio_follow_up`.
+    """
+    from ..markers.triggers import _submit_loudness_follow_up
+
+    return _queue_audio_follow_up(_submit_loudness_follow_up, "loudness", job_id, items, pin, source)
+
+
+def _queue_voice_follow_up(
+    job_id: str,
+    items: list,
+    pin: str | None,
+    *,
+    source: str | None = None,
+) -> list[str]:
+    """Queue opted-in voice activity for this preview's enumerated files, without another library scan.
+
+    See :func:`_queue_audio_follow_up`.
+    """
+    from ..markers.triggers import _submit_voice_follow_up
+
+    return _queue_audio_follow_up(_submit_voice_follow_up, "voice activity", job_id, items, pin, source)
+
+
+def _queue_audio_follow_up(
+    submit: Callable[..., list[str]],
+    noun: str,
+    job_id: str,
+    items: list,
+    pin: str | None,
+    source: str | None,
+) -> list[str]:
+    """Queue a loudness or voice activity job for this preview's enumerated files.
+
     Manual and retry runs never spawn new feature jobs, and a webhook's preview job doesn't either: the webhook queued
-    its loudness job when it arrived. ``follows_job_id`` identifies this preview's own follow-ups across restart,
+    its job when it arrived. ``follows_job_id`` identifies this preview's own follow-ups across restart,
     deduplicating its upfront Recently Added follow-up at dispatch time.
 
     Returns:
-        The id of the loudness job queued, as a list; empty when none was.
+        The id of the job queued, as a list; empty when none was.
     """
     try:
         from ..job_kinds import JOB_KIND_PREVIEWS
-        from ..markers.triggers import _submit_loudness_follow_up
         from ..web.jobs import get_job_manager
 
         preview = get_job_manager().get_job(job_id)
@@ -1343,15 +1382,15 @@ def _queue_loudness_follow_up(
         if cfg.get("is_retry") or cfg.get("is_retry_attempt") or cfg.get("retry_attempt"):
             return []
         if cfg.get("webhook_paths"):
-            # The webhook queued its own loudness job when it arrived (``markers.triggers.submit_webhook_jobs``).
+            # The webhook queued its own job when it arrived (``markers.triggers.submit_webhook_jobs``).
             return []
         origin = source or str(cfg.get("source") or "manual")
         if origin == "manual":
-            # A manual run does exactly what its dialog ticked; loudness is its own job there.
+            # A manual run does exactly what its dialog ticked; each feature is its own job there.
             return []
-        return _submit_loudness_follow_up(job_id, [item.canonical_path for item in items], origin, pin)
+        return submit(job_id, [item.canonical_path for item in items], origin, pin)
     except Exception:
-        logger.exception("Could not queue loudness for the files preview job {} listed", job_id)
+        logger.exception("Could not queue {} for the files preview job {} listed", noun, job_id)
         return []
 
 

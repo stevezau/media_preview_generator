@@ -61,9 +61,9 @@ class TestWorkersPanelInPlaceUpdate:
 
                 // First render: 2 workers (one GPU, one CPU).
                 const initial = [
-                    {worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0',
+                    {worker_id: 'gpu-0', slot_number: 1, worker_type: 'GPU', worker_name: 'GPU 0',
                      status: 'idle', progress_percent: 0},
-                    {worker_id: 'cpu-0', worker_type: 'CPU', worker_name: 'CPU 0',
+                    {worker_id: 'cpu-0', slot_number: 1, worker_type: 'CPU', worker_name: 'CPU 0',
                      status: 'idle', progress_percent: 0},
                 ];
                 window.updateWorkerStatuses(initial);
@@ -79,10 +79,10 @@ class TestWorkersPanelInPlaceUpdate:
                 // In-place update should patch text/class only — sentinel
                 // attributes on the existing cards must survive.
                 const updated = [
-                    {worker_id: 'gpu-0', worker_type: 'GPU', worker_name: 'GPU 0',
+                    {worker_id: 'gpu-0', slot_number: 1, worker_type: 'GPU', worker_name: 'GPU 0',
                      status: 'processing', progress_percent: 42, current_title: 'Test',
                      ffmpeg_started: true, speed: '5.2x'},
-                    {worker_id: 'cpu-0', worker_type: 'CPU', worker_name: 'CPU 0',
+                    {worker_id: 'cpu-0', slot_number: 1, worker_type: 'CPU', worker_name: 'CPU 0',
                      status: 'processing', progress_percent: 88, current_title: 'Test 2',
                      ffmpeg_started: true, speed: '1.1x'},
                 ];
@@ -249,6 +249,29 @@ class TestWorkerCardPhaseRendering:
         assert result["speedDisplay"] != "none", (
             f"Speed chip must be visible during FFmpeg phase; got display={result['speedDisplay']!r}"
         )
+
+    def test_an_unknown_speed_shows_a_dash_not_zero(self, authed_page: Page, app_url: str) -> None:
+        """A running file whose speed isn't known yet showed "0.0x" and "-", which read as a stalled worker."""
+        mock_dashboard_defaults(authed_page)
+        authed_page.goto(f"{app_url}/")
+        authed_page.wait_for_load_state("domcontentloaded")
+
+        result = authed_page.evaluate(
+            """
+            () => {
+                window.updateWorkerStatuses([{
+                    worker_id: 'cpu-0', worker_type: 'CPU', worker_name: 'CPU 0',
+                    status: 'processing', current_title: 'Some movie', job_kind: 'voice',
+                    ffmpeg_started: true, progress_percent: 12.0, speed: '0.0x',
+                }]);
+                const card = document.querySelector('[data-worker-key$="_cpu-0"]');
+                return card ? [card.querySelector('[data-speed]').textContent, card.querySelector('[data-eta]').textContent] : null;
+            }
+            """
+        )
+
+        # What the backend sends before a speed is measured: "0.0x" and no ETA.
+        assert result == ["—", "—"]
 
     def test_fallback_active_renders_cpu_fallback_badge(self, authed_page: Page, app_url: str) -> None:
         """Worker mid-CPU-fallback must show the warning badge so an op

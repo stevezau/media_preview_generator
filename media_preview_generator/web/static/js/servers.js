@@ -448,6 +448,7 @@
             + chip('mk', 'bi-skip-forward-fill', 'Intro &amp; Credits', !!(server.markers && server.markers.enabled));
         if (vendor === 'plex') {
             html += chip('ld', 'bi-volume-up', 'Loudness', !!(server.loudness && server.loudness.enabled))
+                + chip('vo', 'bi-chat-quote', 'Voice activity', !!(server.voice && server.voice.enabled))
                 + chip('ch', 'bi-card-image', 'Chapter thumbnails', !!(server.output && server.output.chapter_thumbnails));
         }
         return `<span class="srv-k">Sends</span>${html}`;
@@ -1941,6 +1942,7 @@
                 processing: 'edit-tab-processing',
                 markers: 'edit-tab-processing',
                 loudness: 'edit-tab-processing',
+                voice: 'edit-tab-processing',
             };
             const paneId = tabMap[openTab] || 'edit-tab-general';
             const activeTab = document.querySelector(`#editServerModal [data-bs-target="#${paneId}"]`);
@@ -1992,6 +1994,7 @@
         renderEditExcludePaths(server.exclude_paths || []);
         if (window.loadMarkersTab) window.loadMarkersTab(server);
         if (window.loadLoudnessTab) window.loadLoudnessTab(server);
+        if (window.loadVoiceTab) window.loadVoiceTab(server);
         showEditResult('', '');
 
         const modalEl = document.getElementById('editServerModal');
@@ -2032,6 +2035,7 @@
                 </td>
                 <td class="text-center markers-lib-col markers-lib-cell d-none" data-l="Intro &amp; Credits"></td>
                 <td class="text-center loudness-lib-col loudness-lib-cell d-none" data-l="Loudness"></td>
+                <td class="text-center voice-lib-col voice-lib-cell d-none" data-l="Voice"></td>
             </tr>`;
         }).join('');
         updateEditBadges();
@@ -2314,6 +2318,7 @@
         }
         if (window.readMarkersFromForm) payload.markers = window.readMarkersFromForm(server);
         if (window.readLoudnessFromForm) payload.loudness = window.readLoudnessFromForm(server);
+        if (window.readVoiceFromForm) payload.voice = window.readVoiceFromForm(server);
 
         const r = await api('PUT', `/api/servers/${encodeURIComponent(server.id)}`, payload);
         delete saveBtn.dataset.busy;
@@ -3117,7 +3122,9 @@
     async function _runCheckAction(serverId, serverType, check, direction, btn) {
         const action = (check.actions || {})[direction];
         if (!action) return;
-        await _runAction(serverId, serverType, check, action, btn, `${check.label || 'Setting'} updated.`);
+        // Name the change made: a row's label describes the state before the fix ("Plex also analyzes loudness").
+        const done = direction === check.fix_action && check.fix_label ? `${check.fix_label}: done.` : `${check.label || 'Setting'} updated.`;
+        await _runAction(serverId, serverType, check, action, btn, done);
     }
 
     async function _runAction(serverId, serverType, check, action, btn, successText) {
@@ -3264,6 +3271,18 @@
             case 'set_plex_loudness_library_off': {
                 // Plex's per-library loudness analysis off in this app's libraries only.
                 const r = await api('POST', `/api/servers/${encoded}/plex-loudness-library-analysis`, {
+                    library_ids: Array.isArray(args.library_ids) ? args.library_ids : [],
+                });
+                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
+            }
+            case 'set_plex_voice_never': {
+                // Plex's server-wide voice activity detection to Never.
+                const r = await api('POST', `/api/servers/${encoded}/plex-voice-activity`, {});
+                return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
+            }
+            case 'set_plex_voice_library_off': {
+                // Plex's per-library voice activity off in this app's libraries only.
+                const r = await api('POST', `/api/servers/${encoded}/plex-voice-library-activity`, {
                     library_ids: Array.isArray(args.library_ids) ? args.library_ids : [],
                 });
                 return { ok: !!(r.data && r.data.ok) && r.ok, error: r.data && r.data.error, status: r.status };
@@ -3721,6 +3740,7 @@
                 renderEditLibraries(fresh.data.libraries || []);
                 if (window.renderMarkersLibraryColumn) window.renderMarkersLibraryColumn();
                 if (window.renderLoudnessLibraryColumn) window.renderLoudnessLibraryColumn();
+                if (window.renderVoiceLibraryColumn) window.renderVoiceLibraryColumn();
                 // D23 — sync the cached server payload so saveEditedServer
                 // sees the freshly-fetched libraries, not the stale [] it
                 // captured at modal open. Without this, ticking checkboxes

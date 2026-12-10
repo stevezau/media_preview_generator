@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Reviews every code diff for quality, reuse, fit with the architecture contract, and tests that would fail if the code were wrong. Run in parallel with the other reviewers on any diff that touches .py or .js files.
+description: Reviews every code diff for quality, reuse, fit with the architecture contract, and tests that would fail if the code were wrong. Run in parallel with the other reviewers; `.claude/hooks/review_paths.py` says when.
 model: sonnet
 tools:
   - Read

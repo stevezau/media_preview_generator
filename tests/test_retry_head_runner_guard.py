@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job as loudness_runner
 from media_preview_generator.markers import job_runner as marker_runner
 from media_preview_generator.web.jobs import JobManager
@@ -18,7 +19,7 @@ pytestmark = pytest.mark.real_job_async
 def manager(tmp_path, monkeypatch):
     jm = JobManager(str(tmp_path))
     monkeypatch.setattr("media_preview_generator.web.jobs.get_job_manager", lambda: jm)
-    for runner in (job_runner, marker_runner, loudness_runner):
+    for runner in (job_runner, marker_runner, audio_runner):
         monkeypatch.setattr(runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(
         "media_preview_generator.web.settings_manager.get_settings_manager",
@@ -26,7 +27,7 @@ def manager(tmp_path, monkeypatch):
     )
     monkeypatch.setattr("media_preview_generator.web.webhooks.ensure_pending_webhook", lambda _: False)
     yield jm
-    for runner in (job_runner, marker_runner, loudness_runner):
+    for runner in (job_runner, marker_runner, audio_runner):
         for job in jm.get_all_jobs():
             runner._inflight_jobs.discard(job.id)
     jm.close()
@@ -98,7 +99,7 @@ def test_summary_cannot_start_directly_even_during_child_terminal_transition(man
     if kind == "intro_credits":
         assert marker_runner._run_intro_credits_pass(head.id) is None
     elif kind == "loudness":
-        assert loudness_runner._run_loudness_pass(head.id) is None
+        assert audio_runner._run_kind_pass(head.id, loudness_runner.LOUDNESS_KIND) is None
     assert head.config == before
 
 

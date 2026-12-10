@@ -19,6 +19,7 @@ from media_preview_generator.nodes.protocol import OpError
 from media_preview_generator.nodes.server import ops
 from media_preview_generator.processing import generator
 from media_preview_generator.processing.generator import FALLBACK_CODEC, FALLBACK_HWACCEL, CodecNotSupportedError
+from media_preview_generator.voice import analyze as voice_analyze
 
 from .executor_fakes import FakeTaskContext
 
@@ -180,6 +181,48 @@ class TestLoudness:
         assert raised.value.extra == {"error_type": "LoudnessTimeout"}
 
 
+class TestVoice:
+    PARAMS = {"stream_index": 2, "n_seconds": 4, "nice_level": 15, "timeout_s": 900.0}
+
+    def test_the_speech_map_goes_back_as_zeros_and_ones_with_progress(self, ctx, monkeypatch):
+        seen = {}
+
+        def fake_run(ffmpeg, path, index, n_seconds, **kwargs):
+            seen.update(ffmpeg=ffmpeg, path=path, index=index, n_seconds=n_seconds, **kwargs)
+            kwargs["on_progress"](2.0)
+            return [False, True, True, False]
+
+        monkeypatch.setattr(voice_analyze, "run", fake_run)
+        # The image's loudness analyser can't write the 24-bit PCM the speech model reads, so voice never takes it.
+        monkeypatch.setattr(analyze, "resolve_ffmpeg", lambda fallback: f"loudness:{fallback}")
+        result = ops.voice_analyze(ctx, NODE_PATH, self.PARAMS)
+
+        assert result == {"bits": "0110"}
+        assert (seen["ffmpeg"], seen["path"], seen["index"], seen["n_seconds"]) == (
+            "/node/ffmpeg",
+            NODE_PATH,
+            2,
+            4,
+        )
+        assert (seen["nice_level"], seen["timeout_s"]) == (15, 900.0)
+        assert seen["pause_check"] == ctx.pause_check
+        assert ctx.progress_calls[-1] == {"percent": 50.0, "args": [2.0]}
+
+    @pytest.mark.parametrize(("cancelled", "kind"), [(False, protocol.KIND_FAILED), (True, protocol.KIND_CANCELLED)])
+    @pytest.mark.parametrize("cls", [voice_analyze.VoiceNoDecoder, voice_analyze.VoiceTimeout])
+    def test_a_raised_voice_error_keeps_its_class_name(self, ctx, monkeypatch, cancelled, kind, cls):
+        ctx.cancelled = cancelled
+
+        def fake_run(*args, **kwargs):
+            raise cls("no decoder")
+
+        monkeypatch.setattr(voice_analyze, "run", fake_run)
+        with pytest.raises(OpError) as raised:
+            ops.voice_analyze(ctx, NODE_PATH, self.PARAMS)
+        assert raised.value.kind == kind
+        assert raised.value.extra == {"error_type": cls.__name__}
+
+
 class TestFingerprint:
     def test_points_go_back_as_little_endian_u32(self, ctx, monkeypatch):
         seen = {}
@@ -271,6 +314,7 @@ class TestEndPicture:
             (end_picture.GpuAttemptFailedError("GPU timed out"), protocol.KIND_GPU_FAILED),
             (frames.DecodeTimeoutError("CPU timed out"), protocol.KIND_FAILED),
             (frames.NoDecoderError("no decoder"), protocol.KIND_FAILED),
+            (frames.DamagedVideoError("damaged"), protocol.KIND_FAILED),
         ],
     )
     def test_decode_errors_keep_their_class(self, ctx, monkeypatch, error, kind):
@@ -602,7 +646,7 @@ class TestANodeWithoutASystemTempFolder:
 
         monkeypatch.setattr(ffmpeg_runner.subprocess, "Popen", popen)
         monkeypatch.setattr(ffmpeg_runner.time, "sleep", lambda _s: None)
-        monkeypatch.setattr(ffmpeg_runner, "dies_with_node", lambda args: (args, None))  # no setpriv lookup
+        monkeypatch.setattr(ffmpeg_runner, "dies_with_caller", lambda args: (args, None))  # no setpriv lookup
 
         runner(use_skip=False)
 

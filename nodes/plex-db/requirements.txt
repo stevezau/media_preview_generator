@@ -1,10 +1,10 @@
 # The agent's runtime dependencies. Every line is copied character for character from the app's own
 # pyproject.toml — tests/nodes/test_plex_db_role.py fails if one drifts — because the agent runs the app's code
 # (markers/publishers/plex_db.py) and must run it against the same libraries.
-requests==2.33.0
+requests==2.34.2
 defusedxml>=0.7.1,<1
 urllib3>=2.8.0,<3.0.0
-loguru==0.7.3
+loguru==0.8.0
 flask>=3.0.0,<4
 werkzeug>=3.1.9,<3.2
 waitress==3.0.2

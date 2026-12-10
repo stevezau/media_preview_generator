@@ -353,6 +353,26 @@ class TestMemberIdOnStatusRows:
         assert [(r["group_id"], r["member_id"], r["worker_id"]) for r in retiring] == [("off", "c1", busy.worker_id)]
         assert [r["member_id"] for r in rows if not r["retiring"]] == ["g1"]
 
+    def test_slots_are_numbered_from_one_within_each_member(self):
+        rows = _status_rows(_two_member_pool())
+
+        assert sorted((r["member_id"], r["slot_number"]) for r in rows) == [("c1", 1), ("c1", 2), ("g1", 1)]
+
+    def test_a_pool_without_groups_numbers_gpu_and_cpu_slots_separately(self):
+        rows = _status_rows(WorkerPool(cpu_workers=2, gpu_workers=1, selected_gpus=GPU_SELECTION))
+
+        assert sorted((r["worker_type"], r["slot_number"]) for r in rows) == [("CPU", 1), ("CPU", 2), ("GPU", 1)]
+
+    def test_a_group_removed_and_added_again_numbers_its_slots_from_one(self):
+        pool = _two_member_pool()
+        pool.reconcile_groups([], GPU_SELECTION)
+        pool.reconcile_groups([TWO_MEMBER_GROUP], GPU_SELECTION)
+
+        rows = _status_rows(pool)
+
+        assert min(r["worker_id"] for r in rows) > 2
+        assert sorted((r["member_id"], r["slot_number"]) for r in rows) == [("c1", 1), ("c1", 2), ("g1", 1)]
+
     def test_markers_worker_cards_forward_member_id_to_the_status(self):
         from unittest.mock import MagicMock
 
@@ -366,8 +386,8 @@ class TestMemberIdOnStatusRows:
 
         sent = {call.args[0]: call.args[1] for call in jm.update_worker_status.call_args_list}
         assert len(sent) == len(rows)
-        assert sorted((s.group_id, s.member_id) for s in sent.values()) == sorted(
-            (r["group_id"], r["member_id"]) for r in rows
+        assert sorted((s.group_id, s.member_id, s.slot_number) for s in sent.values()) == sorted(
+            (r["group_id"], r["member_id"], r["slot_number"]) for r in rows
         )
         assert {s.member_id for s in sent.values()} == {"g1", "c1"}
 
@@ -423,5 +443,7 @@ class TestMemberIdOnStatusRows:
                 _start_job_async(job.id, {})
             assert done.wait(timeout=5), "run_processing was not called"
 
-        assert sorted((s.group_id, s.member_id) for s in seen) == sorted((r["group_id"], r["member_id"]) for r in rows)
+        assert sorted((s.group_id, s.member_id, s.slot_number) for s in seen) == sorted(
+            (r["group_id"], r["member_id"], r["slot_number"]) for r in rows
+        )
         assert {s.member_id for s in seen} == {"g1", "c1"}

@@ -10,7 +10,7 @@
         <option value="2"{% if not schedule_priority %} selected{% endif %}>Normal</option>
         <option value="3">Low</option>
     </select>
-    {% if schedule_priority %}<div class="ov-hint">Default: previews use the priority from Settings. Intro &amp; Credits and loudness run Low.</div>{% endif %}
+    {% if schedule_priority %}<div class="ov-hint">Default: previews use the priority from Settings. Intro &amp; Credits, loudness and voice activity run Low.</div>{% endif %}
 </div>
 <div class="ov-fld" id="{{ prefix }}SortByGroup">
     <label for="{{ prefix }}SortBy" class="ov-lbl">Processing order
@@ -22,6 +22,6 @@
         <option value="oldest">Oldest added first</option>
         <option value="random">Random</option>
     </select>
-    <div class="ov-hint">Which previews and loudness files go first. Intro &amp; Credits keeps each season together.</div>
+    <div class="ov-hint">Which previews, loudness and voice activity files go first. Intro &amp; Credits keeps each season together.</div>
 </div>
 <div id="{{ prefix }}ScanFiltersGroup">{% with filter_prefix=prefix %}{% include '_scan_filters.html' %}{% endwith %}</div>

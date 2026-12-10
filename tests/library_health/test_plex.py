@@ -22,6 +22,7 @@ from media_preview_generator.markers.publishers.base import PublishError
 from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, encode_extra_data
 from media_preview_generator.markers.publishers.plex_remote import RemotePlexDb
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
+from media_preview_generator.voice.guard import RemoteVoiceDb
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
 
 from .plex_fixture import SD_FLAG, FakeLocalDb, build_plex_db, write_bif
@@ -393,28 +394,41 @@ def test_cancel_stops_early(monkeypatch, tmp_path):
         _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), items, cancel=lambda: True)
 
 
-def test_large_library_counts_quickly(monkeypatch, tmp_path):
-    total = 20_000
+def _count_library(monkeypatch, folder, total):
+    """Build a ``total``-item library under ``folder``, count it, and return (result, seconds, SQL statements)."""
     items = []
     for i in range(total):
         bundle_hash = f"{i:040x}"
         if i % 20 == 0:
-            write_bif(tmp_path / "plex", bundle_hash)
+            write_bif(folder / "plex", bundle_hash)
         items.append(_movie(f"M{i}", f"/m/{i}.mkv", bundle_hash, SD_FLAG, [_FULL_LOUDNESS if i % 2 else None]))
-    db_path = tmp_path / "plex.db"
+    db_path = folder / "plex.db"
     build_plex_db(db_path, items)
-    monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path))
+    statements: list[str] = []
+    monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path, statements=statements))
 
     started = time.monotonic()
     result = plex.count_plex(
-        _cfg(tmp_path, [_lib()]), MagicMock(), nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None
+        _cfg(folder, [_lib()]), MagicMock(), nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None
     )
-    elapsed = time.monotonic() - started
+    return result, time.monotonic() - started, statements
 
-    assert _cell(result, "1", Feature.PREVIEWS).total == total
-    assert _cell(result, "1", Feature.PREVIEWS).done == total // 20
-    assert _cell(result, "1", Feature.LOUDNESS).done == total // 2
-    assert elapsed < 5
+
+def test_large_library_counting_scales_linearly(monkeypatch, tmp_path):
+    small, large = 2_000, 20_000
+    (tmp_path / "small").mkdir()
+    (tmp_path / "large").mkdir()
+    _, small_seconds, small_statements = _count_library(monkeypatch, tmp_path / "small", small)
+    result, large_seconds, large_statements = _count_library(monkeypatch, tmp_path / "large", large)
+
+    assert _cell(result, "1", Feature.PREVIEWS).total == large
+    assert _cell(result, "1", Feature.PREVIEWS).done == large // 20
+    assert _cell(result, "1", Feature.LOUDNESS).done == large // 2
+    # One query per table, however many items: a per-item query would make the counts differ.
+    assert len(large_statements) == len(small_statements)
+    # A gross-slowdown guard, not a tight one: the small run is mostly fixed start-up cost, so linear is about 3-4x here.
+    # A ratio, not a limit in seconds, because CI runners vary in speed.
+    assert large_seconds < 30 * max(small_seconds, 0.25)
 
 
 def test_a_local_database_is_read_straight_into_the_lookups_without_a_second_copy(monkeypatch, tmp_path):
@@ -724,3 +738,105 @@ def test_a_file_a_loudness_job_cant_measure_counts_as_cant_not_todo(monkeypatch,
     cell = _cell(result, "1", Feature.LOUDNESS)
     assert (cell.total, cell.done, cell.cant_do, cell.todo) == (3, 1, 1, 1)
     assert [t.path for t in result.todo if t.feature == Feature.LOUDNESS] == ["/m/b.mkv"]
+
+
+_VOICE_ON = {"enabled": True, "library_ids": None}
+_VOICE_MARK = encode_extra_data({"pv:voiceActivityDetectionVersion": "2"})
+
+
+class _VoiceDb(RemoteVoiceDb):
+    def __init__(self, part_ids=(), error=None):
+        self.calls = 0
+        self._part_ids = frozenset(part_ids)
+        self._error = error
+
+    def blob_part_ids(self, *, deadline):
+        self.calls += 1
+        if self._error:
+            raise self._error
+        return self._part_ids
+
+
+def _voice_run(monkeypatch, tmp_path, items, voice_db, unreadable=None):
+    monkeypatch.setattr(plex, "create_voice_db", lambda cfg, server, **kw: voice_db)
+    return _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()], voice=_VOICE_ON), items, unreadable=unreadable)
+
+
+def test_voice_done_needs_mark_and_blob(monkeypatch, tmp_path):
+    # Part ids are 1..4 in item order: mark and blob, mark only, blob only, neither.
+    items = [
+        _movie("Both", "/m/a.mkv", extra=_VOICE_MARK, audio=[None]),
+        _movie("MarkOnly", "/m/b.mkv", extra=_VOICE_MARK, audio=[None]),
+        _movie("BlobOnly", "/m/c.mkv", audio=[None]),
+        _movie("Neither", "/m/d.mkv", audio=[None]),
+    ]
+    voice_db = _VoiceDb({1, 3})
+
+    result = _voice_run(monkeypatch, tmp_path, items, voice_db)
+
+    cell = _cell(result, "1", Feature.VOICE)
+    assert (cell.state, cell.total, cell.done, cell.todo) == (CellState.COUNTED, 4, 1, 3)
+    assert {t.path for t in result.todo if t.feature == Feature.VOICE} == {"/m/b.mkv", "/m/c.mkv", "/m/d.mkv"}
+    assert voice_db.calls == 1
+
+
+def test_voice_blob_ids_read_once_for_every_library(monkeypatch, tmp_path):
+    voice_db = _VoiceDb()
+    monkeypatch.setattr(plex, "create_voice_db", lambda cfg, server, **kw: voice_db)
+    items = [_movie("A", "/m/a.mkv", audio=[None]), _movie("B", "/t/b.mkv", audio=[None], section=2)]
+
+    _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib(), _lib("2", "Other")], voice=_VOICE_ON), items)
+
+    assert voice_db.calls == 1
+
+
+def test_voice_no_audio_not_counted(monkeypatch, tmp_path):
+    items = [_movie("A", "/m/a.mkv", extra=_VOICE_MARK, audio=[None]), _movie("Silent", "/m/s.mkv")]
+
+    result = _voice_run(monkeypatch, tmp_path, items, _VoiceDb({1}))
+
+    cell = _cell(result, "1", Feature.VOICE)
+    assert (cell.total, cell.done) == (1, 1)
+    assert _cell(result, "1", Feature.PREVIEWS).total == 2
+
+
+def test_voice_cant_do(monkeypatch, tmp_path):
+    from media_preview_generator.library_health.markers_db import path_key
+
+    items = [_movie("A", "/m/a.mkv", audio=[None]), _movie("B", "/m/b.mkv", audio=[None])]
+    unreadable = {Feature.VOICE: frozenset({path_key("/m/a.mkv")})}
+
+    result = _voice_run(monkeypatch, tmp_path, items, _VoiceDb(), unreadable=unreadable)
+
+    cell = _cell(result, "1", Feature.VOICE)
+    assert (cell.total, cell.done, cell.cant_do, cell.todo) == (2, 0, 1, 1)
+    assert [t.path for t in result.todo if t.feature == Feature.VOICE] == ["/m/b.mkv"]
+
+
+def test_voice_unreadable_mark_is_not_done(monkeypatch, tmp_path):
+    items = [_movie("A", "/m/a.mkv", extra=encode_extra_data({"pv:voiceActivityDetectionVersion": "x"}), audio=[None])]
+
+    result = _voice_run(monkeypatch, tmp_path, items, _VoiceDb({1}))
+
+    assert _cell(result, "1", Feature.VOICE).done == 0
+
+
+def test_voice_unavailable_old_node(monkeypatch, tmp_path):
+    error = PublishError("Voice activity needs Plex database node 1.3.0 or newer. Update the node to 1.3.0.")
+    items = [_movie("A", "/m/a.mkv", audio=[None])]
+
+    result = _voice_run(monkeypatch, tmp_path, items, _VoiceDb(error=error))
+
+    cell = _cell(result, "1", Feature.VOICE)
+    assert cell.state == CellState.UNAVAILABLE
+    assert "1.3.0" in cell.reason
+    assert _cell(result, "1", Feature.PREVIEWS).total == 1
+    assert not [t for t in result.todo if t.feature == Feature.VOICE]
+
+
+def test_voice_off_does_not_open_the_blobs_database(monkeypatch, tmp_path):
+    monkeypatch.setattr(plex, "create_voice_db", MagicMock(side_effect=AssertionError("voice is off")))
+
+    result = _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), [_movie("A", "/m/a.mkv", audio=[None])])
+
+    assert _cell(result, "1", Feature.VOICE).state == CellState.OFF

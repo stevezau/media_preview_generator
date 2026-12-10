@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 import time
 from collections.abc import Generator
-from pathlib import Path
 from urllib.parse import quote
 
 import pytest
@@ -21,7 +20,6 @@ from media_preview_generator.library_health.models import (
 )
 from media_preview_generator.library_health.store import HealthStore
 
-SCREENSHOT = Path(__file__).resolve().parents[2] / ".superpowers/sdd/implementation-plan/task-9-screenshot.png"
 TODO_PATHS = [f"/media/Movies/Film {n}/Film {n}.mkv" for n in (1, 2, 3)]
 
 
@@ -88,9 +86,6 @@ class TestLibraryHealthPage:
         expect(authed_page.get_by_role("button", name="3 not showing in Plex")).to_be_visible()
         expect(authed_page.get_by_role("progressbar")).to_have_count(0)
 
-        SCREENSHOT.parent.mkdir(parents=True, exist_ok=True)
-        authed_page.screenshot(path=str(SCREENSHOT), full_page=True)
-
     def test_empty_library_says_no_files_instead_of_all_done(
         self, authed_page: Page, app_url: str, seeded_health: HealthStore
     ) -> None:
@@ -137,6 +132,20 @@ class TestLibraryHealthPage:
             assert href is not None and href.startswith("/inspector?path=")
             assert href == f"/inspector?path={quote(path, safe='')}"
         expect(modal.get_by_role("button", name="Start preview job for these 3 files")).to_be_visible()
+
+    def test_one_file_to_do_says_file_not_files(self, authed_page: Page, app_url: str, seeded_health) -> None:
+        result = _result()
+        result.libraries[0].cells[Feature.VOICE] = Cell(CellState.COUNTED, total=10, done=9)
+        result.todo.append(TodoFile(Feature.VOICE, TODO_PATHS[0], "Film 1", library_id="1"))
+        seeded_health.replace_server(result)
+        authed_page.goto(f"{app_url}/library-health")
+        authed_page.locator(".lh-server").get_by_role("button", name="1 to do").click()
+
+        modal = authed_page.locator("#lhFilesModal")
+        expect(modal.locator("#lhFilesCount")).to_have_text("1 file")
+        start = modal.get_by_role("button", name="Start voice activity job for this file")
+        start.click()
+        expect(modal.locator("#lhFilesConfirmText")).to_have_text("Start a voice activity job for 1 file in Movies?")
 
     def test_not_showing_note_lists_the_three_files(self, authed_page: Page, app_url: str, seeded_health) -> None:
         authed_page.goto(f"{app_url}/library-health")

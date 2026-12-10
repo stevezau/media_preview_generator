@@ -137,7 +137,7 @@ def test_cancel_preserves_native_schedule_then_confirm_writes_and_refreshes(page
     assert native_server.puts == [] and native_server.mode == "scheduled"
     action.click()
     modal.get_by_role("button", name="Confirm", exact=True).click()
-    expect(page.locator(".toast", has_text="Applied")).to_be_visible()
+    expect(page.locator(".toast", has_text="Applied")).to_contain_text("Set to Never: done.")
     expect(body.locator(".readiness-currently", has_text="Never")).to_be_visible()
     expect(body.get_by_role("button", name="Set to Never", exact=True)).to_have_count(0)
     assert native_server.puts == ["/:/prefs?LoudnessAnalysisBehavior=never"]

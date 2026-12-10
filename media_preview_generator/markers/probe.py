@@ -27,6 +27,8 @@ from ..display_rotation import display_matrix, rotation_filter
 
 KILL_WAIT_S = 5.0
 FFPROBE_REAPER = "ffprobe-reaper"
+# ffmpeg's wording when it has no decoder for the audio stream it read (ffmpeg 7+, then older builds).
+NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
 # ffprobes left stuck on their files (after timing out) before no new one is started.
 MAX_STUCK_FFPROBES = 2
 _stuck: dict[str, int] = {}

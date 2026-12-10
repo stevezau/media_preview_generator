@@ -7,9 +7,7 @@ so a check Claude cannot fix never traps it. Only one pytest may run on the host
 run is in flight the gate waits for it (up to BUSY_WAIT_S); if it is still running, the stop is blocked and
 counts toward the same limit, so a run that never ends can't trap the session either.
 
-On GitHub, the @claude workflow sets MPG_REQUIRE_REVIEWERS=1: the run may not finish while the branch's
-diff from MPG_STOP_GATE_BASE (origin/dev) needs a reviewer the transcript never dispatched. The skill asks
-for them; this makes it a check.
+The reviewers a change needs are checked in CI by ai-review, not here.
 
 Opt out with MPG_STOP_GATE=0. MPG_STOP_GATE_PYTEST_ARGS adds pytest arguments and
 MPG_STOP_GATE_BUSY_WAIT_S overrides the wait (tests use both). Without MPG_STOP_GATE_PYTEST_ARGS the run uses
@@ -29,30 +27,11 @@ import time
 from pathlib import Path
 
 from _hooklib import find_ruff, read_payload, relative_to_repo, repo_root, trim
+from review_paths import PACKAGE
 
 MAX_BLOCKS = 3
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
-AGENT_TOOLS = {"Agent", "Task"}
 PYTEST_TIMEOUT_S = 540
-PACKAGE = "media_preview_generator"
-# Paths that write previews, route files to servers, take untrusted input, migrate settings, handle auth, run
-# concurrent workers or build the image: safety-review reviews them.
-SAFETY_PATHS = (
-    f"{PACKAGE}/output/",
-    f"{PACKAGE}/processing/",
-    f"{PACKAGE}/servers/",
-    f"{PACKAGE}/markers/publishers/",
-    f"{PACKAGE}/web/webhooks.py",
-    f"{PACKAGE}/utils.py",
-    f"{PACKAGE}/upgrade.py",
-    f"{PACKAGE}/web/settings_manager.py",
-    f"{PACKAGE}/web/auth.py",
-    f"{PACKAGE}/web/webhook_router.py",
-    f"{PACKAGE}/gpu/",
-    f"{PACKAGE}/jobs/",
-    "Dockerfile",
-)
-DOCS_PATHS = ("docs/", f"{PACKAGE}/web/templates/", f"{PACKAGE}/web/static/")
 BUSY_WAIT_S = 240  # the test run gets what is left of PYTEST_TIMEOUT_S, so both fit the 600s hook timeout
 
 
@@ -81,55 +60,6 @@ def edited_python_files(transcript_path: str, repo: Path) -> list[Path]:
             if relative_to_repo(file_path, repo) is not None and Path(file_path).is_file():
                 found[Path(file_path).resolve()] = None
     return list(found)
-
-
-def dispatched_agents(transcript_path: str) -> set[str]:
-    """The subagent types the session's Agent (formerly Task) calls dispatched."""
-    found: set[str] = set()
-    try:
-        lines = Path(transcript_path).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return found
-    for line in lines:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message") if isinstance(entry, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, list):
-            continue
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in AGENT_TOOLS:
-                agent = (block.get("input") or {}).get("subagent_type")
-                if isinstance(agent, str):
-                    found.add(agent)
-    return found
-
-
-def required_reviewers(repo: Path, base: str) -> list[str]:
-    """The reviewers deliver-issue requires for the branch's diff from `base`; none when git can't say."""
-    code, merge_base = run(["git", "merge-base", "HEAD", base], repo)
-    if code != 0:
-        return []
-    code, listing = run(["git", "diff", "--name-only", merge_base.strip()], repo)
-    if code != 0:
-        return []
-    changed = listing.split()
-    needed = []
-    if any(path.endswith((".py", ".js")) for path in changed):
-        needed.append("code-review")
-    if any(path.startswith(SAFETY_PATHS) for path in changed):
-        needed.append("safety-review")
-    if any(path.startswith(DOCS_PATHS) or path == "README.md" for path in changed):
-        needed.append("docs-review")
-    return needed
-
-
-def missing_reviewers(transcript_path: str, repo: Path) -> list[str]:
-    base = os.environ.get("MPG_STOP_GATE_BASE", "origin/dev")
-    dispatched = dispatched_agents(transcript_path)
-    return [agent for agent in required_reviewers(repo, base) if agent not in dispatched]
 
 
 def is_test_file(relative: Path) -> bool:
@@ -219,7 +149,8 @@ def run(command: list[str], repo: Path, timeout: int = 120) -> tuple[int, str]:
 
 def ruff_failures(files: list[Path], repo: Path) -> list[str]:
     ruff = find_ruff(repo)
-    if ruff is None:
+    # With no paths ruff checks the whole repo (and the code samples in .md files), not what the session edited.
+    if ruff is None or not files:
         return []
     names = [str(f) for f in files]
     failures = []
@@ -276,21 +207,14 @@ def main() -> int:
     is_subagent = payload.get("hook_event_name") == "SubagentStop"
     transcript = payload.get("agent_transcript_path" if is_subagent else "transcript_path") or ""
     files = edited_python_files(transcript, repo)
-    failures = []
-    reviewers_required = os.environ.get("MPG_REQUIRE_REVIEWERS") == "1" and not is_subagent
-    if reviewers_required and (missing := missing_reviewers(transcript, repo)):
-        failures.append(
-            f"Reviewers not run: {', '.join(missing)}. On GitHub they are not optional (deliver-issue, On "
-            "GitHub): dispatch them in parallel on this branch's diff, act on their findings, then stop."
-        )
-    if not files and not failures:
+    if not files:
         return 0
 
     key = str(payload.get("session_id") or "")
     if is_subagent:
         key += "-" + str(payload.get("agent_id") or "agent")
     counter = counter_path(key)
-    failures += ruff_failures(files, repo)
+    failures = ruff_failures(files, repo)
     tests = tests_for(files, repo)
     if tests:
         wait_s = float(os.environ.get("MPG_STOP_GATE_BUSY_WAIT_S", BUSY_WAIT_S))

@@ -64,6 +64,10 @@ Turn off each server's own preview generation. In Plex, set **Generate video pre
 
 Yes, in Docker. There is an Unraid Community Applications template. On Windows (Docker Desktop with WSL2) only NVIDIA GPUs are used. Intel and AMD GPUs there, and everything on macOS, run on the CPU. A Plex installed on Windows or on a Mac with Apple silicon needs a [Plex database node](remote-nodes.md) beside it for Intro & Credits. See [Windows](getting-started.md#windows) and [Unraid](getting-started.md#unraid).
 
+### Can it make Plex's Auto-Sync Subtitles work on every file?<a id="does-it-find-voice-activity"></a>
+
+Yes, for Plex, if you turn on voice activity. Auto-Sync Subtitles is a Plex Pass feature that needs each video analysed first, and Plex's own analysis can fail on some files for good. This app analyses those files on its CPU workers and stores the result in Plex. See [Plex voice activity](plex-subtitle-auto-sync.md).
+
 ### Does it make chapter thumbnails too?<a id="does-this-generate-chapter-thumbnails"></a>
 
 Yes, optionally, for Plex Media Server **1.43.4 or newer**. It is off by default and uses the CPU, not the GPU. It needs one media version and one part per item. See [Plex chapter thumbnails](guides.md#plex-chapter-thumbnails).
@@ -82,7 +86,7 @@ No. Plex, Emby and Jellyfin can run in Docker or not. This app needs network acc
 
 ### Can it run on a different machine from Plex, Emby or Jellyfin?<a id="can-i-run-this-on-a-different-machine-than-my-media-servers"></a>
 
-Yes. It can run anywhere that reaches your servers' APIs. For Plex it also needs Plex's config folder (over NFS, SMB or a shared volume). For Emby and Jellyfin it needs the media files. See [Networking](getting-started.md#networking). For Intro & Credits, chapter thumbnails or loudness with Plex on another machine, run a [Plex database node](remote-nodes.md) beside Plex. To use a GPU in another machine, add it as a [worker node](remote-nodes.md).
+Yes. It can run anywhere that reaches your servers' APIs. For Plex it also needs Plex's config folder (over NFS, SMB or a shared volume). For Emby and Jellyfin it needs the media files. See [Networking](getting-started.md#networking). For Intro & Credits, chapter thumbnails, loudness or voice activity with Plex on another machine, run a [Plex database node](remote-nodes.md) beside Plex. To use a GPU in another machine, add it as a [worker node](remote-nodes.md).
 
 ### Does it work with Jellyfin and Emby, not just Plex?<a id="does-this-work-with-jellyfin-or-emby"></a>
 
@@ -136,7 +140,7 @@ Yes. It tone-maps HDR10, HLG and HDR10+, and uses the HDR10 layer of Dolby Visio
 
 ### How many workers and threads should I set?<a id="how-many-threads-should-i-use"></a>
 
-Set each device's worker count in **Settings → Workers** (1 to 32). Start low and raise it while watching system load. See [Worker configuration](getting-started.md#worker-configuration).
+Set each device's worker count in **Settings → Workers** (1 to 64). Start low and raise it while watching system load. See [Worker configuration](getting-started.md#worker-configuration).
 
 ### Why is CPU usage high when I have a GPU configured?
 

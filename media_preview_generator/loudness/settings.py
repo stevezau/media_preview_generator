@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from loguru import logger
 
@@ -31,6 +31,50 @@ class ServerLoudnessSettings:
     library_ids: tuple[str, ...] | None
 
 
+def validate_block(
+    raw: object, server_type: str, *, key: str, feature: str, library_kinds: dict[str, str | None] | None = None
+) -> tuple[dict | None, str]:
+    """Validate and normalise one per-server ``{enabled, library_ids}`` block (loudness and voice share it).
+
+    Args:
+        raw: The posted block (None → defaults).
+        server_type: ``plex``, ``emby`` or ``jellyfin``.
+        key: The settings key, named in messages (``loudness``).
+        feature: The feature's name at the start of a sentence (``Loudness analysis``).
+        library_kinds: Known library types, so explicit non-video selections can be refused.
+
+    Returns:
+        ``(block, "")`` on success, ``(None, message)`` on error.
+    """
+    if raw is None:
+        return {"enabled": False, "library_ids": None}, ""
+    if not isinstance(raw, dict):
+        return None, f"{key} must be an object"
+    library_ids_raw = raw.get("library_ids")
+    library_ids: list[str] | None = None
+    if library_ids_raw is not None:
+        if not isinstance(library_ids_raw, list):
+            return None, f"{key}.library_ids must be a list or null"
+        library_ids = list(dict.fromkeys(str(x) for x in library_ids_raw))
+    enabled = raw.get("enabled", False)
+    if type(enabled) is not bool:
+        return None, f"{key}.enabled must be a boolean"
+    if enabled and server_type != "plex":
+        return None, f"{feature} is for Plex servers only"
+    if (
+        enabled
+        and library_ids
+        and any(
+            (library_kinds or {}).get(lid) and (library_kinds or {})[lid] not in DEFAULT_KINDS for lid in library_ids
+        )
+    ):
+        return (
+            None,
+            f"{feature} supports movie and TV libraries only; music and other library types are unsupported",
+        )
+    return {"enabled": enabled, "library_ids": library_ids}, ""
+
+
 def validate_server_loudness(
     raw: object, server_type: str, *, library_kinds: dict[str, str | None] | None = None
 ) -> tuple[dict | None, str]:
@@ -44,33 +88,7 @@ def validate_server_loudness(
     Returns:
         ``(block, "")`` on success, ``(None, message)`` on error.
     """
-    if raw is None:
-        return default_server_loudness(), ""
-    if not isinstance(raw, dict):
-        return None, "loudness must be an object"
-    library_ids_raw = raw.get("library_ids")
-    library_ids: list[str] | None = None
-    if library_ids_raw is not None:
-        if not isinstance(library_ids_raw, list):
-            return None, "loudness.library_ids must be a list or null"
-        library_ids = list(dict.fromkeys(str(x) for x in library_ids_raw))
-    enabled = raw.get("enabled", False)
-    if type(enabled) is not bool:
-        return None, "loudness.enabled must be a boolean"
-    if enabled and server_type != "plex":
-        return None, "Loudness analysis is for Plex servers only"
-    if (
-        enabled
-        and library_ids
-        and any(
-            (library_kinds or {}).get(lid) and (library_kinds or {})[lid] not in DEFAULT_KINDS for lid in library_ids
-        )
-    ):
-        return (
-            None,
-            "Loudness analysis supports movie and TV libraries only; music and other library types are unsupported",
-        )
-    return {"enabled": enabled, "library_ids": library_ids}, ""
+    return validate_block(raw, server_type, key="loudness", feature="Loudness analysis", library_kinds=library_kinds)
 
 
 def load_server_loudness(cfg: ServerConfig) -> ServerLoudnessSettings:
@@ -91,8 +109,15 @@ def load_server_loudness(cfg: ServerConfig) -> ServerLoudnessSettings:
     return ServerLoudnessSettings(enabled=block["enabled"], library_ids=tuple(ids) if ids is not None else None)
 
 
-def library_chosen(settings: ServerLoudnessSettings, *, library_id: str | None, kind: str | None) -> bool:
-    """Whether loudness goes to a library: the explicit choice when there is one, else movie and TV libraries."""
+class _LibrarySelection(Protocol):
+    """Any per-server settings block that names libraries (loudness and voice)."""
+
+    @property
+    def library_ids(self) -> tuple[str, ...] | None: ...
+
+
+def library_chosen(settings: _LibrarySelection, *, library_id: str | None, kind: str | None) -> bool:
+    """Whether the feature goes to a library: the explicit choice when there is one, else movie and TV libraries."""
     if kind and kind not in DEFAULT_KINDS:
         return False
     if settings.library_ids is not None:

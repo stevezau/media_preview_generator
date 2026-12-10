@@ -67,7 +67,6 @@ from .hdr_detection import (  # noqa: F401
     detect_dolby_vision_rpu_error,
     detect_zscale_colorspace_error,
     is_dolby_vision,
-    is_dv_no_backward_compat,
 )
 from .registry import get_processor_for, register_processor, registered_types  # noqa: F401
 from .retry_cascade import (  # noqa: F401

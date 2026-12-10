@@ -106,9 +106,9 @@ clears the other type's restrictions. **Missing only** is the default **Processi
 
 **Processing order** sets the job order, separately from these filters. Newest and oldest use the library-added date and
 apply within each library. Random mixes the selected files. Parallel workers can start or finish out of order. It applies
-to Previews and Plex loudness. Intro & Credits always checks a season's episodes together.
+to Previews, Plex loudness and Plex voice activity. Intro & Credits always checks a season's episodes together.
 
-The same filters work for Intro & Credits and Plex loudness jobs, and on scheduled **Whole library** jobs. A "last 30 days"
+The same filters work for Intro & Credits, Plex loudness and Plex voice activity jobs, and on scheduled **Whole library** jobs. A "last 30 days"
 schedule moves its window forward on every job. A date range stays fixed. Webhooks, **Recently added** schedules and
 **Process a file or folder** use their own selection rules.
 
@@ -126,7 +126,7 @@ instead.
 
 ### Process a file or folder
 
-**Process a file or folder** runs **Previews**, **Intro & Credits** or **Plex loudness** for specific media. Tick one or more
+**Process a file or folder** runs **Previews**, **Intro & Credits**, **Plex loudness** or **Plex voice activity** for specific media. Tick one or more
 job types, then pick at least one file or folder, in any mix of three ways:
 
 - **Search.** Type a show, movie or episode name. The app searches your enabled servers and lists matches grouped by
@@ -186,14 +186,14 @@ schedule start can't clear a manual pause. **Resume** in the Workers header does
 The Dashboard shows the next scheduled job in **Job statistics**, and **Run next schedule now** in **Quick actions**. Manage
 schedules on the **Automation** page, under **Schedules**. **Add schedule** asks for:
 
-- **Job type**: any of **Previews**, **Intro & Credits** and **Plex loudness**, as in **Start new job**. Each tick creates
+- **Job type**: any of **Previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**, as in **Start new job**. Each tick creates
   its own job.
 - **Libraries**: all, or specific ones.
 - **Files**: **Whole library**, or **Recently added** (see [Auto-trigger from Plex](#auto-trigger-from-plex-no-sonarrradarr)).
   Recently added makes previews only if Previews is ticked, then adds the other ticked job types for the files it finds.
 - **Schedule type**: **Specific time**, **Interval** or **Cron expression**.
 - **Stop time** (optional): pauses the schedule's running jobs at that time of day.
-- **Job priority**, and for a whole library **Processing order** (Previews and loudness) and the same media filters as
+- **Job priority**, and for a whole library **Processing order** (Previews, loudness and voice activity) and the same media filters as
   **Start new job**.
 
 #### Built-in jobs
@@ -245,7 +245,7 @@ Open **Settings → Workers** (or **Manage groups** in the Dashboard's Workers h
 hardware. A group has:
 
 - A **Name**.
-- **Devices**: up to 8, each the CPU or one detected GPU, once per group. Devices are listed under **This app** first,
+- **Devices**: each the CPU or one detected GPU, once per group. Devices are listed under **This app** first,
   then under the name of each [node](#remote-nodes). Each device has its own **Workers** count (1 to 64) and **Jobs
   allowed**: **Video previews**, **Intro & Credits**, **Plex loudness**. A worker handles one file at a time.
 - **Availability**: **Always available**, or **Weekly hours** with one or more time windows. It applies to every device
@@ -258,9 +258,9 @@ graph, one lane per device. **Apply group changes** saves all edits at once and 
 Settings session changed the groups first, applying shows a conflict instead of overwriting. Discard and reload before
 editing again.
 
-A CPU device can run **Video previews**, **Intro & Credits** and **Plex loudness**. GPU devices can run previews and
-Intro & Credits. Loudness needs CPU workers, so a GPU-only installation does video but loudness waits until you add a CPU
-device. Chapter thumbnails stay part of Previews. A GPU video job can still use CPU stages or CPU fallback. Set FFmpeg
+A CPU device can run **Video previews**, **Intro & Credits**, **Plex loudness** and **Plex voice activity**. GPU devices can
+run previews and Intro & Credits. Loudness and voice activity need CPU workers, so a GPU-only installation does video but
+those wait until you add a CPU device. Chapter thumbnails stay part of Previews. A GPU video job can still use CPU stages or CPU fallback. Set FFmpeg
 threads per GPU worker under **Processing options → GPU device tuning**.
 
 For example, an **Off-hours** group open daily 01:00 to 07:00 can hold 3 NVIDIA workers for previews and Intro & Credits
@@ -352,7 +352,8 @@ Chapter thumbnails are optional images for the chapters Plex already knows about
    itself is left as it is. **Regenerate** rebuilds the enabled outputs, including those.
 
 Extraction handles SDR, HDR10, HLG and Dolby Vision with a compatible HDR base layer, and tone-maps HDR chapter images to
-SDR. Dolby Vision without that base layer, such as Profile 5, is skipped and the preview is kept. With several versions of
+SDR. Dolby Vision whose video declares an SDR curve (such as BT.709) and isn't Profile 5 is extracted as plain SDR.
+Other Dolby Vision without that base layer, such as Profile 5, is skipped and the preview is kept. With several versions of
 a title, the thumbnails come from one version, as in Plex. A version split into several files is skipped.
 
 Worker cards show the chapter count and percentage as images are checked or attempted, followed by **Registering with
@@ -461,6 +462,8 @@ server, and the loudness measurements Plex reports for its audio tracks.
   whether Plex can normalize the track. These are Plex's own measurements, shown even when this app's loudness analysis is
   off. Missing or incomplete results are labelled. Opening the Inspector starts no analysis. Use **Start new job → Plex
   loudness** for that.
+- **Voice activity** shows, per Plex server and file, whether Plex has voice activity for it. It reads and never
+  starts a job. Use **Start new job → Plex voice activity** for that. See [Plex voice activity](plex-subtitle-auto-sync.md).
 - A file not checked yet has the same page. The rows show what each server has today, and **Check intro & credits now**
   checks it.
 - **Regenerate preview** rebuilds the preview for every server that has the file (a job on the Dashboard).
@@ -491,8 +494,8 @@ your media.
 ### Library Health
 
 **Tools → Library Health** shows, for every library on every server, how many files still need previews, chapter
-thumbnails, loudness or Intro & Credits. There is one card per server and one row per library, with the columns
-**Previews**, **Chapters** (Plex with chapter thumbnails on), **Loudness**, **Intro** and **Credits**.
+thumbnails, loudness, voice activity or Intro & Credits. There is one card per server and one row per library, with the columns
+**Previews**, **Chapters** (Plex with chapter thumbnails on), **Loudness**, **Voice**, **Intro** and **Credits**.
 
 - The bold number is how many files still have work to do. For Intro and Credits, that means nobody has looked yet, and
   many shows have no intro. The striped part of the bar is files with nothing left to do. For Intro and Credits, the app
@@ -502,9 +505,9 @@ thumbnails, loudness or Intro & Credits. There is one card per server and one ro
 - A file a job found broken (a protected or unknown video codec, no frames, damaged audio, no readable length) counts as
   **can't be read** until the file changes. Loudness doesn't count files with no audio.
 - **Off for this library** means the feature is turned off in Servers. **Not used for films** is Intro on a movie
-  library. **Plex only** is Loudness on Emby or Jellyfin.
+  library. **Plex only** is Loudness or Voice on Emby or Jellyfin.
 - Click a number to list those files. From the list you can open a file in the Inspector, or start the matching job
-  (previews, loudness or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
+  (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
   Chapters starts preview jobs for exactly those files, and existing previews are skipped.
 
 Checking only reads. It never changes your servers or files. **Check now** runs it, and it runs every night at 03:00. After
@@ -529,6 +532,8 @@ Two notices can appear here and in the bell at the top of every page:
   new previews within a minute, set the Plex jobs listed there to "As a scheduled task and when media is added". Setup
   Health offers the change. A server this app makes chapter thumbnails for is asked straight away, because those need Plex
   to re-read the file first.
+  Jobs this app does itself for the server, such as voice activity detection when voice activity is on, are recommended
+  as **Never**.
 
 ### Reverse proxy
 
@@ -1203,8 +1208,9 @@ read its length.
   straight away. It publishes nothing.
 - Your marker wins over **Keep Plex's** and **Keep Emby's**. The server's row says so, and the Inspector says it before you
   save.
-- Recap and preview markers a job decided stay editable in Adjust. Only Jellyfin shows them. On Emby, an edited credits end
-  is accepted, but Emby's Skip Credits always skips to the end of the file, and the message after saving says so.
+- Recap and preview markers a job decided stay editable in Adjust. Only Jellyfin shows them. On Emby before 4.11.0.14, an
+  edited credits end is accepted, but Emby's Skip Credits always skips to the end of the file, and the message after saving
+  says so.
 
 #### Season view
 
@@ -1316,15 +1322,19 @@ different file until this app sends markers for the new one, and forgets them wh
 
 The Processing tab shows whether the plugin is installed and its version. When Emby's plugin catalog lists the plugin,
 **Install** installs it and restarts Emby. Otherwise the tab offers **Install by hand**: download the DLL for your Emby
-version (`MediaPreviewBridge.Emby-4.10.dll` for Emby 4.10, `MediaPreviewBridge.Emby-4.9.dll` for Emby 4.9) from the plugin's
+version (`MediaPreviewBridge.Emby-4.11.dll` for Emby 4.11, `MediaPreviewBridge.Emby-4.10.dll` for Emby 4.10,
+`MediaPreviewBridge.Emby-4.9.dll` for Emby 4.9) from the plugin's
 GitHub release (tags `emby-plugin-v…`), rename it to `MediaPreviewBridge.Emby.dll`, copy it into Emby's `plugins` folder
 (`/config/plugins` in the official Emby container) and restart Emby. The tab shows the plugin's version with a ✓ once Emby is
 back. The API key or user this app uses for Emby needs administrator rights.
 
-- The tab's **Can show** reads **Intro · credits start**. Emby has no credits end: its Skip Credits button always skips to the
+- On Emby 4.11.0.14 or newer with the newest plugin, the tab's **Can show** reads **Intro · credits**: the app sends the
+  credits start and end, so a scene after the credits stays. Markers sent before the plugin could send the end get it from
+  **Check servers**, without detecting them again.
+- Older Emby has no credits end, and **Can show** reads **Intro · credits start**. Its Skip Credits button always skips to the
   end of the file, including any scene after the credits. The app still sends the decided credits start. When those credits
-  end before the file does, the file's row and the Inspector's Emby card say **Emby skips to the end of the file**. Emby has
-  no button for recaps or previews, so they aren't sent.
+  end before the file does, the file's row and the Inspector's Emby card say **Emby skips to the end of the file**.
+- Emby has no button for recaps or previews, so they aren't sent.
 - **When Emby has its own markers** works like Plex's setting. Emby can have intro and credits markers of its own, from its
   intro detection (an Emby Premiere feature) or another plugin. **Use this app's markers** (the default) replaces them. **Keep Emby's**
   leaves a type Emby already has and sends this app's only for the other types. The row says so, for example **1 marker(s);
@@ -1514,7 +1524,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Waiting**: "Another Intro & Credits job is running this file; this job tries again in a few minutes" | Two jobs have the same file. The retry runs it, and the log says "N file(s) not released by another job yet; retry 1 of 5 in 60s". If no retry is left, the worker waits up to 15 minutes for the other job, or not at all while that job is paused. |
 | **Up to date**: "Keeping Plex's intro" (or credits), "Keeping Emby's intro" | The server is set to **Keep Plex's** or **Keep Emby's** and shows its own markers of that type. Switch it to **Use this app's markers** if you want this app's. The next job that checks the file writes them. |
 | **Written**: "Replaced Plex's own marker. This server is set to keep Plex's, but a marker you adjust always wins." | You adjusted or locked that marker in the Inspector. Unlock it to get the server's own back. |
-| Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, but Emby's Skip Credits always skips to the end. Nothing to fix. |
+| Any row ending "…; Emby skips to the end of the file" | The credits end before the file does, and Emby before 4.11.0.14 has no credits end, so its Skip Credits skips to the end. Nothing to fix. |
 | **Skipped**: "This server was removed", "This server is turned off on the Servers page", "Intro & Credits is off for this server", "This library isn't selected for Intro & Credits on this server" | A setting changed while the job ran. Turn it back on, then run the library or Re-detect the file. For a library, use the **Edit → Libraries → Intro & Credits** column. |
 | **Skipped**: "This file is excluded on this server" | The file matches one of that server's exclude paths. Remove the exclusion if it's wrong. |
 | **Failed**: "This file is Emby item 55, another version of item 53; markers not written" | The job found another version's item for this file. Check how Emby grouped this item's versions. |
@@ -1550,6 +1560,7 @@ layer). The one setup step you may need is on NVIDIA; see the warning below.
 |--------|--------------|
 | HDR10, HLG, HDR10+ (without Dolby Vision) | Tone-mapped to SDR with the algorithm you choose (default: Hable). |
 | Dolby Vision Profile 7/8 (with HDR10 fallback) | The HDR10 fallback layer is tone-mapped with hardware decode. No Vulkan needed. |
+| Dolby Vision whose video declares an SDR curve (such as BT.709), not Profile 5 | Processed as plain SDR, with no tone mapping. |
 | Dolby Vision Profile 5 (no fallback layer) | Handled per GPU vendor (see below). NVIDIA uses CUDA; the other paths and the fallbacks use a working Vulkan driver. |
 
 ### Tone-map algorithm

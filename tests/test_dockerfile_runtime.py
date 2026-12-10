@@ -9,9 +9,11 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[1]
 MAIN = ROOT / "Dockerfile"
@@ -263,3 +265,17 @@ def test_gunicorn_lets_its_worker_go_before_s6_kills_the_container():
     assert graceful is not None
 
     assert int(graceful.group(1)) + 1 <= grace_s
+
+
+def test_gunicorn_opens_no_control_socket():
+    """gunicorn 25.1+ opens a management socket under $HOME by default; abc's home is /root, so every start would
+    log a failure there or leave a socket behind. The app never uses it."""
+    assert "--no-control-socket" in (ROOT / "wrapper.sh").read_text()
+    pin = next(
+        dep
+        for dep in tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
+        if dep.startswith("gunicorn")
+    )
+    floor = re.search(r">=([\d.]+)", pin)
+    assert floor is not None
+    assert Version(floor.group(1)) >= Version("25.1"), "--no-control-socket is unknown to gunicorn before 25.1"

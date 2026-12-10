@@ -17,7 +17,7 @@ Checks are grouped by what needs attention:
 
 **Fix must-fix items** and **Fix all** apply several fixes at once, after showing you what will change. A passing row has no fix button. If you want the opposite value, it shows an outline **Enable (override)** or **Disable (override)** button instead. A recommended row also has **Dismiss**, which moves it to **All good** until you click **Undismiss**. Each row has an ⓘ tooltip and a link to its section on this page.
 
-A server with **Intro & Credits** switched on also gets an [Intro & Credits section](#intro-credits). A Plex server with **Generate chapter thumbnails** switched on gets a [Chapter thumbnails section](#chapter-thumbnails). A Plex server with this app's loudness analysis switched on gets a [Plex loudness section](#plex-loudness).
+A server with **Intro & Credits** switched on also gets an [Intro & Credits section](#intro-credits). A Plex server with **Generate chapter thumbnails** switched on gets a [Chapter thumbnails section](#chapter-thumbnails). A Plex server with this app's loudness analysis switched on gets a [Plex loudness section](#plex-loudness). A Plex server with this app's voice activity switched on gets a [Plex voice activity section](#plex-voice-activity).
 
 > [!WARNING]
 > Turning off Jellyfin's trickplay image extraction makes Jellyfin delete every tile this app has written, on its next library refresh. The app asks you to type `disable trickplay` before it does this. See [Trickplay image extraction](#enable-trickplay).
@@ -59,6 +59,21 @@ Turning this app's chapter option off removes these checks and keeps the images 
 **Plex's own analysis** is recommended to be **Never** for **Analyze audio tracks for loudness**. While it's on, Plex analyses the same videos on the Plex machine's CPU. Keep it on and dismiss the recommendation if you need it for music, for libraries this app doesn't analyse, or for excluded files.
 
 **Set to Never** is available when the writer is ready and video libraries are selected. It stops Plex's own loudness analysis in every library, including music. Existing measurements stay. It is left out of **Fix all**. See [Plex loudness analysis](../plex-loudness-normalization.md).
+
+---
+
+## Plex voice activity  <a id="plex-voice-activity"></a>
+*Plex only. Shown when this app's voice activity is on.*
+
+Five checks:
+
+- **Voice activity can be stored** needs Plex's config folder mounted locally on the same machine, or a [Plex database node](../remote-nodes.md) (version 1.3.0 or newer) beside a Plex on another machine, with databases that match the connected server.
+- **Libraries are chosen** needs at least one movie or TV library switched on in the **Voice** column of the server's **Libraries** tab.
+- **CPU workers are available** needs a CPU worker group that allows **Plex voice activity**, with hours outside the **Pause schedule**. **Configure CPU workers** opens **Settings → Workers**.
+- **The voice activity model is in place** checks the speech model that comes with the Docker image.
+- **Plex also makes voice activity data** turns green when Plex's own voice activity detection is off, or off in each library this app uses. See [Plex's own voice activity detection](../plex-subtitle-auto-sync.md#plexs-own-voice-activity-detection).
+
+See [Plex voice activity](../plex-subtitle-auto-sync.md).
 
 ---
 

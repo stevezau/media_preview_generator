@@ -14,20 +14,19 @@ from typing import Any
 
 from loguru import logger
 
+from ..audio_jobs.chain import previous_result
 from ..job_kinds import ItemOutcome
 from ..jobs.checkpoints import checkpoint_items, item_descriptor
 from ..jobs.orchestrator import fold_publisher_rows_into_aggregate
 from ..processing.types import ProcessableItem
-from .chain import previous_result
 from .plex_db import SourceChangedError, SourceFingerprint
 
-_SUCCESS = frozenset({"loudness_written", "loudness_up_to_date"})
 # A revived job re-checks its saved files this many at a time, in groups of ``RESTORE_CHUNK``.
 RESTORE_CHECK_THREADS = 8
 RESTORE_CHUNK = 64
 
 
-def _valid_servers(rows: object) -> bool:
+def _valid_servers(rows: object, success: frozenset[str]) -> bool:
     if not isinstance(rows, list):
         return False
     ids = set()
@@ -39,7 +38,7 @@ def _valid_servers(rows: object) -> bool:
             or not isinstance(row.get("server_name", ""), str)
             or row.get("server_type") != "plex"
             or not isinstance(row.get("status"), str)
-            or row["status"] not in _SUCCESS
+            or row["status"] not in success
             or not isinstance(row.get("message", ""), str)
             or row["server_id"] in ids
         ):
@@ -111,8 +110,25 @@ class CompletionLedger:
     native Plex readiness must both be verified before it can be carried.
     """
 
-    def __init__(self, config_dir: str | Path, job_id: str) -> None:
+    def __init__(
+        self,
+        config_dir: str | Path,
+        job_id: str,
+        *,
+        success: frozenset[str],
+        up_to_date: str,
+    ) -> None:
+        """Open the job's ledger.
+
+        Args:
+            config_dir: App config directory.
+            job_id: The job.
+            success: The outcome keys that count as done for this job kind (written and up to date).
+            up_to_date: The kind's "nothing to do" key: a saved row is carried only while a fresh check still says so.
+        """
         path = _path(config_dir, job_id)
+        self._success = success
+        self._up_to_date = up_to_date
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._closed = False
@@ -203,11 +219,10 @@ class CompletionLedger:
                     )
                 self._accepted.add(item.canonical_path)
         except (OSError, sqlite3.Error, TypeError, ValueError) as exc:
-            self.error = f"Could not save loudness completion ({type(exc).__name__})"
+            self.error = f"Could not save job progress ({type(exc).__name__})"
             raise RuntimeError(self.error) from exc
 
-    @staticmethod
-    def _saved_candidate(item: ProcessableItem, encoded: str | None) -> dict | None:
+    def _saved_candidate(self, item: ProcessableItem, encoded: str | None) -> dict | None:
         """The saved success row for ``item`` when it still describes the same file and selection, else None.
 
         A malformed private row means a fresh check, never an inferred success or an erased media result.
@@ -220,12 +235,12 @@ class CompletionLedger:
             if (
                 isinstance(candidate, dict)
                 and candidate.get("version") == 1
-                and candidate.get("outcome") in _SUCCESS
+                and candidate.get("outcome") in self._success
                 and fingerprint is not None
                 and fingerprint.matches(candidate.get("source"))
                 and candidate.get("server_id") == item.server_id
                 and candidate.get("item_id_by_server") == item.item_id_by_server
-                and _valid_servers(candidate.get("servers"))
+                and _valid_servers(candidate.get("servers"), self._success)
             ):
                 return candidate
         except (ValueError, TypeError):
@@ -276,7 +291,7 @@ class CompletionLedger:
                         fingerprint = source_fingerprint(item)
                         if (
                             current is not None
-                            and current.outcome_key == "loudness_up_to_date"
+                            and current.outcome_key == self._up_to_date
                             and {server.get("server_id") for server in current.publisher_rows}
                             == {server.get("server_id") for server in candidate["servers"]}
                             and fingerprint is not None

@@ -1,4 +1,4 @@
-"""The app side of the five node ops: each takes the local function's own arguments, runs the op on the current
+"""The app side of the node ops: each takes the local function's own arguments, runs the op on the current
 thread's node (:func:`..executor.run_on_node`) and returns, or raises, exactly what the local function would.
 
 A call site picks one or the other by :func:`..executor.current_placement`::
@@ -312,6 +312,60 @@ def loudness_run_many(
     return out
 
 
+# --- voice.analyze ---------------------------------------------------------------------------------------------------
+
+
+def _voice_errors() -> dict[str, Rebuild]:
+    from ..voice import analyze
+
+    return {
+        cls.__name__: _plain(cls)
+        for cls in (analyze.VoiceError, analyze.VoiceNoDecoder, analyze.VoiceCancelled, analyze.VoiceTimeout)
+    }
+
+
+def voice_run(
+    ffmpeg: str,
+    path: str,
+    stream_index: int,
+    n_seconds: int,
+    *,
+    cancel_check: Callable[[], bool] | None = None,
+    pause_check: Callable[[], bool] | None = None,
+    on_progress: Callable[[float], None] | None = None,
+    nice_level: int = 10,
+    timeout_s: float | None = None,
+) -> list[bool]:
+    """``voice.analyze.run`` on the node (with its own FFmpeg; ``ffmpeg`` is not sent)."""
+    from ..voice import analyze
+
+    relay = None if on_progress is None else _Relay(lambda _percent, args: on_progress(*args))
+    params = {
+        "stream_index": int(stream_index),
+        "n_seconds": int(n_seconds),
+        "nice_level": nice_level,
+        "timeout_s": analyze.MIN_TIMEOUT_S if timeout_s is None else float(timeout_s),
+    }
+    name = os.path.basename(path)
+    try:
+        result = run_on_node(
+            protocol.OP_VOICE_ANALYZE,
+            path,
+            params,
+            gpu=None,  # voice activity is CPU work everywhere
+            cancel_check=cancel_check,
+            pause_check=pause_check,
+            progress_callback=relay,
+        )
+    except OSError as exc:
+        raise analyze.VoiceError(f"Couldn't read {name}: {exc}") from exc
+    except NodeTaskError as exc:
+        raise _rebuilt(
+            exc, _voice_errors(), lambda: analyze.VoiceCancelled(f"Voice activity analysis of {name} cancelled")
+        ) from exc
+    return [char == "1" for char in str(result["bits"])]
+
+
 # --- intro.fingerprint -----------------------------------------------------------------------------------------------
 
 
@@ -390,6 +444,7 @@ def _frame_errors() -> dict[str, Rebuild]:
             frames.FrameDecodeError,
             frames.ReadStalledError,
             frames.NoDecoderError,
+            frames.DamagedVideoError,
             frames.DecodeTimeoutError,
             frames.DecodeCancelledError,
             GpuAttemptFailedError,

@@ -14,7 +14,7 @@ every write to your servers. A node runs the heavy step it is handed and sends t
 You need a node if any of these is true:
 
 - Your GPU is in a different machine from the app, or you have GPUs in more than one machine. Use a **worker node**.
-- Plex runs on another machine and you want Intro & Credits markers, chapter thumbnails or loudness in it. Use a
+- Plex runs on another machine and you want Intro & Credits markers, chapter thumbnails, loudness or voice activity in it. Use a
   **Plex database node**. Previews alone don't need one: they only need Plex's config folder mounted.
 - Plex is installed on Windows or macOS without Docker. Use a **Plex database node** for Windows or macOS. Docker
   Desktop can't open Plex's database safely through a Windows or Mac folder mount.
@@ -23,7 +23,7 @@ If the app runs on the same machine as the GPU and Plex, you don't need a node.
 
 ## Two kinds of node
 
-- A **worker node** lends its GPU or CPU for previews, Intro & Credits detection and loudness. Run it on any machine
+- A **worker node** lends its GPU or CPU for previews, Intro & Credits detection, loudness and voice activity. Run it on any machine
   that can read your media. It never gets a server token and writes nothing outside its own temp folder.
 - A **Plex database node** runs on the machine Plex runs on and opens Plex's database there. It runs in Docker or
   natively on Windows or macOS.
@@ -52,6 +52,9 @@ One container on the Plex machine can be both.
    node's **Media** tab.
 5. In **Settings → Workers**, add the node's GPU or CPU to a worker group. Its devices are listed under the node's
    name.
+
+On a Mac with Apple silicon, install the worker node natively instead of in Docker to use the GPU. See the
+[macOS worker node](https://github.com/stevezau/media_preview_generator/blob/dev/nodes/macos/README-worker.md).
 
 Update every worker node to the same tag whenever you update the app. Until then it says **Update needed** and gets
 no work.

@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.config import normalize_path_mappings
 from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION
 from media_preview_generator.web.app import create_app
@@ -3840,7 +3841,6 @@ class TestReprocessJob:
     @pytest.mark.parametrize("kind", ["previews", "intro_credits", "loudness"])
     @pytest.mark.parametrize("outcome", ["completed", "exhausted"])
     def test_explicit_head_rerun_dispatches_new_job_while_generic_resume_skips_head(self, client, kind, outcome):
-        from media_preview_generator.loudness import job as loudness_runner
         from media_preview_generator.markers import job_runner as marker_runner
         from media_preview_generator.web.jobs import get_job_manager
         from media_preview_generator.web.routes import job_runner as preview_runner
@@ -3864,7 +3864,7 @@ class TestReprocessJob:
         with (
             patch.object(preview_runner, "threading") as previews,
             patch.object(marker_runner, "threading") as markers,
-            patch.object(loudness_runner, "threading") as loudness,
+            patch.object(audio_runner, "threading") as loudness,
         ):
             preview_runner.resume_running_and_drain_pending()
             for runner in (previews, markers, loudness):
@@ -3887,7 +3887,7 @@ class TestReprocessJob:
                     runner.Thread.assert_not_called()
         preview_runner._inflight_jobs.discard(new_id)
         marker_runner._inflight_jobs.discard(new_id)
-        loudness_runner._inflight_jobs.discard(new_id)
+        audio_runner._inflight_jobs.discard(new_id)
 
     def test_reprocess_completed_job(self, client):
         from media_preview_generator.web.jobs import get_job_manager
@@ -8053,7 +8053,7 @@ class TestFullScanFilterAPI:
         assert response.get_json()["config"] == {
             "job_type": "recently_added",
             "lookback_hours": 1,
-            "job_kinds": ["previews", "intro_credits", "loudness"],
+            "job_kinds": ["previews", "intro_credits", "loudness", "voice"],
         }
 
     def test_every_kind_keeps_whole_library_filters_and_bad_kinds_are_refused(self, client) -> None:
@@ -8328,7 +8328,7 @@ class TestLegacySettingsCountsWithMembers:
                 "resource": "cpu",
                 "device": None,
                 "count": 4,
-                "job_types": ["previews", "intro_credits", "loudness"],
+                "job_types": ["previews", "intro_credits", "loudness", "voice"],
             }
         ]
 
@@ -8417,22 +8417,22 @@ class TestGetSettingsWorkerGroupsEcho:
 
 
 class TestIdleWorkerRowsPerMember:
-    def test_synthesised_rows_carry_group_and_member_ids_per_member(self):
+    def test_synthesised_rows_carry_group_and_member_ids_per_member(self, app):
         from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
 
         _save_groups(("off", [_member("g1", "gpu", "cuda:0", 2), _member("c1", count=1)]))
         gpus = [{"device": "cuda:0", "name": "RTX", "type": "nvidia", "status": "ok"}]
         with patch("media_preview_generator.web.routes.api_jobs._ensure_gpu_cache", return_value=gpus):
             rows = _build_idle_workers_from_config()
-        keys = [(r["group_id"], r["member_id"], r["worker_type"], r["worker_name"]) for r in rows]
+        keys = [(r["group_id"], r["member_id"], r["worker_type"], r["worker_name"], r["slot_number"]) for r in rows]
         assert keys == [
-            ("off", "g1", "GPU", "Off 1"),
-            ("off", "g1", "GPU", "Off 2"),
-            ("off", "c1", "CPU", "Off 1"),
+            ("off", "g1", "GPU", "Off 1", 1),
+            ("off", "g1", "GPU", "Off 2", 2),
+            ("off", "c1", "CPU", "Off 1", 1),
         ]
         assert all(r["group_resource"] == ("gpu" if r["worker_type"] == "GPU" else "cpu") for r in rows)
 
-    def test_member_with_missing_gpu_gets_no_rows_but_cpu_member_does(self):
+    def test_member_with_missing_gpu_gets_no_rows_but_cpu_member_does(self, app):
         from media_preview_generator.web.routes.api_jobs import _build_idle_workers_from_config
 
         _save_groups(("off", [_member("g1", "gpu", "cuda:1", 2), _member("c1", count=1)]))

@@ -34,6 +34,13 @@ FROM toolchain AS model
 COPY scripts/fetch_textdet_model.py /tmp/fetch_textdet_model.py
 RUN python3 /tmp/fetch_textdet_model.py --out /models
 
+# Voice activity model (Plex subtitle auto-sync): Silero VAD v4 from the upstream repository at its v4.0 tag, verified
+# by sha256 (scripts/fetch_voice_model.py). A stage of its own, like `model`, so neither fetch script invalidates the
+# other's cache or the dependency wheels.
+FROM toolchain AS voice-model
+COPY scripts/fetch_voice_model.py /tmp/fetch_voice_model.py
+RUN python3 /tmp/fetch_voice_model.py --out /models
+
 FROM toolchain AS builder
 WORKDIR /build
 
@@ -160,11 +167,11 @@ RUN pip3 install --no-cache-dir --no-index /tmp/wheels/*.whl \
 COPY --from=ffmpeg-loudness-builder /opt/ffmpeg-loudness /opt/ffmpeg-loudness
 RUN /opt/ffmpeg-loudness/bin/ffmpeg -version >/dev/null
 
-# Loaded only by the credit text detection helper process (markers/credits/textdet_helper.py).
-COPY --from=model /models/ch_PP-OCRv4_det_infer.onnx /app/models/ch_PP-OCRv4_det_infer.onnx
-COPY --from=model /models/latin_PP-OCRv5_rec_mobile.onnx /app/models/latin_PP-OCRv5_rec_mobile.onnx
-COPY --from=model /models/ch_PP-OCRv5_rec_mobile.onnx /app/models/ch_PP-OCRv5_rec_mobile.onnx
-COPY --from=model /models/korean_PP-OCRv5_rec_mobile.onnx /app/models/korean_PP-OCRv5_rec_mobile.onnx
+# The fetch scripts write each model under the name the app looks for, so the folders are copied whole. The text
+# models are loaded only by the credit text detection helper process (markers/credits/textdet_helper.py), the voice
+# model only by the voice activity helper process (voice/helper.py).
+COPY --from=model /models/ /app/models/
+COPY --from=voice-model /models/ /app/models/
 
 # Replace init-adduser with clean version (no branding)
 COPY docker-init-user.sh /etc/s6-overlay/s6-rc.d/init-adduser/run

@@ -20,6 +20,7 @@ Install and setup steps are in [Getting Started](getting-started.md). Task walkt
 - [Webhook settings](#webhook-settings)
 - [Intro & Credits](#intro--credits)
 - [Plex loudness](#plex-loudness)
+- [Plex voice activity](#plex-voice-activity)
 - [Path mappings](#path-mappings)
 - [REST API](#rest-api)
 - [WebSocket events](#websocket-events)
@@ -66,7 +67,8 @@ Add servers on the **Servers** page or with the REST API below. Every Plex, Emby
   "output": {"plex_config_folder": "/plex"},
   "server_identity": "…",
   "markers": {"enabled": false, "library_ids": null},
-  "loudness": {"enabled": false, "library_ids": null}
+  "loudness": {"enabled": false, "library_ids": null},
+  "voice": {"enabled": false, "library_ids": null}
 }
 ```
 
@@ -80,6 +82,7 @@ Add servers on the **Servers** page or with the REST API below. Every Plex, Emby
 | `server_identity` | Plex `machineIdentifier` or Emby/Jellyfin `ServerId`, saved when a connection test succeeds. Routes webhooks when you have several servers of one type. |
 | `markers` | Intro & Credits block. See [Per-server settings](#per-server-settings-media_serversmarkers). |
 | `loudness` | Plex loudness block (Plex only). See [Plex loudness](#plex-loudness). |
+| `voice` | Plex voice activity block (Plex only). See [Plex voice activity](#plex-voice-activity). |
 | `health_dismissals` | Setup Health check ids you dismissed. Set through the `previews-readiness/dismiss` routes, not the server `PUT`. |
 
 `output` sets where and how previews are written:
@@ -134,7 +137,7 @@ Whole-library jobs and webhooks skip excluded items.
 Edit worker groups in **Settings → Workers** or the setup wizard. The Dashboard's **Manage groups** button opens the
 same page. Scheduling and scaling are in the [worker guide](guides.md#worker-groups-and-availability).
 
-A group has a name, an on/off switch and weekly hours, and holds up to 8 members (one per device). Each member has its
+A group has a name, an on/off switch and weekly hours, and holds one member per device. Each member has its
 own worker count and allowed job types.
 
 | Group field | Rules |
@@ -144,7 +147,7 @@ own worker count and allowed job types.
 | `enabled` | Boolean. A disabled group keeps its saved counts and provides no capacity. |
 | `availability` | `{"mode":"always","windows":[]}` or `{"mode":"scheduled","windows":[...]}`. A scheduled group needs at least one window. |
 | `availability.windows[]` | `days` (0 = Monday to 6 = Sunday, the day the window starts), `start` and `end` (`HH:MM`, different from each other). Up to 32 windows per group. Times use the app timezone. Overnight windows are allowed. |
-| `members` | 1-8 members. One CPU member and one member per GPU. |
+| `members` | At least one member. One CPU member and one member per GPU. |
 
 | Member field | Rules |
 |---|---|
@@ -152,7 +155,7 @@ own worker count and allowed job types.
 | `resource` | `cpu` or `gpu`. |
 | `device` | GPU device identifier for a GPU member. `null` for CPU. |
 | `count` | Integer 1-64. Remove the member to use zero. |
-| `job_types` | At least one of `previews`, `intro_credits`, `loudness`. GPU members can't take `loudness`. |
+| `job_types` | At least one of `previews`, `intro_credits`, `loudness`, `voice`. GPU members can't take `loudness` or `voice`. |
 | `node` | The `id` of a [node](#nodes) whose CPU or GPU runs this member's workers. Leave it out for this app's own devices. One member per device on each machine. |
 
 Limits:
@@ -285,9 +288,9 @@ Rules:
   filters.
 - Filters apply to whole-library jobs only. **Process a file or folder**, webhooks and Recently added schedules keep their
   own selection rules.
-- `POST /api/markers/jobs` and `POST /api/loudness/jobs` take the same keys in an optional `scan_filters` object.
+- `POST /api/markers/jobs`, `POST /api/loudness/jobs` and `POST /api/voice/jobs` take the same keys in an optional `scan_filters` object.
 - A relative window on a schedule is recalculated for each run. A saved date range stays fixed.
-- `sort_by` applies to Previews and loudness jobs. Intro & Credits keeps each season together.
+- `sort_by` applies to Previews, loudness and voice activity jobs. Intro & Credits keeps each season together.
 - Invalid values return `400` before a job or schedule is saved. Days and season counts must be positive JSON integers
   (not strings, booleans or fractions). A date range needs both valid dates in order. A year range needs
   `movie_year_from` <= `movie_year_to`. Fields of an inactive added-date mode are cleared. Saving a Recently added
@@ -380,7 +383,7 @@ proxies set one request header the same way. If your sign-in sends the user name
 - A request is signed in only when it carries the secret and a user header. The user header alone does nothing.
 - The secret only proves a request came through your proxy. Your proxy must remove any user header the visitor sent and
   must not add the secret on paths it lets through without sign-in.
-- The app refuses to start when `AUTH_PROXY_SECRET` is missing or shorter than 32 characters.
+- This app refuses to start when `AUTH_PROXY_SECRET` is missing or shorter than 32 characters.
 - Webhooks, the CSRF token and the access token for scripts work as with built-in sign-in (see
   [Authentication](#authentication)).
 - **Sign out** ends this app's session, but the proxy signs you straight back in. Set `AUTH_PROXY_LOGOUT_URL` to your
@@ -806,7 +809,7 @@ cap and the position windows that catch a wrong source don't apply.
 | `servers[].result` | `written`, `unchanged`, `waiting`, `failed`, `not_enabled` (Intro & Credits is off there) or `nothing_to_publish`. |
 | `servers[].message` | The wording a job's row carries. |
 | `can_show`, `cant_show` | What that server type can display, and the saved types it can't (Plex and Emby take no recap or preview). |
-| `notes` | Per-field notes. On Emby, an edited credits end is published start-only, and the note says so. |
+| `notes` | Per-field notes. On Emby before 4.11.0.14, an edited credits end is published start-only, and the note says so. |
 | `replaced_own` | Types whose own markers that server lost to your lock although it is set to keep its own (`keep_plex` or `keep_emby`). |
 | `queued_job_id` | The follow-up job's id, or `null` when every server took the save. |
 
@@ -932,7 +935,7 @@ File outcomes:
 | `loudness_written` | At least one audio track was analysed and stored, or the item was marked analysed. |
 | `loudness_up_to_date` | Plex already has loudness for every track and the item is marked analysed, or the file has no audio track. |
 | `loudness_no_owners` | No Plex server with loudness on has the file in a chosen library. |
-| `loudness_not_in_library` | Plex hasn't added the file yet. A hidden retry attempt checks again using the global retry count and backoff. The original job row shows the countdown. |
+| `loudness_not_in_library` | Plex hasn't added the file yet. A retry job checks it again later, using the global retry count and backoff. The original job row shows the countdown. |
 | `loudness_waiting` | Plex's database couldn't be written just then (Plex restarting or busy). The retry job checks again. |
 | `loudness_skipped` | Plex lists the file as a trailer or other extra. Plex doesn't take loudness for extras. |
 | `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
@@ -944,6 +947,46 @@ File outcomes:
 | Method | Path | Notes |
 |---|---|---|
 | `POST` | `/api/loudness/jobs` | Start a job. Body: `libraries` or `file_paths` (inside `MEDIA_ROOT`), `priority` (1-3 or high/normal/low, default low), `library_name`, `scan_filters` (the [media filters](#per-job-media-filters)), `sort_by` (`default`, `newest`, `oldest` or `random`). `201` with the job. |
+
+---
+
+## Plex voice activity
+
+Voice activity runs on CPU worker groups (this app's or its nodes') and writes to Plex ([Plex voice activity](plex-subtitle-auto-sync.md)).
+Plex servers only. Set it up in **Servers → Edit → Processing → Voice activity**. It is off until you turn it on per server.
+
+### Per-server settings (`media_servers[].voice`)
+
+| Key | Type | Notes |
+|---|---|---|
+| `enabled` | bool | Default `false`. Needs a [supported Plex](#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.3.0 or newer) beside a Plex on another machine. Setup Health checks readiness. |
+| `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects video libraries only. Music and other non-video types are refused. |
+
+### Jobs
+
+Voice activity jobs have `kind` `voice` and share the queue, priorities, pause and cancel of other jobs (see
+[Jobs endpoints](#jobs-endpoints)). The job's `config` holds the same keys as a loudness job. A file that
+already has voice activity is kept.
+
+File outcomes:
+
+| Outcome | Meaning |
+|---|---|
+| `voice_written` | Voice activity was stored for at least one part of the file. |
+| `voice_up_to_date` | Plex already has voice activity for every part, or the file has no audio track. |
+| `voice_no_owners` | No Plex server with voice activity on has the file in a chosen library. |
+| `voice_not_in_library` | Plex hasn't added the file yet. A retry job checks it again later, using the global retry count and backoff. |
+| `voice_waiting` | Plex's database couldn't be written just then (Plex restarting or busy). The retry job checks again. |
+| `voice_skipped` | Plex lists the file as a trailer or other extra. |
+| `skipped_file_not_found` | The file isn't on disk. A webhook's file is checked again by the retry job. |
+| `skipped_source_gone` | The file isn't on disk because a newer file replaced it, or an import webhook said it was deleted. No retry. |
+| `failed` | The audio couldn't be analysed or stored (the reason says why). |
+
+### Plex voice activity endpoints
+
+| Method | Path | Notes |
+|---|---|---|
+| `POST` | `/api/voice/jobs` | Start a job. Body: `libraries` or `file_paths` (inside `MEDIA_ROOT`), `priority` (1-3 or high/normal/low, default low), `library_name`, `scan_filters` (the [media filters](#per-job-media-filters)), `sort_by` (`default`, `newest`, `oldest` or `random`), `redo_older` (redo only files an earlier version of this app wrote). `201` with the job. |
 
 ---
 
@@ -1370,7 +1413,7 @@ Optional query parameters:
 | `per_page` | Default `50`, maximum `200`. |
 | `status` | `active`, `running`, `pending`, `completed`, `failed`, `cancelled`, `paused` or `chapter_warnings`. Omit or use `all` for every status. Anything else returns `400`. See the notes below. |
 | `q` | Case-insensitive search of job, library, source and server labels. |
-| `kind` | `previews`, `intro_credits` or `loudness`. Anything else returns `400`. |
+| `kind` | `previews`, `intro_credits`, `loudness` or `voice`. Anything else returns `400`. |
 | `server_id` | Jobs that started on, publish to, or touch libraries of that server. |
 | `library_server_id` and `library_id` | An exact server and library pair. Send both or neither. |
 | `include_retry_attempts` | `1` includes the hidden per-attempt retry jobs. |
@@ -1547,9 +1590,9 @@ Recently added scan:
 | `priority` omitted on `PUT` | An existing pin is kept. |
 | `priority: null` on `PUT` | The pin is cleared. |
 
-`config.job_kinds` is a non-empty list of `"previews"`, `"intro_credits"` and `"loudness"` (returned in that order). Every
+`config.job_kinds` is a non-empty list of `"previews"`, `"intro_credits"`, `"loudness"` and `"voice"` (returned in that order). Every
 kind listed runs each time the schedule starts. An unknown kind or an empty list returns `400`. When it is omitted, a
-`recently_added` schedule runs all three kinds and any other schedule runs `["previews"]`.
+`recently_added` schedule runs all four kinds and any other schedule runs `["previews"]`.
 
 `config.job_type` says which files the kinds run on:
 
@@ -1558,7 +1601,7 @@ kind listed runs each time the schedule starts. An unknown kind or an empty list
     the others.
   - Previews processes the items missing previews.
   - The config accepts the [media filters](#per-job-media-filters), which apply to every kind.
-  - `priority` applies to every kind. Unpinned, Previews follows its usual default and Intro & Credits and loudness run
+  - `priority` applies to every kind. Unpinned, Previews follows its usual default and Intro & Credits, loudness and voice activity run
     at Low.
   - `config.libraries` (optional) is a list of `{"server_id", "library_id"}` objects, the exact libraries picked (**Start
     new job** sends the same pairs). An invalid list returns `400`. Without it, `library_ids` plus `server_id` apply.
@@ -1602,7 +1645,7 @@ Per-server details are in [Multi-server](multi-server.md).
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/servers` | List configured servers (auth redacted). |
-| POST | `/api/servers` | Add a server. The app generates its id. |
+| POST | `/api/servers` | Add a server. This app generates its id. |
 | GET | `/api/servers/{id}` | One server (auth redacted). |
 | PUT, PATCH | `/api/servers/{id}` | Update. Redacted auth values are kept. A body without `markers` keeps the stored Intro & Credits block. A partial `markers` merges over it, `plex` and `emby` sub-blocks included (a key sent as `null` wins). `"markers": null` resets the block to the defaults, with Intro & Credits off. |
 | DELETE | `/api/servers/{id}` | Remove a server. |
@@ -1624,6 +1667,8 @@ Per-server details are in [Multi-server](multi-server.md).
 | POST | `/api/servers/{id}/plex-marker-detection` | Plex only. Setup Health's **Set server-wide to Never**. Body `{"types": ["intro", "credits"]}` (one or both). Stops Plex's own detection for those types without hiding any marker. `400` for any other type, a non-Plex server, or a server with Intro & Credits off. Returns `{ok, types}` or `{ok: false, error}`. |
 | POST | `/api/servers/{id}/plex-scheduled-jobs` | Plex only. Setup Health's fix that sets Plex's scheduled jobs so new previews show without waiting for its maintenance window. The values come from Plex's current settings, not the request. Body `{}`. Returns `{ok, error}`. `409` when no Plex job is waiting on a maintenance window. `404` for an unknown server, `400` for a non-Plex server. |
 | POST | `/api/servers/{id}/plex-loudness-analysis` | Plex only. The recommended **Set to Never** fix, with a confirmation dialog in Setup Health. Body `{}`. Affects Plex's native analysis in every library, including music. Existing measurements are kept. Needs the loudness switch on, eligible selected video libraries, CPU loudness hours outside the pause schedule and a fresh successful writer-readiness check. `409` when the server is disabled, the selection is empty, no eligible CPU hours exist or the writer is unavailable. `400` for a non-Plex server or loudness off. `404` for an unknown server. Check `ok` in the response even on `200`, because Plex can refuse the update. |
+| POST | `/api/servers/{id}/plex-voice-activity` | Plex only. The **Set to Never** fix on the Plex voice activity row. Body `{}`. Sets Plex's server-wide **Generate voice activity data** to Never. Needs voice activity on, selected video libraries, CPU voice activity hours outside the pause schedule and a fresh successful check that this app can store voice activity. `409` when the server is disabled, the selection is empty, no eligible CPU hours exist or this app can't store voice activity. `400` for a non-Plex server or voice activity off. `404` for an unknown server. Check `ok` in the response even on `200`, because Plex can refuse the update. |
+| POST | `/api/servers/{id}/plex-voice-library-activity` | Plex only. The **Turn off in this app's libraries** fix on the same row. Body `{"library_ids": ["1"]}`, each one of this app's voice activity libraries. Same checks and statuses as `plex-voice-activity`; `400` also for ids outside this app's libraries. |
 | POST | `/api/servers/{id}/plex-loudness-library-analysis` | Plex only. Setup Health's **Turn off in this app's libraries** fix, offered when Plex has libraries this app doesn't measure. Body `{library_ids: [...]}`, each one of this app's selected loudness libraries. Same requirements and status codes as the row above, plus `400` when `library_ids` is empty or names a library outside the selection. Music and other libraries keep Plex's own analysis. |
 | POST | `/api/servers/{id}/previews-readiness/dismiss` and `/undismiss` | Hide or show again one recommended Setup Health check. Body `{"check_id": "..."}`. Stored in the server's `health_dismissals`. |
 | GET | `/api/bif/servers/{id}/search?q=<query>` | One server's preview search. Returns up to 15 results, each `{title, type, year, media_file, preview_path, preview_kind, preview_exists}`. `preview_kind` is `bif` (Plex, Emby) or `trickplay` (Jellyfin). Limited to 10 per minute. The Inspector searches every server through `GET /api/media/search`. |
@@ -1982,7 +2027,7 @@ Errors return a JSON object with an `error` message. Some add fields such as `re
 | `404` | Unknown job, schedule, server or other resource. |
 | `409` | The request conflicts with the current state, for example a stale worker-group `revision`. |
 | `429` | Rate limit hit (see [Rate limiting](#rate-limiting)). |
-| `500` | Internal error. The app log has the details. |
+| `500` | Internal error. This app's log has the details. |
 | `503` | The config folder isn't writable. |
 
 ---

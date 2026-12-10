@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from media_preview_generator import shutdown
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
 from media_preview_generator.markers import job_runner as shared_runner
 from media_preview_generator.web import jobs
@@ -83,7 +84,7 @@ def test_stopped_job_keeps_its_ledger_through_the_boot_sweep_and_resumes_from_it
     # The boot sweep runs inside the constructor, with the job still FAILED-and-interrupted.
     lifecycle.manager = JobManager(config_dir=lifecycle.manager.config_dir)
     assert ledger.exists()
-    for module in (job, shared_runner, jobs):
+    for module in (audio_runner, shared_runner, jobs):
         monkeypatch.setattr(module, "get_job_manager", lambda: lifecycle.manager)
     monkeypatch.setattr(job.analyze.subprocess, "Popen", measure)
     lifecycle.analyses.clear()

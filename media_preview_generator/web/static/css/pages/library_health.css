@@ -80,6 +80,7 @@
 .lh-sw-previews { background: var(--t-previews); }
 .lh-sw-chapters { background: var(--t-chapters); }
 .lh-sw-loudness { background: var(--t-loud); }
+.lh-sw-voice { background: var(--t-voice); }
 .lh-sw-intro,
 .lh-sw-credits { background: var(--t-intro); }
 
@@ -213,6 +214,7 @@
 .lh-bar-chapters .lh-fill { background: var(--t-chapters); }
 .lh-bar-chapters .lh-hatch { background: var(--lh-hatch-chapters); }
 .lh-bar-loudness .lh-fill { background: var(--t-loud); }
+.lh-bar-voice .lh-fill { background: var(--t-voice); }
 .lh-bar-intro .lh-fill,
 .lh-bar-credits .lh-fill { background: var(--t-intro); }
 .lh-bar-intro .lh-hatch,

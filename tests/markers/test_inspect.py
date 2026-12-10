@@ -374,10 +374,26 @@ def _emby_ready_client():
 @pytest.mark.parametrize(
     ("answer", "details"),
     [
-        (True, {"plugin_version": "1.0.0.0", "can_show": ["intro", "credits"], "intro_skip_registered": True}),
-        (False, {"plugin_version": "1.0.0.0", "can_show": ["intro", "credits"], "intro_skip_registered": False}),
-        (None, {"plugin_version": "1.0.0.0", "can_show": ["intro", "credits"]}),
-        (RuntimeError("boom"), {"plugin_version": "1.0.0.0", "can_show": ["intro", "credits"]}),
+        (
+            True,
+            {
+                "plugin_version": "1.0.0.0",
+                "can_show": ["intro", "credits"],
+                "credits_end": False,
+                "intro_skip_registered": True,
+            },
+        ),
+        (
+            False,
+            {
+                "plugin_version": "1.0.0.0",
+                "can_show": ["intro", "credits"],
+                "credits_end": False,
+                "intro_skip_registered": False,
+            },
+        ),
+        (None, {"plugin_version": "1.0.0.0", "can_show": ["intro", "credits"], "credits_end": False}),
+        (RuntimeError("boom"), {"plugin_version": "1.0.0.0", "can_show": ["intro", "credits"], "credits_end": False}),
     ],
     ids=["premiere", "no-premiere", "unknown", "read-raised"],
 )

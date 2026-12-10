@@ -114,6 +114,7 @@
 .srv-fchip.pv i { color: var(--t-previews); }
 .srv-fchip.mk i { color: var(--t-intro); }
 .srv-fchip.ld i { color: var(--t-loud); }
+.srv-fchip.vo i { color: var(--t-voice); }
 .srv-fchip.ch i { color: var(--faint); }
 .srv-fchip.off { opacity: .6; font-weight: 500; }
 .srv-fchip-st { font-weight: 500; color: var(--faint); }

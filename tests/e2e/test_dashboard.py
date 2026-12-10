@@ -154,6 +154,7 @@ class TestDashboardWorkerGroups:
                     "workers": [
                         {
                             "worker_id": 1,
+                            "slot_number": 1,
                             "worker_type": "CPU",
                             "worker_name": "CPU workers 1",
                             "group_id": "cpu",

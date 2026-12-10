@@ -26,6 +26,7 @@ and never touch a real media server.
 | [code-review](agents/code-review.md) | Sonnet | Is it the simplest code, built from what exists, with tests that would fail if it were wrong? |
 | [safety-review](agents/safety-review.md) | Sonnet (Opus on risky changes) | Library writes, secrets, auth, migrations, concurrency, FFmpeg. |
 | [docs-review](agents/docs-review.md) | Haiku | Are the user-facing words right? |
+| [architecture-review](agents/architecture-review.md) | Sonnet | Does the whole change fit the design: nothing written twice, keys that match, the layering in ARCHITECTURE.md? |
 
 Each agent uses the cheapest model that does its job well.
 
@@ -37,7 +38,8 @@ Each agent uses the cheapest model that does its job well.
 - `hooks/`: scripts that enforce rules instead of asking. See below.
 - `skills/`: a link to [`.agents/skills/`](../.agents/skills/), step-by-step procedures shared with other AI tools
   (`deliver-issue`, `review-pr`, `scoped-tests`, `settings-migration`, `release`).
-- `settings.json`: wires up the hooks and caps pytest at 8 workers. `CLAUDE.md`: loads AGENTS.md into Claude Code.
+- `settings.json`: wires up the hooks (the MCP guard matches `mcp__.*` and decides by server name inside) and
+  caps pytest at 8 workers. `CLAUDE.md`: loads AGENTS.md into Claude Code.
 
 ## What's enforced, not just asked
 
@@ -45,9 +47,15 @@ Each agent uses the cheapest model that does its job well.
 - Only one test run at a time on a machine.
 - A session can't finish while the Python it changed fails ruff or its scoped tests. The gate lets go after three
   tries so a check that can't be fixed never traps a session.
-- On GitHub, `@claude` can't finish a change until its reviewers have run: code-review for code, safety-review for
-  output, processing, server, GPU, job, publisher, webhook, auth, migration and Dockerfile changes, docs-review for
-  docs and user text.
+- `python .claude/hooks/review_paths.py` prints the reviewers the current branch needs. Its path rules are the ones
+  `ai-review` uses in CI.
+- A pull request that changes a gate file fails `ai-review` until the owner reads it and overrides. Gate files are
+  anything that runs commands or steers agents: `.github/workflows/`, `.github/actions/`, `.github/issue-bot/`,
+  `.github/instructions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `scripts/ai_review.py`,
+  `ARCHITECTURE.md`, `.github/copilot-instructions.md`, `.mcp.json`, `.pre-commit-config.yaml` and every agent
+  instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`). Paths match without regard to case. Dependabot bumps are reviewed normally; a bump of a gate file needs the override.
+- `no_merge_guard.py` is a tripwire for honest mistakes, not a security boundary. Don't extend it to chase deliberate
+  bypasses; the GitHub rulesets are the boundary. Fix a common phrasing it misses or a false positive.
 - CI checks the workflows and tests the rules for any job that runs Claude (`tests/test_ai_workflow_policy.py`).
 
 ## On GitHub
@@ -60,8 +68,14 @@ Each agent uses the cheapest model that does its job well.
   for this repo only.
 - **Who's waiting:** `needs reply` means someone is waiting on the owner; `waiting response` means the bot asked
   the author for details. Unanswered requests close after three weeks ([stale.yml](../.github/workflows/stale.yml)).
-- **`@claude`:** the owner can comment `@claude` on any issue or PR to plan, build or fix it on a fresh runner.
-  Nobody else's comment starts it ([claude.yml](../.github/workflows/claude.yml)).
+- **`@claude`:** the owner can comment `@claude` on any issue or PR to ask questions or plan; `@claude go` builds. A fresh runner runs it
+  read-only unless the comment says `go`. Nobody else's comment starts it ([claude.yml](../.github/workflows/claude.yml)).
+
+### Fork pull requests
+
+GitHub gives fork runs no secrets, so the reviewers can't run on a fork pull request, and a check written by another workflow doesn't satisfy the required `ai-review` check. To review one: comment `@claude review` on the Conversation tab, read Claude's reply, then add `ai-review-override` and merge. A fork that changes CLAUDE.md or AGENTS.md gets no Claude review: review it locally, then add the label.
+
+Keep the repository setting "Require approval for all external contributors" (Settings → Actions → General) on. Without it, a fork could add its own workflow with a job named `ai-review (dev)` that passes.
 
 ### What keeps the bots safe
 

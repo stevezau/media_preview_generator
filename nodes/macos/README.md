@@ -3,6 +3,8 @@
 A small program that runs beside Plex Media Server on a Mac with Apple silicon. It lets Media Preview Generator write
 into Plex's database: Intro & Credits markers, chapter thumbnails, loudness and Library Health counts.
 
+To lend this Mac's GPU to the app, install a worker node: see [README-worker.md](README-worker.md).
+
 ## Do you need it?
 
 Yes, when both of these are true:

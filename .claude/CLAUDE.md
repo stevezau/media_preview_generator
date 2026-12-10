@@ -6,6 +6,7 @@ Hooks in `.claude/settings.json` may block you:
 
 - A pytest while another is running on the host (wait and retry).
 - A stop while the Python you edited fails ruff or its scoped tests (fix them; the gate lets go after three tries).
-- On GitHub only, a stop before the reviewers the diff needs have run (`MPG_REQUIRE_REVIEWERS=1`).
+- A pull request merge, a merge, a label change, or any `gh api` write other than a comment, a check run or a pull request's title or body, `gh pr review`, a force push, a push to `dev`, `main` or `master`, or
+  applying the `ai-review-override` label. The owner merges in the GitHub UI. This is a speed bump, not a boundary.
 
 After each edit to a Python file, ruff formats and lints it. Unused imports are left until the stop gate.

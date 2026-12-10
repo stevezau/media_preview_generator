@@ -17,6 +17,7 @@ import os
 import statistics
 import struct
 from dataclasses import dataclass, field
+from typing import BinaryIO
 
 BIF_MAGIC = bytes([0x89, 0x42, 0x49, 0x46, 0x0D, 0x0A, 0x1A, 0x0A])
 _HEADER_SIZE = 64
@@ -68,6 +69,14 @@ def interval_from_index(multiplier_ms: int, timestamps: list[int]) -> int:
     return int(round(statistics.median(steps) * unit))
 
 
+def _read_uint32(f: BinaryIO, path: str) -> int:
+    """Read one little-endian uint32, raising ValueError on a file that ends first."""
+    data = f.read(4)
+    if len(data) != 4:
+        raise ValueError(f"Not a valid BIF file (truncated): {path}")
+    return struct.unpack("<I", data)[0]
+
+
 def read_bif_metadata(path: str) -> BifMetadata:
     """Parse BIF header and index table without loading image data.
 
@@ -79,7 +88,7 @@ def read_bif_metadata(path: str) -> BifMetadata:
 
     Raises:
         FileNotFoundError: If the file does not exist.
-        ValueError: If the file is not a valid BIF file.
+        ValueError: If the file is not a valid BIF file, a truncated one included.
 
     """
     file_size = os.path.getsize(path)
@@ -90,21 +99,20 @@ def read_bif_metadata(path: str) -> BifMetadata:
         if magic != BIF_MAGIC:
             raise ValueError(f"Not a valid BIF file (bad magic): {path}")
 
-        version = struct.unpack("<I", f.read(4))[0]
-        frame_count = struct.unpack("<I", f.read(4))[0]
-        multiplier_ms = struct.unpack("<I", f.read(4))[0]
+        version = _read_uint32(f, path)
+        frame_count = _read_uint32(f, path)
+        multiplier_ms = _read_uint32(f, path)
 
         f.seek(_HEADER_SIZE)
 
         offsets: list[int] = []
         timestamps: list[int] = []
         for _ in range(frame_count):
-            timestamps.append(struct.unpack("<I", f.read(4))[0])
-            offset = struct.unpack("<I", f.read(4))[0]
-            offsets.append(offset)
+            timestamps.append(_read_uint32(f, path))
+            offsets.append(_read_uint32(f, path))
 
-        sentinel_ts = struct.unpack("<I", f.read(4))[0]
-        end_offset = struct.unpack("<I", f.read(4))[0]
+        sentinel_ts = _read_uint32(f, path)
+        end_offset = _read_uint32(f, path)
         if sentinel_ts != _SENTINEL_TIMESTAMP:
             raise ValueError(f"Missing sentinel in BIF index table: {path}")
 
@@ -174,7 +182,7 @@ def read_bif_frame(path: str, index: int, metadata: BifMetadata | None = None) -
 
     Raises:
         IndexError: If index is out of range.
-        ValueError: If the file is not a valid BIF file.
+        ValueError: If the file is not a valid BIF file, a truncated one included.
 
     """
     if metadata is None:

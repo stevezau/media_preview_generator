@@ -774,7 +774,7 @@ def _editor_server_row(
         and native_credits_supported(registry.get(row["server_id"]))
     )
     if server_type is ServerType.EMBY and result not in ("not_enabled", "nothing_to_publish"):
-        # On legacy Emby an edited credits END is accepted but published start-only, and Emby shows one credits span,
+        # On legacy Emby an edited credits END is accepted but published start-only, and any Emby shows one credits span,
         # so the editor says what Emby will do with it. `can_show` is type-level and can't carry this.
         note = credits_note(saved, duration_ms, native=native)
         if note:

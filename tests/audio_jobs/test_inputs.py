@@ -1,15 +1,17 @@
 """Large loudness selections stay exact and durable without inflating job updates."""
 
+# ruff: noqa: F811 - imported fixture
+
 import json
 import sqlite3
 from pathlib import Path
 
 import pytest
 
-from media_preview_generator.loudness import inputs, job
+from media_preview_generator.audio_jobs import inputs
+from media_preview_generator.loudness import job
 from media_preview_generator.web.jobs import RETRY_STATE_CONFIG_KEYS, JobManager, JobStatus
-
-from .conftest import Lifecycle
+from tests.loudness.conftest import Lifecycle, lifecycle  # noqa: F401 - fixture
 
 
 def _selection() -> list[str]:

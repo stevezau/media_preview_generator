@@ -11,6 +11,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.audio_jobs import kind as audio_kind
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.jobs.dispatcher import JobDispatcher
 from media_preview_generator.jobs.worker import WorkerPool
 from media_preview_generator.loudness import job
@@ -107,7 +109,7 @@ def test_a_trailer_or_other_extra_is_skipped_not_a_failed_music_file(ctx, db, me
     write_line.assert_called_once_with(f"{job.display_name(str(local))}: extras aren't analyzed for loudness")
     assert job.SKIPPED in job.OUTCOME_KEYS
     # Neither a success nor a failure: a job of nothing else completes without an error or a warning.
-    assert job._completion({job.SKIPPED: 2}, []) == (0, None)
+    assert audio_runner._completion({job.SKIPPED: 2}, [], job.LOUDNESS_KIND) == (0, None)
 
 
 def _plex_lists(db, local: Path, plex_path: str, metadata_type: int) -> None:  # noqa: F811
@@ -214,9 +216,9 @@ def test_a_missing_file_a_newer_one_replaced_is_skipped_not_retried(ctx, tmp_pat
     gone = str(tmp_path / "media" / "Anna Pigeon S01E10 720p.mkv")
     with (
         patch.object(
-            job, "source_replaced_reason", return_value="Skipped: replaced by a newer file (S01E10 1080p.mkv)"
+            audio_kind, "source_replaced_reason", return_value="Skipped: replaced by a newer file (S01E10 1080p.mkv)"
         ) as reason,
-        patch.object(job, "write_line") as write_line,
+        patch.object(audio_kind, "write_line") as write_line,
     ):
         outcome = job.check_item(_item(gone), ctx=ctx)
     reason.assert_called_once_with(gone, ctx.registry)
@@ -236,7 +238,7 @@ def test_a_date_named_file_replaced_in_its_folder_is_skipped_not_retried(tmp_pat
         patch("media_preview_generator.processing.multi_server.disk_roots", return_value=[str(tmp_path)]),
         patch("media_preview_generator.processing.multi_server.gone_from_disk", return_value=True),
         patch("media_preview_generator.processing.multi_server._in_movie_library", return_value=False),
-        patch.object(job, "write_line"),
+        patch.object(audio_kind, "write_line"),
     ):
         ctx = job.LoudnessContext(registry=registry, ffmpeg="ffmpeg")
         outcome = job.check_item(_item(str(gone)), ctx=ctx)
@@ -247,8 +249,8 @@ def test_a_date_named_file_replaced_in_its_folder_is_skipped_not_retried(tmp_pat
 def test_a_missing_file_nothing_replaced_is_still_not_found(ctx, tmp_path):
     gone = str(tmp_path / "Anna Pigeon" / "Season 01" / "Anna Pigeon S01E10.mkv")
     with (
-        patch.object(job, "source_replaced_reason", return_value=None),
-        patch.object(job, "write_line") as write_line,
+        patch.object(audio_kind, "source_replaced_reason", return_value=None),
+        patch.object(audio_kind, "write_line") as write_line,
     ):
         outcome = job.check_item(_item(gone), ctx=ctx)
     assert outcome.outcome_key == job.FILE_NOT_FOUND
@@ -444,7 +446,7 @@ def test_an_unwritable_database_is_asked_again_later_a_writable_one_is_kept(medi
     ):
         assert c.db(cfg)[1] == "Plex is restarting"
         assert c.db(cfg)[1] == "Plex is restarting"  # within RECHECK_S: not asked again
-        c._ready[cfg.id] = (c._ready[cfg.id][0], time.monotonic() - job.RECHECK_S - 1)
+        c._ready[cfg.id] = (c._ready[cfg.id][0], time.monotonic() - audio_kind.RECHECK_S - 1)
         assert c.db(cfg)[1] == ""
         assert c.db(cfg)[1] == ""  # writable: kept (the iterator would raise if asked again)
 
@@ -485,7 +487,7 @@ def test_a_file_plex_hasnt_added_asks_plex_to_scan_its_folder_once_per_folder(ct
     first, second = tmp_path / "media" / "New 1.mkv", tmp_path / "media" / "New 2.mkv"
     for f in (first, second):
         f.write_bytes(b"x")
-    with patch.object(job, "write_line"):
+    with patch.object(audio_kind, "write_line"):
         assert job.check_item(_item(str(first)), ctx=ctx).outcome_key == job.NOT_IN_LIBRARY
         assert job.check_item(_item(str(second)), ctx=ctx).outcome_key == job.NOT_IN_LIBRARY
     ctx.registry.get.assert_called_once_with("plex1")
@@ -502,7 +504,7 @@ def test_a_scan_request_that_does_not_take_leaves_the_file_waiting_and_is_logged
     ctx.registry.get.return_value.trigger_refresh.return_value = None
     new = tmp_path / "media" / "New.mkv"
     new.write_bytes(b"x")
-    with patch.object(job, "write_line") as write_line:
+    with patch.object(audio_kind, "write_line") as write_line:
         outcome = job.check_item(_item(str(new)), ctx=ctx)
     assert outcome.outcome_key == job.NOT_IN_LIBRARY
     ctx.registry.get.return_value.trigger_refresh.assert_called_once_with(item_id=None, remote_path=str(new))
@@ -576,6 +578,7 @@ def test_source_changed_by_analysis_is_never_published(ctx, db, media):  # noqa:
 def test_mixed_corrupt_track_and_busy_write_preserves_both_failure_and_retry(ctx, db, media, monkeypatch):  # noqa: F811
     holder = sqlite3.connect(db._path(), isolation_level=None)
     monkeypatch.setattr(job, "BUSY_TIMEOUT_S", 0.02)
+    monkeypatch.setattr(audio_kind, "BUSY_TIMEOUT_S", 0.02)
 
     def analyse(ffmpeg, path, index, **kwargs):
         if index == 1:
@@ -630,7 +633,7 @@ def test_dispatcher_preserves_pending_publisher_details_in_callback(ctx, media, 
                 "message": "busy",
             }
         )
-    outcome = job._settle(rows)
+    outcome = audio_kind.settle(rows, job.LOUDNESS_KIND)
     handlers = job.KindHandlers(
         check_fn=lambda item, **kwargs: outcome if stage == "check" else None,
         process_fn=lambda item, **kwargs: outcome,

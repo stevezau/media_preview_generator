@@ -455,6 +455,48 @@ _SMALL_ANSWER_CALLS = [
 ]
 
 
+class TestVoiceAndLoudnessShareTheirCall:
+    def test_loudness_call_unchanged(self):
+        remote, session = _remote(_answer_of(1000, {"capability": "loudness_v1", "streams": []}))
+        remote._client.capabilities = ["loudness_v1"]
+        result = remote.loudness(
+            "streams", {"plex_paths": ["/a"], "pms_version": "1.43.4.1-x"}, deadline=_deadline(), needs="1.2.0"
+        )
+        assert result["streams"] == []
+        call = session.calls[0]
+        assert call["url"] == f"{URL}/v1/loudness/streams"
+        assert call["json"]["plex_paths"] == ["/a"] and 0 < call["json"]["deadline_s"] <= 10
+
+    def test_loudness_for_a_plex_the_node_is_too_old_for_names_loudness(self):
+        remote, session = _remote()
+        remote._client.capabilities = ["loudness_v1"]
+        remote._client.version = "1.2.0"
+        with pytest.raises(PublishError) as ei:
+            remote.loudness("streams", {"pms_version": "1.43.6.1-x"}, deadline=_deadline(), needs="1.2.0")
+        assert str(ei.value).endswith(
+            "loudness analysis for Plex 1.43.6 needs version 1.2.1 or newer. Update the node."
+        )
+        assert session.calls == []
+
+    def test_a_loudness_answer_without_its_capability_is_unreadable(self):
+        remote, _ = _remote(_answer_of(1000, {"capability": "voice_v1"}))
+        remote._client.capabilities = ["loudness_v1"]
+        with pytest.raises(PublishError, match="sent an answer this app can't read"):
+            remote.loudness("streams", {}, deadline=_deadline(), needs="1.2.0")
+
+    def test_voice_goes_to_its_own_route_and_capability(self):
+        remote, session = _remote(_answer_of(1000, {"capability": "voice_v1", "part_ids": []}))
+        remote._client.capabilities = ["voice_v1"]
+        assert remote.voice("blob_ids", {}, deadline=_deadline(), needs="1.3.0")["part_ids"] == []
+        assert session.calls[0]["url"] == f"{URL}/v1/voice/blob_ids"
+
+    def test_voice_with_a_loudness_only_node_says_update_to_1_3_0(self):
+        remote, session = _remote(_envelope({}, version="1.2.3"))
+        remote._client.capabilities = ["loudness_v1"]
+        with pytest.raises(PublishError, match="voice activity needs version 1.3.0 or newer"):
+            remote.voice("parts", {}, deadline=_deadline(), needs="1.3.0")
+
+
 class TestFailuresLookLikeTodays:
     """Whatever goes wrong, the app sees the same exception shape it sees from a local database."""
 

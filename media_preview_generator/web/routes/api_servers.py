@@ -14,6 +14,7 @@ import os
 import re
 import uuid
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, cast
 from urllib.parse import urlparse
 
@@ -38,6 +39,9 @@ from ._helpers import SERVER_CLIENT_FAILED, SERVER_NOT_FOUND
 LOUDNESS_NO_LIBRARIES = "Choose at least one movie or TV library for loudness analysis first."
 LOUDNESS_NO_CPU_GROUP = "Add a CPU worker group for loudness analysis with hours outside the Pause schedule first."
 LOUDNESS_CHECK_FAILED = "Couldn't check loudness analysis. Check the Plex connection, then check Setup Health again."
+VOICE_NO_LIBRARIES = "Choose at least one movie or TV library for voice activity first."
+VOICE_NO_CPU_GROUP = "Add a CPU worker group for voice activity with hours outside the Pause schedule first."
+VOICE_CHECK_FAILED = "Couldn't check voice activity. Check the Plex connection, then check Setup Health again."
 
 _SECRET_AUTH_KEYS = ("token", "api_key", "password", "access_token")
 _REDACTED_PLACEHOLDER = "***REDACTED***"
@@ -533,6 +537,33 @@ def _validate_server_payload(
         else:
             loudness_block = default_server_loudness()
 
+    from ...voice.settings import default_server_voice, validate_server_voice
+
+    # Plex only, like loudness: other servers keep no voice block.
+    voice_block = None
+    if type_value == "plex":
+        stored_voice = base.get("voice")
+        library_kinds = {str(lib.get("id")): lib.get("kind") for lib in libraries or [] if isinstance(lib, dict)}
+        if "voice" in data:
+            # Patch semantics like loudness: a field the client leaves out keeps its stored value.
+            posted = data.get("voice")
+            voice_block, err = validate_server_voice(
+                {**stored_voice, **posted} if isinstance(stored_voice, dict) and isinstance(posted, dict) else posted,
+                type_value,
+                library_kinds=library_kinds,
+            )
+            if err:
+                return None, err
+        elif isinstance(stored_voice, dict):
+            voice_block = copy.deepcopy(stored_voice)
+            if "libraries" in data:
+                # A library's type can change without posting voice; do not save a choice it no longer supports.
+                voice_block, err = validate_server_voice(voice_block, type_value, library_kinds=library_kinds)
+                if err:
+                    return None, err
+        else:
+            voice_block = default_server_voice()
+
     err = _validate_path_mappings(path_mappings or [])
     if err:
         return None, err
@@ -572,6 +603,8 @@ def _validate_server_payload(
     }
     if loudness_block is not None:
         entry["loudness"] = loudness_block
+    if voice_block is not None:
+        entry["voice"] = voice_block
 
     # Sanity-check the result: server_config_from_dict applies its own
     # validation rules (type, library shapes). Catch unsupported types
@@ -1574,6 +1607,148 @@ def set_plex_marker_detection_never(server_id: str):
     return jsonify({"ok": True, "types": list(dict.fromkeys(types))})
 
 
+@dataclass(frozen=True)
+class _PlexNativeJobRoute:
+    """What differs between the loudness and voice activity routes that turn off Plex's own job."""
+
+    kind: str
+    off_error: str
+    no_libraries: str
+    no_cpu_group: str
+    check_failed: str
+    bad_library_ids: str
+    never_setter: str
+    library_setter: str
+    never_log: str
+    library_log: str
+    enabled: Callable[[ServerConfig], bool]
+    libraries: Callable[[ServerConfig], list]
+    capability: Callable[[Any, ServerConfig], Any]
+
+
+def _loudness_route() -> _PlexNativeJobRoute:
+    from ...loudness import guard
+    from ...loudness.settings import load_server_loudness, loudness_libraries
+
+    return _PlexNativeJobRoute(
+        kind="loudness",
+        off_error="Loudness is off for this server",
+        no_libraries=LOUDNESS_NO_LIBRARIES,
+        no_cpu_group=LOUDNESS_NO_CPU_GROUP,
+        check_failed=LOUDNESS_CHECK_FAILED,
+        bad_library_ids="library_ids must be libraries this app's loudness analysis uses",
+        never_setter="set_loudness_analysis_never",
+        library_setter="set_library_loudness_analysis_off",
+        never_log="Setting Plex's loudness analysis to Never on {!r} raised: {}",
+        library_log="Turning off Plex's loudness analysis per library on {!r} raised: {}",
+        enabled=lambda cfg: load_server_loudness(cfg).enabled,
+        libraries=loudness_libraries,
+        capability=guard.loudness_capability,
+    )
+
+
+def _voice_route() -> _PlexNativeJobRoute:
+    from ...voice import guard
+    from ...voice.settings import load_server_voice, voice_libraries
+
+    return _PlexNativeJobRoute(
+        kind="voice",
+        off_error="Voice activity is off for this server.",
+        no_libraries=VOICE_NO_LIBRARIES,
+        no_cpu_group=VOICE_NO_CPU_GROUP,
+        check_failed=VOICE_CHECK_FAILED,
+        bad_library_ids="library_ids must be libraries chosen for voice activity.",
+        never_setter="set_voice_activity_never",
+        library_setter="set_library_voice_activity_off",
+        never_log="Setting Plex's voice activity to Never on {!r} raised: {}",
+        library_log="Turning off Plex's voice activity per library on {!r} raised: {}",
+        enabled=lambda cfg: load_server_voice(cfg).enabled,
+        libraries=voice_libraries,
+        capability=guard.voice_capability,
+    )
+
+
+def _plex_native_job_target(
+    route: _PlexNativeJobRoute, server_id: str, setter: str, library_ids: list[str] | None = None
+):
+    """Check a request to change Plex's own job; returns ``(live client, config, None)`` or ``(None, None, refusal)``.
+
+    The job must be on for the server, with libraries chosen (and ``library_ids`` among them), a CPU worker group,
+    and a store that is ready right now.
+    """
+    from ...utils import redact_secrets
+    from ..settings_manager import get_settings_manager
+    from .api_worker_groups import future_job_capacity
+
+    cfg, refused = _plex_marker_target(server_id)
+    if refused is not None:
+        return None, None, refused
+    cfg = cast(ServerConfig, cfg)
+    if not route.enabled(cfg):
+        return None, None, (jsonify({"ok": False, "error": route.off_error}), 400)
+    selected = route.libraries(cfg)
+    if not selected:
+        return None, None, (jsonify({"ok": False, "error": route.no_libraries}), 409)
+    if library_ids is not None and not set(library_ids) <= {str(lib.id) for lib in selected}:
+        return None, None, (jsonify({"ok": False, "error": route.bad_library_ids}), 400)
+    if not future_job_capacity(get_settings_manager(), route.kind):
+        return None, None, (jsonify({"ok": False, "error": route.no_cpu_group}), 409)
+    live = _instantiate_for_probe(cfg)
+    if live is None or not hasattr(live, setter):
+        return None, None, (jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400)
+    # Setup Health may have been opened before a settings, mount or Plex change: check the store again now.
+    try:
+        report = route.capability(live, cfg)
+    except Exception as exc:
+        logger.debug("{} readiness probe failed for {} ({})", route.kind, cfg.id, type(exc).__name__)
+        return None, None, (jsonify({"ok": False, "error": route.check_failed}), 409)
+    if not report.ready:
+        return None, None, (jsonify({"ok": False, "error": redact_secrets(report.message)}), 409)
+    return live, cfg, None
+
+
+def _run_plex_native_job_setter(cfg: ServerConfig, log_line: str, call: Callable[[], str | None]):
+    """Run a Plex setter and answer ``{"ok", "error"}``; an exception is reported with secrets removed."""
+    from ...utils import redact_secrets
+
+    try:
+        error = call()
+    except Exception as exc:
+        logger.warning(log_line, cfg.name or cfg.id, redact_secrets(str(exc)))
+        return jsonify({"ok": False, "error": redact_secrets(str(exc))}), 200
+    return jsonify({"ok": not error, "error": error or ""}), 200
+
+
+def _library_ids_from_body() -> list[str] | None:
+    """The request's ``library_ids`` when it is a non-empty list of non-blank strings, else None."""
+    library_ids = (request.get_json(silent=True) or {}).get("library_ids")
+    if (
+        not isinstance(library_ids, list)
+        or not library_ids
+        or not all(isinstance(i, str) and i.strip() for i in library_ids)
+    ):
+        return None
+    return library_ids
+
+
+def _set_plex_native_job_never(route: _PlexNativeJobRoute, server_id: str):
+    live, cfg, refused = _plex_native_job_target(route, server_id, route.never_setter)
+    if refused is not None:
+        return refused
+    return _run_plex_native_job_setter(cast(ServerConfig, cfg), route.never_log, getattr(live, route.never_setter))
+
+
+def _set_plex_native_job_library_off(route: _PlexNativeJobRoute, server_id: str):
+    library_ids = _library_ids_from_body()
+    if library_ids is None:
+        return jsonify({"ok": False, "error": "library_ids must be a non-empty list of library ids"}), 400
+    live, cfg, refused = _plex_native_job_target(route, server_id, route.library_setter, library_ids)
+    if refused is not None:
+        return refused
+    setter = getattr(live, route.library_setter)
+    return _run_plex_native_job_setter(cast(ServerConfig, cfg), route.library_log, lambda: setter(library_ids))
+
+
 @api.route("/servers/<server_id>/plex-loudness-analysis", methods=["POST"])
 @setup_or_auth_required
 def set_plex_loudness_analysis_never(server_id: str):
@@ -1581,56 +1756,39 @@ def set_plex_loudness_analysis_never(server_id: str):
 
     Only for an enabled Plex server with selected loudness libraries and a currently ready local writer. Returns ``{"ok": bool, "error": str}`` like the other readiness actions.
     """
-    from ...loudness.guard import loudness_capability
-    from ...loudness.settings import load_server_loudness, loudness_libraries
-    from ...utils import redact_secrets
+    return _set_plex_native_job_never(_loudness_route(), server_id)
 
-    cfg, refused = _plex_marker_target(server_id)
-    if refused is not None:
-        return refused
-    cfg = cast(ServerConfig, cfg)
-    if not load_server_loudness(cfg).enabled:
-        return jsonify({"ok": False, "error": "Loudness is off for this server"}), 400
-    if not loudness_libraries(cfg):
-        return jsonify(
-            {
-                "ok": False,
-                "error": LOUDNESS_NO_LIBRARIES,
-            }
-        ), 409
-    from ..settings_manager import get_settings_manager
-    from .api_worker_groups import future_job_capacity
 
-    if not future_job_capacity(get_settings_manager(), "loudness"):
-        return jsonify(
-            {
-                "ok": False,
-                "error": LOUDNESS_NO_CPU_GROUP,
-            }
-        ), 409
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "set_loudness_analysis_never"):
-        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
-    # Setup Health may have been opened before a settings, mount or Plex change. Reuse the writer's current
-    # capability check immediately before disabling the server-wide native fallback.
-    try:
-        report = loudness_capability(live, cfg)
-    except Exception as exc:
-        logger.debug("Loudness readiness probe failed for {} ({})", cfg.id, type(exc).__name__)
-        return jsonify(
-            {
-                "ok": False,
-                "error": LOUDNESS_CHECK_FAILED,
-            }
-        ), 409
-    if not report.ready:
-        return jsonify({"ok": False, "error": redact_secrets(report.message)}), 409
-    try:
-        error = live.set_loudness_analysis_never()
-    except Exception as exc:
-        logger.warning("Setting Plex's loudness analysis to Never on {!r} raised: {}", cfg.name or cfg.id, exc)
-        return jsonify({"ok": False, "error": str(exc)}), 200
-    return jsonify({"ok": not error, "error": error or ""}), 200
+@api.route("/servers/<server_id>/plex-loudness-library-analysis", methods=["POST"])
+@setup_or_auth_required
+def set_plex_loudness_library_analysis_off(server_id: str):
+    """Turn Plex's per-library loudness analysis off in this app's loudness libraries (Setup Health's fix).
+
+    Body: ``{"library_ids": [...]}``, each one of the server's selected loudness libraries. Same guards as
+    :func:`set_plex_loudness_analysis_never`. Returns ``{"ok": bool, "error": str}``.
+    """
+    return _set_plex_native_job_library_off(_loudness_route(), server_id)
+
+
+@api.route("/servers/<server_id>/plex-voice-activity", methods=["POST"])
+@setup_or_auth_required
+def set_plex_voice_activity_never(server_id: str):
+    """Set Plex's server-wide voice activity detection to Never (Setup Health's "Set to Never" on the voice row).
+
+    Same guards as :func:`set_plex_loudness_analysis_never`. Returns ``{"ok": bool, "error": str}``.
+    """
+    return _set_plex_native_job_never(_voice_route(), server_id)
+
+
+@api.route("/servers/<server_id>/plex-voice-library-activity", methods=["POST"])
+@setup_or_auth_required
+def set_plex_voice_library_activity_off(server_id: str):
+    """Turn Plex's per-library voice activity off in this app's voice libraries (Setup Health's fix).
+
+    Body: ``{"library_ids": [...]}``, each one of the server's selected voice libraries. Same guards as
+    :func:`set_plex_loudness_library_analysis_off`. Returns ``{"ok": bool, "error": str}``.
+    """
+    return _set_plex_native_job_library_off(_voice_route(), server_id)
 
 
 @api.route("/servers/<server_id>/plex-scheduled-jobs", methods=["POST"])
@@ -2035,73 +2193,3 @@ def get_output_status(server_id: str):
             "missing_paths": missing,
         }
     )
-
-
-@api.route("/servers/<server_id>/plex-loudness-library-analysis", methods=["POST"])
-@setup_or_auth_required
-def set_plex_loudness_library_analysis_off(server_id: str):
-    """Turn Plex's per-library loudness analysis off in this app's loudness libraries (Setup Health's fix).
-
-    Body: ``{"library_ids": [...]}``, each one of the server's selected loudness libraries. Same guards as
-    :func:`set_plex_loudness_analysis_never`. Returns ``{"ok": bool, "error": str}``.
-    """
-    from ...loudness.guard import loudness_capability
-    from ...loudness.settings import load_server_loudness, loudness_libraries
-    from ...utils import redact_secrets
-
-    body = request.get_json(silent=True) or {}
-    library_ids = body.get("library_ids")
-    if (
-        not isinstance(library_ids, list)
-        or not library_ids
-        or not all(isinstance(i, str) and i.strip() for i in library_ids)
-    ):
-        return jsonify({"ok": False, "error": "library_ids must be a non-empty list of library ids"}), 400
-
-    cfg, refused = _plex_marker_target(server_id)
-    if refused is not None:
-        return refused
-    cfg = cast(ServerConfig, cfg)
-    if not load_server_loudness(cfg).enabled:
-        return jsonify({"ok": False, "error": "Loudness is off for this server"}), 400
-    selected = loudness_libraries(cfg)
-    if not selected:
-        return jsonify(
-            {
-                "ok": False,
-                "error": LOUDNESS_NO_LIBRARIES,
-            }
-        ), 409
-    if not set(library_ids) <= {str(lib.id) for lib in selected}:
-        return jsonify({"ok": False, "error": "library_ids must be libraries this app's loudness analysis uses"}), 400
-    from ..settings_manager import get_settings_manager
-    from .api_worker_groups import future_job_capacity
-
-    if not future_job_capacity(get_settings_manager(), "loudness"):
-        return jsonify(
-            {
-                "ok": False,
-                "error": LOUDNESS_NO_CPU_GROUP,
-            }
-        ), 409
-    live = _instantiate_for_probe(cfg)
-    if live is None or not hasattr(live, "set_library_loudness_analysis_off"):
-        return jsonify({"ok": False, "error": SERVER_CLIENT_FAILED}), 400
-    try:
-        report = loudness_capability(live, cfg)
-    except Exception as exc:
-        logger.debug("Loudness readiness probe failed for {} ({})", cfg.id, type(exc).__name__)
-        return jsonify(
-            {
-                "ok": False,
-                "error": LOUDNESS_CHECK_FAILED,
-            }
-        ), 409
-    if not report.ready:
-        return jsonify({"ok": False, "error": redact_secrets(report.message)}), 409
-    try:
-        error = live.set_library_loudness_analysis_off(library_ids)
-    except Exception as exc:
-        logger.warning("Turning off Plex's loudness analysis per library on {!r} raised: {}", cfg.name or cfg.id, exc)
-        return jsonify({"ok": False, "error": redact_secrets(str(exc))}), 200
-    return jsonify({"ok": not error, "error": error or ""}), 200

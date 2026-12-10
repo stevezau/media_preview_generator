@@ -4033,7 +4033,7 @@ class TestMigrateToV25:
         offers = self._offers(settings_manager)
         assert offers["intro_credits"] == "pending"
         assert {key: offer for key, offer in offers.items() if key != "intro_credits"} == dict.fromkeys(
-            ("previews", "chapter_thumbnails", "loudness")
+            ("previews", "chapter_thumbnails", "loudness", "voice")
         )
 
     def test_locked_only_stale_answers_do_not_offer(self, settings_manager, config_dir):

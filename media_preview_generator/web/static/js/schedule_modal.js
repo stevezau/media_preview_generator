@@ -139,6 +139,7 @@ function _setScheduleKinds(kinds) {
         previews: 'scheduleKindPreviews',
         intro_credits: 'scheduleKindMarkers',
         loudness: 'scheduleKindLoudness',
+        voice: 'scheduleKindVoice',
     };
     for (const [kind, id] of Object.entries(boxes)) {
         const box = document.getElementById(id);
@@ -411,10 +412,10 @@ async function saveSchedule() {
         const scanFilters = MediaScanFilters.read('schedule');
         if (scanFilters === null) return;
         Object.assign(scheduleConfig, scanFilters);
-        // Processing order is for Previews and loudness; Intro & Credits keeps each season together.
+        // Processing order is for Previews, loudness and voice activity; Intro & Credits keeps each season together.
         const sortByEl = document.getElementById('scheduleSortBy');
         const sortBy = sortByEl ? sortByEl.value : '';
-        if ((jobKinds.includes('previews') || jobKinds.includes('loudness')) && sortBy && sortBy !== 'inherit') {
+        if ((jobKinds.includes('previews') || jobKinds.includes('loudness') || jobKinds.includes('voice')) && sortBy && sortBy !== 'inherit') {
             scheduleConfig.sort_by = sortBy;
         }
     }

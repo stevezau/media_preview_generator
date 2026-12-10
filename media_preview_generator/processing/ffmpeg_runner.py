@@ -40,7 +40,7 @@ from ..logging_config import per_file_logger
 from ..utils import (
     FFMPEG_LOG_PREFIX,
     JOB_CONTINUES,
-    dies_with_node,
+    dies_with_caller,
     gpu_settings_hint,
     is_node_mode,
     node_temp_root,
@@ -294,7 +294,7 @@ def create_ffmpeg_runner(
         gpu_device_path_override: str | None = None,
         vf_override: str | None = None,
         init_vulkan: bool = False,
-        disable_vaapi_dv5: bool = False,
+        dv5_software_decode: bool = False,
         path_kind_override: str | None = None,
     ) -> tuple[int, float, str, list[str]]:
         """Run FFmpeg once and return (returncode, seconds, speed, stderr_lines).
@@ -352,8 +352,9 @@ def create_ffmpeg_runner(
         # Radeon) we now use zero-copy VAAPI→Vulkan DMA-BUF interop.
         # NVIDIA keeps CUDA decode on both its DV5 paths: libplacebo
         # downloads the frames and uploads them to Vulkan, tonemap_cuda
-        # keeps them as CUDA surfaces.  Non-Linux platforms don't reach
-        # the libplacebo branch and are unaffected.
+        # keeps them as CUDA surfaces.  Apple VideoToolbox decodes to
+        # system memory too, so hwupload works there the same way and
+        # the Dolby Vision RPU stays on the frames.
         effective_gpu_device_path = (
             gpu_device_path_override if gpu_device_path_override is not None else gpu_device_path
         )
@@ -364,7 +365,7 @@ def create_ffmpeg_runner(
             and effective_gpu == "INTEL"
             and effective_gpu_device_path is not None
             and effective_gpu_device_path.startswith("/dev/dri/")
-            and not disable_vaapi_dv5
+            and not dv5_software_decode
         )
         use_vaapi_dv5 = (
             init_vulkan
@@ -372,7 +373,7 @@ def create_ffmpeg_runner(
             and effective_gpu not in ("NVIDIA", "INTEL")
             and effective_gpu_device_path is not None
             and effective_gpu_device_path.startswith("/dev/dri/")
-            and not disable_vaapi_dv5
+            and not dv5_software_decode
         )
         # The DV5 run on tonemap_cuda: ``init_vulkan`` still marks it as a DV5 run (no keyframe skip), but the filter
         # works on the decoder's own CUDA frames, so no Vulkan device is opened and none of its env is injected. A
@@ -416,14 +417,21 @@ def create_ffmpeg_runner(
 
         # Paths that can keep frames on the GPU end-to-end: scale_cuda /
         # scale_vaapi, or NVIDIA's tonemap_cuda DV5 chain.  DV5 libplacebo
-        # uses hwupload from CPU frames (NVIDIA) or hwmap from VAAPI
+        # uses hwupload from CPU frames (NVIDIA, Apple) or hwmap from VAAPI
         # frames (Intel/AMD), so -hwaccel_output_format is either harmful
         # (NVIDIA — breaks hwupload) or already set (VAAPI DV5 branch
         # below).
         keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"} or use_nvidia_cuda_dv5
 
         hw_decode_active = False
-        if use_gpu and effective_gpu == "NVIDIA":
+        if init_vulkan and dv5_software_decode:
+            if use_gpu:
+                logger.debug(
+                    "Skipping HW decode for DV Profile 5 ({}) on {}: software decode + Vulkan/libplacebo retry",
+                    video_file,
+                    effective_gpu,
+                )
+        elif use_gpu and effective_gpu in ("NVIDIA", "APPLE"):
             decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
             args += list(decode.args)
             hw_decode_active = decode.active
@@ -447,35 +455,28 @@ def create_ffmpeg_runner(
             hw_decode_active = decode.active
         elif use_gpu and init_vulkan:
             logger.debug(
-                "Skipping HW decode for DV Profile 5 ({}) on {}: no VAAPI render device available; using software decode + Vulkan/libplacebo tone mapping",
+                "Skipping HW decode for DV Profile 5 ({}) on {}: using software decode + Vulkan/libplacebo tone mapping",
                 video_file,
                 effective_gpu,
             )
 
-        # Cap the video decoder to 1 thread ONLY when decode is offloaded
-        # to a hardware accelerator.  With hwaccel the CPU thread is just
-        # an orchestrator and the cap prevents thread oversubscription
-        # across parallel GPU workers.  For software decode — pure CPU
-        # workers, or DV Profile 5 on non-NVIDIA GPUs where the vendor
-        # gate above skips hwaccel — let FFmpeg pick the default thread
-        # count so 4K HEVC can saturate available cores.  Fixes issue
-        # #212 (DV P5 pinned to one core at ~0.8x before this gate).
-        if hw_decode_active:
+        # Cap the video decoder to 1 thread when decode is offloaded to a
+        # hardware accelerator: the CPU thread is just an orchestrator, and
+        # the cap prevents thread oversubscription across parallel GPU
+        # workers.  A DV Profile 5 decoder that may run in software (the
+        # software retry, Quick Sync, or Apple's first run, where
+        # VideoToolbox can drop to software inside the run without failing)
+        # must not inherit the global "-threads N" / "-filter_threads N"
+        # above: FFmpeg applies "-threads N" to every codec pool including
+        # the video decoder, so a 4K 10-bit HEVC decode would run on only N
+        # threads (2 by default).  "-threads:v 0" lets the decoder pick its
+        # own count while the global cap keeps filter-graph and libplacebo
+        # threads bounded.  Fixes issue #212 (DV P5 pinned to one core at
+        # ~0.8x).  Pure CPU workers have no such override and keep the
+        # default.
+        if hw_decode_active and not (init_vulkan and effective_gpu == "APPLE"):
             args += ["-threads:v", "1"]
         elif init_vulkan and use_gpu:
-            # DV Profile 5 on non-NVIDIA GPUs: the vendor gate above
-            # fell through to software decode, but the global
-            # "-threads N" / "-filter_threads N" above is still in the
-            # command.  FFmpeg treats "-threads N" as the default for
-            # every codec pool including the video decoder, so without
-            # an explicit override the HEVC 4K 10-bit decoder would
-            # run on only N threads (2 by default).  Set "-threads:v 0"
-            # to tell FFmpeg "pick the optimal count for this decoder",
-            # which lets it saturate available cores while the global
-            # "-threads N" keeps filter-graph / libplacebo threads
-            # bounded.  Fixes issue #212 second-order: bfa67e2 removed
-            # the explicit "-threads:v 1" cap but left the global cap
-            # bleeding into the decoder.
             args += ["-threads:v", "0"]
 
         # Add skip_frame option for faster decoding (if safe).
@@ -558,7 +559,7 @@ def create_ffmpeg_runner(
         proc = None
         stderr_reader = None
         try:
-            run_args, preexec = dies_with_node(args)  # a node's FFmpeg dies with the node
+            run_args, preexec = dies_with_caller(args)
             proc = subprocess.Popen(
                 run_args,
                 stderr=stderr_fh,
@@ -1047,7 +1048,7 @@ def create_ffmpeg_runner(
                 gpu_device_path_override=gpu_device_path_override,
                 vf_override=vf_override,
                 init_vulkan=init_vulkan,
-                disable_vaapi_dv5=disable_vaapi_dv5,
+                dv5_software_decode=dv5_software_decode,
                 path_kind_override=path_kind_override,
             )
         return returncode, seconds_local, speed_local, ffmpeg_output_lines

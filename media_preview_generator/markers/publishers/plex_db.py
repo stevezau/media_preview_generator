@@ -464,6 +464,11 @@ def plex_db_path(plex_config_folder: str) -> str:
     return os.path.join(plex_config_folder, "Plug-in Support", "Databases", "com.plexapp.plugins.library.db")
 
 
+def plex_blobs_db_path(plex_config_folder: str) -> str:
+    """Plex's blobs database (where voice activity is stored), beside the library database."""
+    return os.path.join(plex_config_folder, "Plug-in Support", "Databases", "com.plexapp.plugins.library.blobs.db")
+
+
 def plex_machine_identifier(plex_config_folder: str) -> str:
     """Plex's own server id (``ProcessedMachineIdentifier``) for the Plex whose config folder this is, or "".
 

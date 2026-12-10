@@ -7,13 +7,19 @@
 #
 # Usage: ./uninstall.sh [--remove-data] [--remove-undo-record]
 set -euo pipefail
+# Not part of --help: it needs _common.sh next to it (install.sh copies both).
+
+here="$(cd "$(dirname "$0")" && pwd)"
+readonly here
+[[ -f "$here/_common.sh" ]] || { echo "Couldn't find _common.sh next to $0. Unpack the whole download." >&2; exit 1; }
+# shellcheck source=nodes/macos/_common.sh
+source "$here/_common.sh"
 
 readonly label="dev.mediapreviewgenerator.plexdbnode"
 readonly support="$HOME/Library/Application Support/MediaPreviewGenerator"
 readonly install_dir="$support/PlexDbNode"
 readonly node_dir="$support/node"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
-readonly firewall="/usr/libexec/ApplicationFirewall/socketfilterfw"
 readonly exe="$install_dir/PlexDbNode"
 
 remove_data=false
@@ -27,12 +33,9 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-for _ in $(seq 1 20); do
-    pgrep -f "^$exe( |$)" >/dev/null || break
-    sleep 0.5
-done
-pkill -9 -f "^$exe( |$)" 2>/dev/null || true
+# bootout stops the job's whole process group and waits until launchd has dropped it, so no node is left running from
+# the folder deleted below. A node started by hand isn't launchd's; stop it yourself first.
+bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
 rm -f "$agent"
 
 if "$firewall" --listapps 2>/dev/null | grep -qF "$exe"; then

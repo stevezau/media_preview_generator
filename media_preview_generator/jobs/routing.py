@@ -27,7 +27,7 @@ from typing import Any
 from loguru import logger
 
 from ..processing.generator import read_media_info
-from ..processing.hdr_detection import is_dv_no_backward_compat, is_hdr_transfer
+from ..processing.hdr_detection import track_dynamic_range
 
 NEEDS = "needs"
 PREFERS = "prefers"
@@ -75,14 +75,15 @@ def _video_track(media_info: Any) -> Any:
 
 
 def dolby_vision_reason(media_info: Any) -> str | None:
-    """ "Dolby Vision Profile 5" for Dolby Vision without an HDR10 or HLG base layer, else None.
+    """ "Dolby Vision Profile 5" for Dolby Vision that declares no transfer curve, else None.
 
     Only an RPU-aware tone mapper gets its colours right: a GPU's (CUDA, OpenCL or hardware Vulkan). A CPU worker
     decodes every frame in software and, without hardware Vulkan, makes green and purple thumbnails. Dolby Vision with
-    an HDR10 or HLG base takes the HDR path, which a CPU handles correctly.
+    an HDR10 or HLG base takes the HDR path, which a CPU handles correctly. Dolby Vision on a video that declares an SDR
+    curve is SDR.
     """
     track = _video_track(media_info)
-    if track is not None and is_dv_no_backward_compat(track.hdr_format, track.transfer_characteristics):
+    if track is not None and track_dynamic_range(track) == "dv_profile5":
         return "Dolby Vision Profile 5"
     return None
 
@@ -94,9 +95,7 @@ def hdr_reason(media_info: Any) -> str | None:
     maps them in software: correct, a few times slower than SDR. Profile 5 is :func:`dolby_vision_reason`'s.
     """
     track = _video_track(media_info)
-    if track is None or is_dv_no_backward_compat(track.hdr_format, track.transfer_characteristics):
-        return None
-    if is_hdr_transfer(track.transfer_characteristics) or track.hdr_format not in (None, "", "None"):
+    if track is not None and track_dynamic_range(track) == "hdr":
         return "HDR"
     return None
 

@@ -350,7 +350,12 @@ def _filter_jobs_by_query(
         "version_rerun": "App update",
         "library_health": "Library Health",
     }
-    kind_labels = {"previews": "Video previews", "intro_credits": "Intro & Credits", "loudness": "Plex loudness"}
+    kind_labels = {
+        "previews": "Video previews",
+        "intro_credits": "Intro & Credits",
+        "loudness": "Plex loudness",
+        "voice": "Plex voice activity",
+    }
     matched = []
     for job in jobs:
         cfg = job.config or {}
@@ -384,7 +389,7 @@ def get_jobs() -> Any:
         per_page: Items per page (default 50, max 200).
         status: Optional active, running, pending, completed, failed, cancelled, paused, or chapter_warnings filter.
         q: Optional case-insensitive search of job, library, source and server labels.
-        kind: Optional previews, intro_credits, or loudness filter.
+        kind: Optional previews, intro_credits, loudness, or voice filter.
         server_id: Originating or selected/path-associated server, not publication success.
         library_server_id, library_id: An exact server/library pair; both are required.
         include_retry_attempts: Set to ``1`` to include per-attempt retry
@@ -617,7 +622,7 @@ def get_chain_attempts(chain_id: str) -> Any:
             return None
 
     # Retry eligibility is shared with the scheduler; a failed chapter attempt may be retryable.
-    from ...job_kinds import JOB_KIND_LOUDNESS
+    from ...job_kinds import JOB_KIND_LOUDNESS, JOB_KIND_VOICE
     from ...loudness.job import NOT_IN_LIBRARY, WAITING
     from ...processing.retry_queue import publisher_needs_retry, publisher_retry_count
 
@@ -644,11 +649,12 @@ def get_chain_attempts(chain_id: str) -> Any:
             counts = pub.get("counts") or {}
             if not isinstance(counts, dict):
                 continue
-            n = (
-                sum(counts.get(status, 0) for status in (WAITING, NOT_IN_LIBRARY))
-                if job_obj.kind == JOB_KIND_LOUDNESS
-                else publisher_retry_count(pub)
-            )
+            if job_obj.kind == JOB_KIND_LOUDNESS:
+                n = sum(counts.get(status, 0) for status in (WAITING, NOT_IN_LIBRARY))
+            elif job_obj.kind == JOB_KIND_VOICE:
+                n = sum(counts.get(status, 0) for status in ("voice_waiting", "voice_not_in_library"))
+            else:
+                n = publisher_retry_count(pub)
             if n > 0:
                 rows.append(
                     {
@@ -1838,7 +1844,7 @@ def get_job_file_results(job_id: str) -> Any:
     per_page = min(500, max(1, request.args.get("per_page", 100, type=int)))
 
     if request.args.get("view") == "requested":
-        from ...loudness.inputs import read_file_paths
+        from ...audio_jobs.inputs import read_file_paths
 
         try:
             paths = (job.config or {}).get("webhook_paths") or read_file_paths(job_manager.config_dir, job.config or {})
@@ -2119,6 +2125,7 @@ def _build_idle_workers_from_config():
                 entry = {
                     **idle_entry,
                     "worker_id": worker_id,
+                    "slot_number": index + 1,
                     "worker_type": policy["resource"].upper(),
                     "worker_name": f"{policy['name']} {index + 1}",
                     "group_id": policy["group_id"],
@@ -2166,6 +2173,7 @@ def _build_idle_workers_from_config():
             statuses.append(
                 {
                     "worker_id": worker_id,
+                    "slot_number": gpu_seq,
                     "worker_type": "GPU",
                     "worker_name": gpu_worker_label(gpu_seq, device_label),
                     **idle_entry,
@@ -2178,6 +2186,7 @@ def _build_idle_workers_from_config():
         statuses.append(
             {
                 "worker_id": worker_id,
+                "slot_number": cpu_seq,
                 "worker_type": "CPU",
                 "worker_name": cpu_worker_label(cpu_seq),
                 **idle_entry,

@@ -303,6 +303,7 @@ def test_group_refresh_preserves_worker_nodes_and_per_job_pause_occupancy(
     # Keep the API worker snapshot consistent with the occupancy and per-job pause.
     worker = {
         "worker_id": "CPU-1",
+        "slot_number": 1,
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_id": "cpu-night",
@@ -513,6 +514,7 @@ def test_worker_card_names_group_and_retiring_phase(authed_page: Page, app_url: 
     mock_dashboard_defaults(authed_page)
     worker = {
         "worker_id": "CPU-1",
+        "slot_number": 1,
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_name": "Overnight loudness",
@@ -732,6 +734,7 @@ def test_live_loudness_worker_shows_audio_activity_until_ffmpeg_reports_real_pro
     mock_dashboard_defaults(authed_page)
     worker = {
         "worker_id": "CPU-audio",
+        "slot_number": 1,
         "worker_type": "CPU",
         "worker_name": "CPU Worker 1",
         "group_name": "CPU loudness",
@@ -824,7 +827,7 @@ def test_gpu_row_loudness_chip_is_disabled_with_explanation(authed_page: Page, a
     expect(chip).to_be_disabled()
     expect(chip).to_have_attribute("aria-pressed", "false")
     info = authed_page.locator('[data-member="m-gpu"] .chipwrap .info-icon')
-    expect(info).to_have_attribute("data-bs-original-title", "Plex loudness runs on CPU workers only")
+    expect(info.first).to_have_attribute("data-bs-original-title", "Plex loudness runs on CPU workers only")
     # The CPU chip stays toggleable.
     authed_page.locator('[data-edit="cpu-night"]').click()
     cpu_chip = authed_page.locator('[data-member="m-cpu"] [data-kind="loudness"]')

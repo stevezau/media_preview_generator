@@ -28,6 +28,8 @@ that break them.
      raises `ValueError` without either rather than guessing a path.
    - Intro & Credits markers and chapter thumbnails go through a server's own publisher (`markers/publishers/`),
      never to a file under the media folder.
+   - Voice activity: rows of `blob_type` 8 / `media_part` in Plex's `blobs.db`, the mark in `media_parts.extra_data`,
+     and removal of `at:autoOffset*` from `media_stream_settings`, written only by `voice/plex_db.py`.
    - A new output location is a new rule here first. Ask the owner.
 
 2. **Build output paths in one place.** Each adapter's `compute_output_paths` (or its path helper) derives the

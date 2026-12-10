@@ -27,7 +27,7 @@ from typing import Any, Optional, cast
 
 from loguru import logger
 
-from ..job_kinds import JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, parse_job_kind
+from ..job_kinds import JOB_KIND_PREVIEWS, JOB_KIND_VOICE, LEDGER_KINDS, parse_job_kind
 from ..shutdown import is_shutting_down
 from ..sqlite_maintenance import ensure_incremental_autovacuum, reclaim_space
 from ..utils import redact_secrets
@@ -389,6 +389,8 @@ class WorkerStatus:
     """Status information for a single worker."""
 
     worker_id: int = 0
+    #: 1..N within the worker's group member; what the dashboard shows as #N.
+    slot_number: int = 0
     worker_type: str = "CPU"  # "GPU" or "CPU"
     worker_name: str = "CPU Worker"
     group_id: str | None = None
@@ -728,7 +730,7 @@ class JobStorage:
         """Read each job's creation time without loading its full config.
 
         ``created_at`` never changes after a job is created. The loudness job
-        (``loudness/job.py``) needs only these times to decide which missing
+        (``audio_jobs/deleted_sources.py``) needs only these times to decide which missing
         sources are confirmed deletions, so reading ``id, created_at`` straight
         from storage avoids deserialising every job's config. On a read error
         this returns ``{}`` so missing evidence never becomes a confirmed deletion.
@@ -1222,7 +1224,7 @@ class JobManager:
                 and not any((job.config or {}).get("file_paths_ref") == input_reference for job in self._jobs.values())
                 and not self._storage.references_file_input(input_reference)
             ):
-                from ..loudness.inputs import delete_file_paths
+                from ..audio_jobs.inputs import delete_file_paths
 
                 try:
                     delete_file_paths(self.config_dir, input_reference)
@@ -1499,8 +1501,8 @@ class JobManager:
             kind: Job kind — previews or intro_credits.
         """
         with self._lock:
-            if parse_job_kind(kind) == JOB_KIND_LOUDNESS:
-                from ..loudness.inputs import store_file_paths
+            if parse_job_kind(kind) in LEDGER_KINDS:
+                from ..audio_jobs.inputs import store_file_paths
 
                 config = store_file_paths(self.config_dir, config or {})
             job = Job(
@@ -1679,7 +1681,7 @@ class JobManager:
             job.error = None
             job.completed_at = None
             self._set_pause_reasons(job, job_pause_reasons(job))
-            if job.kind == JOB_KIND_LOUDNESS:
+            if job.kind in LEDGER_KINDS:
                 # Keep committed counters visible while the runner validates the
                 # saved files against current source bytes and native Plex data.
                 job.progress.current_files = []
@@ -1687,7 +1689,8 @@ class JobManager:
                 job.progress.workers = []
                 job.progress.speed = "0.0x"
                 if job.progress.processed_items:
-                    job.progress.current_item = "Saved loudness progress; native validation pending"
+                    name = "voice activity" if job.kind == JOB_KIND_VOICE else job.kind
+                    job.progress.current_item = f"Saved {name} progress; native validation pending"
             elif not (job.config or {}).get("parked_checkpoint"):
                 job.progress = JobProgress()
 

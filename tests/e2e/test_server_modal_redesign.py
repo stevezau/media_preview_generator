@@ -452,6 +452,7 @@ class TestEditPayloads:
                 "plex": {"db_write_confirmed_at": CONFIRMED_AT, "on_plex_redetect": "keep_plex"},
             },
             "loudness": {"enabled": True, "library_ids": None},
+            "voice": {"enabled": False, "library_ids": None},
         }
         assert captured["puts"] != []
 
@@ -481,6 +482,7 @@ class TestEditPayloads:
             "libraries": _expected_libraries(),
             "markers": {"enabled": True, "library_ids": None, "emby": {"on_emby_redetect": "keep_emby"}},
             "loudness": {},
+            "voice": {},
         }
 
     def test_jellyfin_edit_sends_the_complete_put_when_trickplay_moves_off_media_and_password_is_verified(
@@ -516,6 +518,7 @@ class TestEditPayloads:
             "output": {"save_with_media": False, "width": 320, "jellyfin_config_folder": "/jf-config"},
             "markers": {"enabled": False, "library_ids": None},
             "loudness": {},
+            "voice": {},
         }
 
     def test_delete_in_the_edit_modal_removes_the_server_when_confirmed(self, authed_page: Page, app_url: str) -> None:

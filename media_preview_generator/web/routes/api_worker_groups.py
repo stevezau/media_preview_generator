@@ -8,7 +8,7 @@ from typing import Any
 from flask import jsonify, request
 from loguru import logger
 
-from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
+from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 from ...jobs.node_members import (
     MEMBER_STATE_NODE_UNAVAILABLE,
     NodeHardware,
@@ -18,7 +18,6 @@ from ...jobs.node_members import (
 from ...worker_groups import (
     MAX_CPU_WORKERS,
     MAX_GPU_WORKERS,
-    MAX_MEMBERS,
     application_timezone,
     configured_group_totals,
     configured_node_totals,
@@ -274,12 +273,15 @@ def worker_group_payload(settings=None) -> dict:
             continue
         if (server.get("loudness") or {}).get("enabled"):
             enabled_kinds.add(JOB_KIND_LOUDNESS)
+        if (server.get("voice") or {}).get("enabled"):
+            enabled_kinds.add(JOB_KIND_VOICE)
         if (server.get("markers") or {}).get("enabled"):
             enabled_kinds.add(JOB_KIND_INTRO_CREDITS)
     labels = {
         JOB_KIND_PREVIEWS: "Video previews",
         JOB_KIND_INTRO_CREDITS: "Intro & Credits",
         JOB_KIND_LOUDNESS: "Plex loudness",
+        JOB_KIND_VOICE: "Plex voice activity",
     }
     for kind in sorted(enabled_kinds):
         if not future_job_capacity(settings, kind):
@@ -304,7 +306,7 @@ def worker_group_payload(settings=None) -> dict:
         "revision": revision,
         "timezone": timezone_name,
         "timezone_label": timezone_label,
-        "limits": {"cpu": MAX_CPU_WORKERS, "gpu": MAX_GPU_WORKERS, "members": MAX_MEMBERS},
+        "limits": {"cpu": MAX_CPU_WORKERS, "gpu": MAX_GPU_WORKERS},
         "hardware": hardware,
         "nodes": node_rows(),
         "capacity": {

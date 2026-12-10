@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 
 from loguru import logger
 
-from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS
+from ...job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_LOUDNESS, JOB_KIND_PREVIEWS, JOB_KIND_VOICE
 from ...jobs.orchestrator import SUCCESS_OUTCOME_KEYS, count_successes
 from ...jobs.parking import JobParked
 from ...processing.retry_queue import scaled_backoff_delay
@@ -714,6 +714,11 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
         start_loudness_job_async(job_id, config_overrides)
         return
+    if queued.kind == JOB_KIND_VOICE:
+        from ...voice.job import start_voice_job_async
+
+        start_voice_job_async(job_id, config_overrides)
+        return
     from ..webhooks import ensure_pending_webhook
 
     if ensure_pending_webhook(job_id):
@@ -1095,6 +1100,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         worker_eta = _format_eta(float(remaining_time))
                     status = WorkerStatus(
                         worker_id=worker_data["worker_id"],
+                        slot_number=worker_data.get("slot_number", 0),
                         worker_type=worker_data["worker_type"],
                         worker_name=worker_data["worker_name"],
                         status=worker_data["status"],

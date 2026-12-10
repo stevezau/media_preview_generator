@@ -107,7 +107,7 @@ def paced_get_json(
     *,
     limiter: SourceLimiter,
     session: requests.Session,
-    params: Mapping[str, object],
+    params: Mapping[str, Any],
     priority: int,
     cancel_check: Callable[[], bool] | None,
     headers: Mapping[str, str] | None = None,

@@ -105,7 +105,7 @@ def test_policy_allows_only_selected_job_kinds():
         {"count": 0},
         {"count": 65},
         {"job_types": []},
-        {"job_types": ["chapters"]},
+        {"job_types": [None]},
         {"enabled": "false"},
         {"availability": window([], "01:00", "02:00")},
         {"availability": window([0], "01:00", "01:00")},
@@ -350,11 +350,15 @@ def test_gpu_device_with_surrounding_whitespace_is_refused():
         validate_worker_groups([new_group(members=[member("g", "gpu", " cuda:0", 1, ["previews"])])])
 
 
+def test_a_group_holds_any_number_of_devices():
+    members = [member(str(n), "gpu", f"cuda:{n}", 1, ["previews"]) for n in range(20)]
+    assert len(validate_worker_groups([new_group(members=members)])[0]["members"]) == 20
+
+
 @pytest.mark.parametrize(
     ("members", "message"),
     [
         ([], "Off-hours: add at least one device"),
-        ([member(str(n), "gpu", f"cuda:{n}", 1, ["previews"]) for n in range(9)], "Off-hours: use at most 8 devices"),
         ([member("a"), member("a", "gpu", "cuda:0", 1, ["previews"])], "each device needs a unique valid ID"),
         ([member("bad id")], "each device needs a unique valid ID"),
         ([member(resource="tpu")], "choose CPU or GPU for each device"),
@@ -369,7 +373,7 @@ def test_gpu_device_with_surrounding_whitespace_is_refused():
         ([member(count=65)], "Off-hours (CPU): worker count must be between 1 and 64; remove the device to use zero"),
         ([member(count=True)], "worker count must be between 1 and 64"),
         ([member(job_types=[])], "Off-hours (CPU): select at least one supported job type"),
-        ([member(job_types=["chapters"])], "select at least one supported job type"),
+        ([member(job_types=[3])], "select at least one supported job type"),
         (
             [member("g", "gpu", "cuda:0", 1, ["previews", "loudness"])],
             "Off-hours (cuda:0): loudness analysis on Plex needs CPU workers",
@@ -381,6 +385,43 @@ def test_bad_member_shapes_are_refused_with_exact_messages(members, message):
     with pytest.raises(ValueError) as caught:
         validate_worker_groups([new_group(members=members)])
     assert message in str(caught.value)
+
+
+def test_every_cpu_only_kind_has_its_refusal_words():
+    from media_preview_generator.job_kinds import CPU_ONLY_KINDS
+    from media_preview_generator.worker_groups import _CPU_ONLY_WHY
+
+    assert set(_CPU_ONLY_WHY) == set(CPU_ONLY_KINDS)
+
+
+@pytest.mark.parametrize(
+    ("kind", "why"),
+    [("loudness", "loudness analysis on Plex"), ("voice", "voice activity on Plex")],
+)
+def test_a_gpu_device_with_a_cpu_only_kind_is_refused_with_that_kinds_words(kind, why):
+    with pytest.raises(ValueError) as caught:
+        validate_worker_groups([new_group(members=[member("g", "gpu", "cuda:0", 1, ["previews", kind])])])
+    assert str(caught.value) == f"Off-hours (cuda:0): {why} needs CPU workers"
+
+
+def test_job_types_a_newer_version_saved_are_ignored_so_a_rollback_still_loads():
+    groups = validate_worker_groups(
+        [
+            new_group(
+                members=[member("a", job_types=["loudness", "lyrics"]), member("b", "gpu", "cuda:0", 1, ["lyrics"])]
+            )
+        ]
+    )
+    a, b = groups[0]["members"]
+    assert a["job_types"] == ["loudness"]
+    assert b["job_types"] == []
+    assert not any(supports_job(policy, "lyrics") for policy in member_policies(groups))
+    assert [p["member_id"] for p in member_policies(groups) if supports_job(p, "loudness")] == ["a"]
+
+
+def test_an_edit_with_a_job_type_this_version_doesnt_know_is_refused():
+    with pytest.raises(ValueError, match="select at least one supported job type"):
+        validate_worker_groups([new_group(members=[member(job_types=["loudness", "previewz"])])], strict_job_types=True)
 
 
 def test_group_without_members_or_resource_is_refused():
@@ -503,7 +544,7 @@ def test_groups_from_legacy_emits_member_shape_with_m1():
         {"cpu_threads": 4, "gpu_config": [{"device": "cuda:0", "name": "RTX", "workers": 2, "enabled": False}]}
     )
     assert [g["id"] for g in groups][0] == "legacy-cpu"
-    assert groups[0]["members"] == [member("m1", "cpu", None, 4, ["previews", "intro_credits", "loudness"])]
+    assert groups[0]["members"] == [member("m1", "cpu", None, 4, ["previews", "intro_credits", "loudness", "voice"])]
     assert groups[1]["name"] == "RTX"
     assert groups[1]["enabled"] is False
     assert groups[1]["members"] == [member("m1", "gpu", "cuda:0", 2, ["previews", "intro_credits"])]

@@ -93,7 +93,7 @@ def test_requested_paths_api_pages_searches_and_requires_auth(app, selected, mon
 def test_jobs_page_reads_manifest_once_for_names_and_scope(selected):
     from unittest.mock import patch
 
-    from media_preview_generator.loudness import inputs
+    from media_preview_generator.audio_jobs import inputs
     from media_preview_generator.web.routes.api_jobs import _job_rows
 
     manager, entry, _paths, configs = selected

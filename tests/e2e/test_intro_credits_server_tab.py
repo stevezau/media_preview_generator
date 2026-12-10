@@ -991,8 +991,8 @@ class TestEmbyTab:
             "el => el.getAttribute('data-bs-original-title') || el.getAttribute('title')"
         )
         assert tooltip == (
-            "Emby has no credits end: Skip Credits always skips to the end of the file, past any scene after the "
-            "credits."
+            "Emby before 4.11.0.14 has no credits end: Skip Credits skips to the end of the file, past any scene after "
+            "the credits. On 4.11.0.14 or newer, the newest plugin sends the credits end too."
         )
         authed_page.locator("#markersInstallPluginBtn").click()
         expect(block).to_contain_text("Emby is restarting", timeout=5000)
@@ -1089,6 +1089,24 @@ class TestEmbyTab:
         expect(authed_page.locator("#markersStatusBlock")).to_contain_text("Update needed", timeout=5000)
         expect(authed_page.locator("#markersStatusBlock .markers-plugin-installed")).to_have_text("(installed 0.9.0.0)")
         expect(authed_page.locator("#markersInstallPluginBtn")).to_have_text("Update")
+
+    @pytest.mark.parametrize(
+        ("credits_end", "can_show_text", "has_info"),
+        [(True, "Intro · credits", False), (False, "Intro · credits start", True)],
+        ids=["credits-end", "start-only"],
+    )
+    def test_can_show_follows_the_plugins_credits_end(
+        self, authed_page: Page, app_url: str, credits_end: bool, can_show_text: str, has_info: bool
+    ) -> None:
+        server = _vendor_server("emby", "emby-1")
+        details = {"plugin_version": "1.1.0.0", "credits_end": credits_end}
+        _mock_server_page(
+            authed_page, server, _status(server, "ready", "Media Preview Bridge for Emby plugin", details)
+        )
+        _open_tab(authed_page, app_url, server)
+        can_show = authed_page.locator("#markersStatusBlock div.markers-kv-label:text-is('Can show') + div")
+        expect(can_show).to_have_text(can_show_text, timeout=5000)
+        expect(can_show.locator(".info-icon")).to_have_count(1 if has_info else 0)
 
     def test_ready_shows_the_version_without_a_warning(self, authed_page: Page, app_url: str) -> None:
         server = _vendor_server("emby", "emby-1")
@@ -1229,7 +1247,7 @@ class TestLibrariesTabIntroCreditsColumn:
         _wait_for_status(authed_page)
 
         expect(authed_page.locator("#editLibraryTable thead th")).to_have_text(
-            ["Library", "Previews", "Intro & Credits", "Loudness"]
+            ["Library", "Previews", "Intro & Credits", "Loudness", "Voice"]
         )
         expect(_previews_toggle(authed_page, "1")).to_be_visible()
         expect(_markers_column_header(authed_page)).to_be_hidden()

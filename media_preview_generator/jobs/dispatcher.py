@@ -2349,6 +2349,14 @@ class JobDispatcher:
             counter_key = (worker_node_id(w), w.worker_type)
             type_counters[counter_key] = type_counters.get(counter_key, 0) + 1
             worker_type_index[w.worker_id] = type_counters[counter_key]
+        # The number the dashboard shows. worker_id never resets, so a group removed and added again would read #7 #8.
+        # Type and node keep a pool without groups (every group_id None) numbered as its idle rows are.
+        member_counters: dict[tuple[str | None, str | None, str | None, str], int] = {}
+        slot_numbers: dict[int, int] = {}
+        for w in sorted(all_workers, key=lambda w: w.worker_id):
+            member_key = (w.group_id, w.member_id, worker_node_id(w), w.worker_type)
+            member_counters[member_key] = member_counters.get(member_key, 0) + 1
+            slot_numbers[w.worker_id] = member_counters[member_key]
 
         statuses = []
         for worker in all_workers:
@@ -2402,6 +2410,7 @@ class JobDispatcher:
             statuses.append(
                 {
                     "worker_id": worker.worker_id,
+                    "slot_number": slot_numbers[worker.worker_id],
                     "worker_type": worker.worker_type,
                     "group_id": group_id,
                     "member_id": member_id,

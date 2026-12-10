@@ -2,7 +2,7 @@
 
 A small container you run **next to Plex**. It lets Media Preview Generator write into the database of a Plex that
 runs on a different machine: Intro & Credits markers, chapter thumbnails (1.1.0 and newer), loudness measurements and
-Library Health's database counts (1.2.0 and newer).
+Library Health's database counts (1.2.0 and newer), and voice activity (1.3.0 and newer).
 
 The image and container are named `plex-marker-agent`. `AGENT_TOKEN` still works as the key.
 
@@ -17,7 +17,7 @@ Plex's database itself.
 Plex has no API for markers, so the app writes them straight into Plex's library database. SQLite's file locking only
 works between processes on one machine. Over NFS, SMB or a Docker Desktop share it isn't safe, and the app refuses
 ("Plex's database is on a network share... Plex stays read-only"). This node does the write on the Plex machine. It is
-the only supported way to write markers or loudness to a Plex on another machine.
+the only supported way to write markers, loudness or voice activity to a Plex on another machine.
 
 ## What you need
 
@@ -61,7 +61,7 @@ docker run -d --name plex-marker-agent --restart unless-stopped \
   -v plex-db-node-config:/config \
   -p 9494:9494 \
   --security-opt no-new-privileges:true --cap-drop ALL \
-  ghcr.io/stevezau/plex-marker-agent:1.2.3
+  ghcr.io/stevezau/plex-marker-agent:1.3.0
 ```
 
 ## Add it in the app
@@ -119,7 +119,7 @@ command in this container).
 
 ## What it touches
 
-It writes one file: `Plug-in Support/Databases/com.plexapp.plugins.library.db` inside the Plex config folder you mount.
+It writes two files inside the Plex config folder you mount: `Plug-in Support/Databases/com.plexapp.plugins.library.db`, and `com.plexapp.plugins.library.blobs.db` beside it (voice activity only).
 
 - Markers: the marker rows of one item at a time (`taggings` on Plex's marker tag, and `pv:intros` / `pv:credits`
   in that item's `media_parts.extra_data`).
@@ -128,6 +128,9 @@ It writes one file: `Plug-in Support/Databases/com.plexapp.plugins.library.db` i
 - Loudness: `ln:*` fields on audio streams' `media_streams.extra_data`, and an "analysed" mark in
   `metadata_items.extra_data`. It checks inside the write's transaction that the streams are still the ones the app
   measured.
+- Voice activity: it also opens `blobs.db` beside the library database. It writes the speech map of one audio file
+  there, sets the done mark in `media_parts.extra_data`, and removes Plex's cached subtitle shifts for that file. It
+  checks inside the write's transaction that the file is still the one the app analysed.
 - Library Health: fixed, read-only counting queries.
 
 It also reads `Preferences.xml` in that folder, for one string: Plex's machine identifier. The app compares it with the
@@ -248,6 +251,7 @@ into its Plex what was meant for that node's.
 | `POST /v1/item/exists` | Does this Plex still have that item? | `result.exists` |
 | `POST /v1/chapters/{check,read,register}` | Chapter thumbnails (capability `chapters_v1`, below). | `result.report` / `result.target` / `result.registered` |
 | `POST /v1/loudness/{file_checks,check,streams,snapshot,write,mark}` | Loudness (capability `loudness_v1`): the database's checks, a file's audio streams, an item's snapshot before analysis, one stream's write, the item's mark. Every one but `file_checks` carries the identity the app read from Plex (`machine_identifier`, `pms_version`), which must match `Preferences.xml` and be Plex 1.43.4 or newer. | `result.report` / `result.streams`, `result.in_plex` / `result.snapshot` / `result.written` / `result.marked` |
+| `POST /v1/voice/{file_checks,check,parts,blob_ids,write}` | Voice activity (capability `voice_v1`, node 1.3.0 or newer): the checks of both databases, a file's parts and audio tracks, which parts have a speech map, and one part's write (the map is sent as `blob_b64`, at most 1 MiB). Every one but `file_checks` carries the identity the app read from Plex. | `result.report` / `result.parts`, `result.in_plex` / `result.part_ids` / `result.written` |
 | `POST /v1/library-health/rows` | Library Health's fixed counting queries for the named sections (capability `library_health_v1`). | `result.rows` |
 
 Status codes: `200` a result, `400` a body the node can't read, `401` no key or the wrong key (and nothing else, so
@@ -262,7 +266,7 @@ sides, so they can't disagree about a field.
 ### Optional capabilities
 
 An answer's `agent.capabilities` lists what this build can do beyond markers: `chapters_v1`, `loudness_v1`,
-`library_health_v1`, `remove_own_markers`. The app checks for a capability (asking `/v1/ping` when it isn't sure) before it sends one of
+`library_health_v1`, `remove_own_markers`, `voice_v1`. The app checks for a capability (asking `/v1/ping` when it isn't sure) before it sends one of
 those requests, so an older node gets an "update the node" message from the app instead of a request it
 can't answer, and nothing is written.
 

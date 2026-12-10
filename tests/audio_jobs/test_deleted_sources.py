@@ -7,10 +7,10 @@ from unittest.mock import Mock
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
 from media_preview_generator.web.jobs import JobStatus
-
-from .conftest import Lifecycle
+from tests.loudness.conftest import Lifecycle, lifecycle  # noqa: F401 - fixture
 
 
 def start_sender(env, path):
@@ -42,7 +42,7 @@ def test_explicit_deleted_source_settles_existing_retry_without_analysis(lifecyc
     Path(path).unlink()
     parent = start_sender(lifecycle, path)
     (child,) = lifecycle.children(parent)
-    cfg = job._build_multi_server_registry().get_config("plex")
+    cfg = audio_runner._build_multi_server_registry().get_config("plex")
     cfg.path_mappings = [
         {"remote_prefix": "/plex", "local_prefix": str(lifecycle.media), "webhook_prefixes": ["/sender"]}
     ]
@@ -102,7 +102,7 @@ def test_deleted_skip_preserves_success_and_unknown_missing_failure_in_chain(lif
     assert child.config["file_paths"] == [missing]
     lifecycle.retry(child)
     assert parent.progress.outcome == {job.WRITTEN: 1, job.SOURCE_GONE: 1, job.FILE_NOT_FOUND: 1}
-    assert parent.error and "1 file(s) failed or missing" in parent.error
+    assert parent.error and "1 file(s) aren't on disk" in parent.error
     assert lifecycle.rows(parent)[deleted]["outcome"] == job.SOURCE_GONE
     assert lifecycle.analyses == [(written, 1)]
 
@@ -112,7 +112,7 @@ def test_deleted_skip_preserves_success_and_unknown_missing_failure_in_chain(lif
 def test_reimported_absent_path_keeps_retry_instead_of_using_stale_deletion(lifecycle, notice, mapped):
     path = lifecycle.add_file("reused-name.mkv")
     Path(path).unlink()
-    cfg = job._build_multi_server_registry().get_config("plex")
+    cfg = audio_runner._build_multi_server_registry().get_config("plex")
     cfg.path_mappings = [
         {"remote_prefix": "/plex", "local_prefix": str(lifecycle.media), "webhook_prefixes": ["/sender"]}
     ]
@@ -149,9 +149,9 @@ def test_unknown_deletion_order_cannot_retire_a_missing_source(lifecycle, timest
     old = deletion(lifecycle, [path])
     old.created_at = timestamp
     # JobManager sorts by created_at; direct helper probe isolates legacy invalid evidence.
-    from media_preview_generator.loudness.deleted_sources import confirmed_deleted_paths
+    from media_preview_generator.audio_jobs.deleted_sources import confirmed_deleted_paths
 
-    registry = job._build_multi_server_registry()
+    registry = audio_runner._build_multi_server_registry()
     assert confirmed_deleted_paths([old], registry, "plex", event_times={old.id: timestamp}) == frozenset()
 
 

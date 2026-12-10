@@ -29,6 +29,7 @@ def _schedule(schedule_id: str, name: str, hours: int) -> dict:
 def _worker(job_id: str | None = "abcd1234-0000-4000-8000-000000000001") -> dict:
     return {
         "worker_id": 1,
+        "slot_number": 1,
         "worker_type": "CPU",
         "worker_name": "CPU workers 1",
         "group_id": "cpu",

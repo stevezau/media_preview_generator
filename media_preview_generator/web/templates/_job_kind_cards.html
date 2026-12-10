@@ -22,5 +22,12 @@
             <span class="ov-tp">Loudness analysis, stored in Plex.</span>
             <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
         </div>
+        <div class="ov-tcard" data-type="voice">
+            <input class="ov-tcard-input" type="checkbox" name="{{ prefix }}Kind" id="{{ prefix }}KindVoice" value="voice" onchange="onJobKindChange(this, '{{ prefix }}')">
+            <span class="ov-tt"><span class="ov-ti" aria-hidden="true"><i class="bi bi-chat-quote"></i></span><label for="{{ prefix }}KindVoice">Plex voice activity</label>
+            <button type="button" class="info-icon" id="{{ prefix }}KindVoiceInfo" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Finds where people speak, using CPU workers, on Plex libraries with Voice activity turned on. Plex Pass users can then turn on Auto-Sync Subtitles." data-explain-title="Plex voice activity" data-explain-template="infoJobKindVoiceTpl" aria-label="Finds where people speak, using CPU workers, on Plex libraries with Voice activity turned on. Plex Pass users can then turn on Auto-Sync Subtitles."><i class="bi bi-info-circle" aria-hidden="true"></i></button></span>
+            <span class="ov-tp">Speech map for subtitle auto-sync, stored in Plex.</span>
+            <i class="bi bi-check-circle-fill ov-ok" aria-hidden="true"></i>
+        </div>
     </div>
 </section>

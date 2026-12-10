@@ -75,6 +75,10 @@ def _is_enabled(key: str) -> bool:
             from ..loudness.settings import loudness_enabled_anywhere
 
             return loudness_enabled_anywhere(_server_configs())
+        if key == "voice":
+            from ..voice.settings import voice_enabled_anywhere
+
+            return voice_enabled_anywhere(_server_configs())
     except Exception as exc:
         logger.warning("Couldn't tell whether {} is turned on: {}", key, exc)
     return False
@@ -87,10 +91,8 @@ def _count_older(key: str) -> int | None:
             from ..web.auth import get_config_dir
 
             return count_files_with_older_answers(os.path.join(get_config_dir(), "markers.db"))
-        if key == "loudness":
-            from ..loudness import measured
-
-            return measured.count_older(registry.current_version("loudness")[0])
+        if key in registry.RECORD_STORE_KEYS:
+            return registry.record_store(key).count_older(registry.current_version(key)[0])
     except Exception as exc:
         logger.warning("Couldn't count the older {} results: {}", key, exc)
     return None
@@ -123,6 +125,12 @@ def _line(key: str, label: str, count: int | None, since: datetime | None) -> st
         if count == 1:
             return "1 audio track was analysed by an earlier version of loudness analysis."
         return f"{count:,} audio tracks were analysed by an earlier version of loudness analysis."
+    if key == "voice":
+        if not count:
+            return ""
+        if count == 1:
+            return "1 file was analysed by an earlier version of voice activity."
+        return f"{count:,} files were analysed by an earlier version of voice activity."
     if since is None:
         return ""
     return f"{label} made before {_date(since)} use an earlier version."
@@ -143,7 +151,7 @@ def build_report(key: str) -> FeatureReport:
     feature = FEATURES[key]
     entry = state.read_state().get(key)
     enabled = _is_enabled(key)
-    counted = key in ("intro_credits", "loudness")
+    counted = key in ("intro_credits", "loudness", "voice")
     count = _count_older(key) if counted and enabled and entry is not None else None
     since = _parse_time(entry.since) if entry else None
     line = _line(key, feature.label, count, since) if entry else ""

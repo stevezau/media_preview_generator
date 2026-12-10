@@ -8,7 +8,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job
+from media_preview_generator.markers import job_runner as markers_runner
 from media_preview_generator.processing.retry_queue import scaled_backoff_delay
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library
@@ -46,6 +48,7 @@ def run(monkeypatch, tmp_path):
 
     def submit_items(**kwargs):
         seen["submitted"] = kwargs["items"]
+        kwargs["callbacks"]["progress_callback"](1, 1, "Analysing a.mkv")
         # The dispatcher reports each file through the job's callback, then finishes.
         for path, outcome in seen["outcomes"].items():
             callback["fn"](path, outcome, "", "CPU 1", servers=seen["publisher_rows"].get(path))
@@ -70,12 +73,12 @@ def run(monkeypatch, tmp_path):
         "_ensure_gpu_cache": lambda: [],
         "_build_selected_gpus": lambda *a, **kw: [],
         "get_or_create_dispatcher": lambda config, gpus: dispatcher,
-        "wait_for_retry_time": lambda *a: True,
+        "wait_for_retry_time": lambda *a, **kw: True,
         "wait_for_tracker": lambda *a, **kw: None,
         "set_file_result_callback": lambda fn, job_id: callback.__setitem__("fn", fn),
-        "create_loudness_job": create_retry,
     }.items():
-        monkeypatch.setattr(job, name, value)
+        monkeypatch.setattr(audio_runner, name, value)
+    monkeypatch.setattr(job, "create_loudness_job", create_retry)
     seen.update(jm=jm, gate=gate, dispatcher=dispatcher, settings=settings)
     return seen
 
@@ -87,13 +90,15 @@ def test_completes_releases_the_slot_and_retries_files_plex_hadnt_added(run):
     run["gate"].release.assert_called_once_with()
     (retry,) = run["retries"]
     assert retry["file_paths"] == ["/m/b.mkv"] and retry["retry_attempt"] == 1
+    # The job dialog says "Retried because Plex was still indexing" from this, not "files were missing on disk".
+    assert retry["retry_reason"] == {"unresolved": 0, "stale_paths": 0, "pending_by_server": {"Plex": 1}}
     assert retry["retry_delay_s"] == scaled_backoff_delay(1, 30)
 
 
 @pytest.mark.parametrize("bundled", [True, False])
 def test_job_selects_loudness_binary_without_changing_preview_config(run, monkeypatch, bundled):
     config = SimpleNamespace(ffmpeg_path="/usr/lib/jellyfin-ffmpeg/ffmpeg")
-    monkeypatch.setattr(job, "load_config", lambda: config)
+    monkeypatch.setattr(audio_runner, "load_config", lambda: config)
     original_isfile = job.analyze.os.path.isfile
     original_access = job.analyze.os.access
     monkeypatch.setattr(
@@ -121,6 +126,28 @@ def test_job_selects_loudness_binary_without_changing_preview_config(run, monkey
     submitted = run["dispatcher"].submit_items.call_args.kwargs
     assert submitted["config"] is config
     assert submitted["kind"] == job.JOB_KIND_LOUDNESS
+
+
+def test_a_voice_job_keeps_the_configured_ffmpeg_when_the_loudness_analyser_is_installed(run, monkeypatch):
+    """The loudness analyser has no 24-bit PCM output, so a voice job given it fails on every file."""
+    from media_preview_generator.voice import job as voice_job
+
+    config = SimpleNamespace(ffmpeg_path="/usr/lib/jellyfin-ffmpeg/ffmpeg")
+    monkeypatch.setattr(audio_runner, "load_config", lambda: config)
+    monkeypatch.setattr(job.analyze.os.path, "isfile", lambda path: path == job.analyze._BUNDLED_FFMPEG)
+    monkeypatch.setattr(job.analyze.os, "access", lambda path, mode: path == job.analyze._BUNDLED_FFMPEG)
+    contexts = []
+    original_context = voice_job.VoiceContext
+
+    def capture_context(**kwargs):
+        ctx = original_context(**kwargs)
+        contexts.append(ctx)
+        return ctx
+
+    monkeypatch.setattr(voice_job, "VoiceContext", capture_context)
+    voice_job.run_voice_job("j1")
+    assert [ctx.ffmpeg for ctx in contexts] == ["/usr/lib/jellyfin-ffmpeg/ffmpeg"]
+    assert run["dispatcher"].submit_items.call_args.kwargs["kind"] == voice_job.JOB_KIND_VOICE
 
 
 def test_loudness_callback_preserves_shared_preview_chapter_progress(run, tmp_path, monkeypatch):
@@ -239,11 +266,83 @@ def test_a_job_cancelled_waiting_for_its_slot_holds_none(run):
     run["gate"].release.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("head_total", "head_config", "head_gets_counts"),
+    [(130336, {}, False), (0, {}, True), (5, {"file_counts_from_retry": True}, True)],
+    ids=["library job keeps its total", "no counts of its own", "second retry replaces the first retry's counts"],
+)
+def test_a_retry_fills_the_whole_jobs_file_counts_only_when_it_has_none(run, head_total, head_config, head_gets_counts):
+    """A library job keeps its own total; a job whose files all waited for a retry shows each retry's counts."""
+    attempt = run["jm"].get_job.return_value
+    attempt.config.update(parent_job_id="head", retry_attempt=1)
+    head_job = MagicMock(status=JobStatus.RUNNING)
+    head_job.progress.total_items = head_total
+    head_job.config = dict(head_config)
+    run["jm"].get_job.side_effect = lambda job_id: head_job if job_id == "head" else attempt
+
+    job.run_loudness_job("j1")
+
+    head = [c.kwargs for c in run["jm"].update_progress.call_args_list if c.args and c.args[0] == "head"]
+    counted = [kwargs for kwargs in head if "total_items" in kwargs]
+    assert "Analysing a.mkv" in [kwargs.get("current_item") for kwargs in head]
+    marked = [c.args for c in run["jm"].merge_job_config.call_args_list]
+    assert marked == ([("head", {"file_counts_from_retry": True})] if head_total == 0 else [])
+    if head_gets_counts:
+        assert counted[-1] == {
+            "percent": 100.0,
+            "processed_items": 1,
+            "total_items": 1,
+            "current_item": "Analysing a.mkv",
+        }
+    else:
+        assert counted == []
+
+
+@pytest.mark.parametrize(
+    ("head_total", "head_config", "head_kept"),
+    [(130336, {}, True), (0, {}, False), (5, {"file_counts_from_retry": True}, False)],
+    ids=["library job keeps its total", "no counts of its own", "second retry replaces the first retry's counts"],
+)
+def test_a_retry_wait_leaves_a_head_that_kept_its_counts_alone(run, monkeypatch, head_total, head_config, head_kept):
+    """The countdown shows on the whole job, but must not zero the counts the whole job counted itself."""
+    jm = run["jm"]
+    attempt = jm.get_job.return_value
+    attempt.config.update(parent_job_id="head", retry_attempt=1, retry_not_before="2099-01-01T00:00:00+00:00")
+    head_job = MagicMock(status=JobStatus.RUNNING)
+    head_job.progress.total_items = head_total
+    head_job.config = dict(head_config)
+    jm.get_job.side_effect = lambda job_id: head_job if job_id == "head" else attempt
+    monkeypatch.setattr(audio_runner, "wait_for_retry_time", markers_runner.wait_for_retry_time)
+    monkeypatch.setattr(markers_runner, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(markers_runner, "get_job_gate", lambda: MagicMock())
+    monkeypatch.setattr(markers_runner, "get_settings_manager", lambda: SimpleNamespace(processing_paused=False))
+    monkeypatch.setattr(markers_runner, "_is_force_fire_now_set", lambda *_: True)
+
+    job.run_loudness_job("j1")
+
+    head = [c.kwargs for c in jm.update_progress.call_args_list if c.args and c.args[0] == "head"]
+    analysing = [kwargs.get("current_item") for kwargs in head].index("Analysing a.mkv")
+    waiting = [kwargs for kwargs in head[:analysing] if "retry_eta" in kwargs]
+    assert waiting[0]["retry_eta"] == "2099-01-01T00:00:00+00:00"
+    counted = [kwargs for kwargs in head[:analysing] if {"percent", "processed_items", "total_items"} & kwargs.keys()]
+    if head_kept:
+        assert counted == []
+    else:
+        assert counted[0] == {"percent": 0, "processed_items": 0, "total_items": 0, **waiting[0]}
+        assert head[analysing] == {
+            "percent": 100.0,
+            "processed_items": 1,
+            "total_items": 1,
+            "current_item": "Analysing a.mkv",
+        }
+
+
 def test_a_senders_missing_and_waiting_files_are_retried_and_dont_fail_the_job(run):
     run["outcomes"] = {"/m/a.mkv": job.FILE_NOT_FOUND, "/m/b.mkv": job.WAITING}
     job.run_loudness_job("j1")
     (retry,) = run["retries"]
     assert retry["file_paths"] == ["/m/a.mkv", "/m/b.mkv"]
+    assert retry["retry_reason"] == {"unresolved": 0, "stale_paths": 1, "pending_by_server": {"Plex": 1}}
     assert run["jm"].upsert_retry_chain_job.call_args.kwargs["outcome"] == "scheduled"
     assert run["jm"].upsert_retry_chain_job.call_args.kwargs["originating_job_id"] == "j1"
 
@@ -253,7 +352,15 @@ def test_a_manual_jobs_missing_file_is_not_retried(run):
     run["outcomes"] = {"/m/a.mkv": job.FILE_NOT_FOUND}
     job.run_loudness_job("j1")
     assert run["retries"] == []
-    assert "failed or missing" in run["jm"].complete_job.call_args.kwargs["error"]
+    assert run["jm"].complete_job.call_args.kwargs["error"] == "1 file(s) aren't on disk. Check the Files panel."
+
+
+def test_failed_and_missing_files_are_counted_apart(run):
+    run["jm"].get_job.return_value.config["source"] = "manual"
+    run["outcomes"] = {"/m/a.mkv": job.FILE_NOT_FOUND, "/m/b.mkv": job.FAILED}
+    job.run_loudness_job("j1")
+    error = run["jm"].fail_job.call_args or run["jm"].complete_job.call_args
+    assert "1 file(s) failed. Check the Files panel. 1 file(s) aren't on disk. Check the Files panel." in str(error)
 
 
 def test_a_revived_job_rechecks_files_finished_before_the_restart(run):
@@ -274,7 +381,7 @@ def test_a_job_gone_before_it_starts_does_nothing(run):
 
 
 def test_a_job_started_while_processing_is_paused_stays_pending(run, monkeypatch):
-    monkeypatch.setattr(job, "get_settings_manager", lambda: MagicMock(processing_paused=True))
+    monkeypatch.setattr(audio_runner, "get_settings_manager", lambda: MagicMock(processing_paused=True))
     job.run_loudness_job("j1")
     run["jm"].start_job.assert_not_called()
     run["gate"].acquire.assert_not_called()
@@ -283,8 +390,8 @@ def test_a_job_started_while_processing_is_paused_stays_pending(run, monkeypatch
 @pytest.mark.parametrize("wait", ["wait_for_retry_time", "hold_pause_from_before_restart"])
 def test_a_job_cancelled_while_it_waits_to_start_holds_no_slot(run, monkeypatch, wait):
     run["jm"].get_job.return_value.paused = True
-    monkeypatch.setattr(job, "hold_pause_from_before_restart", lambda *a: True)
-    monkeypatch.setattr(job, wait, lambda *a: False)
+    monkeypatch.setattr(audio_runner, "hold_pause_from_before_restart", lambda *a: True)
+    monkeypatch.setattr(audio_runner, wait, lambda *a, **kw: False)
     job.run_loudness_job("j1")
     run["jm"].cancel_job.assert_called_once_with("j1")
     run["gate"].acquire.assert_not_called()
@@ -300,7 +407,7 @@ def test_waiting_for_a_slot_and_listing_files_show_on_the_job(run, monkeypatch):
         return [ProcessableItem(canonical_path="/m/a.mkv", server_id="", title="a")], [], {}
 
     run["gate"].acquire.side_effect = acquire
-    monkeypatch.setattr(job, "build_items", build_items)
+    monkeypatch.setattr(audio_runner, "build_items", build_items)
     run["outcomes"] = {"/m/a.mkv": job.WRITTEN}
     job.run_loudness_job("j1")
     messages = [c.kwargs.get("current_item") for c in run["jm"].update_progress.call_args_list]
@@ -309,7 +416,7 @@ def test_waiting_for_a_slot_and_listing_files_show_on_the_job(run, monkeypatch):
 
 
 def test_a_missing_server_configuration_fails_the_job(run, monkeypatch):
-    monkeypatch.setattr(job, "_build_multi_server_registry", lambda: None)
+    monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: None)
     job.run_loudness_job("j1")
     assert "media servers configuration" in run["jm"].complete_job.call_args.kwargs["error"]
     run["gate"].release.assert_called_once()
@@ -323,7 +430,7 @@ def test_a_job_cancelled_while_listing_its_files_submits_nothing(run):
 
 
 def test_a_job_with_no_files_completes_with_a_warning(run, monkeypatch):
-    monkeypatch.setattr(job, "build_items", lambda cfg, **kw: ([], ["Skipped Barn TV"], {}))
+    monkeypatch.setattr(audio_runner, "build_items", lambda cfg, **kw: ([], ["Skipped Barn TV"], {}))
     job.run_loudness_job("j1")
     assert run["jm"].complete_job.call_args.kwargs["warning"] == "No files to check. Skipped Barn TV"
 
@@ -346,7 +453,7 @@ def test_an_error_fails_the_job_stops_its_files_and_still_cleans_up(run):
 
 
 def test_an_error_marking_the_job_failed_is_only_logged(run, monkeypatch):
-    monkeypatch.setattr(job, "build_items", MagicMock(side_effect=RuntimeError("boom")))
+    monkeypatch.setattr(audio_runner, "build_items", MagicMock(side_effect=RuntimeError("boom")))
     run["jm"].complete_job.side_effect = RuntimeError("store gone")
     job.run_loudness_job("j1")  # doesn't raise
     run["gate"].release.assert_called_once()
@@ -358,15 +465,15 @@ def test_an_error_marking_the_job_failed_is_only_logged(run, monkeypatch):
 def test_start_merges_changed_overrides_runs_once_and_skips_a_job_in_flight(monkeypatch):
     jm = MagicMock()
     jm.get_job.return_value = Job(id="j1", config={"priority_hint": 1}, kind="loudness")
-    monkeypatch.setattr(job, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     started = threading.Event()
     monkeypatch.setattr(job, "run_loudness_job", lambda job_id: started.set())
-    job._inflight_jobs.add("busy")
+    audio_runner._inflight_jobs.add("busy")
     try:
         job.start_loudness_job_async("busy")
         assert not started.wait(0.2)
     finally:
-        job._inflight_jobs.discard("busy")
+        audio_runner._inflight_jobs.discard("busy")
     job.start_loudness_job_async("j1", {"priority_hint": 1, "server_id": "plex1"})
     jm.merge_job_config.assert_called_once_with("j1", {"server_id": "plex1"})
     assert started.wait(2)
@@ -374,7 +481,7 @@ def test_start_merges_changed_overrides_runs_once_and_skips_a_job_in_flight(monk
 
 def test_create_stores_a_retrys_due_time_and_pin(monkeypatch):
     jm = MagicMock()
-    monkeypatch.setattr(job, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda job_id: None)
     job.create_loudness_job(
         library_name="Retry", priority=3, source="sonarr", file_paths=["/m/a.mkv"], server_id="plex1",
@@ -387,7 +494,7 @@ def test_create_stores_a_retrys_due_time_and_pin(monkeypatch):
 def test_a_jobs_processing_order_reaches_its_file_listing(run, monkeypatch):
     run["jm"].get_job.return_value.config = {"source": "manual", "libraries": [], "sort_by": "random"}
     seen = {}
-    monkeypatch.setattr(job, "build_items", lambda cfg, **kw: seen.update(kw) or ([], [], {}))
+    monkeypatch.setattr(audio_runner, "build_items", lambda cfg, **kw: seen.update(kw) or ([], [], {}))
     job.run_loudness_job("j1")
     assert seen["sort_by"] == "random"
 
@@ -395,7 +502,7 @@ def test_a_jobs_processing_order_reaches_its_file_listing(run, monkeypatch):
 @pytest.mark.parametrize(("sort_by", "stored"), [("random", "random"), ("newest", "newest"), (None, None)])
 def test_create_stores_the_processing_order_only_when_one_is_picked(monkeypatch, sort_by, stored):
     jm = MagicMock()
-    monkeypatch.setattr(job, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda job_id: None)
     job.create_loudness_job(library_name="TV", priority=3, source="manual", sort_by=sort_by)
     assert jm.create_job.call_args.kwargs["config"].get("sort_by") == stored
@@ -403,7 +510,7 @@ def test_create_stores_the_processing_order_only_when_one_is_picked(monkeypatch,
 
 def test_create_stores_scan_filters_and_the_schedule_that_made_it(monkeypatch):
     jm = MagicMock()
-    monkeypatch.setattr(job, "get_job_manager", lambda: jm)
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: jm)
     monkeypatch.setattr(job, "start_loudness_job_async", lambda job_id: None)
     job.create_loudness_job(
         library_name="Scheduled", priority=3, source="schedule", parent_schedule_id="sched-1",
@@ -693,6 +800,7 @@ def test_failed_file_keeps_pending_publisher_retries_scoped_and_bounded(run, pin
             "retry_delay_s": scaled_backoff_delay(attempt + 1, 30),
             "parent_job_id": "j1",
             "max_retries": 3,
+            "retry_reason": {"unresolved": 0, "stale_paths": 0, "pending_by_server": {"Plex": 1}},
         }
 
 
