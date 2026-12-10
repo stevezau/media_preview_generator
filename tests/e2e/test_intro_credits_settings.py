@@ -823,8 +823,9 @@ class TestIntroCreditsSettings:
         _open_settings(authed_page, app_url, _default_markers(), usage={"error": "boom"}, usage_status=500)
         expect(authed_page.locator("#markersTheIntroDbUsage")).to_have_text("—", timeout=5000)
 
+    @pytest.mark.parametrize("resets_at", ["2026-12-11T14:32:00+00:00", None])
     def test_usage_line_shows_daily_limit_reached_when_low_priority_is_exhausted(
-        self, authed_page: Page, app_url: str
+        self, authed_page: Page, app_url: str, resets_at: str | None
     ) -> None:
         _open_settings(
             authed_page,
@@ -838,13 +839,25 @@ class TestIntroCreditsSettings:
                     "remaining": 0,
                     "has_key": False,
                     "low_priority_exhausted": True,
-                    "resets_at": "00:00 UTC",
+                    "resets_at": resets_at,
                 }
             },
         )
-        expect(authed_page.locator("#markersTheIntroDbUsage")).to_have_text(
-            "Daily limit reached. Lookups resume at 00:00 UTC", timeout=5000
-        )
+        line = authed_page.locator("#markersTheIntroDbUsage")
+        if resets_at:
+            expect(line).to_contain_text("Daily limit reached. Lookups resume at ", timeout=5000)
+        else:
+            expect(line).to_have_text(
+                "Daily limit reached. Lookups resume when TheIntroDB resets its daily limit.", timeout=5000
+            )
+
+    def test_the_share_hint_lists_what_is_sent(self, authed_page: Page, app_url: str) -> None:
+        _open_settings(authed_page, app_url, _default_markers())
+        hint = authed_page.locator("#markersShareHint")
+        expect(hint).to_contain_text("Sends the title's id, the times and the file's length.", timeout=5000)
+        expect(hint).to_contain_text("the season and episode numbers and episode order your server uses")
+        expect(hint).to_contain_text("the episode's TheTVDB id")
+        expect(hint).to_contain_text("It never sends file paths, file names or server names.")
 
     def test_keyboard_move_down_with_enter(self, authed_page: Page, app_url: str) -> None:
         captured = _open_settings(authed_page, app_url, _default_markers())

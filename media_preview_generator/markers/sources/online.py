@@ -12,7 +12,7 @@ from typing import Any, cast
 import requests
 from loguru import logger
 
-from ..models import Candidate
+from ..models import Candidate, MarkerType
 from .ratelimit import Acquire, SourceLimiter
 
 REQUEST_TIMEOUT_S = 15
@@ -34,6 +34,10 @@ class LookupResult:
     status: str
     candidates: tuple[Candidate, ...] = ()
     detail: str = ""
+    # Types whose array held any row at all (a "no segment" 0/0 row too), as opposed to ``candidates``, the usable ones.
+    present: frozenset[MarkerType] = frozenset()
+    # The ``code`` of a JSON 404 (``episode_not_found``, ``media_not_found``, ...), empty when it had none.
+    code: str = ""
 
 
 def http_session() -> requests.Session:
@@ -247,7 +251,8 @@ def paced_get_json(
     if resp.status_code == 404:
         # The APIs answer "not found" with a JSON object; an HTML page is a proxy or a moved endpoint, not an answer.
         if isinstance(body, dict):
-            return LookupResult("no_data")
+            code = body.get("code")
+            return LookupResult("no_data", code=code if isinstance(code, str) else "")
         return LookupResult("unavailable", detail=f"{label} HTTP 404")
     if body is _INVALID_JSON:
         return LookupResult("unavailable", detail=f"{label} returned invalid JSON")
@@ -256,6 +261,8 @@ def paced_get_json(
     return body
 
 
-def result_from(candidates: list[Candidate]) -> LookupResult:
-    """``ok`` with the candidates, or ``no_data`` when the answer held nothing usable."""
-    return LookupResult("ok", tuple(candidates)) if candidates else LookupResult("no_data")
+def result_from(candidates: list[Candidate], present: frozenset[MarkerType] = frozenset()) -> LookupResult:
+    """``ok`` with the candidates, or ``no_data`` when the answer held nothing usable; ``present`` rides on both."""
+    if candidates:
+        return LookupResult("ok", tuple(candidates), present=present)
+    return LookupResult("no_data", present=present)

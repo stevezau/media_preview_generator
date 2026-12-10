@@ -57,7 +57,6 @@ from .external_ids import ids_from_path, is_season_folder
 from .models import SERVER_SOURCES, STALE_SERVER_MARKERS_DETAIL, Marker, MarkerType, Source
 from .outcomes import NOT_IN_LIBRARY, PLEX_PASS_UNKNOWN, FileOutcome, ServerStatus, is_kept_own
 from .sources.online import is_budget_exhausted
-from .sources.ratelimit import RESET_TIME_LABEL
 from .store import EvidenceRow
 
 # The names the job summary's "Decided by" counts use (web/static/js/app.js MARKER_SOURCE_NAMES), and how a decision
@@ -790,7 +789,7 @@ def server_result_line(result: ServerResult) -> str:
 
 def _skip_reason(label: str, detail: str) -> str:
     if is_budget_exhausted(detail):
-        return f"daily limit reached, resets {RESET_TIME_LABEL}"
+        return "daily limit reached"
     return detail.removeprefix(f"{label} ")
 
 

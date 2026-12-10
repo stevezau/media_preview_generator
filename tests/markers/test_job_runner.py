@@ -3001,7 +3001,7 @@ class TestBudgetExhaustedCompletionWarning:
 
     _TIDB_WARNING = (
         "TheIntroDB's daily lookup limit was reached: 39 files were checked without it. "
-        "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that (or add a "
+        "Run Find markers again manually or with a schedule after it resets at 2026-12-11 14:32 UTC (or add a "
         "TheIntroDB API key for a higher limit)."
     )
 

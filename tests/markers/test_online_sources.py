@@ -5,10 +5,18 @@ import requests
 
 from media_preview_generator.markers.models import Candidate, MarkerType, MediaIds, Source
 from media_preview_generator.markers.sources import online
+from media_preview_generator.markers.sources import theintrodb as theintrodb_mod
 from media_preview_generator.markers.sources.introdb import IntroDbClient
 from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter
 from media_preview_generator.markers.sources.skipdb import SkipDbClient
-from media_preview_generator.markers.sources.theintrodb import API_ROOT, BASE_URL, TheIntroDbClient, id_param
+from media_preview_generator.markers.sources.theintrodb import (
+    API_ROOT,
+    BASE_URL,
+    TheIntroDbClient,
+    id_param,
+    is_forbidden,
+    series_key,
+)
 
 T = MarkerType
 RM_S01E01 = MediaIds("episode", tmdb="60625", imdb="tt2861424", tvdb="275274", season=1, episode=1)
@@ -61,7 +69,7 @@ class TestTheIntroDb:
         result = TheIntroDbClient("", limiter=lim, session=session).lookup(RM_S01E01, duration_ms=1_321_472, priority=2)
         args, kwargs = session.get.call_args
         assert args[0] == "https://api.theintrodb.org/v4/media"
-        assert kwargs["params"] == {"tmdb_id": "60625", "season": 1, "episode": 1, "duration_ms": 1_321_472}
+        assert kwargs["params"] == {"tvdb_id": "275274", "season": 1, "episode": 1, "duration_ms": 1_321_472}
         assert "Authorization" not in kwargs["headers"] and kwargs["timeout"] == 15
         lim.acquire.assert_called_once()
         assert lim.acquire.call_args.kwargs["priority"] == 2
@@ -123,6 +131,7 @@ class TestTheIntroDb:
             (MediaIds("episode", tvdb="275274", season=1, episode=1), {"tvdb_id": "275274"}),
             (MediaIds("episode", imdb="tt2861424", season=1, episode=1), {"imdb_id": "tt2861424"}),
             (MediaIds("episode", imdb="tt2861424", tvdb="275274", season=1, episode=1), {"tvdb_id": "275274"}),
+            (MediaIds("episode", tmdb="60625", imdb="tt2861424", season=1, episode=1), {"tmdb_id": "60625"}),
             (TOY_STORY, {"tmdb_id": "862"}),
             (MediaIds("movie", imdb="tt0114709"), {"imdb_id": "tt0114709"}),
         ],
@@ -323,7 +332,7 @@ class TestTheIntroDb:
         result = TheIntroDbClient(limiter=_limiter(), session=_session(_resp(200, body))).lookup(
             RM_S01E01, duration_ms=1_321_000, priority=2
         )
-        assert result == online.LookupResult("no_data")
+        assert (result.status, result.candidates) == ("no_data", ())
 
     def test_non_list_segment_collection_is_ignored(self):
         body = {
@@ -374,7 +383,7 @@ class TestTheIntroDb:
     def test_tvdb_echo_is_not_compared_when_queried_by_another_id(self):
         body = {**TIDB_EP, "tvdb_id": 121361, "intro": [{"start_ms": 0, "end_ms": 30000}]}
         result = TheIntroDbClient(limiter=_limiter(), session=_session(_resp(200, body))).lookup(
-            RM_S01E01, duration_ms=1_321_000, priority=2
+            MediaIds("episode", tmdb="60625", season=1, episode=1), duration_ms=1_321_000, priority=2
         )
         assert result.status == "ok"
 
@@ -404,6 +413,189 @@ class TestTheIntroDb:
             ids, duration_ms=1_321_000, priority=2
         )
         assert result == online.LookupResult("unavailable", detail="TheIntroDB returned an unexpected response")
+
+    def test_an_episode_asks_by_tvdb_before_tmdb(self):
+        session = MagicMock()
+        session.get.return_value = _resp(404, {"error": "x"})
+        TheIntroDbClient(limiter=_limiter(), session=session).lookup(RM_S01E01, duration_ms=1000, priority=2)
+        params = session.get.call_args.kwargs["params"]
+        assert (params["tvdb_id"], "tmdb_id" in params, "imdb_id" in params) == ("275274", False, False)
+
+    def test_a_movie_asks_by_tmdb_then_imdb_never_tvdb(self):
+        assert id_param(MediaIds("movie", tmdb="862", imdb="tt0114709", tvdb="9")) == ("tmdb_id", "862")
+        assert id_param(MediaIds("movie", imdb="tt0114709", tvdb="9")) == ("imdb_id", "tt0114709")
+        assert id_param(MediaIds("movie", tvdb="9")) is None
+
+    def test_series_key_prefers_tvdb(self):
+        assert series_key(RM_S01E01) == "tvdb:275274"
+        assert series_key(MediaIds("episode", tmdb="60625", imdb="tt2861424", season=1, episode=1)) == "tmdb:60625"
+        assert series_key(MediaIds("episode", imdb="tt2861424", season=1, episode=1)) == "imdb:tt2861424"
+        assert series_key(TOY_STORY) is None
+
+    @pytest.mark.parametrize(("imdb", "sent"), [("tt1234567", True), ("tt12345678", True), ("tt123456789", False)])
+    def test_a_nine_digit_imdb_id_is_not_sent(self, imdb, sent):
+        assert (id_param(MediaIds("movie", imdb=imdb)) is not None) is sent
+
+    def test_present_types_include_zero_zero_null_null_and_backwards_rows(self):
+        body = {
+            **TIDB_EP,
+            "intro": [{"start_ms": 0, "end_ms": 0}],
+            "recap": [{"start_ms": None, "end_ms": None}],
+            "credits": [{"start_ms": 900_000, "end_ms": 800_000}],
+            "preview": [],
+        }
+        result = TheIntroDbClient(limiter=_limiter(), session=_session(_resp(200, body))).lookup(
+            RM_S01E01, duration_ms=1_321_000, priority=2
+        )
+        assert result.status == "no_data"
+        assert result.candidates == ()
+        assert result.present == frozenset({T.INTRO, T.RECAP, T.CREDITS})
+
+    def test_zero_zero_rows_are_not_candidates_and_still_count_as_present(self):
+        body = {**TIDB_EP, "intro": [{"start_ms": 0, "end_ms": 0}, {"start_ms": 1000, "end_ms": 30_000}]}
+        result = TheIntroDbClient(limiter=_limiter(), session=_session(_resp(200, body))).lookup(
+            RM_S01E01, duration_ms=1_321_000, priority=2
+        )
+        assert result.candidates == (Candidate(T.INTRO, 1000, 30_000, Source.THEINTRODB),)
+        assert result.present == frozenset({T.INTRO})
+
+    @pytest.mark.parametrize("key", ["credits", "preview"])
+    def test_credits_and_preview_starting_at_zero_are_no_segment(self, key):
+        body = {**TIDB_EP, key: [{"start_ms": 0, "end_ms": None}]}
+        result = TheIntroDbClient(limiter=_limiter(), session=_session(_resp(200, body))).lookup(
+            RM_S01E01, duration_ms=1_321_000, priority=2
+        )
+        assert result.candidates == ()
+        assert result.present == frozenset({MarkerType(key)})
+
+    def test_an_intro_starting_at_zero_is_still_a_segment(self):
+        body = {**TIDB_EP, "intro": [{"start_ms": 0, "end_ms": 30_000}]}
+        result = TheIntroDbClient(limiter=_limiter(), session=_session(_resp(200, body))).lookup(
+            RM_S01E01, duration_ms=1_321_000, priority=2
+        )
+        assert result.candidates == (Candidate(T.INTRO, 0, 30_000, Source.THEINTRODB),)
+
+    def test_an_episode_list_answer_is_no_data(self):
+        body = {"tvdb_id": 275274, "type": "tv", "episodes": [{"season": 1, "episode": 1, "submission_count": 2}]}
+        result = TheIntroDbClient(limiter=_limiter(), session=_session(_resp(200, body))).lookup(
+            RM_S01E01, duration_ms=1_321_000, priority=2
+        )
+        assert result == online.LookupResult("no_data")
+
+    def test_an_episode_list_answer_for_another_series_is_not_used(self):
+        body = {"tvdb_id": 1, "type": "tv", "episodes": []}
+        result = TheIntroDbClient(limiter=_limiter(), session=_session(_resp(200, body))).lookup(
+            RM_S01E01, duration_ms=1_321_000, priority=2
+        )
+        assert result.status == "unavailable"
+
+    @pytest.mark.parametrize(
+        ("ids", "expect_mapping"),
+        [
+            (RM_S01E01, True),
+            (MediaIds("episode", tmdb="60625", season=1, episode=1), False),
+            (TOY_STORY, False),
+        ],
+        ids=["tvdb", "tmdb", "movie"],
+    )
+    def test_mapping_goes_only_with_a_tvdb_addressed_episode(self, ids, expect_mapping):
+        session = MagicMock()
+        session.get.return_value = _resp(404, {"error": "x"})
+        TheIntroDbClient(limiter=_limiter(), session=session).lookup(ids, duration_ms=1000, priority=2, mapping="dvd")
+        params = session.get.call_args.kwargs["params"]
+        assert params.get("mapping") == ("dvd" if expect_mapping else None)
+
+    def _own(self, rows):
+        calls = []
+
+        def own_sent(tvdb, season, episode):
+            calls.append((tvdb, season, episode))
+            return rows
+
+        return own_sent, calls
+
+    def _run(self, body, rows, ids=RM_S01E01):
+        own_sent, calls = self._own(rows)
+        session = _session(_resp(200, body))
+        client = TheIntroDbClient("k", limiter=_limiter(), session=session, own_sent=own_sent)
+        result = client.lookup(ids, duration_ms=1_321_000, priority=2)
+        return result, calls, session
+
+    @pytest.mark.parametrize(
+        ("key", "mtype", "row", "sent"),
+        [
+            ("intro", T.INTRO, {"start_ms": 1000, "end_ms": 30_000}, (T.INTRO, 1500, 30_500)),
+            ("credits", T.CREDITS, {"start_ms": 900_000, "end_ms": None}, (T.CREDITS, 900_500, None)),
+        ],
+    )
+    def test_own_single_submission_is_dropped(self, key, mtype, row, sent):
+        body = {**TIDB_EP, key: [{**row, "confidence": 0.9, "submission_count": 1}]}
+        result, calls, session = self._run(body, [sent])
+        assert result.candidates == ()
+        assert result.present == frozenset({mtype})
+        assert calls == [("275274", 1, 1)]
+        assert session.get.call_args.kwargs["params"]["details"] == "true"
+
+    def test_a_row_with_two_submissions_is_kept(self):
+        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000, "submission_count": 2}]}
+        result, _, _ = self._run(body, [(T.INTRO, 1000, 30_000)])
+        assert len(result.candidates) == 1
+
+    @pytest.mark.parametrize("sent", [(T.INTRO, 2100, 30_000), (T.INTRO, 1000, 31_100), (T.RECAP, 1000, 30_000)])
+    def test_a_row_1100_ms_off_or_of_another_type_is_kept(self, sent):
+        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000, "submission_count": 1}]}
+        result, _, _ = self._run(body, [sent])
+        assert len(result.candidates) == 1
+
+    def test_a_null_end_does_not_match_a_real_end(self):
+        body = {**TIDB_EP, "credits": [{"start_ms": 900_000, "end_ms": None, "submission_count": 1}]}
+        result, _, _ = self._run(body, [(T.CREDITS, 900_000, 1_300_000)])
+        assert len(result.candidates) == 1
+
+    def test_another_episodes_sent_span_is_not_dropped(self):
+        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000, "submission_count": 1}]}
+        result, calls, _ = self._run(body, [])
+        assert len(result.candidates) == 1
+        assert calls == [("275274", 1, 1)]
+
+    def test_a_tmdb_addressed_episode_drops_nothing(self):
+        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000, "submission_count": 1}]}
+        result, calls, _ = self._run(
+            body, [(T.INTRO, 1000, 30_000)], ids=MediaIds("episode", tmdb="60625", season=1, episode=1)
+        )
+        assert len(result.candidates) == 1
+        assert calls == []
+
+    def test_a_movie_looks_up_its_own_spans_with_no_numbers(self):
+        body = {
+            "tvdb_id": 252,
+            "type": "movie",
+            "credits": [{"start_ms": 4_700_000, "end_ms": None, "submission_count": 1}],
+        }
+        result, calls, _ = self._run(body, [(T.CREDITS, 4_700_000, None)], ids=TOY_STORY)
+        assert result.candidates == ()
+        assert calls == [("252", None, None)]
+
+    def test_without_own_sent_details_is_not_forced(self):
+        session = MagicMock()
+        session.get.return_value = _resp(200, TIDB_EP)
+        TheIntroDbClient("k", limiter=_limiter(), session=session).lookup(RM_S01E01, duration_ms=1000, priority=2)
+        assert "details" not in session.get.call_args.kwargs["params"]
+
+    def test_the_parser_version_moved_on(self):
+        assert theintrodb_mod.PARSER_VERSION == 2
+
+    @pytest.mark.parametrize(
+        ("detail", "expected"),
+        [
+            ("TheIntroDB rejected the API key (HTTP 403)", True),
+            ("TheIntroDB rejected the API key (HTTP 401)", False),
+            ("TheIntroDB requires an API key (HTTP 403)", True),
+            ("TheIntroDB HTTP 403", False),
+        ],
+    )
+    def test_is_forbidden(self, detail, expected):
+        assert is_forbidden(detail) is expected
 
     def test_secret_key_never_reaches_logs_details_or_params(self, loguru_caplog):
         outcomes = [
@@ -754,6 +946,21 @@ class TestSharedBehaviour:
         lim.record.assert_called_once_with(404, headers)
 
     @ALL_CLIENTS
+    @pytest.mark.parametrize(
+        ("body", "code"),
+        [
+            ({"code": "no_submissions"}, "no_submissions"),
+            ({"code": "episode_not_found", "error": "x"}, "episode_not_found"),
+            ({"code": "media_not_found"}, "media_not_found"),
+            ({"error": "x"}, ""),
+            ({"code": 5}, ""),
+        ],
+    )
+    def test_json_404_carries_its_code(self, client_cls, label, body, code):
+        result = _lookup(client_cls, _limiter(), _session(_resp(404, body)))
+        assert result == online.LookupResult("no_data", code=code)
+
+    @ALL_CLIENTS
     @pytest.mark.parametrize("body", [None, [], "<html>Not Found</html>", "invalid-json"])
     def test_404_without_a_json_object_is_unavailable(self, client_cls, label, body):
         lim = _limiter()
@@ -905,6 +1112,7 @@ class TestShareLookupSupport:
         ("ids", "expected"),
         [
             (TOY_STORY, ("tmdb_id", "862")),
+            (RM_S01E01, ("tvdb_id", "275274")),
             (MediaIds("movie", imdb="tt0114709"), ("imdb_id", "tt0114709")),
             (MediaIds("movie", tvdb="123"), None),
             (MediaIds("episode", tvdb="275274", season=1, episode=1), ("tvdb_id", "275274")),

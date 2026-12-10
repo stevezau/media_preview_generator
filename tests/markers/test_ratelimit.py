@@ -1,5 +1,6 @@
 import threading
 import time
+from datetime import UTC, datetime
 
 import pytest
 
@@ -206,7 +207,7 @@ class TestDailyBudget:
             "remaining": 100,
             "blocked_until_s": 0.0,
             "low_priority_exhausted": True,  # 100 remaining is exactly the 20% reserve
-            "resets_at": ratelimit.RESET_TIME_LABEL,
+            "resets_at": None,
         }
         assert lim.acquire(priority=2) is Acquire.ALLOWED
         assert c.slept == []
@@ -225,7 +226,7 @@ class TestDailyBudget:
             "remaining": None,
             "blocked_until_s": 0.0,
             "low_priority_exhausted": False,  # remaining unknown again after the roll: nothing to be exhausted yet
-            "resets_at": ratelimit.RESET_TIME_LABEL,
+            "resets_at": None,
         }
 
     def test_record_after_midnight_counts_toward_the_new_day(self):
@@ -248,6 +249,117 @@ class TestDailyBudget:
         assert lim.usage()["remaining"] == 498
 
 
+WALL = 1_800_000_000.0
+
+
+def _trusting(clock, wall, day=None, **kw):
+    return SourceLimiter(
+        "theintrodb",
+        min_interval_s=0.0,
+        clock=clock.now,
+        sleep=clock.sleep,
+        utc_day=(lambda: day["v"]) if day else (lambda: "2026-09-13"),
+        wall_clock=lambda: wall["t"],
+        trust_usage_reset=True,
+        **kw,
+    )
+
+
+class TestUsageReset:
+    def test_a_positive_reset_ends_the_budget_then(self):
+        c, wall = FakeClock(), {"t": WALL}
+        lim = _trusting(c, wall)
+        lim.record(200, {"x-usagelimit-limit": "500", "x-usagelimit-remaining": "0", "x-usagelimit-reset": "3600"})
+        assert lim.exhausted() is True
+        assert lim.acquire(priority=2) is Acquire.BUDGET_EXHAUSTED
+        assert lim.resets_at() == datetime.fromtimestamp(WALL + 3600, UTC)
+        assert lim.usage()["resets_at"] == datetime.fromtimestamp(WALL + 3600, UTC).isoformat()
+        wall["t"] = WALL + 3601
+        assert lim.exhausted() is False
+        assert lim.resets_at() is None
+        assert lim.usage()["remaining"] is None
+        assert lim.acquire(priority=2) is Acquire.ALLOWED
+
+    def test_a_zero_reset_falls_back_to_the_day_roll(self):
+        c, wall, day = FakeClock(), {"t": WALL}, {"v": "2026-09-13"}
+        lim = _trusting(c, wall, day)
+        lim.record(
+            200,
+            {
+                "x-ratelimit-limit": "30",
+                "x-ratelimit-remaining": "29",
+                "x-usagelimit-limit": "500",
+                "x-usagelimit-remaining": "100",
+                "x-usagelimit-reset": "0",
+            },
+        )
+        wall["t"] += 7200
+        assert lim.resets_at() is None
+        assert lim.usage()["remaining"] == 100
+        day["v"] = "2026-09-14"
+        assert lim.usage()["remaining"] is None
+
+    def test_a_pending_reset_survives_the_utc_day_roll(self):
+        c, wall, day = FakeClock(), {"t": WALL}, {"v": "2026-09-13"}
+        lim = _trusting(c, wall, day)
+        lim.record(200, {"x-usagelimit-limit": "500", "x-usagelimit-remaining": "0", "x-usagelimit-reset": "7200"})
+        lim.acquire(priority=2)
+        day["v"] = "2026-09-14"
+        usage = lim.usage()
+        assert (usage["used"], usage["remaining"]) == (0, 0)
+        assert lim.acquire(priority=2) is Acquire.BUDGET_EXHAUSTED
+
+    def test_reset_is_capped_at_a_day(self):
+        c, wall = FakeClock(), {"t": WALL}
+        lim = _trusting(c, wall)
+        lim.record(200, {"x-usagelimit-remaining": "0", "x-usagelimit-reset": "999999"})
+        assert lim.resets_at() == datetime.fromtimestamp(WALL + 86400, UTC)
+
+    @pytest.mark.parametrize("source", ["introdb", "skipdb"])
+    def test_untrusting_limiters_ignore_the_reset(self, source):
+        c = FakeClock()
+        lim = SourceLimiter(source, min_interval_s=0.0, clock=c.now, sleep=c.sleep, utc_day=lambda: "2026-09-13")
+        lim.record(200, {"x-usagelimit-remaining": "0", "x-usagelimit-reset": "3600"})
+        assert lim.resets_at() is None
+        assert lim.usage()["resets_at"] is None
+        assert lim.exhausted() is True
+
+    def test_resets_at_is_none_until_known(self):
+        c, wall = FakeClock(), {"t": WALL}
+        lim = _trusting(c, wall)
+        assert lim.resets_at() is None
+        assert lim.exhausted() is False
+        lim.record(200, {"x-usagelimit-remaining": "10"})
+        assert lim.exhausted() is False
+
+    @pytest.mark.parametrize(
+        ("when", "expected"),
+        [
+            (datetime(2026, 12, 11, 14, 32, 59, tzinfo=UTC), "after it resets at 2026-12-11 14:32 UTC"),
+            (None, "after it resets"),
+        ],
+    )
+    def test_after_reset_words(self, when, expected):
+        assert ratelimit.after_reset(when) == expected
+
+    @pytest.mark.parametrize("name", ["theintrodb_submit", "theintrodb_map"])
+    def test_share_limiters_have_no_reserve(self, name):
+        lim = get_limiter(name)
+        assert lim.reserve_fraction == 0.0
+        lim.record(200, {"x-usagelimit-limit": "1000", "x-usagelimit-remaining": "150"})
+        assert lim.acquire(priority=ratelimit.PRIORITY_LOW) is Acquire.ALLOWED
+        lim.record(200, {"x-usagelimit-limit": "1000", "x-usagelimit-remaining": "0"})
+        assert lim.acquire(priority=ratelimit.PRIORITY_LOW) is Acquire.BUDGET_EXHAUSTED
+
+    @pytest.mark.parametrize("name", ["theintrodb", "theintrodb_submit", "theintrodb_map"])
+    def test_theintrodb_limiters_trust_the_reset(self, name):
+        assert get_limiter(name)._trust_usage_reset is True
+
+    def test_other_limiters_do_not(self):
+        assert get_limiter("introdb")._trust_usage_reset is False
+        assert get_limiter("introdb").reserve_fraction == ratelimit.DEFAULT_RESERVE_FRACTION
+
+
 class TestLowPriorityExhausted:
     """``usage()["low_priority_exhausted"]`` and the standalone helper the Settings API reuses on merged values."""
 
@@ -264,14 +376,6 @@ class TestLowPriorityExhausted:
         lim = _limiter(c)
         lim.record(200, {"x-usagelimit-remaining": "0"})
         assert lim.usage()["low_priority_exhausted"] is True
-
-    def test_usage_resets_at_is_the_day_boundary_not_a_header(self):
-        c = FakeClock()
-        lim = _limiter(c)
-        # TheIntroDB sends x-usagelimit-reset as "0" while most of the budget remains (see _roll_day); the reported
-        # reset must never come from it.
-        lim.record(200, {"x-usagelimit-limit": "500", "x-usagelimit-remaining": "100", "x-usagelimit-reset": "0"})
-        assert lim.usage()["resets_at"] == ratelimit.RESET_TIME_LABEL == "00:00 UTC"
 
     @pytest.mark.parametrize(
         ("limit", "remaining", "expected"),
@@ -355,7 +459,7 @@ class TestHeaderParsing:
     @pytest.mark.parametrize("date", ["Mon, 14 Sep 2026 00:02:00 GMT", "Mon, 14 Sep 2026 00:02:00 -0000"])
     def test_retry_after_http_date_is_converted_with_the_wall_clock(self, date, monkeypatch):
         c = FakeClock()
-        # 2026-09-14 00:00:00 UTC
+        # 2026-09-14 midnight, UTC
         lim = _limiter(c, wall_clock=lambda: 1_789_344_000.0)
         try:
             with monkeypatch.context() as mp:
@@ -744,7 +848,7 @@ class TestRefund:
             "remaining": None,
             "blocked_until_s": 0.0,
             "low_priority_exhausted": False,
-            "resets_at": ratelimit.RESET_TIME_LABEL,
+            "resets_at": None,
         }
 
 
@@ -923,7 +1027,7 @@ class TestRegistry:
             "remaining": 11,
             "blocked_until_s": 0.0,
             "low_priority_exhausted": True,  # 11 <= the 20% reserve of 500
-            "resets_at": ratelimit.RESET_TIME_LABEL,
+            "resets_at": None,
         }
         assert lim.acquire(priority=ratelimit.PRIORITY_LOW) is Acquire.BUDGET_EXHAUSTED  # the 20% reserve holds
         assert lim.acquire(priority=2) is Acquire.ALLOWED

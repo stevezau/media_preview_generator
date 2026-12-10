@@ -3431,14 +3431,20 @@
         const detail = share.detail || '';
         switch (share.status) {
             case 'waiting': {
-                if (detail === 'stopped_today') return 'TheIntroDB: daily limit reached, sends tomorrow';
+                if (detail === 'daily_limit') {
+                    return share.resets_at
+                        ? `TheIntroDB: daily limit reached, sends after ${when(share.resets_at)}`
+                        : 'TheIntroDB: daily limit reached, sends after it resets';
+                }
                 const at = new Date(share.at);
                 if (!Number.isNaN(at.getTime()) && at.getTime() > Date.now()) {
                     return `TheIntroDB: sends ${when(share.at)}, so you can check it first.`;
                 }
                 return 'TheIntroDB: sends with the next Intro & Credits job.';
             }
-            case 'sent': return `Sent to TheIntroDB ${when(share.at)}`.trim();
+            case 'sent':
+                if (detail === 'changed') return `Sent earlier times to TheIntroDB on ${day(share.at)}. Change them on theintrodb.org.`;
+                return `Sent to TheIntroDB ${when(share.at)}`.trim();
             case 'already_there': return `Not sent: TheIntroDB already has ${article} ${word} for this ${fileWord()}`;
             case 'from_source':
             case 'copied': return `Not sent: these times came from ${detail || 'another source'}`;
@@ -3446,10 +3452,17 @@
             case 'mine_only': return 'Not sent: you chose to send only times you set.';
             case 'episode_mismatch':
                 if (detail === 'different_title') return 'Not sent: TheIntroDB answered for a different title';
-                return "Not sent: TheIntroDB's episode title doesn't match your server's";
-            case 'refused': return `Not sent: TheIntroDB turned it down (${detail || 'no reason given'})`;
-            case 'out_of_range': return `Not sent: TheIntroDB takes ${article} ${word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
-            case 'several_spans': return 'Not sent: TheIntroDB takes one section of each type.';
+                return 'Not sent: TheIntroDB matches these episode numbers to a different episode than your server.';
+            case 'refused':
+                if (detail === 'own_overlap') return 'Not sent: it overlaps times you sent to TheIntroDB before.';
+                if (detail === 'episode_not_found') return "Not sent: TheIntroDB can't find this episode with your server's numbers.";
+                if (detail === 'media_not_found') return "Not sent: TheIntroDB can't find this title.";
+                return `Not sent: TheIntroDB turned it down (${detail || 'no reason given'})`;
+            case 'overlaps': return `Not sent: it overlaps the ${TYPE_WORDS[detail] || detail}, and TheIntroDB takes no overlapping sections.`;
+            case 'out_of_range':
+                if (detail === 'start') return `Not sent: TheIntroDB reads ${word} that start at 0:00 as none.`;
+                return `Not sent: TheIntroDB takes ${article} ${word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
+            case 'several_spans': return 'Not sent: this app sends one section of each type.';
             default: return '';
         }
     }

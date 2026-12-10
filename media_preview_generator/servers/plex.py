@@ -296,6 +296,8 @@ class PlexServer(MediaServer):
         self._db_parts_read_at: float | None = None
         self._db_parts_reading = False
         self._db_parts_lock = threading.Lock()
+        # A library's default episode order (``_section_show_ordering``), read once per library for this client.
+        self._show_ordering_defaults: dict[str, str | None] = {}
 
     @property
     def type(self) -> ServerType:
@@ -2457,8 +2459,33 @@ class PlexServer(MediaServer):
                      time.monotonic() - started)  # fmt: skip
         return parts, flags
 
+    def _section_show_ordering(self, section_id: str) -> str | None:
+        """A library's default episode order (its ``showOrdering`` setting); None when Plex doesn't say or can't be read.
+
+        Read once per library for this client, failures included.
+        """
+        from ..plex_client import retry_plex_call
+
+        if section_id in self._show_ordering_defaults:
+            return self._show_ordering_defaults[section_id]
+        value: str | None = None
+        try:
+            root = retry_plex_call(self._connect().query, f"/library/sections/{section_id}/prefs")
+            for setting in root.iter("Setting") if root is not None else ():
+                if setting.get("id") == "showOrdering":
+                    value = (setting.get("value") or setting.get("default") or "").strip() or None
+                    break
+        except Exception as exc:
+            logger.debug("[{}] Can't read the library's episode order: {}", self.name, type(exc).__name__)
+        self._show_ordering_defaults[section_id] = value
+        return value
+
     def get_external_ids(self, item_id: str) -> dict[str, Any] | None:
         """Plex guids (``includeGuids=1``).
+
+        An episode also reports its own TheTVDB id (``episode_tvdb``, from the episode's own guid) and the show's
+        episode order (``episode_order``: the show's ``showOrdering``, else its library's default); a field Plex
+        doesn't give is None.
 
         Episodes take tmdb/imdb/tvdb ONLY from the show's own guids (via ``grandparentRatingKey``);
         if that key is missing, or the show lookup fails or returns nothing, the ids stay ``None``
@@ -2506,6 +2533,13 @@ class PlexServer(MediaServer):
             out["episode"] = int(cast(str, node.get("index"))) if (node.get("index") or "").isdigit() else None
             if node.get("title"):
                 out["episode_title"] = node.get("title")
+            out["episode_tvdb"] = None
+            for own in node.findall("Guid"):
+                scheme, _, value = (own.get("id") or "").partition("://")
+                if scheme == "tvdb" and value:
+                    out["episode_tvdb"] = value
+            out["episode_order"] = None
+            out["multi_episode"] = False
             grandparent_key = node.get("grandparentRatingKey")
             if not grandparent_key:
                 return out
@@ -2516,6 +2550,9 @@ class PlexServer(MediaServer):
                 return out
             if guid_node is None:
                 return out
+            out["episode_order"] = (guid_node.get("showOrdering") or "").strip() or None
+            if out["episode_order"] is None and node.get("librarySectionID"):
+                out["episode_order"] = self._section_show_ordering(str(node.get("librarySectionID")))
             allowed_schemes = ("tmdb", "imdb", "tvdb")
         else:
             guid_node = node

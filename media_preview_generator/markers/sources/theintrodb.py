@@ -9,28 +9,35 @@ without the file's duration is still never sent.
 
 from __future__ import annotations
 
+import re
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import requests
 from loguru import logger
 
 from ..models import Candidate, MarkerType, MediaIds, Source
-from .online import LookupResult, confidence_value, http_session, ms_value, paced_get_json, result_from, valid_imdb
+from .online import LookupResult, confidence_value, http_session, ms_value, paced_get_json, result_from
 from .ratelimit import SourceLimiter, get_limiter
 
 API_ROOT = "https://api.theintrodb.org/v4"
 BASE_URL = f"{API_ROOT}/media"
 _LABEL = "TheIntroDB"
 # Bump when parsing changes what a stored answer would hold, so files are asked again.
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 _SEGMENT_KEYS = (
     ("intro", MarkerType.INTRO),
     ("recap", MarkerType.RECAP),
     ("credits", MarkerType.CREDITS),
     ("preview", MarkerType.PREVIEW),
 )
+# TheIntroDB's own pattern for an imdb id (``^tt[0-9]{7,8}$``): a longer id is a permanent 400.
+_IMDB_RE = re.compile(r"tt\d{7,8}")
+# A row of an own-submission within this of a row on TheIntroDB is the same row.
+_OWN_TOLERANCE_MS = 1000
+# TheIntroDB reads a credits or preview that starts at 0 as "no segment".
+_START_ZERO_IS_NONE = frozenset({MarkerType.CREDITS, MarkerType.PREVIEW})
 _API_TYPES = {"movie": "movie", "episode": "tv"}
 # How a lookup's ``unavailable`` detail starts when TheIntroDB refused the key (or its lack of one) or the key can't be
 # sent: every lookup of the job then fails the same way (``is_key_refusal``). ``paced_get_json`` appends " (HTTP n)".
@@ -68,6 +75,11 @@ def is_key_refusal(detail: str) -> bool:
     return detail.startswith((_KEY_REJECTED, _KEY_REQUIRED, _KEY_INVALID))
 
 
+def is_forbidden(detail: str) -> bool:
+    """Whether a key refusal was HTTP 403, which for TheIntroDB means the account is locked."""
+    return is_key_refusal(detail) and detail.endswith("(HTTP 403)")
+
+
 def is_different_item(detail: str) -> bool:
     """Whether an ``unavailable`` lookup's detail says TheIntroDB answered for another title than the one asked."""
     return detail == _DIFFERENT_ITEM
@@ -82,6 +94,7 @@ class TheIntroDbClient:
         *,
         limiter: SourceLimiter | None = None,
         session: requests.Session | None = None,
+        own_sent: Callable[[str, int | None, int | None], Sequence[tuple[MarkerType, int, int | None]]] | None = None,
     ) -> None:
         """Create a client.
 
@@ -90,10 +103,14 @@ class TheIntroDbClient:
                 stripped; a key with any other non-printable-ASCII character is refused at lookup time.
             limiter: Pacing limiter (default: the shared ``theintrodb`` one).
             session: HTTP session (default: the shared one).
+            own_sent: Gives the spans this app sent for ``(series tvdb id, season, episode)`` as ``(type, start, end)``.
+                With it, every lookup asks for the details and drops a row that is only this app's own submission, so
+                it never counts as TheIntroDB agreeing with this app.
         """
         key = (api_key or "").strip()
         self._key_invalid = not sendable_api_key(key)
         self._api_key = "" if self._key_invalid else key
+        self._own_sent = own_sent
         self._limiter = limiter if limiter is not None else get_limiter("theintrodb")
         self._session = session if session is not None else http_session()
         # A job's checking threads share one client; the key warning is logged once per client (per job).
@@ -116,6 +133,7 @@ class TheIntroDbClient:
         priority: int,
         cancel_check: Callable[[], bool] | None = None,
         details: bool = False,
+        mapping: str | None = None,
     ) -> LookupResult:
         """Query TheIntroDB for one movie or episode.
 
@@ -125,6 +143,8 @@ class TheIntroDbClient:
             priority: Job priority for the limiter.
             cancel_check: Polled while waiting for a request slot.
             details: Ask for the full segment records (``details=true``).
+            mapping: The episode order the season and episode numbers follow; sent only for an episode asked by its
+                tvdb id.
 
         Returns:
             The lookup outcome; ``not_applicable`` without a usable id, season/episode or duration.
@@ -136,8 +156,10 @@ class TheIntroDbClient:
             refused = LookupResult("unavailable", detail=_KEY_INVALID)
             self._warn_key(refused.detail)
             return refused
-        if details:
+        if details or self._own_sent is not None:
             params["details"] = "true"
+        if mapping and ids.is_episode and "tvdb_id" in params:
+            params["mapping"] = mapping
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         auth_refused = _KEY_REJECTED if self._api_key else _KEY_REQUIRED
         body = paced_get_json(
@@ -155,11 +177,28 @@ class TheIntroDbClient:
             if body.detail.startswith(auth_refused):
                 self._warn_key(body.detail)
             return body
+        if _is_episode_list(body):
+            if not _answer_matches(body, ids, params, numbered=False):
+                return LookupResult("unavailable", detail=_DIFFERENT_ITEM)
+            return LookupResult("no_data")
         if not _has_echo_fields(body, ids):
             return LookupResult("unavailable", detail=f"{_LABEL} returned an unexpected response")
         if not _answer_matches(body, ids, params):
             return LookupResult("unavailable", detail=_DIFFERENT_ITEM)
-        return result_from(_candidates(body))
+        return result_from(self._candidates(body, ids, params), _present(body))
+
+    def _candidates(self, body: dict[str, Any], ids: MediaIds, params: dict[str, object]) -> list[Candidate]:
+        """The body's usable rows, less the ones that are only this app's own submission."""
+        found = _candidates(body)
+        if self._own_sent is None or (ids.is_episode and "tvdb_id" not in params):
+            return found
+        # Season and episode are the ones TheIntroDB echoed (equal to the ones sent); a film has none.
+        season, episode = (body["season"], body["episode"]) if ids.is_episode else (None, None)
+        sent = self._own_sent(str(body.get("tvdb_id")), season, episode)
+        if not sent:
+            return found
+        counts = _submission_counts(body)
+        return [c for c in found if not (counts.get(_row_key(c), 2) <= 1 and _is_own(c, sent))]
 
 
 def series_key(ids: MediaIds) -> str | None:
@@ -173,17 +212,13 @@ def series_key(ids: MediaIds) -> str | None:
     """
     if not ids.is_episode:
         return None
-    if ids.tmdb:
-        return f"tmdb:{ids.tmdb}"
-    if ids.tvdb:
-        return f"tvdb:{ids.tvdb}"
-    if valid_imdb(ids.imdb):
-        return f"imdb:{ids.imdb}"
-    return None
+    pair = id_param(ids)
+    return None if pair is None else f"{pair[0].removesuffix('_id')}:{pair[1]}"
 
 
 def id_param(ids: MediaIds) -> tuple[str, str] | None:
-    """The id TheIntroDB is asked with: tmdb, then tvdb (episodes only), then imdb.
+    """The id TheIntroDB is asked with: an episode's tvdb id first (its numbers are TheTVDB's), then tmdb, then imdb;
+    a film's tmdb id, then imdb.
 
     Args:
         ids: The movie's or episode's ids.
@@ -191,11 +226,11 @@ def id_param(ids: MediaIds) -> tuple[str, str] | None:
     Returns:
         ``(parameter name, value)``, or None when no usable id is known.
     """
-    if ids.tmdb:
-        return "tmdb_id", ids.tmdb
     if ids.is_episode and ids.tvdb:  # tvdb ids are a separate id space for movies
         return "tvdb_id", ids.tvdb
-    if ids.imdb and valid_imdb(ids.imdb):
+    if ids.tmdb:
+        return "tmdb_id", ids.tmdb
+    if ids.imdb and _IMDB_RE.fullmatch(ids.imdb):
         return "imdb_id", ids.imdb
     return None
 
@@ -229,7 +264,12 @@ def _has_echo_fields(body: dict[str, Any], ids: MediaIds) -> bool:
     return not ids.is_episode or (body.get("season") is not None and body.get("episode") is not None)
 
 
-def _answer_matches(body: dict[str, Any], ids: MediaIds, params: dict[str, object]) -> bool:
+def _is_episode_list(body: dict[str, Any]) -> bool:
+    """TheIntroDB's third 200 shape: per-episode counts only, for media with no submissions."""
+    return isinstance(body.get("episodes"), list) and not any(isinstance(body.get(k), list) for k, _ in _SEGMENT_KEYS)
+
+
+def _answer_matches(body: dict[str, Any], ids: MediaIds, params: dict[str, object], *, numbered: bool = True) -> bool:
     """The answer's echoed type/ids agree with the request (``tvdb_id`` only when we sent one).
 
     TMDB movie and TV ids are separate number spaces (the same number can name a movie and a show), so a type or id
@@ -240,7 +280,7 @@ def _answer_matches(body: dict[str, Any], ids: MediaIds, params: dict[str, objec
         return False
     if "tvdb_id" in params and body.get("tvdb_id") is not None and str(body["tvdb_id"]) != str(params["tvdb_id"]):
         return False
-    if ids.is_episode:
+    if ids.is_episode and numbered:
         for key in ("season", "episode"):
             if body[key] != params[key]:
                 return False
@@ -265,5 +305,44 @@ def _candidates(body: dict[str, Any]) -> list[Candidate]:
                 continue
             if end is not None and end <= start:
                 continue
+            if start == 0 and mtype in _START_ZERO_IS_NONE:
+                continue
             candidates.append(Candidate(mtype, start, end, Source.THEINTRODB, confidence_value(seg.get("confidence"))))
     return candidates
+
+
+def _present(body: dict[str, Any]) -> frozenset[MarkerType]:
+    """Every type whose array holds any row, including the 0/0 "no segment" rows."""
+    return frozenset(mtype for key, mtype in _SEGMENT_KEYS if isinstance(body.get(key), list) and body[key])
+
+
+def _row_key(candidate: Candidate) -> tuple[MarkerType, int, int | None]:
+    return candidate.type, candidate.start_ms, candidate.end_ms
+
+
+def _submission_counts(body: dict[str, Any]) -> dict[tuple[MarkerType, int, int | None], int]:
+    """``submission_count`` of each usable row (only present with ``details=true``), keyed like ``_row_key``."""
+    counts = {}
+    for key, mtype in _SEGMENT_KEYS:
+        segments = body.get(key)
+        for seg in segments if isinstance(segments, list) else ():
+            if not isinstance(seg, dict) or not isinstance(seg.get("submission_count"), int):
+                continue
+            start = 0 if seg.get("start_ms") is None else ms_value(seg.get("start_ms"))
+            end = None if seg.get("end_ms") is None else ms_value(seg.get("end_ms"))
+            if start is not None:
+                counts[(mtype, start, end)] = seg["submission_count"]
+    return counts
+
+
+def _is_own(candidate: Candidate, sent: Sequence[tuple[MarkerType, int, int | None]]) -> bool:
+    """Whether a span this app sent is the same row: same type, start and end each within a second (two open ends
+    match, one doesn't)."""
+    for mtype, start, end in sent:
+        if mtype is not candidate.type or abs(start - candidate.start_ms) > _OWN_TOLERANCE_MS:
+            continue
+        if end is None and candidate.end_ms is None:
+            return True
+        if end is not None and candidate.end_ms is not None and abs(end - candidate.end_ms) <= _OWN_TOLERANCE_MS:
+            return True
+    return False

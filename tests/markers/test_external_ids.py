@@ -559,12 +559,44 @@ class TestIdsFromServerDict:
         assert ids_from_server_dict(raw) == MediaIds()
 
 
-def test_ids_and_title_from_server_dict():
-    from media_preview_generator.markers.external_ids import ids_and_title_from_server_dict
+def test_server_identity_reads_episode_tvdb_order_and_multi():
+    from media_preview_generator.markers.external_ids import ServerIdentity, server_identity
 
-    ids, title = ids_and_title_from_server_dict(
-        {"kind": "episode", "tmdb": "5", "season": 1, "episode": 2, "episode_title": "Pilot"}
+    got = server_identity(
+        {
+            "kind": "episode",
+            "tvdb": "75",
+            "season": 1,
+            "episode": 2,
+            "episode_tvdb": 9001,
+            "episode_order": "dvd",
+            "multi_episode": True,
+        }
     )
-    assert (ids.tmdb, ids.season, ids.episode, title) == ("5", 1, 2, "Pilot")
-    assert ids_and_title_from_server_dict({"kind": "movie", "tmdb": "5", "episode_title": ""})[1] is None
-    assert ids_and_title_from_server_dict(None) == (MediaIds(), None)
+    assert got == ServerIdentity(MediaIds("episode", tvdb="75", season=1, episode=2), "9001", "dvd", True)
+    assert server_identity(None) == ServerIdentity(MediaIds())
+    assert server_identity({"kind": "movie", "tmdb": "5"}).episode_tvdb is None
+
+
+@pytest.mark.parametrize("value", ["0", "", 0, None, "  "])
+def test_server_identity_drops_a_zero_episode_tvdb(value):
+    from media_preview_generator.markers.external_ids import server_identity
+
+    assert server_identity({"kind": "episode", "episode_tvdb": value}).episode_tvdb is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["Show S01E01-E02.mkv", "Show s01e01e02.mkv", "Show S01E01 E02.mkv", "Show S01E01-02.mkv", "Show.S01E01E02E03.mkv"],
+)
+def test_multi_episode_forms(name):
+    from media_preview_generator.markers.external_ids import is_multi_episode_file
+
+    assert is_multi_episode_file(f"/m/Show/Season 1/{name}") is True
+
+
+@pytest.mark.parametrize("name", ["Show S01E01-720p.mkv", "Show S01E01.mkv", "Show S01E01 1080p WEB.mkv", "Film.mkv"])
+def test_single_episode_and_resolution_suffix_are_not_multi(name):
+    from media_preview_generator.markers.external_ids import is_multi_episode_file
+
+    assert is_multi_episode_file(f"/m/Show/Season 1/{name}") is False

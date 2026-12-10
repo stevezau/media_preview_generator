@@ -709,7 +709,7 @@ page isn't contacted (`capability.state` is `disabled`).
 **Response:** `200` with `{source_id: {day, used, limit, remaining, has_key, low_priority_exhausted, resets_at}}` for
 `theintrodb`, `introdb` and `skipdb`, plus `sharing`. `has_key` matters only for `theintrodb`, and the key itself is never returned.
 `low_priority_exhausted` is `true` when a full-library (LOW priority) lookup would be refused now: no budget left, or
-only the share reserved for higher-priority jobs remains. `resets_at` is the daily budget's day boundary (`"00:00 UTC"`).
+only the share reserved for higher-priority jobs remains. `resets_at` is when the source's daily limit resets, as an ISO 8601 UTC time, when its last answer said so; otherwise `null`.
 `sharing` is `{sent_today, waiting, already_there}`: how many times this app sent to TheIntroDB today (UTC), how many wait to be sent, and how many TheIntroDB already had.
 
 #### GET /api/markers/item
@@ -730,7 +730,7 @@ item with several versions, asked for without `version_file`, opens the first ve
 | `decisions` | By marker type. |
 | `evidence` | Rows, each with a `label`: a chapter's title, season audio's `"10/10"`, or `""`. |
 | `servers` | One row per owning server (below). |
-| `sharing` | `null` when sharing is off, else `{type: {status, at, detail}}`: what happened or will happen to each type's times with TheIntroDB. |
+| `sharing` | `null` when sharing is off, else `{type: {status, at, detail, resets_at}}`: what happened or will happen to each type's times with TheIntroDB. |
 
 Each `servers` row has `current` (markers as read live), `published` (markers this app wrote), `plan`, `plan_reason`,
 `version_count` and, for a server whose state can't be read, `error` (the response still succeeds).

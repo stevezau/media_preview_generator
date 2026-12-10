@@ -2433,7 +2433,7 @@ source's ⓘ says what it is and when it's used.
 | Source | Notes |
 |---|---|
 | Chapters inside the file | Free, and exact when present. On a TV episode (a file whose name has a season and an episode number) a chapter named `Ending` counts as credits. On a movie it doesn't, because it is usually the last scene. `End` alone never counts. An intro chapter counts as much longer than the rest of the season's when it is more than twice their median and more than 30 seconds longer than it, and at least 2 other episodes have one. It doesn't decide alone: another source that isn't a server's own marker has to agree. |
-| TheIntroDB | Optional **API key** (masked once saved). Works without a key (500 lookups a day). Your own free key raises that. Off by default. See below. |
+| TheIntroDB | Optional **API key** (masked once saved). Works without a key. Your own free key raises the daily limit. Off by default. See below. |
 | IntroDB.app | No key needed. TV only. |
 | SkipDB | Free. Counts only an answer matched to your file's own length, and only once another source agrees with it. |
 | Matching audio across a season | TV intros. Finds the theme tune a season's episodes share and publishes an intro by itself when nothing else answers, so a show no online database has still gets intros. Needs an ffmpeg with chromaprint, which the amd64 Docker image has. Elsewhere Settings shows **Not available** and why. It uses the CPU on the worker that runs the file. |
@@ -2483,23 +2483,23 @@ a window reads files again on the new window (files on Automatic are not read ag
 
 **TheIntroDB.** The source is off by default, and pasting your own free key is optional. The key is masked (`****`) everywhere it's shown or returned by the
 API, and never logged. The usage line in Settings reads "N of today's lookups used · limit set by TheIntroDB". A key raises
-the daily limit. When the limit runs out it reads "Daily limit reached. Lookups resume at 00:00 UTC". Files checked without
+the daily limit. When the limit runs out the line says so, with the time TheIntroDB's limit resets when TheIntroDB gives one. Files checked without
 TheIntroDB are tried again by the next Intro & Credits job that includes them after the limit resets. To choose when that
 happens, create a schedule with **Intro & Credits** ticked under **Automation → Schedules**, with your preferred cron
 expression and libraries. A show TheIntroDB has no entry for (talk shows, for example) is left alone for 7 days after 3 of its
 episodes come back empty. After the 7 days the show is asked again, and 3 more empty episodes pause it again. The log says so
 once per pause: "TheIntroDB has no entry for 3 or more episodes of \<show\> …". **Re-detect** in the Inspector always asks.
 
-**Sharing with TheIntroDB.** To send the times this app finds back to TheIntroDB, add your own TheIntroDB key under **Settings → Intro & Credits**, turn on TheIntroDB there, then turn on **Share times this app finds**. The switch is disabled until a key is saved and TheIntroDB is on. This app sends intro, credits, recap and preview times under your account, and only where TheIntroDB has none. Each request carries the title's id, the times, the episode number for an episode, and the file's length when it is between 5 minutes and 6 hours. It never sends file paths, file names or server names.
+**Sharing with TheIntroDB.** To send the times this app finds back to TheIntroDB, add your own TheIntroDB key under **Settings → Intro & Credits**, turn on TheIntroDB there, then turn on **Share times this app finds**. The switch is disabled until a key is saved and TheIntroDB is on. This app sends intro, credits, recap and preview times under your account, and only where TheIntroDB has none. Each request carries the title's id, the times, and the file's length when it is between 5 minutes and 6 hours. For an episode it also carries the season and episode numbers and the episode order your server uses, and the episode's TheTVDB id. It never sends file paths, file names or server names.
 
 Under **What to send**, pick one:
 
 - **Times from chapters in the file, and times you set.** Chapter times wait 24 hours so you can fix them in the Inspector first. Times you set are sent at once.
 - **Only times you set in the Inspector.**
 
-This app never sends times that came from TheIntroDB, IntroDB.app, SkipDB, a server's own markers, or credit text and season audio alone. It also skips times you set that match another source's times, a file with more than one section of a type, and a section outside what TheIntroDB takes. Every section must be at least 5 seconds long. An intro can be at most 5 minutes, a recap 20 minutes, credits or a preview 30 minutes. For an episode, TheIntroDB's title for the episode must match your server's, or nothing is sent.
+This app never sends times that came from TheIntroDB, IntroDB.app, SkipDB, a server's own markers, or credit text and season audio alone. It also skips times you set that match another source's times, a file with more than one section of a type, a section that overlaps another section of the file, credits or a preview that start at 0:00, and a section outside what TheIntroDB takes. Every section must be at least 5 seconds long. An intro can be at most 5 minutes, a recap 20 minutes, credits or a preview 30 minutes. An episode is sent only when your server has TheTVDB ids for the show and the episode, and TheIntroDB matches your server's season and episode numbers to that same episode. Specials and files that hold more than one episode are never sent.
 
-Sending happens at the end of each Intro & Credits job. Turning sharing on also covers files checked earlier, on the next job. The Inspector shows what happened to each type of a file, and the usage line under TheIntroDB in Settings reads "N sent today · N waiting · N already on TheIntroDB". A file that was already there or didn't match is looked at again after about six months. When TheIntroDB's daily limit is reached, the rest are sent after 00:00 UTC.
+Sending happens at the end of each Intro & Credits job. Turning sharing on also covers files checked earlier, on the next job. The Inspector shows what happened to each type of a file, and the usage line under TheIntroDB in Settings reads "N sent today · N waiting · N already on TheIntroDB". A file that was already there or matched a different episode is looked at again after about six months. When TheIntroDB's daily limit is reached, the rest are sent after it resets. The job log gives the time when TheIntroDB sends one. TheIntroDB keeps the times first sent for a section; to change them later, change them on theintrodb.org.
 
 A database that had no entry for a file is asked again once that answer is 14 to 28 days old, by the next job that includes
 the file. For regular re-checks, create a schedule with **Intro & Credits** ticked and set its cron expression (for example
@@ -2851,7 +2851,7 @@ is a film whose credit text a GPU worker read:
 
 - Each source you turned on gets one "Checking …" line with its answer, or why it wasn't asked. **(asked now)** means this job
   asked. **(saved \<date\>)** means it reused the answer stored that day.
-- A source that wasn't asked says why: "not needed (already decided)", "skipped (daily limit reached, resets 00:00 UTC)",
+- A source that wasn't asked says why: "not needed (already decided)", "skipped (daily limit reached)",
   "skipped (no data for this show; asked again after \<date\>)" or "not read (every server keeps its own credits)". A film
   leaves out IntroDB and season audio.
 - **Decided** gives each type and the sources behind it, or the reason nothing was found. It says when frames or audio
@@ -2925,8 +2925,9 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Failed**: "Plex's database was busy (held by another program) for N s; this job tries again in a few minutes" | The job's retry writes it. The log says "N file(s) not written to Plex's busy database yet; retry 1 of 5 in 60s". A file still refused after the last retry stays **Failed**, and Check servers tries it again the next day. |
 | Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. Check the server's path mappings and that the disk is mounted. |
 | **Not Found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
-| Job warning: "Couldn't share with TheIntroDB: it refused your key." | TheIntroDB turned down the key, or the account is locked. Check the key under **Settings → Intro & Credits**, then run an Intro & Credits job. Times waiting to be sent stay queued. |
-| Job warning: "TheIntroDB's daily lookup limit was reached: N files were checked without it…", or a file reason ending "…; TheIntroDB not checked (daily limit reached)" | The daily limit ran out partway through the job. After 00:00 UTC, run an Intro & Credits job or create a schedule. Add your own TheIntroDB API key for a higher limit. |
+| Job warning: "Couldn't share with TheIntroDB: it refused your key." | TheIntroDB turned down the key. Check the key under **Settings → Intro & Credits**, then run an Intro & Credits job. Times waiting to be sent stay queued. |
+| Job warning: "Couldn't share with TheIntroDB: your TheIntroDB account is locked." | TheIntroDB locked the account the key belongs to. A new key won't help; contact TheIntroDB. Times waiting to be sent stay queued. |
+| Job warning: "TheIntroDB's daily lookup limit was reached: N files were checked without it…", or a file reason ending "…; TheIntroDB not checked (daily limit reached)" | The daily limit ran out partway through the job. The warning says when the limit resets. After that, run an Intro & Credits job or create a schedule. Add your own TheIntroDB API key for a higher limit. |
 | Evidence detail: "Couldn't read this server's plugins, so its markers aren't used" | A Jellyfin or Emby server's plugin list couldn't be read. Its markers are read again on a later job. |
 | Evidence detail: "Markers on this server look imported from …; not a second opinion for that database" | That server's markers came from a plugin that imports a skip database, so they don't confirm that database's own answer. Expected. |
 
@@ -4233,7 +4234,7 @@ page isn't contacted (`capability.state` is `disabled`).
 **Response:** `200` with `{source_id: {day, used, limit, remaining, has_key, low_priority_exhausted, resets_at}}` for
 `theintrodb`, `introdb` and `skipdb`, plus `sharing`. `has_key` matters only for `theintrodb`, and the key itself is never returned.
 `low_priority_exhausted` is `true` when a full-library (LOW priority) lookup would be refused now: no budget left, or
-only the share reserved for higher-priority jobs remains. `resets_at` is the daily budget's day boundary (`"00:00 UTC"`).
+only the share reserved for higher-priority jobs remains. `resets_at` is when the source's daily limit resets, as an ISO 8601 UTC time, when its last answer said so; otherwise `null`.
 `sharing` is `{sent_today, waiting, already_there}`: how many times this app sent to TheIntroDB today (UTC), how many wait to be sent, and how many TheIntroDB already had.
 
 #### GET /api/markers/item
@@ -4254,7 +4255,7 @@ item with several versions, asked for without `version_file`, opens the first ve
 | `decisions` | By marker type. |
 | `evidence` | Rows, each with a `label`: a chapter's title, season audio's `"10/10"`, or `""`. |
 | `servers` | One row per owning server (below). |
-| `sharing` | `null` when sharing is off, else `{type: {status, at, detail}}`: what happened or will happen to each type's times with TheIntroDB. |
+| `sharing` | `null` when sharing is off, else `{type: {status, at, detail, resets_at}}`: what happened or will happen to each type's times with TheIntroDB. |
 
 Each `servers` row has `current` (markers as read live), `published` (markers this app wrote), `plan`, `plan_reason`,
 `version_count` and, for a server whose state can't be read, `error` (the response still succeeds).
