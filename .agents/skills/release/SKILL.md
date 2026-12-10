@@ -108,7 +108,9 @@ CI/release pipeline). Wait for an explicit OK. Do not proceed on silence or ambi
 
 ### 5. Publish (only after OK)
 
-Open the release pull request, then stop and tell the owner its URL:
+First run `safety-review` with `model: opus` on `git diff origin/main...dev`. The release pull request gets only
+architecture-review in CI, so this is the one safety read of what ships. Fix HIGH findings first, and stop and report
+if one can't be fixed. Then open the release pull request, and stop and tell the owner its URL:
 
 ```bash
 gh pr create --base main --head dev --title "Release <TAG>" --body "<NOTES>"

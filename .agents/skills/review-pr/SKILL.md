@@ -24,16 +24,22 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
    follow. To compare with the base branch, use `git fetch origin dev` and `git show origin/dev:<path>`.
 2. **Check the dangerous paths first.** In the file list, look for anything under `.github/`, `.claude/`,
    `.agents/`, `AGENTS.md`, any `CLAUDE.md`, `scripts/`, `Dockerfile`, `docker/`, `pyproject.toml`, `requirements*`,
-   `media_preview_generator/upgrade.py`, `media_preview_generator/web/auth.py`, `nodes/` and the plugin folders.
+   `media_preview_generator/upgrade.py`, `media_preview_generator/web/auth.py`, `nodes/`, the plugin folders, and any
+   file under `docs/` that isn't Markdown (the docs site serves it as is, so a script or an HTML page there runs for
+   visitors).
    Anything listed goes at the top of the report for the owner to read line by line, whatever the reviewers say.
 3. **Dispatch the reviewers the diff needs, in parallel.** Give each the PR number and tell it to read the diff with
    `gh pr diff <n>`; none of them checks out or runs the code. Each uses the model its agent file pins.
 
-   | Changed paths | Reviewer |
+   Run `python .claude/hooks/review_paths.py origin/<base>` (on the base's checkout, never the PR's) or read
+   `.claude/hooks/review_paths.py` for which reviewers the changed paths need:
+
+   | Reviewer | Purpose |
    |---|---|
-   | any file except `.md` under `docs/` and README files | `code-review` |
-   | `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`, `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py`, `Dockerfile` | `safety-review` (reads only; it runs nothing on a fork PR) |
-   | `docs/`, `web/templates/`, `web/static/`, `README.md` | `docs-review` |
+   | `code-review` | quality, reuse, tests that would fail if the code were wrong |
+   | `safety-review` | library safety (reads only; it runs nothing on a fork PR) |
+   | `docs-review` | user-facing text and docs |
+   | `architecture-review` | design across modules |
 
    Use `model: opus` for `safety-review` when an Opus trigger in its description applies.
 
@@ -54,3 +60,6 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
 `@claude review` works on pull requests from this repo and from forks; on a fork it is the only request that runs,
 and the run has no edit, commit, push, test, python, ruff or git tools, so read the diff with `gh pr diff`. The action may have checked out the branch: read files in place
 if you need a whole file, and still run none of them. Reply with the report.
+
+`@claude review` is read-only. `@claude go` on a pull request is how the owner has the agent fix review findings on
+its own branch.
