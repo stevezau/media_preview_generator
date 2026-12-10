@@ -1,0 +1,511 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+# Install a worker node for this macOS user, start it now and at every login, and print the address and key to paste
+# into the app. usage() is the --help text. It sources _common.sh and micromamba.pins and reads worker-env.lock, which must sit next to it.
+#
+# Docker on a Mac can't reach the GPU, so the node runs natively: FFmpeg decodes with VideoToolbox, and MoltenVK gives
+# libplacebo a hardware Vulkan device. A pinned micromamba builds a private conda-forge environment from worker-env.lock
+# (every package with its URL and sha256; lock-worker-env.sh writes it): Python, FFmpeg and MoltenVK. The app's release
+# (fetched by its tag's commit) and its models go into it, and a launchd agent (no admin needed) runs it. It mounts
+# nothing: the user mounts the media and maps it in the app.
+#
+# macOS asks to let a program reach network volumes per binary, and every new environment has new binaries. So an
+# update keeps $install_dir/env while the hash of worker-env.lock recorded in it (env/.mpg-lock-sha256) matches the lock next
+# to this script, and only replaces the app in it. Everything is downloaded and built while the old node runs: the
+# release and its dependencies become wheels (and, when the environment is rebuilt, a throwaway one proves the solve and
+# fills micromamba's cache). Then the node stops for the install and starts again.
+#
+# Rollback after the stop: a kept environment gets its site-packages back from a clone taken just before pip ran (an
+# APFS clone costs no space). Console scripts pip writes into env/bin stay; nothing the node runs uses them. A rebuilt
+# environment gets env.previous moved back. The old agent is put back and started either way. While the node is stopped,
+# $install_dir/update-in-progress exists: a later run restores the rollback copies only when it finds that file, and
+# deletes them otherwise.
+#
+# MPG_WORKER_TEST_FAIL_AFTER_STOP=1 makes the install fail once the node is stopped and the new app is installed. It is
+# test-only and the only test switch in this script: macos-worker-node.yml sets it to prove the rollback, and users
+# never do.
+
+usage() {
+    cat <<'EOF'
+Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode, start
+it now and at every login of this user, and print the address and key to paste into the app
+(Settings → Nodes → Add node). Run it again with another --version to update the node: its key stays.
+
+--allow-firewall lets other machines reach the node when the macOS firewall is on (asks for your password once).
+
+Usage: ./install-worker.sh --version X.Y.Z [--port 9494] [--allow-firewall]
+EOF
+}
+
+here="$(cd "$(dirname "$0")" && pwd)"
+readonly here
+[[ -f "$here/_common.sh" ]] || {
+    echo "Couldn't find _common.sh next to $0. Download it from the same folder as this script." >&2
+    exit 1
+}
+# shellcheck source=nodes/macos/_common.sh
+source "$here/_common.sh"
+readonly lock="$here/worker-env.lock"
+[[ -f "$lock" ]] || fail "Couldn't find worker-env.lock next to $0. Download it from the same folder as this script."
+lock_sha="$(shasum -a 256 "$lock" | cut -d' ' -f1)"
+readonly lock_sha
+
+readonly label="dev.mediapreviewgenerator.workernode"
+readonly install_dir="$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode"
+readonly mamba_dir="$install_dir/micromamba"
+readonly env_dir="$install_dir/env"
+readonly previous_env="$install_dir/env.previous"
+readonly marker="$install_dir/update-in-progress"
+readonly previous_agent="$install_dir/agent.previous"
+readonly lock_sha_file="$env_dir/.mpg-lock-sha256"
+readonly config_dir="$install_dir/config"
+readonly temp_dir="$install_dir/tmp"
+readonly models_dir="$install_dir/models"
+readonly log_dir="$install_dir/logs"
+readonly agent="$HOME/Library/LaunchAgents/$label.plist"
+readonly repo="stevezau/media_preview_generator"
+readonly archive_url="https://github.com/$repo/archive"
+# micromamba's own release binary and the sha256 its release publishes (micromamba_version, micromamba_url and
+# micromamba_sha256, plain name=value lines that lock-worker-env.sh reads too).
+readonly pins="$here/micromamba.pins"
+[[ -f "$pins" ]] || fail "Couldn't find ${pins##*/} next to $0. Download it from the same folder as this script."
+# shellcheck source=nodes/macos/micromamba.pins
+source "$pins"
+readonly micromamba_version micromamba_url micromamba_sha256
+# The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects.
+readonly min_version="5.4.0"
+
+# version_at_least <X.Y.Z> <minimum X.Y.Z>
+version_at_least() {
+    local _c_have _c_need _c_i
+    IFS=. read -r -a _c_have <<<"$1"
+    IFS=. read -r -a _c_need <<<"$2"
+    for _c_i in 0 1 2; do
+        (( 10#${_c_have[_c_i]} == 10#${_c_need[_c_i]} )) && continue
+        (( 10#${_c_have[_c_i]} > 10#${_c_need[_c_i]} ))
+        return
+    done
+}
+
+version=""
+port=9494
+allow_firewall=false
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --version) version="${2:?--version needs X.Y.Z}"; shift 2 ;;
+        --port) port="${2:?--port needs a number}"; shift 2 ;;
+        --allow-firewall) allow_firewall=true; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) fail "Unknown option $1. Run $0 --help for the options." ;;
+    esac
+done
+
+require_mac "This installs the macOS worker node. For Linux, use the Docker image with MODE=node." "worker node" \
+    "Run this as the macOS user who will run the node, without sudo."
+[[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z."
+version_at_least "$version" "$min_version" \
+    || fail "This installer supports app version $min_version and later. For an older app, update the app first."
+require_port "$port"
+port="$((10#$port))"
+
+# download <seconds> <curl arguments...>
+download() {
+    local _seconds="$1"
+    shift
+    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time "$_seconds" "$@"
+}
+
+# Download a big file to <out>, retrying when the connection drops or stalls (under 1 kB/s for a minute), so a
+# reset mid-stream doesn't end the install. <not found> is the message for an HTTP 404.
+download_file() {
+    local _url="$1" _out="$2" _what="$3" _not_found="$4" _status
+    if _status="$(download 300 --retry 5 --retry-delay 3 --retry-all-errors --speed-limit 1000 --speed-time 60 \
+        -o "$_out" -w '%{http_code}' "$_url")"; then
+        return 0
+    fi
+    _status="${_status: -3}"
+    [[ "$_status" == 404 ]] && fail "$_not_found"
+    if [[ "$_status" =~ ^[45] ]]; then
+        fail "Couldn't download $_what: the server answered HTTP $_status. Run the installer again later."
+    fi
+    fail "Couldn't download $_what: the network connection failed or stalled, even after 5 retries. Check the" \
+        "Mac's internet connection and run the installer again."
+}
+
+# "<type> <sha>" of the object a GitHub git ref or tag answer (on stdin) points at.
+json_object() {
+    "$py" -I -c 'import json, sys; o = json.load(sys.stdin)["object"]; print(o["type"], o["sha"])' \
+        2>/dev/null
+}
+
+# api_get <url> <body file>: the HTTP status of a GitHub API call, its body in the file. A GITHUB_TOKEN only lifts the
+# API's rate limit; it goes to curl as a config on stdin, because argv shows in ps, and one GitHub refuses is dropped.
+api_get() {
+    local _status=""
+    if [[ "${GITHUB_TOKEN:-}" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+        _status="$(printf 'header = "Authorization: Bearer %s"\n' "$GITHUB_TOKEN" \
+            | download 30 --config - -o "$2" -w '%{http_code}' "$1" 2>/dev/null)" || true
+        [[ "${_status: -3}" == 401 ]] || { echo "${_status: -3}"; return 0; }
+    fi
+    _status="$(download 30 -o "$2" -w '%{http_code}' "$1" 2>/dev/null)" || true
+    echo "${_status: -3}"
+}
+
+# The commit the version's tag points at, as the Docker image carries it in GIT_SHA: the app compares it to its own to
+# tell when a node needs an update. An annotated tag points at a tag object, which points at the commit.
+# Returns 2 when GitHub has no such tag, 1 when the lookup failed.
+tag_commit() {
+    local _api="https://api.github.com/repos/$repo/git" _object _file _status
+    _file="$(mktemp)"
+    _status="$(api_get "$_api/ref/tags/$version" "$_file")"
+    if [[ "$_status" == 404 ]]; then
+        rm -f "$_file"
+        return 2
+    fi
+    if [[ "$_status" != 200 ]] || ! _object="$(json_object <"$_file")"; then
+        rm -f "$_file"
+        return 1
+    fi
+    while [[ "$_object" == "tag "* ]]; do
+        _status="$(api_get "$_api/tags/${_object#tag }" "$_file")"
+        if [[ "$_status" != 200 ]] || ! _object="$(json_object <"$_file")"; then
+            rm -f "$_file"
+            return 1
+        fi
+    done
+    rm -f "$_file"
+    [[ "$_object" =~ ^commit\ ([0-9a-f]{40})$ ]] || return 1
+    echo "${BASH_REMATCH[1]}"
+}
+
+# The variables version 5.4.0 reads for the models its fetch script writes into $models_dir: that release's script has
+# no --print-env. Delete this table when the first release with --print-env is the minimum version.
+# models_env_5_4_0 <script name>: fails for a script 5.4.0 didn't have.
+models_env_5_4_0() {
+    [[ "$1" == fetch_textdet_model.py ]] || return 1
+    echo "MEDIA_PREVIEW_TEXTDET_MODEL=$models_dir/ch_PP-OCRv4_det_infer.onnx"
+    echo "MEDIA_PREVIEW_TEXTREC_MODEL=$models_dir/latin_PP-OCRv5_rec_mobile.onnx"
+    echo "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR=$models_dir"
+}
+
+mkdir -p "$install_dir"
+chmod 700 "$install_dir"
+mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir"
+
+src_dir=""
+site_packages=""
+app_replaced=false
+stopped=false
+env_moved=false
+env_created=false
+done_ok=false
+firewall_added=false
+rollback_failed=false
+new_real_python=""
+old_real_python=""
+listed_before=false
+recovery_stopped=false
+# Set before the recovery below, so a failure there starts the restored node again; every variable it reads has a
+# value here.
+# On any failure: when the old node was already stopped, put its environment and agent back.
+finish() {
+    local _code=$?
+    set +e
+    # Once the new node answers, the update is finished: a signal before the cleanup below must not make the next run
+    # put the old node back.
+    if [[ "$done_ok" == true ]]; then
+        rm -f "$marker" "$previous_agent"
+    else
+        if [[ "$recovery_stopped" == true && "$stopped" != true ]]; then
+            echo "Starting the restored node again." >&2
+            launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
+                || echo "Warning: launchd didn't start the restored node. Run: launchctl bootstrap gui/$(id -u) \"$agent\"" >&2
+        fi
+        if [[ "$stopped" == true ]]; then
+            bootout_agent "$label" || true
+            if [[ "$app_replaced" == true ]]; then
+                echo "Putting the previous release back into $env_dir." >&2
+                { rm -rf "$site_packages" && mv "$site_packages.previous" "$site_packages"; } \
+                    || { rollback_failed=true; echo "Warning: couldn't put the previous release back. Run this again with its --version." >&2; }
+            fi
+            [[ "$env_created" != true ]] || rm -rf "$env_dir"
+            [[ "$env_moved" != true || ! -e "$previous_env" ]] || mv "$previous_env" "$env_dir" \
+                || { rollback_failed=true; echo "Warning: couldn't move $previous_env back to $env_dir." >&2; }
+            if [[ -f "$previous_agent" ]]; then
+                cp -f "$previous_agent" "$agent" || true
+                echo "Starting the previous node again." >&2
+                launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
+                    || echo "Warning: launchd didn't start the previous node. Run: launchctl bootstrap gui/$(id -u) \"$agent\"" >&2
+            else
+                rm -f "$agent"
+            fi
+            # A next run restores the copies when this one couldn't.
+            [[ "$rollback_failed" == true ]] || rm -f "$marker" "$previous_agent"
+        fi
+        [[ "$firewall_added" != true ]] || firewall_remove "$new_real_python"
+        # A rebuilt environment at the same path shares its firewall entry with the one just put back.
+        if [[ "$stopped" == true && "$listed_before" == true ]] && ! firewall_lists "$old_real_python"; then
+            allow_through_firewall "$old_real_python"
+        fi
+    fi
+    [[ -z "$src_dir" ]] || rm -rf "$src_dir"
+    exit "$_code"
+}
+trap finish EXIT
+
+# An update that stopped halfway left the marker: the node may be stopped, and the login item may be the new one.
+# Put back the last working environment and its login item. If this run then fails before it stops the node, finish
+# starts the restored node again.
+if [[ -f "$marker" ]]; then
+    # Nothing may run from the folders that are about to be put back.
+    bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
+    if [[ -f "$previous_agent" ]]; then
+        cp -f "$previous_agent" "$agent" || fail "Couldn't put back the last login item $agent. See $install_dir."
+    else
+        rm -f "$agent"
+    fi
+    settle_update_leftovers "$env_dir" "$previous_env" "$marker" \
+        || fail "Couldn't put back the last working node after an update that stopped halfway. See $install_dir."
+    # The files and the login item are back now, so a signal from here on starts the restored node.
+    [[ ! -f "$agent" ]] || recovery_stopped=true
+    rm -f "$previous_agent"
+else
+    settle_update_leftovers "$env_dir" "$previous_env" "$marker"
+fi
+rm -rf "$install_dir/wheels"
+
+# The running node, if any: its python (ProgramArguments: caffeinate -i <python> ...) and port.
+old_python=""
+old_port=""
+if [[ -f "$agent" ]]; then
+    old_python="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
+    old_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw -o - "$agent" 2>/dev/null || true)"
+fi
+old_real_python="$(real_python "$old_python" || true)"
+listed_before=false
+firewall_lists "$old_real_python" && listed_before=true
+health="http://127.0.0.1:$port/v1/health"
+# Checked again once the old node is stopped; this only saves a long build when another program has the port.
+if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
+    fail_port_busy "$port"
+fi
+
+if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
+    fail "launchd runs the node ($label), but its login item $agent can't be read. Run uninstall-worker.sh, then this again."
+fi
+
+# The environment stays when it was built from this lock and its Python, pip and FFmpeg run.
+keep_env=false
+if [[ -f "$lock_sha_file" && "$(cat "$lock_sha_file")" == "$lock_sha" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
+    && "$env_dir/bin/python" -I -m pip --version >/dev/null 2>&1 \
+    && "$env_dir/bin/ffmpeg" -hide_banner -version >/dev/null 2>&1; then
+    keep_env=true
+fi
+
+# install_wheels <wheel folder>: the app and its dependencies, exactly as that folder has them, into env.
+install_wheels() {
+    local _app=("$1"/media_preview_generator-*.whl)
+    [[ -f "${_app[0]}" ]] || return 1
+    # Step one installs every wheel, so a new release's new dependencies arrive in a kept environment too.
+    "$env_dir/bin/python" -I -m pip install --isolated -q --no-input --no-index --find-links "$1" "$1"/*.whl \
+        && "$env_dir/bin/python" -I -m pip install --isolated -q --no-input --no-index --force-reinstall --no-deps \
+            "${_app[0]}"
+}
+
+src_dir="$(mktemp -d)"
+build_env="$src_dir/env"
+wheels="$src_dir/wheels"
+if [[ "$keep_env" == true ]]; then
+    # Only builds wheels, fetches models and reads the key: the running node's environment isn't changed.
+    py="$env_dir/bin/python"
+else
+    py="$build_env/bin/python"
+fi
+
+export MAMBA_ROOT_PREFIX="$mamba_dir"
+micromamba="$mamba_dir/bin/micromamba"
+if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1)" != "$micromamba_sha256" ]]; then
+    echo "Downloading the Python installer."
+    download_file "$micromamba_url" "$src_dir/micromamba" "the Python and FFmpeg installer" \
+        "Couldn't find the Python and FFmpeg installer at $micromamba_url. Run this again later."
+    actual="$(shasum -a 256 "$src_dir/micromamba" | cut -d' ' -f1)"
+    [[ "$actual" == "$micromamba_sha256" ]] \
+        || fail "The download of the Python and FFmpeg installer didn't match its checksum (got $actual, expected" \
+            "$micromamba_sha256). Run this again; if it happens again, report it."
+    chmod 700 "$src_dir/micromamba"
+    mv -f "$src_dir/micromamba" "$micromamba"
+fi
+
+if [[ "$keep_env" == true ]]; then
+    echo "Keeping Python and FFmpeg: they are already this installer's build."
+else
+    echo "Setting up Python and FFmpeg (the first run takes a few minutes)."
+    "$micromamba" create --no-rc --no-env -y -q -p "$build_env" -f "$lock" \
+        || fail "Couldn't set up Python and FFmpeg (see above). Check the Mac's internet connection and run this again."
+fi
+
+echo "Downloading Media Preview Generator $version."
+# By the commit the tag points at, so a tag moved later can't change what this installs.
+if git_sha="$(tag_commit)"; then
+    source_url="$archive_url/$git_sha.tar.gz"
+else
+    [[ $? -ne 2 ]] || fail "Couldn't find version $version. Check that it is the app's version."
+    git_sha=""
+    source_url="$archive_url/refs/tags/$version.tar.gz"
+    echo "Warning: couldn't look up version $version's commit on GitHub, so this installs it by its tag, and the app" \
+        "can't tell when this node needs an update." >&2
+fi
+mkdir -p "$src_dir/source"
+download_file "$source_url" "$src_dir/source.tar.gz" "version $version" \
+    "Couldn't find version $version. Check that it is the app's version."
+tar -xzf "$src_dir/source.tar.gz" -C "$src_dir/source" --strip-components=1 \
+    || fail "Couldn't unpack version $version's download. Run the installer again."
+rm -f "$src_dir/source.tar.gz"
+# The release archive has no .git, so setuptools-scm is told the version. The app has no lock file for its Python
+# dependencies (the Docker image installs them unpinned too), so pip resolves them as the image does, here into wheels
+# that the real environment installs from without the network.
+SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$py" -I -m pip wheel --isolated -q --no-input --wheel-dir "$wheels" \
+    "$src_dir/source" || fail "Couldn't build version $version."
+app_wheel=("$wheels"/media_preview_generator-*.whl)
+[[ -f "${app_wheel[0]}" ]] || fail "Couldn't build version $version: pip made no wheel of the app."
+# The wheels must install without the network: a trial install proves it (a dry run in a kept environment).
+trial=(-I -m pip install --isolated -q --no-input --no-index --find-links "$wheels" "${app_wheel[0]}")
+[[ "$keep_env" != true ]] || trial+=(--dry-run)
+"$py" "${trial[@]}" || fail "Couldn't install version $version."
+
+# The Intro & Credits and voice activity models, which the Docker image carries in /app/models. Each fetch script
+# names the variables that point the app at the models it writes (--print-env).
+echo "Checking the Intro & Credits and voice activity models."
+model_env=()
+for name in fetch_textdet_model.py fetch_voice_model.py; do
+    script="$src_dir/source/scripts/$name"
+    if [[ ! -f "$script" ]]; then
+        echo "Skipped $name: version $version doesn't have it."
+        continue
+    fi
+    # The scripts keep a model already there with the pinned size and sha256, and download the rest.
+    "$py" -I "$script" --out "$models_dir" >/dev/null || fail "Couldn't download the models with $name."
+    lines="$("$py" -I "$script" --out "$models_dir" --print-env 2>/dev/null)" \
+        || lines="$(models_env_5_4_0 "$name")" \
+        || fail "Couldn't work out where version $version looks for the models of $name."
+    while IFS= read -r line; do
+        [[ -z "$line" ]] || model_env+=("$line")
+    done <<<"$lines"
+done
+
+# Creating node.json now, marked as shown, keeps the node from printing the key into its log at first start.
+key="$("$py" -I -c 'import sys
+from media_preview_generator.nodes.server.identity import stored_key
+print(stored_key(sys.argv[1]))' "$config_dir")" || fail "Couldn't read the node's key from $config_dir/node.json."
+chmod 600 "$config_dir/node.json"
+
+# FFmpeg is found on PATH, so the environment's bin comes first.
+extra="    <key>EnvironmentVariables</key>
+    <dict>
+$(plist_env_entry PATH "$env_dir/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+$(plist_env_entry PYTHONNOUSERSITE 1)
+$(plist_env_entry CONFIG_DIR "$config_dir")
+$(plist_env_entry NODE_TEMP_DIR "$temp_dir")
+$(plist_env_entry NODE_PORT "$port")"
+[[ -z "$git_sha" ]] || extra+="
+$(plist_env_entry GIT_SHA "$git_sha")"
+for line in ${model_env[@]+"${model_env[@]}"}; do
+    extra+="
+$(plist_env_entry "${line%%=*}" "${line#*=}")"
+done
+# Standard + Nice lets the Mac's own apps win without Background, which pinned an M2 Max to its efficiency cores and throttled I/O.
+extra+="
+    </dict>
+    <key>StandardOutPath</key><string>$(xml "$log_dir/node.out.log")</string>
+    <key>StandardErrorPath</key><string>$(xml "$log_dir/node.err.log")</string>
+    <key>Nice</key><integer>10</integer>"
+# caffeinate keeps the Mac from idle sleep while the node runs.
+write_agent "$src_dir/$label.plist" "$label" "$install_dir" Standard "$extra" \
+    /usr/bin/caffeinate -i "$env_dir/bin/python" -m media_preview_generator.nodes.server.wsgi
+plutil -lint "$src_dir/$label.plist" >/dev/null || fail "The new login item didn't come out valid."
+# The trial environment has done its job; its disk space is better free before env is built again.
+rm -rf "$build_env"
+
+# Everything is downloaded and built: only now is the running node stopped.
+rm -f "$previous_agent"
+[[ ! -f "$agent" ]] || cp -f "$agent" "$previous_agent"
+: >"$marker"
+stopped=true
+bootout_agent "$label" || fail "launchd didn't stop the running node ($label). Run this again in a minute."
+if port_busy "$port"; then
+    fail_port_busy "$port"
+fi
+env_was_there=false
+[[ ! -e "$env_dir" ]] || env_was_there=true
+echo "Installing Media Preview Generator $version."
+if [[ "$keep_env" == true ]]; then
+    site_packages="$("$env_dir/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+    # Copied under another name first, so a .previous clone is always complete when rollback uses it.
+    rm -rf "$site_packages.previous" "$site_packages.copying"
+    # -p keeps the modification times that pip's caches and .pyc files compare.
+    if ! cp -Rpc "$site_packages" "$site_packages.copying" 2>/dev/null; then
+        rm -rf "$site_packages.copying"
+        cp -Rp "$site_packages" "$site_packages.copying" \
+            || fail "Couldn't copy $site_packages before replacing the app in it."
+    fi
+    mv "$site_packages.copying" "$site_packages.previous"
+    app_replaced=true
+else
+    if [[ "$env_was_there" == true ]]; then
+        # Set first: a signal between the two lines still rolls back (finish moves it back only if the copy exists).
+        env_moved=true
+        mv "$env_dir" "$previous_env"
+    fi
+    env_created=true
+    "$micromamba" create --no-rc --no-env --offline -y -q -p "$env_dir" -f "$lock" \
+        || fail "Couldn't set up the environment from the files already downloaded (see above). Run this again."
+    printf '%s\n' "$lock_sha" >"$lock_sha_file"
+fi
+install_wheels "$wheels" || fail "Couldn't install version $version."
+[[ "${MPG_WORKER_TEST_FAIL_AFTER_STOP:-}" != 1 ]] \
+    || fail "Test failure requested (MPG_WORKER_TEST_FAIL_AFTER_STOP=1)."
+mkdir -p "$(dirname "$agent")"
+mv -f "$src_dir/$label.plist" "$agent"
+load_agent "$agent"
+
+new_real_python="$(real_python "$env_dir/bin/python")"
+if [[ "$allow_firewall" == true || "$listed_before" == true ]]; then
+    # A rebuilt python at the same path is a new binary, and macOS ties the entry to its signature.
+    if [[ "$keep_env" != true ]] && firewall_lists "$new_real_python"; then
+        firewall_remove "$new_real_python" || true
+    fi
+    if ! firewall_lists "$new_real_python"; then
+        allow_through_firewall "$new_real_python"
+        firewall_added=true
+    fi
+fi
+
+wait_healthy "$health" 120 || fail "The node didn't answer on $health; see the logs in $log_dir."
+done_ok=true
+# The new node answers. The marker goes before any rollback copy is deleted: a crash while deleting one must not make
+# the next run put that copy back over a good environment.
+rm -f "$marker" "$previous_agent"
+rm -rf "$previous_env"
+[[ -z "$site_packages" ]] || rm -rf "$site_packages.previous"
+if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then
+    firewall_remove "$old_real_python" || true
+fi
+# micromamba's download cache goes too.
+"$micromamba" clean --no-rc --no-env -a -y -q >/dev/null 2>&1 || true
+
+print_connection "worker node" "$port" "$key"
+if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
+    echo
+    echo "The node moved from port $old_port to $port. In the app, change its address under Settings → Nodes."
+fi
+if [[ "$keep_env" != true && "$env_was_there" == true ]]; then
+    echo
+    echo "The Python and FFmpeg build changed, so macOS asks again at the Mac's screen to let python reach network"
+    echo "volumes. Click Allow: until then, jobs on network media wait."
+fi
+echo
+echo "Mount your media on this Mac (Finder or SMB), then map each library's folder to it on the node's Media tab."
+firewall_hint "$allow_firewall"

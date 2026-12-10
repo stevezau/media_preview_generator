@@ -1,0 +1,160 @@
+name: macOS worker node
+
+# The native macOS worker node: install-worker.sh installs the newest app release as a launchd agent on a real Mac,
+# the node answers, and uninstall-worker.sh removes it again. It installs the latest release's fetch scripts, not the
+# pull request's, so those scripts aren't in the path filter. The weekly run shows a pin, checksum or lock gone stale.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  pull_request:
+    paths:
+      - "nodes/macos/install-worker.sh"
+      - "nodes/macos/uninstall-worker.sh"
+      - "nodes/macos/_common.sh"
+      - "nodes/macos/worker-env.lock"
+      - "nodes/macos/micromamba.pins"
+      - "nodes/macos/lock-worker-env.sh"
+      - ".github/workflows/macos-worker-node.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-worker-node-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Install, call and uninstall the macOS worker node
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PORT: "9496"
+      LABEL: dev.mediapreviewgenerator.workernode
+      REPO_URL: https://github.com/stevezau/media_preview_generator.git
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pick the newest app release and its commit
+        run: |
+          set -euo pipefail
+          version="$(git ls-remote --tags --refs "$REPO_URL" | python3 -c '
+          import re, sys
+          tags = [line.rsplit("/", 1)[1] for line in sys.stdin.read().splitlines()]
+          versions = [t for t in tags if re.fullmatch(r"\d+\.\d+\.\d+", t)]
+          print(max(versions, key=lambda v: tuple(map(int, v.split(".")))))')"
+          # An annotated tag lists its commit as the peeled ref (^{}); a lightweight one names the commit itself.
+          commit="$(git ls-remote "$REPO_URL" "refs/tags/$version^{}" | cut -f1)"
+          [[ -n "$commit" ]] || commit="$(git ls-remote "$REPO_URL" "refs/tags/$version" | cut -f1)"
+          echo "Version $version, commit $commit"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+      - name: Install, call, uninstall
+        env:
+          # The installer looks the tag's commit up on GitHub's API; the token keeps a shared runner off its rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          install_dir="$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode"
+          agent="$HOME/Library/LaunchAgents/$LABEL.plist"
+          firewall=/usr/libexec/ApplicationFirewall/socketfilterfw
+
+          # Into a file first: the key is masked before the output reaches the log.
+          nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" --allow-firewall > install.out \
+            || { grep -v "Key:" install.out; exit 1; }
+          key="$(awk '/Key:/ {print $2}' install.out)"
+          [[ -n "$key" ]] || { grep -v "Key:" install.out; echo "::error::install-worker.sh printed no key"; exit 1; }
+          echo "::add-mask::$key"
+          grep -v "Key:" install.out
+          [[ -f "$agent" ]] || { echo "::error::install-worker.sh left no launchd agent"; exit 1; }
+          launchctl print "gui/$(id -u)/$LABEL" >/dev/null
+          echo "ok   the launchd agent is loaded"
+          curl -fsS "http://127.0.0.1:$PORT/v1/health" >/dev/null
+          curl -fsS "http://127.0.0.1:$PORT/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1" | jq -e .ok >/dev/null
+          echo "ok   the node answers /v1/health, and /v1/info with its key"
+
+          sha="$(plutil -extract EnvironmentVariables.GIT_SHA raw "$agent")"
+          [[ "$sha" == "$COMMIT" ]] || { echo "::error::GIT_SHA is '$sha', the tag's commit is $COMMIT"; exit 1; }
+          echo "ok   GIT_SHA is the tag's commit"
+          for variable in MEDIA_PREVIEW_TEXTDET_MODEL MEDIA_PREVIEW_TEXTREC_MODEL; do
+            path="$(plutil -extract "EnvironmentVariables.$variable" raw "$agent")"
+            [[ -f "$path" ]] || { echo "::error::$variable names $path, which isn't there"; exit 1; }
+          done
+          echo "ok   the text models are where the agent points"
+          env_dir="$(dirname "$(dirname "$(plutil -extract ProgramArguments.2 raw "$agent")")")"
+          ffmpeg="$env_dir/bin/ffmpeg"
+          "$ffmpeg" -hide_banner -hwaccels | grep -x videotoolbox >/dev/null || { echo "::error::FFmpeg has no VideoToolbox"; exit 1; }
+          "$ffmpeg" -hide_banner -filters | grep " libplacebo " >/dev/null || { echo "::error::FFmpeg has no libplacebo"; exit 1; }
+          echo "ok   FFmpeg has VideoToolbox and libplacebo"
+          "$firewall" --listapps | grep -F "$env_dir/" >/dev/null || { echo "::error::--allow-firewall added no entry"; exit 1; }
+          echo "ok   --allow-firewall added the node's python"
+
+          # Again, as an update with the same tools: the key stays and the environment is kept as it is.
+          python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
+          lock_sha_before="$(cat "$install_dir/env/.mpg-lock-sha256")"
+          nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" > reinstall.out \
+            || { grep -v "Key:" reinstall.out; exit 1; }
+          grep -v "Key:" reinstall.out
+          grep -F "Key:     $key" reinstall.out >/dev/null || { echo "::error::reinstalling changed the key"; exit 1; }
+          echo "ok   reinstalling keeps the key"
+          new_env="$(dirname "$(dirname "$(plutil -extract ProgramArguments.2 raw "$agent")")")"
+          [[ "$env_dir" == "$install_dir/env" && "$new_env" == "$install_dir/env" ]] \
+            || { echo "::error::the environment moved from $env_dir to $new_env"; exit 1; }
+          [[ "$(stat -f '%i %m' "$install_dir/env/bin/python3.12")" == "$python_before" ]] \
+            || { echo "::error::the update replaced the environment's python"; exit 1; }
+          [[ "$(cat "$install_dir/env/.mpg-lock-sha256")" == "$lock_sha_before" ]] || { echo "::error::the lock hash changed"; exit 1; }
+          grep -F "Keeping Python and FFmpeg" reinstall.out >/dev/null \
+            || { echo "::error::the update didn't say it kept the environment"; exit 1; }
+          clones=("$install_dir"/env/lib/python3.*/site-packages.previous)
+          [[ ! -e "${clones[0]}" ]] || { echo "::error::the update left ${clones[*]}"; exit 1; }
+          leftovers=("$install_dir"/env?*)
+          [[ ! -e "${leftovers[0]}" ]] || { echo "::error::the update left ${leftovers[*]}"; exit 1; }
+          [[ ! -e "$install_dir/update-in-progress" ]] || { echo "::error::the update left its marker"; exit 1; }
+          "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update lost the firewall entry"; exit 1; }
+          curl -fsS "http://127.0.0.1:$PORT/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1" | jq -e .ok >/dev/null
+          echo "ok   the update kept env and its python, kept its firewall entry and answers"
+
+          # A failure after the node is stopped (the test-only switch): the old node comes back and no rollback copy stays.
+          python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
+          lock_sha_before="$(cat "$install_dir/env/.mpg-lock-sha256")"
+          if MPG_WORKER_TEST_FAIL_AFTER_STOP=1 nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" > fail.out 2>&1; then
+            echo "::error::the forced failure didn't fail"; exit 1
+          fi
+          grep -F "Test failure requested" fail.out >/dev/null || { cat fail.out; echo "::error::it failed for another reason"; exit 1; }
+          for _ in $(seq 1 60); do
+            curl -fsS --max-time 2 "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1 && break
+            sleep 1
+          done
+          curl -fsS "http://127.0.0.1:$PORT/v1/health" >/dev/null || { echo "::error::the old node didn't come back"; exit 1; }
+          curl -fsS "http://127.0.0.1:$PORT/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1" | jq -e .ok >/dev/null
+          [[ "$(stat -f '%i %m' "$install_dir/env/bin/python3.12")" == "$python_before" ]] \
+            || { echo "::error::the failed update replaced the environment's python"; exit 1; }
+          [[ "$(cat "$install_dir/env/.mpg-lock-sha256")" == "$lock_sha_before" ]] || { echo "::error::the lock hash changed"; exit 1; }
+          rollback=("$install_dir"/env.previous "$install_dir"/env/lib/python3.*/site-packages.previous "$install_dir/update-in-progress" "$install_dir/agent.previous")
+          for copy in "${rollback[@]}"; do
+            [[ ! -e "$copy" ]] || { echo "::error::the failed update left $copy"; exit 1; }
+          done
+          echo "ok   a failed update put the old node back and left no rollback copies"
+
+          nodes/macos/uninstall-worker.sh
+          [[ ! -e "$agent" ]] || { echo "::error::uninstall-worker.sh left the agent"; exit 1; }
+          if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+            echo "::error::uninstall-worker.sh left the launchd agent loaded"; exit 1
+          fi
+          [[ ! -e "$install_dir" ]] || { echo "::error::uninstall-worker.sh left $install_dir"; exit 1; }
+          if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1; then
+            echo "::error::uninstall-worker.sh left the node running"; exit 1
+          fi
+          if "$firewall" --listapps | grep -F "$install_dir/env" >/dev/null; then
+            echo "::error::uninstall-worker.sh left the firewall entry"; exit 1
+          fi
+          echo "ok   uninstall-worker.sh removed the agent, the folder and the firewall entry"
+      - name: The node's logs
+        if: failure()
+        run: |
+          tail -80 "$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode/logs/"*.log 2>/dev/null || true
+      - name: Uninstall the node
+        if: always()
+        run: nodes/macos/uninstall-worker.sh || true

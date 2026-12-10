@@ -6,6 +6,12 @@ on:
   pull_request:
     paths:
       - "nodes/**"
+      - "!nodes/macos/install-worker.sh"
+      - "!nodes/macos/uninstall-worker.sh"
+      - "!nodes/macos/README-worker.md"
+      - "!nodes/macos/worker-env.lock"
+      - "!nodes/macos/micromamba.pins"
+      - "!nodes/macos/lock-worker-env.sh"
       - "media_preview_generator/nodes/**"
       - "media_preview_generator/markers/publishers/plex_*.py"
       - "media_preview_generator/markers/fs.py"
@@ -102,7 +108,7 @@ jobs:
           rm -rf "$package"
           mkdir -p "$package"
           cp -R dist/PlexDbNode "$package/PlexDbNode"
-          cp nodes/macos/install.sh nodes/macos/uninstall.sh nodes/macos/README.md "$package/"
+          cp nodes/macos/install.sh nodes/macos/_common.sh nodes/macos/uninstall.sh nodes/macos/README.md "$package/"
           tar -C dist -czf dist/PlexDbNode-macos.tar.gz PlexDbNode-macos
       - name: Install from a quarantined download, call it, reinstall, uninstall
         run: |
