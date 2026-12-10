@@ -167,8 +167,8 @@ _FIREWALL_STUBS = """source ./_common.sh
 sudo() {{ "$@"; }}
 /usr/libexec/ApplicationFirewall/socketfilterfw() {{
     case "$1" in
-        --add) echo "add says hello"; {add} ;;
-        --unblockapp) echo "unblock says hello"; {unblock} ;;
+        --add) {say}echo "add says hello"; {add} ;;
+        --unblockapp) {say}echo "unblock says hello"; {unblock} ;;
         --listapps)
             echo "ALF: total number of apps = 2 "
             echo
@@ -183,9 +183,10 @@ _PROGRAM = "/Users/me/Library/Application Support/Media Preview Generator/env/bi
 _LIST_IT = 'echo "$2" > "{listed}"'
 
 
-def _allow(tmp_path, add: str, unblock: str = "true") -> subprocess.CompletedProcess[str]:
+def _allow(tmp_path, add: str, unblock: str = "true", *, says: bool = True) -> subprocess.CompletedProcess[str]:
     listed = (tmp_path / "listed").as_posix()
-    stubs = _FIREWALL_STUBS.format(add=add.format(listed=listed), unblock=unblock, listed=listed)
+    say = "" if says else ": "  # ":" turns the stub's echo into a no-op
+    stubs = _FIREWALL_STUBS.format(add=add.format(listed=listed), unblock=unblock, listed=listed, say=say)
     script = f'set -euo pipefail\n{stubs}if allow_through_firewall "{_PROGRAM}"; then echo added; else echo missing; fi'
     return _run(script)
 
@@ -217,4 +218,16 @@ def test_allow_through_firewall_warns_and_fails_when_the_entry_is_not_set(tmp_pa
         "Other machines may not reach the node until then.",
         "socketfilterfw said:",
         *said,
+    ]
+
+
+def test_allow_through_firewall_warns_when_a_silent_add_leaves_no_entry(tmp_path):
+    # What a real Mac did: both commands exit 0, print nothing, and --listapps doesn't show the program.
+    result = _allow(tmp_path, "true", says=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith("\nmissing\n")
+    assert result.stderr.splitlines() == [
+        f"Warning: couldn't add {_PROGRAM} to the macOS firewall: it isn't in the firewall's list afterwards.",
+        "Add it by hand in System Settings → Network → Firewall → Options: click + and choose that file.",
+        "Other machines may not reach the node until then.",
     ]
