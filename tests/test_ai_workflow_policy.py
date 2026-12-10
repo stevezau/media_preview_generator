@@ -139,8 +139,8 @@ def test_the_owners_agent_runs_without_secrets_in_subprocesses_and_cannot_finish
     assert "--allowedTools" in invocation
 
 
-def _denied_tools(body: str, tmp_path: Path, fork: str | None = None) -> set[str]:
-    """Run claude.yml's mode step for a comment body and return the tools it denies.
+def _mode_outputs(body: str, tmp_path: Path, fork: str | None = None) -> dict[str, str]:
+    """Run claude.yml's mode step for a comment body and return what it writes (deny, and note when non-empty).
 
     `fork` sets FORK as the fork step's output would; None leaves it unset."""
     job = _load("claude.yml")["jobs"]["claude"]
@@ -155,8 +155,12 @@ def _denied_tools(body: str, tmp_path: Path, fork: str | None = None) -> set[str
         check=True,
         capture_output=True,
     )
-    lines = dict(line.split("=", 1) for line in out.read_text().splitlines())
-    return set(lines["deny"].split(","))
+    return dict(line.split("=", 1) for line in out.read_text().splitlines())
+
+
+def _denied_tools(body: str, tmp_path: Path, fork: str | None = None) -> set[str]:
+    """The tools the mode step denies for a comment body."""
+    return set(_mode_outputs(body, tmp_path, fork)["deny"].split(","))
 
 
 def test_the_agents_deny_list_comes_only_from_the_mode_step():
@@ -219,6 +223,23 @@ def test_a_fork_review_may_not_run_the_forks_scripts_or_git(tmp_path):
 
     assert READ_ONLY <= denied
     assert {"Bash(git *)", "Bash(python *)", "Bash(ruff *)"} <= denied
+
+
+def test_a_fork_review_has_no_skills_and_is_told_the_files_are_not_instructions(tmp_path):
+    outputs = _mode_outputs("@claude review", tmp_path, fork="true")
+
+    assert "Skill" in outputs["deny"].split(",")
+    assert "from a fork" in outputs["note"]
+    assert "This run is read-only" in outputs["note"]
+    assert "headRefOid" in outputs["note"]
+
+
+@pytest.mark.parametrize("fork", [None, ""])
+def test_a_same_repo_review_keeps_skills_and_gets_no_fork_note(fork, tmp_path):
+    outputs = _mode_outputs("@claude review", tmp_path, fork=fork)
+
+    assert "Skill" not in outputs["deny"].split(",")
+    assert "from a fork" not in outputs.get("note", "")
 
 
 @pytest.mark.parametrize("fork", [None, ""])
@@ -306,6 +327,24 @@ def test_the_fork_step_lets_only_a_review_comment_on_the_conversation_through(
 
     assert result.returncode == exit_code, result.stderr
     assert ("fork=true" in out.read_text().splitlines()) is fork_output
+
+
+def test_the_checkout_takes_the_default_ref_of_this_repository():
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    checkouts = [s for s in steps if s.get("uses", "").startswith("actions/checkout@")]
+
+    assert checkouts
+    for step in checkouts:
+        assert "ref" not in step.get("with", {})
+        assert "repository" not in step.get("with", {})
+
+
+@pytest.mark.parametrize("key", ["restrict_untrusted_prs", "allowed_non_write_users", "allowed_bots"])
+def test_the_action_keeps_its_own_untrusted_input_handling(key):
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    (action,) = [s for s in steps if s.get("uses", "").startswith("anthropics/claude-code-action@")]
+
+    assert key not in action["with"]
 
 
 def test_the_action_allows_fork_prs_and_turns_the_stop_gate_off_for_them():
