@@ -195,10 +195,70 @@ mkdir -p "$install_dir"
 chmod 700 "$install_dir"
 mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir"
 
+src_dir=""
+site_packages=""
+app_replaced=false
+stopped=false
+env_moved=false
+env_created=false
+done_ok=false
+firewall_added=false
+rollback_failed=false
+new_real_python=""
+old_real_python=""
+listed_before=false
+recovery_stopped=false
+# Set before the recovery below, so a failure there starts the restored node again; every variable it reads has a
+# value here.
+# On any failure: when the old node was already stopped, put its environment and agent back.
+finish() {
+    local _code=$?
+    set +e
+    # Once the new node answers, the update is finished: a signal before the cleanup below must not make the next run
+    # put the old node back.
+    if [[ "$done_ok" == true ]]; then
+        rm -f "$marker" "$previous_agent"
+    else
+        if [[ "$recovery_stopped" == true && "$stopped" != true ]]; then
+            echo "Starting the restored node again." >&2
+            launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
+                || echo "Warning: launchd didn't start the restored node. Run: launchctl bootstrap gui/$(id -u) \"$agent\"" >&2
+        fi
+        if [[ "$stopped" == true ]]; then
+            bootout_agent "$label" || true
+            if [[ "$app_replaced" == true ]]; then
+                echo "Putting the previous release back into $env_dir." >&2
+                { rm -rf "$site_packages" && mv "$site_packages.previous" "$site_packages"; } \
+                    || { rollback_failed=true; echo "Warning: couldn't put the previous release back. Run this again with its --version." >&2; }
+            fi
+            [[ "$env_created" != true ]] || rm -rf "$env_dir"
+            [[ "$env_moved" != true ]] || mv "$previous_env" "$env_dir" \
+                || { rollback_failed=true; echo "Warning: couldn't move $previous_env back to $env_dir." >&2; }
+            if [[ -f "$previous_agent" ]]; then
+                cp -f "$previous_agent" "$agent" || true
+                echo "Starting the previous node again." >&2
+                launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
+                    || echo "Warning: launchd didn't start the previous node. Run: launchctl bootstrap gui/$(id -u) \"$agent\"" >&2
+            else
+                rm -f "$agent"
+            fi
+            # A next run restores the copies when this one couldn't.
+            [[ "$rollback_failed" == true ]] || rm -f "$marker" "$previous_agent"
+        fi
+        [[ "$firewall_added" != true ]] || firewall_remove "$new_real_python"
+        # A rebuilt environment at the same path shares its firewall entry with the one just put back.
+        if [[ "$stopped" == true && "$listed_before" == true ]] && ! firewall_lists "$old_real_python"; then
+            allow_through_firewall "$old_real_python"
+        fi
+    fi
+    [[ -z "$src_dir" ]] || rm -rf "$src_dir"
+    exit "$_code"
+}
+trap finish EXIT
+
 # An update that stopped halfway left the marker: the node may be stopped, and the login item may be the new one.
 # Put back the last working environment and its login item. If this run then fails before it stops the node, finish
 # starts the restored node again.
-recovery_stopped=false
 if [[ -f "$marker" ]]; then
     # Nothing may run from the folders that are about to be put back.
     bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
@@ -254,61 +314,6 @@ install_wheels() {
             "${_app[0]}"
 }
 
-src_dir=""
-site_packages=""
-app_replaced=false
-stopped=false
-env_moved=false
-env_created=false
-done_ok=false
-firewall_added=false
-rollback_failed=false
-new_real_python=""
-# On any failure: when the old node was already stopped, put its environment and agent back.
-finish() {
-    local _code=$?
-    set +e
-    # Once the new node answers, the update is finished: a signal before the cleanup below must not make the next run
-    # put the old node back.
-    if [[ "$done_ok" == true ]]; then
-        rm -f "$marker" "$previous_agent"
-    else
-        if [[ "$recovery_stopped" == true && "$stopped" != true ]]; then
-            echo "Starting the restored node again." >&2
-            launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
-                || echo "Warning: launchd didn't start the restored node. Run: launchctl bootstrap gui/$(id -u) \"$agent\"" >&2
-        fi
-        if [[ "$stopped" == true ]]; then
-            bootout_agent "$label" || true
-            if [[ "$app_replaced" == true ]]; then
-                echo "Putting the previous release back into $env_dir." >&2
-                { rm -rf "$site_packages" && mv "$site_packages.previous" "$site_packages"; } \
-                    || { rollback_failed=true; echo "Warning: couldn't put the previous release back. Run this again with its --version." >&2; }
-            fi
-            [[ "$env_created" != true ]] || rm -rf "$env_dir"
-            [[ "$env_moved" != true ]] || mv "$previous_env" "$env_dir" \
-                || { rollback_failed=true; echo "Warning: couldn't move $previous_env back to $env_dir." >&2; }
-            if [[ -f "$previous_agent" ]]; then
-                cp -f "$previous_agent" "$agent" || true
-                echo "Starting the previous node again." >&2
-                launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
-                    || echo "Warning: launchd didn't start the previous node. Run: launchctl bootstrap gui/$(id -u) \"$agent\"" >&2
-            else
-                rm -f "$agent"
-            fi
-            # A next run restores the copies when this one couldn't.
-            [[ "$rollback_failed" == true ]] || rm -f "$marker" "$previous_agent"
-        fi
-        [[ "$firewall_added" != true ]] || firewall_remove "$new_real_python"
-        # A rebuilt environment at the same path shares its firewall entry with the one just put back.
-        if [[ "$stopped" == true && "$listed_before" == true ]] && ! firewall_lists "$old_real_python"; then
-            allow_through_firewall "$old_real_python"
-        fi
-    fi
-    [[ -z "$src_dir" ]] || rm -rf "$src_dir"
-    exit "$_code"
-}
-trap finish EXIT
 src_dir="$(mktemp -d)"
 build_env="$src_dir/env"
 wheels="$src_dir/wheels"
@@ -478,9 +483,9 @@ fi
 
 wait_healthy "$health" 120 || fail "The node didn't answer on $health; see the logs in $log_dir."
 done_ok=true
-
-# The new node answers. finish has removed the marker (done_ok is set): a crash while deleting a rollback copy must not
-# make the next run put that copy back over a good environment.
+# The new node answers. The marker goes before any rollback copy is deleted: a crash while deleting one must not make
+# the next run put that copy back over a good environment.
+rm -f "$marker" "$previous_agent"
 rm -rf "$previous_env"
 [[ -z "$site_packages" ]] || rm -rf "$site_packages.previous"
 if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then

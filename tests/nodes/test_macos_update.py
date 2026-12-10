@@ -15,6 +15,8 @@ from tests.nodes.macos_sh import MACOS, function_source, run_bash
 
 INSTALLER = MACOS / "install-worker.sh"
 TEXT = INSTALLER.read_text(encoding="utf-8")
+# The assignments finish reads, as the installer makes them before its recovery block.
+INSTALLER_EARLY_INIT = TEXT[TEXT.index('src_dir=""\n') : TEXT.index("# Set before the recovery")]
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
 
@@ -76,17 +78,33 @@ def _position(needle: str, start: int = 0) -> int:
     return index
 
 
-def test_success_cleanup_runs_after_done_ok_and_finish_removes_the_marker():
+def test_success_cleanup_runs_after_done_ok_and_finish_also_removes_the_marker():
     done = _position("done_ok=true\n", _position("wait_healthy"))
     finished = function_source(INSTALLER, "finish")
     assert finished.index('rm -f "$marker" "$previous_agent"') < finished.index("else")
-    assert 'rm -f "$marker"' not in TEXT[done:]
     order = [
         _position('rm -rf "$previous_env"', done),
         _position('firewall_remove "$old_real_python"', done),
         _position('"$micromamba" clean', done),
     ]
     assert order == sorted(order)
+
+
+def test_marker_is_removed_right_after_done_ok_before_any_rollback_copy_is_deleted():
+    done = _position("done_ok=true\n", _position("wait_healthy"))
+    removal = _position('rm -f "$marker" "$previous_agent"', done)
+    assert removal < _position('rm -rf "$previous_env"', done)
+    assert removal < _position('rm -rf "$site_packages.previous"', done)
+    assert removal < _position('firewall_remove "$old_real_python"', done)
+    assert removal < _position('"$micromamba" clean', done)
+
+
+def test_finish_trap_is_set_before_the_recovery_block_stops_the_node():
+    trap = _position("trap finish EXIT")
+    assert trap < _position('bootout_agent "$label" || fail')
+    assert trap < _position("fail_port_busy")
+    assert _position("finish() {") < trap
+    assert TEXT.count("trap finish EXIT") == 1
 
 
 def test_marker_written_right_before_the_stop():
@@ -280,6 +298,29 @@ def test_finish_starts_the_restored_node_when_recovery_stopped_it(tmp_path):
     result, calls = _finish(tmp_path, recovery_stopped="true", stopped="false")
     assert result.returncode == 0
     assert calls == [f"launchctl bootstrap gui/{os.getuid()} {tmp_path / 'install' / 'agent.plist'}"]
+
+
+def test_finish_run_early_restarts_the_node_and_touches_nothing_else(tmp_path):
+    """Only the variables set before the recovery block hold values; finish must not trip set -u on the rest."""
+    install = tmp_path / "install"
+    install.mkdir()
+    script = f"""set -euo pipefail
+source ./_common.sh
+label="test.label"; agent="{install}/agent.plist"; marker="{install}/update-in-progress"
+previous_agent="{install}/agent.previous"; env_dir="{install}/env"; previous_env="{install}/env.previous"
+launchctl() {{ echo "launchctl $*" >>"{tmp_path}/calls"; }}
+bootout_agent() {{ echo "bootout $1" >>"{tmp_path}/calls"; }}
+{INSTALLER_EARLY_INIT}
+{function_source(INSTALLER, "finish")}
+trap finish EXIT
+recovery_stopped=true
+false
+"""
+    result = run_bash(script)
+    assert result.returncode == 1
+    assert "unbound" not in result.stderr
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls == [f"launchctl bootstrap gui/{os.getuid()} {install / 'agent.plist'}"]
 
 
 def test_finish_leaves_the_node_alone_when_nothing_stopped_it(tmp_path):
