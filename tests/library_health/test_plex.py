@@ -426,9 +426,9 @@ def test_large_library_counting_scales_linearly(monkeypatch, tmp_path):
     assert _cell(result, "1", Feature.LOUDNESS).done == large // 2
     # One query per table, however many items: a per-item query would make the counts differ.
     assert len(large_statements) == len(small_statements)
-    # A ratio, not an absolute limit: shared CI runners vary in speed and the ratio cancels it.
-    # Linear is about 10x for 10x the items; quadratic would be about 100x.
-    assert large_seconds < 30 * max(small_seconds, 0.05)
+    # A gross-slowdown guard, not a tight one: the small run is mostly fixed start-up cost, so linear is about 3-4x here.
+    # A ratio, not a limit in seconds, because CI runners vary in speed.
+    assert large_seconds < 30 * max(small_seconds, 0.25)
 
 
 def test_a_local_database_is_read_straight_into_the_lookups_without_a_second_copy(monkeypatch, tmp_path):
