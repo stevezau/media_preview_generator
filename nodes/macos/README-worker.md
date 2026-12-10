@@ -7,28 +7,35 @@ runs anywhere. It keeps the Mac awake while it runs.
 ## What you need
 
 - A Mac with Apple silicon, signed in as the user who will run the node.
-- The app's version, such as `X.Y.Z`. The node must match it.
+- The app's version: the node must run the same version as the app, for example `5.4.0`.
 - Your media mounted on this Mac (Finder or SMB). The installer mounts nothing.
 - macOS asks once to let Python read network volumes: allow it at the Mac's screen. For NFS, mount with NFS v3 and
   `soft`, because a hard mount that drops hangs the node.
 
 ## Install
 
-Download `install-worker.sh` and `uninstall-worker.sh` from this folder, then in Terminal:
+Download `install-worker.sh`, `uninstall-worker.sh` and `_common.sh` from this folder into one folder, then in
+Terminal, from that folder:
 
 ```bash
 chmod +x install-worker.sh uninstall-worker.sh
-./install-worker.sh --version X.Y.Z
+./install-worker.sh --version 5.4.0
 ```
 
 It installs Python and FFmpeg into `~/Library/Application Support/MediaPreviewGenerator/WorkerNode`, starts the node at
-every login, and prints an address and a key. `--port` changes the port (default 9494). Run it again with the new
-`--version` whenever you update the app: the key stays.
+every login, and prints an address and a key. Run it again with the new `--version` whenever you update the app: the
+key stays.
+
+| Option | What it does |
+|---|---|
+| `--port 9500` | Listens on another port (default 9494). |
+| `--allow-firewall` | Lets other machines reach the node when the macOS firewall is on. Asks for your password once. |
 
 ## Add it in the app
 
-Open **Settings → Nodes → Add node** and enter the address and key. On the node's **Media** tab, map each library's
-folder to where it is mounted on this Mac, then add the node's GPU to a worker group in **Settings → Workers**.
+Open **Settings → Nodes → Add node** and enter a name for the node, the address and the key. On the node's **Media**
+tab, map each library's folder to where it is mounted on this Mac, then add the node's GPU to a worker group in
+**Settings → Workers**.
 
 ## Uninstall
 
@@ -36,4 +43,5 @@ folder to where it is mounted on this Mac, then add the node's GPU to a worker g
 ./uninstall-worker.sh
 ```
 
-This removes the node, its login entry and its folder, including the key. Then delete the node under **Settings → Nodes**.
+This removes the node, its login entry, its firewall entry and its folder, including the key. Then delete the node
+under **Settings → Nodes**.
