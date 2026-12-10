@@ -6290,3 +6290,60 @@ class TestPartsKeptAsksPlexOnce:
         client.get_markers("7", unknown_if_hidden=True)
         assert client.get_part_durations("7") == [5]
         server.get_part_durations.assert_called_once_with("7")
+
+
+class TestShareQueue:
+    """A file's confident markers are queued for TheIntroDB at the end of a check, only while sharing is on."""
+
+    SHARING = {
+        "sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": True, "share_mode": "sure"}],
+    }
+    SERVER_IDS = {
+        "kind": "episode",
+        "tmdb": "60625",
+        "imdb": None,
+        "tvdb": None,
+        "season": 1,
+        "episode": 1,
+        "episode_title": "Pilot",
+    }
+
+    def _check(self, store, media, server_type=ServerType.PLEX, settings_raw=None, reg=None):
+        reg = reg or _registry(media, server_type)
+        sid = f"{server_type.value}-1"
+        reg.get(sid).get_external_ids.return_value = self.SERVER_IDS
+        ctx = _ctx(store, reg, settings_raw=settings_raw or self.SHARING)
+        out, _ = _run(ctx, media, {sid: ready_publisher(sid)}, probe=_probe(CHAPTERS_BOTH))
+        return out, reg
+
+    @pytest.mark.parametrize("server_type", [ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN])
+    def test_a_chapter_marker_is_queued_with_the_episode_title(self, store, media, server_type):
+        self._check(store, media, server_type)
+        rows = store.share_rows(store.get_file(media).id)
+        assert set(rows) == {T.INTRO, T.CREDITS}
+        intro = rows[T.INTRO]
+        assert (intro.status, intro.start_ms, intro.end_ms) == ("waiting", 126_771, 157_068)
+        assert (intro.episode_title, intro.season, intro.episode, intro.tmdb) == ("Pilot", 1, 1, "60625")
+        assert intro.log_title.startswith("Rick and Morty")
+        assert rows[T.CREDITS].end_ms is None
+
+    def test_nothing_is_queued_when_sharing_is_off(self, store, media):
+        self._check(store, media, settings_raw={"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k"}]})
+        assert store.share_rows(store.get_file(media).id) == {}
+
+    def test_a_rerun_of_an_unchanged_file_does_not_ask_the_server_again(self, store, media):
+        _, reg = self._check(store, media)
+        asked = reg.get("plex-1").get_external_ids.call_count
+        self._check(store, media, reg=reg)
+        assert reg.get("plex-1").get_external_ids.call_count == asked
+
+    def test_a_queue_error_leaves_the_outcome_alone(self, store, media):
+        with patch.object(pipeline.share, "queue_file", side_effect=RuntimeError("boom")):
+            out, _ = self._check(store, media)
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+
+    def test_unchanged_file_queued_when_sharing_turned_on(self, store, media):
+        self._check(store, media, settings_raw={"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k"}]})
+        assert store.share_rows(store.get_file(media).id) == {}
+        self._check(store, media)
+        assert set(store.share_rows(store.get_file(media).id)) == {T.INTRO, T.CREDITS}

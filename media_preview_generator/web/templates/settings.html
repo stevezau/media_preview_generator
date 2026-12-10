@@ -459,6 +459,27 @@
                                    placeholder="(optional)" autocomplete="new-password" spellcheck="false" aria-label="Your TheIntroDB API key (optional)">
                             <button type="button" class="btn btn-sm btn-outline-secondary text-nowrap d-none" id="markersTheIntroDbClearKey">Clear key</button>
                         </div>
+                        <div class="markers-share-row" id="markersTheIntroDbShareRow">
+                            <div class="form-check form-switch markers-switch">
+                                <input class="form-check-input" type="checkbox" role="switch" id="markersShare" aria-describedby="markersShareHint markersShareNeedsKey">
+                                <label class="form-check-label" for="markersShare">Share times this app finds</label>
+                            </div>
+                            <div class="markers-source-note" id="markersShareHint">Sends intro, credits, recap and preview times to TheIntroDB under your account, only where TheIntroDB has none. Sends the title's id, the episode number and the times. It never sends file paths, file names or server names.</div>
+                            <fieldset class="markers-share-mode" id="markersShareMode">
+                                <legend>What to send</legend>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="radio" name="markersShareMode" id="markersShareModeSure" value="sure" checked aria-describedby="markersShareModeSureHint">
+                                    <label class="form-check-label" for="markersShareModeSure">Times from chapters in the file, and times you set</label>
+                                    <div class="markers-source-note" id="markersShareModeSureHint">Chapter times wait 24 hours so you can fix them in the Inspector first. Times you set are sent at once.</div>
+                                </div>
+                                <div class="form-check">
+                                    <input class="form-check-input" type="radio" name="markersShareMode" id="markersShareModeMine" value="mine">
+                                    <label class="form-check-label" for="markersShareModeMine">Only times you set in the Inspector</label>
+                                </div>
+                            </fieldset>
+                            <div class="markers-source-note" id="markersShareNeedsKey" hidden>Add your own free TheIntroDB key above to share.</div>
+                            <div class="markers-source-note" id="markersShareCounts" hidden></div>
+                        </div>
                     </li>
                     <li class="markers-source" data-id="introdb">
                         <span class="markers-source-grip" draggable="true" title="Drag to reorder" aria-hidden="true"><i class="bi bi-grip-vertical"></i></span>
@@ -637,8 +658,7 @@
 
                 <template id="infoTheIntroDbTpl">
                     <p>Works without a key: 500 lookups a day. Your own free key raises that.</p>
-                    <p>It&#39;s used without the site&#39;s written permission, so keys can be revoked. It&#39;s off by
-                        default.</p>
+                    <p>TheIntroDB is off by default.</p>
                     <p>IntroDB.app and TheIntroDB count as one source, so they can&#39;t confirm each other.</p>
                 </template>
 
@@ -1237,6 +1257,10 @@ function _applyMarkersSettings(markers) {
             // The API only ever sends "****" for a stored key; the real key never reaches the page.
             li.dataset.hasKey = source.api_key ? '1' : '0';
             document.getElementById('markersTheIntroDbKey').value = '';
+            document.getElementById('markersShare').checked = source.share === true;
+            const mode = source.share_mode === 'mine' ? 'mine' : 'sure';
+            li.dataset.shareStored = source.share === true || mode === 'mine' ? '1' : '0';
+            document.getElementById(mode === 'mine' ? 'markersShareModeMine' : 'markersShareModeSure').checked = true;
         }
     });
     byId.forEach((li) => { if (!ordered.includes(li)) ordered.push(li); });
@@ -1267,6 +1291,13 @@ function _collectMarkersSettings() {
                 const typed = document.getElementById('markersTheIntroDbKey').value.trim();
                 // "****" tells the server to keep the stored key; "" clears it.
                 entry.api_key = typed || (li.dataset.hasKey === '1' ? '****' : '');
+                // An omitted field keeps the stored value, so a stored choice is always sent back, even when it
+                // is now the default; a saved default is left out.
+                const share = document.getElementById('markersShare').checked;
+                const mine = document.getElementById('markersShareModeMine').checked;
+                if (share || mine) li.dataset.shareStored = '1';
+                if (share || li.dataset.shareStored === '1') entry.share = share;
+                if (mine || li.dataset.shareStored === '1') entry.share_mode = mine ? 'mine' : 'sure';
             }
             return entry;
         }),
@@ -1285,6 +1316,14 @@ function _refreshMarkersSourceControls() {
     keyInput.placeholder = hasKey ? '****' : '(optional)';
     document.getElementById('markersTheIntroDbClearKey').classList.toggle('d-none', !(hasKey || keyInput.value));
     document.querySelector('.markers-key-toggle').classList.toggle('has-key', Boolean(hasKey || keyInput.value));
+    const hasUsableKey = Boolean(hasKey || keyInput.value.trim());
+    const sourceOn = Boolean(theintrodb && theintrodb.querySelector('.markers-source-enabled').checked);
+    const canShare = hasUsableKey && sourceOn;
+    document.getElementById('markersShare').disabled = !canShare;
+    document.querySelectorAll('#markersShareMode input').forEach((input) => { input.disabled = !canShare; });
+    const needs = document.getElementById('markersShareNeedsKey');
+    needs.hidden = canShare;
+    needs.textContent = hasUsableKey ? 'Turn on TheIntroDB above to share.' : 'Add your own free TheIntroDB key above to share.';
     // A stored key is shown right away (masked); an empty one stays folded behind the key button.
     const keyRow = document.getElementById('markersTheIntroDbKeyRow');
     if (hasKey && keyRow.hidden && !keyRow.dataset.userToggled) {
@@ -1355,6 +1394,8 @@ function _wireMarkersSettings() {
     });
 
     keyInput.addEventListener('input', _refreshMarkersSourceControls);
+    document.querySelector('#markersSourceList .markers-source[data-id="theintrodb"] .markers-source-enabled')
+        .addEventListener('change', _refreshMarkersSourceControls);
     const keyToggle = document.querySelector('.markers-key-toggle');
     keyToggle.addEventListener('click', () => {
         const row = document.getElementById('markersTheIntroDbKeyRow');
@@ -1390,6 +1431,14 @@ async function loadMarkersUsage() {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const data = await response.json();
         line.textContent = _formatSourceUsageLine(data && data.theintrodb, 'TheIntroDB');
+        const sharing = data && data.sharing;
+        const counts = document.getElementById('markersShareCounts');
+        if (sharing && Number.isFinite(sharing.sent_today)) {
+            counts.textContent = `${sharing.sent_today} sent today · ${sharing.waiting} waiting · ${sharing.already_there} already on TheIntroDB`;
+            counts.hidden = false;
+        } else {
+            counts.hidden = true;
+        }
     } catch (_error) {
         line.textContent = '—';
     }

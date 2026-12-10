@@ -27,6 +27,7 @@ SOURCE_IDS: tuple[str, ...] = (
     "credits_text",
     "server_markers",
 )
+SHARE_MODES: tuple[str, ...] = ("sure", "mine")
 ON_PLEX_REDETECT_VALUES: tuple[str, ...] = ("restore", "keep_plex")
 ON_EMBY_REDETECT_VALUES: tuple[str, ...] = ("restore", "keep_emby")
 # The credit text search windows Settings offers (seconds from the end of the file); None is Automatic.
@@ -88,6 +89,9 @@ class SourceSetting:
     # repr=False: this dataclass's default repr is used in log lines and test-failure output
     # (e.g. an assertion diff on a GlobalMarkersSettings), and it must never print the secret.
     api_key: str = field(default="", repr=False)
+    # TheIntroDB only: send this app's own confident markers upstream, and which ones ("sure" or "mine").
+    share: bool = False
+    share_mode: str = "sure"
 
 
 @dataclass(frozen=True)
@@ -177,6 +181,11 @@ class ServerMarkersSettings:
         return self.on_plex_redetect == "keep_plex" or self.on_emby_redetect == "keep_emby"
 
 
+def _share_fields(share: bool, mode: str) -> dict[str, Any]:
+    """The sharing keys to store: none while both are at their defaults, so a stored block that never used sharing is unchanged."""
+    return {"share": share, "share_mode": mode} if share or mode != "sure" else {}
+
+
 def _normalise_sources(raw_sources: Any, existing_sources: Any) -> tuple[list[dict] | None, str]:
     """Validate a posted ``sources`` list and fill in defaults for anything the user omitted.
 
@@ -202,15 +211,19 @@ def _normalise_sources(raw_sources: Any, existing_sources: Any) -> tuple[list[di
         ``(sources, "")`` on success, ``(None, message)`` on error.
     """
     existing_key = ""
+    existing_share, existing_mode = False, "sure"
     if isinstance(existing_sources, list):
         for s in existing_sources:
             if isinstance(s, dict) and s.get("id") == "theintrodb":
                 existing_key = str(s.get("api_key") or "")
+                existing_share = s.get("share") is True
+                existing_mode = str(s["share_mode"]) if s.get("share_mode") in SHARE_MODES else "sure"
     if raw_sources is None:
         defaults = copy.deepcopy(DEFAULT_GLOBAL_MARKERS["sources"])
         for s in defaults:
             if s["id"] == "theintrodb":
                 s["api_key"] = existing_key
+                s.update(_share_fields(existing_share, existing_mode))
         return defaults, ""
     if not isinstance(raw_sources, list):
         return None, "markers.sources must be a list"
@@ -238,12 +251,20 @@ def _normalise_sources(raw_sources: Any, existing_sources: Any) -> tuple[list[di
                     "markers.sources: theintrodb api_key must be up to 200 printable ASCII characters with no spaces",
                 )
             entry["api_key"] = key
+            mode = raw.get("share_mode", existing_mode)
+            if mode not in SHARE_MODES:
+                return None, "markers.sources: theintrodb share_mode must be 'sure' or 'mine'"
+            share = raw.get("share", existing_share)
+            if not isinstance(share, bool):
+                return None, "markers.sources: theintrodb share must be true or false"
+            entry.update(_share_fields(share, mode))
         out.append(entry)
     for default in DEFAULT_GLOBAL_MARKERS["sources"]:
         if default["id"] not in seen:
             entry = copy.deepcopy(default)
             if entry["id"] == "theintrodb":
                 entry["api_key"] = existing_key
+                entry.update(_share_fields(existing_share, existing_mode))
             out.append(entry)
     return out, ""
 
@@ -501,7 +522,12 @@ def load_global(raw: object) -> GlobalMarkersSettings:
         detect_intro=block["detect"]["intro"],
         detect_credits=block["detect"]["credits"],
         detect_recap=block["detect"]["recap"],
-        sources=tuple(SourceSetting(s["id"], s["enabled"], s.get("api_key", "")) for s in block["sources"]),
+        sources=tuple(
+            SourceSetting(
+                s["id"], s["enabled"], s.get("api_key", ""), s.get("share") is True, s.get("share_mode", "sure")
+            )
+            for s in block["sources"]
+        ),
         credits_tv_s=window["tv_s"],
         credits_movie_s=window["movie_s"],
     )

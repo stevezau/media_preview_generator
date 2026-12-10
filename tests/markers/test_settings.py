@@ -591,3 +591,81 @@ class TestRespectLocksIsGone:
         assert err == "" and "respect_locks" not in block
         assert "respect_locks" not in ms.DEFAULT_GLOBAL_MARKERS
         assert not hasattr(ms.load_global({}), "respect_locks")
+
+
+class TestShareSettings:
+    @staticmethod
+    def _tidb(block):
+        return next(s for s in block["sources"] if s["id"] == "theintrodb")
+
+    def test_defaults_off_and_sure_when_omitted(self):
+        block, err = ms.validate_global({"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k"}]}, None)
+        assert err == ""
+        assert self._tidb(block).get("share", False) is False
+        assert self._tidb(block).get("share_mode", "sure") == "sure"
+        assert ms.load_global(block).source("theintrodb").share is False
+
+    @pytest.mark.parametrize("mode", ["sure", "mine"])
+    def test_round_trips_each_mode(self, mode):
+        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": True, "share_mode": mode}]}
+        block, err = ms.validate_global(raw, None)
+        assert err == ""
+        assert self._tidb(block)["share"] is True
+        assert self._tidb(block)["share_mode"] == mode
+
+    def test_unknown_mode_refused(self):
+        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share_mode": "all"}]}
+        block, err = ms.validate_global(raw, None)
+        assert block is None and "share_mode" in err
+
+    @pytest.mark.parametrize("raw_sources", [None, [{"id": "chapters", "enabled": True}]])
+    def test_kept_when_entry_or_list_omitted(self, raw_sources):
+        existing = {
+            "sources": [
+                {"id": "theintrodb", "enabled": True, "api_key": "k", "share": True, "share_mode": "mine"},
+            ]
+        }
+        raw = {} if raw_sources is None else {"sources": raw_sources}
+        block, err = ms.validate_global(raw, existing)
+        assert err == ""
+        assert self._tidb(block)["share"] is True
+        assert self._tidb(block)["share_mode"] == "mine"
+
+    def test_kept_when_entry_omits_the_fields(self):
+        existing = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": True}]}
+        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k"}]}
+        block, _ = ms.validate_global(raw, existing)
+        assert self._tidb(block)["share"] is True
+
+    @pytest.mark.parametrize("bad", ["false", "true", 0, 1, None])
+    def test_non_bool_share_refused(self, bad):
+        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": bad}]}
+        block, err = ms.validate_global(raw, None)
+        assert block is None and "share" in err
+
+    @pytest.mark.parametrize("bad", ["false", "true", 0, 1])
+    def test_load_global_reads_a_non_bool_share_as_off(self, bad):
+        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": bad}]}
+        assert ms.load_global(raw).source("theintrodb").share is False
+
+    def test_stored_non_bool_share_is_not_carried_forward(self):
+        existing = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": "false"}]}
+        block, err = ms.validate_global({}, existing)
+        assert err == ""
+        assert self._tidb(block).get("share", False) is False
+
+    def test_fingerprint_ignores_share(self):
+        def load(share, mode):
+            raw = {
+                "sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": share, "share_mode": mode}]
+            }
+            return ms.load_global(ms.validate_global(raw, None)[0])
+
+        assert load(False, "sure").detection_fingerprint() == load(True, "mine").detection_fingerprint()
+
+    def test_load_global_reads_share(self):
+        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": True, "share_mode": "mine"}]}
+        setting = ms.load_global(raw).source("theintrodb")
+        assert setting.share is True
+        assert setting.share_mode == "mine"
+        assert ms.load_global({}).source("theintrodb").share is False

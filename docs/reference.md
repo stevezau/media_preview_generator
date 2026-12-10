@@ -493,6 +493,8 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
 | `sources[].id` | string | | `chapters`, `theintrodb`, `introdb`, `skipdb`, `season_audio`, `credits_text` or `server_markers`. `credits_text` runs where text detection is available and decides credits alone. `season_audio` runs where ffmpeg has chromaprint and decides an intro alone when nothing else answers. `GET /api/markers/sources/local` reports both. |
 | `sources[].enabled` | bool | `true` | `theintrodb` is `false` by default. |
 | `sources[].api_key` | string | `""` | `theintrodb` only, optional. `GET` and `POST /api/settings` mask a set key as `****`. Posting `****` keeps the stored key. The key is never logged. |
+| `sources[].share` | bool | `false` | `theintrodb` only. Sends this app's own markers to TheIntroDB under your key. Needs a key and the source turned on. Must be `true` or `false`. |
+| `sources[].share_mode` | string | `"sure"` | `theintrodb` only. `sure` sends times from chapters in the file and times you set (chapter times wait 24 hours). `mine` sends only times you set in the Inspector. Omitting either field keeps the stored value. |
 
 `credits_window` notes:
 
@@ -705,9 +707,10 @@ page isn't contacted (`capability.state` is `disabled`).
 #### GET /api/markers/sources/usage
 
 **Response:** `200` with `{source_id: {day, used, limit, remaining, has_key, low_priority_exhausted, resets_at}}` for
-`theintrodb`, `introdb` and `skipdb`. `has_key` matters only for `theintrodb`, and the key itself is never returned.
+`theintrodb`, `introdb` and `skipdb`, plus `sharing`. `has_key` matters only for `theintrodb`, and the key itself is never returned.
 `low_priority_exhausted` is `true` when a full-library (LOW priority) lookup would be refused now: no budget left, or
 only the share reserved for higher-priority jobs remains. `resets_at` is the daily budget's day boundary (`"00:00 UTC"`).
+`sharing` is `{sent_today, waiting, already_there}`: how many times this app sent to TheIntroDB today (UTC), how many wait to be sent, and how many TheIntroDB already had.
 
 #### GET /api/markers/item
 
@@ -727,6 +730,7 @@ item with several versions, asked for without `version_file`, opens the first ve
 | `decisions` | By marker type. |
 | `evidence` | Rows, each with a `label`: a chapter's title, season audio's `"10/10"`, or `""`. |
 | `servers` | One row per owning server (below). |
+| `sharing` | `null` when sharing is off, else `{type: {status, at, detail}}`: what happened or will happen to each type's times with TheIntroDB. |
 
 Each `servers` row has `current` (markers as read live), `published` (markers this app wrote), `plan`, `plan_reason`,
 `version_count` and, for a server whose state can't be read, `error` (the response still succeeds).

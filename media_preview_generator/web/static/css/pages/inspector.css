@@ -3172,3 +3172,6 @@ button.insp-row:focus-visible,
 .insp-sugg-earlier {
     color: var(--insp-muted-2);
 }
+
+.insp-share { margin: 0.5rem 0; }
+.insp-share-type { font-weight: 600; }

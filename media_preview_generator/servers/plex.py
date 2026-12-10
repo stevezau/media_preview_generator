@@ -2504,6 +2504,8 @@ class PlexServer(MediaServer):
                 int(cast(str, node.get("parentIndex"))) if (node.get("parentIndex") or "").isdigit() else None
             )
             out["episode"] = int(cast(str, node.get("index"))) if (node.get("index") or "").isdigit() else None
+            if node.get("title"):
+                out["episode_title"] = node.get("title")
             grandparent_key = node.get("grandparentRatingKey")
             if not grandparent_key:
                 return out

@@ -3595,3 +3595,72 @@ def test_start_job_async_uses_last_known_status_when_locked_reread_fails(known_s
                 assert job_id not in preview_runner._inflight_jobs
         finally:
             preview_runner._inflight_jobs.discard(job_id)
+
+
+class TestShareStep:
+    """The job ends by sending what is due to TheIntroDB; its warnings reach the job's completion."""
+
+    WARNING = "Couldn't share with TheIntroDB: it refused your key."
+
+    def _run(self, env, send):
+        with (
+            patch.object(job_runner.share, "send_ready", send),
+            patch.object(job_runner, "build_items", return_value=([_item()], [], {})),
+        ):
+            job_runner.run_intro_credits_job("j1")
+
+    def test_it_runs_before_the_job_finishes_and_its_warning_reaches_the_completion(self, env):
+        order = []
+        send = MagicMock(side_effect=lambda **kw: order.append("share") or [self.WARNING])
+        env.jm.complete_job.side_effect = lambda *a, **kw: order.append("complete")
+        self._run(env, send)
+        assert order == ["share", "complete"]
+        env.jm.complete_job.assert_called_once_with("j1", warning=self.WARNING)
+
+    def test_it_passes_the_jobs_store_settings_and_checks(self, env):
+        send = MagicMock(return_value=[])
+        self._run(env, send)
+        kwargs = send.call_args.kwargs
+        assert kwargs["store"] is env.ctx.store and kwargs["settings"] is env.ctx.settings
+        env.jm.is_pause_requested.return_value = False
+        env.sm.processing_paused = False
+        assert kwargs["cancel_check"]() is False and kwargs["pause_check"]() is False
+        env.jm.is_pause_requested.return_value = True
+        assert kwargs["pause_check"]() is True
+        env.jm.is_pause_requested.return_value = False
+        env.sm.processing_paused = True
+        assert kwargs["pause_check"]() is True
+
+    def test_a_cancelled_job_shares_nothing(self, env):
+        env.jm.is_cancellation_requested.return_value = True
+        send = MagicMock(return_value=[])
+        self._run(env, send)
+        send.assert_not_called()
+
+    def test_a_step_that_fails_never_fails_the_job(self, env):
+        self._run(env, MagicMock(side_effect=RuntimeError("boom")))
+        env.jm.complete_job.assert_called_once_with("j1", warning=None)
+
+    def test_a_job_with_nothing_to_check_does_not_share(self, env):
+        send = MagicMock(return_value=[])
+        with (
+            patch.object(job_runner.share, "send_ready", send),
+            patch.object(job_runner, "build_items", return_value=([], [], {})),
+        ):
+            job_runner.run_intro_credits_job("j1")
+        send.assert_not_called()
+
+    def test_a_job_whose_files_all_finished_before_a_restart_still_shares(self, env, tmp_path):
+        item = _item(str(tmp_path / "a.mkv"))
+        send = MagicMock(return_value=[self.WARNING])
+        with (
+            patch.object(job_runner.share, "send_ready", send),
+            patch.object(job_runner, "build_items", return_value=([item], [], {})),
+            patch.object(
+                job_runner, "_skip_finished_before_restart", return_value=([], {"markers_published": 1}, set(), {})
+            ),
+            patch.object(job_runner, "start_fingerprint_sweep"),
+        ):
+            job_runner.run_intro_credits_job("j1")
+        send.assert_called_once()
+        env.jm.complete_job.assert_called_once_with("j1", warning=self.WARNING)

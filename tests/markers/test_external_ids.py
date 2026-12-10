@@ -557,3 +557,14 @@ class TestIdsFromServerDict:
         # still be wrong, since nothing downstream should trust those ids.
         raw = {"kind": "show", "tmdb": "1", "imdb": "tt1", "tvdb": "1", "season": 1, "episode": 1}
         assert ids_from_server_dict(raw) == MediaIds()
+
+
+def test_ids_and_title_from_server_dict():
+    from media_preview_generator.markers.external_ids import ids_and_title_from_server_dict
+
+    ids, title = ids_and_title_from_server_dict(
+        {"kind": "episode", "tmdb": "5", "season": 1, "episode": 2, "episode_title": "Pilot"}
+    )
+    assert (ids.tmdb, ids.season, ids.episode, title) == ("5", 1, 2, "Pilot")
+    assert ids_and_title_from_server_dict({"kind": "movie", "tmdb": "5", "episode_title": ""})[1] is None
+    assert ids_and_title_from_server_dict(None) == (MediaIds(), None)

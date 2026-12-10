@@ -101,6 +101,99 @@ def confidence_value(value: object) -> float:
     return 1.0 if number is None else min(1.0, max(0.0, number))
 
 
+@dataclass(frozen=True)
+class PacedFailure:
+    """A request that never produced a response: ``detail`` says why; ``acquired`` is the limiter's refusal, if any."""
+
+    detail: str
+    acquired: Acquire | None = None
+
+
+@dataclass(frozen=True)
+class PostResponse:
+    """The answer to a POST: its status and the JSON object it carried (empty when it carried none)."""
+
+    status: int
+    body: dict[str, Any]
+
+
+def _paced_request(
+    label: str,
+    limiter: SourceLimiter,
+    *,
+    priority: int,
+    cancel_check: Callable[[], bool] | None,
+    what: str,
+    send: Callable[[dict[str, str]], requests.Response],
+    headers: Mapping[str, str] | None,
+) -> requests.Response | PacedFailure:
+    """Take a slot, send one request and record the outcome on the limiter; shared by the paced GET and POST."""
+    acquired = limiter.acquire(priority=priority, cancel_check=cancel_check)
+    if acquired is not Acquire.ALLOWED:
+        return PacedFailure(f"{label} {acquired.value}", acquired)
+    request_headers = {"Accept": "application/json", **(headers or {})}
+    try:
+        resp = send(request_headers)
+    except ValueError as exc:
+        # Raised before anything reaches the server: a header http.client can't encode (UnicodeEncodeError), or
+        # requests' InvalidHeader/InvalidURL (both also ValueError). Not a network failure, so the slot is given back
+        # and the circuit is left alone. Only the type is kept: the message or traceback can quote the header.
+        limiter.refund()
+        logger.debug("{} {} could not be sent: {}", label, what, type(exc).__name__)
+        return PacedFailure(f"{label} request could not be sent: {type(exc).__name__}")
+    except requests.RequestException as exc:
+        limiter.record(None, None)
+        logger.debug("{} {} failed: {}", label, what, type(exc).__name__)
+        return PacedFailure(f"{label} network error: {type(exc).__name__}")
+    limiter.record(resp.status_code, resp.headers)
+    logger.debug("{} {} → HTTP {}", label, what, resp.status_code)
+    return resp
+
+
+def paced_post_json(
+    label: str,
+    url: str,
+    *,
+    limiter: SourceLimiter,
+    session: requests.Session,
+    body: Mapping[str, Any],
+    priority: int,
+    cancel_check: Callable[[], bool] | None,
+    headers: Mapping[str, str] | None = None,
+) -> PostResponse | PacedFailure:
+    """POST one JSON body through the source's limiter.
+
+    Args:
+        label: Source name for details and logs.
+        url: Endpoint.
+        limiter: The source's limiter; every response (and network error) is recorded on it.
+        session: HTTP session.
+        body: The JSON body (never logged).
+        priority: Job priority for the limiter.
+        cancel_check: Polled while waiting for a slot.
+        headers: Extra request headers (may hold the Authorization header; never logged).
+
+    Returns:
+        The status and decoded JSON object of whatever answered, or the failure when nothing did.
+    """
+    sent = _paced_request(
+        label,
+        limiter,
+        priority=priority,
+        cancel_check=cancel_check,
+        what=url.rsplit("/", 1)[-1],
+        send=lambda request_headers: session.post(url, json=body, headers=request_headers, timeout=REQUEST_TIMEOUT_S),
+        headers=headers,
+    )
+    if isinstance(sent, PacedFailure):
+        return sent
+    try:
+        data = sent.json()
+    except ValueError:
+        data = None
+    return PostResponse(sent.status_code, data if isinstance(data, dict) else {})
+
+
 def paced_get_json(
     label: str,
     url: str,
@@ -129,25 +222,20 @@ def paced_get_json(
     Returns:
         The decoded JSON object on HTTP 200, otherwise the LookupResult to return (a JSON-object 404 → ``no_data``).
     """
-    acquired = limiter.acquire(priority=priority, cancel_check=cancel_check)
-    if acquired is not Acquire.ALLOWED:
-        return LookupResult("unavailable", detail=f"{label} {acquired.value}")
-    request_headers = {"Accept": "application/json", **(headers or {})}
-    try:
-        resp = session.get(url, params=params, headers=request_headers, timeout=REQUEST_TIMEOUT_S)
-    except ValueError as exc:
-        # Raised before anything reaches the server: a header http.client can't encode (UnicodeEncodeError), or
-        # requests' InvalidHeader/InvalidURL (both also ValueError). Not a network failure, so the slot is given back
-        # and the circuit is left alone. Only the type is kept: the message or traceback can quote the header.
-        limiter.refund()
-        logger.debug("{} lookup {} could not be sent: {}", label, dict(params), type(exc).__name__)
-        return LookupResult("unavailable", detail=f"{label} request could not be sent: {type(exc).__name__}")
-    except requests.RequestException as exc:
-        limiter.record(None, None)
-        logger.debug("{} lookup {} failed: {}", label, dict(params), type(exc).__name__)
-        return LookupResult("unavailable", detail=f"{label} network error: {type(exc).__name__}")
-    limiter.record(resp.status_code, resp.headers)
-    logger.debug("{} lookup {} → HTTP {}", label, dict(params), resp.status_code)
+    sent = _paced_request(
+        label,
+        limiter,
+        priority=priority,
+        cancel_check=cancel_check,
+        what=f"lookup {dict(params)}",
+        send=lambda request_headers: session.get(
+            url, params=params, headers=request_headers, timeout=REQUEST_TIMEOUT_S
+        ),
+        headers=headers,
+    )
+    if isinstance(sent, PacedFailure):
+        return LookupResult("unavailable", detail=sent.detail)
+    resp = sent
     if resp.status_code in (401, 403) and auth_refused:
         return LookupResult("unavailable", detail=f"{auth_refused} (HTTP {resp.status_code})")
     if resp.status_code not in (200, 404):

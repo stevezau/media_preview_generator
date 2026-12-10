@@ -36,6 +36,7 @@ from ..servers.base import ServerConfig, ServerType, different_title
 from ..servers.ownership import OwnershipMatch
 from ..servers.registry import server_config_from_dict
 from ..web.settings_manager import get_settings_manager
+from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
 from .audio.season import SeasonReadAhead, frame_rate_of, season_audio_spec, season_intro_chapter_limit
 from .carry_over import ReadNow, carry_over, is_carried_over, previous_decisions
@@ -59,7 +60,7 @@ from .decide import (
     kept_before_rule_change,
     unusable_server_marker,
 )
-from .external_ids import ids_from_path, ids_from_server_dict, is_extra, is_season_folder, merge_ids
+from .external_ids import ids_and_title_from_server_dict, ids_from_path, is_extra, is_season_folder, merge_ids
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -788,6 +789,7 @@ class _ItemServers:
         self._server_ids: MediaIds | None = None
         self._title: tuple[str | None, object] = NO_TITLE
         self._original_title: str | None = None
+        self._episode_title: str | None = None
         self._markers: dict[str, list[Candidate] | None] = {}
         self._parts: dict[str, dict[str, list[int | None] | None]] = {}
         self._stale: dict[str, frozenset[MarkerType] | None] = {}
@@ -826,11 +828,15 @@ class _ItemServers:
                     logger.debug("External ids from {} failed for {}: {}", owner.config.name, self._path, exc)
                     continue
                 if isinstance(raw, dict):
-                    self._server_ids = ids_from_server_dict(raw)
+                    self._server_ids, self._episode_title = ids_and_title_from_server_dict(raw)
                     self._title = title_of(raw)
                     self._original_title = different_title(raw.get("original_title"), self._title[0] or "")
                     break
         return self._server_ids
+
+    def answered_episode_title(self) -> str | None:
+        """The server's title for the episode in the external ids answer this run already has; None without one."""
+        return self._episode_title
 
     def answered_original_title(self) -> str | None:
         """The film's original-language title in the external ids answer this run already has; None without one."""
@@ -3178,6 +3184,28 @@ def _log_source(notes: RunNotes, key: tuple[Source, str], build: Callable[..., s
     _emit(notes, line)
 
 
+def _queue_shares(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    markers: dict[MarkerType, tuple[Marker, ...]],
+    servers: _ItemServers,
+    title: str,
+) -> None:
+    """Queue the file's confident markers for TheIntroDB when sharing is on; a failure never changes the file's outcome."""
+    shared = share.sharing_key(ctx.settings)
+    if shared is None:
+        return
+
+    def ref() -> share.ShareRef | None:
+        server_ids = servers.server_ids()
+        return share.share_ref(rec.canonical_path, server_ids, servers.answered_episode_title())
+
+    try:
+        share.queue_file(ctx.store, rec, markers, mode=shared[1], ref=ref, log_title=title, now=ctx.now())
+    except Exception as exc:
+        logger.warning("Couldn't queue {} for sharing with TheIntroDB: {}", rec.canonical_path, type(exc).__name__)
+
+
 def _attempt(
     item: ProcessableItem,
     ctx: PipelineContext,
@@ -3638,6 +3666,7 @@ def _attempt(
         if ctx.store.get_intro_chapter_limit(rec.id) != (True, intro_limit):
             ctx.store.set_intro_chapter_limit(rec.id, intro_limit)
         markers = ctx.store.get_markers(rec.id)
+        _queue_shares(ctx, rec, markers, servers, title)
         read_failure = _read_failure(notes)
         if identity_changed(rec):
             raise _FileChangedError(path)

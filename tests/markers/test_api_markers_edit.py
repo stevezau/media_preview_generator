@@ -973,3 +973,31 @@ class TestRemoveServerMarkersRoute:
 
         assert resp.status_code == 202
         assert resp.get_json()["job_id"] is None
+
+
+class TestSaveStartsSharing:
+    def test_a_save_starts_send_soon_with_the_path_file_id_and_registry(
+        self, client, servers, known, episode, published, monkeypatch
+    ):
+        from unittest.mock import MagicMock
+
+        from media_preview_generator.markers import share
+
+        send = MagicMock()
+        monkeypatch.setattr(share, "send_soon", send)
+        resp = _save(client, episode, [{"type": "intro", "start_ms": 5_000, "end_ms": 35_000}])
+        assert resp.status_code == 200
+        send.assert_called_once()
+        assert send.call_args.args[:2] == (episode, known.id)
+        assert {cfg.id for cfg in send.call_args.args[2].configs()} == {"plex-1", "jf-1", "emby-1"}
+
+    def test_a_rejected_save_starts_nothing(self, client, servers, known, episode, published, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from media_preview_generator.markers import share
+
+        send = MagicMock()
+        monkeypatch.setattr(share, "send_soon", send)
+        resp = _save(client, episode, [{"type": "chapter", "start_ms": 0, "end_ms": 5_000}])
+        assert resp.status_code == 400
+        send.assert_not_called()

@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from loguru import logger
 
@@ -33,6 +33,7 @@ from .models import (
     FileIdentity,
     Marker,
     MarkerType,
+    MediaIds,
     Source,
     ordered_spans,
     spans_problem,
@@ -74,7 +75,7 @@ _IDENTITY_FAILURE_TABLES = (
 
 
 # Tables whose rows go when a file's identity changes (``upsert_file``) and when its answer is forgotten
-# (``forget_file``), by ``file_id``.
+# (``forget_file``), by ``file_id``. ``theintrodb_shares`` is cleared next to them, except spans already sent.
 _PER_FILE_ANSWER_TABLES = (
     "evidence",
     "evidence_versions",
@@ -380,6 +381,31 @@ _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS file_use_ours (
         file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
         set_at TEXT NOT NULL)""",
+    # What this app shares with TheIntroDB, one row per file and type (``markers.share``): waiting out its 24 hours,
+    # sent, or left unsent with the reason. ``end_ms`` NULL is a span that runs to the end of the file. A separate
+    # table, so a markers.db from before it only gains it.
+    """CREATE TABLE IF NOT EXISTS theintrodb_shares (
+        file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+        type TEXT NOT NULL,
+        status TEXT NOT NULL,
+        detail TEXT NOT NULL DEFAULT '',
+        kind TEXT NOT NULL,
+        tmdb TEXT,
+        imdb TEXT,
+        tvdb TEXT,
+        season INTEGER,
+        episode INTEGER,
+        episode_title TEXT,
+        log_title TEXT NOT NULL,
+        start_ms INTEGER NOT NULL,
+        end_ms INTEGER,
+        duration_ms INTEGER,
+        locked INTEGER NOT NULL DEFAULT 0,
+        ready_at TEXT NOT NULL,
+        checked_at TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (file_id, type))""",
+    "CREATE INDEX IF NOT EXISTS idx_theintrodb_shares_ready ON theintrodb_shares(status, ready_at)",
 )
 
 # Ordered migrations: _MIGRATIONS[v] holds the statements that take an existing database from schema
@@ -557,6 +583,44 @@ class PublishStateRow:
     status: str
     message: str
     updated_at: str
+
+
+SHARE_WAITING = "waiting"
+SHARE_SENT = "sent"
+SHARE_ALREADY_THERE = "already_there"
+SHARE_EPISODE_MISMATCH = "episode_mismatch"
+SHARE_REFUSED = "refused"
+
+
+@dataclass(frozen=True)
+class ShareRow:
+    """One span this app shares with TheIntroDB (a row of ``theintrodb_shares``); ``end_ms`` None runs to the end."""
+
+    file_id: int
+    type: MarkerType
+    status: str
+    detail: str
+    kind: str
+    tmdb: str | None
+    imdb: str | None
+    tvdb: str | None
+    season: int | None
+    episode: int | None
+    episode_title: str | None
+    log_title: str
+    start_ms: int
+    end_ms: int | None
+    duration_ms: int | None
+    locked: bool
+    ready_at: str
+    checked_at: str | None
+    updated_at: str
+    canonical_path: str = ""
+
+    @property
+    def ids(self) -> MediaIds:
+        """The external ids the span is sent with."""
+        return MediaIds(self.kind, self.tmdb, self.imdb, self.tvdb, self.season, self.episode)
 
 
 @dataclass(frozen=True)
@@ -1099,6 +1163,7 @@ class MarkerStore:
                     self._keep_replaced_decisions(conn, row)
                     for table in _PER_FILE_ANSWER_TABLES:
                         conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
+                    self._clear_unsent_shares(conn, file_id)
                     for table in _PAIR_TABLES:
                         conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))
                     conn.execute("DELETE FROM markers WHERE file_id=? AND locked=0", (file_id,))
@@ -2449,6 +2514,290 @@ class MarkerStore:
             else:
                 conn.execute("DELETE FROM file_use_ours WHERE file_id=?", (file_id,))
 
+    @staticmethod
+    def _share_row(r: sqlite3.Row) -> ShareRow:
+        return ShareRow(
+            file_id=r["file_id"],
+            type=MarkerType(r["type"]),
+            status=r["status"],
+            detail=r["detail"],
+            kind=r["kind"],
+            tmdb=r["tmdb"],
+            imdb=r["imdb"],
+            tvdb=r["tvdb"],
+            season=r["season"],
+            episode=r["episode"],
+            episode_title=r["episode_title"],
+            log_title=r["log_title"],
+            start_ms=r["start_ms"],
+            end_ms=r["end_ms"],
+            duration_ms=r["duration_ms"],
+            locked=bool(r["locked"]),
+            ready_at=r["ready_at"],
+            checked_at=r["checked_at"],
+            updated_at=r["updated_at"],
+            canonical_path=r["canonical_path"] if "canonical_path" in r.keys() else "",  # noqa: SIM118
+        )
+
+    def queue_share(
+        self,
+        file_id: int,
+        mtype: MarkerType,
+        *,
+        ids: MediaIds,
+        episode_title: str | None,
+        log_title: str,
+        start_ms: int,
+        end_ms: int | None,
+        duration_ms: int | None,
+        locked: bool,
+        ready_at: str,
+    ) -> None:
+        """Queue a span to share, or refresh the queued one.
+
+        No row: a waiting row is added. A sent row never changes. Changed times start over (waiting, a new
+        ``ready_at``, the last answer cleared). The same times only update ``locked``, and a waiting row keeps the
+        earlier ``ready_at``, so locking a span makes it ready now.
+
+        Args:
+            file_id: The file.
+            mtype: The span's type.
+            ids: External ids to send it with.
+            episode_title: The server's title for the episode, for the title check.
+            log_title: How the job log names the file.
+            start_ms: Start of the span.
+            end_ms: End of the span, None when it runs to the end of the file.
+            duration_ms: The file's length.
+            locked: Whether the user set the span.
+            ready_at: ISO time from which it may be sent.
+        """
+        now = self._now()
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT status, start_ms, end_ms, ready_at FROM theintrodb_shares WHERE file_id=? AND type=?",
+                (file_id, mtype.value),
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    "INSERT INTO theintrodb_shares (file_id, type, status, kind, tmdb, imdb, tvdb, season, episode, "
+                    "episode_title, log_title, start_ms, end_ms, duration_ms, locked, ready_at, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        file_id,
+                        mtype.value,
+                        SHARE_WAITING,
+                        ids.kind,
+                        ids.tmdb,
+                        ids.imdb,
+                        ids.tvdb,
+                        ids.season,
+                        ids.episode,
+                        episode_title,
+                        log_title,
+                        start_ms,
+                        end_ms,
+                        duration_ms,
+                        int(locked),
+                        ready_at,
+                        now,
+                    ),
+                )
+                return
+            if row["status"] == SHARE_SENT:
+                return
+            if (row["start_ms"], row["end_ms"]) != (start_ms, end_ms):
+                conn.execute(
+                    "UPDATE theintrodb_shares SET status=?, detail='', checked_at=NULL, kind=?, tmdb=?, imdb=?, "
+                    "tvdb=?, season=?, episode=?, episode_title=?, log_title=?, start_ms=?, end_ms=?, duration_ms=?, "
+                    "locked=?, ready_at=?, updated_at=? WHERE file_id=? AND type=?",
+                    (
+                        SHARE_WAITING,
+                        ids.kind,
+                        ids.tmdb,
+                        ids.imdb,
+                        ids.tvdb,
+                        ids.season,
+                        ids.episode,
+                        episode_title,
+                        log_title,
+                        start_ms,
+                        end_ms,
+                        duration_ms,
+                        int(locked),
+                        ready_at,
+                        now,
+                        file_id,
+                        mtype.value,
+                    ),
+                )
+                return
+            keep_ready_at = min(row["ready_at"], ready_at) if row["status"] == SHARE_WAITING else row["ready_at"]
+            conn.execute(
+                "UPDATE theintrodb_shares SET locked=?, ready_at=?, updated_at=? WHERE file_id=? AND type=?",
+                (int(locked), keep_ready_at, now, file_id, mtype.value),
+            )
+
+    def share_rows(self, file_id: int) -> dict[MarkerType, ShareRow]:
+        """A file's share rows by type."""
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT s.*, f.canonical_path FROM theintrodb_shares s JOIN files f ON f.id=s.file_id "
+                "WHERE s.file_id=?",
+                (file_id,),
+            ).fetchall()
+        shares = [self._share_row(r) for r in rows]
+        return {share.type: share for share in shares}
+
+    def share_identity(self, file_id: int) -> tuple[MediaIds, str | None] | None:
+        """The ids and episode title a file's share rows were queued with, None when it has none."""
+        with self._reading() as conn:
+            row = conn.execute(
+                "SELECT * FROM theintrodb_shares WHERE file_id=? ORDER BY type LIMIT 1", (file_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        share = self._share_row(row)
+        return share.ids, share.episode_title
+
+    def ready_shares(
+        self, *, now: datetime, recheck_before: datetime, limit: int, file_id: int | None = None
+    ) -> list[ShareRow]:
+        """Spans due to be sent or asked about again, locked first, then oldest ready time.
+
+        Args:
+            now: Waiting spans whose ready time has passed are due.
+            recheck_before: "Already there" and "title doesn't match" spans last checked at or before this are due,
+                unless postponed past ``now``.
+            limit: Most rows to return.
+            file_id: Only this file's spans.
+
+        Returns:
+            The spans; files marked missing are left out.
+        """
+        sql = (
+            "SELECT s.*, f.canonical_path FROM theintrodb_shares s JOIN files f ON f.id=s.file_id "
+            "WHERE f.missing_since IS NULL AND ((s.status=? AND s.ready_at<=?) OR (s.status IN (?,?) AND s.checked_at<=? AND s.ready_at<=?))"
+        )
+        args: list[object] = [
+            SHARE_WAITING,
+            now.isoformat(),
+            SHARE_ALREADY_THERE,
+            SHARE_EPISODE_MISMATCH,
+            recheck_before.isoformat(),
+            now.isoformat(),
+        ]
+        if file_id is not None:
+            sql += " AND s.file_id=?"
+            args.append(file_id)
+        sql += " ORDER BY s.locked DESC, s.ready_at, s.file_id, s.type LIMIT ?"
+        args.append(limit)
+        with self._reading() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        return [self._share_row(r) for r in rows]
+
+    @staticmethod
+    def _clear_unsent_shares(conn: sqlite3.Connection, file_id: int) -> None:
+        """Forget a file's queued and answered spans; what was sent stays so it is never sent twice."""
+        conn.execute("DELETE FROM theintrodb_shares WHERE file_id=? AND status!=?", (file_id, SHARE_SENT))
+
+    def record_share_result(
+        self, file_id: int, mtype: MarkerType, status: str, detail: str = "", *, row: ShareRow | None = None
+    ) -> bool:
+        """Record what became of a span (sent, already there, ...) and when it was checked.
+
+        Args:
+            file_id: The file.
+            mtype: The span's type.
+            status: The status to record.
+            detail: Why, for a refusal.
+            row: The row that was sent. When given, only a row that still holds those times is updated: one queued
+                again with new times meanwhile stays as it is. A sent row whose (file, type) row is gone (forgotten
+                while it was being sent) is stored again, so the span is never sent twice.
+
+        Returns:
+            Whether a row was updated.
+        """
+        now = self._now()
+        sql = "UPDATE theintrodb_shares SET status=?, detail=?, checked_at=?, updated_at=? WHERE file_id=? AND type=?"
+        args: list[Any] = [status, detail, now, now, file_id, mtype.value]
+        if row is not None:
+            sql += " AND start_ms IS ? AND end_ms IS ?"
+            args += [row.start_ms, row.end_ms]
+        with self._tx() as conn:
+            cur = conn.execute(sql, args)
+            if cur.rowcount == 0 and row is not None and status == SHARE_SENT:
+                gone = conn.execute(
+                    "SELECT 1 FROM theintrodb_shares WHERE file_id=? AND type=?", (file_id, mtype.value)
+                ).fetchone()
+                if gone is None:
+                    conn.execute(
+                        "INSERT INTO theintrodb_shares (file_id, type, status, detail, kind, tmdb, imdb, tvdb, season, "
+                        "episode, episode_title, log_title, start_ms, end_ms, duration_ms, locked, ready_at, "
+                        "checked_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            file_id,
+                            mtype.value,
+                            SHARE_SENT,
+                            detail,
+                            row.kind,
+                            row.tmdb,
+                            row.imdb,
+                            row.tvdb,
+                            row.season,
+                            row.episode,
+                            row.episode_title,
+                            row.log_title,
+                            row.start_ms,
+                            row.end_ms,
+                            row.duration_ms,
+                            int(row.locked),
+                            row.ready_at,
+                            now,
+                            now,
+                        ),
+                    )
+                    return True
+        return cur.rowcount > 0
+
+    def postpone_share(self, row: ShareRow, ready_at: str) -> None:
+        """Keep a span not due before ``ready_at`` (after a failure that isn't its own).
+
+        A waiting span stays waiting; an "already there" or "title doesn't match" span stays as it is and its
+        re-check is held back, so neither blocks the spans behind it.
+        """
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE theintrodb_shares SET ready_at=?, updated_at=? "
+                "WHERE file_id=? AND type=? AND status IN (?,?,?) AND start_ms IS ? AND end_ms IS ?",
+                (
+                    ready_at,
+                    self._now(),
+                    row.file_id,
+                    row.type.value,
+                    SHARE_WAITING,
+                    SHARE_ALREADY_THERE,
+                    SHARE_EPISODE_MISMATCH,
+                    row.start_ms,
+                    row.end_ms,
+                ),
+            )
+
+    def drop_share(self, file_id: int, mtype: MarkerType) -> None:
+        """Forget a span that is no longer to be shared."""
+        with self._tx() as conn:
+            conn.execute("DELETE FROM theintrodb_shares WHERE file_id=? AND type=?", (file_id, mtype.value))
+
+    def share_counts(self, day: str) -> dict[str, int]:
+        """Counts for Settings: spans sent on a UTC day (YYYY-MM-DD), waiting, and already on TheIntroDB."""
+        with self._reading() as conn:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(status=? AND substr(checked_at,1,10)=?),0) AS sent_today, "
+                "COALESCE(SUM(status=?),0) AS waiting, COALESCE(SUM(status=?),0) AS already_there "
+                "FROM theintrodb_shares",
+                (SHARE_SENT, day, SHARE_WAITING, SHARE_ALREADY_THERE),
+            ).fetchone()
+        return {"sent_today": row["sent_today"], "waiting": row["waiting"], "already_there": row["already_there"]}
+
     def forget_file(self, file_id: int) -> None:
         """Drop everything this app found for a file, locked markers included, so the next job reads it from scratch.
 
@@ -2464,6 +2813,7 @@ class MarkerStore:
                 return
             for table in (*_PER_FILE_ANSWER_TABLES, "markers", "replaced_decisions", "replaced_versions"):
                 conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))  # noqa: S608
+            self._clear_unsent_shares(conn, file_id)
             for table in _PAIR_TABLES:
                 conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))  # noqa: S608
             for table in _IDENTITY_FAILURE_TABLES:
