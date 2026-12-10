@@ -30,8 +30,12 @@ ENV_FILES = {"MEDIA_PREVIEW_VOICE_MODEL": MODEL_FILE}
 def _write_atomic(path: Path, data: bytes) -> None:
     """Write ``data`` to ``path`` through ``path.tmp``, so a node that has the model open never reads half of it."""
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(data)
-    os.replace(temporary, path)
+    try:
+        temporary.write_bytes(data)
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def _download(url: str) -> bytes:

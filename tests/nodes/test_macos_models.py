@@ -2,25 +2,17 @@
 
 from __future__ import annotations
 
-import importlib.util
 import re
 import shutil
 import sys
 
 import pytest
 
-from tests.nodes.macos_sh import MACOS, ROOT, function_source, run_bash
+from tests.nodes.macos_sh import MACOS, function_source, run_bash
 
 INSTALLER = MACOS / "install-worker.sh"
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32" or shutil.which("bash") is None, reason="needs a POSIX bash")
-
-
-def _textdet_script():
-    spec = importlib.util.spec_from_file_location("fetch_textdet_model", ROOT / "scripts" / "fetch_textdet_model.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _table(name: str, models_dir: str) -> tuple[int, str]:
@@ -30,12 +22,15 @@ def _table(name: str, models_dir: str) -> tuple[int, str]:
     return result.returncode, result.stdout
 
 
-def test_the_5_4_0_table_matches_the_current_scripts_variables(tmp_path):
+def test_the_5_4_0_table_names_the_files_that_release_wrote(tmp_path):
     returncode, stdout = _table("fetch_textdet_model.py", tmp_path.as_posix())
-    module = _textdet_script()
-    expected = [f"{key}={tmp_path / file if file else tmp_path}" for key, file in module.ENV_FILES.items()]
+    # Checked against `git show 5.4.0:scripts/fetch_textdet_model.py` and textdet_helper.py: they never change.
     assert returncode == 0
-    assert stdout.splitlines() == expected
+    assert stdout.splitlines() == [
+        f"MEDIA_PREVIEW_TEXTDET_MODEL={tmp_path}/ch_PP-OCRv4_det_infer.onnx",
+        f"MEDIA_PREVIEW_TEXTREC_MODEL={tmp_path}/latin_PP-OCRv5_rec_mobile.onnx",
+        f"MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR={tmp_path}",
+    ]
 
 
 def test_a_script_5_4_0_didnt_have_has_no_table(tmp_path):

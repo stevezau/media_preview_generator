@@ -6,6 +6,8 @@ import importlib.util
 import re
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("fetch_voice_model", ROOT / "scripts/fetch_voice_model.py")
 fetch = importlib.util.module_from_spec(spec)
@@ -123,3 +125,21 @@ def test_model_is_written_through_a_temp_file(tmp_path, monkeypatch):
     assert fetch.main(["--out", str(tmp_path)]) == 0
     assert replaced == [(str(tmp_path / "silero_vad_v4.onnx.tmp"), str(tmp_path / "silero_vad_v4.onnx"))]
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_a_failed_write_leaves_no_tmp_file(tmp_path, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(fetch.os, "replace", fail)
+    target = tmp_path / "model.onnx"
+    with pytest.raises(OSError, match="disk full"):
+        fetch._write_atomic(target, b"data")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_good_write_replaces_the_file_and_leaves_no_tmp_file(tmp_path):
+    target = tmp_path / "model.onnx"
+    fetch._write_atomic(target, b"data")
+    assert [p.name for p in tmp_path.iterdir()] == ["model.onnx"]
+    assert target.read_bytes() == b"data"

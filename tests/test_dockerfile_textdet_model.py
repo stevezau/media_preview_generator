@@ -192,3 +192,21 @@ def test_models_are_written_through_a_temp_file(tmp_path, monkeypatch):
         "korean_PP-OCRv5_rec_mobile.onnx",
     }
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_a_failed_write_leaves_no_tmp_file(tmp_path, monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(fetch.os, "replace", fail)
+    target = tmp_path / "model.onnx"
+    with pytest.raises(OSError, match="disk full"):
+        fetch._write_atomic(target, b"data")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_good_write_replaces_the_file_and_leaves_no_tmp_file(tmp_path):
+    target = tmp_path / "model.onnx"
+    fetch._write_atomic(target, b"data")
+    assert [p.name for p in tmp_path.iterdir()] == ["model.onnx"]
+    assert target.read_bytes() == b"data"
