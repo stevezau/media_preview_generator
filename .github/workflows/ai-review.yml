@@ -232,7 +232,7 @@ jobs:
             < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" || {
             # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.
             jq -r 'select(.is_error) | "::error::Claude call failed: " + (.result | tostring | .[0:200])' \
-              "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" 2>/dev/null | tr -cd '[:print:]\n' || true
+              "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" 2>/dev/null | tr -cd '[:print:]' || true
           }
           exit 0
       - if: always()
