@@ -16,8 +16,9 @@ environments, bypass requests, collaborators, hooks, keys, transfer, a workflow 
 `.agents` contents, or the bare repo path that holds the repo settings). Quotes are stripped before these checks, so
 `mer''ge` is still a merge. Other `gh api` calls are allowed, and a label edit over REST is allowed unless it
 names the override label; applying the `ai-review-override` label (any letter case); `git push` that
-forces, mirrors, pushes all branches, names a protected branch (dev, main, master) as the destination, or names no
-branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the command hides the branch.
+forces, mirrors, prunes, pushes all branches, uses a wildcard refspec, names a protected branch (dev, main, master)
+as the destination, or names no branch (or `HEAD`) while the current branch is protected or a `cd` earlier in the
+command hides the branch.
 
 An MCP tool (the settings matcher is `mcp__.*`) is checked here only when its name, casefolded, contains `github`
 or its server segment (between `mcp__` and the next `__`) is `gh`; any other MCP tool exits 0 at once. Such a call
@@ -75,9 +76,12 @@ QUOTES = re.compile(r"[\"']")
 
 
 def destination(refspec: str) -> str:
-    """The branch a refspec pushes to: the part after `:`, without `+` or `refs/heads/`."""
+    """The branch a refspec pushes to: the part after `:`, without `+`, `refs/` or `heads/`.
+
+    Git reads `heads/dev` as refs/heads/dev; `refs/tags/dev` and `tags/dev` keep their `tags/` and are not a branch.
+    """
     dest = refspec.rpartition(":")[2].removeprefix("+")
-    return dest.removeprefix("refs/heads/")
+    return dest.removeprefix("refs/").removeprefix("heads/")
 
 
 def current_branch(directory: str) -> str | None:
@@ -101,6 +105,8 @@ def push_problem(global_options: list[str], arguments: list[str], cwd: str, move
             return "a force push"
         if re.fullmatch(r"-[A-Za-z]+", arg) and "f" in arg:
             return "a force push"
+        if arg == "--prune":
+            return "a push with --prune"
         if arg == "--tags":
             tags_only = True
         elif arg == "--repo" or arg.startswith("--repo="):
@@ -124,6 +130,8 @@ def push_problem(global_options: list[str], arguments: list[str], cwd: str, move
     for refspec in refspecs:
         if refspec.startswith("+"):
             return "a force push"
+        if "*" in refspec:
+            return "a wildcard push"
         dest = destination(refspec)
         if dest in {"HEAD", "@"} and ":" not in refspec:
             if moved:

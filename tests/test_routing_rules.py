@@ -28,8 +28,9 @@ PROCESS = "media_preview_generator.processing.multi_server.process_canonical_pat
 FILM = "/m/Film (2020).mkv"
 
 
-def _info(hdr_format: str | None, transfer: str | None) -> MagicMock:
-    return MagicMock(video_tracks=[MagicMock(hdr_format=hdr_format, transfer_characteristics=transfer)])
+def _info(hdr_format: str | None, transfer: str | None, profile: str | None = None) -> MagicMock:
+    track = MagicMock(hdr_format=hdr_format, hdr_format_profile=profile, transfer_characteristics=transfer)
+    return MagicMock(video_tracks=[track])
 
 
 class TestReasons:
@@ -37,6 +38,8 @@ class TestReasons:
         ("hdr_format", "transfer", "dolby_vision", "hdr"),
         [
             ("Dolby Vision", None, "Dolby Vision Profile 5", None),
+            ("Dolby Vision", "BT.709", "Dolby Vision Profile 5", None),  # no profile tag: stays Profile 5
+            ("Dolby Vision", "Unspecified", "Dolby Vision Profile 5", None),
             ("Dolby Vision", "PQ", None, "HDR"),  # Profile 8.1
             ("Dolby Vision", "HLG", None, "HDR"),  # Profile 8.4
             ("Dolby Vision / SMPTE ST 2094 App 4", "PQ", None, "HDR"),
@@ -59,6 +62,19 @@ class TestReasons:
 
         assert (dolby_vision_reason(info), hdr_reason(info)) == (dolby_vision, hdr)
 
+    @pytest.mark.parametrize(
+        ("profile", "dolby_vision", "hdr"),
+        [
+            ("dvhe.08", None, None),  # a Dolby Vision record on an SDR re-encode is plain SDR
+            ("dvhe.05", "Dolby Vision Profile 5", None),  # the tag and the curve disagree: Profile 5 path
+            (None, "Dolby Vision Profile 5", None),
+        ],
+    )
+    def test_dolby_vision_on_a_bt709_video_is_sdr_only_when_its_profile_isnt_5(self, profile, dolby_vision, hdr):
+        info = _info("Dolby Vision", "BT.709", profile)
+
+        assert (dolby_vision_reason(info), hdr_reason(info)) == (dolby_vision, hdr)
+
     def test_a_file_mediainfo_couldnt_open_or_without_video_matches_no_rule(self):
         for info in (None, MagicMock(video_tracks=[])):
             assert dolby_vision_reason(info) is None
@@ -67,7 +83,7 @@ class TestReasons:
     @pytest.mark.parametrize("row", REAL_ROWS)
     def test_a_real_file_matches_the_rule_for_the_path_its_previews_take(self, row):
         """The rows test_dv_routing_real_fields.py runs through generate_images: routing and processing agree."""
-        info = _info(row.hdr_format, row.transfer_characteristics)
+        info = _info(row.hdr_format, row.transfer_characteristics, row.hdr_format_profile)
 
         assert (dolby_vision_reason(info) is not None) is (row.route == DV5)
         assert (hdr_reason(info) is not None) is (row.route == HDR)
