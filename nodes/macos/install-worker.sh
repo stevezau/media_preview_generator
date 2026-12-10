@@ -263,6 +263,19 @@ if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1
     mv -f "$src_dir/micromamba" "$micromamba"
 fi
 
+# An environment from an earlier build of this installer has no pins file: it is adopted when micromamba lists every
+# pinned package at exactly its version and build, and its Python and FFmpeg run.
+if [[ "$keep_env" != true && ! -f "$pins_file" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
+    && "$env_dir/bin/ffmpeg" -hide_banner -version >/dev/null 2>&1 \
+    && "$micromamba" list -p "$env_dir" --json 2>/dev/null | "$env_dir/bin/python" -I -c '
+import json, sys
+have = {"=".join((p["name"], p["version"], p["build_string"])) for p in json.load(sys.stdin)}
+sys.exit(0 if set(sys.argv[1:]) <= have else 1)
+' "${packages[@]}" 2>/dev/null; then
+    printf '%s\n' "$pins" >"$pins_file"
+    keep_env=true
+    py="$env_dir/bin/python"
+fi
 if [[ "$keep_env" == true ]]; then
     echo "Keeping Python and FFmpeg: they are already this installer's build."
 else
