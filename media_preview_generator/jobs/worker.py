@@ -368,6 +368,10 @@ class Worker:
         # dispatch loop to wake immediately instead of polling on a timer.
         # Set by WorkerPool when the pool has a _worker_done_event.
         self._done_event: threading.Event | None = None
+        # Set by the task's thread as its last step, just before ``_done_event``. The thread is still alive for a
+        # moment after that, so a dispatch pass the event wakes would otherwise miss the finished task and leave the
+        # slot busy until the loop's next timed wake.
+        self._task_finished = False
 
     @property
     def node_device(self) -> str:
@@ -513,6 +517,7 @@ class Worker:
         self.gpu_error = gpu_error
         self.other_gpu_runs = other_gpu_runs
 
+        self._task_finished = False
         self.is_busy = True
         self.current_task = item.canonical_path
         self.current_item = item
@@ -592,8 +597,7 @@ class Worker:
             finally:
                 # Like the dispatcher's check threads: a later thread reusing this ident mustn't log into this job.
                 unregister_job_thread()
-                if self._done_event is not None:
-                    self._done_event.set()
+                self._signal_task_finished()
             return
 
         from ..processing.multi_server import process_canonical_path
@@ -880,14 +884,19 @@ class Worker:
                 self.failed += 1
                 _persist(ProcessingResult.FAILED, str(exc) or type(exc).__name__)
             finally:
-                # Counters are final by here; the dispatcher reads them once this thread has exited.
-                if self._done_event is not None:
-                    self._done_event.set()
                 # A file a node gave back says nothing about the GPU, as a cancelled one doesn't. One handed to another
                 # GPU counts against this GPU like a CPU fallback (``_hand_off_to_another_gpu`` blamed it).
                 self._record_gpu_file(
                     gpu_decoded=gpu_decoded, cancelled=cancelled or self.last_task_requeue is not None
                 )
+        # After the job thread is unregistered and the GPU tally recorded: the dispatcher reads the counters next.
+        self._signal_task_finished()
+
+    def _signal_task_finished(self) -> None:
+        """Mark the task finished and wake the dispatch loop; the task's thread's last step."""
+        self._task_finished = True
+        if self._done_event is not None:
+            self._done_event.set()
 
     def _give_back(self, exc: NodeUnavailableError | FileNotVisibleError, display_name: str) -> None:
         """Record that this task ends without an outcome: the dispatcher queues the file again or fails it.
@@ -1184,8 +1193,7 @@ class Worker:
         if not self.is_busy:
             return False  # Worker is available, not completing
 
-        if self.current_thread and not self.current_thread.is_alive():
-            # Thread finished, mark as completed
+        if self.current_thread and (self._task_finished or not self.current_thread.is_alive()):
             self.task_ended_at = time.monotonic()  # before is_busy: a poll then never sees idle with the old time
             self.is_busy = False
             self.current_task = None

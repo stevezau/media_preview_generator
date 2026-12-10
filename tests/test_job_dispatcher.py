@@ -1628,8 +1628,10 @@ class TestDispatchLoopWakesOnEvents:
                 time.sleep(0.01)
             assert pool.has_busy_workers()
             # Settled: no pass for 0.3 s means the loop is asleep in the 30 s wait.
-            while time.monotonic() < deadline and (not passes or time.monotonic() - passes[-1] < 0.3):
+            settle_deadline = time.monotonic() + 10
+            while time.monotonic() < settle_deadline and (not passes or time.monotonic() - passes[-1] < 0.3):
                 time.sleep(0.05)
+            assert passes and time.monotonic() - passes[-1] >= 0.3, "the loop never went to sleep"
             yield dispatcher, tracker, passes
             gate.set()
             dispatcher.shutdown()
@@ -1658,12 +1660,13 @@ class TestDispatchLoopWakesOnEvents:
         assert second.wait(timeout=5), "a file submitted beside a busy worker must start without waiting out the sleep"
 
     def test_cancel_wakes_the_loop_when_called(self, idle_loop):
-        dispatcher, _, passes = idle_loop
+        dispatcher, tracker, passes = idle_loop
         before = len(passes)
 
         dispatcher.cancel_job("busy-job")
 
         assert self._loop_ran_since(passes, before)
+        assert tracker.is_cancelled()
 
     def test_park_wakes_the_loop_when_requested(self, idle_loop):
         dispatcher, _, passes = idle_loop
