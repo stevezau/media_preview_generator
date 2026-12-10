@@ -74,10 +74,10 @@ jobs:
       # A fork's pull request holds the fork's code and text. It gets `@claude review` only, from a comment on the
       # conversation: there the checkout below takes the default branch, so `pip install` builds our code, not the
       # fork's (a review or review comment would check out the fork's merge ref, so those stop here). The mode step
-      # then denies edits, pushes, tests, python, ruff and git, and the stop gate is off. The action (allow_fork_prs below) checks out the fork's
-      # head, restores .claude/, CLAUDE.md, AGENTS.md and .mcp.json from the base branch, and denies interpreters and
-      # test runners for an author without write access. Files under .agents/ (the review-pr skill) are not restored,
-      # so the fork's text can steer the review, but the run can only reply.
+      # then denies edits, pushes, tests, python, ruff, git and skills, and the stop gate is off. The action
+      # (allow_fork_prs below) checks out the fork's head, restores .claude/, the root CLAUDE.md and AGENTS.md and
+      # .mcp.json from the base branch, and denies interpreters and test runners for an author without write access.
+      # Files under .agents/ are not restored, so the fork's text can steer the review, but the run can only reply.
       - name: Fork pull requests get review only
         id: fork
         if: github.event_name != 'issue_comment' || github.event.issue.pull_request
@@ -96,6 +96,13 @@ jobs:
             { echo "::error::pull request head is $head, a fork: comment \"@claude review\" on the conversation"; exit 1; }
           printf '%s' "$BODY" | grep -qiE '@claude[[:space:]]+review([^[:alnum:]_]|$)' ||
             { echo "::error::pull request head is $head, a fork: only \"@claude review\" runs on it"; exit 1; }
+          # The action restores only the root CLAUDE.md and AGENTS.md; Claude Code would load a fork's CLAUDE.md in a
+          # subfolder as instructions. A fork that adds or changes one is reviewed locally instead.
+          files=$(gh pr diff "$NUMBER" --repo "$REPO" --name-only)
+          if printf '%s\n' "$files" | grep -qiE '(^|/)(CLAUDE|CLAUDE\.local|AGENTS)\.md$'; then
+            echo "::error::this fork changes an agent instruction file (CLAUDE.md or AGENTS.md): review it locally"
+            exit 1
+          fi
           echo "fork=true" >> "$GITHUB_OUTPUT"
           echo "::notice::Fork pull request from $head: read-only review."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -119,7 +126,7 @@ jobs:
           FORK: ${{ steps.fork.outputs.fork }}
         run: |
           set -euo pipefail
-          deny="Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Grep(./.git/config),Glob(//proc/**),Glob(//sys/**),Glob(./.git/config),Bash(pip install *),Bash(python -m *)"
+          deny="Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Grep(./.git/config),Glob(//proc/**),Glob(//sys/**),Glob(./.git/config),Read(./.git),Read(./.git/**),Grep(./.git),Grep(./.git/**),Glob(./.git),Glob(./.git/**),Bash(pip install *),Bash(python -m *)"
           note=""
           if printf '%s' "$BODY" | grep -qiE '@claude[[:space:]]+(deliver|review)([^[:alnum:]_]|$)'; then
             deny="$deny,Edit,Write,MultiEdit,NotebookEdit,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Bash(git commit *),Bash(git push *),Bash(pytest *)"

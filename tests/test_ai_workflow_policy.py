@@ -302,10 +302,33 @@ def test_fork_pull_requests_get_review_only_before_anything_is_checked_out():
 def test_the_fork_step_lets_only_a_review_comment_on_the_conversation_through(
     head, event, body, exit_code, fork_output, tmp_path
 ):
+    _run_fork_step(head, event, body, "a.py", exit_code, fork_output, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("head", "files", "exit_code", "fork_output"),
+    [
+        ("someone/repo", "a.py", 0, True),
+        ("someone/repo", "a.py\ntests/CLAUDE.md", 1, False),
+        ("someone/repo", "pkg/agents.md", 1, False),
+        ("someone/repo", "CLAUDE.local.md", 1, False),
+        ("someone/repo", "AGENTS.md", 1, False),
+        ("someone/repo", "docs/claude-md-guide.md", 0, True),
+        ("owner/repo", "tests/CLAUDE.md", 0, False),
+    ],
+)
+def test_a_fork_pull_request_that_changes_agent_instruction_files_is_refused(
+    head, files, exit_code, fork_output, tmp_path
+):
+    _run_fork_step(head, "issue_comment", "@claude review", files, exit_code, fork_output, tmp_path)
+
+
+def _run_fork_step(head, event, body, files, exit_code, fork_output, tmp_path):
+    """Run the fork step with a fake `gh` that answers the head lookup and the changed-files listing."""
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
     gh = fake_bin / "gh"
-    gh.write_text('#!/bin/sh\necho "$FAKE_HEAD"\n')
+    gh.write_text('#!/bin/sh\nif [ "$1" = api ]; then echo "$FAKE_HEAD"; else echo "$FAKE_FILES"; fi\n')
     gh.chmod(0o755)
     out = tmp_path / "out"
     out.touch()
@@ -316,6 +339,7 @@ def test_the_fork_step_lets_only_a_review_comment_on_the_conversation_through(
             **os.environ,
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
             "FAKE_HEAD": head,
+            "FAKE_FILES": files,
             "REPO": "owner/repo",
             "NUMBER": "7",
             "EVENT": event,
@@ -327,6 +351,21 @@ def test_the_fork_step_lets_only_a_review_comment_on_the_conversation_through(
 
     assert result.returncode == exit_code, result.stderr
     assert ("fork=true" in out.read_text().splitlines()) is fork_output
+
+
+@pytest.mark.parametrize("body", ["@claude go", "@claude deliver", "@claude review", "@claude fix the typo"])
+def test_the_whole_git_folder_is_unreadable(body, tmp_path):
+    denied = _denied_tools(body, tmp_path)
+
+    for tool in ("Read", "Grep", "Glob"):
+        assert {f"{tool}(./.git)", f"{tool}(./.git/**)"} <= denied
+
+
+def test_the_mode_step_is_told_whether_the_pull_request_is_a_fork():
+    job = _load("claude.yml")["jobs"]["claude"]
+    (step,) = [s for s in job["steps"] if s.get("id") == "mode"]
+
+    assert step["env"]["FORK"] == "${{ steps.fork.outputs.fork }}"
 
 
 def test_the_checkout_takes_the_default_ref_of_this_repository():
