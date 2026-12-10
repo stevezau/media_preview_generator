@@ -9,8 +9,8 @@ on a Mac with Apple silicon while the app runs anywhere. It keeps the Mac awake 
 - A Mac with Apple silicon, signed in as the user who will run the node.
 - The app's version: the node must run the same version as the app, for example `5.4.0`.
 - Your media mounted on this Mac (Finder or SMB). The installer mounts nothing.
-- After the first install, macOS asks once at the Mac's screen to let python reach network volumes. Click
-  **Allow**: until then, jobs on network media wait. For NFS, mount with NFS v3 and
+- After the first install, macOS asks at the Mac's screen to let python reach network volumes, and may ask again
+  when an update changes Python. Click **Allow**: until then, jobs on network media wait. For NFS, mount with NFS v3 and
   `soft`, because a hard mount that drops hangs the node.
 
 ## Install
@@ -25,7 +25,7 @@ chmod +x install-worker.sh uninstall-worker.sh
 
 It installs Python and FFmpeg into `~/Library/Application Support/MediaPreviewGenerator/WorkerNode`, starts the node at
 every login, and prints an address and a key. Run it again with the new `--version` whenever you update the app: the
-key stays.
+key stays. An update stops the node for a minute or two.
 
 | Option | What it does |
 |---|---|

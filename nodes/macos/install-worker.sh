@@ -173,10 +173,11 @@ fi
 if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
     fail "launchd runs the node ($label), but its agent $agent can't be read. Run uninstall-worker.sh, then this again."
 fi
-# A run that stopped halfway left the old environment aside: put it back first.
+# A run that stopped halfway left the last working environment aside, and env may be half-built: put it back first.
+rm -rf "$install_dir/env.trash"
 if [[ -e "$previous_env" ]]; then
-    [[ -e "$env_dir" ]] || mv "$previous_env" "$env_dir"
-    rm -rf "$previous_env"
+    rm -rf "$env_dir"
+    mv "$previous_env" "$env_dir"
 fi
 
 src_dir=""
@@ -307,6 +308,8 @@ extra+="
 write_agent "$src_dir/$label.plist" "$label" "$install_dir" Standard "$extra" \
     /usr/bin/caffeinate -i "$env_dir/bin/python" -m media_preview_generator.nodes.server.wsgi
 plutil -lint "$src_dir/$label.plist" >/dev/null || fail "The new launchd agent didn't come out valid."
+# The trial environment has done its job; its disk space is better free before env is built again.
+rm -rf "$build_env"
 
 # Everything is downloaded and built: only now is the running node stopped.
 [[ ! -f "$agent" ]] || cp -f "$agent" "$src_dir/previous.plist"
@@ -345,7 +348,9 @@ done_ok=true
 if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then
     firewall_remove "$old_real_python"
 fi
-for previous in "$previous_env" "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; do
+# Renamed first, so a crash while deleting can't leave a partial env.previous for the next run to put back.
+[[ ! -e "$previous_env" ]] || mv "$previous_env" "$install_dir/env.trash"
+for previous in "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; do
     [[ ! -e "$previous" ]] || rm -rf "$previous"
 done
 "$micromamba" clean -a -y -q >/dev/null 2>&1 || true
