@@ -176,11 +176,13 @@ def test_only_review_paths_assigns_the_path_tuples():
 
 
 @pytest.mark.parametrize("name", ["scripts/ai_review.py", ".claude/hooks/stop_gate.py"])
-def test_no_other_script_holds_its_own_reviewer_paths(name):
+def test_no_other_script_repeats_a_path_from_the_review_path_lists(name):
+    module = review_paths_module()
     text = (REPO / name).read_text()
 
+    repeated = [path for path in (*module.SAFETY_PATHS, *module.OPUS_SAFETY_PATHS, *module.DOCS_PATHS) if path in text]
+    assert repeated == []
     assert "stop_gate()" not in text
-    assert f"{PKG}/processing/" not in text
 
 
 @pytest.mark.parametrize(

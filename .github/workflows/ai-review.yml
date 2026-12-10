@@ -15,6 +15,11 @@ name: AI review
 # only. The model gets Read, Grep and Glob and no Bash. Its `--output-format json` reports the structured answer,
 # turns, tokens and cost, which the summary prints. Each reviewer's first 10 high-severity findings are then
 # re-checked by one more read-only call each; only a clear "not confirmed" drops one, and any error leaves it.
+# Accepted risk: the verifier reads files the pull request controls, so planted text could steer it into dropping a
+# high finding. That adds no exposure, since the same text could already steer the reviewer into never reporting it;
+# same-repo pull requests come only from the owner and the agent, and forks never get the token.
+# Time: the Review step is capped at 30 minutes; verify runs at most 10 calls, 5 at a time, 5 minutes each (10 minutes),
+# so with setup both fit the 45-minute job.
 #
 # Where the code comes from: every job checks out the pull request's BASE commit into gate/ and runs the gate from
 # there (`python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py"`, which reads the path rules from
@@ -215,6 +220,7 @@ jobs:
             --base-ref "$BASE_REF" --pr "$PR" --out "$RUNNER_TEMP/ai-review" >> "$GITHUB_OUTPUT"
       - name: Review (Read, Grep and Glob only)
         if: steps.secret.outputs.present == 'true'
+        timeout-minutes: 30
         working-directory: pr
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

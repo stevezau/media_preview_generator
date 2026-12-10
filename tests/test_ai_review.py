@@ -997,7 +997,7 @@ class TestVerify:
     @pytest.mark.parametrize(
         "answer",
         [
-            done("", 1),
+            done(verdict_stdout(), 1),
             subprocess.TimeoutExpired("claude", 300),
             done("not json"),
             done(verdict_stdout(is_error=True)),
@@ -1012,6 +1012,7 @@ class TestVerify:
         self.verify(tmp_path, monkeypatch, [HIGH], FakeCli(default=answer))
 
         assert self.aggregate(tmp_path, capsys) == 1
+        assert "Dropped after verification" not in (tmp_path / "summary.md").read_text()
         assert "verification" not in json.loads((tmp_path / "results" / "code-review.1.json").read_text())
 
     def test_only_ten_highs_per_job_are_verified_and_the_rest_stand(self, tmp_path, monkeypatch, capsys):
@@ -1197,6 +1198,14 @@ class TestVerifyStep:
         assert "[0-9]" in step["run"]
         assert step["if"] == "steps.secret.outputs.present == 'true'"
         assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
+        assert '--cli "$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude"' in step["run"]
+        assert "Bash" not in step["run"]
+
+    def test_the_review_step_is_capped_so_verify_always_has_time(self):
+        review = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
+
+        assert review["timeout-minutes"] == 30
+        assert review["timeout-minutes"] + 10 < workflow()["jobs"]["review"]["timeout-minutes"]
 
     def test_the_review_job_has_time_for_the_verify_calls(self):
         assert workflow()["jobs"]["review"]["timeout-minutes"] == 45
