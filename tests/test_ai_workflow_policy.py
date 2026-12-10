@@ -139,7 +139,7 @@ def test_the_owners_agent_runs_without_secrets_in_subprocesses_and_cannot_finish
     assert "--allowedTools" in invocation
 
 
-def _mode_outputs(body: str, tmp_path: Path, fork: str | None = None) -> dict[str, str]:
+def _mode_outputs(body: str, tmp_path: Path, fork: str | None = None, sha: str | None = None) -> dict[str, str]:
     """Run claude.yml's mode step for a comment body and return what it writes (deny, and note when non-empty).
 
     `fork` sets FORK as the fork step's output would; None leaves it unset."""
@@ -149,6 +149,8 @@ def _mode_outputs(body: str, tmp_path: Path, fork: str | None = None) -> dict[st
     env = {k: v for k, v in os.environ.items() if k != "FORK"}
     if fork is not None:
         env["FORK"] = fork
+    if sha is not None:
+        env["SHA"] = sha
     subprocess.run(
         ["bash", "-c", step["run"]],
         env={**env, "BODY": body, "GITHUB_OUTPUT": str(out)},
@@ -231,7 +233,6 @@ def test_a_fork_review_has_no_skills_and_is_told_the_files_are_not_instructions(
     assert "Skill" in outputs["deny"].split(",")
     assert "from a fork" in outputs["note"]
     assert "This run is read-only" in outputs["note"]
-    assert "headRefOid" in outputs["note"]
 
 
 @pytest.mark.parametrize("fork", [None, ""])
@@ -323,12 +324,27 @@ def test_a_fork_pull_request_that_changes_agent_instruction_files_is_refused(
     _run_fork_step(head, "issue_comment", "@claude review", files, exit_code, fork_output, tmp_path)
 
 
-def _run_fork_step(head, event, body, files, exit_code, fork_output, tmp_path):
-    """Run the fork step with a fake `gh` that answers the head lookup and the changed-files listing."""
+GOOD_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def _run_fork_step(
+    head, event, body, files, exit_code, fork_output, tmp_path, sha=GOOD_SHA, changed=None
+) -> subprocess.CompletedProcess:
+    """Run the fork step with a fake `gh` that answers the head lookup, the sha and count, and the files listing."""
     fake_bin = tmp_path / "bin"
     fake_bin.mkdir()
+    listing = tmp_path / "files.txt"
+    listing.write_text(files + "\n")
     gh = fake_bin / "gh"
-    gh.write_text('#!/bin/sh\nif [ "$1" = api ]; then echo "$FAKE_HEAD"; else echo "$FAKE_FILES"; fi\n')
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *--paginate*) cat "$FAKE_FILES_PATH" ;;\n'
+        '  *.head.repo.full_name*) echo "$FAKE_HEAD" ;;\n'
+        '  *changed_files*) echo "$FAKE_SHA $FAKE_CHANGED" ;;\n'
+        '  *) echo "unexpected gh call: $*" >&2; exit 2 ;;\n'
+        "esac\n"
+    )
     gh.chmod(0o755)
     out = tmp_path / "out"
     out.touch()
@@ -339,7 +355,9 @@ def _run_fork_step(head, event, body, files, exit_code, fork_output, tmp_path):
             **os.environ,
             "PATH": f"{fake_bin}:{os.environ['PATH']}",
             "FAKE_HEAD": head,
-            "FAKE_FILES": files,
+            "FAKE_FILES_PATH": str(listing),
+            "FAKE_SHA": sha,
+            "FAKE_CHANGED": str(len(files.splitlines()) if changed is None else changed),
             "REPO": "owner/repo",
             "NUMBER": "7",
             "EVENT": event,
@@ -351,6 +369,45 @@ def _run_fork_step(head, event, body, files, exit_code, fork_output, tmp_path):
 
     assert result.returncode == exit_code, result.stderr
     assert ("fork=true" in out.read_text().splitlines()) is fork_output
+    if fork_output:
+        assert f"sha={sha}" in out.read_text().splitlines()
+    return result
+
+
+def test_a_long_file_list_cannot_hide_an_instruction_file_behind_a_pipe(tmp_path):
+    # Under pipefail `printf | grep -q` fails open: printf dies of SIGPIPE once grep stops at the first match.
+    files = "\n".join(["0/CLAUDE.md"] + [f"src/{i:04d}/" + "x" * 210 + ".py" for i in range(400)])
+    assert len(files) > 64 * 1024
+
+    _run_fork_step("someone/repo", "issue_comment", "@claude review", files, 1, False, tmp_path)
+
+
+def test_a_long_comment_still_counts_as_a_review_request(tmp_path):
+    body = "@claude review\n" + "padding " * 10000
+
+    _run_fork_step("someone/repo", "issue_comment", body, "a.py", 0, True, tmp_path)
+
+
+@pytest.mark.parametrize(("changed", "exit_code"), [(2999, 0), (3000, 1), ("lots", 1), ("", 1)])
+def test_a_fork_pull_request_with_too_many_files_to_check_is_refused(changed, exit_code, tmp_path):
+    _run_fork_step(
+        "someone/repo", "issue_comment", "@claude review", "a.py", exit_code, exit_code == 0, tmp_path, changed=changed
+    )
+
+
+@pytest.mark.parametrize("sha", ["unknown", "0123456789ABCDEF0123456789ABCDEF01234567", "abc123", ""])
+def test_a_fork_step_that_cannot_read_the_head_commit_refuses(sha, tmp_path):
+    _run_fork_step("someone/repo", "issue_comment", "@claude review", "a.py", 1, False, tmp_path, sha=sha)
+
+
+def test_an_instruction_file_in_a_non_ascii_folder_is_refused(tmp_path):
+    _run_fork_step("someone/repo", "issue_comment", "@claude review", "docs/\u00e9/CLAUDE.md", 1, False, tmp_path)
+
+
+def test_the_fork_step_reads_names_from_the_files_api():
+    run = _fork_step()["run"]
+
+    assert "gh api --paginate \"repos/$REPO/pulls/$NUMBER/files\" --jq '.[].filename'" in run
 
 
 @pytest.mark.parametrize("body", ["@claude go", "@claude deliver", "@claude review", "@claude fix the typo"])
@@ -359,6 +416,26 @@ def test_the_whole_git_folder_is_unreadable(body, tmp_path):
 
     for tool in ("Read", "Grep", "Glob"):
         assert {f"{tool}(./.git)", f"{tool}(./.git/**)"} <= denied
+
+
+def test_a_fork_review_is_told_which_commit_to_name(tmp_path):
+    outputs = _mode_outputs("@claude review", tmp_path, fork="true", sha=GOOD_SHA)
+
+    assert f"Reviewed commit {GOOD_SHA}" in outputs["note"]
+
+
+def test_the_mode_step_is_given_the_commit_the_fork_step_read():
+    job = _load("claude.yml")["jobs"]["claude"]
+    (step,) = [s for s in job["steps"] if s.get("id") == "mode"]
+
+    assert step["env"]["SHA"] == "${{ steps.fork.outputs.sha }}"
+
+
+def test_a_very_long_review_comment_still_gets_the_read_only_denies(tmp_path):
+    body = "@claude review\n" + "padding " * 10000
+    assert len(body) > 64 * 1024
+
+    assert READ_ONLY <= _denied_tools(body, tmp_path)
 
 
 def test_the_mode_step_is_told_whether_the_pull_request_is_a_fork():
