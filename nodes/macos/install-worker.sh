@@ -9,11 +9,15 @@ umask 077
 # Python, FFmpeg and MoltenVK; the app's release (fetched by its tag's commit) and its models go into it, and a
 # launchd agent (no admin needed) runs it. It mounts nothing: the user mounts the media and maps it in the app.
 #
-# The environment always lives at one path ($install_dir/env): macOS keeps a program's network-volume permission and
-# firewall entry by its path, so it asks once. An update downloads and builds everything while the old node runs (a
-# throwaway environment proves the solve and fills micromamba's cache; the release and its dependencies become wheels;
-# the models are fetched), then stops the node, moves env aside, creates env again offline from the cache and the
-# wheels, and starts the new node. Any failure after the stop puts the old env and agent back.
+# macOS asks to let a program reach network volumes per binary, and every new environment has new binaries. So an
+# update keeps $install_dir/env while its recorded conda pins (env/.mpg-pins) match this script's, and only replaces
+# the app in it. Everything is downloaded and built while the old node runs: the release and its dependencies become
+# wheels (and, when the environment is rebuilt, a throwaway one proves the solve and fills micromamba's cache). Then
+# the node stops for the install and starts again.
+#
+# Rollback after the stop: a kept environment gets the previous release back from the wheels kept in
+# $install_dir/wheels after the last successful install; a rebuilt one gets env.previous moved back. The old agent is
+# put back and started either way.
 
 usage() {
     cat <<'EOF'
@@ -41,6 +45,8 @@ readonly install_dir="$HOME/Library/Application Support/MediaPreviewGenerator/Wo
 readonly mamba_dir="$install_dir/micromamba"
 readonly env_dir="$install_dir/env"
 readonly previous_env="$install_dir/env.previous"
+readonly pins_file="$env_dir/.mpg-pins"
+readonly kept_wheels="$install_dir/wheels"
 readonly config_dir="$install_dir/config"
 readonly temp_dir="$install_dir/tmp"
 readonly models_dir="$install_dir/models"
@@ -180,7 +186,25 @@ if [[ -e "$previous_env" ]]; then
     mv "$previous_env" "$env_dir"
 fi
 
+# The environment stays when it was built from these pins and its Python and FFmpeg run.
+pins="$(printf '%s\n' "${packages[@]}")"
+keep_env=false
+if [[ -f "$pins_file" && "$(cat "$pins_file")" == "$pins" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
+    && "$env_dir/bin/ffmpeg" -hide_banner -version >/dev/null 2>&1; then
+    keep_env=true
+fi
+
+# install_wheels <wheel folder>: the app and its dependencies, exactly as that folder has them, into env.
+install_wheels() {
+    local _app=("$1"/media_preview_generator-*.whl)
+    [[ -f "${_app[0]}" ]] || return 1
+    "$env_dir/bin/python" -I -m pip install --isolated -q --no-input --no-index --find-links "$1" "$1"/*.whl \
+        && "$env_dir/bin/python" -I -m pip install --isolated -q --no-input --no-index --force-reinstall --no-deps \
+            "${_app[0]}"
+}
+
 src_dir=""
+app_replaced=false
 stopped=false
 env_moved=false
 env_created=false
@@ -194,6 +218,11 @@ finish() {
     if [[ "$done_ok" != true ]]; then
         if [[ "$stopped" == true ]]; then
             bootout_agent "$label" || true
+            if [[ "$app_replaced" == true ]]; then
+                echo "Putting the previous release back into $env_dir." >&2
+                install_wheels "$kept_wheels" 2>/dev/null \
+                    || echo "Warning: couldn't put the previous release back. Run this again with its --version." >&2
+            fi
             [[ "$env_created" != true ]] || rm -rf "$env_dir"
             [[ "$env_moved" != true ]] || mv "$previous_env" "$env_dir" \
                 || echo "Warning: couldn't move $previous_env back to $env_dir." >&2
@@ -214,8 +243,13 @@ finish() {
 trap finish EXIT
 src_dir="$(mktemp -d)"
 build_env="$src_dir/env"
-py="$build_env/bin/python"
 wheels="$src_dir/wheels"
+if [[ "$keep_env" == true ]]; then
+    # Only builds wheels, fetches models and reads the key: the running node's environment isn't changed.
+    py="$env_dir/bin/python"
+else
+    py="$build_env/bin/python"
+fi
 
 export MAMBA_ROOT_PREFIX="$mamba_dir"
 micromamba="$mamba_dir/bin/micromamba"
@@ -229,9 +263,13 @@ if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1
     mv -f "$src_dir/micromamba" "$micromamba"
 fi
 
-echo "Setting up Python and FFmpeg (the first run takes a few minutes)."
-"$micromamba" create --no-rc --override-channels -y -q -p "$build_env" -c conda-forge "${packages[@]}" \
-    || fail "Couldn't set up Python and FFmpeg with micromamba (see above)."
+if [[ "$keep_env" == true ]]; then
+    echo "Keeping Python and FFmpeg: they are already this installer's build."
+else
+    echo "Setting up Python and FFmpeg (the first run takes a few minutes)."
+    "$micromamba" create --no-rc --override-channels -y -q -p "$build_env" -c conda-forge "${packages[@]}" \
+        || fail "Couldn't set up Python and FFmpeg with micromamba (see above)."
+fi
 
 echo "Downloading Media Preview Generator $version."
 # By the commit the tag points at, so a tag moved later can't change what this installs.
@@ -253,8 +291,10 @@ SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$py" -I -m pip wheel --isolated -q --
     "$src_dir/source" || fail "Couldn't build version $version."
 app_wheel=("$wheels"/media_preview_generator-*.whl)
 [[ -f "${app_wheel[0]}" ]] || fail "Couldn't build version $version: pip made no wheel of the app."
-pip_offline=(-I -m pip install --isolated -q --no-input --no-index --find-links "$wheels" "${app_wheel[0]}")
-"$py" "${pip_offline[@]}" || fail "Couldn't install version $version."
+# The wheels must install without the network: a trial install proves it (a dry run in a kept environment).
+trial=(-I -m pip install --isolated -q --no-input --no-index --find-links "$wheels" "${app_wheel[0]}")
+[[ "$keep_env" != true ]] || trial+=(--dry-run)
+"$py" "${trial[@]}" || fail "Couldn't install version $version."
 
 # The Intro & Credits and voice activity models, which the Docker image carries in /app/models. Each fetch script
 # names the variables that point the app at the models it writes (--print-env).
@@ -318,15 +358,22 @@ bootout_agent "$label" || fail "launchd didn't stop the running node ($label). R
 if curl -fsS --connect-timeout 2 --max-time 2 "$health" >/dev/null 2>&1; then
     fail "Something else answers on port $port. Pass --port with another number."
 fi
-if [[ -e "$env_dir" ]]; then
-    mv "$env_dir" "$previous_env"
-    env_moved=true
-fi
-env_created=true
+env_was_there=false
+[[ ! -e "$env_dir" ]] || env_was_there=true
 echo "Installing Media Preview Generator $version."
-"$micromamba" create --no-rc --override-channels --offline -y -q -p "$env_dir" -c conda-forge "${packages[@]}" \
-    || fail "Couldn't set up the environment from micromamba's cache (see above)."
-"$env_dir/bin/python" "${pip_offline[@]}" || fail "Couldn't install version $version."
+if [[ "$keep_env" == true ]]; then
+    app_replaced=true
+else
+    if [[ "$env_was_there" == true ]]; then
+        mv "$env_dir" "$previous_env"
+        env_moved=true
+    fi
+    env_created=true
+    "$micromamba" create --no-rc --override-channels --offline -y -q -p "$env_dir" -c conda-forge "${packages[@]}" \
+        || fail "Couldn't set up the environment from micromamba's cache (see above)."
+    printf '%s\n' "$pins" >"$pins_file"
+fi
+install_wheels "$wheels" || fail "Couldn't install version $version."
 mkdir -p "$(dirname "$agent")"
 mv -f "$src_dir/$label.plist" "$agent"
 load_agent "$agent"
@@ -354,6 +401,11 @@ for previous in "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; 
     [[ ! -e "$previous" ]] || rm -rf "$previous"
 done
 "$micromamba" clean -a -y -q >/dev/null 2>&1 || true
+# This release's wheels, for putting it back if the next update fails after the stop. Renamed first, like env.
+rm -rf "$kept_wheels.trash"
+[[ ! -e "$kept_wheels" ]] || mv "$kept_wheels" "$kept_wheels.trash"
+mv "$wheels" "$kept_wheels"
+rm -rf "$kept_wheels.trash"
 address="$(lan_address)"
 
 echo
@@ -364,6 +416,11 @@ echo "Paste both into the app: Settings → Nodes → Add node."
 if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
     echo
     echo "The node moved from port $old_port to $port. In the app, change its address under Settings → Nodes."
+fi
+if [[ "$keep_env" != true && "$env_was_there" == true ]]; then
+    echo
+    echo "The Python and FFmpeg build changed, so macOS asks again at the Mac's screen to let python reach network"
+    echo "volumes. Click Allow: until then, jobs on network media wait."
 fi
 echo
 echo "Mount your media on this Mac (Finder or SMB), then map each library's folder to it on the node's Media tab."

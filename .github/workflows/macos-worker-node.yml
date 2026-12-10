@@ -87,7 +87,9 @@ jobs:
           "$firewall" --listapps | grep -F "$env_dir/" >/dev/null || { echo "::error::--allow-firewall added no entry"; exit 1; }
           echo "ok   --allow-firewall added the node's python"
 
-          # Again, as an update: the key stays.
+          # Again, as an update with the same tools: the key stays and the environment is kept as it is.
+          python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
+          pins_before="$(cat "$install_dir/env/.mpg-pins")"
           nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" > reinstall.out \
             || { grep -v "Key:" reinstall.out; exit 1; }
           grep -v "Key:" reinstall.out
@@ -96,11 +98,17 @@ jobs:
           new_env="$(dirname "$(dirname "$(plutil -extract ProgramArguments.2 raw "$agent")")")"
           [[ "$env_dir" == "$install_dir/env" && "$new_env" == "$install_dir/env" ]] \
             || { echo "::error::the environment moved from $env_dir to $new_env"; exit 1; }
+          [[ "$(stat -f '%i %m' "$install_dir/env/bin/python3.12")" == "$python_before" ]] \
+            || { echo "::error::the update replaced the environment's python"; exit 1; }
+          [[ "$(cat "$install_dir/env/.mpg-pins")" == "$pins_before" ]] || { echo "::error::the pins changed"; exit 1; }
+          grep -F "Keeping Python and FFmpeg" reinstall.out >/dev/null \
+            || { echo "::error::the update didn't say it kept the environment"; exit 1; }
+          [[ -d "$install_dir/wheels" ]] || { echo "::error::no wheels kept for a rollback"; exit 1; }
           leftovers=("$install_dir"/env?*)
           [[ ! -e "${leftovers[0]}" ]] || { echo "::error::the update left ${leftovers[*]}"; exit 1; }
           "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update lost the firewall entry"; exit 1; }
           curl -fsS "http://127.0.0.1:$PORT/v1/ping" -H "Authorization: Bearer $key" | jq -e .ok >/dev/null
-          echo "ok   the update rebuilt env in place, kept its firewall entry and answers"
+          echo "ok   the update kept env and its python, kept its firewall entry and answers"
 
           nodes/macos/uninstall-worker.sh
           [[ ! -e "$agent" ]] || { echo "::error::uninstall-worker.sh left the agent"; exit 1; }
