@@ -201,6 +201,8 @@ if [[ -e "$previous_env" ]]; then
     rm -rf "$env_dir"
     mv "$previous_env" "$env_dir"
 fi
+# A clone still being copied is incomplete, so it never counts.
+rm -rf "$env_dir"/lib/python3.*/site-packages.copying
 for clone in "$env_dir"/lib/python3.*/site-packages.previous; do
     [[ -d "$clone" ]] || continue
     rm -rf "${clone%.previous}"
@@ -208,10 +210,11 @@ for clone in "$env_dir"/lib/python3.*/site-packages.previous; do
 done
 rm -rf "$install_dir/wheels"
 
-# The environment stays when it was built from these pins and its Python and FFmpeg run.
+# The environment stays when it was built from these pins and its Python, pip and FFmpeg run.
 pins="$(printf '%s\n' "${packages[@]}")"
 keep_env=false
 if [[ -f "$pins_file" && "$(cat "$pins_file")" == "$pins" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
+    && "$env_dir/bin/python" -I -m pip --version >/dev/null 2>&1 \
     && "$env_dir/bin/ffmpeg" -hide_banner -version >/dev/null 2>&1; then
     keep_env=true
 fi
@@ -287,8 +290,9 @@ if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1
 fi
 
 # An environment from an earlier build of this installer has no pins file: it is adopted when micromamba lists every
-# pinned package at exactly its version and build, and its Python and FFmpeg run.
+# pinned package at exactly its version and build, and its Python, pip and FFmpeg run.
 if [[ "$keep_env" != true && ! -f "$pins_file" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
+    && "$env_dir/bin/python" -I -m pip --version >/dev/null 2>&1 \
     && "$env_dir/bin/ffmpeg" -hide_banner -version >/dev/null 2>&1 \
     && "$micromamba" list -p "$env_dir" --json 2>/dev/null | "$env_dir/bin/python" -I -c '
 import json, sys
@@ -404,11 +408,14 @@ env_was_there=false
 echo "Installing Media Preview Generator $version."
 if [[ "$keep_env" == true ]]; then
     site_packages="$("$env_dir/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
-    rm -rf "$site_packages.previous"
-    cp -Rc "$site_packages" "$site_packages.previous" 2>/dev/null || {
-        rm -rf "$site_packages.previous"
-        cp -R "$site_packages" "$site_packages.previous"
-    } || fail "Couldn't copy $site_packages before replacing the app in it."
+    # Copied under another name first, so a .previous clone is always complete when rollback uses it.
+    rm -rf "$site_packages.previous" "$site_packages.copying"
+    if ! cp -Rc "$site_packages" "$site_packages.copying" 2>/dev/null; then
+        rm -rf "$site_packages.copying"
+        cp -R "$site_packages" "$site_packages.copying" \
+            || fail "Couldn't copy $site_packages before replacing the app in it."
+    fi
+    mv "$site_packages.copying" "$site_packages.previous"
     app_replaced=true
 else
     if [[ "$env_was_there" == true ]]; then
