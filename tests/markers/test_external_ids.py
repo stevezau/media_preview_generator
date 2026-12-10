@@ -587,7 +587,18 @@ def test_server_identity_drops_a_zero_episode_tvdb(value):
 
 @pytest.mark.parametrize(
     "name",
-    ["Show S01E01-E02.mkv", "Show s01e01e02.mkv", "Show S01E01 E02.mkv", "Show S01E01-02.mkv", "Show.S01E01E02E03.mkv"],
+    [
+        "Show S01E01-E02.mkv",
+        "Show s01e01e02.mkv",
+        "Show S01E01 E02.mkv",
+        "Show S01E01-02.mkv",
+        "Show.S01E01E02E03.mkv",
+        "Show.S01E01.S01E02.mkv",
+        "Show S01E01-S01E02.mkv",
+        "Show S01E01+E02.mkv",
+        "Show S01E01 & S01E02.mkv",
+        "Show S01E01 & E02.mkv",
+    ],
 )
 def test_multi_episode_forms(name):
     from media_preview_generator.markers.external_ids import is_multi_episode_file
@@ -595,7 +606,19 @@ def test_multi_episode_forms(name):
     assert is_multi_episode_file(f"/m/Show/Season 1/{name}") is True
 
 
-@pytest.mark.parametrize("name", ["Show S01E01-720p.mkv", "Show S01E01.mkv", "Show S01E01 1080p WEB.mkv", "Film.mkv"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Show S01E01-720p.mkv",
+        "Show S01E01.mkv",
+        "Show S01E01 1080p WEB.mkv",
+        "Film.mkv",
+        "Show S01E01 - Title.mkv",
+        "Show.S01E01.1080p.mkv",
+        "Show S01E01 (2009).mkv",
+        "Show S01E01 Episode 5.mkv",
+    ],
+)
 def test_single_episode_and_resolution_suffix_are_not_multi(name):
     from media_preview_generator.markers.external_ids import is_multi_episode_file
 

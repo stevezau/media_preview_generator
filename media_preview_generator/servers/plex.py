@@ -298,6 +298,7 @@ class PlexServer(MediaServer):
         self._db_parts_lock = threading.Lock()
         # A library's default episode order (``_section_show_ordering``), read once per library for this client.
         self._show_ordering_defaults: dict[str, str | None] = {}
+        self._show_ordering_lock = threading.Lock()
 
     @property
     def type(self) -> ServerType:
@@ -2460,25 +2461,32 @@ class PlexServer(MediaServer):
         return parts, flags
 
     def _section_show_ordering(self, section_id: str) -> str | None:
-        """A library's default episode order (its ``showOrdering`` setting); None when Plex doesn't say or can't be read.
+        """A library's default episode order (its ``showOrdering`` setting).
 
-        Read once per library for this client, failures included.
+        Returns:
+            The order; None when the library has no such setting; ``ORDER_UNKNOWN`` when Plex can't be read. Only a
+            successful read is kept for this client, so a failed one is asked again.
         """
+        from ..markers.external_ids import ORDER_UNKNOWN
         from ..plex_client import retry_plex_call
 
-        if section_id in self._show_ordering_defaults:
-            return self._show_ordering_defaults[section_id]
-        value: str | None = None
-        try:
-            root = retry_plex_call(self._connect().query, f"/library/sections/{section_id}/prefs")
-            for setting in root.iter("Setting") if root is not None else ():
+        with self._show_ordering_lock:
+            if section_id in self._show_ordering_defaults:
+                return self._show_ordering_defaults[section_id]
+            value: str | None = None
+            try:
+                root = retry_plex_call(self._connect().query, f"/library/sections/{section_id}/prefs")
+            except Exception as exc:
+                logger.debug("[{}] Can't read the library's episode order: {}", self.name, type(exc).__name__)
+                return ORDER_UNKNOWN
+            if root is None:
+                return ORDER_UNKNOWN
+            for setting in root.iter("Setting"):
                 if setting.get("id") == "showOrdering":
                     value = (setting.get("value") or setting.get("default") or "").strip() or None
                     break
-        except Exception as exc:
-            logger.debug("[{}] Can't read the library's episode order: {}", self.name, type(exc).__name__)
-        self._show_ordering_defaults[section_id] = value
-        return value
+            self._show_ordering_defaults[section_id] = value
+            return value
 
     def get_external_ids(self, item_id: str) -> dict[str, Any] | None:
         """Plex guids (``includeGuids=1``).
@@ -2539,7 +2547,6 @@ class PlexServer(MediaServer):
                 if scheme == "tvdb" and value:
                     out["episode_tvdb"] = value
             out["episode_order"] = None
-            out["multi_episode"] = False
             grandparent_key = node.get("grandparentRatingKey")
             if not grandparent_key:
                 return out

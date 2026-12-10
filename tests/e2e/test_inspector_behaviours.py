@@ -672,7 +672,7 @@ class TestSharingLines:
             ),
             (
                 {"status": "waiting", "at": "2020-01-01T00:00:00+00:00", "detail": "daily_limit", "resets_at": None},
-                "TheIntroDB: daily limit reached, sends after it resets",
+                "TheIntroDB: daily limit reached, sends after the limit resets",
             ),
             (
                 {
@@ -686,6 +686,14 @@ class TestSharingLines:
             (
                 {"status": "sent", "at": "2026-12-01T10:30:00+00:00", "detail": "changed"},
                 "Sent earlier times to TheIntroDB on ",
+            ),
+            (
+                {"status": "sent", "at": "2026-12-01T10:30:00+00:00", "detail": "changed"},
+                ". The new times aren't sent.",
+            ),
+            (
+                {"status": "already_there", "at": None, "detail": "no_segment"},
+                "Not sent: TheIntroDB users marked that this episode has no intro.",
             ),
             (
                 {"status": "not_sure", "at": None, "detail": ""},

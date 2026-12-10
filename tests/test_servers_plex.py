@@ -1767,7 +1767,6 @@ class TestGetExternalIds:
             "episode": 3,
             "episode_tvdb": None,
             "episode_order": None,
-            "multi_episode": False,
         }
         assert [c.args[0] for c in conn.query.call_args_list][:2] == [
             "/library/metadata/123?includeGuids=1",
@@ -1821,7 +1820,6 @@ class TestGetExternalIds:
             "episode": 3,
             "episode_tvdb": None,
             "episode_order": None,
-            "multi_episode": False,
         }
 
     def test_grandparent_lookup_empty_keeps_season_episode_but_no_ids(self, plex_server_under_test):
@@ -1846,7 +1844,6 @@ class TestGetExternalIds:
             "episode": 3,
             "episode_tvdb": None,
             "episode_order": None,
-            "multi_episode": False,
         }
 
     def test_episode_without_grandparent_key_keeps_season_episode_but_no_ids(self, plex_server_under_test):
@@ -1871,7 +1868,6 @@ class TestGetExternalIds:
             "episode": 3,
             "episode_tvdb": None,
             "episode_order": None,
-            "multi_episode": False,
         }
         conn.query.assert_called_once()
 
@@ -3559,12 +3555,8 @@ class TestEpisodeIdentity:
         conn = plex_server_under_test._connect.return_value
         conn.query.side_effect = [ET.fromstring(self._EPISODE), ET.fromstring(self._show(ordering))]
         out = plex_server_under_test.get_external_ids("1")
-        assert (out["episode_tvdb"], out["episode_order"], out["tvdb"], out["multi_episode"]) == (
-            "9001",
-            ordering,
-            "275274",
-            False,
-        )
+        assert (out["episode_tvdb"], out["episode_order"], out["tvdb"]) == ("9001", ordering, "275274")
+        assert "multi_episode" not in out
         assert conn.query.call_count == 2
 
     def test_missing_ordering_and_no_episode_guid_stay_none_when_prefs_have_none(self, plex_server_under_test):
@@ -3612,8 +3604,10 @@ class TestEpisodeIdentity:
         conn.query.side_effect = answer
         assert plex_server_under_test.get_external_ids("1")["episode_order"] == "tmdbAiring"
 
-    def test_unreadable_library_prefs_leave_the_order_none(self, plex_server_under_test):
+    def test_unreadable_library_prefs_leave_the_order_unknown(self, plex_server_under_test):
         import xml.etree.ElementTree as ET
+
+        from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
 
         conn = plex_server_under_test._connect.return_value
 
@@ -3626,8 +3620,37 @@ class TestEpisodeIdentity:
 
         conn.query.side_effect = answer
         out = plex_server_under_test.get_external_ids("1")
-        assert out["episode_order"] is None
+        assert out["episode_order"] == ORDER_UNKNOWN
         assert out["episode_tvdb"] == "9001"
+
+    def test_a_failed_prefs_read_is_asked_again_and_a_good_one_is_kept(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
+
+        conn = plex_server_under_test._connect.return_value
+        results = [RuntimeError("down"), ET.fromstring(self._prefs("dvd"))]
+
+        def answer(path):
+            item = results.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        conn.query.side_effect = answer
+        assert plex_server_under_test._section_show_ordering("7") == ORDER_UNKNOWN
+        assert plex_server_under_test._section_show_ordering("7") == "dvd"
+        assert plex_server_under_test._section_show_ordering("7") == "dvd"
+        assert conn.query.call_count == 2
+
+    def test_a_library_without_the_setting_is_cached_as_the_default(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+        conn.query.return_value = ET.fromstring("<MediaContainer/>")
+        assert plex_server_under_test._section_show_ordering("7") is None
+        assert plex_server_under_test._section_show_ordering("7") is None
+        assert conn.query.call_count == 1
 
 
 class TestEpisodeTitle:

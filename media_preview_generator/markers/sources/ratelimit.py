@@ -402,6 +402,19 @@ class SourceLimiter:
             if remaining is not None:
                 self._replace_remaining(max(0, int(remaining)))
 
+    def mark_exhausted(self, retry_after_s: float | None = None) -> None:
+        """Treat today's budget as used up, for a refusal that said so without saying how much was left.
+
+        Args:
+            retry_after_s: Seconds until the budget resets, when the refusal said. Ignored unless positive, and for a
+                source whose reset isn't trusted; the budget then lasts until the UTC day rolls.
+        """
+        with self._lock:
+            self._roll_day()
+            self._replace_remaining(0)
+            if self._trust_usage_reset and retry_after_s is not None and retry_after_s > 0 and self._reset_at is None:
+                self._reset_at = self._wall_clock() + min(retry_after_s, _MAX_USAGE_RESET_S)
+
     def resets_at(self) -> datetime | None:
         """When the source said the daily budget resets (UTC), or None when it hasn't."""
         with self._lock:

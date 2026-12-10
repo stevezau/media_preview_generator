@@ -3434,7 +3434,7 @@
                 if (detail === 'daily_limit') {
                     return share.resets_at
                         ? `TheIntroDB: daily limit reached, sends after ${when(share.resets_at)}`
-                        : 'TheIntroDB: daily limit reached, sends after it resets';
+                        : 'TheIntroDB: daily limit reached, sends after the limit resets';
                 }
                 const at = new Date(share.at);
                 if (!Number.isNaN(at.getTime()) && at.getTime() > Date.now()) {
@@ -3443,9 +3443,11 @@
                 return 'TheIntroDB: sends with the next Intro & Credits job.';
             }
             case 'sent':
-                if (detail === 'changed') return `Sent earlier times to TheIntroDB on ${day(share.at)}. Change them on theintrodb.org.`;
+                if (detail === 'changed') return `Sent earlier times to TheIntroDB on ${day(share.at)}. The new times aren't sent.`;
                 return `Sent to TheIntroDB ${when(share.at)}`.trim();
-            case 'already_there': return `Not sent: TheIntroDB already has ${article} ${word} for this ${fileWord()}`;
+            case 'already_there':
+                if (detail === 'no_segment') return `Not sent: TheIntroDB users marked that this ${fileWord()} has no ${word}.`;
+                return `Not sent: TheIntroDB already has ${article} ${word} for this ${fileWord()}`;
             case 'from_source':
             case 'copied': return `Not sent: these times came from ${detail || 'another source'}`;
             case 'not_sure': return 'Not sent: no chapter in the file marks it. Set the times yourself to send them.';

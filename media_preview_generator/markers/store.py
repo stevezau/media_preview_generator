@@ -2701,13 +2701,14 @@ class MarkerStore:
         return {share.type: share for share in shares}
 
     def share_identity(self, file_id: int) -> tuple[MediaIds, str | None, str | None] | None:
-        """The ids, episode id and order a file's share rows were queued with.
+        """The ids, episode id and order a file's unsent share rows were queued with.
 
-        None when it has no row, or an episode row that holds no episode id (queued before it was kept).
+        None when it has no such row, or an episode row that holds no episode id (queued before it was kept).
         """
         with self._reading() as conn:
             row = conn.execute(
-                "SELECT * FROM theintrodb_shares WHERE file_id=? ORDER BY type LIMIT 1", (file_id,)
+                "SELECT * FROM theintrodb_shares WHERE file_id=? AND status!=? ORDER BY type LIMIT 1",
+                (file_id, SHARE_SENT),
             ).fetchone()
         if row is None:
             return None
@@ -2717,14 +2718,32 @@ class MarkerStore:
         return share.ids, share.episode_tvdb, share.mapping
 
     def sent_share_spans(
-        self, tvdb: str | None, season: int | None, episode: int | None
+        self,
+        *,
+        tvdb: str | None = None,
+        season: int | None = None,
+        episode: int | None = None,
+        tmdb: str | None = None,
+        imdb: str | None = None,
     ) -> list[tuple[MarkerType, int, int | None]]:
-        """The spans sent for one TheIntroDB identity (its own series id and numbers), as ``(type, start, end)``."""
+        """The spans this app sent for one title, as ``(type, start, end)``.
+
+        An episode is matched on the series id and numbers TheIntroDB stored the span under (all three needed). A
+        film is matched on the tmdb id, else the imdb id, the span was sent with. Nothing matches on missing values.
+        """
+        where: str
+        args: tuple[Any, ...]
+        if tmdb or imdb:
+            column, value = ("tmdb", tmdb) if tmdb else ("imdb", imdb)
+            where, args = f"kind='movie' AND {column}=?", (value,)
+        elif tvdb and season is not None and episode is not None:
+            where, args = "tidb_tvdb=? AND tidb_season=? AND tidb_episode=?", (tvdb, season, episode)
+        else:
+            return []
         with self._reading() as conn:
             rows = conn.execute(
-                "SELECT type, start_ms, end_ms FROM theintrodb_shares "
-                "WHERE status=? AND tidb_tvdb IS ? AND tidb_season IS ? AND tidb_episode IS ?",
-                (SHARE_SENT, tvdb, season, episode),
+                f"SELECT type, start_ms, end_ms FROM theintrodb_shares WHERE status=? AND {where}",  # noqa: S608
+                (SHARE_SENT, *args),
             ).fetchall()
         return [(MarkerType(r["type"]), r["start_ms"], r["end_ms"]) for r in rows]
 
@@ -2799,14 +2818,17 @@ class MarkerStore:
             Whether a row was updated.
         """
         now = self._now()
-        sql = "UPDATE theintrodb_shares SET status=?, detail=?, checked_at=?, updated_at=? WHERE file_id=? AND type=?"
-        args: list[Any] = [status, detail, now, now, file_id, mtype.value]
+        sets = ["status=?", "detail=?", "checked_at=?", "updated_at=?"]
+        values: list[Any] = [status, detail, now, now]
         if tidb is not None:
-            sql = sql.replace("SET status=?,", "SET tidb_tvdb=?, tidb_season=?, tidb_episode=?, status=?,")
-            args[0:0] = list(tidb)
+            sets = ["tidb_tvdb=?", "tidb_season=?", "tidb_episode=?", *sets]
+            values = [*tidb, *values]
+        where = "file_id=? AND type=?"
+        args: list[Any] = [*values, file_id, mtype.value]
         if row is not None:
-            sql += " AND start_ms IS ? AND end_ms IS ?"
+            where += " AND start_ms IS ? AND end_ms IS ?"
             args += [row.start_ms, row.end_ms]
+        sql = f"UPDATE theintrodb_shares SET {', '.join(sets)} WHERE {where}"  # noqa: S608
         with self._tx() as conn:
             cur = conn.execute(sql, args)
             if cur.rowcount == 0 and row is not None and status == SHARE_SENT:

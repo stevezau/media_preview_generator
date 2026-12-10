@@ -3206,7 +3206,16 @@ def _queue_shares(
         return share.share_ref(rec.canonical_path, servers.answered_identity())
 
     try:
-        share.queue_file(ctx.store, rec, markers, mode=shared[1], ref=ref, log_title=title, now=ctx.now())
+        share.queue_file(
+            ctx.store,
+            rec,
+            markers,
+            mode=shared[1],
+            ref=ref,
+            log_title=title,
+            now=ctx.now(),
+            known_ref=ref if servers.answered_identity() is not None else None,
+        )
     except Exception as exc:
         logger.warning("Couldn't queue {} for sharing with TheIntroDB: {}", rec.canonical_path, type(exc).__name__)
 

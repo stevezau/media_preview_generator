@@ -855,7 +855,7 @@ class TestIntroCreditsSettings:
         _open_settings(authed_page, app_url, _default_markers())
         hint = authed_page.locator("#markersShareHint")
         expect(hint).to_contain_text("Sends the title's id, the times and the file's length.", timeout=5000)
-        expect(hint).to_contain_text("the season and episode numbers and episode order your server uses")
+        expect(hint).to_contain_text("the season and episode numbers, the episode order your server uses")
         expect(hint).to_contain_text("the episode's TheTVDB id")
         expect(hint).to_contain_text("It never sends file paths, file names or server names.")
 

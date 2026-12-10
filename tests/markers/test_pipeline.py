@@ -6357,6 +6357,19 @@ class TestShareQueue:
         self._check(store, media, server_ids={**self.SERVER_IDS, "episode_tvdb": None})
         assert store.share_rows(store.get_file(media).id) == {}
 
+    def test_known_ref_is_given_only_when_the_server_already_answered(self, store, media):
+        seen = []
+        real = pipeline.share.queue_file
+
+        def spy(*args, **kwargs):
+            seen.append(kwargs["known_ref"])
+            return real(*args, **kwargs)
+
+        with patch.object(pipeline.share, "queue_file", side_effect=spy):
+            _, reg = self._check(store, media)
+            self._check(store, media, reg=reg)
+        assert seen[1] is None  # the rerun didn't ask the server, so a ref would cost a request
+
     def test_nothing_is_queued_when_sharing_is_off(self, store, media):
         self._check(store, media, settings_raw={"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k"}]})
         assert store.share_rows(store.get_file(media).id) == {}

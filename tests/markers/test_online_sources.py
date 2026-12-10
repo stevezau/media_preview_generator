@@ -508,8 +508,8 @@ class TestTheIntroDb:
     def _own(self, rows):
         calls = []
 
-        def own_sent(tvdb, season, episode):
-            calls.append((tvdb, season, episode))
+        def own_sent(**identity):
+            calls.append(identity)
             return rows
 
         return own_sent, calls
@@ -521,6 +521,8 @@ class TestTheIntroDb:
         result = client.lookup(ids, duration_ms=1_321_000, priority=2)
         return result, calls, session
 
+    EP_CALL = {"tvdb": "275274", "season": 1, "episode": 1}
+
     @pytest.mark.parametrize(
         ("key", "mtype", "row", "sent"),
         [
@@ -528,53 +530,90 @@ class TestTheIntroDb:
             ("credits", T.CREDITS, {"start_ms": 900_000, "end_ms": None}, (T.CREDITS, 900_500, None)),
         ],
     )
-    def test_own_single_submission_is_dropped(self, key, mtype, row, sent):
-        body = {**TIDB_EP, key: [{**row, "confidence": 0.9, "submission_count": 1}]}
+    def test_a_row_matching_a_sent_span_is_dropped(self, key, mtype, row, sent):
+        body = {**TIDB_EP, key: [{**row, "confidence": 0.9}]}
         result, calls, session = self._run(body, [sent])
         assert result.candidates == ()
         assert result.present == frozenset({mtype})
-        assert calls == [("275274", 1, 1)]
-        assert session.get.call_args.kwargs["params"]["details"] == "true"
+        assert calls == [self.EP_CALL]
+        assert "details" not in session.get.call_args.kwargs["params"]
 
-    def test_a_row_with_two_submissions_is_kept(self):
-        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000, "submission_count": 2}]}
+    def test_a_row_with_several_submissions_is_dropped_too(self):
+        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000, "submission_count": 7}]}
         result, _, _ = self._run(body, [(T.INTRO, 1000, 30_000)])
-        assert len(result.candidates) == 1
+        assert result.candidates == ()
 
     @pytest.mark.parametrize("sent", [(T.INTRO, 2100, 30_000), (T.INTRO, 1000, 31_100), (T.RECAP, 1000, 30_000)])
     def test_a_row_1100_ms_off_or_of_another_type_is_kept(self, sent):
-        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000, "submission_count": 1}]}
+        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000}]}
         result, _, _ = self._run(body, [sent])
         assert len(result.candidates) == 1
 
     def test_a_null_end_does_not_match_a_real_end(self):
-        body = {**TIDB_EP, "credits": [{"start_ms": 900_000, "end_ms": None, "submission_count": 1}]}
+        body = {**TIDB_EP, "credits": [{"start_ms": 900_000, "end_ms": None}]}
         result, _, _ = self._run(body, [(T.CREDITS, 900_000, 1_300_000)])
         assert len(result.candidates) == 1
 
     def test_another_episodes_sent_span_is_not_dropped(self):
-        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000, "submission_count": 1}]}
+        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000}]}
         result, calls, _ = self._run(body, [])
         assert len(result.candidates) == 1
-        assert calls == [("275274", 1, 1)]
+        assert calls == [self.EP_CALL]
+
+    def test_a_dvd_order_submission_is_dropped_by_the_default_order_numbers_it_was_stored_under(self, tmp_path):
+        from media_preview_generator.markers.models import FileIdentity
+        from media_preview_generator.markers.store import SHARE_SENT, MarkerStore
+
+        store = MarkerStore(str(tmp_path / "m.db"))
+        try:
+            rec = store.upsert_file(
+                FileIdentity("/m/a.mkv", 1, 1), duration_ms=2_400_000, season_key="s", is_movie=False
+            )
+            ids = MediaIds("episode", tvdb="275274", season=3, episode=9)
+            store.queue_share(
+                rec.id,
+                T.INTRO,
+                ids=ids,
+                episode_tvdb="9001",
+                mapping="dvd",
+                log_title="t",
+                start_ms=1000,
+                end_ms=30_000,
+                duration_ms=2_400_000,
+                locked=True,
+                ready_at="2026-01-01T00:00:00+00:00",
+            )
+            sent = store.share_rows(rec.id)[T.INTRO]
+            store.record_share_result(rec.id, T.INTRO, SHARE_SENT, row=sent, tidb=("275274", 1, 1))
+            body = {**TIDB_EP, "intro": [{"start_ms": 1200, "end_ms": 30_200}]}
+            client = TheIntroDbClient(
+                "k", limiter=_limiter(), session=_session(_resp(200, body)), own_sent=store.sent_share_spans
+            )
+            result = client.lookup(RM_S01E01, duration_ms=1_321_000, priority=2)
+            assert result.candidates == ()
+        finally:
+            store.close()
 
     def test_a_tmdb_addressed_episode_drops_nothing(self):
-        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000, "submission_count": 1}]}
+        body = {**TIDB_EP, "intro": [{"start_ms": 1000, "end_ms": 30_000}]}
         result, calls, _ = self._run(
             body, [(T.INTRO, 1000, 30_000)], ids=MediaIds("episode", tmdb="60625", season=1, episode=1)
         )
         assert len(result.candidates) == 1
         assert calls == []
 
-    def test_a_movie_looks_up_its_own_spans_with_no_numbers(self):
-        body = {
-            "tvdb_id": 252,
-            "type": "movie",
-            "credits": [{"start_ms": 4_700_000, "end_ms": None, "submission_count": 1}],
-        }
-        result, calls, _ = self._run(body, [(T.CREDITS, 4_700_000, None)], ids=TOY_STORY)
+    @pytest.mark.parametrize(
+        ("ids", "call"),
+        [
+            (TOY_STORY, {"tmdb": "862"}),
+            (MediaIds("movie", imdb="tt0114709"), {"imdb": "tt0114709"}),
+        ],
+    )
+    def test_a_movie_looks_up_its_own_spans_by_the_id_it_asked_by(self, ids, call):
+        body = {"tvdb_id": 252, "type": "movie", "credits": [{"start_ms": 4_700_000, "end_ms": None}]}
+        result, calls, _ = self._run(body, [(T.CREDITS, 4_700_000, None)], ids=ids)
         assert result.candidates == ()
-        assert calls == [("252", None, None)]
+        assert calls == [call]
 
     def test_without_own_sent_details_is_not_forced(self):
         session = MagicMock()

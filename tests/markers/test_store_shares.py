@@ -223,6 +223,12 @@ class TestResultsAndCounts:
         _queue(store, rec)
         assert store.share_identity(rec.id) == (EP, "9001", None)
 
+    def test_share_identity_ignores_sent_rows(self, store):
+        rec = _file(store)
+        _queue(store, rec)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
+        assert store.share_identity(rec.id) is None
+
     def test_counts(self, store, clock):
         rec = _file(store)
         _queue(store, rec, T.INTRO)
@@ -269,16 +275,27 @@ class TestSentIdentity:
         store.record_share_result(
             other.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, other), tidb=("275274", 2, 4)
         )
-        assert store.sent_share_spans("275274", 2, 3) == [(T.INTRO, 1000, 30_000)]
-        assert store.sent_share_spans("275274", 2, 4) == [(T.INTRO, 1000, 30_000)]
-        assert store.sent_share_spans("275274", 2, 5) == []
-        assert store.sent_share_spans("1", 2, 3) == []
+        assert store.sent_share_spans(tvdb="275274", season=2, episode=3) == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(tvdb="275274", season=2, episode=4) == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(tvdb="275274", season=2, episode=5) == []
+        assert store.sent_share_spans(tvdb="1", season=2, episode=3) == []
 
-    def test_a_movie_identity_has_no_season_or_episode(self, store):
+    def test_a_movie_is_matched_by_its_tmdb_or_imdb_id(self, store):
         rec = _file(store)
-        _queue(store, rec, ids=MediaIds("movie", tmdb="5"), episode_tvdb=None)
+        _queue(store, rec, ids=MediaIds("movie", tmdb="862", imdb="tt0114709"), episode_tvdb=None)
         store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, rec), tidb=("77", None, None))
-        assert store.sent_share_spans("77", None, None) == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(tmdb="862") == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(imdb="tt0114709") == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(tmdb="1") == []
+
+    def test_missing_values_never_match(self, store):
+        rec = _file(store)
+        _queue(store, rec, ids=MediaIds("movie", tmdb="862"), episode_tvdb=None)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, rec))
+        assert store.sent_share_spans() == []
+        assert store.sent_share_spans(tvdb="77") == []
+        assert store.sent_share_spans(tvdb="77", season=None, episode=None) == []
+        assert store.sent_share_spans(tvdb=None, season=1, episode=1) == []
 
 
 class TestClearing:

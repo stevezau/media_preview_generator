@@ -1,4 +1,4 @@
-"""Sharing this app's own markers with TheIntroDB, under the user's own key and only where TheIntroDB has none.
+"""Sharing this app's own markers with TheIntroDB, under the user's own key and only when TheIntroDB shows no times for that section.
 
 Rules (which spans are worth sending), the queue (``theintrodb_shares``), the send step a job ends with, and the
 Inspector's per-type status. Only ids, the season and episode numbers and order, the episode's TheTVDB id, the times and
@@ -64,6 +64,7 @@ DIFFERENT_EPISODE_DETAIL = "different_episode"
 OWN_OVERLAP_DETAIL = "own_overlap"
 EPISODE_NOT_FOUND_DETAIL = "episode_not_found"
 MEDIA_NOT_FOUND_DETAIL = "media_not_found"
+NO_SEGMENT_DETAIL = "no_segment"
 
 MIN_SPAN_MS = 5_000
 _MAX_SPAN_MS = {
@@ -222,8 +223,8 @@ def verdict(
         return "not_sure", ""
     if marker.type in _TO_END_TYPES and marker.start_ms == 0:
         return "out_of_range", "start"
-    end = duration_ms if _to_end(marker.type, marker, duration_ms) and duration_ms else marker.end_ms
-    length = end - marker.start_ms
+    start, end = _marker_span(marker, duration_ms)
+    length = end - start
     if length < MIN_SPAN_MS or length > _MAX_SPAN_MS[marker.type]:
         return "out_of_range", marker.type.value
     return None
@@ -276,6 +277,8 @@ def share_ref(canonical_path: str, server: ServerIdentity | None) -> ShareRef | 
             return None
         return ShareRef(media, server.episode_tvdb, mapping)
     merged = merge_ids(path_ids, ids)
+    if any(a and b and a != b for a, b in ((path_ids.tmdb, ids.tmdb), (path_ids.imdb, ids.imdb))):
+        return None
     if ids.kind != "movie" or not (merged.tmdb or merged.imdb) or id_param(merged) is None:
         return None
     return ShareRef(merged, None, None)
@@ -351,12 +354,15 @@ def queue_file(
     ref: Callable[[], ShareRef | None],
     log_title: str,
     now: Any = None,
+    known_ref: Callable[[], ShareRef | None] | None = None,
 ) -> None:
     """Queue each type of a file that is worth sharing.
 
     A locked span is ready now; any other waits 24 hours so the user can fix it first. ``ref`` (which may ask a server)
     is called only when a row is new, its times changed or it was queued without an episode id. A queued span that
-    stopped qualifying, or whose ids can no longer be had, is dropped.
+    stopped qualifying, or whose ids can no longer be had, is dropped. ``known_ref`` is the same answer when it costs no
+    request (the server already answered): an unsent row is then checked against it every time, so ids that changed on
+    the server replace the queued ones.
 
     Args:
         store: The marker store.
@@ -364,6 +370,7 @@ def queue_file(
         markers: The file's markers by type.
         mode: ``sure`` or ``mine``.
         ref: Gives the ids, episode id and order to send with, or None when it can't be shared.
+        known_ref: ``ref`` when it needs no request, None when it would need one.
         log_title: How the job log names the file.
         now: The time to count from (default: now).
     """
@@ -392,7 +399,11 @@ def queue_file(
         end_ms = _stored_end(marker, rec.duration_ms)
         ready_at = (now if marker.locked else now + WAIT).isoformat()
         if row is not None and (row.start_ms, row.end_ms) == (marker.start_ms, end_ms) and row.identity_complete:
-            target = ShareRef(row.ids, row.episode_tvdb, row.mapping)
+            found = known_ref() if known_ref is not None and row.status != SHARE_SENT else None
+            if known_ref is not None and row.status != SHARE_SENT and found is None:
+                store.drop_share(rec.id, mtype)
+                continue
+            target = found or ShareRef(row.ids, row.episode_tvdb, row.mapping)
         else:
             found = reference()
             if found is None:
@@ -422,6 +433,17 @@ def _limiter(name: str) -> SourceLimiter:
 def daily_limit_line(when: datetime | None) -> str:
     """The job log line for TheIntroDB's daily sharing limit; ``when`` is the reset time when TheIntroDB gave one."""
     return f"TheIntroDB's daily sharing limit was reached. The rest are sent {after_reset(when)}."
+
+
+_SHARE_LIMITERS = ("theintrodb_submit", "theintrodb_map")
+
+
+def _sharing_limit() -> tuple[bool, datetime | None]:
+    """Whether TheIntroDB says either sharing budget is used up, and when sharing can go on (None when not said)."""
+    used_up = [limiter for limiter in map(_limiter, _SHARE_LIMITERS) if limiter.exhausted()]
+    times = [limiter.resets_at() for limiter in used_up]
+    known = [t for t in times if t is not None]
+    return bool(used_up), max(known) if known and len(known) == len(times) else None
 
 
 def _map_body(row: ShareRow) -> dict[str, Any]:
@@ -517,7 +539,11 @@ def _post(
     if status == 409 and path == "/submit":
         return _OVERLAP, "", parsed
     if status == 429:
-        return (_DAILY if parsed.get("code") == "usage_limit_exceeded" else _PAUSE), "", parsed
+        if parsed.get("code") != "usage_limit_exceeded":
+            return _PAUSE, "", parsed
+        wait = parsed.get("retry_after")
+        _limiter(limiter_name).mark_exhausted(wait if isinstance(wait, int | float) else None)
+        return _DAILY, "", parsed
     if status >= 500:
         return _TRANSIENT, "", parsed
     return _REFUSED, _reason(parsed, status), parsed
@@ -572,6 +598,8 @@ def _lookup(
         cancel_check=cancel_check,
         details=True,
         mapping=row.mapping,
+        reject_bad_requests=True,
+        tvdb_episode_id=row.episode_tvdb if row.kind == "episode" else None,
     )
     if looked.status != "unavailable":
         answers.lookups[key] = looked
@@ -590,7 +618,7 @@ def _map_episode(
         if outcome == _OK:
             answers.maps[cache_key] = (_OK, mapped)
         else:
-            answers.maps[cache_key] = (_REFUSED, detail or "HTTP 409")
+            answers.maps[cache_key] = (_REFUSED, detail or "no reason given")
     kind, payload = answers.maps[cache_key]
     if kind == _REFUSED:
         return _record(store, row, SHARE_REFUSED, f"{word} not sent, TheIntroDB turned it down ({payload})", payload)
@@ -636,6 +664,10 @@ def _share_one(
             store, row, SHARE_REFUSED, f"{word} not sent, TheIntroDB can't find this title", MEDIA_NOT_FOUND_DETAIL
         )
     if row.type in looked.present:
+        if all(c.type is not row.type for c in looked.candidates):
+            kind = "episode" if row.kind == "episode" else "film"
+            line = f"{word} not sent, TheIntroDB users marked this {kind} as having none"
+            return _record(store, row, SHARE_ALREADY_THERE, line, NO_SEGMENT_DETAIL)
         return _record(store, row, SHARE_ALREADY_THERE, f"{word} not sent, TheIntroDB already has one")
     if row.kind == "episode":
         stopped = _map_episode(store, row, key, cancel_check, answers)
@@ -750,9 +782,9 @@ def send_ready(
         rows = store.ready_shares(now=now, recheck_before=now - RECHECK_AFTER, limit=cap, file_id=file_id)
         if not rows:
             return []
-        submit_limiter = _limiter("theintrodb_submit")
-        if submit_limiter.exhausted():
-            job_log.write_line(daily_limit_line(submit_limiter.resets_at()), "WARNING")
+        used_up, resumes = _sharing_limit()
+        if used_up:
+            job_log.write_line(daily_limit_line(resumes), "WARNING")
             return []
         client = TheIntroDbClient(key, limiter=_limiter("theintrodb"), session=http_session())
         answers = _Answers()
@@ -848,11 +880,11 @@ def _send_soon(canonical_path: str, file_id: int, registry: Any, settings: Globa
         locked = store.get_locked(file_id)
 
         def ref() -> ShareRef | None:
-            stored = store.share_identity(file_id)
-            if stored is not None:
-                return ShareRef(*stored)
             identity = _identity_from_servers(store, file_id, registry)
-            return None if identity is None else share_ref(canonical_path, identity)
+            if identity is not None:
+                return share_ref(canonical_path, identity)
+            stored = store.share_identity(file_id)
+            return ShareRef(*stored) if stored is not None else None
 
         queue_file(
             store,
@@ -902,9 +934,7 @@ def inspector_sharing(
         return None
     mode = shared[1]
     rows = store.share_rows(rec.id)
-    submit_limiter = _limiter("theintrodb_submit")
-    exhausted = submit_limiter.exhausted()
-    reset = submit_limiter.resets_at()
+    exhausted, reset = _sharing_limit()
     resets_at = reset.isoformat() if reset is not None else None
     out: dict[str, dict[str, Any]] = {}
     for mtype, spans in markers.items():
