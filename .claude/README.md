@@ -47,11 +47,6 @@ Each agent uses the cheapest model that does its job well.
 - Only one test run at a time on a machine.
 - A session can't finish while the Python it changed fails ruff or its scoped tests. The gate lets go after three
   tries so a check that can't be fixed never traps a session.
-- On GitHub, `@claude` can't finish a change until its reviewers have run: code-review for any file except `.md`
-  under `docs/` and README files, safety-review for output, processing, server, GPU, job, publisher, webhook, web route, auth,
-  migration and Dockerfile changes (CI runs it on Opus for output, processing, GPU, job, settings, auth, webhook,
-  migration, utils and Dockerfile paths, the same list as `OPUS_SAFETY_PATHS` in `stop_gate.py`), docs-review for docs and user text, architecture-review for a change across more
-  than one area or over 400 lines outside tests.
 - A pull request that changes a gate file fails `ai-review` until the owner reads it and overrides. Gate files are
   anything that runs commands or steers agents: `.github/workflows/`, `.github/actions/`, `.github/issue-bot/`,
   `.github/instructions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `scripts/ai_review.py`,

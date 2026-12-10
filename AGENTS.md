@@ -113,13 +113,13 @@ never push to `dev` or `main`. The owner merges in the GitHub UI. "Merge" in cha
 never touch a real media server or the user's library. The main session may edit code; the implementer is the
 option for a large settled change.
 
-Three things enforce this: the required checks `ai-review (dev)` and `ai-review (main)` (one per base branch; after
+Two things enforce this: the required checks `ai-review (dev)` and `ai-review (main)` (one per base branch; after
 changing a pull request's base, push a commit or close and reopen it so the new base's check runs) run the reviewers a
-pull request needs, the stop gate (`.claude/hooks/stop_gate.py`) asks for the same reviewers in a local session, and
-a local guard (`.claude/hooks/no_merge_guard.py`) refuses a pull request
+pull request needs, and a local guard (`.claude/hooks/no_merge_guard.py`) refuses a pull request
 merge, a merge, a label change, or any `gh api` write other than a comment, a check run or a pull request's title or body, `gh pr review`, a force push, a push to `dev` or `main`, and applying `ai-review-override`, and the
-GitHub MCP equivalents. The two hooks are speed bumps, not boundaries; the GitHub ruleset and the `ai-review` checks are
-the boundary. An agent running under the owner's login can still add the `ai-review-override` label, so the label is
+GitHub MCP equivalents. The stop gate (`.claude/hooks/stop_gate.py`) only runs ruff and the scoped tests; it does not
+check reviewers, so run the ones the change needs before opening a pull request. The guard is a speed bump, not a
+boundary; the GitHub ruleset and the `ai-review` checks are the boundary. An agent running under the owner's login can still add the `ai-review-override` label, so the label is
 a speed bump locally too; the boundary there is the owner reading the pull request before it merges.
 
 ## Where a new rule goes

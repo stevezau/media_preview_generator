@@ -7,12 +7,7 @@ so a check Claude cannot fix never traps it. Only one pytest may run on the host
 run is in flight the gate waits for it (up to BUSY_WAIT_S); if it is still running, the stop is blocked and
 counts toward the same limit, so a run that never ends can't trap the session either.
 
-.claude/settings.json (and the @claude workflow) sets MPG_REQUIRE_REVIEWERS=1: a session that edited a file,
-ran `git commit` or dispatched the implementer may not finish while the branch's diff from
-MPG_STOP_GATE_BASE needs a reviewer the transcript never dispatched, or while that diff can't be read
-(a missing or stale base: fetch). A chat-only or review-only session is not gated. The base is origin/dev, so a stale fork origin/dev widens the diff; fetch first.
-The skill asks for the reviewers; this makes it a check. To turn it off, set
-{"env": {"MPG_REQUIRE_REVIEWERS": "0"}} in .claude/settings.local.json (gitignored).
+The reviewers a change needs are checked in CI by ai-review, not here.
 
 Opt out with MPG_STOP_GATE=0. MPG_STOP_GATE_PYTEST_ARGS adds pytest arguments and
 MPG_STOP_GATE_BUSY_WAIT_S overrides the wait (tests use both). Without MPG_STOP_GATE_PYTEST_ARGS the run uses
@@ -25,7 +20,6 @@ import json
 import os
 import re
 import shlex
-import stat
 import subprocess
 import sys
 import tempfile
@@ -39,9 +33,6 @@ MAX_BLOCKS = 3
 # Agent instruction files in any folder, matched on the lowercase basename.
 AGENT_INSTRUCTION_NAMES = {"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"}
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
-CHANGE_TOOLS = EDIT_TOOLS | {"NotebookEdit"}
-GIT_COMMIT = re.compile(r"\bgit\b[^;&|\n]*\scommit\b")
-AGENT_TOOLS = {"Agent", "Task"}
 PYTEST_TIMEOUT_S = 540
 PACKAGE = "media_preview_generator"
 # Paths that write previews, route files to servers, take untrusted input, migrate settings, handle auth, run
@@ -81,7 +72,6 @@ DOCS_PATHS = ("docs/", f"{PACKAGE}/web/templates/", f"{PACKAGE}/web/static/")
 # Cross-module duplication and key mismatches are what per-file reviewers miss; about 400 lines is where one
 # reviewer reading file by file stops seeing the whole change.
 ARCH_MAX_LINES = 400
-UNTRACKED_CHUNK = 1 << 16
 BUSY_WAIT_S = 240  # the test run gets what is left of PYTEST_TIMEOUT_S, so both fit the 600s hook timeout
 
 
@@ -110,93 +100,6 @@ def edited_python_files(transcript_path: str, repo: Path) -> list[Path]:
             if relative_to_repo(file_path, repo) is not None and Path(file_path).is_file():
                 found[Path(file_path).resolve()] = None
     return list(found)
-
-
-def other_worktrees(repo: Path) -> list[Path]:
-    """The repo's other git worktrees, resolved; empty when git can't list them."""
-    code, listing = run(["git", "-C", str(repo), "worktree", "list", "--porcelain"], repo, 5)
-    if code != 0:
-        return []  # no list means every edit and commit counts, the safe side
-    paths = (
-        Path(line.removeprefix("worktree ")).resolve() for line in listing.splitlines() if line.startswith("worktree ")
-    )
-    # A worktree that contains the repo (the main one, when the repo is nested in it) is never 'other'.
-    return [path for path in paths if not repo.is_relative_to(path)]
-
-
-def session_changed_branch(transcript_path: str, repo: Path) -> bool:
-    """True when the session edited a file, ran `git commit` or dispatched the implementer in this checkout.
-
-    Work in another worktree of the repo doesn't count: an edit inside one, a `git commit` whose command names
-    one, or an implementer dispatch whose prompt names one belongs to that worktree's branch. A chat-only or
-    review-only session isn't gated.
-    """
-    try:
-        lines = Path(transcript_path).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return False
-    others = other_worktrees(repo)
-    for line in lines:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message") if isinstance(entry, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, list):
-            continue
-        for block in content:
-            if not isinstance(block, dict) or block.get("type") != "tool_use":
-                continue
-            tool_input = block.get("input") or {}
-            if block.get("name") in CHANGE_TOOLS:
-                file_path = tool_input.get("file_path") or tool_input.get("notebook_path")
-                if isinstance(file_path, str) and edits_this_checkout(file_path, repo, others):
-                    return True
-                continue
-            command = tool_input.get("command")
-            if block.get("name") == "Bash" and isinstance(command, str) and GIT_COMMIT.search(command):
-                if not names_a_path(command, others):
-                    return True
-            if block.get("name") in AGENT_TOOLS and tool_input.get("subagent_type") == "implementer":
-                if not names_a_path(str(tool_input.get("prompt") or ""), others):
-                    return True
-    return False
-
-
-def edits_this_checkout(file_path: str, repo: Path, others: list[Path]) -> bool:
-    """True when the file is inside the repo and not inside one of its other worktrees (which may be nested in it)."""
-    if relative_to_repo(file_path, repo) is None:
-        return False
-    return not any(relative_to_repo(file_path, other) is not None for other in others)
-
-
-def names_a_path(text: str, paths: list[Path]) -> bool:
-    return any(re.search(re.escape(str(path)) + r"(?![\w-]|\.\w)", text) for path in paths)
-
-
-def dispatched_agents(transcript_path: str) -> set[str]:
-    """The subagent types the session's Agent (formerly Task) calls dispatched."""
-    found: set[str] = set()
-    try:
-        lines = Path(transcript_path).read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError):
-        return found
-    for line in lines:
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue
-        message = entry.get("message") if isinstance(entry, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(content, list):
-            continue
-        for block in content:
-            if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in AGENT_TOOLS:
-                agent = (block.get("input") or {}).get("subagent_type")
-                if isinstance(agent, str):
-                    found.add(agent)
-    return found
 
 
 def area_of(path: str) -> str | None:
@@ -268,78 +171,6 @@ def parse_numstat(listing: str, count_binary: Callable[[str], int] | None = None
                 lines = int(added) if added.isdigit() else 0
             changes.append((path, lines, int(deleted) if deleted.isdigit() else 0))
     return changes
-
-
-def count_lines(path: Path, binary_ok: bool = False) -> int:
-    """Lines in a regular file, read in chunks; 0 for a link, a device or anything unreadable.
-
-    A file with a NUL byte counts 0 unless `binary_ok`, which counts its newline bytes anyway.
-    """
-    try:
-        if not stat.S_ISREG(os.lstat(path).st_mode):
-            return 0
-        # O_NOFOLLOW and O_NONBLOCK: a link swapped in after the lstat can't be followed, and a FIFO can't block.
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except OSError:
-        return 0
-    lines = 0
-    last = b"\n"
-    try:
-        with os.fdopen(fd, "rb") as handle:
-            while chunk := handle.read(UNTRACKED_CHUNK):
-                if b"\0" in chunk and not binary_ok:
-                    return 0
-                lines += chunk.count(b"\n")
-                last = chunk[-1:]
-    except OSError:
-        return 0
-    return lines + (last != b"\n")
-
-
-def untracked_changes(repo: Path) -> list[tuple[str, int, int]]:
-    """New files git doesn't track yet, as (path, line count, 0).
-
-    Only a regular file under the package is read: line counts matter for the architecture threshold, which counts
-    package lines alone. Everything else counts 0, so a link to /dev/zero or a huge file elsewhere costs nothing.
-    """
-    code, listing = run(["git", "ls-files", "--others", "--exclude-standard", "-z"], repo)
-    if code != 0:
-        return []
-    return [
-        (name, count_lines(repo / name) if name.startswith(f"{PACKAGE}/") else 0, 0)
-        for name in filter(None, listing.split("\0"))
-    ]
-
-
-def required_reviewers(repo: Path, base: str) -> list[str] | None:
-    """The reviewers deliver-issue requires for the branch's diff from `base` plus new files; None when git can't diff.
-
-    An empty list means the diff needs none. None must not read as that: a missing or stale `origin/dev` would let
-    any change finish unreviewed.
-    """
-    code, merge_base = run(["git", "merge-base", "HEAD", base], repo)
-    if code != 0:
-        return None
-    # Attributes come from the merge base: a branch that adds `*.py -diff` must not hide its own code (git 2.40+).
-    diff = ["diff", "--numstat", "-z", "--no-renames", merge_base.strip()]
-    code, listing = run(["git", f"--attr-source={merge_base.strip()}", *diff], repo)
-    if code != 0:
-        # Older git has no --attr-source: still gate, just without the attribute protection.
-        code, listing = run(["git", *diff], repo)
-    if code != 0:
-        return None
-    changes = parse_numstat(listing, lambda name: count_lines(repo / name, binary_ok=True))
-    return reviewers_for([*changes, *untracked_changes(repo)])
-
-
-def missing_reviewers(transcript_path: str, repo: Path) -> list[str] | None:
-    """The required reviewers the transcript never dispatched; None when the diff can't be read."""
-    base = os.environ.get("MPG_STOP_GATE_BASE", "origin/dev")
-    required = required_reviewers(repo, base)
-    if required is None:
-        return None
-    dispatched = dispatched_agents(transcript_path)
-    return [agent for agent in required if agent not in dispatched]
 
 
 def is_test_file(relative: Path) -> bool:
@@ -487,27 +318,14 @@ def main() -> int:
     is_subagent = payload.get("hook_event_name") == "SubagentStop"
     transcript = payload.get("agent_transcript_path" if is_subagent else "transcript_path") or ""
     files = edited_python_files(transcript, repo)
-    failures = []
-    reviewers_required = (
-        os.environ.get("MPG_REQUIRE_REVIEWERS") == "1" and not is_subagent and session_changed_branch(transcript, repo)
-    )
-    base = os.environ.get("MPG_STOP_GATE_BASE", "origin/dev")
-    missing = missing_reviewers(transcript, repo) if reviewers_required else []
-    if missing is None:
-        failures.append(f"Can't diff against {base}: run git fetch, then stop again so the reviewers can be checked.")
-    elif missing:
-        failures.append(
-            f"Reviewers not run: {', '.join(missing)}. This branch's changes need them (deliver-issue, stage 6): "
-            f"dispatch them in parallel on this branch's diff from {base}, act on their findings, then stop."
-        )
-    if not files and not failures:
+    if not files:
         return 0
 
     key = str(payload.get("session_id") or "")
     if is_subagent:
         key += "-" + str(payload.get("agent_id") or "agent")
     counter = counter_path(key)
-    failures += ruff_failures(files, repo)
+    failures = ruff_failures(files, repo)
     tests = tests_for(files, repo)
     if tests:
         wait_s = float(os.environ.get("MPG_STOP_GATE_BUSY_WAIT_S", BUSY_WAIT_S))
