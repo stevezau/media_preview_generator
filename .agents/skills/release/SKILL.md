@@ -43,6 +43,8 @@ git log origin/dev..origin/main --no-merges --oneline # must be empty: main has 
 - `main` has commits `dev` lacks (other than merge commits from earlier releases) → stop. It has diverged. Report and
   let the user resolve it.
 
+- Bumping micromamba or a conda pin: run `nodes/macos/lock-worker-env.sh` and commit `worker-env.lock`.
+
 Everything downstream (notes, release PR, tag) describes `origin/dev`, which the preflight made equal to local `dev`.
 
 ### 2. Find the last release and draft notes

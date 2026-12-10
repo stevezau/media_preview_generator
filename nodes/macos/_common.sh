@@ -104,9 +104,9 @@ write_agent() {
 }
 
 load_agent() {
-    plutil -lint "$1" >/dev/null || fail "The launchd agent $1 didn't come out valid."
+    plutil -lint "$1" >/dev/null || fail "The login item $1 didn't come out valid."
     launchctl bootstrap "gui/$(id -u)" "$1" \
-        || fail "launchd didn't take the agent $1. Sign in to this Mac's desktop as $(id -un) and run this again."
+        || fail "launchd didn't take the login item $1. Sign in to this Mac's desktop as $(id -un) and run this again."
 }
 
 # wait_healthy <url> <tries, 0.5 s apart>

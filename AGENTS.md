@@ -4,8 +4,8 @@ This file is for coding agents and the people steering them. Every tool reads it
 `.claude/CLAUDE.md`.
 
 GPU-accelerated preview thumbnails (BIF files and Jellyfin trickplay) for Plex, Emby and Jellyfin. FFmpeg does
-the work with hardware decoding (CUDA, VAAPI, QSV, VideoToolbox) in parallel workers. Docker-only deployment; the
-web UI is the only interface (no CLI). The app also detects Intro & Credits markers and analyses loudness.
+the work with hardware decoding (CUDA, VAAPI, QSV, VideoToolbox) in parallel workers. The app is deployed with Docker only; the
+worker and Plex database nodes may also run natively on macOS. The web UI is the only interface (no CLI). The app also detects Intro & Credits markers and analyses loudness.
 
 Before feature work, read [ARCHITECTURE.md](ARCHITECTURE.md) (ten-minute tour) and, if the feature has one, its
 record under `docs/design/`. Environment-specific notes live in the gitignored `CLAUDE.local.md`.
@@ -49,7 +49,7 @@ publisher in `output/` writes the preview.
 - `servers/` talks to Plex, Emby and Jellyfin. `output/` writes previews. `processing/` routes a file to the servers
   that own it (`find_owning_servers`, then the per-item pin) and runs FFmpeg.
 - `web/` is the only entry point. Route modules are thin; logic lives in the packages above.
-- Python 3.11+; the Docker image is the only supported way to run in production.
+- Python 3.11+; the Docker image is the only supported way to run the app in production.
 
 ## Testing
 

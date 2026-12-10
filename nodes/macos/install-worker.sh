@@ -207,7 +207,7 @@ if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
 fi
 
 if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
-    fail "launchd runs the node ($label), but its agent $agent can't be read. Run uninstall-worker.sh, then this again."
+    fail "launchd runs the node ($label), but its login item $agent can't be read. Run uninstall-worker.sh, then this again."
 fi
 if [[ -f "$marker" ]]; then
     # The node was stopped mid-update: nothing may run from the folders that are about to be put back.
@@ -295,11 +295,13 @@ fi
 export MAMBA_ROOT_PREFIX="$mamba_dir"
 micromamba="$mamba_dir/bin/micromamba"
 if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1)" != "$micromamba_sha256" ]]; then
-    echo "Downloading micromamba $micromamba_version."
-    download_file "$micromamba_url" "$src_dir/micromamba" "micromamba" "Couldn't find micromamba at $micromamba_url."
+    echo "Downloading the Python installer."
+    download_file "$micromamba_url" "$src_dir/micromamba" "the Python and FFmpeg installer" \
+        "Couldn't find the Python and FFmpeg installer at $micromamba_url. Run this again later."
     actual="$(shasum -a 256 "$src_dir/micromamba" | cut -d' ' -f1)"
     [[ "$actual" == "$micromamba_sha256" ]] \
-        || fail "The micromamba download doesn't match its checksum (got $actual, expected $micromamba_sha256)."
+        || fail "The download of the Python and FFmpeg installer didn't match its checksum (got $actual, expected" \
+            "$micromamba_sha256). Run this again; if it happens again, report it."
     chmod 700 "$src_dir/micromamba"
     mv -f "$src_dir/micromamba" "$micromamba"
 fi
@@ -309,7 +311,7 @@ if [[ "$keep_env" == true ]]; then
 else
     echo "Setting up Python and FFmpeg (the first run takes a few minutes)."
     "$micromamba" create --no-rc --no-env -y -q -p "$build_env" -f "$lock" \
-        || fail "Couldn't set up Python and FFmpeg with micromamba (see above)."
+        || fail "Couldn't set up Python and FFmpeg (see above). Check the Mac's internet connection and run this again."
 fi
 
 echo "Downloading Media Preview Generator $version."
@@ -390,7 +392,7 @@ extra+="
 # caffeinate keeps the Mac from idle sleep while the node runs.
 write_agent "$src_dir/$label.plist" "$label" "$install_dir" Standard "$extra" \
     /usr/bin/caffeinate -i "$env_dir/bin/python" -m media_preview_generator.nodes.server.wsgi
-plutil -lint "$src_dir/$label.plist" >/dev/null || fail "The new launchd agent didn't come out valid."
+plutil -lint "$src_dir/$label.plist" >/dev/null || fail "The new login item didn't come out valid."
 # The trial environment has done its job; its disk space is better free before env is built again.
 rm -rf "$build_env"
 
@@ -424,7 +426,7 @@ else
     fi
     env_created=true
     "$micromamba" create --no-rc --no-env --offline -y -q -p "$env_dir" -f "$lock" \
-        || fail "Couldn't set up the environment from micromamba's cache (see above)."
+        || fail "Couldn't set up the environment from the files already downloaded (see above). Run this again."
     printf '%s\n' "$pins" >"$pins_file"
 fi
 install_wheels "$wheels" || fail "Couldn't install version $version."
