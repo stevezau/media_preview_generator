@@ -16,7 +16,8 @@ Overview with screenshots: [Remote nodes](https://mediapreviewgenerator.dev/remo
 
 ## Worker node
 
-A worker node is the app's own image started with `MODE=node`.
+A worker node is the app's own image started with `MODE=node`. On a Mac with Apple silicon, install it natively
+instead, so it can use the GPU: see [`macos/README-worker.md`](macos/README-worker.md).
 
 You need:
 

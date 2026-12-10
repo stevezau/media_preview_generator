@@ -485,8 +485,11 @@ jobs:
         # fetch the models the same pinned, sha256-checked way the image does.
         run: |
           set -euo pipefail
-          python3 scripts/fetch_textdet_model.py --out "$RUNNER_TEMP/models"
-          python3 scripts/fetch_voice_model.py --out "$RUNNER_TEMP/models"
+          for fetch in scripts/fetch_textdet_model.py scripts/fetch_voice_model.py; do
+            python3 "$fetch" --out "$RUNNER_TEMP/models"
+            # The variables that point the tests at the models, named by the script that wrote them.
+            python3 "$fetch" --out "$RUNNER_TEMP/models" --print-env >> "$GITHUB_ENV"
+          done
           if [[ ! -f /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf ]]; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends fonts-dejavu-core
@@ -495,10 +498,6 @@ jobs:
       - name: Run integration tests
         env:
           PLEX_CLAIM: ${{ secrets.PLEX_CLAIM_TOKEN }}
-          MEDIA_PREVIEW_TEXTDET_MODEL: ${{ runner.temp }}/models/ch_PP-OCRv4_det_infer.onnx
-          MEDIA_PREVIEW_TEXTREC_MODEL: ${{ runner.temp }}/models/latin_PP-OCRv5_rec_mobile.onnx
-          MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR: ${{ runner.temp }}/models
-          MEDIA_PREVIEW_VOICE_MODEL: ${{ runner.temp }}/models/silero_vad.onnx
         # The default 30s per-test limit kills a worker outright (timeout-method=thread) when a real CPU encode
         # or the 50-file webhook flood runs on a shared 4-core runner; these tests drive real servers and FFmpeg.
         # Serial (-n 0): many tests publish for the same test films on the same three servers, and in parallel

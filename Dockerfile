@@ -167,14 +167,11 @@ RUN pip3 install --no-cache-dir --no-index /tmp/wheels/*.whl \
 COPY --from=ffmpeg-loudness-builder /opt/ffmpeg-loudness /opt/ffmpeg-loudness
 RUN /opt/ffmpeg-loudness/bin/ffmpeg -version >/dev/null
 
-# Loaded only by the credit text detection helper process (markers/credits/textdet_helper.py).
-COPY --from=model /models/ch_PP-OCRv4_det_infer.onnx /app/models/ch_PP-OCRv4_det_infer.onnx
-COPY --from=model /models/latin_PP-OCRv5_rec_mobile.onnx /app/models/latin_PP-OCRv5_rec_mobile.onnx
-COPY --from=model /models/ch_PP-OCRv5_rec_mobile.onnx /app/models/ch_PP-OCRv5_rec_mobile.onnx
-COPY --from=model /models/korean_PP-OCRv5_rec_mobile.onnx /app/models/korean_PP-OCRv5_rec_mobile.onnx
-
-# Loaded only by the voice activity helper process (voice/helper.py).
-COPY --from=voice-model /models/silero_vad.onnx /app/models/silero_vad_v4.onnx
+# The fetch scripts write each model under the name the app looks for, so the folders are copied whole. The text
+# models are loaded only by the credit text detection helper process (markers/credits/textdet_helper.py), the voice
+# model only by the voice activity helper process (voice/helper.py).
+COPY --from=model /models/ /app/models/
+COPY --from=voice-model /models/ /app/models/
 
 # Replace init-adduser with clean version (no branding)
 COPY docker-init-user.sh /etc/s6-overlay/s6-rc.d/init-adduser/run

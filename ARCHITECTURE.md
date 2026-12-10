@@ -91,8 +91,8 @@ Inside `media_preview_generator/`:
 - **Skip what is current.** The `.meta` journal records the source file's identity next to Emby and Jellyfin
   outputs, so a re-run skips a file that hasn't changed. Plex's bundle path is derived from the file's hash, so a
   changed file lands at a new path.
-- **Docker only.** The container is the supported deployment. `utils.is_docker_environment()` gates
-  container-specific behaviour.
+- **Docker only for the app.** The container is the supported deployment of the app; the worker and Plex database
+  nodes may also run natively on macOS. `utils.is_docker_environment()` gates container-specific behaviour.
 
 ## Testing and CI
 
