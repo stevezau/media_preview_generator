@@ -275,7 +275,9 @@ if [[ "$keep_env" != true && ! -f "$pins_file" ]] && "$env_dir/bin/python" -I -c
     && "$env_dir/bin/ffmpeg" -hide_banner -version >/dev/null 2>&1 \
     && "$micromamba" list -p "$env_dir" --json 2>/dev/null | "$env_dir/bin/python" -I -c '
 import json, sys
-have = {"=".join((p["name"], p["version"], p["build_string"])) for p in json.load(sys.stdin)}
+listed = json.load(sys.stdin)
+listed = listed["packages"] if isinstance(listed, dict) else listed
+have = {"=".join((p["name"], p["version"], p["build_string"])) for p in listed}
 sys.exit(0 if set(sys.argv[1:]) <= have else 1)
 ' "${packages[@]}" 2>/dev/null; then
     printf '%s\n' "$pins" >"$pins_file"
