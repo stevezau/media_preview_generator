@@ -33,9 +33,12 @@ name: AI review
 # O_EXCL | O_NOFOLLOW. Nothing is written inside pr/. The model runs with pr/ as its working directory.
 #
 # - Drafts are skipped: a draft can't be merged, and marking it ready starts a fresh run.
-# - Forks: a fork pull request gets no secrets, so the model never runs for it. The check fails for a fork that needs
-#   reviewers, unless the fork edits this workflow (see the known limit). The owner reads every fork pull request,
-#   and any change under .github/workflows/, before merging. Dependabot pull requests read the Dependabot copy of
+# - Forks: a fork pull request gets no secrets, so this run never starts the model for it. The check fails ("Waiting
+#   for the owner") for a fork that needs reviewers, unless the fork edits this workflow (see the known limit). The
+#   owner comments `@claude review` on the Conversation tab; ai-review-fork.yml then runs the same reviewers on that
+#   head commit, read-only, and records the required check on it (that run uses the default branch's copy of its
+#   workflow, so the fork can't edit it). A fork that changes a gate file runs no reviewer: it needs the owner's local
+#   review and the override label. A new push to the fork needs a new comment. Dependabot pull requests read the Dependabot copy of
 #   CLAUDE_CODE_OAUTH_TOKEN, so they are reviewed like any same-repo pull request; if that secret is removed they
 #   fail closed. A bump under .github/workflows/ or .github/issue-bot/ still needs the owner's override.
 # - The override: the owner adds the `ai-review-override` label. Only that run passes, and the notice and comment
@@ -54,7 +57,8 @@ name: AI review
 # branch and for a fork (once its run is approved). Such a pull request can turn `ai-review` green. The gate-files
 # rule makes a same-repo one fail until the owner has read it; it can't stop an edited workflow from reporting a pass.
 # ai-review is a control on the owner's own and the agent's pull requests, not on strangers. A full fix needs a
-# separate app identity for the check.
+# separate app identity for the check. The fork review's check (ai-review-fork.yml) is not subject to this limit: it
+# comes from the default branch's copy of its workflow.
 #
 # Residual risk: the model holds the token in its process. Deny rules on /proc, /sys and /dev, and the symlink
 # removal, guard the paths we know; a reviewer steered by text in a same-repo pull request is the exposure that
