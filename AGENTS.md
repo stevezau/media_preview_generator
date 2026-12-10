@@ -110,13 +110,13 @@ never runs the pull request's code. The `safety-review` agent's description says
 
 Never paste raw command output or whole files into the main session. Agents never merge pull requests and
 never push to `dev` or `main`. The owner merges in the GitHub UI. "Merge" in chat means "ready for me to merge". Agents
-never touch a real media server or the user's library.
+never touch a real media server or the user's library. The main session may edit code; the implementer is the
+option for a large settled change.
 
-Four things enforce this: the required checks `ai-review (dev)` and `ai-review (main)` (one per base branch; after
+Three things enforce this: the required checks `ai-review (dev)` and `ai-review (main)` (one per base branch; after
 changing a pull request's base, push a commit or close and reopen it so the new base's check runs) run the reviewers a
-pull request needs, the stop gate (`.claude/hooks/stop_gate.py`) asks for the same reviewers in a local session, a local
-hook (`.claude/hooks/main_edit_guard.py`, off with `MPG_REQUIRE_IMPLEMENTER=0` in `.claude/settings.local.json`) keeps
-the main session from editing product code, and a local guard (`.claude/hooks/no_merge_guard.py`) refuses a pull request
+pull request needs, the stop gate (`.claude/hooks/stop_gate.py`) asks for the same reviewers in a local session, and
+a local guard (`.claude/hooks/no_merge_guard.py`) refuses a pull request
 merge, a merge, a label change, or any `gh api` write other than a comment, a check run or a pull request's title or body, `gh pr review`, a force push, a push to `dev` or `main`, and applying `ai-review-override`, and the
 GitHub MCP equivalents. The two hooks are speed bumps, not boundaries; the GitHub ruleset and the `ai-review` checks are
 the boundary. An agent running under the owner's login can still add the `ai-review-override` label, so the label is

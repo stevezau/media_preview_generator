@@ -31,8 +31,8 @@ the previous stage's output.
    under `docs/` and README files (agent instruction files such as AGENTS.md or CLAUDE.md, and anything under
    `.claude/` or `.agents/`, still get it), `safety-review` for changes
    under `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`,
-   `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py` or the
-   Dockerfile (with `model: opus` when a trigger in its description applies), and `docs-review` when user text or docs
+   `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `web/routes/`, `utils.py` or
+   the Dockerfile (with `model: opus` when a trigger in its description applies; CI follows the same paths), and `docs-review` when user text or docs
    changed, and `architecture-review` when the diff touches more than one area of the package or changes more than
    400 lines outside `tests/`. The stop gate enforces this.
 7. **Fix, at most 2 rounds.** Check each finding against the code yourself; a reviewer can be wrong. Send the
@@ -51,9 +51,8 @@ needs, no unreviewed merge; a change to a gate file, meaning anything that runs 
 `.github/workflows/`, `.github/actions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `.mcp.json`,
 `.pre-commit-config.yaml` or an agent instruction file, fails until the owner reads it and overrides).
 
-Local speed bumps, which a Bash command gets past: the stop gate (reviewers before a stop), the merge guard (no merge
-and no protected push) and the edit guard. Main-session Edit and Write of product code is refused locally
-(`main_edit_guard`, a speed bump: Bash gets past it). The reviewers run whoever wrote the code.
+Local speed bumps, which a Bash command gets past: the stop gate (reviewers before a stop) and the merge guard (no
+merge and no protected push). The reviewers run whoever wrote the code.
 
 Judgement: plan approval before code, using `verifier` for test runs, and the 2-round fix cap.
 
@@ -71,4 +70,5 @@ has already created the branch you may push to. These replace stages 3, 4 and 8:
 - Work and commit on the action's branch instead of creating `agent/issue-<n>-<slug>`. Stages 5 to 7 still run
   in full: the parallel reviewers are not optional here. Your reply lists each reviewer and what it found.
 - Stage 8: end with the link to open the PR. The owner opening it starts CI; you can't open it or start CI.
+- Only `@claude go` (after the plan) gives edit and commit tools; any other comment is read-only.
 - Files under `.claude/` are protected there. Leave their edits to the owner and list them in your reply.

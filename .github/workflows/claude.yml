@@ -1,8 +1,9 @@
 name: Claude
 
-# The owner's agent on GitHub: comment "@claude <request>" on an issue or pull request. "@claude deliver" on an
-# issue runs the deliver-issue skill up to its plan; "@claude go" after the plan builds it and replies with a
-# link to open the PR, and opening it starts CI. "@claude review" on a pull request runs the review-pr skill.
+# The owner's agent on GitHub: comment "@claude <request>" on an issue or pull request. Every request is read-only
+# except "@claude go". "@claude deliver" on an issue runs the deliver-issue skill up to its plan; "@claude go" after
+# the plan builds it and replies with a link to open the PR, and opening it starts CI. "@claude review" on a pull
+# request runs the review-pr skill.
 #
 # Only the repository owner can start it (author_association == OWNER), though the issue it reads may hold anyone's
 # text. It acts as the Claude GitHub App (comments show as claude[bot]), whose token the action gets through OIDC;
@@ -131,9 +132,11 @@ jobs:
       # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB runs Bash in a bubblewrap sandbox that needs socat. The action installs
       # both only for workflows that set allowed_non_write_users; without them every Bash call fails.
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends bubblewrap socat
-      # `@claude deliver` (the plan) and `@claude review` get no edit, commit or test tools, so the plan gate holds
-      # by tooling rather than by the prompt. Any other owner request may edit.
-      - name: Read-only for deliver and review
+      # Only `@claude go` gets edit, commit and test tools. `@claude deliver` (the plan), `@claude review` and any
+      # other request are read-only, so the plan gate holds by tooling rather than by the prompt. Go counts only as the
+      # first words after the first @claude, so a "@claude go" quoted later in a comment can't build, and a body that
+      # also says deliver or review stays read-only.
+      - name: Read-only unless the owner says go
         id: mode
         env:
           BODY: ${{ github.event.comment.body || github.event.review.body }}
@@ -143,10 +146,25 @@ jobs:
           set -euo pipefail
           deny="Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Grep(./.git/config),Glob(//proc/**),Glob(//sys/**),Glob(./.git/config),Grep(./.git),Grep(./.git/**),Glob(./.git),Glob(./.git/**),Bash(pip install *),Bash(python -m *)"
           note=""
-          if grep -qiE '@claude[,:]?[[:space:]]+(please[[:space:]]+)?(deliver|review)([^[:alnum:]_]|$)' <<<"$BODY"; then
+          plan='@claude[,:]?[[:space:]]+(please[[:space:]]+)?(go[,:]?[[:space:]]+(please[[:space:]]+)?)?(deliver|review)([^[:alnum:]_]|$)'
+          # The rest of the first line after the first @claude must be "go" or "please go", alone or before punctuation.
+          go='^[,:]?[[:space:]]+(please[[:space:]]+)?go([.,!:;]|[[:space:]]*$)'
+          lower="${BODY,,}"
+          first=""
+          if [[ "$lower" == *@claude* ]]; then
+            rest="${lower#*@claude}"
+            first="${rest%%$'\n'*}"
+          fi
+          if [[ "$first" =~ $go ]] && ! grep -qiE "$plan" <<<"$BODY"; then
+            echo "::notice::Edit run: the owner said go."
+          else
             deny="$deny,Edit,Write,MultiEdit,NotebookEdit,mcp__github_file_ops__commit_files,mcp__github_file_ops__delete_files,Bash(git commit *),Bash(git push *),Bash(pytest *),Bash(python *),Bash(ruff *),Bash(git diff --no-index*),Bash(git * --output*),Bash(git diff */dev/null*),Bash(git diff *.git*),Bash(git diff *--no-index*)"
-            echo "::notice::Read-only run: plan or review only."
-            note="This run is read-only: you have no edit, commit or test tools. Reply with the plan (deliver-issue, Gate 1) or the review, then end the run."
+            echo "::notice::Read-only run: plan, review or answer only."
+            if grep -qiE "$plan" <<<"$BODY"; then
+              note="This run is read-only: you have no edit, commit or test tools. Reply with the plan (deliver-issue, Gate 1) or the review, then end the run."
+            else
+              note="This run is read-only. Answer or plan in your reply. To build, the owner comments \`@claude go\`."
+            fi
           fi
           # A fork's review reads with gh, Read, Grep and Glob only. Its scripts/ and ruff config are its own, and git
           # can write files (`git log --output=`) or read .git/config (`git diff --no-index`), so none of them run.

@@ -57,8 +57,24 @@ SAFETY_PATHS = (
     f"{PACKAGE}/web/settings_manager.py",
     f"{PACKAGE}/web/auth.py",
     f"{PACKAGE}/web/webhook_router.py",
+    f"{PACKAGE}/web/routes/",
     f"{PACKAGE}/gpu/",
     f"{PACKAGE}/jobs/",
+    "Dockerfile",
+)
+# The subset of SAFETY_PATHS where a mistake corrupts a library or opens a hole, so CI runs safety-review on opus.
+# servers/, markers/publishers/ and web/routes/ stay on the model in the agent file.
+OPUS_SAFETY_PATHS = (
+    f"{PACKAGE}/output/",
+    f"{PACKAGE}/processing/",
+    f"{PACKAGE}/gpu/",
+    f"{PACKAGE}/jobs/",
+    f"{PACKAGE}/upgrade.py",
+    f"{PACKAGE}/web/settings_manager.py",
+    f"{PACKAGE}/web/auth.py",
+    f"{PACKAGE}/web/webhooks.py",
+    f"{PACKAGE}/web/webhook_router.py",
+    f"{PACKAGE}/utils.py",
     "Dockerfile",
 )
 DOCS_PATHS = ("docs/", f"{PACKAGE}/web/templates/", f"{PACKAGE}/web/static/")
@@ -207,6 +223,11 @@ def needs_code_review(path: str) -> bool:
         return True
     is_prose = (lower.startswith("docs/") and lower.endswith(".md")) or name == "readme.md"
     return not is_prose
+
+
+def safety_review_needs_opus(paths: list[str]) -> bool:
+    """True when any changed path is one where safety-review runs on opus."""
+    return any(path.startswith(OPUS_SAFETY_PATHS) for path in paths)
 
 
 def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:

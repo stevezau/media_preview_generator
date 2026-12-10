@@ -5,7 +5,8 @@ name: AI review
 # in the name so a retargeted pull request has no result until a new commit or a close and reopen runs the new base's
 # check. It runs the same reviewers the local stop gate requires (.claude/hooks/stop_gate.py holds the one set of
 # path rules; scripts/ai_review.py imports it), each as a separate model call, and passes only when every expected
-# reviewer returned a valid result with no high-severity finding.
+# reviewer returned a valid result with no high-severity finding. safety-review runs on opus when a changed path is
+# in stop_gate.OPUS_SAFETY_PATHS.
 # A release pull request (dev into main, from this repository) gets architecture-review alone and is exempt from the
 # gate-files rule below: those changes already passed this check on dev.
 #
@@ -28,8 +29,9 @@ name: AI review
 # - Drafts are skipped: a draft can't be merged, and marking it ready starts a fresh run.
 # - Forks: a fork pull request gets no secrets, so the model never runs for it. The check fails for a fork that needs
 #   reviewers, unless the fork edits this workflow (see the known limit). The owner reads every fork pull request,
-#   and any change under .github/workflows/, before merging. Dependabot pull requests get no secret either, so the
-#   check fails closed the same way.
+#   and any change under .github/workflows/, before merging. Dependabot pull requests read the Dependabot copy of
+#   CLAUDE_CODE_OAUTH_TOKEN, so they are reviewed like any same-repo pull request; if that secret is removed they
+#   fail closed. A bump under .github/workflows/ or .github/issue-bot/ still needs the owner's override.
 # - The override: the owner adds the `ai-review-override` label. Only that run passes, and the notice and comment
 #   name the commit that was overridden: check it is the commit you read. Any later event on the same commit (another
 #   label, say) runs the review again and fails closed; add the override label again. A label added while a review
@@ -315,6 +317,7 @@ jobs:
 
   comment:
     needs: ai-review
+    # Skipped for Dependabot because that run's token is read-only, not for lack of a secret.
     if: >-
       !cancelled() && github.event.pull_request.draft == false &&
       github.event.pull_request.head.repo.full_name == github.repository &&
