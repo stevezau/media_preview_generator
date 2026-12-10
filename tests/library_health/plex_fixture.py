@@ -112,13 +112,17 @@ def write_bif(plex_folder: str | Path, bundle_hash: str, size: int = 10) -> None
 class FakeLocalDb:
     """Stands in for ``LocalPlexDb``: opens the fixture file without the schema and lock checks."""
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, *, statements: list[str] | None = None) -> None:
         self._path = str(path)
+        # Pass a list to collect every SQL statement run; None traces nothing.
+        self.statements = statements
 
     @contextmanager
     def _database(self, *, read_only: bool, deadline: float):
         assert read_only is True, "the health check must open Plex's database read-only"
         conn = sqlite3.connect(f"file:{urllib.parse.quote(self._path)}?mode=ro", uri=True)
+        if self.statements is not None:
+            conn.set_trace_callback(self.statements.append)
         try:
             yield conn
         finally:
