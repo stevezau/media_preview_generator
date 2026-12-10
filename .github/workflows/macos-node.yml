@@ -6,6 +6,11 @@ on:
   pull_request:
     paths:
       - "nodes/**"
+      - "!nodes/macos/install-worker.sh"
+      - "!nodes/macos/uninstall-worker.sh"
+      - "!nodes/macos/README-worker.md"
+      - "!nodes/macos/worker-env.lock"
+      - "!nodes/macos/lock-worker-env.sh"
       - "media_preview_generator/nodes/**"
       - "media_preview_generator/markers/publishers/plex_*.py"
       - "media_preview_generator/markers/fs.py"
