@@ -102,5 +102,5 @@ echo
 echo "The Plex database node is running and starts at every login of $(id -un)."
 echo "  Address: http://$address:$port"
 echo "  Key:     $key"
-echo "Paste both into the app: Settings > Nodes > Add node."
+echo "Paste both into the app: Settings → Nodes → Add node."
 firewall_hint "$allow_firewall"

@@ -34,7 +34,7 @@ rm -f "$agent"
 # install-worker.sh --allow-firewall adds the environment's python by its real file.
 python="$install_dir/env/bin/python"
 program="$([[ -x "$python" ]] && "$python" -I -c 'import os, sys; print(os.path.realpath(sys.executable))' || true)"
-if [[ -n "$program" ]] && "$firewall" --listapps 2>/dev/null | grep -qF "$program"; then
+if [[ -n "$program" ]] && "$firewall" --listapps 2>/dev/null | grep -F "$program" >/dev/null; then
     echo "Removing the node's firewall entry (asks for your password once)."
     sudo "$firewall" --remove "$program" >/dev/null || echo "Warning: couldn't remove the firewall entry for $program." >&2
 fi

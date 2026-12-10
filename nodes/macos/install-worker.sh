@@ -75,30 +75,37 @@ download() {
 
 # "<type> <sha>" of the object a GitHub git ref or tag answer points at.
 json_object() {
-    "$env_dir/bin/python" -I -c 'import json, sys; o = json.load(sys.stdin)["object"]; print(o["type"], o["sha"])'
+    "$env_dir/bin/python" -I -c 'import json, sys; o = json.load(sys.stdin)["object"]; print(o["type"], o["sha"])' \
+        2>/dev/null
 }
 
 # The commit the version's tag points at, as the Docker image carries it in GIT_SHA: the app compares it to its own to
 # tell when a node needs an update. An annotated tag points at a tag object, which points at the commit.
+# A GITHUB_TOKEN, when set, only lifts the API's rate limit; a token GitHub refuses is dropped.
 tag_commit() {
     local api="https://api.github.com/repos/$repo/git" object
     local auth=()
     [[ -z "${GITHUB_TOKEN:-}" ]] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-    object="$(download ${auth[@]+"${auth[@]}"} "$api/ref/tags/$version" | json_object)" || return 1
+    object="$(download ${auth[@]+"${auth[@]}"} "$api/ref/tags/$version" 2>/dev/null | json_object)" || {
+        auth=()
+        object="$(download "$api/ref/tags/$version" 2>/dev/null | json_object)" || return 1
+    }
     while [[ "$object" == "tag "* ]]; do
-        object="$(download ${auth[@]+"${auth[@]}"} "$api/tags/${object#tag }" | json_object)" || return 1
+        object="$(download ${auth[@]+"${auth[@]}"} "$api/tags/${object#tag }" 2>/dev/null | json_object)" || return 1
     done
     [[ "$object" =~ ^commit\ ([0-9a-f]{40})$ ]] || return 1
     echo "${BASH_REMATCH[1]}"
 }
 
-# Where an older release, whose fetch script can't name them, looks for its models: the app's own variables and
-# default paths, with this node's models folder in place of the image's /app/models.
+# Where an older release, whose fetch script can't name them, looks for its models: the app's own variables, each
+# pointing at the file that release's fetch script wrote (MODEL_FILE, or the app's default name) in this node's
+# models folder.
 legacy_model_env() {
     "$env_dir/bin/python" -I -c '
-import importlib, os, sys
-models, module = sys.argv[1], sys.argv[2]
+import importlib, os, runpy, sys
+models, module, script = sys.argv[1], sys.argv[2], sys.argv[3]
 m = importlib.import_module(module)
+written = runpy.run_path(script).get("MODEL_FILE")
 pairs = {
     "textdet_helper": [("MODEL_ENV", "DEFAULT_MODEL_PATH"), ("REC_MODEL_ENV", "DEFAULT_REC_MODEL_PATH"),
                        ("SCRIPT_DIR_ENV", "DEFAULT_SCRIPT_DIR")],
@@ -106,8 +113,10 @@ pairs = {
 }[module.rsplit(".", 1)[1]]
 for env, default in pairs:
     relative = os.path.relpath(getattr(m, default), "/app/models")
+    if module.endswith(".detector") and written:
+        relative = written
     print(getattr(m, env) + "=" + os.path.normpath(os.path.join(models, relative)))
-' "$models_dir" "$1"
+' "$models_dir" "$1" "$2"
 }
 
 stop_agent "$label" "$env_dir/bin/python -m media_preview_generator"
@@ -139,7 +148,7 @@ echo "Installing Media Preview Generator $version."
 download "$release_url/$version.tar.gz" | tar -xz -C "$src_dir" --strip-components=1 \
     || fail "Couldn't download version $version. Check that it is the app's version."
 # The release archive has no .git, so setuptools-scm is told the version.
-SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$env_dir/bin/python" -m pip install -q --no-input "$src_dir" \
+SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$env_dir/bin/python" -I -m pip install --isolated -q --no-input "$src_dir" \
     || fail "Couldn't install version $version."
 
 # The Intro & Credits and voice activity models, which the Docker image carries in /app/models. Each fetch script
@@ -156,7 +165,7 @@ for fetch in fetch_textdet_model:media_preview_generator.markers.credits.textdet
     "$env_dir/bin/python" -I "$script" --out "$models_dir" >/dev/null \
         || fail "Couldn't download the models with ${fetch%%:*}.py."
     lines="$("$env_dir/bin/python" -I "$script" --out "$models_dir" --print-env 2>/dev/null)" \
-        || lines="$(legacy_model_env "${fetch#*:}")" \
+        || lines="$(legacy_model_env "${fetch#*:}" "$script")" \
         || fail "Couldn't work out where version $version looks for the models of ${fetch%%:*}.py."
     while IFS= read -r line; do
         [[ -z "$line" ]] || model_env+=("$line")
@@ -164,7 +173,7 @@ for fetch in fetch_textdet_model:media_preview_generator.markers.credits.textdet
 done
 
 # Creating node.json now, marked as shown, keeps the node from printing the key into its log at first start.
-key="$("$env_dir/bin/python" -c 'import sys
+key="$("$env_dir/bin/python" -I -c 'import sys
 from media_preview_generator.nodes.server.identity import stored_key
 print(stored_key(sys.argv[1]))' "$config_dir")" || fail "Couldn't read the node's key from $config_dir/node.json."
 
@@ -178,6 +187,7 @@ git_sha="$(tag_commit)" || {
 extra="    <key>EnvironmentVariables</key>
     <dict>
 $(plist_env_entry PATH "$env_dir/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+$(plist_env_entry PYTHONNOUSERSITE 1)
 $(plist_env_entry CONFIG_DIR "$config_dir")
 $(plist_env_entry NODE_TEMP_DIR "$temp_dir")
 $(plist_env_entry NODE_PORT "$port")"

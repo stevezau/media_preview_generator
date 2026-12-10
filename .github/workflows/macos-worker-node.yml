@@ -57,10 +57,13 @@ jobs:
           agent="$HOME/Library/LaunchAgents/$LABEL.plist"
           firewall=/usr/libexec/ApplicationFirewall/socketfilterfw
 
-          nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" --allow-firewall | tee install.out
+          # Into a file first: the key is masked before the output reaches the log.
+          nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" --allow-firewall > install.out \
+            || { grep -v "Key:" install.out; exit 1; }
           key="$(awk '/Key:/ {print $2}' install.out)"
+          [[ -n "$key" ]] || { grep -v "Key:" install.out; echo "::error::install-worker.sh printed no key"; exit 1; }
           echo "::add-mask::$key"
-          [[ -n "$key" ]] || { echo "::error::install-worker.sh printed no key"; exit 1; }
+          grep -v "Key:" install.out
           [[ -f "$agent" ]] || { echo "::error::install-worker.sh left no launchd agent"; exit 1; }
           launchctl print "gui/$(id -u)/$LABEL" >/dev/null
           echo "ok   the launchd agent is loaded"
@@ -77,15 +80,17 @@ jobs:
           done
           echo "ok   the text models are where the agent points"
           ffmpeg="$install_dir/env/bin/ffmpeg"
-          "$ffmpeg" -hide_banner -hwaccels | grep -qx videotoolbox || { echo "::error::FFmpeg has no VideoToolbox"; exit 1; }
-          "$ffmpeg" -hide_banner -filters | grep -q " libplacebo " || { echo "::error::FFmpeg has no libplacebo"; exit 1; }
+          "$ffmpeg" -hide_banner -hwaccels | grep -x videotoolbox >/dev/null || { echo "::error::FFmpeg has no VideoToolbox"; exit 1; }
+          "$ffmpeg" -hide_banner -filters | grep " libplacebo " >/dev/null || { echo "::error::FFmpeg has no libplacebo"; exit 1; }
           echo "ok   FFmpeg has VideoToolbox and libplacebo"
-          "$firewall" --listapps | grep -qF "$install_dir/env/" || { echo "::error::--allow-firewall added no entry"; exit 1; }
+          "$firewall" --listapps | grep -F "$install_dir/env/" >/dev/null || { echo "::error::--allow-firewall added no entry"; exit 1; }
           echo "ok   --allow-firewall added the node's python"
 
           # Again, as an update: the key stays.
-          nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" | tee reinstall.out
-          grep -qF "Key:     $key" reinstall.out || { echo "::error::reinstalling changed the key"; exit 1; }
+          nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" > reinstall.out \
+            || { grep -v "Key:" reinstall.out; exit 1; }
+          grep -v "Key:" reinstall.out
+          grep -F "Key:     $key" reinstall.out >/dev/null || { echo "::error::reinstalling changed the key"; exit 1; }
           echo "ok   reinstalling keeps the key"
 
           nodes/macos/uninstall-worker.sh
@@ -97,7 +102,7 @@ jobs:
           if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1; then
             echo "::error::uninstall-worker.sh left the node running"; exit 1
           fi
-          if "$firewall" --listapps | grep -qF "$install_dir/env/"; then
+          if "$firewall" --listapps | grep -F "$install_dir/env/" >/dev/null; then
             echo "::error::uninstall-worker.sh left the firewall entry"; exit 1
           fi
           echo "ok   uninstall-worker.sh removed the agent, the folder and the firewall entry"
