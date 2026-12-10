@@ -36,7 +36,7 @@ from ..decide import (
 )
 from ..freeze import Freeze
 from ..job_log import clock
-from ..models import SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
+from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
 from . import cards, credit_words, frames, rule_j
@@ -90,7 +90,7 @@ CREDITS_TEXT_VERSION = 14
 _WINDOW_VERSION_STEP = 1000
 # The online sources whose credits start an episode with no roll in its tail is read again at
 # (:func:`online_credits_starts_ms`).
-_ONLINE_SOURCES = frozenset({Source.INTRODB, Source.THEINTRODB, Source.SKIPDB})
+_ONLINE_SOURCES = ONLINE_SOURCES
 # Stored with every answer as what it was based on (``detector_runs``). An answer without it was read when the look-back
 # stopped after one step (:func:`credits_text_due`).
 LOOK_BACK_BASIS = "steps back to the earliest kept start"

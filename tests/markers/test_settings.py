@@ -637,6 +637,23 @@ class TestShareSettings:
         block, _ = ms.validate_global(raw, existing)
         assert self._tidb(block)["share"] is True
 
+    @pytest.mark.parametrize("bad", ["false", "true", 0, 1, None])
+    def test_non_bool_share_refused(self, bad):
+        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": bad}]}
+        block, err = ms.validate_global(raw, None)
+        assert block is None and "share" in err
+
+    @pytest.mark.parametrize("bad", ["false", "true", 0, 1])
+    def test_load_global_reads_a_non_bool_share_as_off(self, bad):
+        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": bad}]}
+        assert ms.load_global(raw).source("theintrodb").share is False
+
+    def test_stored_non_bool_share_is_not_carried_forward(self):
+        existing = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": "false"}]}
+        block, err = ms.validate_global({}, existing)
+        assert err == ""
+        assert self._tidb(block).get("share", False) is False
+
     def test_fingerprint_ignores_share(self):
         def load(share, mode):
             raw = {

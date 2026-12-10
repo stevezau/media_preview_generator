@@ -211,3 +211,50 @@ class TestClearing:
         _queue(store, rec)
         store.forget_file(rec.id)
         assert store.share_rows(rec.id) == {}
+
+    def test_a_sent_row_survives_a_replaced_file_and_the_others_go(self, store):
+        rec = _file(store)
+        _queue(store, rec, T.INTRO)
+        _queue(store, rec, T.CREDITS, start=2_000_000, end=None)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
+        _file(store, size=200)
+        assert {k: v.status for k, v in store.share_rows(rec.id).items()} == {T.INTRO: store_mod.SHARE_SENT}
+
+    def test_a_sent_row_survives_a_forgotten_file_and_the_others_go(self, store):
+        rec = _file(store)
+        _queue(store, rec, T.INTRO)
+        _queue(store, rec, T.CREDITS, start=2_000_000, end=None)
+        _queue(store, rec, T.RECAP, start=0, end=10_000)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
+        store.record_share_result(rec.id, T.RECAP, store_mod.SHARE_ALREADY_THERE)
+        store.forget_file(rec.id)
+        assert {k: v.status for k, v in store.share_rows(rec.id).items()} == {T.INTRO: store_mod.SHARE_SENT}
+
+
+class TestRecordWithRow:
+    def test_a_row_queued_again_with_new_times_is_left_as_it_is(self, store):
+        rec = _file(store)
+        _queue(store, rec)
+        sent = _row(store, rec)
+        _queue(store, rec, start=2000, end=40_000)
+        assert store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=sent) is False
+        row = _row(store, rec)
+        assert (row.status, row.start_ms, row.end_ms) == (store_mod.SHARE_WAITING, 2000, 40_000)
+
+    def test_a_row_with_the_same_times_is_updated_including_a_to_end_span(self, store):
+        rec = _file(store)
+        _queue(store, rec, T.CREDITS, start=2_000_000, end=None)
+        sent = store.share_rows(rec.id)[T.CREDITS]
+        assert store.record_share_result(rec.id, T.CREDITS, store_mod.SHARE_SENT, row=sent) is True
+        assert store.share_rows(rec.id)[T.CREDITS].status == store_mod.SHARE_SENT
+
+
+class TestPostpone:
+    def test_moves_a_waiting_row_and_keeps_it_waiting(self, store):
+        rec = _file(store)
+        _queue(store, rec)
+        later = NOW + timedelta(hours=6)
+        store.postpone_share(_row(store, rec), later.isoformat())
+        row = _row(store, rec)
+        assert (row.status, row.ready_at) == (store_mod.SHARE_WAITING, later.isoformat())
+        assert store.ready_shares(now=NOW, recheck_before=NOW, limit=10) == []

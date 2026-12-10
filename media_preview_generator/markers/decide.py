@@ -16,7 +16,7 @@ from enum import Enum
 from itertools import combinations
 from typing import cast
 
-from .models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, ordered_spans, spans_problem
+from .models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source, ordered_spans, spans_problem
 from .speed import online_time_scale
 
 # These rules' version: a change that can decide stored answers differently raises it, and every file decided under
@@ -120,7 +120,7 @@ _READS_THE_FILE = frozenset({Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON
 # intro disagreed, both sides were wrong 6/10; where credit text disagreed it was right or late 45/60 while the
 # disagreeing Plex/SkipDB answer was early twice as often. Chapters are a release's labels, not a read of the file.
 _WINS_A_DISAGREEMENT = frozenset({Source.CREDITS_TEXT})
-_ONLINE_SOURCES = frozenset({Source.INTRODB, Source.THEINTRODB, Source.SKIPDB})
+_ONLINE_SOURCES = ONLINE_SOURCES
 _NEEDS_ANOTHER_SOURCE = "it needs another source to agree"
 _ONLINE_ALONE = "an online answer needs a check against the file"
 _SERVER_ALONE = "a server's marker needs another source to agree"

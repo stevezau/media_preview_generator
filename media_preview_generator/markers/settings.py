@@ -216,7 +216,7 @@ def _normalise_sources(raw_sources: Any, existing_sources: Any) -> tuple[list[di
         for s in existing_sources:
             if isinstance(s, dict) and s.get("id") == "theintrodb":
                 existing_key = str(s.get("api_key") or "")
-                existing_share = bool(s.get("share"))
+                existing_share = s.get("share") is True
                 existing_mode = str(s["share_mode"]) if s.get("share_mode") in SHARE_MODES else "sure"
     if raw_sources is None:
         defaults = copy.deepcopy(DEFAULT_GLOBAL_MARKERS["sources"])
@@ -254,7 +254,10 @@ def _normalise_sources(raw_sources: Any, existing_sources: Any) -> tuple[list[di
             mode = raw.get("share_mode", existing_mode)
             if mode not in SHARE_MODES:
                 return None, "markers.sources: theintrodb share_mode must be 'sure' or 'mine'"
-            entry.update(_share_fields(bool(raw.get("share", existing_share)), mode))
+            share = raw.get("share", existing_share)
+            if not isinstance(share, bool):
+                return None, "markers.sources: theintrodb share must be true or false"
+            entry.update(_share_fields(share, mode))
         out.append(entry)
     for default in DEFAULT_GLOBAL_MARKERS["sources"]:
         if default["id"] not in seen:
@@ -521,7 +524,7 @@ def load_global(raw: object) -> GlobalMarkersSettings:
         detect_recap=block["detect"]["recap"],
         sources=tuple(
             SourceSetting(
-                s["id"], s["enabled"], s.get("api_key", ""), s.get("share", False), s.get("share_mode", "sure")
+                s["id"], s["enabled"], s.get("api_key", ""), s.get("share") is True, s.get("share_mode", "sure")
             )
             for s in block["sources"]
         ),

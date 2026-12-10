@@ -282,6 +282,12 @@ def ids_from_server_dict(raw: dict | None) -> MediaIds:
     return MediaIds(raw["kind"], _s("tmdb"), _s("imdb"), _s("tvdb"), _int(raw.get("season")), _int(raw.get("episode")))
 
 
+def ids_and_title_from_server_dict(raw: dict | None) -> tuple[MediaIds, str | None]:
+    """The ids of a ``MediaServer.get_external_ids`` result and, for an episode, the server's title for it."""
+    title = raw.get("episode_title") if isinstance(raw, dict) else None
+    return ids_from_server_dict(raw), title or None
+
+
 def merge_ids(primary: MediaIds, fallback: MediaIds) -> MediaIds:
     """Field-wise merge: primary wins; kind comes from whichever side knows it (primary first)."""
     kind = primary.kind if primary.kind != "unknown" else fallback.kind

@@ -913,3 +913,63 @@ class TestShareLookupSupport:
     )
     def test_id_param_matrix(self, ids, expected):
         assert id_param(ids) == expected
+
+
+class TestPacedPostJson:
+    @staticmethod
+    def _post(session, limiter, **kw):
+        return online.paced_post_json(
+            "theintrodb",
+            "https://example.test/v4/submit",
+            limiter=limiter,
+            session=session,
+            body={"a": 1},
+            priority=3,
+            cancel_check=None,
+            headers={"Authorization": "Bearer k"},
+            **kw,
+        )
+
+    def test_returns_status_and_body_and_records_the_response(self):
+        limiter = MagicMock()
+        limiter.acquire.return_value = Acquire.ALLOWED
+        session = MagicMock()
+        session.post.return_value = MagicMock(status_code=409, headers={"x": "y"}, json=lambda: {"message": "dup"})
+        assert self._post(session, limiter) == online.PostResponse(409, {"message": "dup"})
+        kw = session.post.call_args.kwargs
+        assert kw["json"] == {"a": 1}
+        assert kw["headers"] == {"Accept": "application/json", "Authorization": "Bearer k"}
+        limiter.record.assert_called_once_with(409, {"x": "y"})
+
+    def test_a_non_object_body_is_empty(self):
+        limiter = MagicMock()
+        limiter.acquire.return_value = Acquire.ALLOWED
+        session = MagicMock()
+        session.post.return_value = MagicMock(status_code=200, headers={}, json=lambda: [1])
+        assert self._post(session, limiter) == online.PostResponse(200, {})
+
+    @pytest.mark.parametrize("acquired", [Acquire.BUDGET_EXHAUSTED, Acquire.CANCELLED])
+    def test_a_refused_slot_sends_nothing(self, acquired):
+        limiter = MagicMock()
+        limiter.acquire.return_value = acquired
+        session = MagicMock()
+        result = self._post(session, limiter)
+        assert result == online.PacedFailure(f"theintrodb {acquired.value}", acquired)
+        session.post.assert_not_called()
+
+    def test_a_network_error_is_recorded_as_a_failure(self):
+        limiter = MagicMock()
+        limiter.acquire.return_value = Acquire.ALLOWED
+        session = MagicMock()
+        session.post.side_effect = requests.ConnectionError("x")
+        assert self._post(session, limiter).detail == "theintrodb network error: ConnectionError"
+        limiter.record.assert_called_once_with(None, None)
+
+    def test_an_unsendable_request_gives_the_slot_back(self):
+        limiter = MagicMock()
+        limiter.acquire.return_value = Acquire.ALLOWED
+        session = MagicMock()
+        session.post.side_effect = ValueError("bad header")
+        assert self._post(session, limiter).detail == "theintrodb request could not be sent: ValueError"
+        limiter.refund.assert_called_once()
+        limiter.record.assert_not_called()

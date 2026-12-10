@@ -470,7 +470,7 @@
                                 <div class="form-check">
                                     <input class="form-check-input" type="radio" name="markersShareMode" id="markersShareModeSure" value="sure" checked aria-describedby="markersShareModeSureHint">
                                     <label class="form-check-label" for="markersShareModeSure">Times from chapters in the file, and times you set</label>
-                                    <div class="markers-source-note" id="markersShareModeSureHint">Each waits 24 hours so you can fix it in the Inspector first.</div>
+                                    <div class="markers-source-note" id="markersShareModeSureHint">Chapter times wait 24 hours so you can fix them in the Inspector first. Times you set are sent at once.</div>
                                 </div>
                                 <div class="form-check">
                                     <input class="form-check-input" type="radio" name="markersShareMode" id="markersShareModeMine" value="mine">
@@ -1316,10 +1316,14 @@ function _refreshMarkersSourceControls() {
     keyInput.placeholder = hasKey ? '****' : '(optional)';
     document.getElementById('markersTheIntroDbClearKey').classList.toggle('d-none', !(hasKey || keyInput.value));
     document.querySelector('.markers-key-toggle').classList.toggle('has-key', Boolean(hasKey || keyInput.value));
-    const canShare = Boolean(hasKey || keyInput.value.trim());
+    const hasUsableKey = Boolean(hasKey || keyInput.value.trim());
+    const sourceOn = Boolean(theintrodb && theintrodb.querySelector('.markers-source-enabled').checked);
+    const canShare = hasUsableKey && sourceOn;
     document.getElementById('markersShare').disabled = !canShare;
     document.querySelectorAll('#markersShareMode input').forEach((input) => { input.disabled = !canShare; });
-    document.getElementById('markersShareNeedsKey').hidden = canShare;
+    const needs = document.getElementById('markersShareNeedsKey');
+    needs.hidden = canShare;
+    needs.textContent = hasUsableKey ? 'Turn on TheIntroDB above to share.' : 'Add your own free TheIntroDB key above to share.';
     // A stored key is shown right away (masked); an empty one stays folded behind the key button.
     const keyRow = document.getElementById('markersTheIntroDbKeyRow');
     if (hasKey && keyRow.hidden && !keyRow.dataset.userToggled) {
@@ -1390,6 +1394,8 @@ function _wireMarkersSettings() {
     });
 
     keyInput.addEventListener('input', _refreshMarkersSourceControls);
+    document.querySelector('#markersSourceList .markers-source[data-id="theintrodb"] .markers-source-enabled')
+        .addEventListener('change', _refreshMarkersSourceControls);
     const keyToggle = document.querySelector('.markers-key-toggle');
     keyToggle.addEventListener('click', () => {
         const row = document.getElementById('markersTheIntroDbKeyRow');

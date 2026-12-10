@@ -20,7 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from loguru import logger
 
@@ -75,7 +75,7 @@ _IDENTITY_FAILURE_TABLES = (
 
 
 # Tables whose rows go when a file's identity changes (``upsert_file``) and when its answer is forgotten
-# (``forget_file``), by ``file_id``.
+# (``forget_file``), by ``file_id``. ``theintrodb_shares`` is cleared next to them, except spans already sent.
 _PER_FILE_ANSWER_TABLES = (
     "evidence",
     "evidence_versions",
@@ -89,7 +89,6 @@ _PER_FILE_ANSWER_TABLES = (
     "server_marker_rereads",
     "frame_rates",
     "version_reruns",
-    "theintrodb_shares",
 )
 # Tables keyed by two files (a matched pair), cleared for either.
 _PAIR_TABLES = ("season_pair_runs", "season_end_pictures")
@@ -1164,6 +1163,7 @@ class MarkerStore:
                     self._keep_replaced_decisions(conn, row)
                     for table in _PER_FILE_ANSWER_TABLES:
                         conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))
+                    self._clear_unsent_shares(conn, file_id)
                     for table in _PAIR_TABLES:
                         conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))
                     conn.execute("DELETE FROM markers WHERE file_id=? AND locked=0", (file_id,))
@@ -2693,13 +2693,44 @@ class MarkerStore:
             rows = conn.execute(sql, args).fetchall()
         return [self._share_row(r) for r in rows]
 
-    def record_share_result(self, file_id: int, mtype: MarkerType, status: str, detail: str = "") -> None:
-        """Record what became of a span (sent, already there, ...); sets the time it was checked."""
+    @staticmethod
+    def _clear_unsent_shares(conn: sqlite3.Connection, file_id: int) -> None:
+        """Forget a file's queued and answered spans; what was sent stays so it is never sent twice."""
+        conn.execute("DELETE FROM theintrodb_shares WHERE file_id=? AND status!=?", (file_id, SHARE_SENT))
+
+    def record_share_result(
+        self, file_id: int, mtype: MarkerType, status: str, detail: str = "", *, row: ShareRow | None = None
+    ) -> bool:
+        """Record what became of a span (sent, already there, ...) and when it was checked.
+
+        Args:
+            file_id: The file.
+            mtype: The span's type.
+            status: The status to record.
+            detail: Why, for a refusal.
+            row: The row that was sent. When given, only a row that still holds those times is updated: one queued
+                again with new times meanwhile stays as it is.
+
+        Returns:
+            Whether a row was updated.
+        """
         now = self._now()
+        sql = "UPDATE theintrodb_shares SET status=?, detail=?, checked_at=?, updated_at=? WHERE file_id=? AND type=?"
+        args: list[Any] = [status, detail, now, now, file_id, mtype.value]
+        if row is not None:
+            sql += " AND start_ms IS ? AND end_ms IS ?"
+            args += [row.start_ms, row.end_ms]
+        with self._tx() as conn:
+            cur = conn.execute(sql, args)
+        return cur.rowcount > 0
+
+    def postpone_share(self, row: ShareRow, ready_at: str) -> None:
+        """Keep a span waiting but not due before ``ready_at`` (after a failure that isn't its own)."""
         with self._tx() as conn:
             conn.execute(
-                "UPDATE theintrodb_shares SET status=?, detail=?, checked_at=?, updated_at=? WHERE file_id=? AND type=?",
-                (status, detail, now, now, file_id, mtype.value),
+                "UPDATE theintrodb_shares SET ready_at=?, updated_at=? "
+                "WHERE file_id=? AND type=? AND status=? AND start_ms IS ? AND end_ms IS ?",
+                (ready_at, self._now(), row.file_id, row.type.value, SHARE_WAITING, row.start_ms, row.end_ms),
             )
 
     def drop_share(self, file_id: int, mtype: MarkerType) -> None:
@@ -2733,6 +2764,7 @@ class MarkerStore:
                 return
             for table in (*_PER_FILE_ANSWER_TABLES, "markers", "replaced_decisions", "replaced_versions"):
                 conn.execute(f"DELETE FROM {table} WHERE file_id=?", (file_id,))  # noqa: S608
+            self._clear_unsent_shares(conn, file_id)
             for table in _PAIR_TABLES:
                 conn.execute(f"DELETE FROM {table} WHERE file_a=? OR file_b=?", (file_id, file_id))  # noqa: S608
             for table in _IDENTITY_FAILURE_TABLES:

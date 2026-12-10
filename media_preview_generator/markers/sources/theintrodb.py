@@ -37,6 +37,7 @@ _API_TYPES = {"movie": "movie", "episode": "tv"}
 _KEY_REJECTED = f"{_LABEL} rejected the API key"
 _KEY_REQUIRED = f"{_LABEL} requires an API key"
 _KEY_INVALID = f"{_LABEL} API key contains invalid characters"
+_DIFFERENT_ITEM = f"{_LABEL} answered for a different item"
 
 
 def sendable_api_key(key: str) -> bool:
@@ -65,6 +66,11 @@ def is_key_refusal(detail: str) -> bool:
         True for a key refusal.
     """
     return detail.startswith((_KEY_REJECTED, _KEY_REQUIRED, _KEY_INVALID))
+
+
+def is_different_item(detail: str) -> bool:
+    """Whether an ``unavailable`` lookup's detail says TheIntroDB answered for another title than the one asked."""
+    return detail == _DIFFERENT_ITEM
 
 
 class TheIntroDbClient:
@@ -152,7 +158,7 @@ class TheIntroDbClient:
         if not _has_echo_fields(body, ids):
             return LookupResult("unavailable", detail=f"{_LABEL} returned an unexpected response")
         if not _answer_matches(body, ids, params):
-            return LookupResult("unavailable", detail=f"{_LABEL} answered for a different item")
+            return LookupResult("unavailable", detail=_DIFFERENT_ITEM)
         return result_from(_candidates(body))
 
 

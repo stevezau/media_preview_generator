@@ -60,7 +60,7 @@ from .decide import (
     kept_before_rule_change,
     unusable_server_marker,
 )
-from .external_ids import ids_from_path, ids_from_server_dict, is_extra, is_season_folder, merge_ids
+from .external_ids import ids_and_title_from_server_dict, ids_from_path, is_extra, is_season_folder, merge_ids
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -828,10 +828,9 @@ class _ItemServers:
                     logger.debug("External ids from {} failed for {}: {}", owner.config.name, self._path, exc)
                     continue
                 if isinstance(raw, dict):
-                    self._server_ids = ids_from_server_dict(raw)
+                    self._server_ids, self._episode_title = ids_and_title_from_server_dict(raw)
                     self._title = title_of(raw)
                     self._original_title = different_title(raw.get("original_title"), self._title[0] or "")
-                    self._episode_title = raw.get("episode_title") or None
                     break
         return self._server_ids
 

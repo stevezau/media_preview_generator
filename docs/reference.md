@@ -493,7 +493,7 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
 | `sources[].id` | string | | `chapters`, `theintrodb`, `introdb`, `skipdb`, `season_audio`, `credits_text` or `server_markers`. `credits_text` runs where text detection is available and decides credits alone. `season_audio` runs where ffmpeg has chromaprint and decides an intro alone when nothing else answers. `GET /api/markers/sources/local` reports both. |
 | `sources[].enabled` | bool | `true` | `theintrodb` is `false` by default. |
 | `sources[].api_key` | string | `""` | `theintrodb` only, optional. `GET` and `POST /api/settings` mask a set key as `****`. Posting `****` keeps the stored key. The key is never logged. |
-| `sources[].share` | bool | `false` | `theintrodb` only. Sends this app's own markers to TheIntroDB under your key. Needs a key. |
+| `sources[].share` | bool | `false` | `theintrodb` only. Sends this app's own markers to TheIntroDB under your key. Needs a key and the source turned on. Must be `true` or `false`. |
 | `sources[].share_mode` | string | `"sure"` | `theintrodb` only. `sure` sends times from chapters in the file and times you set (chapter times wait 24 hours). `mine` sends only times you set in the Inspector. Omitting either field keeps the stored value. |
 
 `credits_window` notes:

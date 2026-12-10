@@ -13,16 +13,23 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
-import requests
 from loguru import logger
 
+from ..web.settings_manager import get_settings_manager
 from . import job_log
-from .external_ids import ids_from_path, merge_ids
-from .models import Candidate, Marker, MarkerType, MediaIds, Source, utcnow
+from .external_ids import ids_and_title_from_server_dict, ids_from_path, merge_ids
+from .models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, MediaIds, Source, utcnow
 from .settings import GlobalMarkersSettings
-from .sources.online import REQUEST_TIMEOUT_S, http_session, is_budget_exhausted
+from .sources.online import PacedFailure, http_session, is_budget_exhausted, paced_post_json
 from .sources.ratelimit import PRIORITY_LOW, Acquire, SourceLimiter, get_limiter
-from .sources.theintrodb import API_ROOT, TheIntroDbClient, id_param, is_key_refusal, sendable_api_key
+from .sources.theintrodb import (
+    API_ROOT,
+    TheIntroDbClient,
+    id_param,
+    is_different_item,
+    is_key_refusal,
+    sendable_api_key,
+)
 from .store import (
     SHARE_ALREADY_THERE,
     SHARE_EPISODE_MISMATCH,
@@ -41,6 +48,11 @@ RECHECK_AFTER = timedelta(days=180)
 COPY_TOLERANCE_MS = 1000
 TO_END_TOLERANCE_MS = 1000
 KEY_REFUSED_WARNING = "Couldn't share with TheIntroDB: it refused your key."
+BUDGET_WAIT_NOTE = "Sharing with TheIntroDB waits for the next job: today's lookups are kept for finding markers."
+# A span that fails for a reason that isn't its own is tried again after this, so it doesn't block the ones behind it;
+# two failures in a row mean the service is likely down and end the step.
+TRANSIENT_DELAY = timedelta(hours=6)
+MAX_TRANSIENT_IN_A_ROW = 2
 DAILY_LIMIT_WARNING = "TheIntroDB's daily sharing limit was reached. The rest are sent after 00:00 UTC."
 MISMATCH_TEXT = "TheIntroDB's episode title doesn't match your server's"
 
@@ -54,9 +66,12 @@ _MAX_SPAN_MS = {
 # Credits and preview may run to the end of the file, which TheIntroDB takes as a missing ``end_ms``.
 _TO_END_TYPES = frozenset({MarkerType.CREDITS, MarkerType.PREVIEW})
 _DURATION_RANGE_MS = (300_000, 21_600_000)
-_ONLINE_SOURCES = ("theintrodb", "introdb", "skipdb", "server_markers", "server_markers_imported")
-_OWN_SOURCES = ("chapters", "season_audio", "season_audio_previous", "credits_text", "user")
-_COPY_SOURCES = frozenset({Source.THEINTRODB, Source.INTRODB, Source.SKIPDB, Source.SERVER_MARKERS_IMPORTED})
+# Answers that came from elsewhere (a crowd database or a server), and the ones that rest on this app's own reading.
+_BORROWED_SOURCES = ONLINE_SOURCES | SERVER_SOURCES
+_OWN_SOURCES = frozenset(
+    {Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, Source.CREDITS_TEXT, Source.USER}
+)
+_COPY_SOURCES = ONLINE_SOURCES | {Source.SERVER_MARKERS_IMPORTED}
 _DETAIL_MAX = 120
 
 _send_lock = threading.Lock()
@@ -82,7 +97,7 @@ def sharing_key(settings: GlobalMarkersSettings) -> tuple[str, str] | None:
         ``(api_key, share_mode)``.
     """
     source = settings.source("theintrodb")
-    if source is None or not source.share:
+    if source is None or not source.enabled or not source.share:
         return None
     key = source.api_key.strip()
     if not key or not sendable_api_key(key):
@@ -90,10 +105,21 @@ def sharing_key(settings: GlobalMarkersSettings) -> tuple[str, str] | None:
     return key, source.share_mode
 
 
+def _sources_of(marker: Marker) -> set[Source]:
+    """The marker's ``decided_by`` as sources; a name this version doesn't know is left out."""
+    known = set()
+    for value in marker.decided_by:
+        try:
+            known.add(Source(value))
+        except ValueError:
+            continue
+    return known
+
+
 def own_evidence(marker: Marker) -> bool:
     """Whether the marker rests on this app's own reading: no online or server source, and at least one of its own."""
-    by = set(marker.decided_by)
-    return not by.intersection(_ONLINE_SOURCES) and bool(by.intersection(_OWN_SOURCES))
+    by = _sources_of(marker)
+    return not by & _BORROWED_SOURCES and bool(by & _OWN_SOURCES)
 
 
 def is_sure(marker: Marker, mode: str) -> bool:
@@ -131,8 +157,12 @@ def copied_from(marker: Marker, evidence: Sequence[Candidate], duration_ms: int 
 
 def _source_name(marker: Marker) -> str:
     for value in marker.decided_by:
-        if value in _ONLINE_SOURCES:
-            return job_log.SOURCE_LABELS[Source(value)]
+        try:
+            source = Source(value)
+        except ValueError:
+            continue
+        if source in _BORROWED_SOURCES:
+            return job_log.SOURCE_LABELS[source]
     return "another source"
 
 
@@ -348,37 +378,21 @@ def _post(
     path: str, body: dict[str, Any], key: str, limiter_name: str, cancel_check: Callable[[], bool] | None
 ) -> tuple[str, str, dict[str, Any]]:
     """POST one JSON body through its limiter; returns ``(outcome, detail, response body)``."""
-    limiter = _limiter(limiter_name)
-    acquired = limiter.acquire(priority=PRIORITY_LOW, cancel_check=cancel_check)
-    if acquired is Acquire.BUDGET_EXHAUSTED:
-        return _DAILY, "", {}
-    if acquired is Acquire.CANCELLED:
-        return _CANCELLED, "", {}
-    if acquired is not Acquire.ALLOWED:
-        return _TRANSIENT, "", {}
-    try:
-        resp = http_session().post(
-            f"{API_ROOT}{path}",
-            json=body,
-            headers={"Authorization": f"Bearer {key}", "Accept": "application/json"},
-            timeout=REQUEST_TIMEOUT_S,
-        )
-    except ValueError as exc:
-        limiter.refund()
-        logger.debug("TheIntroDB {} could not be sent: {}", path, type(exc).__name__)
-        return _TRANSIENT, "", {}
-    except requests.RequestException as exc:
-        limiter.record(None, None)
-        logger.debug("TheIntroDB {} failed: {}", path, type(exc).__name__)
-        return _TRANSIENT, "", {}
-    limiter.record(resp.status_code, resp.headers)
-    logger.debug("TheIntroDB {} → HTTP {}", path, resp.status_code)
-    try:
-        data = resp.json()
-    except ValueError:
-        data = None
-    parsed = data if isinstance(data, dict) else {}
-    status = resp.status_code
+    sent = paced_post_json(
+        "theintrodb",
+        f"{API_ROOT}{path}",
+        limiter=_limiter(limiter_name),
+        session=http_session(),
+        body=body,
+        priority=PRIORITY_LOW,
+        cancel_check=cancel_check,
+        headers={"Authorization": f"Bearer {key}"},
+    )
+    if isinstance(sent, PacedFailure):
+        if sent.acquired is Acquire.BUDGET_EXHAUSTED:
+            return _DAILY, "", {}
+        return (_CANCELLED if sent.acquired is Acquire.CANCELLED else _TRANSIENT), "", {}
+    status, parsed = sent.status, sent.body
     if 200 <= status < 300:
         return _OK, "", parsed
     if status in (401, 403):
@@ -393,11 +407,18 @@ def _post(
 
 
 class _Stop(Exception):
-    """Ends the send step; carries a warning for the job, or None."""
+    """Ends the send step. ``warning`` goes to the job; ``today`` also stops sharing for the UTC day; ``note`` is an
+    info line for the job log."""
 
-    def __init__(self, warning: str | None = None) -> None:
-        super().__init__(warning or "")
+    def __init__(self, warning: str | None = None, *, today: bool = False, note: str | None = None) -> None:
+        super().__init__(warning or note or "")
         self.warning = warning
+        self.today = today
+        self.note = note
+
+
+class _Transient(Exception):
+    """A failure that isn't the span's own (the service is down or answered oddly): try it again later."""
 
 
 def _still_wanted(store: MarkerStore, row: ShareRow, mode: str) -> bool:
@@ -427,10 +448,12 @@ def _share_one(
         if is_key_refusal(looked.detail):
             raise _Stop(KEY_REFUSED_WARNING)
         if is_budget_exhausted(looked.detail):
-            raise _Stop(DAILY_LIMIT_WARNING)
-        raise _Stop
+            raise _Stop(note=BUDGET_WAIT_NOTE)
+        if is_different_item(looked.detail):
+            return _mismatch(store, row)
+        raise _Transient
     if looked.status == "not_applicable":
-        store.record_share_result(row.file_id, row.type, SHARE_REFUSED, looked.detail[:_DETAIL_MAX])
+        store.record_share_result(row.file_id, row.type, SHARE_REFUSED, looked.detail[:_DETAIL_MAX], row=row)
         job_log.write_line(job_log.titled(title, f"{word} not sent, TheIntroDB can't take this title"), "WARNING")
         return SHARE_REFUSED
     if any(c.type is row.type for c in looked.candidates):
@@ -438,42 +461,52 @@ def _share_one(
     body = _body(row)
     if row.kind == "episode":
         outcome, detail, mapped = _post("/map", body, key, "theintrodb_map", cancel_check)
-        _raise_or_refuse(outcome)
+        _stop_on(outcome)
         if outcome == _ALREADY:
             return _record(store, row, SHARE_ALREADY_THERE, f"{word} not sent, TheIntroDB already has one")
         if outcome == _REFUSED:
             return _record(store, row, SHARE_REFUSED, f"{word} not sent, TheIntroDB turned it down ({detail})", detail)
         theirs, ours = _normal_title(mapped.get("episode_title")), _normal_title(row.episode_title)
         if not theirs or not ours or theirs != ours:
-            store.record_share_result(row.file_id, row.type, SHARE_EPISODE_MISMATCH)
-            job_log.write_line(job_log.titled(title, f"not sent, {MISMATCH_TEXT}"), "WARNING")
-            return SHARE_EPISODE_MISMATCH
+            return _mismatch(store, row)
     outcome, detail, _ = _post("/submit", body, key, "theintrodb_submit", cancel_check)
-    _raise_or_refuse(outcome)
+    _stop_on(outcome)
     if outcome == _ALREADY:
         return _record(store, row, SHARE_ALREADY_THERE, f"{word} not sent, TheIntroDB already has one")
     if outcome == _REFUSED:
         return _record(store, row, SHARE_REFUSED, f"{word} not sent, TheIntroDB turned it down ({detail})", detail)
     span_end = "end" if row.end_ms is None else job_log.clock(row.end_ms)
-    store.record_share_result(row.file_id, row.type, SHARE_SENT)
+    store.record_share_result(row.file_id, row.type, SHARE_SENT, row=row)
     job_log.write_line(job_log.titled(title, f"sent {word} {job_log.clock(row.start_ms)} → {span_end} to TheIntroDB"))
     return SHARE_SENT
 
 
 def _record(store: MarkerStore, row: ShareRow, status: str, line: str, detail: str = "") -> str:
-    store.record_share_result(row.file_id, row.type, status, detail)
+    store.record_share_result(row.file_id, row.type, status, detail, row=row)
     job_log.write_line(job_log.titled(row.log_title, line), "WARNING" if status == SHARE_REFUSED else "INFO")
     return status
 
 
-def _raise_or_refuse(outcome: str) -> None:
-    """End the step for an outcome that ends it; a row's own outcomes (ok, already there, refused) pass."""
+def _mismatch(store: MarkerStore, row: ShareRow) -> str:
+    store.record_share_result(row.file_id, row.type, SHARE_EPISODE_MISMATCH, row=row)
+    job_log.write_line(job_log.titled(row.log_title, f"not sent, {MISMATCH_TEXT}"), "WARNING")
+    return SHARE_EPISODE_MISMATCH
+
+
+def _stop_on(outcome: str) -> None:
+    """Act on a POST outcome that isn't the span's own answer.
+
+    Ok, already there and refused return so the caller records them. A refused key, the daily limit, another rate
+    limit or a cancel ends the step; a failure of the service raises ``_Transient`` for the caller to postpone the span.
+    """
     if outcome == _KEY:
         raise _Stop(KEY_REFUSED_WARNING)
     if outcome == _DAILY:
-        raise _Stop(DAILY_LIMIT_WARNING)
-    if outcome in (_PAUSE, _TRANSIENT, _CANCELLED):
+        raise _Stop(DAILY_LIMIT_WARNING, today=True)
+    if outcome in (_PAUSE, _CANCELLED):
         raise _Stop
+    if outcome == _TRANSIENT:
+        raise _Transient
 
 
 def send_ready(
@@ -515,6 +548,7 @@ def send_ready(
         if not rows:
             return []
         client = TheIntroDbClient(key, limiter=_limiter("theintrodb"), session=http_session())
+        failures_in_a_row = 0
         try:
             for row in rows:
                 if (cancel_check is not None and cancel_check()) or (pause_check is not None and pause_check()):
@@ -522,15 +556,28 @@ def send_ready(
                 if not _still_wanted(store, row, mode):
                     store.drop_share(row.file_id, row.type)
                     continue
-                status = _share_one(store, row, client, key, cancel_check)
+                try:
+                    status = _share_one(store, row, client, key, cancel_check)
+                except _Transient:
+                    if cancel_check is not None and cancel_check():
+                        break
+                    store.postpone_share(row, (now + TRANSIENT_DELAY).isoformat())
+                    counts["skipped"] += 1
+                    failures_in_a_row += 1
+                    if failures_in_a_row >= MAX_TRANSIENT_IN_A_ROW:
+                        break
+                    continue
+                failures_in_a_row = 0
                 if status in counts:
                     counts[status] += 1
                 else:
                     counts["skipped"] += 1
         except _Stop as stop:
-            if stop.warning == DAILY_LIMIT_WARNING:
+            if stop.today:
                 _stop_today()
                 job_log.write_line(DAILY_LIMIT_WARNING, "WARNING")
+            elif stop.note:
+                job_log.write_line(stop.note)
             elif stop.warning:
                 warnings.append(stop.warning)
     if any(counts.values()):
@@ -565,8 +612,6 @@ def send_soon(canonical_path: str, file_id: int, registry: Any) -> None:
 
 
 def _identity_from_servers(store: MarkerStore, file_id: int, registry: Any) -> tuple[MediaIds, str | None] | None:
-    from .external_ids import ids_from_server_dict
-
     for state in store.publish_states(file_id):
         if not state.item_id:
             continue
@@ -576,7 +621,7 @@ def _identity_from_servers(store: MarkerStore, file_id: int, registry: Any) -> t
             logger.debug("External ids for sharing failed: {}", type(exc).__name__)
             continue
         if isinstance(raw, dict):
-            return ids_from_server_dict(raw), raw.get("episode_title") or None
+            return ids_and_title_from_server_dict(raw)
     return None
 
 
@@ -606,7 +651,13 @@ def _send_soon(canonical_path: str, file_id: int, registry: Any, settings: Globa
             ref=ref,
             log_title=job_log.file_title(canonical_path),
         )
-        send_ready(store=store, settings=settings, cancel_check=None, pause_check=None, file_id=file_id)
+        send_ready(
+            store=store,
+            settings=settings,
+            cancel_check=None,
+            pause_check=lambda: get_settings_manager().processing_paused,
+            file_id=file_id,
+        )
     except Exception as exc:
         logger.warning("Sharing a saved file with TheIntroDB failed: {}", type(exc).__name__)
 

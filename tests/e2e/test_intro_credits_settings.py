@@ -465,10 +465,26 @@ class TestIntroCreditsSettings:
 
     def test_typing_a_key_enables_sharing(self, authed_page: Page, app_url: str) -> None:
         _open_settings(authed_page, app_url, _default_markers())
+        authed_page.locator("#markersSourceList .markers-source[data-id='theintrodb'] .markers-source-enabled").check()
         authed_page.locator(".markers-key-toggle").click()
         authed_page.locator("#markersTheIntroDbKey").fill("my-new-key-123")
         expect(authed_page.locator("#markersShare")).to_be_enabled()
         expect(authed_page.locator("#markersShareNeedsKey")).to_be_hidden()
+
+    def test_sharing_is_disabled_while_the_theintrodb_source_is_off(self, authed_page: Page, app_url: str) -> None:
+        markers = _default_markers()
+        markers["sources"][1] = {"id": "theintrodb", "enabled": False, "api_key": "****", "share": True}
+        _open_settings(authed_page, app_url, markers)
+        switch = authed_page.locator("#markersSourceList .markers-source[data-id='theintrodb'] .markers-source-enabled")
+        expect(switch).not_to_be_checked()
+        expect(authed_page.locator("#markersShare")).to_be_disabled()
+        expect(authed_page.locator("#markersShareModeSure")).to_be_disabled()
+        expect(authed_page.locator("#markersShareNeedsKey")).to_have_text("Turn on TheIntroDB above to share.")
+        switch.check()
+        expect(authed_page.locator("#markersShare")).to_be_enabled()
+        expect(authed_page.locator("#markersShareNeedsKey")).to_be_hidden()
+        switch.uncheck()
+        expect(authed_page.locator("#markersShare")).to_be_disabled()
 
     def test_sharing_and_its_mode_are_saved_with_a_key(self, authed_page: Page, app_url: str) -> None:
         markers = _default_markers()

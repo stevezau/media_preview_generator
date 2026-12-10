@@ -1098,7 +1098,7 @@ that runs out of time is tried again the next day. Raise a window only if credit
 earlier than it reaches. A longer window takes longer to decode for every file. Credits never start before the middle of the file. Changing
 a window reads files again on the new window (files on Automatic are not read again). Locked markers are unaffected.
 
-**TheIntroDB.** It's off by default, and pasting your own free key is optional. The key is masked (`****`) everywhere it's shown or returned by the
+**TheIntroDB.** The source is off by default, and pasting your own free key is optional. The key is masked (`****`) everywhere it's shown or returned by the
 API, and never logged. The usage line in Settings reads "N of today's lookups used · limit set by TheIntroDB". A key raises
 the daily limit. When the limit runs out it reads "Daily limit reached: lookups resume at 00:00 UTC". Files checked without
 TheIntroDB are tried again by the next Intro & Credits job that includes them after the limit resets. To choose when that
@@ -1107,14 +1107,14 @@ expression and libraries. A show TheIntroDB has no entry for (talk shows, for ex
 episodes come back empty. After the 7 days the show is asked again, and 3 more empty episodes pause it again. The log says so
 once per pause: "TheIntroDB has no entry for 3 or more episodes of \<show\> …". **Re-detect** in the Inspector always asks.
 
-**Sharing with TheIntroDB.** To send the times this app finds back to TheIntroDB, add your own TheIntroDB key under **Settings → Intro & Credits**, then turn on **Share times this app finds**. The switch stays off until a key is saved. This app sends intro, credits, recap and preview times under your account, and only where TheIntroDB has none. Each request carries the title's id, the episode number and the times. It never carries file paths, file names or server names.
+**Sharing with TheIntroDB.** To send the times this app finds back to TheIntroDB, add your own TheIntroDB key under **Settings → Intro & Credits**, turn on TheIntroDB there, then turn on **Share times this app finds**. The switch is disabled until a key is saved and TheIntroDB is on. This app sends intro, credits, recap and preview times under your account, and only where TheIntroDB has none. Each request carries the title's id, the episode number and the times. It never carries file paths, file names or server names.
 
 Under **What to send**, pick one:
 
-- **Times from chapters in the file, and times you set.** A time found from a chapter waits 24 hours before it is sent, so you can fix it in the Inspector first. A time you set yourself in the Inspector is sent at once.
+- **Times from chapters in the file, and times you set.** Chapter times wait 24 hours so you can fix them in the Inspector first. Times you set are sent at once.
 - **Only times you set in the Inspector.**
 
-This app never sends times that came from TheIntroDB, IntroDB.app, SkipDB, a server's own markers, or credit text and season audio alone. It also skips times you set that match another source's times, a file with more than one section of a type, and a section outside what TheIntroDB takes: 5 seconds to 5 minutes for an intro, 20 minutes for a recap, 30 minutes for credits or a preview. For an episode, TheIntroDB's title for the episode must match your server's, or nothing is sent.
+This app never sends times that came from TheIntroDB, IntroDB.app, SkipDB, a server's own markers, or credit text and season audio alone. It also skips times you set that match another source's times, a file with more than one section of a type, and a section outside what TheIntroDB takes. Every time must be at least 5 seconds. An intro can be at most 5 minutes, a recap 20 minutes, credits or a preview 30 minutes. For an episode, TheIntroDB's title for the episode must match your server's, or nothing is sent.
 
 Sending happens at the end of each Intro & Credits job. Turning sharing on also covers files checked earlier, on the next job. The Inspector shows what happened to each type of a file, and the usage line under TheIntroDB in Settings reads "N sent today · N waiting · N already on TheIntroDB". A file that was already there or didn't match is looked at again after about six months. When TheIntroDB's daily limit is reached, the rest are sent after 00:00 UTC.
 
