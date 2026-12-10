@@ -24,7 +24,9 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
    follow. To compare with the base branch, use `git fetch origin dev` and `git show origin/dev:<path>`.
 2. **Check the dangerous paths first.** In the file list, look for anything under `.github/`, `.claude/`,
    `.agents/`, `AGENTS.md`, any `CLAUDE.md`, `scripts/`, `Dockerfile`, `docker/`, `pyproject.toml`, `requirements*`,
-   `media_preview_generator/upgrade.py`, `media_preview_generator/web/auth.py`, `nodes/` and the plugin folders.
+   `media_preview_generator/upgrade.py`, `media_preview_generator/web/auth.py`, `nodes/`, the plugin folders, and any
+   file under `docs/` that isn't Markdown (the docs site serves it as is, so a script or an HTML page there runs for
+   visitors).
    Anything listed goes at the top of the report for the owner to read line by line, whatever the reviewers say.
 3. **Dispatch the reviewers the diff needs, in parallel.** Give each the PR number and tell it to read the diff with
    `gh pr diff <n>`; none of them checks out or runs the code. Each uses the model its agent file pins.

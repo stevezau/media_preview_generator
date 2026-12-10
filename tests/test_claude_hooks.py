@@ -656,6 +656,26 @@ class TestStopGateReviewers:
         assert "code-review" not in blocked.stderr
         assert self.stop(repo, tmp_path, "docs-review").returncode == 0
 
+    def test_a_base_that_cannot_be_diffed_blocks_with_a_fetch_hint(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
+        env = {**REVIEW_ENV, "MPG_STOP_GATE_BASE": "origin/nonexistent"}
+
+        result = self.stop(repo, tmp_path, env=env)
+
+        assert result.returncode == 2
+        assert "Can't diff against origin/nonexistent: run git fetch" in result.stderr
+
+    def test_a_base_that_cannot_be_diffed_gives_up_after_three_blocks(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
+        env = {**REVIEW_ENV, "MPG_STOP_GATE_BASE": "origin/nonexistent"}
+
+        codes = [self.stop(repo, tmp_path, env=env).returncode for _ in range(4)]
+
+        assert codes == [2, 2, 2, 0]
+
+    def test_required_reviewers_is_none_when_git_cannot_diff(self, repo):
+        assert stop_gate_module().required_reviewers(repo, "origin/nonexistent") is None
+
     def test_a_run_with_no_changes_stops(self, repo, tmp_path):
         assert self.stop(repo, tmp_path).returncode == 0
 
@@ -981,6 +1001,75 @@ class TestNoMergeGuard:
             "sh -c 'gh -R o/r pr merge 5'",
             'bash -lc "gh pr merge 5"',
             "gh pr create --title 'it's' && gh pr merge 5",
+            "gh api -X PUT repos/o/r/contents/README.md -f branch=dev -f message=x -f content=eA==",
+            "gh api repos/o/r/git/refs/heads/dev -X PATCH -f sha=abc",
+            "gh api repos/o/r/git/refs/heads/dev -X DELETE",
+            "gh api repos/o/r/pulls/5/reviews -f event=APPROVE",
+            "gh api -X POST repos/o/r/pulls/5/reviews -f event=APPROVE",
+            "gh api repos/o/r/pulls/5 -X PATCH -f base=main",
+            "gh api repos/o/r/pulls/5 -X PATCH -f state=closed -f title=x",
+            "gh api repos/o/r/pulls/5 -X PATCH --input p.json",
+            "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=bug'",
+            "gh api repos/o/r/issues/5/comments --input c.json -X PUT",
+            "gh api -XPUT repos/o/r/contents/x -f content=eA==",
+            "gh api --method=DELETE repos/o/r/git/refs/heads/x",
+            "gh api -fsha=abc repos/o/r/git/refs/heads/dev",
+            "gh api repos/o/r/issues/comments/5 -X POST -f body=x",
+            "sh -c 'gh api repos/o/r/git/refs/heads/dev -X PATCH -f sha=abc'",
+            'gh api graphql -f query=\'mutation { updateRef(input: {refId: "x", oid: "y"}) { clientMutationId } }\'',
+            "gh api graphql -f query='mutation { approvePullRequestReview(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'",
+            "gh api graphql -f query='mutation{updateRef(input:{})}'",
+            "gh api graphql --input q.json",
+            "gh api -X DELETE 'repos/o/r#/issues/comments/1'",
+            "gh api -X PATCH 'repos/o/r#/issues/comments/1' -f default_branch=x",
+            "echo repos/o/r/git/refs/heads/dev | xargs gh api -X PATCH -f sha=a",
+            "gh api -X PATCH 'repos/o/r%2f..%2fgit/refs/heads/dev' -f sha=a",
+            "gh api -X POST 'repos/o/r/issues/5/comments#x/../../git/refs' -f sha=a",
+            "gh api -X PATCH repos/../r/issues/comments/1 -f body=x",
+            "gh api -X POST repos/o/r/check-runs -f name=x -f head_sha=a -f status=queued",
+            "gh api -iXDELETE repos/o/r/git/refs/heads/x",
+            "gh api -iX DELETE repos/o/r/git/refs/heads/x",
+            "gh api -iXPUT repos/o/r/contents/x -if message=x",
+            "gh api -X PATCH repos/o/r/pulls/5 -if base=main",
+            "gh api -X PATCH repos/o/r/pulls/5 -f title=x -iFstate=closed",
+            "gh api -Z repos/o/r/pulls/5",
+            "gh api --no-such-flag repos/o/r/pulls/5",
+            "gh api repos/o/r/pulls/5 repos/o/r/git/refs/heads/dev -X PATCH",
+            "gh api --input repos/o/r/issues/comments/1 -X PATCH repos/o/r/git/refs/heads/dev",
+            "gh api --input repos/o/r/issues/5/comments repos/o/r/pulls/5/reviews",
+            "gh api -f query='mutation{x}' graphql",
+            "gh api -f query='Mutation{x}' graphql/",
+            "gh api /graphql -f query='mutation{x}'",
+            'm=mut; gh api graphql -f query="${m}ation{x}"',
+            'gh api graphql -f query="$(cat q.graphql)"',
+            "gh api graphql -f query=$'\\x6dutation{x}'",
+            'gh api /graphql -f query="$(cat q)"',
+            "gh api graphql/ -f query=`cat q`",
+            "gh api graphql -f query=@q.graphql",
+            "gh alias set x 'api -X PATCH'",
+            "gh alias import aliases.yml",
+            "G=gh; $G api -X PATCH repos/o/r/git/refs/heads/dev -f sha=a",
+            "bash -c \"cd /tmp && gh api -f 'body=x repos/o/r/issues/5/comments' -f event=APPROVE repos/o/r/pulls/5/reviews\"",
+            "bash -c \"cd /tmp && gh api -X PATCH -f 'note=x repos/o/r/issues/comments/1' -f sha=abc repos/o/r/git/refs/heads/dev\"",
+            "bash -c \"true; gh api -X PATCH -f 'x=y repos/o/r/pulls/5' -f base=main repos/o/r/pulls/5\"",
+            "gh api -X POST 'repos/o/{branch}/issues/5/comments' -f event=APPROVE",
+            "gh api -X PATCH repos/o/r/pulls/5 -iXDELETE",
+            "gh api -X PATCH repos/o/r/pulls/5 -f title=x -X DELETE",
+            "gh api -iq.x -X PATCH repos/o/r/pulls/5 -f base=main",
+            "gh api graphql -f query='query { viewer { login } }'",
+            'gh api graphql -f query=\'query { repository(owner: "o", name: "r") { id } }\'',
+            "gh api graphql -F owner='{owner}' -f query='query($owner:String!){repository(owner:$owner){id}}'",
+            "gh api https://api.github.com/graphql -f query='query { viewer { login } }'",
+            "gh api GraphQL -f query='{ viewer { login } }'",
+            "gh api graphql -f query=mu\\tation'{updateRef(input:{})}'",
+            "gh api graphql -f{query=mut,x=}ation'{updateRef(input:{})}'",
+            "xargs -0 -I{} gh api graphql -f query={} < q.graphql",
+            "xargs -0 gh api graphql -f < q.graphql",
+            "gh pr review 5 --approve",
+            "gh -R o/r pr review 5 --approve",
+            "gh pr -R o/r review 5 --comment -b ok",
+            "sh -c 'gh pr review 5 --approve'",
         ],
     )
     def test_a_merge_or_protected_push_is_denied(self, project, tmp_path, command):
@@ -1014,7 +1103,35 @@ class TestNoMergeGuard:
             "gh api repos/o/r",
             "gh api -X POST repos/o/r/issues/5/comments -f body=hi",
             "gh api -X PATCH repos/o/r/pulls/5 -F body=@b.md",
-            "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=bug'",
+            "gh api -X PATCH repos/o/r/pulls/5 -f title=x -F body=@b.md",
+            "gh api --paginate repos/o/r/pulls/5/files --jq '.[].filename'",
+            "gh api -X GET search/issues -f q=is:open",
+            "gh api -X POST repos/o/r/issues/5/comments --input c.json",
+            "gh api repos/o/r/issues/5/comments -f body=hi",
+            "gh api -X PATCH repos/o/r/issues/comments/9 -f body=hi",
+            "gh api -X DELETE repos/o/r/issues/comments/9",
+            "gh api -X POST repos/o/r/pulls/5/comments -f body=hi -f commit_id=a -f path=p -F line=1",
+            "gh api -X POST repos/o/r/pulls/5/comments/9/replies -f body=hi",
+            "gh api repos/{owner}/{repo}/pulls/5 --jq .title",
+            "gh api -H 'Accept: application/vnd.github+json' repos/o/r/pulls/5",
+            "gh api 'repos/o/r/pulls/5/files?per_page=100' --paginate",
+            "gh api -i repos/o/r/pulls/5",
+            "gh pr list --search review",
+            'gh api "repos/$REPO/pulls/5" --jq .head.sha',
+            "gh api https://api.github.com/repos/o/r/pulls/5",
+            "gh api -H Accept:application/vnd.github+json repos/o/r/pulls/5",
+            "gh api 'repos/{owner}/{repo}/issues/5/comments'",
+            "gh api user",
+            "gh api rate_limit --jq .rate",
+            "gh api repos/o/r/actions/runs/123/logs > logs.zip",
+            "gh api repos/o/r/contents/README.md?ref=dev --jq .content",
+            "bash -c \"cd /tmp && gh api -H 'Accept: application/vnd.github+json' repos/o/r/pulls/5\"",
+            'bash -c "cd $HOME && gh api repos/$REPO/pulls/5 --jq .title"',
+            "gh api -X POST repos/o/r/issues/5/comments -f body='needs a mutation test for graphql'",
+            "gh api -X PATCH repos/{owner}/{repo}/pulls/5 -f title='feat: x' -F body=@/tmp/body.md",
+            "gh pr create --title api -F body.md",
+            "gh issue comment 5 -b api",
+            "echo review gh pr",
             "gh api repos/o/r/merge-queue",
             "gh pr view 5",
             "gh pr create --draft",
@@ -1135,6 +1252,12 @@ class TestNoMergeGuard:
             ("mcp__gh__merge_pull_request", {"pullNumber": 5}, 2),
             ("mcp__GH__merge_pull_request", {"pullNumber": 5}, 2),
             ("mcp__exa__web_search_exa", {"query": "ai-review-override"}, 0),
+            ("mcp__other__merge_pull_request", {"pullNumber": 5}, 2),
+            ("mcp__other__pull_request_review_write", {"method": "create"}, 2),
+            ("mcp__x__delete_repository", {"repo": "r"}, 2),
+            ("mcp__github__delete_repository", {"repo": "r"}, 2),
+            ("mcp__other__create_pull_request", {"title": "x"}, 0),
+            ("mcp__other__push_files", {"branch": "x"}, 0),
         ],
     )
     def test_the_guard_decides_by_server_name_inside_not_by_the_matcher(

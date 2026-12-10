@@ -32,7 +32,8 @@ name: AI review
 #   check fails closed the same way.
 # - The override: the owner adds the `ai-review-override` label. Only that run passes, and the notice and comment
 #   name the commit that was overridden: check it is the commit you read. Any later event on the same commit (another
-#   label, say) runs the review again and fails closed; add the override label again. The workflow compares the
+#   label, say) runs the review again and fails closed; add the override label again. A label added while a review
+#   runs waits for it to finish rather than cancelling it (the concurrency block says why). The workflow compares the
 #   label's sender with `github.repository_owner`, so the override works for user-owned repositories only.
 # - The gate-files rule: a pull request that changes anything under .github/workflows/, .github/actions/,
 #   .github/issue-bot/, .github/instructions/, .claude/, .agents/, .codex/, .gemini/ or .cursor/, or changes
@@ -61,7 +62,10 @@ permissions: {}
 
 concurrency:
   group: ai-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  # An unrelated label added mid-review queues behind the running review instead of cancelling it. A labeled run
+  # still starts (the override flow needs it); a job-level `if` that skipped it would leave a skipped required check,
+  # which reads as passing.
+  cancel-in-progress: ${{ github.event.action != 'labeled' }}
 
 jobs:
   select:
@@ -228,7 +232,7 @@ jobs:
             < "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" || {
             # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.
             jq -r 'select(.is_error) | "::error::Claude call failed: " + (.result | tostring | .[0:200])' \
-              "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" 2>/dev/null | tr -cd '[:print:]\n' || true
+              "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" 2>/dev/null | tr -cd '[:print:]' || true
           }
           exit 0
       - if: always()

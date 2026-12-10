@@ -190,6 +190,13 @@ READ_ONLY = {
     "Bash(git commit *)",
     "Bash(git push *)",
     "Bash(pytest *)",
+    "Bash(python *)",
+    "Bash(ruff *)",
+    "Bash(git diff --no-index*)",
+    "Bash(git * --output*)",
+    "Bash(git diff */dev/null*)",
+    "Bash(git diff *.git*)",
+    "Bash(git diff *--no-index*)",
 }
 
 
@@ -201,6 +208,11 @@ READ_ONLY = {
         "@claude deliver\nplease",
         "@claude review",
         "Thanks. @claude review this one",
+        "@claude, review",
+        "@claude: deliver",
+        "@claude please deliver",
+        "@claude, please review",
+        "@claude:  Please  Review this",
     ],
 )
 def test_deliver_and_review_runs_cannot_edit_commit_or_run_tests(body, tmp_path):
@@ -214,10 +226,19 @@ def test_deliver_and_review_runs_cannot_edit_commit_or_run_tests(body, tmp_path)
         "@claude go, answers: 1 yes",
         "@claude deliverables are wrong here",
         "@claude fix the review comments",
+        "@claude reviewer is wrong",
+        "@claude deliverable",
+        "@claude, please go",
     ],
 )
 def test_go_and_other_requests_may_edit(body, tmp_path):
     assert not READ_ONLY & _denied_tools(body, tmp_path)
+
+
+def test_a_read_only_run_can_still_read_history(tmp_path):
+    denied = _denied_tools("@claude review", tmp_path)
+
+    assert not {"Bash(git log *)", "Bash(git show *)", "Bash(git diff *)", "Bash(git status*)"} & denied
 
 
 def test_a_fork_review_may_not_run_the_forks_scripts_or_git(tmp_path):
@@ -295,6 +316,12 @@ def test_fork_pull_requests_get_review_only_before_anything_is_checked_out():
         ("owner/repo", "issue_comment", "@claude go", 0, False),
         ("owner/repo", "pull_request_review", "@claude review", 0, False),
         ("someone/repo", "issue_comment", "@claude review", 0, True),
+        ("someone/repo", "issue_comment", "@claude, review", 0, True),
+        ("someone/repo", "issue_comment", "@claude: review", 0, True),
+        ("someone/repo", "issue_comment", "@claude please review", 0, True),
+        ("someone/repo", "issue_comment", "@claude, please review this", 0, True),
+        ("someone/repo", "issue_comment", "@claude reviewer", 1, False),
+        ("someone/repo", "issue_comment", "@claude, please deliver", 1, False),
         ("someone/repo", "issue_comment", "@claude go", 1, False),
         ("someone/repo", "pull_request_review", "@claude review", 1, False),
         ("someone/repo", "pull_request_review_comment", "@claude review", 1, False),
@@ -461,12 +488,22 @@ def test_the_fork_step_reads_names_from_the_files_api():
     assert "gh api --paginate \"repos/$REPO/pulls/$NUMBER/files\" --jq '.[].filename'" in run
 
 
-@pytest.mark.parametrize("body", ["@claude go", "@claude deliver", "@claude review", "@claude fix the typo"])
-def test_the_whole_git_folder_is_unreadable(body, tmp_path):
-    denied = _denied_tools(body, tmp_path)
+def test_a_fork_review_cannot_read_the_git_folder(tmp_path):
+    denied = _denied_tools("@claude review", tmp_path, fork="true")
 
     for tool in ("Read", "Grep", "Glob"):
         assert {f"{tool}(./.git)", f"{tool}(./.git/**)"} <= denied
+
+
+@pytest.mark.parametrize("body", ["@claude go", "@claude deliver", "@claude review", "@claude fix the typo"])
+def test_a_same_repo_run_denies_searching_the_git_folder_but_not_reading_it(body, tmp_path):
+    # Under the bubblewrap sandbox a Read deny can become a sandbox read deny that hides .git from git itself.
+    denied = _denied_tools(body, tmp_path)
+
+    for tool in ("Grep", "Glob"):
+        assert {f"{tool}(./.git)", f"{tool}(./.git/**)", f"{tool}(./.git/config)"} <= denied
+    assert "Read(./.git/config)" in denied
+    assert not {"Read(./.git)", "Read(./.git/**)"} & denied
 
 
 def test_a_fork_review_is_told_which_commit_to_name(tmp_path):
@@ -726,3 +763,56 @@ def test_read_only_runs_are_told_to_reply_with_the_plan(tmp_path):
             ["bash", "-c", step["run"]], env={**os.environ, "BODY": body, "GITHUB_OUTPUT": str(out)}, check=True
         )
         assert ("note=This run is read-only" in out.read_text()) is told
+
+
+def test_headless_runs_wait_for_their_helper_agents():
+    assert _load("claude.yml")["jobs"]["claude"]["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+
+
+def test_refused_tool_calls_are_listed_as_escaped_lines_without_a_workflow_command_gap():
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    (action,) = [s for s in steps if str(s.get("uses", "")).startswith("anthropics/claude-code-action")]
+    assert action["id"] == "claude"
+    (listing,) = [s for s in steps if s.get("name") == "List refused tool calls"]
+
+    assert steps[-1] is listing
+    assert listing["if"] == "always() && steps.claude.outputs.execution_file != ''"
+    assert listing["continue-on-error"] is True
+    assert listing["env"]["EXECUTION_FILE"] == "${{ steps.claude.outputs.execution_file }}"
+    assert "${{" not in listing["run"]
+    assert "permission_denials" in listing["run"]
+    assert "@json" in listing["run"]
+
+
+def test_an_unrelated_label_queues_behind_a_running_review_instead_of_cancelling_it():
+    workflow = _load("ai-review.yml")
+
+    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event.action != 'labeled' }}"
+    assert "labeled" in workflow["on"]["pull_request"]["types"]
+    # A skipped required check reads as passing, so no job may skip itself on a label event.
+    for job in workflow["jobs"].values():
+        assert "labeled" not in str(job.get("if", ""))
+
+
+def test_the_header_does_not_claim_subprocesses_have_no_secrets():
+    text = re.sub(r"\s*\n#\s*", " ", (WORKFLOW_DIR / "claude.yml").read_text())
+
+    assert "Subprocesses get no secrets" not in text
+    assert "a GitHub token stays reachable" in text
+
+
+def test_the_refused_calls_listing_survives_odd_elements():
+    (listing,) = [
+        s for s in _load("claude.yml")["jobs"]["claude"]["steps"] if s.get("name") == "List refused tool calls"
+    ]
+
+    assert "(.tool_name | @json)" in listing["run"]
+    assert ".tool_input? // {}" in listing["run"]
+
+
+@pytest.mark.parametrize("name", ["ai-review.yml", "triage.yml"])
+def test_a_failure_message_from_the_cli_cannot_open_a_second_workflow_command_line(name):
+    text = (WORKFLOW_DIR / name).read_text()
+
+    assert "tr -cd '[:print:]'" in text
+    assert "[:print:]\\n" not in text
