@@ -984,7 +984,7 @@ Media Preview Generator tone-maps HDR to SDR automatically, so thumbnails come o
 - Dolby Vision Profiles 7 and 8 carry an HDR10 layer, which is tone-mapped the same way.
 - Dolby Vision Profile 5 has no HDR10 layer, so it needs a GPU that reads its Dolby Vision metadata. NVIDIA does it with CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Otherwise NVIDIA, Intel and AMD need a hardware Vulkan driver in the container. More in [HDR & Dolby Vision](https://mediapreviewgenerator.dev/guides/#hdr--dolby-vision).
 
-A Dolby Vision file that also carries an HDR10 or HLG layer is tone-mapped through that layer. A file with neither is treated as Profile 5.
+A Dolby Vision file that also carries an HDR10 or HLG layer is tone-mapped through that layer. A Dolby Vision file whose video declares an SDR curve (such as BT.709) and isn't Profile 5 is processed as plain SDR, with no tone mapping. Any other Dolby Vision file is treated as Profile 5.
 
 If you stay on a server's built-in generator, HDR thumbnails can come out washed out or green. The [comparison](https://mediapreviewgenerator.dev/comparison/) lists what each server does and links the sources. Jellyfin only tone-maps trickplay when tone mapping is on in its transcoding settings, so turn that on first.
 
@@ -1732,7 +1732,8 @@ Chapter thumbnails are optional images for the chapters Plex already knows about
    itself is left as it is. **Regenerate** rebuilds the enabled outputs, including those.
 
 Extraction handles SDR, HDR10, HLG and Dolby Vision with a compatible HDR base layer, and tone-maps HDR chapter images to
-SDR. Dolby Vision without that base layer, such as Profile 5, is skipped and the preview is kept. With several versions of
+SDR. Dolby Vision whose video declares an SDR curve (such as BT.709) and isn't Profile 5 is extracted as plain SDR.
+Other Dolby Vision without that base layer, such as Profile 5, is skipped and the preview is kept. With several versions of
 a title, the thumbnails come from one version, as in Plex. A version split into several files is skipped.
 
 Worker cards show the chapter count and percentage as images are checked or attempted, followed by **Registering with
@@ -2939,6 +2940,7 @@ layer). The one setup step you may need is on NVIDIA; see the warning below.
 |--------|--------------|
 | HDR10, HLG, HDR10+ (without Dolby Vision) | Tone-mapped to SDR with the algorithm you choose (default: Hable). |
 | Dolby Vision Profile 7/8 (with HDR10 fallback) | The HDR10 fallback layer is tone-mapped with hardware decode. No Vulkan needed. |
+| Dolby Vision whose video declares an SDR curve (such as BT.709), not Profile 5 | Processed as plain SDR, with no tone mapping. |
 | Dolby Vision Profile 5 (no fallback layer) | Handled per GPU vendor (see below). NVIDIA uses CUDA; the other paths and the fallbacks use a working Vulkan driver. |
 
 ### Tone-map algorithm
