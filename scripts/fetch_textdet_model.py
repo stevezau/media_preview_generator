@@ -26,6 +26,7 @@ WHEEL_URL = (
 )
 WHEEL_SHA256 = "971d7d5f223a7a808662229df1ef69893809d8457d834e6373d3854bc1782cbf"
 MODEL_MEMBER = "rapidocr_onnxruntime/models/ch_PP-OCRv4_det_infer.onnx"
+MODEL_FILE = MODEL_MEMBER.rsplit("/", 1)[1]
 MODEL_SHA256 = "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
 MODEL_SIZE = 4_745_517
 # RapidOCR's ONNX export of PaddleOCR's PP-OCRv5 Latin recognition model (both Apache-2.0), at the repository's v3.9.2
@@ -41,6 +42,13 @@ SCRIPT_MODELS: tuple[tuple[str, str, int], ...] = (
     ("ch_PP-OCRv5_rec_mobile.onnx", "5825fc7ebf84ae7a412be049820b4d86d77620f204a041697b0494669b1742c5", 16_631_306),
     ("korean_PP-OCRv5_rec_mobile.onnx", "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b", 13_488_748),
 )
+# Where the app reads the models from outside the image (textdet_helper.py's *_ENV): variable -> file in --out, "" for
+# --out itself (the script models are looked up there by name).
+ENV_FILES = {
+    "MEDIA_PREVIEW_TEXTDET_MODEL": MODEL_FILE,
+    "MEDIA_PREVIEW_TEXTREC_MODEL": REC_FILE,
+    "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR": "",
+}
 
 
 def _download(url: str) -> bytes:
@@ -81,7 +89,13 @@ def main(argv: list[str] | None = None) -> int:
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
-    out = Path(parser.parse_args(argv).out)
+    parser.add_argument("--print-env", action="store_true")
+    args = parser.parse_args(argv)
+    out = Path(args.out)
+    if args.print_env:
+        for name, file in ENV_FILES.items():
+            print(f"{name}={out / file if file else out}")
+        return 0
     wheel = _download(WHEEL_URL)
     if hashlib.sha256(wheel).hexdigest() != WHEEL_SHA256:
         sys.exit("rapidocr_onnxruntime wheel sha256 mismatch")
@@ -98,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.exit(f"{name} sha256 mismatch")
         scripts[name] = data
     out.mkdir(parents=True, exist_ok=True)
-    (out / MODEL_MEMBER.rsplit("/", 1)[1]).write_bytes(model)
+    (out / MODEL_FILE).write_bytes(model)
     (out / REC_FILE).write_bytes(rec)
     for name, data in scripts.items():
         (out / name).write_bytes(data)

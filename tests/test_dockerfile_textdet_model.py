@@ -24,6 +24,7 @@ def test_pins_match_the_detector_and_the_helper():
     assert fetch.MODEL_SHA256 == textdet.MODEL_SHA256
     assert fetch.MODEL_SIZE == textdet.MODEL_SIZE
     assert fetch.MODEL_MEMBER.endswith("/" + textdet.MODEL_FILE)
+    assert fetch.MODEL_FILE == textdet.MODEL_FILE
     assert textdet_helper.DEFAULT_MODEL_PATH == f"/app/models/{textdet.MODEL_FILE}"
     assert re.fullmatch(r"[0-9a-f]{64}", fetch.WHEEL_SHA256)
 
@@ -65,13 +66,8 @@ def test_the_model_is_fetched_in_its_own_stage_and_copied_to_app_models():
     assert "RUN python3 /tmp/fetch_textdet_model.py --out /models" in stages["model"]
     # An edit to the fetch script must not invalidate the dependency wheel cache the builder's Layer A keeps.
     assert "fetch_textdet_model" not in stages["toolchain"] + stages["builder"]
-    runtime = stages[""]
-    assert "COPY --from=model /models/ch_PP-OCRv4_det_infer.onnx /app/models/ch_PP-OCRv4_det_infer.onnx" in runtime
-    assert (
-        "COPY --from=model /models/latin_PP-OCRv5_rec_mobile.onnx /app/models/latin_PP-OCRv5_rec_mobile.onnx" in runtime
-    )
-    for name, _, _ in fetch.SCRIPT_MODELS:
-        assert f"COPY --from=model /models/{name} /app/models/{name}" in runtime
+    # The script writes the names the app looks for, so the image copies its folder unchanged.
+    assert "COPY --from=model /models/ /app/models/" in stages[""]
 
 
 def test_both_models_licences_ship_with_the_code():
@@ -147,3 +143,19 @@ def test_a_hash_mismatch_fails_the_build_and_writes_neither_model(tmp_path, monk
     assert not (tmp_path / "ch_PP-OCRv4_det_infer.onnx").exists()
     assert not (tmp_path / "latin_PP-OCRv5_rec_mobile.onnx").exists()
     assert not (tmp_path / "ch_PP-OCRv5_rec_mobile.onnx").exists()
+
+
+def test_print_env_names_the_variables_the_helper_reads_and_downloads_nothing(tmp_path, monkeypatch, capsys):
+    from media_preview_generator.markers.credits import textdet_helper
+
+    downloads: list[str] = []
+    monkeypatch.setattr(fetch, "_download", downloads.append)
+    assert fetch.main(["--out", str(tmp_path), "--print-env"]) == 0
+    printed = dict(line.split("=", 1) for line in capsys.readouterr().out.splitlines())
+    # Each variable points where the image's default does, with --out in place of /app/models.
+    assert printed == {
+        textdet_helper.MODEL_ENV: str(tmp_path / Path(textdet_helper.DEFAULT_MODEL_PATH).name),
+        textdet_helper.REC_MODEL_ENV: str(tmp_path / Path(textdet_helper.DEFAULT_REC_MODEL_PATH).name),
+        textdet_helper.SCRIPT_DIR_ENV: str(tmp_path),
+    }
+    assert downloads == []

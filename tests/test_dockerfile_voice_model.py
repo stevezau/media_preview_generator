@@ -31,9 +31,9 @@ def test_stage_fetches_pinned_model():
     assert fetch.MODEL_URL.startswith("https://") and "/raw/v4.0/" in fetch.MODEL_URL
 
 
-def test_runtime_copies_to_app_models():
+def test_runtime_copies_the_fetched_folder_to_app_models():
     runtime = _stages()[""]
-    assert "COPY --from=voice-model /models/silero_vad.onnx /app/models/silero_vad_v4.onnx" in runtime
+    assert "COPY --from=voice-model /models/ /app/models/" in runtime
 
 
 def test_pins_match_detector_constants():
@@ -43,6 +43,19 @@ def test_pins_match_detector_constants():
     assert fetch.MODEL_SIZE == detector.MODEL_SIZE
     assert re.fullmatch(r"[0-9a-f]{64}", fetch.MODEL_SHA256)
     assert detector.DEFAULT_MODEL_PATH == "/app/models/silero_vad_v4.onnx"
+    # The script writes the name the app looks for, so the image copies its folder unchanged.
+    assert detector.DEFAULT_MODEL_PATH == f"/app/models/{fetch.MODEL_FILE}"
+
+
+def test_print_env_names_the_variable_the_detector_reads_and_downloads_nothing(tmp_path, monkeypatch, capsys):
+    from media_preview_generator.voice import detector
+
+    assert fetch.ENV_FILES == {detector.MODEL_ENV: fetch.MODEL_FILE}
+    downloads: list[str] = []
+    monkeypatch.setattr(fetch, "_download", downloads.append)
+    assert fetch.main(["--out", str(tmp_path), "--print-env"]) == 0
+    assert capsys.readouterr().out.splitlines() == [f"{detector.MODEL_ENV}={tmp_path / fetch.MODEL_FILE}"]
+    assert downloads == []
 
 
 def test_mismatch_fails_and_writes_nothing(tmp_path, monkeypatch):
@@ -62,7 +75,7 @@ def test_verified_model_is_written(tmp_path, monkeypatch):
     monkeypatch.setattr(fetch, "MODEL_SIZE", len(data))
     monkeypatch.setattr(fetch, "_download", lambda url: data)
     assert fetch.main(["--out", str(tmp_path)]) == 0
-    assert (tmp_path / "silero_vad.onnx").read_bytes() == data
+    assert (tmp_path / "silero_vad_v4.onnx").read_bytes() == data
 
 
 def test_dockerignore_keeps_every_script_the_dockerfile_copies() -> None:
