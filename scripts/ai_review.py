@@ -6,13 +6,12 @@ current directory (`pr/`),
 so the gate's code, agent prompts and path rules never come from the pull request being judged:
 
 - `select`: which reviewers the pull request needs, and whether this run reviews, is overridden by the owner, or is
-  blocked because a fork can't use the model. The path rules come from .claude/hooks/stop_gate.py, the same ones the
-  local stop gate uses.
+  blocked because a fork can't use the model. The path rules come from .claude/hooks/review_paths.py.
 - `unlink-symlinks`: deletes every symlink in the checkout and warns about the ones the pull request adds or
   changes.
 - `prompt`: the prompt, the diff, the file list and the answer schema for one reviewer, written into a fresh
   directory outside the checkout. It prints the model: the one in the agent file, except that safety-review runs on
-  opus when a changed path is in stop_gate.OPUS_SAFETY_PATHS.
+  opus when a changed path is in review_paths.OPUS_SAFETY_PATHS.
 - `aggregate`: reads every reviewer's result and passes or fails the required check. It fails closed: a missing,
   broken or invalid result is a failure, never a pass.
 - `newest-comment`: prints the path of the comment file from the highest run attempt.
@@ -157,12 +156,12 @@ def binary_excludes(base: str, head: str) -> tuple[str, ...]:
     return tuple(excludes)
 
 
-def stop_gate():
-    """The stop gate module, so the path rules are never copied here."""
+def review_paths():
+    """The review_paths module, so the path rules are never copied here."""
     sys.path.insert(0, str(ROOT / ".claude" / "hooks"))
-    import stop_gate
+    import review_paths
 
-    return stop_gate
+    return review_paths
 
 
 def head_lines(head: str, path: str) -> int:
@@ -174,13 +173,13 @@ def head_lines(head: str, path: str) -> int:
 def changed_files(base: str, head: str) -> list[tuple[str, int, int]]:
     """(path, lines added, lines deleted) for the pull request."""
     listing = diff(base, head, "--numstat", "-z", "--no-renames")
-    return stop_gate().parse_numstat(listing, lambda path: head_lines(head, path))
+    return review_paths().parse_numstat(listing, lambda path: head_lines(head, path))
 
 
 def is_gate_file(path: str) -> bool:
     lowered = path.lower()
     name = lowered.rsplit("/", 1)[-1]
-    return lowered in GATE_FILES or lowered.startswith(GATE_PREFIXES) or name in stop_gate().AGENT_INSTRUCTION_NAMES
+    return lowered in GATE_FILES or lowered.startswith(GATE_PREFIXES) or name in review_paths().AGENT_INSTRUCTION_NAMES
 
 
 def select(args: argparse.Namespace) -> int:
@@ -191,7 +190,7 @@ def select(args: argparse.Namespace) -> int:
     release = (
         args.base_ref in RELEASE_BASES and head.get("ref") == RELEASE_HEAD and head_repo.get("full_name") == args.repo
     )
-    reviewers = ["architecture-review"] if release else stop_gate().reviewers_for(changes)
+    reviewers = ["architecture-review"] if release else review_paths().reviewers_for(changes)
     label = (event.get("label") or {}).get("name")
     sender = (event.get("sender") or {}).get("login") or ""
     if event.get("action") == "labeled" and label == OVERRIDE_LABEL and sender.casefold() == args.owner.casefold():
@@ -282,7 +281,7 @@ def fresh_directory(out: Path) -> None:
 def prompt(args: argparse.Namespace) -> int:
     model, body = agent_parts(args.agent)
     paths = [path for path, _, _ in changed_files(args.base, args.head)]
-    if args.agent == "safety-review" and stop_gate().safety_review_needs_opus(paths):
+    if args.agent == "safety-review" and review_paths().safety_review_needs_opus(paths):
         model = "opus"
     out = Path(args.out)
     fresh_directory(out)

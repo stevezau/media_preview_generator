@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -363,125 +362,6 @@ class TestStopGate:
 
         assert result.returncode == 2
         assert "ruff format --check failed" in result.stderr
-
-
-def stop_gate_module():
-    spec = importlib.util.spec_from_file_location("stop_gate_under_test", HOOKS / "stop_gate.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(HOOKS))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(HOOKS))
-    return module
-
-
-class TestReviewersFor:
-    """The pure path rules the stop gate and the ai-review check share."""
-
-    PKG = "media_preview_generator"
-
-    def reviewers(self, *changes):
-        return stop_gate_module().reviewers_for(list(changes))
-
-    def test_a_small_change_in_one_area_needs_no_architecture_review(self):
-        assert self.reviewers((f"{self.PKG}/config/x.py", 10, 2)) == ["code-review"]
-
-    def test_two_areas_need_the_architecture_review(self):
-        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/web/y.py", 1, 0))
-
-        assert result == ["code-review", "architecture-review"]
-
-    def test_a_top_level_module_is_an_area(self):
-        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/plex_client.py", 1, 0))
-
-        assert "architecture-review" in result
-
-    def test_init_and_main_are_not_areas(self):
-        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/__init__.py", 1, 0))
-
-        assert "architecture-review" not in result
-
-    def test_more_than_400_package_lines_in_one_area_need_it(self):
-        assert "architecture-review" in self.reviewers((f"{self.PKG}/config/x.py", 300, 101))
-        assert "architecture-review" not in self.reviewers((f"{self.PKG}/config/x.py", 300, 100))
-
-    @pytest.mark.parametrize("path", ["tests/test_x.py", "docs/guide.md", "package-lock.json", "CHANGELOG.md"])
-    def test_lines_outside_the_package_do_not_count(self, path):
-        assert "architecture-review" not in self.reviewers((path, 1000, 0))
-
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "scripts/run.sh",
-            "jellyfin-plugin/Plugin.cs",
-            "pyproject.toml",
-            "requirements.txt",
-            "Dockerfile",
-            ".github/workflows/ci.yml",
-            "AGENTS.md",
-            "CLAUDE.local.md",
-            "AGENTS.override.md",
-            "GEMINI.md",
-            "CLAUDE-extra.md",
-            "CHANGELOG.md",
-            ".github/copilot-instructions.md",
-            "docs/CLAUDE.md",
-            "docs/AGENTS.md",
-            "sub/GEMINI.md",
-            ".claude/CLAUDE.md",
-            ".claude/README.md",
-            ".claude/skills",
-            ".claude/agents/x.md",
-            ".agents/skills/y/SKILL.md",
-            "a.png",
-            "docs/img/b.JPG",
-            "docs/notes.txt",
-        ],
-    )
-    def test_any_changed_file_that_is_not_docs_markdown_or_a_readme_gets_a_code_review(self, path):
-        assert "code-review" in self.reviewers((path, 1, 0))
-
-    @pytest.mark.parametrize("path", ["docs/x.md", "docs/sub/y.MD", "README.md"])
-    def test_a_prose_file_gets_only_the_docs_review(self, path):
-        assert self.reviewers((path, 1, 0)) == ["docs-review"]
-
-    @pytest.mark.parametrize("path", ["nodes/README.md", "emby-plugin/readme.MD", "docs/guide.md"])
-    def test_a_readme_in_any_folder_and_docs_markdown_need_no_code_review(self, path):
-        assert "code-review" not in self.reviewers((path, 1, 0))
-
-    def test_the_order_is_code_safety_docs_architecture(self):
-        result = self.reviewers(
-            (f"{self.PKG}/output/x.py", 1, 0), (f"{self.PKG}/config/y.py", 1, 0), ("docs/a.md", 1, 0)
-        )
-
-        assert result == ["code-review", "safety-review", "docs-review", "architecture-review"]
-
-    def test_numstat_rows_without_a_path_are_skipped_and_binary_rows_count_as_zero(self):
-        listing = "3\t1\ta.py\0-\t-\timg.png\x005\t5\t\0"
-
-        assert stop_gate_module().parse_numstat(listing) == [("a.py", 3, 1), ("img.png", 0, 0)]
-
-    def test_a_file_name_git_would_quote_is_read_as_it_is(self, tmp_path):
-        root = tmp_path / "r"
-        (root / ".github" / "workflows").mkdir(parents=True)
-        (root / self.PKG).mkdir()
-        for args in (["init", "-q", "-b", "dev"], ["config", "user.email", "t@e.com"], ["config", "user.name", "t"]):
-            subprocess.run(["git", *args], cwd=root, check=True)
-        (root / "README.md").write_text("x\n")
-        subprocess.run(["git", "add", "."], cwd=root, check=True)
-        subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
-        (root / ".github" / "workflows" / "ü.yml").write_text("on: x\n")
-        (root / self.PKG / "x_ü.py").write_text("X = 1\n")
-        subprocess.run(["git", "add", "."], cwd=root, check=True)
-        subprocess.run(["git", "commit", "-qm", "change"], cwd=root, check=True)
-        listing = subprocess.run(
-            ["git", "diff", "--numstat", "-z", "--no-renames", "HEAD~1"], cwd=root, check=True, capture_output=True
-        ).stdout.decode()
-
-        paths = [path for path, _, _ in stop_gate_module().parse_numstat(listing)]
-
-        assert paths == [".github/workflows/ü.yml", f"{self.PKG}/x_ü.py"]
 
 
 class TestNoMergeGuard:
@@ -875,38 +755,6 @@ class TestNoMergeGuard:
         assert any("no_merge_guard.py" in command for command in commands)
         assert {"Bash(gh pr merge *)", "Bash(gh pr review *)"} <= set(settings["permissions"]["deny"])
         assert "Bash(gh api *)" not in settings["permissions"]["deny"]
-
-
-def test_safety_paths_cover_library_safety_rule():
-    rule = (REPO / ".claude" / "rules" / "library-safety.md").read_text()
-    frontmatter = rule.split("---")[1]
-    globs = re.findall(r'^\s*-\s*"([^"]+)"', frontmatter, re.MULTILINE)
-    globs = [glob for glob in globs if not glob.startswith("tests/")]
-    module = stop_gate_module()
-
-    assert globs
-    for glob in globs:
-        prefix = glob.removesuffix("**")
-        assert any(prefix.startswith(covered) for covered in module.SAFETY_PATHS), glob
-
-
-def test_opus_paths_are_a_subset_of_safety_paths():
-    module = stop_gate_module()
-
-    assert module.OPUS_SAFETY_PATHS
-    for path in module.OPUS_SAFETY_PATHS:
-        assert path.startswith(module.SAFETY_PATHS), path
-
-
-def test_safety_review_needs_opus_only_for_the_risky_paths():
-    module = stop_gate_module()
-    pkg = module.PACKAGE
-
-    assert module.safety_review_needs_opus([f"{pkg}/output/x.py"])
-    assert module.safety_review_needs_opus([f"{pkg}/config/x.py", "Dockerfile"])
-    assert not module.safety_review_needs_opus([f"{pkg}/servers/x.py", f"{pkg}/web/routes/api_jobs.py"])
-    assert not module.safety_review_needs_opus([f"{pkg}/markers/publishers/x.py", "docs/a.md"])
-    assert not module.safety_review_needs_opus([])
 
 
 def test_settings_has_no_edit_guard_or_implementer_switch():

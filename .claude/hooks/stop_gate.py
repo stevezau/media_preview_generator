@@ -24,54 +24,14 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable
 from pathlib import Path
 
 from _hooklib import find_ruff, read_payload, relative_to_repo, repo_root, trim
+from review_paths import PACKAGE
 
 MAX_BLOCKS = 3
-# Agent instruction files in any folder, matched on the lowercase basename.
-AGENT_INSTRUCTION_NAMES = {"agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"}
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
 PYTEST_TIMEOUT_S = 540
-PACKAGE = "media_preview_generator"
-# Paths that write previews, route files to servers, take untrusted input, migrate settings, handle auth, run
-# concurrent workers or build the image: safety-review reviews them.
-SAFETY_PATHS = (
-    f"{PACKAGE}/output/",
-    f"{PACKAGE}/processing/",
-    f"{PACKAGE}/servers/",
-    f"{PACKAGE}/markers/publishers/",
-    f"{PACKAGE}/web/webhooks.py",
-    f"{PACKAGE}/utils.py",
-    f"{PACKAGE}/upgrade.py",
-    f"{PACKAGE}/web/settings_manager.py",
-    f"{PACKAGE}/web/auth.py",
-    f"{PACKAGE}/web/webhook_router.py",
-    f"{PACKAGE}/web/routes/",
-    f"{PACKAGE}/gpu/",
-    f"{PACKAGE}/jobs/",
-    "Dockerfile",
-)
-# The subset of SAFETY_PATHS where a mistake corrupts a library or opens a hole, so CI runs safety-review on opus.
-# servers/, markers/publishers/ and web/routes/ stay on the model in the agent file.
-OPUS_SAFETY_PATHS = (
-    f"{PACKAGE}/output/",
-    f"{PACKAGE}/processing/",
-    f"{PACKAGE}/gpu/",
-    f"{PACKAGE}/jobs/",
-    f"{PACKAGE}/upgrade.py",
-    f"{PACKAGE}/web/settings_manager.py",
-    f"{PACKAGE}/web/auth.py",
-    f"{PACKAGE}/web/webhooks.py",
-    f"{PACKAGE}/web/webhook_router.py",
-    f"{PACKAGE}/utils.py",
-    "Dockerfile",
-)
-DOCS_PATHS = ("docs/", f"{PACKAGE}/web/templates/", f"{PACKAGE}/web/static/")
-# Cross-module duplication and key mismatches are what per-file reviewers miss; about 400 lines is where one
-# reviewer reading file by file stops seeing the whole change.
-ARCH_MAX_LINES = 400
 BUSY_WAIT_S = 240  # the test run gets what is left of PYTEST_TIMEOUT_S, so both fit the 600s hook timeout
 
 
@@ -100,77 +60,6 @@ def edited_python_files(transcript_path: str, repo: Path) -> list[Path]:
             if relative_to_repo(file_path, repo) is not None and Path(file_path).is_file():
                 found[Path(file_path).resolve()] = None
     return list(found)
-
-
-def area_of(path: str) -> str | None:
-    """The package area of a path (`<pkg>/jobs/x.py` -> `jobs`, `<pkg>/utils.py` -> `utils`), else None.
-
-    A package's `__init__` and `__main__` are glue, not an area.
-    """
-    parts = Path(path).parts
-    if len(parts) < 2 or parts[0] != PACKAGE:
-        return None
-    area = Path(parts[1]).stem if len(parts) == 2 else parts[1]
-    return None if area in {"__init__", "__main__"} else area
-
-
-def needs_code_review(path: str) -> bool:
-    """True for every file except prose: `.md` under docs/ and README.md files.
-
-    Agent instruction files (AGENTS.md, CLAUDE.md, GEMINI.md and the like, in any folder) and everything under
-    `.claude/` and `.agents/` are behaviour, not prose, so they get one even when they end in `.md`.
-    """
-    lower = path.lower()
-    name = lower.rsplit("/", 1)[-1]
-    if lower.startswith((".claude/", ".agents/")) or name in AGENT_INSTRUCTION_NAMES:
-        return True
-    is_prose = (lower.startswith("docs/") and lower.endswith(".md")) or name == "readme.md"
-    return not is_prose
-
-
-def safety_review_needs_opus(paths: list[str]) -> bool:
-    """True when any changed path is one where safety-review runs on opus."""
-    return any(path.startswith(OPUS_SAFETY_PATHS) for path in paths)
-
-
-def reviewers_for(changes: list[tuple[str, int, int]]) -> list[str]:
-    """The reviewers deliver-issue requires for a change.
-
-    changes = (repo-relative path, lines added, lines deleted). code-review covers every changed file except
-    `.md` under docs/ and README files.
-    """
-    paths = [path for path, _, _ in changes]
-    needed = []
-    if any(needs_code_review(path) for path in paths):
-        needed.append("code-review")
-    if any(path.startswith(SAFETY_PATHS) for path in paths):
-        needed.append("safety-review")
-    if any(path.startswith(DOCS_PATHS) or path == "README.md" for path in paths):
-        needed.append("docs-review")
-    areas = {area for path in paths if (area := area_of(path))}
-    lines = sum(added + deleted for path, added, deleted in changes if path.startswith(f"{PACKAGE}/"))
-    if len(areas) > 1 or lines > ARCH_MAX_LINES:
-        needed.append("architecture-review")
-    return needed
-
-
-def parse_numstat(listing: str, count_binary: Callable[[str], int] | None = None) -> list[tuple[str, int, int]]:
-    """`git diff --numstat -z --no-renames` records as (path, added, deleted).
-
-    Records end in NUL, so a name git would quote (`ü.py`) arrives as it is. A binary file shows `-`: it counts as
-    `count_binary(path)` added lines when given (git also calls a file with a NUL byte or a UTF-16 BOM binary), else 0.
-    """
-    changes = []
-    for record in listing.split("\0"):
-        added, _, rest = record.partition("\t")
-        deleted, _, path = rest.partition("\t")
-        if path:
-            if added == "-" and count_binary is not None:
-                lines = count_binary(path)
-            else:
-                lines = int(added) if added.isdigit() else 0
-            changes.append((path, lines, int(deleted) if deleted.isdigit() else 0))
-    return changes
 
 
 def is_test_file(relative: Path) -> bool:

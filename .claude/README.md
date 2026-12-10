@@ -47,6 +47,8 @@ Each agent uses the cheapest model that does its job well.
 - Only one test run at a time on a machine.
 - A session can't finish while the Python it changed fails ruff or its scoped tests. The gate lets go after three
   tries so a check that can't be fixed never traps a session.
+- `python .claude/hooks/review_paths.py` prints the reviewers the current branch needs. Its path rules are the ones
+  `ai-review` uses in CI.
 - A pull request that changes a gate file fails `ai-review` until the owner reads it and overrides. Gate files are
   anything that runs commands or steers agents: `.github/workflows/`, `.github/actions/`, `.github/issue-bot/`,
   `.github/instructions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `scripts/ai_review.py`,

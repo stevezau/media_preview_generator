@@ -104,7 +104,7 @@ class TestSelect:
         assert result["reviewers"] == ["code-review"]
         assert result["gate_files"] == [".claude/settings.json"]
 
-    def test_a_normal_pull_request_uses_the_stop_gate_rules(self, repo, tmp_path, capsys):
+    def test_a_normal_pull_request_uses_the_review_paths_rules(self, repo, tmp_path, capsys):
         base, head = commit_files(
             repo, **{f"{PKG}__output__x.py": "X = 1\n", f"{PKG}__config__y.py": "Y = 1\n", "docs__a.md": "words\n"}
         )
@@ -1058,7 +1058,7 @@ class TestGateFromACopy:
         gate = tmp_path / "gate"
         shutil.copytree(SCRIPT.parents[1] / "scripts", gate / "scripts")
         shutil.copytree(SCRIPT.parents[1] / ".claude", gate / ".claude")
-        hook = gate / ".claude" / "hooks" / "stop_gate.py"
+        hook = gate / ".claude" / "hooks" / "review_paths.py"
         hook.write_text(hook.read_text().replace('"Dockerfile",', '"Dockerfile", "only_in_gate/",', 1))
         agent = gate / ".claude" / "agents" / "code-review.md"
         agent.write_text(agent.read_text() + "\nGATE-COPY-MARKER\n")

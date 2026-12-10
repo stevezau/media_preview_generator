@@ -1,6 +1,6 @@
 ---
 name: docs-review
-description: Reviews a diff for one thing only, whether user-facing text and docs are right and follow the writing rules. Run in parallel with the other reviewers when the diff touches docs/, templates, static JS, README or Python strings a user reads.
+description: Reviews a diff for one thing only, whether user-facing text and docs are right and follow the writing rules. Run in parallel with the other reviewers when the diff changes text a user reads; `.claude/hooks/review_paths.py` says when.
 model: haiku
 tools:
   - Read

@@ -118,7 +118,8 @@ changing a pull request's base, push a commit or close and reopen it so the new 
 pull request needs, and a local guard (`.claude/hooks/no_merge_guard.py`) refuses a pull request
 merge, a merge, a label change, or any `gh api` write other than a comment, a check run or a pull request's title or body, `gh pr review`, a force push, a push to `dev` or `main`, and applying `ai-review-override`, and the
 GitHub MCP equivalents. The stop gate (`.claude/hooks/stop_gate.py`) only runs ruff and the scoped tests; it does not
-check reviewers, so run the ones the change needs before opening a pull request. The guard is a speed bump, not a
+check reviewers, so run the ones the change needs before opening a pull request: `python .claude/hooks/review_paths.py`
+prints them, and that file holds the path rules (including when `safety-review` uses Opus). The guard is a speed bump, not a
 boundary; the GitHub ruleset and the `ai-review` checks are the boundary. An agent running under the owner's login can still add the `ai-review-override` label, so the label is
 a speed bump locally too; the boundary there is the owner reading the pull request before it merges.
 

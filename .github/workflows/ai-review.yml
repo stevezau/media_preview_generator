@@ -3,10 +3,10 @@ name: AI review
 # The required pull request check. The `ai-review` job at the bottom of the chain is the check the owner pins to
 # the GitHub Actions app in the ruleset, once as `ai-review (dev)` and once as `ai-review (main)`: the base branch is
 # in the name so a retargeted pull request has no result until a new commit or a close and reopen runs the new base's
-# check. It runs the same reviewers the local stop gate requires (.claude/hooks/stop_gate.py holds the one set of
-# path rules; scripts/ai_review.py imports it), each as a separate model call, and passes only when every expected
+# check. It runs the reviewers the change needs (.claude/hooks/review_paths.py holds the one set of path rules;
+# scripts/ai_review.py imports it), each as a separate model call, and passes only when every expected
 # reviewer returned a valid result with no high-severity finding. safety-review runs on opus when a changed path is
-# in stop_gate.OPUS_SAFETY_PATHS.
+# in review_paths.OPUS_SAFETY_PATHS.
 # A release pull request (dev into main, from this repository) gets architecture-review alone and is exempt from the
 # gate-files rule below: those changes already passed this check on dev.
 #
