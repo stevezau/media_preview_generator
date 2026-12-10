@@ -3107,6 +3107,36 @@ class TestDV5NvidiaTonemapCuda:
             for m in messages
         )
 
+    def test_apple_with_software_vulkan_runs_once_without_a_videotoolbox_retry(self, temp_dir, mock_config):
+        success, runs, messages, _ = self._run(
+            temp_dir, mock_config, gpu="APPLE", device=None, vulkan=self._SW_VULKAN, tonemap_cuda=False
+        )
+
+        assert success is True
+        assert len(runs) == 1
+        assert not any("VideoToolbox" in m for m in messages)
+
+    def test_apple_videotoolbox_dv5_failure_retries_with_software_decode_and_libplacebo(self, temp_dir, mock_config):
+        result, runs, messages, _ = self._run(
+            temp_dir,
+            mock_config,
+            gpu="APPLE",
+            device=None,
+            vulkan=self._HW_VULKAN,
+            tonemap_cuda=False,
+            returncodes=(1, 0),
+            stderr_by_run=("[Parsed_hwupload_1] Failed to upload frame: Cannot allocate memory\nConversion failed!",),
+        )
+
+        assert result is True
+        first, retry = runs[0][0], runs[1][0]
+        assert self._after(first, "-hwaccel") == "videotoolbox"
+        assert "-hwaccel" not in retry
+        assert self._after(retry, "-threads:v") == "0"
+        assert self._after(retry, "-vf") == self._vf(DV5_PATH_LIBPLACEBO)
+        assert self._after(retry, "-init_hw_device") == "vulkan=vk"
+        assert any("Hardware Dolby Vision (VideoToolbox) didn't work" in m for m in messages)
+
     @pytest.mark.parametrize(
         "generator_patches",
         [

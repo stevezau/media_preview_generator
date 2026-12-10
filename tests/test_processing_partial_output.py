@@ -177,7 +177,7 @@ class Outcome:
 def _tier(call: dict) -> str:
     if call.get("path_kind_override") == "sdr":
         return "dv-safe"
-    if call.get("disable_vaapi_dv5"):
+    if call.get("dv5_software_decode"):
         return "sw-libplacebo"
     return "primary"
 
@@ -209,7 +209,7 @@ def _ffmpeg_script(attempts: list[tuple], output_folder: str, calls: list):
             calls.append({"use_skip": use_skip, "init_vulkan": init_vulkan, **kwargs})
             if last_command is not None:
                 # The decoder the real runner asks for: the worker's GPU's, none on the software Dolby Vision tier.
-                software = kwargs.get("disable_vaapi_dv5", False)
+                software = kwargs.get("dv5_software_decode", False)
                 decode = () if software else hwaccel_decode_args(gpu, gpu_device_path, keep_on_gpu=True).args
                 last_command[:] = ["ffmpeg", *decode]
             _write_frames(output_folder, n_frames)
