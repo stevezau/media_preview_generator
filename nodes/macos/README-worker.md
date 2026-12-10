@@ -9,7 +9,8 @@ on a Mac with Apple silicon while the app runs anywhere. It keeps the Mac awake 
 - A Mac with Apple silicon, signed in as the user who will run the node.
 - The app's version: the node must run the same version as the app, for example `5.4.0`.
 - Your media mounted on this Mac (Finder or SMB). The installer mounts nothing.
-- macOS asks once to let Python read network volumes: allow it at the Mac's screen. For NFS, mount with NFS v3 and
+- After an install or an update, macOS may ask at the Mac's screen to let python reach network volumes. Click
+  **Allow**: until then, jobs on network media wait. For NFS, mount with NFS v3 and
   `soft`, because a hard mount that drops hangs the node.
 
 ## Install

@@ -94,14 +94,11 @@ jobs:
           grep -F "Key:     $key" reinstall.out >/dev/null || { echo "::error::reinstalling changed the key"; exit 1; }
           echo "ok   reinstalling keeps the key"
           new_env="$(dirname "$(dirname "$(plutil -extract ProgramArguments.2 raw "$agent")")")"
-          [[ "$new_env" != "$env_dir" && ! -e "$env_dir" ]] || { echo "::error::the update kept $env_dir"; exit 1; }
-          envs=("$install_dir"/env.*)
-          [[ "${#envs[@]}" == 1 ]] || { echo "::error::environments left: ${envs[*]}"; exit 1; }
-          "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update dropped the firewall entry"; exit 1; }
-          if "$firewall" --listapps | grep -F "$env_dir/" >/dev/null; then
-            echo "::error::the update left the old environment's firewall entry"; exit 1
-          fi
-          echo "ok   the update swapped in a new environment and moved the firewall entry"
+          [[ "$env_dir" == "$install_dir/env-a" && "$new_env" == "$install_dir/env-b" ]] \
+            || { echo "::error::the update went from $env_dir to $new_env, not env-a to env-b"; exit 1; }
+          [[ ! -e "$env_dir" ]] || { echo "::error::the update kept the old environment's files"; exit 1; }
+          "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update added no firewall entry"; exit 1; }
+          echo "ok   the update switched to the other environment folder, with its firewall entry"
 
           nodes/macos/uninstall-worker.sh
           [[ ! -e "$agent" ]] || { echo "::error::uninstall-worker.sh left the agent"; exit 1; }

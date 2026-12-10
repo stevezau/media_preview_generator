@@ -9,9 +9,9 @@ umask 077
 # Python, FFmpeg and MoltenVK; the app's release (fetched by its tag's commit) and its models go into it, and a
 # launchd agent (no admin needed) runs it. It mounts nothing: the user mounts the media and maps it in the app.
 #
-# An update builds everything into a new environment folder while the old node keeps running, then stops the old node,
-# starts the new one, and deletes the old environment only once the new node answers. Any failure on the way puts the
-# old agent back.
+# An update builds everything into the environment folder (env-a or env-b) the running node doesn't use, then stops
+# the old node, starts the new one, and empties the old folder only once the new node answers. Any failure on the way
+# puts the old agent back.
 
 usage() {
     cat <<'EOF'
@@ -133,15 +133,6 @@ for env, default in pairs:
 ' "$models_dir" "$1" "$2"
 }
 
-# Whether every model file a fetch script's variables name is already there (folders don't count).
-models_present() {
-    local _line
-    while IFS= read -r _line; do
-        [[ -z "$_line" || "${_line%%=*}" == *_DIR ]] && continue
-        [[ -f "${_line#*=}" ]] || return 1
-    done <<<"$1"
-}
-
 # The real file of an environment's python, which the firewall lists.
 real_python() {
     [[ -x "$1" ]] && "$1" -I -c 'import os, sys; print(os.path.realpath(sys.executable))' 2>/dev/null
@@ -149,6 +140,11 @@ real_python() {
 
 firewall_lists() {
     [[ -n "$1" ]] && "$firewall" --listapps 2>/dev/null | grep -F "$1" >/dev/null
+}
+
+# A firewall entry removed without a prompt when possible; a leftover entry only names a program that is gone.
+firewall_remove() {
+    sudo "$firewall" --remove "$1" >/dev/null 2>&1 || true
 }
 
 mkdir -p "$install_dir"
@@ -169,32 +165,44 @@ if [[ "$old_port" != "$port" ]] && curl -fsS --connect-timeout 2 --max-time 2 "$
     fail "Something already answers on port $port. Pass --port with another number."
 fi
 
-src_dir="$(mktemp -d)"
-# A fresh folder name each run; micromamba wants to create the folder itself.
-env_dir="$(mktemp -d "$install_dir/env.XXXXXX")"
-rmdir "$env_dir"
+# Two fixed environment folders, used in turn: the update builds into the one the running node doesn't use. macOS
+# remembers a program's network-volume permission and firewall entry by its path, so fixed paths keep both across
+# updates. A node from an older install runs from env, which counts as neither.
+if [[ "$old_python" == "$install_dir/env-a/"* ]]; then
+    env_dir="$install_dir/env-b"
+else
+    env_dir="$install_dir/env-a"
+fi
+src_dir=""
 stopped=false
 done_ok=false
+firewall_added=false
+new_real_python=""
 # On any failure: drop the new environment, and when the old node was already stopped, put its agent back.
 finish() {
     local _code=$?
+    set +e
     if [[ "$done_ok" != true ]]; then
         if [[ "$stopped" == true ]]; then
-            launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-            if [[ -f "$src_dir/previous.plist" ]]; then
-                cp -f "$src_dir/previous.plist" "$agent"
+            bootout_agent "$label" || true
+            if [[ -n "$src_dir" && -f "$src_dir/previous.plist" ]]; then
+                cp -f "$src_dir/previous.plist" "$agent" || true
                 echo "Starting the previous node again." >&2
-                launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null || true
+                launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
+                    || echo "Warning: launchd didn't start the previous node. Run: launchctl bootstrap gui/$(id -u) \"$agent\"" >&2
             else
                 rm -f "$agent"
             fi
         fi
+        [[ "$firewall_added" != true ]] || firewall_remove "$new_real_python"
         rm -rf "$env_dir"
     fi
-    rm -rf "$src_dir"
+    [[ -z "$src_dir" ]] || rm -rf "$src_dir"
     exit "$_code"
 }
 trap finish EXIT
+src_dir="$(mktemp -d)"
+rm -rf "$env_dir"
 
 export MAMBA_ROOT_PREFIX="$mamba_dir"
 micromamba="$mamba_dir/bin/micromamba"
@@ -241,15 +249,11 @@ for fetch in fetch_textdet_model:media_preview_generator.markers.credits.textdet
         echo "Skipped $name: version $version doesn't have it."
         continue
     fi
+    # The scripts keep a model already there with the pinned size and sha256, and download the rest.
+    "$env_dir/bin/python" -I "$script" --out "$models_dir" >/dev/null || fail "Couldn't download the models with $name."
     lines="$("$env_dir/bin/python" -I "$script" --out "$models_dir" --print-env 2>/dev/null)" \
         || lines="$(legacy_model_env "${fetch#*:}" "$script")" \
         || fail "Couldn't work out where version $version looks for the models of $name."
-    if models_present "$lines"; then
-        echo "Kept the models of $name: they are already downloaded."
-    else
-        echo "Downloading the models of $name."
-        "$env_dir/bin/python" -I "$script" --out "$models_dir" >/dev/null || fail "Couldn't download the models with $name."
-    fi
     while IFS= read -r line; do
         [[ -z "$line" ]] || model_env+=("$line")
     done <<<"$lines"
@@ -299,20 +303,26 @@ load_agent "$agent"
 
 new_real_python="$(real_python "$env_dir/bin/python")"
 if [[ "$allow_firewall" == true ]] || firewall_lists "$old_real_python"; then
-    # The firewall allows a program by its real file, which is new with every environment.
-    allow_through_firewall "$new_real_python"
+    if ! firewall_lists "$new_real_python"; then
+        # The firewall allows a program by its real file, one per environment folder.
+        allow_through_firewall "$new_real_python"
+        firewall_added=true
+    fi
 fi
 
 wait_healthy "$health" 120 || fail "The node didn't answer on $health; see the logs in $log_dir."
 done_ok=true
 
-# The new node answers: the previous environments and their firewall entry go.
-if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then
-    sudo "$firewall" --remove "$old_real_python" >/dev/null 2>&1 || true
+# The new node answers. The other slot's files go, its path stays for the next update; an older install's env folder
+# and its firewall entry go for good. micromamba's download cache goes too.
+if [[ "$old_python" != "$install_dir/env-a/"* && "$old_python" != "$install_dir/env-b/"* ]] \
+    && firewall_lists "$old_real_python"; then
+    firewall_remove "$old_real_python"
 fi
-for previous in "$install_dir/env" "$install_dir"/env.*; do
+for previous in "$install_dir/env" "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; do
     [[ "$previous" == "$env_dir" || ! -e "$previous" ]] || rm -rf "$previous"
 done
+"$micromamba" clean -a -y -q >/dev/null 2>&1 || true
 address="$(lan_address)"
 
 echo

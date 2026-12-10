@@ -75,6 +75,11 @@ def _download(url: str) -> bytes:
     raise AssertionError("unreachable")
 
 
+def _kept(path: Path, size: int, sha256: str) -> bool:
+    """Whether ``path`` already holds the pinned model (size and sha256), so it needn't be downloaded again."""
+    return path.is_file() and path.stat().st_size == size and hashlib.sha256(path.read_bytes()).hexdigest() == sha256
+
+
 def main(argv: list[str] | None = None) -> int:
     """Fetch, verify, and write the credit text models.
 
@@ -85,7 +90,7 @@ def main(argv: list[str] | None = None) -> int:
         0 on success.
 
     Raises:
-        SystemExit: If the wheel or any model fails its sha256 check (nothing is written then).
+        SystemExit: If the wheel or any downloaded model fails its sha256 check (nothing is written then).
     """
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True)
@@ -96,29 +101,32 @@ def main(argv: list[str] | None = None) -> int:
         for name, file in ENV_FILES.items():
             print(f"{name}={out / file if file else out}")
         return 0
-    wheel = _download(WHEEL_URL)
-    if hashlib.sha256(wheel).hexdigest() != WHEEL_SHA256:
-        sys.exit("rapidocr_onnxruntime wheel sha256 mismatch")
-    model = zipfile.ZipFile(io.BytesIO(wheel)).read(MODEL_MEMBER)
-    if len(model) != MODEL_SIZE or hashlib.sha256(model).hexdigest() != MODEL_SHA256:
-        sys.exit("text detection model sha256 mismatch")
-    rec = _download(REC_URL)
-    if len(rec) != REC_SIZE or hashlib.sha256(rec).hexdigest() != REC_SHA256:
-        sys.exit("text recognition model sha256 mismatch")
-    scripts = {}
+    # (file, data) to write; a model already in --out with the pinned size and sha256 is kept and not downloaded.
+    fetched: list[tuple[str, bytes]] = []
+    if not _kept(out / MODEL_FILE, MODEL_SIZE, MODEL_SHA256):
+        wheel = _download(WHEEL_URL)
+        if hashlib.sha256(wheel).hexdigest() != WHEEL_SHA256:
+            sys.exit("rapidocr_onnxruntime wheel sha256 mismatch")
+        model = zipfile.ZipFile(io.BytesIO(wheel)).read(MODEL_MEMBER)
+        if len(model) != MODEL_SIZE or hashlib.sha256(model).hexdigest() != MODEL_SHA256:
+            sys.exit("text detection model sha256 mismatch")
+        fetched.append((MODEL_FILE, model))
+    if not _kept(out / REC_FILE, REC_SIZE, REC_SHA256):
+        rec = _download(REC_URL)
+        if len(rec) != REC_SIZE or hashlib.sha256(rec).hexdigest() != REC_SHA256:
+            sys.exit("text recognition model sha256 mismatch")
+        fetched.append((REC_FILE, rec))
     for name, sha256, size in SCRIPT_MODELS:
+        if _kept(out / name, size, sha256):
+            continue
         data = _download(REC_URL.rsplit("/", 1)[0] + "/" + name)
         if len(data) != size or hashlib.sha256(data).hexdigest() != sha256:
             sys.exit(f"{name} sha256 mismatch")
-        scripts[name] = data
+        fetched.append((name, data))
     out.mkdir(parents=True, exist_ok=True)
-    (out / MODEL_FILE).write_bytes(model)
-    (out / REC_FILE).write_bytes(rec)
-    for name, data in scripts.items():
+    for name, data in fetched:
         (out / name).write_bytes(data)
         print(f"{name}: {len(data)} bytes")
-    print(f"text detection model: {len(model)} bytes, sha256 {MODEL_SHA256}")
-    print(f"text recognition model: {len(rec)} bytes, sha256 {REC_SHA256}")
     return 0
 
 

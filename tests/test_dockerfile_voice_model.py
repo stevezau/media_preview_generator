@@ -87,3 +87,21 @@ def test_dockerignore_keeps_every_script_the_dockerfile_copies() -> None:
     }
     assert copied, "expected the Dockerfile to copy at least one script"
     assert copied <= kept, f"excluded by .dockerignore: {sorted(copied - kept)}"
+
+
+def test_a_model_already_in_out_is_kept_and_another_replaced(tmp_path, monkeypatch):
+    import hashlib
+
+    data = b"model-bytes"
+    monkeypatch.setattr(fetch, "MODEL_SHA256", hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(fetch, "MODEL_SIZE", len(data))
+    downloads: list[str] = []
+    monkeypatch.setattr(fetch, "_download", lambda url: downloads.append(url) or data)
+    (tmp_path / fetch.MODEL_FILE).write_bytes(data)
+    assert fetch.main(["--out", str(tmp_path)]) == 0
+    assert downloads == []
+    # Other bytes under the same name: a model the release changed, downloaded again.
+    (tmp_path / fetch.MODEL_FILE).write_bytes(b"older-bytes")
+    assert fetch.main(["--out", str(tmp_path)]) == 0
+    assert downloads == [fetch.MODEL_URL]
+    assert (tmp_path / fetch.MODEL_FILE).read_bytes() == data

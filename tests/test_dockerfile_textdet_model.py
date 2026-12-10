@@ -159,3 +159,15 @@ def test_print_env_names_the_variables_the_helper_reads_and_downloads_nothing(tm
         textdet_helper.SCRIPT_DIR_ENV: str(tmp_path),
     }
     assert downloads == []
+
+
+def test_models_already_in_out_are_kept_and_only_the_rest_downloaded(tmp_path, monkeypatch):
+    model, rec, asked = _serve(monkeypatch)
+    (tmp_path / "ch_PP-OCRv4_det_infer.onnx").write_bytes(model)
+    (tmp_path / "ch_PP-OCRv5_rec_mobile.onnx").write_bytes(b"script-model-bytes")
+    # A file with the right name but other bytes is a model the release changed: it is downloaded again.
+    (tmp_path / "latin_PP-OCRv5_rec_mobile.onnx").write_bytes(b"an older model")
+    assert fetch.main(["--out", str(tmp_path)]) == 0
+    assert asked == [fetch.REC_URL, _script_url("korean_PP-OCRv5_rec_mobile.onnx")]
+    assert (tmp_path / "latin_PP-OCRv5_rec_mobile.onnx").read_bytes() == rec
+    assert (tmp_path / "korean_PP-OCRv5_rec_mobile.onnx").read_bytes() == b"script-model-bytes"

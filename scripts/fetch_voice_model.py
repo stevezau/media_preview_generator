@@ -50,6 +50,10 @@ def _download(url: str) -> bytes:
     raise AssertionError("unreachable")
 
 
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
 def main(argv: list[str] | None = None) -> int:
     """Fetch, verify, and write the voice activity model.
 
@@ -71,11 +75,15 @@ def main(argv: list[str] | None = None) -> int:
         for name, file in ENV_FILES.items():
             print(f"{name}={out / file}")
         return 0
+    target = out / MODEL_FILE
+    if target.is_file() and target.stat().st_size == MODEL_SIZE and _sha256(target.read_bytes()) == MODEL_SHA256:
+        print(f"voice activity model: kept, sha256 {MODEL_SHA256}")
+        return 0
     model = _download(MODEL_URL)
-    if len(model) != MODEL_SIZE or hashlib.sha256(model).hexdigest() != MODEL_SHA256:
+    if len(model) != MODEL_SIZE or _sha256(model) != MODEL_SHA256:
         sys.exit("voice activity model sha256 mismatch")
     out.mkdir(parents=True, exist_ok=True)
-    (out / MODEL_FILE).write_bytes(model)
+    target.write_bytes(model)
     print(f"voice activity model: {len(model)} bytes, sha256 {MODEL_SHA256}")
     return 0
 

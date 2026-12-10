@@ -32,10 +32,13 @@ done
 [[ "$(id -u)" != "0" ]] || fail "Run this as the macOS user who runs the node, without sudo."
 [[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
 
-# The node's python, from its agent (caffeinate -i <python> ...): install-worker.sh --allow-firewall adds its real file.
-python=""
-[[ ! -f "$agent" ]] || python="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
-program="$([[ -x "$python" ]] && "$python" -I -c 'import os, sys; print(os.path.realpath(sys.executable))' || true)"
+# install-worker.sh --allow-firewall adds each environment's python by its real file: the ones still there, and the
+# python3.12 of both environment folders it uses in turn.
+programs=("$install_dir/env-a/bin/python3.12" "$install_dir/env-b/bin/python3.12")
+for python in "$install_dir"/env*/bin/python; do
+    [[ -x "$python" ]] || continue
+    programs+=("$("$python" -I -c 'import os, sys; print(os.path.realpath(sys.executable))' || true)")
+done
 
 # launchd stops the node with its agent; wait until it is gone before deleting what it runs from.
 launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
@@ -48,10 +51,14 @@ if launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
 fi
 rm -f "$agent"
 
-if [[ -n "$program" ]] && "$firewall" --listapps 2>/dev/null | grep -F "$program" >/dev/null; then
-    echo "Removing the node's firewall entry (asks for your password once)."
-    sudo "$firewall" --remove "$program" >/dev/null || echo "Warning: couldn't remove the firewall entry for $program." >&2
-fi
+listed="$("$firewall" --listapps 2>/dev/null || true)"
+for program in "${programs[@]}"; do
+    if [[ -n "$program" ]] && grep -F "$program" >/dev/null <<<"$listed"; then
+        echo "Removing the node's firewall entry for $program (asks for your password once)."
+        sudo "$firewall" --remove "$program" >/dev/null || echo "Warning: couldn't remove the firewall entry for $program." >&2
+        listed="$(grep -vF "$program" <<<"$listed" || true)"
+    fi
+done
 rm -rf "$install_dir"
 echo "Removed the worker node and its login entry."
 rmdir "$support" 2>/dev/null || true
