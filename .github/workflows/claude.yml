@@ -109,10 +109,10 @@ jobs:
           read -r sha changed <<<"$(gh api "repos/$REPO/pulls/$NUMBER" --jq '"\(.head.sha) \(.changed_files)"')"
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::could not read the pull request's head commit"; exit 1; }
           [[ "$changed" =~ ^[0-9]+$ ]] && [ "$changed" -lt 3000 ] ||
-            { echo "::error::this fork changes $changed files, too many to check: review it locally"; exit 1; }
+            { echo "::error::this fork changes $changed files, too many to check: review it locally, then add the ai-review-override label"; exit 1; }
           files=$(gh api --paginate "repos/$REPO/pulls/$NUMBER/files" --jq '.[].filename')
           if grep -qiE '(^|/)(CLAUDE|CLAUDE\.local|AGENTS)\.md$' <<<"$files"; then
-            echo "::error::this fork changes an agent instruction file (CLAUDE.md or AGENTS.md): review it locally"
+            echo "::error::this fork changes an agent instruction file (CLAUDE.md or AGENTS.md): review it locally, then add the ai-review-override label"
             exit 1
           fi
           echo "fork=true" >> "$GITHUB_OUTPUT"

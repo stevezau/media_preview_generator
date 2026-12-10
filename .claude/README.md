@@ -71,6 +71,12 @@ Each agent uses the cheapest model that does its job well.
 - **`@claude`:** the owner can comment `@claude` on any issue or PR to ask questions or plan; `@claude go` builds. A fresh runner runs it
   read-only unless the comment says `go`. Nobody else's comment starts it ([claude.yml](../.github/workflows/claude.yml)).
 
+### Fork pull requests
+
+GitHub gives fork runs no secrets, so the reviewers can't run on a fork pull request, and a check written by another workflow doesn't satisfy the required `ai-review` check. To review one: comment `@claude review` on the Conversation tab, read Claude's reply, then add `ai-review-override` and merge. A fork that changes CLAUDE.md or AGENTS.md gets no Claude review: review it locally, then add the label.
+
+Keep the repository setting "Require approval for all external contributors" (Settings → Actions → General) on. Without it, a fork could add its own workflow with a job named `ai-review (dev)` that passes.
+
 ### What keeps the bots safe
 
 - The issue bot's AI has no tools and none of its words are posted. It returns choices (labels, related issues,

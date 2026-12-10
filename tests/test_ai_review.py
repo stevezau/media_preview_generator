@@ -854,7 +854,8 @@ class TestAggregate:
 
         assert code == 1
         comment = (tmp_path / "comment.md").read_text()
-        assert "The owner reviews it by hand and adds `ai-review-override`." in comment
+        assert "comment `@claude review` on the Conversation tab" in comment
+        assert "then add `ai-review-override` and merge." in comment
 
     def test_an_override_passes_with_a_notice(self, tmp_path, capsys):
         code, out = self.run(tmp_path, capsys, mode="override", gate=[".claude/settings.json"])
