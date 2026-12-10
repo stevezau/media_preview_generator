@@ -537,8 +537,10 @@ def aggregate(args: argparse.Namespace) -> int:
         return 0
     elif args.mode == "blocked-fork":
         failures.append(
-            "This pull request comes from a fork and changes code that needs review. Fork pull requests get no "
-            f"secrets, so the model can't run. The owner reviews it by hand and adds `{OVERRIDE_LABEL}`."
+            "This pull request comes from a fork, and GitHub gives fork runs no secrets, so the reviewers can't "
+            "run here. To review it: comment `@claude review` on the Conversation tab, read Claude's reply, then "
+            f"add `{OVERRIDE_LABEL}` and merge. A fork that changes CLAUDE.md or AGENTS.md gets no Claude review: "
+            "review it locally, then add the label."
         )
     elif args.mode == "review":
         results = {}

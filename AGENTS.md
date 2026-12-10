@@ -117,7 +117,7 @@ option for a large settled change.
 Two things enforce this: the required checks `ai-review (dev)` and `ai-review (main)` (one per base branch; after
 changing a pull request's base, push a commit or close and reopen it so the new base's check runs) run the reviewers a
 pull request needs, and a local guard (`.claude/hooks/no_merge_guard.py`) refuses a pull request
-merge, a merge, a label change, or any `gh api` write other than a comment, a check run or a pull request's title or body, `gh pr review`, a force push, a push to `dev` or `main`, and applying `ai-review-override`, and the
+merge, a merge, a label change, or any `gh api` write other than a comment or a pull request's title or body, `gh pr review`, a force push, a push to `dev` or `main`, and applying `ai-review-override`, and the
 GitHub MCP equivalents. The stop gate (`.claude/hooks/stop_gate.py`) only runs ruff and the scoped tests; it does not
 check reviewers, so run the ones the change needs before opening a pull request: `python .claude/hooks/review_paths.py`
 prints them, and that file holds the path rules (including when `safety-review` uses Opus). The guard is a speed bump, not a
