@@ -194,6 +194,9 @@ READ_ONLY = {
     "Bash(ruff *)",
     "Bash(git diff --no-index*)",
     "Bash(git * --output*)",
+    "Bash(git diff */dev/null*)",
+    "Bash(git diff *.git*)",
+    "Bash(git diff *--no-index*)",
 }
 
 
@@ -493,13 +496,14 @@ def test_a_fork_review_cannot_read_the_git_folder(tmp_path):
 
 
 @pytest.mark.parametrize("body", ["@claude go", "@claude deliver", "@claude review", "@claude fix the typo"])
-def test_a_same_repo_run_denies_only_the_git_config_not_the_git_folder(body, tmp_path):
+def test_a_same_repo_run_denies_searching_the_git_folder_but_not_reading_it(body, tmp_path):
     # Under the bubblewrap sandbox a Read deny can become a sandbox read deny that hides .git from git itself.
     denied = _denied_tools(body, tmp_path)
 
-    for tool in ("Read", "Grep", "Glob"):
-        assert f"{tool}(./.git/config)" in denied
-        assert not {f"{tool}(./.git)", f"{tool}(./.git/**)"} & denied
+    for tool in ("Grep", "Glob"):
+        assert {f"{tool}(./.git)", f"{tool}(./.git/**)", f"{tool}(./.git/config)"} <= denied
+    assert "Read(./.git/config)" in denied
+    assert not {"Read(./.git)", "Read(./.git/**)"} & denied
 
 
 def test_a_fork_review_is_told_which_commit_to_name(tmp_path):

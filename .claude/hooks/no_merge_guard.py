@@ -8,30 +8,32 @@ the required `ai-review (dev)` and `ai-review (main)` checks.
 
 Denied (exit 2, one line on stderr): `gh pr merge` (the words `gh`, `pr`, `merge` in order in one command, with global
 flags between them; text inside a quoted argument doesn't count) and `gh pr review` (`review` is the first word after
-`pr` that isn't a flag, so `gh pr list --search review` passes); `gh api` on a path
-ending in /merge or /merges, a GraphQL merge mutation, or a label change through GraphQL (`addLabelsToLabelable` or
-`labelIds`, since label IDs hide the label's name); a `gh api graphql` query read from a file, or `--input` on a
-/labels path (the guard can't read the payload); a write (an explicit non-GET method, or `-f`, `-F`, `--field`,
-`--raw-field` or `--input`) to an admin path (rulesets, rules, branch protection, Actions secrets, variables and
-permissions, environments, bypass requests, collaborators, hooks, keys, transfer, a workflow rerun, `.github`,
+`pr` that isn't a flag, so `gh pr list --search review` passes); `gh api` on a path ending in /merge or /merges, or
+`--input` on a /labels path (the guard can't read the payload); a write (an explicit non-GET method, or `-f`, `-F`,
+`--field`, `--raw-field` or `--input`) to an admin path (rulesets, rules, branch protection, Actions secrets, variables
+and permissions, environments, bypass requests, collaborators, hooks, keys, transfer, a workflow rerun, `.github`,
 `.claude` or `.agents` contents, or the bare repo path that holds the repo settings). Quotes are stripped before these
 checks, so `mer''ge` is still a merge.
 
-Every other `gh api` write is refused too: `gh api` is an allowlist that fails closed. A call the guard can't fully
-parse is refused: an unknown flag, a short-flag cluster with an unknown letter, more than one endpoint, a path segment
-that isn't `[\\w.-]+` (or `{owner}`, `{repo}`, `{branch}`), a `#`, `%`, `$` or backtick in the endpoint, or a write
-with no endpoint. Reads pass: no method other than GET, no field flag without an explicit GET (gh turns fields into a
-POST), no `--input`. GraphQL (`graphql`, `/graphql`, `graphql/`) passes when `mutation` appears nowhere in the
-command (any case, any word order) and every field value is a plain literal (no `$`, backtick or leading `@`). The
+Every `gh api graphql` call is refused, read or write, in any spelling (`graphql`, `/graphql`, `graphql/`, a full
+URL): agents use `gh pr view`, `gh issue view` and REST, and a query string can't be checked for a mutation.
+
+Every other `gh api` write is refused too: `gh api` is an allowlist that fails closed. A write the guard can't fully
+parse is refused: an unknown flag, a short-flag cluster with an unknown letter, no endpoint or more than one (the
+words of a `bash -c "... && ..."` body that shlex can't split come out as loose words, so a write there is refused), a
+path segment that isn't `[\\w.-]+` (or `{owner}` or `{repo}`), or a `#`, `%`, `$` or backtick in the path. Reads
+(an effective GET: no method other than GET, no field flag without an explicit GET since gh turns fields into a POST,
+no `--input`) are not held to that strictness, so `$REPO` in a path, a full URL or `-H 'Accept: ...'` passes. The
 writes that pass: POST on an issue's or a pull request's comments (and a review comment's replies); PATCH or DELETE
 on an issue comment; PATCH on a pull request when every field is `title` or `body` (agents edit pull request text
-this way because `gh pr edit` is broken here). Contents, refs, reviews, labels, check runs, merges and every GraphQL
-mutation are refused. So are `gh alias set` and `gh alias import`, and a variable as the command word before `api`.
+this way because `gh pr edit` is broken here). Contents, refs, reviews, labels, check runs and merges are refused. So
+are `gh alias set` and `gh alias import`, and a variable as the command word before `api`.
 
 Out of scope, and the reason this stays a speed bump: string matching can't see shell expansion, so
-`$(...)`, a script file or a different binary gets past it, and so does any other gh write command (repo delete,
-secret set, workflow run, `pr close`, `pr edit --base`, release create) and curl to api.github.com. The GitHub
-ruleset and the `ai-review` checks are the boundary.
+`$(...)`, a script file or a different binary gets past it, and so do a gh alias written straight into gh's
+config.yml, a shell function that wraps gh, any other gh write command (repo delete, secret set, workflow run,
+`pr close`, `pr edit --base`, release create) and curl to api.github.com. The GitHub ruleset and the `ai-review`
+checks are the boundary.
 
 Also denied: applying the `ai-review-override` label (any letter case); `git push` that
 forces, mirrors, prunes, pushes all branches, uses a wildcard refspec, names a protected branch (dev, main, master)
@@ -43,8 +45,8 @@ An MCP tool (the settings matcher is `mcp__.*`) whose name ends in `merge_pull_r
 when its name, casefolded, contains `github` or its server segment (between `mcp__` and the next `__`) is `gh`; any
 other MCP tool exits 0 at once. Such a call is denied when the name ends in `push_files`, `create_or_update_file` or
 `delete_file`, or when a label field of its input holds the override label (a body or comment that only mentions it is
-allowed). The label walk is key-based, so known gaps remain: the label inside a
-JSON string under another key, and GraphQL `labelIds`.
+allowed). The label walk is key-based, so a known gap remains: the label inside a
+JSON string under another key.
 
 Everything else exits 0. A missing or odd payload fails open.
 """
@@ -73,11 +75,7 @@ GIT_VALUE_OPTIONS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 SEPARATORS = re.compile(r"[;&|\n`()]+")
 GH_PR_MERGE = re.compile(r"\bgh\b.*?\bpr\b.*?\bmerge\b")
 GH_API_MERGE = re.compile(r"\bgh\b[^\n]*?\bapi\b[^\n]*?/merges?(?:/?(?![\w/.-]))")
-GH_GRAPHQL_LABEL = re.compile(r"\bgh\b.*?\bapi\b.*?(?:addLabelsToLabelable|labelIds)", re.DOTALL)
 GH_API = re.compile(r"\bgh\b[^\n]*?\bapi\b")
-GH_GRAPHQL = re.compile(r"\bgraphql\b", re.I)
-GH_MUTATION = re.compile(r"\bmutation\b", re.I)
-GH_GRAPHQL_FILE = re.compile(r"\bapi\b\s+graphql\b.*?(?:=@|--input)", re.DOTALL)
 GH_API_LABELS_INPUT = re.compile(r"/labels\b.*?--input|--input.*?/labels\b", re.DOTALL)
 GH_API_WRITE = re.compile(r"(?:^|\s)(?:(?:-X|--method)[\s=]*(?!GET\b)[A-Za-z]|-[fF]|--field|--raw-field|--input)", re.I)
 GH_API_ADMIN_PATH = re.compile(
@@ -86,7 +84,7 @@ GH_API_ADMIN_PATH = re.compile(
     r"(?![\w-])|\brepos/[^/\s]+/[^/\s]+(?=\s|$)",
     re.I,
 )
-GH_GRAPHQL_MERGE = re.compile(r"\bgh\b.*?\bapi\b.*?(?:mergePullRequest|enablePullRequestAutoMerge)", re.DOTALL)
+GH_API_GRAPHQL = re.compile(r"(?:^|/)graphql/?(?:\?.*)?$", re.I)
 # `gh api` flags (pflag): these letters take a value, the rest of the word or the next word; `i` takes none.
 GH_API_SHORT_WITH_VALUE = set("XfFHqtp")
 GH_API_SHORT_FLAGS = {"i"}
@@ -96,7 +94,7 @@ GH_API_LONG_WITH_VALUE = {
 }  # fmt: skip
 GH_API_LONG_FLAGS = {"--paginate", "--slurp", "--include", "--silent", "--verbose"}
 GH_API_FIELD_FLAGS = {"f", "F", "--field", "--raw-field"}
-GH_API_SEGMENT = re.compile(r"[\w.-]+|\{owner\}|\{repo\}|\{branch\}")
+GH_API_SEGMENT = re.compile(r"[\w.-]+|\{owner\}|\{repo\}")
 REPO_PATH = r"repos/[^/]+/[^/]+/"
 # The writes agents make through `gh api`, by method: comments and review-comment replies.
 GH_API_ALLOWED_WRITES = {
@@ -229,14 +227,13 @@ def gh_pr_merge_or_review(words: list[str]) -> str | None:
 class ApiCall:
     """One `gh api` call's words, read like gh does (pflag). `unparsed` says why the guard can't read it."""
 
-    def __init__(self, words: list[str], fragment: bool = False) -> None:
+    def __init__(self, words: list[str]) -> None:
         self.method: str | None = None
         self.field_keys: list[str] = []
         self.field_values: list[str] = []
         self.has_input = False
         self.positionals: list[str] = []
         self.unparsed: str | None = None
-        self.fragment = fragment
         args = iter(words)
         for word in args:
             if word == "--":
@@ -286,9 +283,7 @@ class ApiCall:
 
     @property
     def endpoint(self) -> str | None:
-        """The endpoint, or None when there isn't exactly one. A fragment cut at a quote may carry extra words."""
-        if self.fragment and self.positionals:
-            return self.positionals[0]
+        """The endpoint, or None when there isn't exactly one."""
         return self.positionals[0] if len(self.positionals) == 1 else None
 
 
@@ -305,25 +300,23 @@ def endpoint_problem(endpoint: str) -> str | None:
     return None
 
 
-def gh_api_write_problem(words: list[str], fragment: bool = False) -> str | None:
-    """Why this `gh api` call (the words after `api`) is refused under the allowlist, or None when it is allowed."""
-    call = ApiCall(words, fragment)
+def gh_api_write_problem(words: list[str]) -> str | None:
+    """Why this `gh api` call (the words after `api`) is refused, or None when it is allowed."""
+    call = ApiCall(words)
     if call.unparsed:
         return f"a gh api call with {call.unparsed}, which the guard can't read"
-    raw = call.endpoint
-    if raw is None:
-        return "a gh api write with no single endpoint" if call.writes else None
-    if problem := endpoint_problem(raw):
-        return f"a gh api call with {problem}"
-    endpoint = raw.partition("?")[0].strip("/")
-    if endpoint.casefold() == "graphql":
-        if call.has_input or any(v.startswith("@") or "$" in v or "`" in v for v in call.field_values):
-            return "a GraphQL query the guard can't read"
-        return None  # a mutation is caught on the whole command text
-    verb = call.verb
+    if any(GH_API_GRAPHQL.search(word) for word in call.positionals):
+        return "a gh api graphql call"
     # An explicit GET sends fields as query parameters; only a body from a file can still write.
     if not call.writes:
         return None
+    raw = call.endpoint
+    if raw is None:
+        return "a gh api write with no single endpoint"
+    if problem := endpoint_problem(raw):
+        return f"a gh api write with {problem}"
+    endpoint = raw.partition("?")[0].strip("/")
+    verb = call.verb
     allowed = GH_API_ALLOWED_WRITES.get(verb)
     if allowed and allowed.fullmatch(endpoint):
         return None
@@ -333,7 +326,7 @@ def gh_api_write_problem(words: list[str], fragment: bool = False) -> str | None
     return f"a gh api {verb} to {endpoint}: agents may write only comments and a pull request's title or body"
 
 
-def gh_api(words: list[str], fragment: bool = False) -> str | None:
+def gh_api(words: list[str]) -> str | None:
     """Check each `gh api` call, and `gh alias` edits, in one command's words."""
     for index, word in enumerate(words):
         if word.startswith("$") and words[index + 1 : index + 2] == ["api"]:
@@ -346,7 +339,7 @@ def gh_api(words: list[str], fragment: bool = False) -> str | None:
                 next(rest, None)
             elif not arg.startswith("-"):
                 if arg == "api":
-                    return gh_api_write_problem(list(rest), fragment)
+                    return gh_api_write_problem(list(rest))
                 if arg == "alias" and next(rest, "") in ("set", "import"):
                     return "a gh alias, which can hide a gh api write"
                 break
@@ -365,7 +358,7 @@ def segment_problem(segment: str, cwd: str, depth: int, moved: bool) -> str | No
         plain = QUOTES.sub("", segment).split()
         if verb := gh_pr_merge_or_review(plain):
             return f"gh pr {verb}"
-        return gh_api(plain, fragment=True) or git_push(plain, cwd, moved)
+        return gh_api(plain) or git_push(plain, cwd, moved)
     if verb := gh_pr_merge_or_review(words):
         return f"gh pr {verb}"
     if problem := gh_api(words) or git_push(words, cwd, moved):
@@ -390,13 +383,9 @@ def gh_api_problem(text: str) -> str | None:
     """What a `gh api` call does that the owner reserves, or None. `text` has its quotes stripped."""
     if not GH_API.search(text):
         return None
-    if GH_API_MERGE.search(text) or GH_GRAPHQL_MERGE.search(text) or GH_GRAPHQL_LABEL.search(text):
-        return "a merge or label change through gh api"
-    if GH_GRAPHQL.search(text) and GH_MUTATION.search(text):
-        return "a GraphQL mutation through gh api"
-    if GH_GRAPHQL.search(text) and re.search(r"[`$]", text):
-        return "a GraphQL query the guard can't read"
-    if GH_GRAPHQL_FILE.search(text) or GH_API_LABELS_INPUT.search(text):
+    if GH_API_MERGE.search(text):
+        return "a merge through gh api"
+    if GH_API_LABELS_INPUT.search(text):
         return "a gh api payload the guard can't read"
     if GH_API_WRITE.search(text) and GH_API_ADMIN_PATH.search(text):
         return "a ruleset, settings, secret or workflow change through gh api"
