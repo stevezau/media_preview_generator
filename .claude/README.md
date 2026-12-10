@@ -56,8 +56,13 @@ Each agent uses the cheapest model that does its job well.
   instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`). Paths match without regard to case. Dependabot bumps are reviewed normally; a bump of a gate file needs the override.
 - A fork pull request gets no secrets, so its own `ai-review` run only waits. The owner's `@claude review` comment on its
   Conversation tab runs the same reviewers read-only on that head commit (`ai-review-fork.yml`) and records the required
-  check on it; a new push needs a new comment. A fork that changes a gate file runs no reviewer: it needs the owner's
-  local review and the override label.
+  check on it. A new push needs a new comment. To review a commit you read, write its full 40-character hash on the
+  same line: `@claude review <hash>`; without one, the comment is refused when the head arrived after it, with a
+  comment on the pull request saying why. A re-run reviews nothing: comment again. A fork that changes a gate file
+  runs no reviewer: it needs the owner's local review and the override label.
+- Known limit of `ai-review`: when fork workflow runs need no approval, a fork can add its own workflow with a job
+  named `ai-review (dev)`, and it runs without anyone's say. The fix is a repository setting only the owner can
+  change: Settings, Actions, General, "Require approval for all external contributors". Turn it on.
 - `no_merge_guard.py` is a tripwire for honest mistakes, not a security boundary. Don't extend it to chase deliberate
   bypasses; the GitHub rulesets are the boundary. Fix a common phrasing it misses or a false positive.
 - CI checks the workflows and tests the rules for any job that runs Claude (`tests/test_ai_workflow_policy.py`).

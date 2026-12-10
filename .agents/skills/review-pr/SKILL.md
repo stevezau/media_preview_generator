@@ -60,7 +60,9 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
 `@claude review` works on pull requests from this repo and from forks. On a fork it is the only request that runs, and
 `ai-review-fork.yml` answers it, not `claude.yml`: it runs the same reviewers `ai-review` runs, read-only, on the head
 commit it pins, then records the required `ai-review (<base>)` check on that commit and posts the `ai-review` comment.
-If the fork pushes first, no check is written and the comment says to comment again. A fork that changes a gate file
+If the fork pushes first, no check is written and the comment says to comment again. Write the full 40-character
+commit after `@claude review` to pin the one you read; a comment with no commit is refused when the head arrived after
+it. A re-run reviews nothing: comment again. A fork that changes a gate file
 runs no reviewer: review it locally, then add the override label. Any other `@claude` request on a fork fails with a
 pointer to this.
 
