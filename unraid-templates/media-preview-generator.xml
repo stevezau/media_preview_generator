@@ -11,7 +11,7 @@
     <Support>https://github.com/stevezau/media_preview_generator/issues</Support>
     <Project>https://github.com/stevezau/media_preview_generator</Project>
     <Overview>
-Media Preview Generator makes scrubbing previews and Skip Intro and Skip Credits markers for Plex, Emby and Jellyfin.
+Media Preview Generator makes scrubbing previews and Skip Intro and Skip Credits markers for Plex, Emby and Jellyfin, plus chapter thumbnails, volume levelling and subtitle sync for Plex.
 It runs in Docker and uses an NVIDIA, Intel or AMD GPU (NVIDIA only on Windows), or the CPU.
 
 If you installed the old plex_generate_vid_previews image, switch this container's repository to stevezzau/media_preview_generator. The old image is no longer updated.
