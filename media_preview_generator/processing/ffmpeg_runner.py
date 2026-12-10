@@ -31,7 +31,7 @@ import subprocess
 import threading
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, cast
 
 from loguru import logger
@@ -136,6 +136,53 @@ def _signal_name(returncode: int) -> str:
         return signal.Signals(number).name
     except ValueError:
         return f"signal {number}"
+
+
+# How far before a thumbnail's time a seek run's input starts. The fps filter picks the last frame at or before the
+# time, so the input must hold a frame there: half a second does for any video of 2 fps or more. FFmpeg decodes from
+# the keyframe before the start either way, so this costs about half a second of decoding per thumbnail.
+SEEK_LOOKBACK_S = 0.5
+
+
+def _seek_fps_filter(fps_filter: str) -> str:
+    """The fps filter for a seek run: the file's own, without ``start_time``.
+
+    ``start_time=0`` would fill every mark from 0 up to the input's first frame with copies of it; without it the
+    first frame out is the one for the mark at or after the input's start, which is the thumbnail's. Thumbnail 0 is
+    the exception: its input starts at the file's start, and a video that starts after it (behind the audio) has no
+    frame at 0, so only ``start_time=0`` fills mark 0 with the first frame as the full decode does.
+    """
+    return re.sub(r":start_time=[^:,]*", "", fps_filter)
+
+
+def _one_device_for_every_input(input_args: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split a run's decoder options into one shared GPU device and the options each seek input repeats.
+
+    ``-hwaccel cuda -hwaccel_device 1`` before every input would open a CUDA context per input, a few hundred MB of
+    GPU memory each; ``-init_hw_device cuda=hw:1`` opens one and each input's ``-hwaccel_device hw`` uses it. The same
+    goes for VAAPI (a render node) and D3D11VA. VideoToolbox has no device to name, so its options stay as they are.
+
+    Args:
+        input_args: The decoder options a full decode puts before its ``-i``.
+
+    Returns:
+        ``(options before the first input, options before each input)``.
+    """
+    args = list(input_args)
+    if "-hwaccel" not in args:
+        return [], args
+    index = args.index("-hwaccel")
+    hwaccel = args[index + 1]
+    if hwaccel not in {"cuda", "vaapi", "d3d11va"}:
+        return [], args
+    device = ""
+    if "-hwaccel_device" in args:
+        at = args.index("-hwaccel_device")
+        device = args[at + 1]
+        del args[at : at + 2]
+    init = f"{hwaccel}=hw:{device}" if device else f"{hwaccel}=hw"
+    args[index + 2 : index + 2] = ["-hwaccel_device", "hw"]
+    return ["-init_hw_device", init], args
 
 
 def create_ffmpeg_runner(
@@ -247,6 +294,7 @@ def create_ffmpeg_runner(
         effective_gpu: str | None,
         hw_decode_active: bool,
         effective_kind: str,
+        fps: str | None = None,
     ) -> str:
         """Build the vf chain for the current attempt.
 
@@ -267,6 +315,8 @@ def create_ffmpeg_runner(
         zscale path to an SDR fps+scale chain while preserving the
         GPU-scale segment (so the retry doesn't lose the perf win
         just because zscale / RPU parsing failed).
+
+        ``fps`` replaces the file's fps filter (a seek run's, see ``_seek_fps_filter``).
         """
         if effective_kind in {
             DV5_PATH_LIBPLACEBO,
@@ -278,12 +328,13 @@ def create_ffmpeg_runner(
             return libplacebo_vf
         fmt = "p010le" if effective_kind == "hdr10_zscale" else "nv12"
         gpu_seg = _gpu_scale_segment(effective_gpu, hw_decode_active, fmt)
+        head = [fps or fps_filter]
         if gpu_seg is None:
             if effective_kind == "hdr10_zscale":
-                return f"{fps_filter},{hdr10_zscale_chain},{base_scale}"
+                return ",".join([*head, hdr10_zscale_chain, base_scale])
             # SDR (also covers dv5_software_fallback — DV-safe fps+scale).
-            return f"{fps_filter},{base_scale}"
-        vf = f"{fps_filter},{gpu_seg}"
+            return ",".join([*head, base_scale])
+        vf = ",".join([*head, gpu_seg])
         if effective_kind == "hdr10_zscale":
             vf += f",{hdr10_zscale_chain}"
         if turn is not None:
@@ -298,16 +349,29 @@ def create_ffmpeg_runner(
         init_vulkan: bool = False,
         dv5_software_decode: bool = False,
         path_kind_override: str | None = None,
+        seek_times: Sequence[float] | None = None,
+        seek_first_number: int = 1,
         stop_check: Callable[[], bool] | None = None,
+        report_progress: bool = True,
     ) -> tuple[int, float, str, list[str]]:
         """Run FFmpeg once and return (returncode, seconds, speed, stderr_lines).
+
+        With ``seek_times`` the run writes one thumbnail per time instead of decoding the whole file: each time is its
+        own input, mapped to its own one-frame output numbered from ``seek_first_number``. Each input is opened with an
+        input ``-ss`` ``SEEK_LOOKBACK_S`` before its time (FFmpeg seeks to the keyframe before that and decodes forward),
+        and the fps filter, on the file's own timestamps (``-copyts``), picks the frame for the time from there just as
+        it does in a full decode: the last frame at or before it. Only the plain SDR chain takes it, and all inputs
+        share one GPU device.
+
+        ``report_progress=False`` keeps FFmpeg's own progress from the callback, for a run that covers part of the file.
 
         ``stop_check`` is asked while FFmpeg runs; once it returns True, FFmpeg is stopped and the returned stderr
         lines end with ``STOPPED_BY_CHECK_LINE``. Such a stop is the caller's decision, so no failure is logged.
 
-        A 3D video FFmpeg refuses as it is (``h264_side_data_twice``) is run again at once without its H.264 SEI, and
-        so is every later run of this runner, decoding every frame: the SEI also carries the recovery points that let
-        ``-skip_frame nokey`` decode an open-GOP encode's keyframes, so keyframe-only decode would keep only the first.
+        A 3D video FFmpeg refuses as it is (``h264_side_data_twice``) is run again at once without its H.264 SEI (a seek
+        run returns its failure instead), and so is every later run of this runner, decoding every frame: the SEI also
+        carries the recovery points that let ``-skip_frame nokey`` decode an open-GOP encode's keyframes, so
+        keyframe-only decode would keep only the first.
         """
         nonlocal read_without_sei
         if read_without_sei:
@@ -429,6 +493,8 @@ def create_ffmpeg_runner(
         # below).
         keep_on_gpu = effective_kind in {"sdr", "hdr10_zscale"} or use_nvidia_cuda_dv5
 
+        # Options for the input's decoder: repeated before every ``-i`` of a seek run.
+        input_args: list[str] = []
         hw_decode_active = False
         if init_vulkan and dv5_software_decode:
             if use_gpu:
@@ -439,14 +505,14 @@ def create_ffmpeg_runner(
                 )
         elif use_gpu and effective_gpu in ("NVIDIA", "APPLE"):
             decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
-            args += list(decode.args)
+            input_args += list(decode.args)
             hw_decode_active = decode.active
         elif use_intel_opencl_dv5 or use_vaapi_dv5:
             # Intel DV5 via VAAPI decode + OpenCL tonemap, OR AMD DV5 via
             # VAAPI decode + Vulkan libplacebo.  Same hwaccel flags (VAAPI
             # decode, frames stay as VAAPI surfaces); the device init
             # block above picks OpenCL vs Vulkan for the tone-map stage.
-            args += [
+            input_args += [
                 "-hwaccel",
                 "vaapi",
                 "-hwaccel_device",
@@ -457,7 +523,7 @@ def create_ffmpeg_runner(
             hw_decode_active = True
         elif use_gpu and not init_vulkan:
             decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
-            args += list(decode.args)
+            input_args += list(decode.args)
             hw_decode_active = decode.active
         elif use_gpu and init_vulkan:
             logger.debug(
@@ -481,55 +547,79 @@ def create_ffmpeg_runner(
         # ~0.8x).  Pure CPU workers have no such override and keep the
         # default.
         if hw_decode_active and not (init_vulkan and effective_gpu == "APPLE"):
-            args += ["-threads:v", "1"]
+            input_args += ["-threads:v", "1"]
         elif init_vulkan and use_gpu:
-            args += ["-threads:v", "0"]
+            input_args += ["-threads:v", "0"]
 
         # Add skip_frame option for faster decoding (if safe).
         # Disabled for DV Profile 5 (init_vulkan) — RPU side-data has
         # inter-frame dependencies that break with keyframe-only decode.
-        if use_skip and not init_vulkan:
-            args += ["-skip_frame:v", "nokey"]
+        if use_skip and not init_vulkan and seek_times is None:
+            input_args += ["-skip_frame:v", "nokey"]
 
         # Assemble the vf chain now that effective_gpu / hw_decode_active
         # are known.  Explicit vf_override (software libplacebo retry)
         # is honoured verbatim.  path_kind_override lets the DV-safe
         # retry collapse HDR10 to SDR while preserving the GPU-scale
         # segment.
+        if seek_times is not None and (vf_override is not None or effective_kind != "sdr" or init_vulkan):
+            raise ValueError(f"A seek run takes only the plain SDR chain, not {effective_kind!r}")
         if vf_override is not None:
             effective_vf = vf_override
         else:
-            effective_vf = _assemble_vf(effective_gpu, hw_decode_active, effective_kind)
+            effective_vf = _assemble_vf(
+                effective_gpu,
+                hw_decode_active,
+                effective_kind,
+                fps=_seek_fps_filter(fps_filter) if seek_times is not None else None,
+            )
 
         if read_without_sei:
             # The first video stream, the one ``h264_side_data_twice`` read the codec of. FFmpeg maps the largest one,
             # so a file with two real video streams of different codecs could be left as it was and fail again.
-            args += ["-bsf:V:0", STRIP_H264_SEI_BSF]
-        # Chapter grabs reuse the managed process lifecycle but seek directly
-        # and stop after one frame rather than decoding an interval sequence.
-        if chapter_start_ms is not None:
-            args += ["-ss", f"{chapter_start_ms / 1000:.3f}"]
-        # Add input file and output options
-        args += [
-            "-i",
-            video_file,
-            "-an",
-            "-sn",
-            "-dn",
-            "-q:v",
-            str(config.thumbnail_quality),
-            "-vf",
-            effective_vf,
-        ]
-        if chapter_start_ms is not None:
-            args += ["-map", "0:V:0", "-frames:v", "1", "-threads:v", str(max(1, effective_ffmpeg_threads))]
-        args += [chapter_output or f"{output_folder}/img-%06d.jpg"]
+            input_args += ["-bsf:V:0", STRIP_H264_SEI_BSF]
+        output_args = ["-an", "-sn", "-dn", "-q:v", str(config.thumbnail_quality), "-vf", effective_vf]
+        if seek_times is not None:
+            # The file's own fps filter for thumbnail 0 (see ``_seek_fps_filter``).
+            first_output_args = [
+                *output_args[:-1],
+                _assemble_vf(effective_gpu, hw_decode_active, effective_kind),
+            ]
+            init_device, per_input = _one_device_for_every_input(input_args)
+            # The file's own timestamps (from 0, as a full decode sees them), so the fps filter's marks fall where they
+            # do in a full decode.
+            args += [*init_device, "-copyts", "-start_at_zero"]
+            for seek_time in seek_times:
+                args += [*per_input, "-ss", f"{max(0.0, seek_time - SEEK_LOOKBACK_S):.3f}", "-i", video_file]
+            for index in range(len(seek_times)):
+                args += [
+                    "-map",
+                    f"{index}:V:0",
+                    "-frames:v",
+                    "1",
+                    *(first_output_args if seek_times[index] <= 0 else output_args),
+                    "-start_number",
+                    str(seek_first_number + index),
+                    f"{output_folder}/img-%06d.jpg",
+                ]
+        else:
+            args += input_args
+            # Chapter grabs reuse the managed process lifecycle but seek directly
+            # and stop after one frame rather than decoding an interval sequence.
+            if chapter_start_ms is not None:
+                args += ["-ss", f"{chapter_start_ms / 1000:.3f}"]
+            args += ["-i", video_file, *output_args]
+            if chapter_start_ms is not None:
+                args += ["-map", "0:V:0", "-frames:v", "1", "-threads:v", str(max(1, effective_ffmpeg_threads))]
+            args += [chapter_output or f"{output_folder}/img-%06d.jpg"]
         if last_command is not None:
             last_command[:] = args
 
         start_local = time.time()
         hw_label = "GPU" if gpu else "CPU"
-        logger.info("Encoding thumbnails for {} ({})", video_file, hw_label)
+        # A seek run is one batch of many: the file's first batch says it.
+        if seek_times is None or seek_first_number == 1:
+            logger.info("Encoding thumbnails for {} ({})", video_file, hw_label)
         # Full argv at DEBUG only — at INFO with 4-tier retries on a 50K-item
         # library this would be 200K+ lines. Also: the -i path may include
         # vendor-side credentials in some users' setups; keep it off the
@@ -575,7 +665,7 @@ def create_ffmpeg_runner(
             )
 
             # Signal that FFmpeg process has started
-            if progress_callback:
+            if progress_callback and report_progress:
                 progress_callback(0, 0, 0, "0.0x", media_file=video_file)
 
             # Track progress
@@ -666,7 +756,7 @@ def create_ffmpeg_runner(
                 nonlocal speed_local
                 if speed_value and speed_value != "0.0x":
                     speed_local = speed_value
-                if progress_callback:
+                if progress_callback and report_progress:
                     progress_callback(
                         progress_percent,
                         current_duration,
@@ -1063,6 +1153,10 @@ def create_ffmpeg_runner(
         )
         if side_data_twice:
             read_without_sei = True
+            if seek_times is not None:
+                # The earlier batches' thumbnails are in the folder, so this run doesn't redo itself: the caller falls
+                # back to a full decode through this same runner, which then reads the file without the SEI.
+                return returncode, seconds_local, speed_local, ffmpeg_output_lines
             if chapter_output is None:
                 _clean_output_images(output_folder)
             return _run_ffmpeg(

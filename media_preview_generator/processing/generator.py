@@ -38,6 +38,7 @@ import os
 import re
 import shutil
 import signal
+import statistics
 import struct
 import subprocess
 import sys
@@ -47,7 +48,7 @@ import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator, Sequence
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Literal, NamedTuple, Protocol
 
 from loguru import logger
 
@@ -66,6 +67,7 @@ from .ffmpeg_runner import (
     GPU_CANT_DECODE_LINE,
     GPU_CANT_DECODE_VERDICT,
     SAYS_NOTHING_RE,
+    SEEK_LOOKBACK_S,
     STALL_WATCHDOG_LINE,
     STOPPED_BY_CHECK_LINE,
 )
@@ -144,6 +146,20 @@ KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 # the #283 symptom this change exists to remove).
 KEYFRAME_PROBE_MIN_SPACING_FACTOR = 2.5
 
+# Keyframes a little too far apart for the keyframe-only pass (gap_limit < gap <= this many intervals) are extracted by
+# seeking to each thumbnail: FFmpeg jumps to the keyframe before the thumbnail's time and decodes forward to it. Each
+# thumbnail costs about half a keyframe gap of decoding, so the share of frames decoded is ~gap / (2 * interval): 0.65
+# for 13 s keyframes at a 10 s interval, and close to a full decode at this cap, where the per-run overhead tips it.
+# Above the cap the file is decoded in full.
+KEYFRAME_SEEK_MAX_GAP_FACTOR = 2.0
+
+# Thumbnails per seek run. Every thumbnail is its own FFmpeg input, all open at once: each has its own decoder and
+# frame pool (on one shared GPU device) and its own reader on the video, so a run of N reads N places of the file at
+# the same time, times the workers running. 4 keeps that to a load a NAS or spinning disk serves without thrashing,
+# while FFmpeg's start-up (process, device init, opening the file), a fraction of a second, stays small next to the 4
+# half keyframe gaps of decoding it is spread over.
+KEYFRAME_SEEK_BATCH_SIZE = 4
+
 # When the probe gave no verdict, the quick pass is watched: once its first this-many thumbnails are written they are
 # checked for repeats, and a duplicate-heavy start stops the pass for a full decode instead of finishing a pass whose
 # output would be thrown away. A file whose keyframes are too sparse repeats about every other thumbnail.
@@ -155,6 +171,12 @@ KEYFRAME_EARLY_CHECK_MIN_S = 120
 # opening is where a black or logo intro sits: 2 or 3 repeats in 20 come from that, not from sparse keyframes, which
 # repeat about half. The whole-run check, which keeps KEYFRAME_DUPLICATE_TOLERANCE, still catches anything milder.
 KEYFRAME_EARLY_DUPLICATE_TOLERANCE = 0.25
+
+# How ``generate_images`` extracts frames: the keyframe-only pass, every frame, or seeking to each thumbnail.
+ExtractionMode = Literal["full", "keyframe", "seek"]
+
+# FFmpeg's lines when a seek landed past the video's last frame: the output got no frame to encode.
+_NO_FRAME_AT_SEEK_PHRASES = ("No filtered frames for output stream", "received no packets")
 
 
 class ProcessingResult(Enum):
@@ -1554,6 +1576,210 @@ def _expected_frame_count(media_info, interval: float) -> float | None:
     return duration_s / interval
 
 
+def _seek_thumbnail_times(duration_s: float, interval: float) -> list[float]:
+    """The times of the thumbnails ``build_fps_filter`` picks, for seek mode to seek to.
+
+    The fps filter (``round=up``, ``start_time=0``) writes thumbnail *k*, the last frame at or before ``k * interval``,
+    for every mark before the end of the video (its last frame's time plus that frame's duration): a runtime of 25 s at
+    10 s gives 0, 10 and 20; 30 s gives the same three; 30.03 s (29.97 fps, last frame at 29.997 s) adds 30, which
+    shows that last frame. So the count is the runtime over the interval, rounded up. A stated runtime past the end of
+    the video can add a mark with no frame; seek mode drops that one (see ``generate_images``).
+
+    Args:
+        duration_s: The video's runtime in seconds.
+        interval: Seconds between thumbnails.
+
+    Returns:
+        The thumbnail times in seconds, at least one.
+    """
+    # The small margin keeps a runtime that is a whole number of intervals (30.000 s at 10 s) from rounding up through
+    # float error.
+    count = max(1, math.ceil(duration_s / interval - 1e-9))
+    return [k * interval for k in range(count)]
+
+
+# MediaInfo's container names for MPEG transport streams (.ts, and Blu-ray's .m2ts as BDAV), whatever the extension.
+# FFmpeg's input -ss in one lands on the keyframe after the time, not before, so seek mode would shift thumbnails.
+_TRANSPORT_STREAM_FORMATS = frozenset({"MPEG-TS", "BDAV"})
+
+# Seek mode's frame-rate check reads this many seconds of packets at the start and at a few points through the file.
+SEEK_RATE_SAMPLE_S = 3
+SEEK_RATE_SAMPLE_POINTS = (0.2, 0.4, 0.6, 0.8)
+# Two frames this far apart or more are in different sample windows, not a gap in the video.
+_SEEK_SAMPLE_BOUNDARY_S = 2.0
+# A frame gap this far off the usual one (as a share of it) means the frame rate varies. Matroska stores times in
+# milliseconds, so 23.976 fps reads as 41 and 42 ms gaps, well inside it.
+_SEEK_RATE_TOLERANCE = 0.25
+
+
+def _is_transport_stream(media_info) -> bool:
+    """Whether MediaInfo reads the file as an MPEG transport stream (``_TRANSPORT_STREAM_FORMATS``)."""
+    tracks = getattr(media_info, "general_tracks", None) or []
+    return bool(tracks) and getattr(tracks[0], "format", None) in _TRANSPORT_STREAM_FORMATS
+
+
+def _seek_inexact_reason(video_file: str, media_info, interval: float) -> str | None:
+    """Why seek mode wouldn't pick the frames a full decode picks for this file, or None when it would.
+
+    Seek mode starts each input ``SEEK_LOOKBACK_S`` before its thumbnail and lets the fps filter pick from there,
+    which matches a full decode on a steady frame rate of 2 fps or more (a frame at least every ``SEEK_LOOKBACK_S``). A
+    variable or slower one is left to the full decode, as is video whose first frame comes more than one interval
+    after the file's start (the full decode fills those marks with copies of it), or late enough that the full
+    decode's marks, which run to the video's end, include one more than the runtime alone gives
+    (``_seek_thumbnail_times``). ffprobe reads the packet times of a few short windows, nothing is decoded.
+
+    Args:
+        video_file: Path to the media file.
+        media_info: The file's parsed MediaInfo.
+        interval: Seconds between thumbnails.
+
+    Returns:
+        The reason, for the log, or None.
+    """
+    tracks = getattr(media_info, "video_tracks", None) or []
+    if tracks and getattr(tracks[0], "frame_rate_mode", None) == "VFR":
+        return "its frame rate varies"
+    duration_s = _video_duration_seconds(media_info) or 0.0
+    starts = [0.0, *(duration_s * point for point in SEEK_RATE_SAMPLE_POINTS)]
+    read_intervals = ",".join(f"{start:.0f}%+{SEEK_RATE_SAMPLE_S}" for start in starts)
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-read_intervals",
+        read_intervals,
+        "-show_entries",
+        "packet=pts_time:format=start_time",
+        "-of",
+        "json",
+        video_file,
+    ]
+    unreadable = "ffprobe couldn't read its frame times"
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=END_PROBE_TIMEOUT_S, check=False)
+        data = json.loads(proc.stdout or "{}") if proc.returncode == 0 else None
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return unreadable
+    if not isinstance(data, dict):
+        return unreadable
+    times: list[float] = []
+    for packet in data.get("packets") or []:
+        try:
+            times.append(float(packet["pts_time"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    times = sorted(set(times))
+    if len(times) < 2:
+        return unreadable
+    try:
+        start_s = float((data.get("format") or {}).get("start_time") or 0)
+    except (TypeError, ValueError):
+        start_s = 0.0
+    video_start_s = times[0] - start_s
+    if video_start_s > interval:
+        return f"its video starts {video_start_s:.1f}s in"
+    if duration_s > 0 and len(_seek_thumbnail_times(duration_s + max(0.0, video_start_s), interval)) != len(
+        _seek_thumbnail_times(duration_s, interval)
+    ):
+        return f"its video starts {video_start_s:.1f}s in, which adds a thumbnail at its end"
+    gaps = [b - a for a, b in itertools.pairwise(times) if b - a < _SEEK_SAMPLE_BOUNDARY_S]
+    if not gaps or statistics.median(gaps) > SEEK_LOOKBACK_S:
+        return "its frame rate is under 2 fps"
+    usual = statistics.median(gaps)
+    if any(abs(gap - usual) > usual * _SEEK_RATE_TOLERANCE for gap in gaps):
+        return "its frame rate varies"
+    return None
+
+
+def _seek_possible(media_info, path_kind: str, *, keyframe_pass: bool) -> bool:
+    """Whether seek mode can run on the file at all, before any probe.
+
+    Seek mode reruns the plain chain once per thumbnail, so it needs the runtime and a chain that holds no state from
+    frame to frame: not the tone-mapped HDR chain, and not Dolby Vision profile 5 (``keyframe_pass`` False). Nor an
+    MPEG transport stream, where input -ss lands after the time (``_TRANSPORT_STREAM_FORMATS``).
+    """
+    return (
+        keyframe_pass
+        and path_kind == "sdr"
+        and _video_duration_seconds(media_info) is not None
+        and not _is_transport_stream(media_info)
+    )
+
+
+class ModeChoice(NamedTuple):
+    """How ``choose_extraction_mode`` would extract a file, and what it measured."""
+
+    mode: ExtractionMode
+    # The keyframe probe's largest gap; None when it gave no verdict (the keyframe pass runs and is watched).
+    max_gap: float | None
+    # The largest gap the keyframe pass accepts.
+    gap_limit: float
+    # Why seek mode was ruled out for a gap in its range (``_seek_inexact_reason``).
+    seek_inexact: str | None = None
+
+
+def choose_extraction_mode(
+    video_file: str, media_info, interval: float, *, keyframe_pass: bool, path_kind: str
+) -> ModeChoice:
+    """Pick the extraction mode ``generate_images`` runs first, probing the file's keyframes.
+
+    The keyframe pass when the largest keyframe gap is within ``interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)`` or the
+    probe gives no verdict; seek mode for a gap up to ``KEYFRAME_SEEK_MAX_GAP_FACTOR`` intervals on a file seeking
+    matches (``_seek_possible``, ``_seek_inexact_reason``); a full decode otherwise.
+
+    Issue #256: the comparison is not a strict ``> interval``. Keyframe spacing is rarely an exact multiple of the
+    interval, so a file with 10.4 s keyframes at a 10 s interval would otherwise slow-decode in full to avoid ~4%
+    duplicate frames. The limit is where the duplicate fraction ``(1 - interval / gap)`` reaches the tolerance, the
+    post-extract duplicate check's threshold.
+
+    Issue #238: with keyframes further apart than the interval, ``-skip_frame:v nokey`` leaves the fps filter no fresh
+    frame for some marks, so it repeats the last keyframe. The probe samples windows across the runtime (discussion
+    #283); a sparse stretch between two windows lands in the post-extract duplicate check, so a miss costs one wasted
+    keyframe pass, never a wrong preview.
+
+    Args:
+        video_file: Path to the media file.
+        media_info: The file's parsed MediaInfo.
+        interval: Seconds between thumbnails.
+        keyframe_pass: Whether the file's chain allows the keyframe pass at all (not Dolby Vision profile 5).
+        path_kind: The filter chain the file takes (``sdr`` for the plain chain).
+
+    Returns:
+        The mode and the probe's measurements.
+    """
+    gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+    if not keyframe_pass:
+        return ModeChoice("full", None, gap_limit)
+    max_gap = _probe_max_keyframe_gap(video_file, duration_s=_video_duration_seconds(media_info), gap_limit=gap_limit)
+    if max_gap is None or max_gap <= gap_limit:
+        return ModeChoice("keyframe", max_gap, gap_limit)
+    if max_gap <= interval * KEYFRAME_SEEK_MAX_GAP_FACTOR and _seek_possible(
+        media_info, path_kind, keyframe_pass=keyframe_pass
+    ):
+        inexact = _seek_inexact_reason(video_file, media_info, interval)
+        return ModeChoice("seek" if inexact is None else "full", max_gap, gap_limit, inexact)
+    return ModeChoice("full", max_gap, gap_limit)
+
+
+# The line ``generate_images`` adds to a seek run's stderr when it exited 0 without writing all its thumbnails.
+SEEK_SHORT_LINE = "[media_preview_generator] A seek run exited 0 but came up short"
+
+
+def _missing_seek_thumbnails(output_folder: str, first_number: int, count: int) -> int:
+    """How many of ``img-<first_number>`` to ``img-<first_number + count - 1>`` a seek run left unwritten."""
+    names = (
+        os.path.join(output_folder, f"img-{number:06d}.jpg") for number in range(first_number, first_number + count)
+    )
+    return sum(1 for name in names if not os.path.isfile(name))
+
+
+def _no_frame_at_seek(stderr_lines: list[str]) -> bool:
+    """Whether a seek run failed only because a seek landed past the video's last frame."""
+    return any(phrase in line for line in stderr_lines for phrase in _NO_FRAME_AT_SEEK_PHRASES)
+
+
 def _fast_pass_came_up_short(written: int, expected_frames: float | None) -> bool:
     """Whether a keyframe-only pass that exited 0 wrote too few thumbnails to publish (issue #445).
 
@@ -2161,6 +2387,7 @@ def generate_images(
     cancel_check=None,
     pause_check=None,
     slow_path_callback: Callable[[], None] | None = None,
+    extraction_mode: ExtractionMode | None = None,
 ) -> tuple[bool, int, bool, float, str, str | None]:
     """Generate thumbnail images from ``video_file`` using FFmpeg.
 
@@ -2182,6 +2409,8 @@ def generate_images(
             interval, so it is fully decoded (decided up front, or after the fast pass produced duplicate thumbnails).
             Called only when the file ends up decoded in full: a file whose keyframe spacing couldn't be measured is
             reported only once its keyframe-only pass shows duplicates.
+        extraction_mode: Run only this mode (``full``, ``keyframe`` or ``seek``), with no keyframe probe and no
+            rerun after it; for benchmarks. ``None`` picks the mode from the probe.
 
     Returns:
         Tuple of ``(success, image_count, hw_used, seconds, speed, error_summary)``.
@@ -2191,6 +2420,7 @@ def generate_images(
         CancellationError: The job was cancelled.
         WorkingFolderError: FFmpeg couldn't write the thumbnails to ``output_folder`` (full, over its quota,
             read-only, or not writable by this user); none of them are kept.
+        ValueError: ``extraction_mode`` asks for seek mode on a file it can't take.
     """
     media_info = read_media_info(video_file)
     if gpu == "NVIDIA" and is_greyscale_h264(media_info):
@@ -2493,66 +2723,60 @@ def generate_images(
     # first and falls back via the retry below if the decoder rejects it.
     use_skip_initial = not (use_libplacebo or dv5_software_fallback)
 
-    # Issue #238 — pre-flight keyframe probe.
-    #
-    # ``-skip_frame:v nokey`` tells the decoder to drop every non-keyframe
-    # packet, so the fps filter only sees frames at keyframe positions.
-    # When the gap between consecutive keyframes is larger than the user's
-    # thumbnail interval, the fps filter has no fresh input frame for some
-    # output slots and emits the previous keyframe again — producing runs
-    # of byte-identical thumbnails (the BIF then claims interval=2 s but
-    # the content only changes every 4–10 s).
-    #
-    # The probe samples keyframe spacing at windows spread across the runtime
-    # (discussion #283 — it used to scan the whole file, which cost a full
-    # extra read of every file and timed out on large ones).  When the max
-    # gap exceeds the interval (plus a small tolerance, see below) we disable
-    # the fast path up front, and log a user-friendly INFO line explaining
-    # what happened in plain language (no jargon, no FFmpeg flags).
-    #
-    # Sampling trades a little coverage for a lot of I/O: a sparse stretch
-    # between two windows can slip through.  That residual lands in the
-    # post-extract duplicate check below, which re-runs the file without
-    # ``-skip_frame`` — so a miss costs one wasted fast pass, never a wrong BIF.
-    #
-    # Issue #256 — the comparison is not a strict ``> interval``. Keyframe
-    # spacing is rarely an exact multiple of the interval, so a file with
-    # 10.4 s keyframes at a 10 s interval would otherwise slow-decode in full
-    # to avoid ~4% duplicate frames. We allow the gap to run up to
-    # ``interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)`` — the point at which
-    # the duplicate fraction ``(1 - interval / gap)`` reaches the tolerance —
-    # matching the post-extract duplicate check's threshold.
-    #
-    # A probe with no verdict keeps the fast path: the pass is watched (``_first_thumbnails_repeat``) and the
-    # post-extract duplicate check decides, so an unreadable layout costs one fast pass at most.
+    # Which mode runs first: ``choose_extraction_mode``.
+    duration_s = _video_duration_seconds(media_info)
+    seek_mode = False
     probe_inconclusive = False
-    if use_skip_initial:
+    if extraction_mode is not None:
+        if extraction_mode == "seek" and not _seek_possible(media_info, path_kind, keyframe_pass=use_skip_initial):
+            raise ValueError(
+                f"Can't extract {video_file} in seek mode: it needs the plain SDR chain, a known runtime and a "
+                "container other than an MPEG transport stream"
+            )
+        seek_mode = extraction_mode == "seek"
+        use_skip_initial = use_skip_initial and extraction_mode == "keyframe"
+    elif use_skip_initial:
         # No upfront cancel-check before the probe: ffprobe has its own
         # 120-second timeout and the existing cancel-checks inside the
         # FFmpeg invocations downstream already cover "user cancelled
         # mid-job".  Adding one here would bypass the FFmpeg-terminate
         # path that callers (and tests) rely on.
         interval = config.plex_bif_frame_interval
-        gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
-        max_gap = _probe_max_keyframe_gap(
-            video_file,
-            duration_s=_video_duration_seconds(media_info),
-            gap_limit=gap_limit,
-        )
-        if max_gap is None:
+        choice = choose_extraction_mode(video_file, media_info, interval, keyframe_pass=True, path_kind=path_kind)
+        name = os.path.basename(video_file)
+        if choice.max_gap is None:
+            # The post-extract duplicate check below decides: a file with sparse keyframes gets duplicate thumbnails
+            # from the quick pass and is decoded in full then, so an unreadable layout costs one quick pass at most.
             probe_inconclusive = True
             logger.info(
                 "Couldn't measure how far apart the snapshot frames of '{}' are. Trying the quick pass and checking "
                 "its thumbnails for repeats.",
-                os.path.basename(video_file),
+                name,
             )
-        elif max_gap > gap_limit:
+        elif choice.mode == "seek":
+            logger.info(
+                "'{}' stores a fresh snapshot frame every ~{:.1f}s, while thumbnails are set to every {}s. "
+                "Seeking to each thumbnail so each one is unique.",
+                name,
+                choice.max_gap,
+                interval,
+            )
+            use_skip_initial = False
+            seek_mode = True
+        elif choice.mode == "full":
+            if choice.seek_inexact is not None:
+                logger.info(
+                    "Not seeking to each thumbnail of '{}': {}, so seeking wouldn't land on the frames a full decode "
+                    "picks.",
+                    name,
+                    choice.seek_inexact,
+                )
             logger.info(
                 "Slow path for '{}': this video stores a fresh snapshot frame every ~{:.1f}s, "
                 "while thumbnails are set to every {}s. Decoding every frame so each thumbnail is "
                 "unique (slower).",
-                os.path.basename(video_file),
-                max_gap,
+                name,
+                choice.max_gap,
                 interval,
             )
             use_skip_initial = False
@@ -2561,9 +2785,9 @@ def generate_images(
             logger.debug(
                 "keyframe-probe: file='{}' max_gap={:.2f}s interval={}s gap_limit={:.2f}s → keep -skip_frame nokey",
                 video_file,
-                max_gap,
+                choice.max_gap,
                 interval,
-                gap_limit,
+                choice.gap_limit,
             )
 
     # Ensure output folder exists and holds no frames from an earlier run.
@@ -2657,6 +2881,58 @@ def generate_images(
         partial_discarded = True
         return 0
 
+    def _extract_by_seeking() -> tuple[int, float, str, list[str]]:
+        """Write each thumbnail by seeking to its time, in runs of ``KEYFRAME_SEEK_BATCH_SIZE``.
+
+        The last thumbnail gets a run of its own: when the stated runtime ends past the end of the video, its seek
+        finds no frame and FFmpeg fails the whole run. The fps filter writes no thumbnail there either, so that one is
+        dropped and the rest kept.
+
+        Returns:
+            The ``(returncode, seconds, speed, stderr_lines)`` of the extraction: the failing run's code and stderr
+            when one fails, the time summed over the runs.
+        """
+        assert duration_s is not None
+        times = _seek_thumbnail_times(duration_s, config.plex_bif_frame_interval)
+        starts = [*range(0, len(times) - 1, KEYFRAME_SEEK_BATCH_SIZE), len(times) - 1]
+        ends = [*starts[1:], len(times)]
+        if progress_callback:
+            progress_callback(0, 0, duration_s, "0.0x", media_file=video_file)
+        total_seconds = 0.0
+        run_stderr: list[str] = []
+        for start, end in zip(starts, ends, strict=True):
+            if cancel_check and cancel_check():
+                raise CancellationError(f"Processing cancelled for {video_file}")
+            # Progress over the whole file comes from here: each run's own FFmpeg progress covers one batch.
+            run_rc, run_seconds, _speed, run_stderr = _run_ffmpeg(
+                use_skip=False, seek_times=times[start:end], seek_first_number=start + 1, report_progress=False
+            )
+            total_seconds += run_seconds
+            if run_rc == 0:
+                missing = _missing_seek_thumbnails(output_folder, start + 1, end - start)
+                if missing:
+                    # A hole in the numbering would shift every later thumbnail one interval early.
+                    run_rc = 1
+                    run_stderr = [*run_stderr, f"{SEEK_SHORT_LINE}: {missing} of {end - start} thumbnails missing"]
+            if run_rc != 0:
+                if start > 0 and end == len(times) and _no_frame_at_seek(run_stderr):
+                    logger.debug(
+                        "seek mode: no frame at {:.3f}s in {} (its stated runtime is {:.3f}s), so it has {} thumbnails",
+                        times[start],
+                        video_file,
+                        duration_s,
+                        start,
+                    )
+                    break
+                return run_rc, round(total_seconds, 1), "0.0x", run_stderr
+            if progress_callback:
+                done_s = min(duration_s, times[end - 1])
+                progress_callback(round(100 * end / len(times)), done_s, duration_s, "0.0x", media_file=video_file)
+        speed = f"{duration_s / total_seconds:.0f}x" if total_seconds > 0 else "0.0x"
+        if progress_callback:
+            progress_callback(100, duration_s, duration_s, speed, media_file=video_file)
+        return 0, round(total_seconds, 1), speed, run_stderr
+
     def _decode_in_full(*, report_slow_path: bool = True) -> tuple[int, float, str, list[str]]:
         """Throw away the last run's thumbnails and decode every frame instead."""
         _clean_output_images(output_folder)
@@ -2664,40 +2940,58 @@ def generate_images(
             _report_slow_path()
         return _run_ffmpeg(use_skip=False, init_vulkan=use_libplacebo)
 
-    early_check_done = False
-    early_count = _early_check_thumbnails(config.plex_bif_frame_interval)
-
-    def _quick_pass_repeats_early() -> bool:
-        nonlocal early_check_done
-        if early_check_done:
-            return False
-        verdict = _first_thumbnails_repeat(output_folder, early_count)
-        early_check_done = verdict is not None
-        return bool(verdict)
-
-    # First attempt. Only a quick pass the probe couldn't vouch for is watched; a measured gap leaves the rare miss to
-    # the whole-run check below.
-    watch = use_skip_initial and probe_inconclusive
-    rc, seconds, speed, stderr_lines = _run_ffmpeg(
-        use_skip_initial,
-        init_vulkan=use_libplacebo,
-        stop_check=_quick_pass_repeats_early if watch else None,
-    )
-    if STOPPED_BY_CHECK_LINE in stderr_lines:
-        logger.info(
-            "Stopped the quick pass of '{}' after its first {} thumbnails: they repeat, so its snapshot frames are "
-            "too far apart for the thumbnail interval. Decoding every frame instead (slower).",
-            os.path.basename(video_file),
-            early_count,
+    # First attempt
+    discarded_stderr: list[str] = []
+    if seek_mode:
+        rc, seconds, speed, stderr_lines = _extract_by_seeking()
+        # A GPU without the decoder fails a full decode the same way: the CPU hand-off below takes the file instead.
+        gpu_cant_decode = GPU_CANT_DECODE_LINE in stderr_lines or _gpu_lacks_the_decoder(
+            rc, stderr_lines, hwaccel_in(last_command), stderr_lines
         )
-        # The quick pass is over: the retries below that follow a quick pass don't apply to the full decode.
-        use_skip_initial = False
-        # Its stderr stays with the full decode's, for the CPU hand-off's diagnosis.
-        quick_stderr = stderr_lines
-        rc, seconds, speed, stderr_lines = _decode_in_full()
-        stderr_lines_all: list[str] = [*quick_stderr, *(stderr_lines or [])]
+        if rc != 0 and gpu_cant_decode:
+            # Earlier batches' thumbnails would keep the file from the hand-off, which takes only a run with none.
+            _clean_output_images(output_folder)
+        elif rc != 0 and extraction_mode is None and not _was_interrupted(rc, stderr_lines):
+            logger.warning(
+                "Seeking to each thumbnail of '{}' failed (exit code {}). Decoding every frame instead (slower).",
+                os.path.basename(video_file),
+                rc,
+            )
+            discarded_stderr = stderr_lines
+            rc, seconds, speed, stderr_lines = _decode_in_full()
     else:
-        stderr_lines_all = list(stderr_lines or [])
+        early_check_done = False
+        early_count = _early_check_thumbnails(config.plex_bif_frame_interval)
+
+        def _quick_pass_repeats_early() -> bool:
+            nonlocal early_check_done
+            if early_check_done:
+                return False
+            verdict = _first_thumbnails_repeat(output_folder, early_count)
+            early_check_done = verdict is not None
+            return bool(verdict)
+
+        # Only a quick pass the probe couldn't vouch for is watched; a measured gap leaves the rare miss to the
+        # whole-run check below.
+        watch = use_skip_initial and probe_inconclusive
+        rc, seconds, speed, stderr_lines = _run_ffmpeg(
+            use_skip_initial,
+            init_vulkan=use_libplacebo,
+            stop_check=_quick_pass_repeats_early if watch else None,
+        )
+        if STOPPED_BY_CHECK_LINE in stderr_lines:
+            logger.info(
+                "Stopped the quick pass of '{}' after its first {} thumbnails: they repeat, so its snapshot frames are "
+                "too far apart for the thumbnail interval. Decoding every frame instead (slower).",
+                os.path.basename(video_file),
+                early_count,
+            )
+            # The quick pass is over: the retries below that follow a quick pass don't apply to the full decode.
+            use_skip_initial = False
+            discarded_stderr = stderr_lines
+            rc, seconds, speed, stderr_lines = _decode_in_full()
+    # A run thrown away for the full decode keeps its stderr with the full decode's, for the CPU hand-off's diagnosis.
+    stderr_lines_all: list[str] = [*discarded_stderr, *(stderr_lines or [])]
 
     # Retry once without skip_frame only if FFmpeg returned non-zero and we tried with skip
     # (If we didn't use skip initially, retrying without skip would just repeat the same command)
@@ -2715,7 +3009,7 @@ def generate_images(
     )
     # Nor after the stall watchdog: the mount is stuck and a rerun would wait out another full timeout.
     stalled = STALL_WATCHDOG_LINE in stderr_lines
-    if rc != 0 and use_skip_initial and not cant_decode and not stalled:
+    if rc != 0 and use_skip_initial and not cant_decode and not stalled and extraction_mode is None:
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_retry = True
@@ -2743,7 +3037,7 @@ def generate_images(
     # Issue #445 — and when it wrote far fewer thumbnails than the runtime asks for. An H.264 encode with intra refresh
     # (or any stream whose flagged keyframes are P-frames carrying a recovery point) passes the probe, yet a
     # keyframe-only decode can't rebuild those frames, so the fast pass exits 0 with one thumbnail for a whole film.
-    if rc == 0 and use_skip_initial and not did_retry:
+    if rc == 0 and use_skip_initial and not did_retry and extraction_mode is None:
         written = len(glob.glob(os.path.join(glob.escape(output_folder), "img*.jpg")))
         came_up_short = _fast_pass_came_up_short(written, expected_frames)
         if came_up_short or _has_duplicate_thumbnails(output_folder):
