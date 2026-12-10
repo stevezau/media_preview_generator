@@ -1,6 +1,6 @@
 """The pull request review gate behind .github/workflows/ai-review.yml.
 
-Six steps. The workflow runs the copy from the pull request's base commit, as
+Nine steps. The workflow runs the copy from the pull request's base commit, as
 `python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" <step> ...` with the pull request head checked out in the
 current directory (`pr/`),
 so the gate's code, agent prompts and path rules never come from the pull request being judged:
@@ -18,6 +18,17 @@ so the gate's code, agent prompts and path rules never come from the pull reques
 - `aggregate`: reads every reviewer's result and passes or fails the required check. It fails closed: a missing,
   broken or invalid result is a failure, never a pass.
 - `newest-comment`: prints the path of the comment file from the highest run attempt.
+
+Three more steps serve .github/workflows/ai-review-fork.yml, which runs when the owner comments `@claude review` on a
+fork pull request (a fork's own pull_request run gets no secrets, so it can only wait):
+
+- `pin`: reads the pull request once and decides whether to proceed; prints the head and base commits to review. The
+  workflow reviews those commits only, never a branch name that the fork can move.
+- `fork-select`: like `select`, but reads no event: it never overrides and has no release shortcut. A fork that
+  changes a gate file gets no reviewer at all (mode `fork-gate`), so no token meets a stranger's gate text.
+- `check-head`: fails when the pull request's head, base branch or state changed since `pin`.
+
+`aggregate --fork` also puts the reviewed commit first and fails closed on the override mode.
 
 Standard library only.
 """
@@ -40,6 +51,10 @@ OVERRIDE_LABEL = "ai-review-override"
 # A release pull request merges dev into one of these. Only that one gets the architecture review alone.
 RELEASE_BASES = {"main", "master"}
 RELEASE_HEAD = "dev"
+# `@claude review` as claude.yml reads it: optional comma or colon, optional "please", then the word alone.
+REVIEW_COMMENT = re.compile(r"@claude[,:]?\s+(?:please\s+)?review(?:[^A-Za-z0-9_]|$)", re.IGNORECASE | re.ASCII)
+GIT_SHA = r"[0-9a-f]{40}"
+BRANCH_NAME = r"[A-Za-z0-9._/-]+"
 # Changing any of these changes the gate or what the agents are told, so the owner reads the change and overrides.
 # Lowercase: is_gate_file lowercases the path, so a case-insensitive clone can't slip `.Claude/` past it.
 GATE_FILES = {
@@ -236,10 +251,96 @@ def select(args: argparse.Namespace) -> int:
     else:
         mode = "review"
     # A release pull request carries changes that already passed this gate on dev, so it is exempt.
-    gate_files = [] if release else [path for path, _, _ in changes if is_gate_file(path)]
+    gate_files = [] if release else gate_files_in(changes)
     print(f"reviewers={json.dumps(reviewers)}")
     print(f"mode={mode}")
     print(f"gate_files={json.dumps(gate_files)}")
+    return 0
+
+
+def read_pull_request(path: str) -> dict | None:
+    """The pull request JSON `gh api repos/R/pulls/N` wrote, or None when it isn't a readable object."""
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def pin_reason(pull: dict | None, repo: str, body: str) -> tuple[str, dict[str, str]]:
+    """Why this fork pull request is not reviewed ("ok" when it is), and the pinned values then.
+
+    Every answer is a fixed phrase or a value that passed a strict pattern, so nothing a fork controls reaches a
+    workflow output as free text."""
+    if pull is None:
+        return "the pull request could not be read", {}
+    head, base = pull.get("head"), pull.get("base")
+    if not isinstance(head, dict) or not isinstance(base, dict):
+        return "the pull request could not be read", {}
+    head_repo = head.get("repo")
+    if not isinstance(head_repo, dict):
+        return "the fork repository is gone", {}
+    if str(head_repo.get("full_name", "")).casefold() == repo.casefold():
+        return "not a fork", {}
+    if pull.get("draft") is not False:
+        return "draft", {}
+    if pull.get("state") != "open":
+        return "not open", {}
+    number, head_sha, base_sha, base_ref = pull.get("number"), head.get("sha"), base.get("sha"), base.get("ref")
+    if type(number) is not int or number < 1:
+        return "bad pull request number", {}
+    if not isinstance(head_sha, str) or not re.fullmatch(GIT_SHA, head_sha):
+        return "bad head commit", {}
+    if not isinstance(base_sha, str) or not re.fullmatch(GIT_SHA, base_sha):
+        return "bad base commit", {}
+    if not isinstance(base_ref, str) or not re.fullmatch(BRANCH_NAME, base_ref):
+        return "bad base branch", {}
+    if not REVIEW_COMMENT.search(body):
+        return "the comment is not a review request", {}
+    pinned = {"head_sha": head_sha, "base_sha": base_sha, "base_ref": base_ref, "number": str(number)}
+    return "ok", pinned
+
+
+def pin(args: argparse.Namespace) -> int:
+    """Print `proceed`, `reason` and, when proceeding, the commits and base branch every later job reviews."""
+    reason, pinned = pin_reason(read_pull_request(args.pr_json), args.repo, args.body)
+    print(f"proceed={'true' if reason == 'ok' else 'false'}")
+    print(f"reason={reason}")
+    for key, value in pinned.items():
+        print(f"{key}={value}")
+    return 0
+
+
+def gate_files_in(changes: list[tuple[str, int, int]]) -> list[str]:
+    return [path for path, _, _ in changes if is_gate_file(path)]
+
+
+def fork_select(args: argparse.Namespace) -> int:
+    """Reviewers for a fork pull request. No event is read, so there is no override and no release shortcut."""
+    changes = changed_files(args.base, args.head)
+    gate_files = gate_files_in(changes)
+    print(f"reviewers={json.dumps(review_paths().reviewers_for(changes))}")
+    print(f"mode={'fork-gate' if gate_files else 'review'}")
+    print(f"gate_files={json.dumps(gate_files)}")
+    return 0
+
+
+def check_head(args: argparse.Namespace) -> int:
+    """Fail when the pull request is no longer open, on the same head commit and the same base branch."""
+    pull = read_pull_request(args.pr_json)
+    head = (pull or {}).get("head")
+    base = (pull or {}).get("base")
+    now = head.get("sha") if isinstance(head, dict) else None
+    ref = base.get("ref") if isinstance(base, dict) else None
+    if pull is None or pull.get("state") != "open":
+        print("the pull request is closed or unreadable: comment again once it is open")
+        return 1
+    if now != args.head:
+        print(f"the fork pushed {esc(now, 40)} after {esc(args.head, 40)}: comment again")
+        return 1
+    if ref != args.base_ref:
+        print(f"the base branch changed from {esc(args.base_ref, 100)} to {esc(ref, 100)}: comment again")
+        return 1
     return 0
 
 
@@ -529,16 +630,33 @@ def aggregate(args: argparse.Namespace) -> int:
         failures.append(f"The select job did not succeed ({esc(args.select_result)}), so the check fails.")
     elif reviewers is None or gate_files is None:
         failures.append("The reviewer list or the gate file list is not valid JSON, so the check fails.")
+    elif args.fork and args.mode == "override":
+        failures.append(
+            "A fork review run can't be overridden, so the check fails. The owner adds the label on a new run."
+        )
     elif args.mode == "override":
         short = args.head[:7] if re.fullmatch(r"[0-9a-f]{7,40}", args.head) else "?"
         message = f"ai-review overridden by the owner at commit {short}"
         print(f"::notice::{message}")
         write_outputs(args, 0, [f"**{message}.** Check this is the commit you read. No review ran."])
         return 0
-    elif args.mode == "blocked-fork":
+    elif args.mode == "blocked-fork" and not args.fork and gate_files:
         failures.append(
-            "This pull request comes from a fork and changes code that needs review. Fork pull requests get no "
-            f"secrets, so the model can't run. The owner reviews it by hand and adds `{OVERRIDE_LABEL}`."
+            "This pull request comes from a fork and changes the review gate itself ("
+            + ", ".join(code(path, 200) for path in gate_files)
+            + "). Fork pull requests get no secrets, so no reviewer ran. The owner reads those files and adds "
+            f"`{OVERRIDE_LABEL}`."
+        )
+    elif args.mode == "blocked-fork" and not args.fork:
+        failures.append(
+            "Waiting for the owner. Fork pull requests get no secrets, so no reviewer ran. The owner comments "
+            "`@claude review` on the Conversation tab to run them on this commit."
+        )
+    elif args.mode == "fork-gate" and args.fork:
+        failures.append(
+            "This fork pull request changes the review gate itself ("
+            + ", ".join(code(path, 200) for path in gate_files)
+            + f"). It needs the owner's local review and the `{OVERRIDE_LABEL}` label; the reviewers did not run."
         )
     elif args.mode == "review":
         results = {}
@@ -582,7 +700,8 @@ def aggregate(args: argparse.Namespace) -> int:
             )
     else:
         failures.append(f"Unknown review mode {esc(args.mode)}, so the check fails.")
-    write_outputs(args, 1 if failures else 0, [*(f"**Failed:** {f}" for f in failures), "", *lines])
+    reviewed = [f"Reviewed commit `{args.head if re.fullmatch(GIT_SHA, args.head) else '?'}`.", ""] if args.fork else []
+    write_outputs(args, 1 if failures else 0, [*reviewed, *(f"**Failed:** {f}" for f in failures), "", *lines])
     return 1 if failures else 0
 
 
@@ -619,7 +738,20 @@ def parser() -> argparse.ArgumentParser:
     three = steps.add_parser("aggregate")
     for name in ("dir", "reviewers", "mode", "gate-files", "select-result", "head", "summary", "comment"):
         three.add_argument(f"--{name}", required=True)
+    three.add_argument("--fork", action="store_true")
     three.set_defaults(run=aggregate)
+    seven = steps.add_parser("pin")
+    for name in ("pr-json", "repo", "body"):
+        seven.add_argument(f"--{name}", required=True)
+    seven.set_defaults(run=pin)
+    eight = steps.add_parser("fork-select")
+    for name in ("base", "head"):
+        eight.add_argument(f"--{name}", required=True)
+    eight.set_defaults(run=fork_select)
+    nine = steps.add_parser("check-head")
+    for name in ("pr-json", "head", "base-ref"):
+        nine.add_argument(f"--{name}", required=True)
+    nine.set_defaults(run=check_head)
     five = steps.add_parser("newest-comment")
     five.add_argument("--dir", required=True)
     five.set_defaults(run=newest_comment_step)

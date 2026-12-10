@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import os
 import re
@@ -854,7 +855,7 @@ class TestAggregate:
 
         assert code == 1
         comment = (tmp_path / "comment.md").read_text()
-        assert "The owner reviews it by hand and adds `ai-review-override`." in comment
+        assert "Waiting for the owner." in comment
 
     def test_an_override_passes_with_a_notice(self, tmp_path, capsys):
         code, out = self.run(tmp_path, capsys, mode="override", gate=[".claude/settings.json"])
@@ -1477,3 +1478,291 @@ class TestDependabot:
         result = select(capsys, base, head, event_file(tmp_path, sender="dependabot[bot]"))
 
         assert result["gate_files"] == [".github/issue-bot/package-lock.json", ".github/workflows/ci.yml"]
+
+
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+LABEL = ai_review.OVERRIDE_LABEL
+
+
+def pr_json(tmp_path: Path, **overrides) -> Path:
+    """A `gh api repos/R/pulls/N` answer for an open, ready fork pull request into dev."""
+    data = {
+        "number": 7,
+        "state": "open",
+        "draft": False,
+        "head": {"sha": SHA_A, "ref": "feature", "repo": {"full_name": "stranger/r"}},
+        "base": {"sha": SHA_B, "ref": "dev", "repo": {"full_name": "o/r"}},
+    }
+    data.update(overrides)
+    path = tmp_path / "pr.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def run_pin(capsys, path: Path, body="@claude review", repo="o/r") -> dict[str, str]:
+    args = ai_review.parser().parse_args(["pin", "--pr-json", str(path), "--repo", repo, "--body", body])
+    assert ai_review.pin(args) == 0
+    pairs = (line.partition("=") for line in capsys.readouterr().out.splitlines())
+    return {key: value for key, _, value in pairs}
+
+
+class TestPin:
+    def test_an_open_ready_fork_pull_request_with_a_review_comment_proceeds_on_the_pinned_commits(
+        self, tmp_path, capsys
+    ):
+        out = run_pin(capsys, pr_json(tmp_path))
+
+        assert out == {
+            "proceed": "true",
+            "reason": "ok",
+            "head_sha": SHA_A,
+            "base_sha": SHA_B,
+            "base_ref": "dev",
+            "number": "7",
+        }
+
+    @pytest.mark.parametrize(
+        ("overrides", "reason"),
+        [
+            ({"head": {"sha": SHA_A, "ref": "f", "repo": {"full_name": "o/r"}}}, "not a fork"),
+            ({"head": {"sha": SHA_A, "ref": "f", "repo": {"full_name": "O/R"}}}, "not a fork"),
+            ({"head": {"sha": SHA_A, "ref": "f", "repo": None}}, "the fork repository is gone"),
+            ({"draft": True}, "draft"),
+            ({"state": "closed"}, "not open"),
+            ({"head": {"sha": "abc123", "ref": "f", "repo": {"full_name": "s/r"}}}, "bad head commit"),
+            ({"head": {"sha": SHA_A.upper(), "ref": "f", "repo": {"full_name": "s/r"}}}, "bad head commit"),
+            ({"base": {"sha": "zz", "ref": "dev", "repo": {"full_name": "o/r"}}}, "bad base commit"),
+            ({"base": {"sha": SHA_B, "ref": "a b;c", "repo": {"full_name": "o/r"}}}, "bad base branch"),
+            ({"base": {"sha": SHA_B, "ref": "dev\nx", "repo": {"full_name": "o/r"}}}, "bad base branch"),
+            ({"number": "7; rm"}, "bad pull request number"),
+        ],
+        ids=[
+            "same-repo",
+            "same-repo-other-case",
+            "deleted-fork",
+            "draft",
+            "closed",
+            "short-sha",
+            "upper-sha",
+            "bad-base-sha",
+            "bad-base-ref",
+            "newline-base-ref",
+            "bad-number",
+        ],
+    )
+    def test_anything_else_is_not_reviewed(self, tmp_path, capsys, overrides, reason):
+        out = run_pin(capsys, pr_json(tmp_path, **overrides))
+
+        assert out["proceed"] == "false"
+        assert out["reason"] == reason
+        assert "head_sha" not in out
+
+    @pytest.mark.parametrize("text", ["{not json", "[]", '"x"', ""])
+    def test_unreadable_pull_request_data_is_not_reviewed(self, tmp_path, capsys, text):
+        path = tmp_path / "pr.json"
+        path.write_text(text)
+
+        assert run_pin(capsys, path)["proceed"] == "false"
+
+    def test_a_missing_file_is_not_reviewed(self, tmp_path, capsys):
+        assert run_pin(capsys, tmp_path / "nope.json")["proceed"] == "false"
+
+    @pytest.mark.parametrize(
+        ("body", "proceed"),
+        [
+            ("@claude review", "true"),
+            ("@Claude, review", "true"),
+            ("@claude: please review this", "true"),
+            ("@claude, please review", "true"),
+            ("thanks\n@claude review\nmore", "true"),
+            ("@claude go", "false"),
+            ("@claude reviewer", "false"),
+            ("@claude deliver", "false"),
+            ("review", "false"),
+            ("", "false"),
+        ],
+    )
+    def test_only_a_review_comment_proceeds(self, tmp_path, capsys, body, proceed):
+        out = run_pin(capsys, pr_json(tmp_path), body=body)
+
+        assert out["proceed"] == proceed
+        if proceed == "false":
+            assert out["reason"] == "the comment is not a review request"
+
+
+def run_fork_select(capsys, base, head) -> dict[str, object]:
+    args = ai_review.parser().parse_args(["fork-select", "--base", base, "--head", head])
+    assert ai_review.fork_select(args) == 0
+    pairs = (line.partition("=") for line in capsys.readouterr().out.splitlines())
+    return {key: json.loads(value) if key != "mode" else value for key, _, value in pairs}
+
+
+class TestForkSelect:
+    def test_a_code_change_gets_the_reviewers_a_same_repo_pull_request_gets(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{f"{PKG}__output__x.py": "X = 1\n", "docs__a.md": "words\n"})
+        same_repo = select(capsys, base, head, event_file(tmp_path))
+
+        result = run_fork_select(capsys, base, head)
+
+        assert result["reviewers"] == same_repo["reviewers"] != []
+        assert result["mode"] == "review"
+        assert result["gate_files"] == []
+
+    def test_a_gate_file_means_no_reviewer_runs_at_all(self, repo, capsys):
+        base, head = commit_files(
+            repo, **{".github__workflows__x.yml": "on: push\n", f"{PKG}__config__x.py": "X = 1\n"}
+        )
+
+        result = run_fork_select(capsys, base, head)
+
+        assert result["mode"] == "fork-gate"
+        assert result["gate_files"] == [".github/workflows/x.yml"]
+
+    def test_a_docs_only_change_needs_no_reviewer_and_still_reviews(self, repo, capsys):
+        base, head = commit_files(repo, **{"README.md": "other\n"})
+
+        result = run_fork_select(capsys, base, head)
+
+        assert result["mode"] == "review"
+        assert "code-review" not in result["reviewers"]
+
+    def test_a_fork_branch_called_dev_gets_no_release_shortcut(self, repo, capsys):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
+
+        assert run_fork_select(capsys, base, head)["reviewers"] == ["code-review"]
+
+    def test_the_step_takes_no_event_and_never_names_an_override(self):
+        with pytest.raises(SystemExit):
+            ai_review.parser().parse_args(["fork-select", "--base", SHA_B, "--head", SHA_A, "--event", "x.json"])
+        source = inspect.getsource(ai_review.fork_select)
+        assert "OVERRIDE_LABEL" not in source and '"override"' not in source and "event" not in source.split('"""')[2]
+
+
+def aggregate_fork(tmp_path, reviewers=("code-review",), mode="review", gate=(), head=SHA_A):
+    argv = [
+        "aggregate",
+        "--fork",
+        *("--dir", str(tmp_path / "results")),
+        *("--reviewers", json.dumps(list(reviewers))),
+        *("--mode", mode),
+        *("--gate-files", json.dumps(list(gate))),
+        *("--select-result", "success"),
+        *("--head", head),
+        *("--summary", str(tmp_path / "summary.md")),
+        *("--comment", str(tmp_path / "comment.md")),
+    ]
+    code = ai_review.aggregate(ai_review.parser().parse_args(argv))
+    return code, (tmp_path / "summary.md").read_text()
+
+
+class TestAggregateFork:
+    def test_a_clean_review_passes_and_names_the_commit_first(self, tmp_path):
+        write_result(tmp_path / "results", "code-review")
+
+        code, summary = aggregate_fork(tmp_path)
+
+        assert code == 0
+        assert summary.splitlines()[:3] == ["## ai-review passed", "", f"Reviewed commit `{SHA_A}`."]
+        assert f"Reviewed commit `{SHA_A}`." in (tmp_path / "comment.md").read_text()
+
+    def test_a_high_finding_fails(self, tmp_path):
+        write_result(
+            tmp_path / "results", "code-review", structured_output={"findings": [{**GOOD, "severity": "high"}]}
+        )
+
+        assert aggregate_fork(tmp_path)[0] == 1
+
+    def test_a_missing_result_fails_closed(self, tmp_path):
+        assert aggregate_fork(tmp_path)[0] == 1
+
+    def test_a_fork_with_gate_files_fails_naming_them_and_saying_no_reviewer_ran(self, tmp_path):
+        code, summary = aggregate_fork(tmp_path, mode="fork-gate", gate=[".claude/settings.json"])
+
+        assert code == 1
+        assert "`.claude/settings.json`" in summary
+        assert f"needs the owner's local review and the `{LABEL}` label" in summary
+        assert "the reviewers did not run" in summary
+
+    def test_a_gate_fork_with_a_result_file_on_disk_still_fails(self, tmp_path):
+        write_result(tmp_path / "results", "code-review")
+
+        assert aggregate_fork(tmp_path, mode="fork-gate", gate=["AGENTS.md"])[0] == 1
+
+    def test_the_override_mode_fails_closed_for_a_fork_run(self, tmp_path):
+        write_result(tmp_path / "results", "code-review")
+
+        code, summary = aggregate_fork(tmp_path, mode="override")
+
+        assert code == 1
+        assert summary.startswith("## ai-review failed")
+
+    def test_every_selected_reviewer_must_have_a_result(self, tmp_path):
+        write_result(tmp_path / "results", "code-review")
+
+        assert aggregate_fork(tmp_path, reviewers=("code-review", "safety-review"))[0] == 1
+
+    def test_a_head_that_is_not_a_commit_is_shown_as_unknown(self, tmp_path):
+        code, summary = aggregate_fork(tmp_path, reviewers=(), head="x`y")
+
+        assert code == 0
+        assert "Reviewed commit `?`." in summary
+
+    def test_without_the_flag_the_summary_is_unchanged(self, tmp_path, capsys):
+        write_result(tmp_path / "results", "code-review")
+        TestAggregate().run(tmp_path, capsys, head=SHA_A)
+
+        assert "Reviewed commit" not in (tmp_path / "summary.md").read_text()
+
+
+class TestBlockedForkText:
+    def run(self, tmp_path, capsys, gate=()):
+        return TestAggregate().run(tmp_path, capsys, mode="blocked-fork", gate=gate)
+
+    def test_a_fork_pull_request_is_told_to_wait_for_the_owners_review_comment(self, tmp_path, capsys):
+        code, _ = self.run(tmp_path, capsys)
+
+        comment = (tmp_path / "comment.md").read_text()
+        assert code == 1
+        assert "Waiting for the owner." in comment
+        assert "comments `@claude review` on the Conversation tab" in comment
+        assert "no reviewer ran" in comment
+
+    def test_a_fork_that_changes_the_gate_gets_the_local_review_wording_instead(self, tmp_path, capsys):
+        code, _ = self.run(tmp_path, capsys, gate=[".github/workflows/x.yml"])
+
+        comment = (tmp_path / "comment.md").read_text()
+        assert code == 1
+        assert "`.github/workflows/x.yml`" in comment
+        assert f"`{LABEL}`" in comment
+        assert "@claude review" not in comment
+
+
+class TestCheckHead:
+    def run(self, tmp_path, capsys, head=SHA_A, base_ref="dev", **overrides):
+        path = pr_json(tmp_path, **overrides)
+        args = ["check-head", "--pr-json", str(path), "--head", head, "--base-ref", base_ref]
+        code = ai_review.check_head(ai_review.parser().parse_args(args))
+        return code, capsys.readouterr()
+
+    def test_an_unchanged_pull_request_passes(self, tmp_path, capsys):
+        assert self.run(tmp_path, capsys)[0] == 0
+
+    def test_a_moved_head_fails_and_says_to_comment_again(self, tmp_path, capsys):
+        code, seen = self.run(tmp_path, capsys, head=SHA_B)
+
+        assert code == 1
+        assert f"pushed {SHA_A} after {SHA_B}: comment again" in seen.out
+
+    def test_a_moved_base_branch_fails(self, tmp_path, capsys):
+        assert self.run(tmp_path, capsys, base_ref="main")[0] == 1
+
+    def test_a_closed_pull_request_fails(self, tmp_path, capsys):
+        assert self.run(tmp_path, capsys, state="closed")[0] == 1
+
+    def test_unreadable_data_fails(self, tmp_path, capsys):
+        path = tmp_path / "pr.json"
+        path.write_text("{")
+        args = ["check-head", "--pr-json", str(path), "--head", SHA_A, "--base-ref", "dev"]
+
+        assert ai_review.check_head(ai_review.parser().parse_args(args)) == 1
