@@ -684,6 +684,10 @@ class TestSharingLines:
                 "Not sent: TheIntroDB's episode title doesn't match your server's",
             ),
             (
+                {"status": "episode_mismatch", "at": None, "detail": "different_title"},
+                "Not sent: TheIntroDB answered for a different title",
+            ),
+            (
                 {"status": "out_of_range", "at": None, "detail": "intro"},
                 "Not sent: TheIntroDB takes an intro of 5 s to 5 min.",
             ),

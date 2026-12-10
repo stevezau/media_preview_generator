@@ -125,7 +125,7 @@ class TestReadyShares:
 
     def test_already_there_is_rechecked_after_180_days_not_179(self, store, clock):
         rec = _file(store)
-        _queue(store, rec)
+        _queue(store, rec, ready_at=NOW - timedelta(days=400))
         clock["now"] = NOW - timedelta(days=179)
         store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_ALREADY_THERE)
         before = NOW - timedelta(days=180)
@@ -136,7 +136,7 @@ class TestReadyShares:
 
     def test_episode_mismatch_is_rechecked_too(self, store, clock):
         rec = _file(store)
-        _queue(store, rec)
+        _queue(store, rec, ready_at=NOW - timedelta(days=400))
         clock["now"] = NOW - timedelta(days=181)
         store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_EPISODE_MISMATCH)
         assert len(self._ready(store)) == 1
@@ -258,3 +258,46 @@ class TestPostpone:
         row = _row(store, rec)
         assert (row.status, row.ready_at) == (store_mod.SHARE_WAITING, later.isoformat())
         assert store.ready_shares(now=NOW, recheck_before=NOW, limit=10) == []
+
+
+class TestPostponeRecheckRows:
+    @pytest.mark.parametrize("status", [store_mod.SHARE_ALREADY_THERE, store_mod.SHARE_EPISODE_MISMATCH])
+    def test_a_due_recheck_row_is_not_due_until_postponed_time(self, store, clock, status):
+        rec = _file(store)
+        _queue(store, rec, ready_at=NOW - timedelta(days=400))
+        clock["now"] = NOW - timedelta(days=181)
+        store.record_share_result(rec.id, T.INTRO, status)
+        before = NOW - timedelta(days=180)
+        assert len(store.ready_shares(now=NOW, recheck_before=before, limit=10)) == 1
+        later = NOW + timedelta(hours=6)
+        store.postpone_share(_row(store, rec), later.isoformat())
+        assert _row(store, rec).status == status
+        assert store.ready_shares(now=NOW, recheck_before=before, limit=10) == []
+        assert len(store.ready_shares(now=later, recheck_before=before, limit=10)) == 1
+
+
+class TestRecordSentAfterForget:
+    def test_a_sent_row_is_restored_when_the_file_was_forgotten_mid_send(self, store):
+        rec = _file(store)
+        _queue(store, rec)
+        sent = _row(store, rec)
+        store.drop_share(rec.id, T.INTRO)
+        assert store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=sent) is True
+        row = _row(store, rec)
+        assert (row.status, row.start_ms, row.end_ms) == (store_mod.SHARE_SENT, 1000, 30_000)
+
+    def test_a_row_with_other_times_is_not_overwritten(self, store):
+        rec = _file(store)
+        _queue(store, rec)
+        sent = _row(store, rec)
+        _queue(store, rec, start=2000, end=40_000)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=sent)
+        assert _row(store, rec).status == store_mod.SHARE_WAITING
+
+    def test_a_non_sent_status_is_not_restored(self, store):
+        rec = _file(store)
+        _queue(store, rec)
+        sent = _row(store, rec)
+        store.drop_share(rec.id, T.INTRO)
+        assert store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_REFUSED, row=sent) is False
+        assert _row(store, rec) is None

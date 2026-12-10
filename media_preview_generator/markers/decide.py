@@ -120,7 +120,6 @@ _READS_THE_FILE = frozenset({Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON
 # intro disagreed, both sides were wrong 6/10; where credit text disagreed it was right or late 45/60 while the
 # disagreeing Plex/SkipDB answer was early twice as often. Chapters are a release's labels, not a read of the file.
 _WINS_A_DISAGREEMENT = frozenset({Source.CREDITS_TEXT})
-_ONLINE_SOURCES = ONLINE_SOURCES
 _NEEDS_ANOTHER_SOURCE = "it needs another source to agree"
 _ONLINE_ALONE = "an online answer needs a check against the file"
 _SERVER_ALONE = "a server's marker needs another source to agree"
@@ -1046,7 +1045,7 @@ def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: D
 
 def _is_online(candidate: Candidate) -> bool:
     """An answer of IntroDB, TheIntroDB or SkipDB, or an importer plugin's copy of one."""
-    return candidate.source in _ONLINE_SOURCES or candidate.source is Source.SERVER_MARKERS_IMPORTED
+    return candidate.source in ONLINE_SOURCES or candidate.source is Source.SERVER_MARKERS_IMPORTED
 
 
 def _text_should_check_chapter(chapter_value: int, others: list[Candidate], ctx: DecisionContext) -> bool:
@@ -1353,7 +1352,7 @@ def _confirmed_early_credits(of_type: list[Candidate], ctx: DecisionContext) -> 
     scan_ctx = replace(ctx, credits_window_ms=ctx.credits_scan_window_ms)
     in_tail = [c for c in of_type if sanity_problem(c, scan_ctx) is None]
     text = [c for c in in_tail if c.source is Source.CREDITS_TEXT]
-    online = [c for c in in_tail if c.source in _ONLINE_SOURCES]
+    online = [c for c in in_tail if c.source in ONLINE_SOURCES]
     agreeing = [(t, o) for t in text for o in online if _agree(t, o, ctx.duration_ms)]
     # One of a pair may already be kept by the usual rule (an online start just inside the last quarter): only the
     # early ones are added.

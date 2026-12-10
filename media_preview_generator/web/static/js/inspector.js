@@ -3444,7 +3444,9 @@
             case 'copied': return `Not sent: these times came from ${detail || 'another source'}`;
             case 'not_sure': return 'Not sent: no chapter in the file marks it. Set the times yourself to send them.';
             case 'mine_only': return 'Not sent: you chose to send only times you set.';
-            case 'episode_mismatch': return "Not sent: TheIntroDB's episode title doesn't match your server's";
+            case 'episode_mismatch':
+                if (detail === 'different_title') return 'Not sent: TheIntroDB answered for a different title';
+                return "Not sent: TheIntroDB's episode title doesn't match your server's";
             case 'refused': return `Not sent: TheIntroDB turned it down (${detail || 'no reason given'})`;
             case 'out_of_range': return `Not sent: TheIntroDB takes ${article} ${word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
             case 'several_spans': return 'Not sent: TheIntroDB takes one section of each type.';

@@ -88,9 +88,6 @@ CREDITS_TEXT_VERSION = 14
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
 # answer is asked again.
 _WINDOW_VERSION_STEP = 1000
-# The online sources whose credits start an episode with no roll in its tail is read again at
-# (:func:`online_credits_starts_ms`).
-_ONLINE_SOURCES = ONLINE_SOURCES
 # Stored with every answer as what it was based on (``detector_runs``). An answer without it was read when the look-back
 # stopped after one step (:func:`credits_text_due`).
 LOOK_BACK_BASIS = "steps back to the earliest kept start"
@@ -2286,7 +2283,7 @@ def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int
         c
         for c in ctx.store.get_evidence(rec.id)
         if c.type is MarkerType.CREDITS
-        and c.source in _ONLINE_SOURCES
+        and c.source in ONLINE_SOURCES
         and ctx.settings.source_enabled(c.source.value)
         and 0 < c.start_ms
         and (c.start_ms < rec.duration_ms or (scale is not None and timed_on_any_release(c)))

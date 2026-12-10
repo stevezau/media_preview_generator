@@ -703,10 +703,19 @@ class TestSendLoopAnswers:
 
     def test_different_item_lookup_logs_the_mismatch_warning(self, store, net, log):
         net.lookup = [_resp(200, DIFFERENT_ITEM)]
-        _ready_episode(store)
+        rec = _ready_episode(store)
         assert _send(store) == []
-        assert ("WARNING", f"Show S02E03 · not sent, {share.MISMATCH_TEXT}") in log
+        assert ("WARNING", "Show S02E03 · intro not sent, TheIntroDB answered for a different title") in log
+        row = store.share_rows(rec.id)[T.INTRO]
+        assert (row.status, row.detail) == (store_mod.SHARE_EPISODE_MISMATCH, "different_title")
         assert not share.stopped_today()
+
+    def test_a_map_title_mismatch_keeps_the_episode_wording(self, store, net, log):
+        net.map = [_resp(200, {"episode_title": "Other"})]
+        rec = _ready_episode(store)
+        _send(store)
+        assert ("WARNING", f"Show S02E03 · not sent, {share.MISMATCH_TEXT}") in log
+        assert store.share_rows(rec.id)[T.INTRO].detail == ""
 
 
 class TestSendLoopStops:
@@ -735,6 +744,15 @@ class TestSendLoopStops:
         first, second = _two_rows(store)
         _send(store)
         assert share.stopped_today()
+        assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
+        assert len(net.posts("/map")) == 1
+
+    def test_another_rate_limit_ends_the_step_with_an_info_line(self, store, net, log):
+        net.map = [_resp(429, {})]
+        first, second = _two_rows(store)
+        _send(store)
+        assert not share.stopped_today()
+        assert ("INFO", share.SLOW_DOWN_NOTE) in log
         assert _status(store, first) == _status(store, second) == store_mod.SHARE_WAITING
         assert len(net.posts("/map")) == 1
 
@@ -821,6 +839,32 @@ class TestTransientFailures:
         first = _ready_episode(store)
         _send(store, cancel_check=lambda: bool(net.requests))
         assert store.share_rows(first.id)[T.INTRO].ready_at == NOW.isoformat()
+
+
+class TestRecheckRowsDoNotBlock:
+    def test_failing_recheck_rows_are_skipped_next_run_and_a_waiting_row_is_sent(self, store, net):
+        first, second = _two_rows(store)
+        for rec in (first, second):
+            store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_ALREADY_THERE)
+        old = (NOW - timedelta(days=200)).isoformat()
+        with store._tx() as conn:
+            conn.execute("UPDATE theintrodb_shares SET checked_at=?", (old,))
+        net.lookup = [_resp(500, {})]
+        _send(store)
+        net.requests.clear()
+        net.lookup = [_resp(404, {})]
+        third = store.upsert_file(
+            FileIdentity("/m/Show (2020) {tmdb-60625}/Season 02/Show - S02E05.mkv", 1, 1),
+            duration_ms=DURATION,
+            season_key="s",
+            is_movie=False,
+        )
+        _decide(store, third, _marker())
+        _queue(store, third, ids=MediaIds("episode", tmdb="60625", season=2, episode=5))
+        _send(store)
+        assert _status(store, first) == _status(store, second) == store_mod.SHARE_ALREADY_THERE
+        assert _status(store, third) == store_mod.SHARE_SENT
+        assert len([r for r in net.requests if r[0] == "GET"]) == 1
 
 
 class TestSendRace:

@@ -409,7 +409,9 @@ class SourceLimiter:
 
 # Per-window floors only (TheIntroDB: 30 requests per 10 s); daily budgets always come from headers.
 _MIN_INTERVALS = {"theintrodb": 10.0 / 30.0 + 0.01, "introdb": 0.5, "skipdb": 0.5}
-# Sharing alternates map and submit calls; 0.51 s each keeps the pair at 40 requests per 10 s or fewer.
+# TheIntroDB limits each endpoint separately (/media: 30 per 10 s anonymous, 120 with a key; /map and /submit: 40 per
+# 10 s), so each has its own limiter. Lookups are paced by the "theintrodb" limiter above. Sharing alternates map and
+# submit calls; 0.51 s apart that is about 39 requests per 10 s across both, and fewer than 40 for each.
 _MIN_INTERVALS["theintrodb_submit"] = _MIN_INTERVALS["theintrodb_map"] = 0.51
 _limiters: dict[str, SourceLimiter] = {}
 _limiters_lock = threading.Lock()

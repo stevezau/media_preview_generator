@@ -48,12 +48,16 @@ RECHECK_AFTER = timedelta(days=180)
 COPY_TOLERANCE_MS = 1000
 TO_END_TOLERANCE_MS = 1000
 KEY_REFUSED_WARNING = "Couldn't share with TheIntroDB: it refused your key."
-BUDGET_WAIT_NOTE = "Sharing with TheIntroDB waits for the next job: today's lookups are kept for finding markers."
+BUDGET_WAIT_NOTE = (
+    "Sharing with TheIntroDB waits for the next job: today's TheIntroDB lookups are used up by finding markers."
+)
 # A span that fails for a reason that isn't its own is tried again after this, so it doesn't block the ones behind it;
 # two failures in a row mean the service is likely down and end the step.
 TRANSIENT_DELAY = timedelta(hours=6)
 MAX_TRANSIENT_IN_A_ROW = 2
 DAILY_LIMIT_WARNING = "TheIntroDB's daily sharing limit was reached. The rest are sent after 00:00 UTC."
+SLOW_DOWN_NOTE = "TheIntroDB asked this app to slow down. The rest are sent with the next job."
+DIFFERENT_TITLE_DETAIL = "different_title"
 MISMATCH_TEXT = "TheIntroDB's episode title doesn't match your server's"
 
 MIN_SPAN_MS = 5_000
@@ -450,7 +454,7 @@ def _share_one(
         if is_budget_exhausted(looked.detail):
             raise _Stop(note=BUDGET_WAIT_NOTE)
         if is_different_item(looked.detail):
-            return _mismatch(store, row)
+            return _different_title(store, row)
         raise _Transient
     if looked.status == "not_applicable":
         store.record_share_result(row.file_id, row.type, SHARE_REFUSED, looked.detail[:_DETAIL_MAX], row=row)
@@ -493,6 +497,13 @@ def _mismatch(store: MarkerStore, row: ShareRow) -> str:
     return SHARE_EPISODE_MISMATCH
 
 
+def _different_title(store: MarkerStore, row: ShareRow) -> str:
+    store.record_share_result(row.file_id, row.type, SHARE_EPISODE_MISMATCH, DIFFERENT_TITLE_DETAIL, row=row)
+    text = f"{row.type.value} not sent, TheIntroDB answered for a different title"
+    job_log.write_line(job_log.titled(row.log_title, text), "WARNING")
+    return SHARE_EPISODE_MISMATCH
+
+
 def _stop_on(outcome: str) -> None:
     """Act on a POST outcome that isn't the span's own answer.
 
@@ -503,7 +514,9 @@ def _stop_on(outcome: str) -> None:
         raise _Stop(KEY_REFUSED_WARNING)
     if outcome == _DAILY:
         raise _Stop(DAILY_LIMIT_WARNING, today=True)
-    if outcome in (_PAUSE, _CANCELLED):
+    if outcome == _PAUSE:
+        raise _Stop(note=SLOW_DOWN_NOTE)
+    if outcome == _CANCELLED:
         raise _Stop
     if outcome == _TRANSIENT:
         raise _Transient

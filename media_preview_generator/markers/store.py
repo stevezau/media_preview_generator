@@ -2666,7 +2666,8 @@ class MarkerStore:
 
         Args:
             now: Waiting spans whose ready time has passed are due.
-            recheck_before: "Already there" and "title doesn't match" spans last checked at or before this are due.
+            recheck_before: "Already there" and "title doesn't match" spans last checked at or before this are due,
+                unless postponed past ``now``.
             limit: Most rows to return.
             file_id: Only this file's spans.
 
@@ -2675,7 +2676,7 @@ class MarkerStore:
         """
         sql = (
             "SELECT s.*, f.canonical_path FROM theintrodb_shares s JOIN files f ON f.id=s.file_id "
-            "WHERE f.missing_since IS NULL AND ((s.status=? AND s.ready_at<=?) OR (s.status IN (?,?) AND s.checked_at<=?))"
+            "WHERE f.missing_since IS NULL AND ((s.status=? AND s.ready_at<=?) OR (s.status IN (?,?) AND s.checked_at<=? AND s.ready_at<=?))"
         )
         args: list[object] = [
             SHARE_WAITING,
@@ -2683,6 +2684,7 @@ class MarkerStore:
             SHARE_ALREADY_THERE,
             SHARE_EPISODE_MISMATCH,
             recheck_before.isoformat(),
+            now.isoformat(),
         ]
         if file_id is not None:
             sql += " AND s.file_id=?"
@@ -2709,7 +2711,8 @@ class MarkerStore:
             status: The status to record.
             detail: Why, for a refusal.
             row: The row that was sent. When given, only a row that still holds those times is updated: one queued
-                again with new times meanwhile stays as it is.
+                again with new times meanwhile stays as it is. A sent row whose (file, type) row is gone (forgotten
+                while it was being sent) is stored again, so the span is never sent twice.
 
         Returns:
             Whether a row was updated.
@@ -2722,15 +2725,61 @@ class MarkerStore:
             args += [row.start_ms, row.end_ms]
         with self._tx() as conn:
             cur = conn.execute(sql, args)
+            if cur.rowcount == 0 and row is not None and status == SHARE_SENT:
+                gone = conn.execute(
+                    "SELECT 1 FROM theintrodb_shares WHERE file_id=? AND type=?", (file_id, mtype.value)
+                ).fetchone()
+                if gone is None:
+                    conn.execute(
+                        "INSERT INTO theintrodb_shares (file_id, type, status, detail, kind, tmdb, imdb, tvdb, season, "
+                        "episode, episode_title, log_title, start_ms, end_ms, duration_ms, locked, ready_at, "
+                        "checked_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            file_id,
+                            mtype.value,
+                            SHARE_SENT,
+                            detail,
+                            row.kind,
+                            row.tmdb,
+                            row.imdb,
+                            row.tvdb,
+                            row.season,
+                            row.episode,
+                            row.episode_title,
+                            row.log_title,
+                            row.start_ms,
+                            row.end_ms,
+                            row.duration_ms,
+                            int(row.locked),
+                            row.ready_at,
+                            now,
+                            now,
+                        ),
+                    )
+                    return True
         return cur.rowcount > 0
 
     def postpone_share(self, row: ShareRow, ready_at: str) -> None:
-        """Keep a span waiting but not due before ``ready_at`` (after a failure that isn't its own)."""
+        """Keep a span not due before ``ready_at`` (after a failure that isn't its own).
+
+        A waiting span stays waiting; an "already there" or "title doesn't match" span stays as it is and its
+        re-check is held back, so neither blocks the spans behind it.
+        """
         with self._tx() as conn:
             conn.execute(
                 "UPDATE theintrodb_shares SET ready_at=?, updated_at=? "
-                "WHERE file_id=? AND type=? AND status=? AND start_ms IS ? AND end_ms IS ?",
-                (ready_at, self._now(), row.file_id, row.type.value, SHARE_WAITING, row.start_ms, row.end_ms),
+                "WHERE file_id=? AND type=? AND status IN (?,?,?) AND start_ms IS ? AND end_ms IS ?",
+                (
+                    ready_at,
+                    self._now(),
+                    row.file_id,
+                    row.type.value,
+                    SHARE_WAITING,
+                    SHARE_ALREADY_THERE,
+                    SHARE_EPISODE_MISMATCH,
+                    row.start_ms,
+                    row.end_ms,
+                ),
             )
 
     def drop_share(self, file_id: int, mtype: MarkerType) -> None:
