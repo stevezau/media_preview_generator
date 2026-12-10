@@ -394,28 +394,41 @@ def test_cancel_stops_early(monkeypatch, tmp_path):
         _run(monkeypatch, tmp_path, _cfg(tmp_path, [_lib()]), items, cancel=lambda: True)
 
 
-def test_large_library_counts_quickly(monkeypatch, tmp_path):
-    total = 20_000
+def _count_library(monkeypatch, folder, total):
+    """Build a ``total``-item library under ``folder``, count it, and return (result, seconds, SQL statements)."""
     items = []
     for i in range(total):
         bundle_hash = f"{i:040x}"
         if i % 20 == 0:
-            write_bif(tmp_path / "plex", bundle_hash)
+            write_bif(folder / "plex", bundle_hash)
         items.append(_movie(f"M{i}", f"/m/{i}.mkv", bundle_hash, SD_FLAG, [_FULL_LOUDNESS if i % 2 else None]))
-    db_path = tmp_path / "plex.db"
+    db_path = folder / "plex.db"
     build_plex_db(db_path, items)
-    monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path))
+    statements: list[str] = []
+    monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path, statements=statements))
 
     started = time.monotonic()
     result = plex.count_plex(
-        _cfg(tmp_path, [_lib()]), MagicMock(), nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None
+        _cfg(folder, [_lib()]), MagicMock(), nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None
     )
-    elapsed = time.monotonic() - started
+    return result, time.monotonic() - started, statements
 
-    assert _cell(result, "1", Feature.PREVIEWS).total == total
-    assert _cell(result, "1", Feature.PREVIEWS).done == total // 20
-    assert _cell(result, "1", Feature.LOUDNESS).done == total // 2
-    assert elapsed < 5
+
+def test_large_library_counting_scales_linearly(monkeypatch, tmp_path):
+    small, large = 2_000, 20_000
+    (tmp_path / "small").mkdir()
+    (tmp_path / "large").mkdir()
+    _, small_seconds, small_statements = _count_library(monkeypatch, tmp_path / "small", small)
+    result, large_seconds, large_statements = _count_library(monkeypatch, tmp_path / "large", large)
+
+    assert _cell(result, "1", Feature.PREVIEWS).total == large
+    assert _cell(result, "1", Feature.PREVIEWS).done == large // 20
+    assert _cell(result, "1", Feature.LOUDNESS).done == large // 2
+    # One query per table, however many items: a per-item query would make the counts differ.
+    assert len(large_statements) == len(small_statements)
+    # A ratio, not an absolute limit: shared CI runners vary in speed and the ratio cancels it.
+    # Linear is about 10x for 10x the items; quadratic would be about 100x.
+    assert large_seconds < 30 * max(small_seconds, 0.05)
 
 
 def test_a_local_database_is_read_straight_into_the_lookups_without_a_second_copy(monkeypatch, tmp_path):
