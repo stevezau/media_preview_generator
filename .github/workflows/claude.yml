@@ -102,7 +102,7 @@ jobs:
             echo "::notice::Fork pull request from $head: the AI review (fork) workflow answers this comment."
             exit 0
           fi
-          echo "::error::pull request head is $head, a fork: only a conversation comment \"@claude review\" runs on it, in the AI review (fork) workflow"
+          echo "::error::On a fork pull request only a Conversation-tab comment \`@claude review\` runs; the AI review (fork) workflow handles it."
           exit 1
       - if: steps.fork.outputs.skip != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

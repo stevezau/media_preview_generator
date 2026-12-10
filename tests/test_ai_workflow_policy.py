@@ -20,7 +20,9 @@ import yaml
 ROOT = Path(__file__).parents[1]
 WORKFLOW_DIR = ROOT / ".github" / "workflows"
 WORKFLOWS = sorted(WORKFLOW_DIR.glob("*.yml"))
-BOT_WORKFLOWS = [WORKFLOW_DIR / name for name in ("claude.yml", "triage.yml", "stale.yml", "ai-review-fork.yml")]
+BOT_WORKFLOWS = [
+    WORKFLOW_DIR / name for name in ("claude.yml", "triage.yml", "stale.yml", "ai-review-fork.yml", "ai-review-run.yml")
+]
 # Events whose payload or target can carry text from someone without write access.
 UNTRUSTED_EVENTS = {"issues", "issue_comment", "pull_request_review_comment", "pull_request_review", "discussion"}
 
@@ -510,6 +512,8 @@ def test_every_job_that_runs_claude_has_harden_runner_in_block_mode(workflow, na
 @pytest.mark.parametrize("path", BOT_WORKFLOWS, ids=lambda p: p.name)
 def test_every_job_in_the_bot_workflows_has_harden_runner_in_block_mode(path):
     for name, job in _load(path.name)["jobs"].items():
+        if "uses" in job:  # a call to a reusable workflow has no steps; that workflow is tested itself
+            continue
         first = job["steps"][0]
         assert first["uses"].startswith("step-security/harden-runner@"), f"{path.name}:{name}"
         assert first["with"]["egress-policy"] == "block"
@@ -518,7 +522,7 @@ def test_every_job_in_the_bot_workflows_has_harden_runner_in_block_mode(path):
 @pytest.mark.parametrize("path", BOT_WORKFLOWS, ids=lambda p: p.name)
 def test_every_action_in_the_bot_workflows_is_pinned_to_a_commit(path):
     for name, job in _load(path.name)["jobs"].items():
-        for step in job["steps"]:
+        for step in job.get("steps", []):
             if "uses" in step:
                 ref = step["uses"].split("@", 1)[1]
                 assert len(ref) == 40 and set(ref) <= set("0123456789abcdef"), f"{path.name}:{name} {step['uses']}"
@@ -597,7 +601,7 @@ def test_the_refused_calls_listing_survives_odd_elements():
     assert ".tool_input? // {}" in listing["run"]
 
 
-@pytest.mark.parametrize("name", ["ai-review.yml", "triage.yml"])
+@pytest.mark.parametrize("name", ["ai-review-run.yml", "triage.yml"])
 def test_a_failure_message_from_the_cli_cannot_open_a_second_workflow_command_line(name):
     text = (WORKFLOW_DIR / name).read_text()
 
@@ -710,8 +714,11 @@ def test_the_owners_agent_no_longer_checks_out_or_reviews_a_fork():
     assert "FORK" not in text.replace("FORK_", "")
 
 
-# ai-review-fork.yml: the owner's `@claude review` on a fork pull request.
+# ai-review-fork.yml: the owner's `@claude review` on a fork pull request. The reviewers and the aggregate are
+# ai-review-run.yml's, which ai-review.yml calls too.
 FORK_WORKFLOW = "ai-review-fork.yml"
+RUN_WORKFLOW = "ai-review-run.yml"
+OWNER = "github.event.comment.author_association == 'OWNER'"
 
 
 def _fork_jobs() -> dict[str, dict]:
@@ -722,22 +729,41 @@ def _fork_steps(job: str) -> list[dict]:
     return _fork_jobs()[job]["steps"]
 
 
+def _run_steps(job: str) -> list[dict]:
+    return _load(RUN_WORKFLOW)["jobs"][job]["steps"]
+
+
 def test_the_fork_review_starts_only_from_a_new_comment_and_has_no_target_trigger():
     workflow = _load(FORK_WORKFLOW)
 
     assert workflow["on"] == {"issue_comment": {"types": ["created"]}}
     assert "pull_request_target" not in (WORKFLOW_DIR / FORK_WORKFLOW).read_text()
     assert workflow["permissions"] == {}
-    assert workflow["concurrency"]["group"] == "ai-review-fork-${{ github.event.issue.number }}"
     assert workflow["concurrency"]["cancel-in-progress"] is False
 
 
-@pytest.mark.parametrize("job", ["pin-select", "review", "report"])
+def test_only_the_owners_review_comments_share_a_concurrency_group_and_everyone_elses_get_their_own():
+    group = _normalized(_load(FORK_WORKFLOW)["concurrency"]["group"])
+    # `ai-review-fork-<number>-${{ <owner and mentions claude> && 'owner' || github.run_id }}`
+    match = re.fullmatch(
+        r"ai-review-fork-\$\{\{ github\.event\.issue\.number \}\}-\$\{\{ (.+) && 'owner' \|\| github\.run_id \}\}",
+        group,
+    )
+
+    assert match, group
+    condition = match.group(1)
+    assert condition == f"{OWNER} && contains(github.event.comment.body, '@claude')"
+    # `a && b && 'owner' || run_id` is `owner` only when both hold; anything else gets the unique run id, so a
+    # stranger's (or an unrelated) comment can't cancel or replace the owner's queued run.
+    assert "||" not in condition
+
+
+@pytest.mark.parametrize("job", ["pin-select", "refuse", "review", "report", "rerun-refused"])
 def test_every_fork_review_job_needs_the_owners_comment_on_a_pull_request(job):
     condition = _normalized(_fork_jobs()[job]["if"])
 
     assert "github.event.issue.pull_request" in condition
-    assert "github.event.comment.author_association == 'OWNER'" in condition
+    assert OWNER in condition
     assert "||" not in condition
 
 
@@ -745,77 +771,112 @@ def test_the_first_job_also_needs_the_comment_to_mention_claude():
     assert "contains(github.event.comment.body, '@claude')" in _normalized(_fork_jobs()["pin-select"]["if"])
 
 
-def test_the_review_job_runs_only_for_a_proceeding_review_with_reviewers():
-    condition = _normalized(_fork_jobs()["review"]["if"])
+def test_a_re_run_reviews_nothing_and_says_to_comment_again():
+    jobs = _fork_jobs()
+    for name, job in jobs.items():
+        condition = _normalized(job["if"])
+        if name == "rerun-refused":
+            assert "github.run_attempt > 1" in condition
+        else:
+            assert "github.run_attempt == 1" in condition, name
+    steps = jobs["rerun-refused"]["steps"]
+    comment = next(s for s in steps if "run" in s)["run"]
+    assert "Comment \\`@claude review\\` again." in comment
+    assert jobs["rerun-refused"]["permissions"] == {"contents": "read", "pull-requests": "write"}
+    assert "secrets." not in str(jobs["rerun-refused"])
 
-    for part in ("outputs.proceed == 'true'", "outputs.mode == 'review'", "outputs.reviewers != '[]'"):
-        assert part in condition
+
+def test_the_review_job_calls_the_shared_workflow_the_pull_request_workflow_calls_too():
+    mine, theirs = _fork_jobs()["review"], _load("ai-review.yml")["jobs"]["review"]
+
+    assert mine["uses"] == theirs["uses"] == f"./.github/workflows/{RUN_WORKFLOW}"
+    assert mine["permissions"] == theirs["permissions"] == {"contents": "read"}
+    assert mine["secrets"] == theirs["secrets"] == {"CLAUDE_CODE_OAUTH_TOKEN": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"}
+    assert set(mine["with"]) == set(theirs["with"])
+    assert mine["with"]["fork"] is True and theirs["with"]["fork"] is False
+    for key in ("head_sha", "base_sha", "base_ref", "number", "reviewers", "mode", "gate_files"):
+        assert mine["with"][key] == f"${{{{ needs.pin-select.outputs.{key} }}}}", key
+    assert mine["with"]["select_result"] == "${{ needs.pin-select.result }}"
+    assert "proceed == 'true'" in _normalized(mine["if"])
 
 
 def test_no_fork_review_job_can_write_to_contents_or_get_an_id_token():
-    text = (WORKFLOW_DIR / FORK_WORKFLOW).read_text()
-
-    assert "id-token" not in text
+    for path in (FORK_WORKFLOW, RUN_WORKFLOW):
+        assert "id-token" not in (WORKFLOW_DIR / path).read_text()
     for name, job in _fork_jobs().items():
         assert job["permissions"].get("contents") == "read", name
     assert {n for n, j in _fork_jobs().items() if "checks" in j["permissions"]} == {"report"}
     assert _fork_jobs()["report"]["permissions"] == {"contents": "read", "pull-requests": "write", "checks": "write"}
-    assert _fork_jobs()["pin-select"]["permissions"] == {"contents": "read"}
+    assert _fork_jobs()["pin-select"]["permissions"] == {"contents": "read", "actions": "read"}
+    assert _fork_jobs()["refuse"]["permissions"] == {"contents": "read", "pull-requests": "write"}
     assert _fork_jobs()["review"]["permissions"] == {"contents": "read"}
+    for job in _load(RUN_WORKFLOW)["jobs"].values():
+        assert job["permissions"] == {"contents": "read"}
 
 
-def test_the_subscription_secret_is_only_in_the_review_job_and_only_where_needed():
-    for job in ("pin-select", "report"):
+def test_the_subscription_secret_reaches_only_the_shared_review_job_and_only_where_needed():
+    for job in ("pin-select", "refuse", "report", "rerun-refused"):
         assert "secrets." not in str(_fork_jobs()[job]), job
-    holders = [s.get("name") or s.get("id") for s in _fork_steps("review") if "secrets." in str(s)]
+    assert "secrets." not in str(_load(FORK_WORKFLOW)["on"])
+    assert "secrets." not in str(_load(RUN_WORKFLOW)["jobs"]["aggregate"])
+    holders = [s.get("name") or s.get("id") for s in _run_steps("review") if "secrets." in str(s)]
     assert holders == [
         "secret",
         "Review (Read, Grep and Glob only)",
         "Verify high-severity findings (Read, Grep and Glob only)",
     ]
-    token_env = [s.get("name") for s in _fork_steps("review") if "CLAUDE_CODE_OAUTH_TOKEN" in s.get("env", {})]
+    token_env = [s.get("name") for s in _run_steps("review") if "CLAUDE_CODE_OAUTH_TOKEN" in s.get("env", {})]
     assert token_env == [
         "Review (Read, Grep and Glob only)",
         "Verify high-severity findings (Read, Grep and Glob only)",
     ]
-    assert "secrets." not in str(_load(FORK_WORKFLOW)["on"])
 
 
-def test_the_model_runs_with_read_grep_and_glob_only():
-    invocations = _runs_claude(_fork_jobs()["review"])
+def test_the_model_runs_with_read_grep_and_glob_only_and_no_settings():
+    invocations = _runs_claude(_load(RUN_WORKFLOW)["jobs"]["review"])
 
     assert len(invocations) == 1
     assert '--tools "Read,Grep,Glob"' in invocations[0]
     assert "Bash" not in invocations[0].replace("Bash(", "")
     assert "--strict-mcp-config" in invocations[0]
+    assert '--setting-sources ""' in invocations[0]
+    assert '$(python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" deny-rules)' in invocations[0]
 
 
-def test_every_checkout_takes_a_pinned_sha_from_the_pin_and_never_the_event():
-    text = (WORKFLOW_DIR / FORK_WORKFLOW).read_text()
-    assert "refs/pull" not in text
-    for job, steps in ((name, _fork_steps(name)) for name in _fork_jobs()):
-        for step in steps:
-            if not str(step.get("uses", "")).startswith("actions/checkout@"):
-                continue
-            ref = step["with"].get("ref", "")
-            path = step["with"]["path"]
-            assert "github.event" not in str(ref), f"{job}: {path}"
-            assert (
-                re.fullmatch(r"\$\{\{ (steps\.pin|needs\.pin-select)\.outputs\.(head|base)_sha \}\}", str(ref))
-                or path == "trusted"
-            )
-            if path == "pr":
-                assert str(ref).endswith("outputs.head_sha }}")
-            if path == "gate":
-                assert str(ref).endswith("outputs.base_sha }}")
+def test_every_fork_checkout_takes_the_pin_and_the_head_comes_through_this_repositorys_pull_ref():
+    for path in (FORK_WORKFLOW, RUN_WORKFLOW):
+        text = (WORKFLOW_DIR / path).read_text()
+        assert "clone_url" not in text and "head.repo" not in text, "the fork's URL is never fetched"
+    seen = []
+    for source, jobs in ((FORK_WORKFLOW, _fork_jobs()), (RUN_WORKFLOW, _load(RUN_WORKFLOW)["jobs"])):
+        for job, spec in jobs.items():
+            for step in spec.get("steps", []):
+                if not str(step.get("uses", "")).startswith("actions/checkout@"):
+                    continue
+                ref, path = str(step["with"].get("ref", "")), step["with"]["path"]
+                seen.append((source, job, path))
+                assert "github.event" not in ref, f"{source}:{job}: {path}"
+                if path == "pr":
+                    assert ref in (
+                        "refs/pull/${{ steps.pin.outputs.number }}/head",
+                        "${{ inputs.fork && format('refs/pull/{0}/head', inputs.number) || inputs.head_sha }}",
+                    )
+                elif path == "gate":
+                    assert ref in (
+                        "${{ steps.pin.outputs.base_sha }}",
+                        "${{ inputs.base_sha }}",
+                        "${{ needs.pin-select.outputs.base_sha }}",
+                    )
+                else:
+                    assert path == "trusted"
+    assert (FORK_WORKFLOW, "pin-select", "pr") in seen and (RUN_WORKFLOW, "review", "pr") in seen
 
 
 def test_the_pinned_head_is_checked_before_the_symlinks_go_and_the_model_runs():
-    for job, guard in (
-        ("pin-select", "steps.pin.outputs.proceed == 'true'"),
-        ("review", "steps.secret.outputs.present == 'true'"),
+    for steps, guard in (
+        (_fork_steps("pin-select"), "steps.pin.outputs.proceed == 'true'"),
+        (_run_steps("review"), "steps.secret.outputs.present == 'true'"),
     ):
-        steps = _fork_steps(job)
         names = [s.get("name") for s in steps]
         assert names.index("The head checkout is the pinned commit") < names.index(
             "Remove symlinks from the pull request checkout"
@@ -838,30 +899,77 @@ def test_the_comment_text_reaches_the_pin_step_only_through_the_environment():
 
     assert "${{" not in step["run"]
     assert step["env"]["BODY"] == "${{ github.event.comment.body }}"
+    assert step["env"]["COMMENT_AT"] == "${{ github.event.comment.created_at }}"
     assert 'python3 -I "$GITHUB_WORKSPACE/trusted/scripts/ai_review.py" pin' in step["run"]
 
 
-def test_the_review_steps_are_the_same_text_as_ai_reviews():
-    theirs = {s.get("name") or s.get("id"): s for s in _load("ai-review.yml")["jobs"]["review"]["steps"]}
-    ours = {s.get("name") or s.get("id"): s for s in _fork_steps("review")}
-    shared = [
-        "Write the placeholder result",
-        "secret",
-        "Remove symlinks from the pull request checkout",
-        "Install the Claude Code CLI (no secret in this step)",
-        "prompt",
-        "Review (Read, Grep and Glob only)",
-        "Verify high-severity findings (Read, Grep and Glob only)",
-    ]
-    for name in shared:
-        assert ours[name]["run"] == theirs[name]["run"], name
-        assert set(ours[name].get("env", {})) == set(theirs[name].get("env", {})), name
-        assert ours[name].get("if") == theirs[name].get("if"), name
-        assert ours[name].get("working-directory") == theirs[name].get("working-directory"), name
-    assert _load(FORK_WORKFLOW)["jobs"]["review"]["env"] == _load("ai-review.yml")["jobs"]["review"]["env"]
-    assert ours["Review (Read, Grep and Glob only)"]["timeout-minutes"] == 30
-    egress = lambda steps: steps[0]["with"]["allowed-endpoints"]  # noqa: E731
-    assert egress(_fork_steps("review")) == egress(_load("ai-review.yml")["jobs"]["review"]["steps"])
+def test_the_pin_compares_the_comment_time_with_the_first_ai_review_run_for_the_head():
+    step = next(s for s in _fork_steps("pin-select") if s.get("id") == "pin")
+
+    assert '--comment-created-at "$COMMENT_AT"' in step["run"]
+    assert '--runs-json "$RUNNER_TEMP/runs.json"' in step["run"]
+    assert "actions/workflows/ai-review.yml/runs?head_sha=$head&event=pull_request" in step["run"]
+    assert "^[0-9a-f]{40}$" in step["run"], "the head is checked before it goes into the URL"
+
+
+def _fake_gh(tmp_path: Path, pr_now: dict | None) -> tuple[Path, Path, Path]:
+    """A `gh` that answers the pull request read from `pr_now`, logs every other call and keeps comment bodies."""
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir(exist_ok=True)
+    log, posted = tmp_path / "gh.log", tmp_path / "posted.md"
+    (tmp_path / "pr-now.json").write_text(json.dumps(pr_now or {}))
+    gh = fake_bin / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  "api repos/o/r/pulls/7") cat "$FAKE_PR" ;;\n'
+        '  "api repos/o/r/issues/7/comments --paginate"*) ;;\n'
+        '  "pr comment"*) printf "%s\\n" "$*" >> "$FAKE_LOG"; for last; do :; done; if [ -f "$last" ]; then cat "$last"; else printf "%s" "$last"; fi > "$FAKE_POSTED" ;;\n'
+        '  *check-runs*) [ -n "$FAKE_FAIL_CHECK" ] && exit 1; printf "%s\\n" "$*" >> "$FAKE_LOG" ;;\n'
+        '  *) printf "%s\\n" "$*" >> "$FAKE_LOG" ;;\n'
+        "esac\n"
+    )
+    gh.chmod(0o755)
+    return fake_bin, log, posted
+
+
+def _run_step(step: dict, tmp_path: Path, pr_now: dict | None = None, **env: str):
+    """Run one workflow step's bash in a workspace with the gate script, a report folder and a fake `gh`."""
+    fake_bin, log, posted = _fake_gh(tmp_path, pr_now)
+    workspace = tmp_path / "ws"
+    (workspace / "gate" / "scripts").mkdir(parents=True, exist_ok=True)
+    link = workspace / "gate" / "scripts" / "ai_review.py"
+    if not link.exists():
+        link.symlink_to(ROOT / "scripts" / "ai_review.py")
+    report = workspace / "ai-review-report"
+    report.mkdir(exist_ok=True)
+    (report / "summary.1.md").write_text("## ai-review passed\n")
+    (report / "comment.1.md").write_text("<!-- ai-review -->\n## ai-review passed\n")
+    temp = tmp_path / "tmp"
+    temp.mkdir(exist_ok=True)
+    out = tmp_path / "out"
+    out.touch()
+    done = subprocess.run(
+        ["bash", "-c", step["run"]],
+        cwd=workspace,
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "FAKE_PR": str(tmp_path / "pr-now.json"),
+            "FAKE_LOG": str(log),
+            "FAKE_POSTED": str(posted),
+            "GITHUB_WORKSPACE": str(workspace),
+            "RUNNER_TEMP": str(temp),
+            "GITHUB_OUTPUT": str(out),
+            "REPO": "o/r",
+            "ATTEMPT": "1",
+            "GH_TOKEN": "x",
+            **env,
+        },
+        capture_output=True,
+        text=True,
+    )
+    return done, out, log, posted
 
 
 def _report_step(step_id_or_name: str) -> dict:
@@ -869,99 +977,52 @@ def _report_step(step_id_or_name: str) -> dict:
     return step
 
 
+RECORD = "Record the required check on the reviewed commit"
+COMMENT = "Comment on the pull request"
+PINNED = "a" * 40
+
+
 def test_the_check_is_written_after_the_head_check_and_only_when_it_passed():
     steps = _fork_steps("report")
-    head, record = _report_step("head"), _report_step("Record the required check on the reviewed commit")
+    head, record = _report_step("head"), _report_step(RECORD)
 
-    assert steps.index(head) < steps.index(record)
+    assert steps.index(head) < steps.index(record) < steps.index(_report_step(COMMENT))
+    assert record["id"] == "record"
     assert record["if"] == "steps.head.outputs.ok == 'true'"
     assert record["env"]["HEAD_SHA"] == "${{ needs.pin-select.outputs.head_sha }}"
     assert record["env"]["BASE_REF"] == "${{ needs.pin-select.outputs.base_ref }}"
-    assert record["env"]["CODE"] == "${{ steps.aggregate.outputs.code }}"
+    assert record["env"]["CODE"] == "${{ needs.review.outputs.code }}"
     assert "${{" not in record["run"]
     assert 'name="ai-review ($BASE_REF)"' in record["run"]
     assert 'head_sha="$HEAD_SHA"' in record["run"]
-    assert "repos/$REPO/check-runs" in record["run"]
     assert len(re.findall(r"check-runs", record["run"])) == 1
     assert "model" not in record["run"].lower()
 
 
-def test_the_report_job_aggregates_in_fork_mode_with_the_pinned_head():
-    step = _report_step("aggregate")
-
-    assert " aggregate --fork " in step["run"]
-    assert step["env"]["HEAD"] == "${{ needs.pin-select.outputs.head_sha }}"
-    assert step["env"]["SELECT_RESULT"] == "${{ needs.pin-select.result }}"
+def test_the_report_job_reads_only_this_commits_report_and_has_no_aggregate_of_its_own():
+    download = next(s for s in _fork_steps("report") if str(s.get("uses", "")).startswith("actions/download-artifact@"))
     gate = next(s for s in _fork_steps("report") if str(s.get("uses", "")).startswith("actions/checkout@"))
+
+    assert download["with"]["pattern"] == "ai-review-report-${{ needs.pin-select.outputs.head_sha }}-*"
     assert gate["with"]["ref"] == "${{ needs.pin-select.outputs.base_sha }}"
+    assert all(s.get("id") != "aggregate" for s in _fork_steps("report"))
 
 
-def _fake_gh(tmp_path: Path, pr_now: dict | None) -> tuple[Path, Path]:
-    """A `gh` that answers the pull request read from `pr_now` and logs every other call."""
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    log = tmp_path / "gh.log"
-    answer = tmp_path / "pr-now.json"
-    answer.write_text(json.dumps(pr_now or {}))
-    gh = fake_bin / "gh"
-    gh.write_text(
-        "#!/bin/sh\n"
-        'case "$*" in\n'
-        '  "api repos/o/r/pulls/7") cat "$FAKE_PR" ;;\n'
-        '  *) printf "%s\\n" "$*" >> "$FAKE_LOG" ;;\n'
-        "esac\n"
-    )
-    gh.chmod(0o755)
-    return fake_bin, log
-
-
-def _run_report_step(
-    step: dict, tmp_path: Path, pr_now: dict | None, **env: str
-) -> tuple[subprocess.CompletedProcess, Path, Path]:
-    fake_bin, log = _fake_gh(tmp_path, pr_now)
-    workspace = tmp_path / "ws"
-    (workspace / "gate" / "scripts").mkdir(parents=True, exist_ok=True)
-    link = workspace / "gate" / "scripts" / "ai_review.py"
-    if not link.exists():
-        link.symlink_to(ROOT / "scripts" / "ai_review.py")
-    temp = tmp_path / "tmp"
-    (temp / "ai-review").mkdir(parents=True, exist_ok=True)
-    (temp / "ai-review" / "summary.md").write_text("## ai-review passed\n")
-    out = tmp_path / "out"
-    out.touch()
-    done = subprocess.run(
-        ["bash", "-c", step["run"]],
-        env={
-            **os.environ,
-            "PATH": f"{fake_bin}:{os.environ['PATH']}",
-            "FAKE_PR": str(tmp_path / "pr-now.json"),
-            "FAKE_LOG": str(log),
-            "GITHUB_WORKSPACE": str(workspace),
-            "RUNNER_TEMP": str(temp),
-            "GITHUB_OUTPUT": str(out),
-            "REPO": "o/r",
-            "ATTEMPT": "1",
-            **env,
-        },
-        capture_output=True,
-        text=True,
-    )
-    return done, out, log
-
-
-PINNED = "a" * 40
-
-
-def _pr_now(head=PINNED, base_ref="dev", state="open") -> dict:
-    return {"state": state, "head": {"sha": head}, "base": {"ref": base_ref}}
+def _pr_now(head=PINNED, base_ref="dev", state="open", draft=False, base_sha="b" * 40) -> dict:
+    return {
+        "state": state,
+        "draft": draft,
+        "head": {"sha": head},
+        "base": {"ref": base_ref, "sha": base_sha},
+    }
 
 
 def _head_env() -> dict[str, str]:
-    return {"NUMBER": "7", "HEAD": PINNED, "BASE_REF": "dev", "GH_TOKEN": "x"}
+    return {"NUMBER": "7", "HEAD": PINNED, "BASE_REF": "dev"}
 
 
-def test_an_unchanged_pull_request_lets_the_check_through(tmp_path):
-    done, out, _ = _run_report_step(_report_step("head"), tmp_path, _pr_now(), **_head_env())
+def test_an_unchanged_pull_request_lets_the_check_through_even_when_the_base_branch_advanced(tmp_path):
+    done, out, *_ = _run_step(_report_step("head"), tmp_path, _pr_now(base_sha="f" * 40), **_head_env())
 
     assert done.returncode == 0, done.stderr
     assert out.read_text().splitlines() == ["ok=true"]
@@ -969,11 +1030,11 @@ def test_an_unchanged_pull_request_lets_the_check_through(tmp_path):
 
 @pytest.mark.parametrize(
     "now",
-    [_pr_now(head="b" * 40), _pr_now(base_ref="main"), _pr_now(state="closed")],
-    ids=["head-moved", "base-moved", "closed"],
+    [_pr_now(head="b" * 40), _pr_now(base_ref="main"), _pr_now(state="closed"), _pr_now(draft=True)],
+    ids=["head-moved", "base-branch-changed", "closed", "became-a-draft"],
 )
 def test_a_pull_request_that_changed_gets_no_check_and_a_comment_again_message(now, tmp_path):
-    done, out, _ = _run_report_step(_report_step("head"), tmp_path, now, **_head_env())
+    done, out, log, _ = _run_step(_report_step("head"), tmp_path, now, **_head_env())
 
     assert done.returncode == 0, done.stderr
     assert out.read_text().splitlines() == ["ok=false"]
@@ -983,11 +1044,9 @@ def test_a_pull_request_that_changed_gets_no_check_and_a_comment_again_message(n
 
 
 def test_the_check_run_is_posted_once_on_the_pinned_commit_with_the_base_branch_in_its_name(tmp_path):
-    env = {"HEAD_SHA": PINNED, "BASE_REF": "dev", "CODE": "0", "GH_TOKEN": "x"}
+    env = {"HEAD_SHA": PINNED, "BASE_REF": "dev", "CODE": "0"}
 
-    done, _, log = _run_report_step(
-        _report_step("Record the required check on the reviewed commit"), tmp_path, None, **env
-    )
+    done, _, log, _ = _run_step(_report_step(RECORD), tmp_path, **env)
 
     assert done.returncode == 0, done.stderr
     (call,) = log.read_text().splitlines()
@@ -995,17 +1054,78 @@ def test_the_check_run_is_posted_once_on_the_pinned_commit_with_the_base_branch_
     assert "name=ai-review (dev)" in call
     assert f"head_sha={PINNED}" in call
     assert "status=completed" in call and "conclusion=success" in call
+    assert "output[title]=ai-review passed" in call
+    assert "output[summary]=## ai-review passed" in call
 
 
 @pytest.mark.parametrize("code", ["1", "2", "", "abc", "0; true", "00"])
 def test_only_an_aggregate_exit_code_of_exactly_zero_makes_the_check_pass(code, tmp_path):
-    env = {"HEAD_SHA": PINNED, "BASE_REF": "dev", "CODE": code, "GH_TOKEN": "x"}
+    env = {"HEAD_SHA": PINNED, "BASE_REF": "dev", "CODE": code}
 
-    _, _, log = _run_report_step(
-        _report_step("Record the required check on the reviewed commit"), tmp_path, None, **env
+    _, _, log, _ = _run_step(_report_step(RECORD), tmp_path, **env)
+
+    call = log.read_text()
+    assert "conclusion=failure" in call
+    assert "output[title]=ai-review failed" in call
+
+
+def _comment_env(head_ok="true", recorded="success") -> dict[str, str]:
+    return {"NUMBER": "7", "HEAD_OK": head_ok, "RECORDED": recorded}
+
+
+def test_the_reviews_comment_is_posted_only_after_the_check_was_written(tmp_path):
+    done, _, log, posted = _run_step(_report_step(COMMENT), tmp_path, **_comment_env())
+
+    assert done.returncode == 0, done.stderr
+    assert "## ai-review passed" in posted.read_text()
+    assert "not recorded" not in posted.read_text()
+
+
+@pytest.mark.parametrize("recorded", ["failure", "skipped", "cancelled", ""])
+def test_when_the_check_could_not_be_written_the_comment_says_so_and_never_claims_a_pass(recorded, tmp_path):
+    done, _, log, posted = _run_step(_report_step(COMMENT), tmp_path, **_comment_env(recorded=recorded))
+
+    assert done.returncode == 0, done.stderr
+    text = posted.read_text()
+    assert text.startswith("<!-- ai-review -->\n## ai-review not recorded")
+    assert "passed" not in text
+    assert "couldn't be written" in text and "Comment `@claude review` again." in text
+
+
+def test_a_moved_pull_request_gets_the_comment_again_message_not_the_reviews_result(tmp_path):
+    _run_step(_report_step("head"), tmp_path, _pr_now(head="b" * 40), **_head_env())
+
+    done, _, _, posted = _run_step(_report_step(COMMENT), tmp_path, **_comment_env(head_ok="false", recorded="skipped"))
+
+    assert done.returncode == 0, done.stderr
+    assert "comment again" in posted.read_text()
+    assert "## ai-review passed" not in posted.read_text()
+
+
+def test_the_job_fails_unless_the_review_passed_the_pull_request_was_unchanged_and_the_check_was_written():
+    step = _fork_steps("report")[-1]
+    condition = _normalized(step["if"])
+
+    assert condition == (
+        "always() && (needs.review.outputs.code != '0' || steps.head.outputs.ok != 'true' "
+        "|| steps.record.outcome != 'success')"
     )
+    assert _report_step(COMMENT)["env"]["RECORDED"] == "${{ steps.record.outcome }}"
+    assert _report_step(COMMENT)["if"] == "always()"
 
-    assert "conclusion=failure" in log.read_text()
+
+def test_a_refused_request_gets_the_scripts_fixed_message_as_a_comment_on_the_pull_request(tmp_path):
+    job = _fork_jobs()["refuse"]
+    condition = _normalized(job["if"])
+    step = next(s for s in job["steps"] if "run" in s)
+
+    for part in ("proceed != 'true'", "requested == 'true'", "message != ''"):
+        assert part in condition
+    assert step["env"]["MESSAGE"] == "${{ needs.pin-select.outputs.message }}"
+    assert "${{" not in step["run"]
+    done, _, log, _ = _run_step(step, tmp_path, NUMBER="7", MESSAGE="It is closed.")
+    assert done.returncode == 0, done.stderr
+    assert log.read_text().strip() == "pr comment 7 --repo o/r --body It is closed."
 
 
 def test_every_workflow_that_holds_a_check_scope_is_this_one():

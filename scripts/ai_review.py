@@ -1,6 +1,6 @@
 """The pull request review gate behind .github/workflows/ai-review.yml.
 
-Nine steps. The workflow runs the copy from the pull request's base commit, as
+Eleven steps. The workflow runs the copy from the pull request's base commit, as
 `python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" <step> ...` with the pull request head checked out in the
 current directory (`pr/`),
 so the gate's code, agent prompts and path rules never come from the pull request being judged:
@@ -19,14 +19,19 @@ so the gate's code, agent prompts and path rules never come from the pull reques
   broken or invalid result is a failure, never a pass.
 - `newest-comment`: prints the path of the comment file from the highest run attempt.
 
+- `export`: after verify, writes the only file a reviewer job uploads: the schema-checked, token-redacted findings
+  and numbers from the CLI's result, named with the reviewed commit. The CLI's raw JSON never leaves the job.
+- `deny-rules`: prints DENY_RULES, so the workflow's Review step never carries its own copy.
+
 Three more steps serve .github/workflows/ai-review-fork.yml, which runs when the owner comments `@claude review` on a
 fork pull request (a fork's own pull_request run gets no secrets, so it can only wait):
 
 - `pin`: reads the pull request once and decides whether to proceed; prints the head and base commits to review. The
-  workflow reviews those commits only, never a branch name that the fork can move.
+  workflow reviews those commits only, never a branch name that the fork can move. `@claude review <commit>` must
+  match the head; without a commit, the head must have arrived before the comment.
 - `fork-select`: like `select`, but reads no event: it never overrides and has no release shortcut. A fork that
   changes a gate file gets no reviewer at all (mode `fork-gate`), so no token meets a stranger's gate text.
-- `check-head`: fails when the pull request's head, base branch or state changed since `pin`.
+- `check-head`: fails when the pull request's head, draft state, base branch or state changed since `pin`.
 
 `aggregate --fork` also puts the reviewed commit first and fails closed on the override mode.
 
@@ -38,11 +43,13 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import math
 import os
 import re
 import stat
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 # The checkout this file sits in (the base copy in CI): hooks and agent prompts are read from here.
@@ -53,6 +60,9 @@ RELEASE_BASES = {"main", "master"}
 RELEASE_HEAD = "dev"
 # `@claude review` as claude.yml reads it: optional comma or colon, optional "please", then the word alone.
 REVIEW_COMMENT = re.compile(r"@claude[,:]?\s+(?:please\s+)?review(?:[^A-Za-z0-9_]|$)", re.IGNORECASE | re.ASCII)
+# One line of the request, split after the word `review`: what follows must be nothing or one full commit. A match
+# earlier in the line ("please @claude review") is fine; text after `review` is not.
+REVIEW_LINE = re.compile(r"@claude[,:]?\s+(?:please\s+)?review(?:\s+(.*?))?\s*$", re.IGNORECASE | re.ASCII)
 GIT_SHA = r"[0-9a-f]{40}"
 BRANCH_NAME = r"[A-Za-z0-9._/-]+"
 # Changing any of these changes the gate or what the agents are told, so the owner reads the change and overrides.
@@ -130,16 +140,19 @@ VERIFY_TIMEOUT_S = 300
 VERIFY_MAX_TURNS = 15
 VERIFY_REASON_LIMIT = 200
 VERIFY_KEYS = {"confirmed", "reason"}
+USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens")
 VERIFY_SCHEMA = {
     "type": "object",
     "additionalProperties": False,
     "required": ["confirmed", "reason"],
     "properties": {"confirmed": {"type": "boolean"}, "reason": {"type": "string"}},
 }
-# The same rules the workflow's Review step passes to the CLI (a test keeps the two identical).
-DENY_RULES = (
-    "Read(//proc/**),Read(//sys/**),Read(./.git/config),Grep(//proc/**),Grep(//sys/**),Glob(//proc/**),"
-    "Glob(//sys/**),Read(//dev/**),Grep(//dev/**),Glob(//dev/**),Grep(./.git/config),Glob(./.git/config)"
+# Denied for every Read, Grep and Glob call: the host's system folders and the checkout's git config. The workflow's
+# Review step takes the rules from the `deny-rules` step, so there is one copy.
+DENIED_FOLDERS = ("proc", "sys", "dev", "etc", "root", "run", "var")
+DENY_RULES = ",".join(
+    [f"{tool}(//{folder}/**)" for folder in DENIED_FOLDERS for tool in ("Read", "Grep", "Glob")]
+    + [f"{tool}(./.git/config)" for tool in ("Read", "Grep", "Glob")]
 )
 VERIFY_PROMPT = """\
 You run in GitHub Actions. A reviewer raised the high-severity finding below on a pull request. The working tree is
@@ -267,7 +280,94 @@ def read_pull_request(path: str) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def pin_reason(pull: dict | None, repo: str, body: str) -> tuple[str, dict[str, str]]:
+# What the owner reads on the pull request when a review request is refused. Fixed text only: nothing a fork controls.
+REFUSALS = {
+    "the pull request could not be read": "Couldn't read the pull request. Comment `@claude review` again.",
+    "the fork repository is gone": "The fork repository is gone, so there is no head commit to review.",
+    "not a fork": ("It is not from a fork. Its own `ai-review` run sets the check, so there is nothing to start here."),
+    "draft": "It is a draft: mark it ready for review, then comment `@claude review` again.",
+    "not open": "It is closed.",
+    "the branch moved after the comment": (
+        "The branch moved after your comment; comment again. To review the commit you read, "
+        "comment `@claude review <commit>`."
+    ),
+    "the named commit is not the head": (
+        "The head is not the commit you named. Comment `@claude review` with the head commit."
+    ),
+    "the commit is not written as asked": (
+        "Couldn't read the commit in your comment. After `@claude review` on the same line, write the full "
+        "40-character commit and nothing else, or write nothing to review the head."
+    ),
+    "the head's arrival is unknown": (
+        "Couldn't tell when the head commit arrived. Comment `@claude review <commit>` with the commit you read."
+    ),
+}
+
+
+def parse_time(text: object) -> datetime | None:
+    """A GitHub timestamp such as 2026-12-10T08:00:00Z as an aware datetime, or None."""
+    if not isinstance(text, str):
+        return None
+    try:
+        when = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return when if when.tzinfo else None
+
+
+def head_arrival(runs: dict | None, head_sha: str) -> datetime | None:
+    """When the head commit reached the pull request: the oldest `pull_request` run of ai-review.yml for it.
+
+    GitHub starts that run the moment a push, an open or a reopen puts the commit on the pull request, so its
+    created_at is GitHub's own clock. The oldest one is the arrival: a label or a ready-for-review later starts a
+    newer run for the same commit. The pull request timeline has no such time for an ordinary push (its commit
+    events carry the author's date, which the author sets), so it can't answer this."""
+    found = []
+    for run in (runs or {}).get("workflow_runs") or []:
+        if isinstance(run, dict) and run.get("head_sha") == head_sha and run.get("event") == "pull_request":
+            when = parse_time(run.get("created_at"))
+            if when is not None:
+                found.append(when)
+    return min(found) if found else None
+
+
+def requested_commit(body: str) -> tuple[str | None, bool]:
+    """(the full commit the owner named, whether the comment is written as asked).
+
+    Only a full 40-character commit pins the review: a short prefix can be ground to collide by whoever controls
+    both commits. The commit goes on the request's own line, with nothing else after `review`. Anything else after
+    it, or a line of nothing but a commit-like word below it, is "not as asked" and the run is refused, so a pin
+    the owner meant is never dropped silently."""
+    lines = body.splitlines()
+    for number, line in enumerate(lines):
+        match = REVIEW_LINE.search(line)
+        if match is None:
+            continue
+        if any(re.fullmatch(r"`?[0-9a-f]{7,40}`?", other.strip(), re.IGNORECASE) for other in lines[number + 1 :]):
+            return None, False
+        rest = (match.group(1) or "").strip()
+        if not rest:
+            return None, True
+        named = re.fullmatch(r"`?(" + GIT_SHA + r")`?", rest, re.IGNORECASE)
+        return (named.group(1).lower(), True) if named else (None, False)
+    # `@claude review` somewhere inside a longer line: reviewed as the unpinned request claude.yml also reads.
+    return None, True
+
+
+def head_matches_request(head_sha: str, named: str | None, comment_at: str, runs: dict | None) -> str:
+    """ "ok", or why the head is not what the owner read: a named commit must be the head, an unnamed one must
+    pre-date the comment."""
+    if named:
+        return "ok" if head_sha == named else "the named commit is not the head"
+    commented, arrived = parse_time(comment_at), head_arrival(runs, head_sha)
+    if commented is None or arrived is None:
+        return "the head's arrival is unknown"
+    return "ok" if arrived <= commented else "the branch moved after the comment"
+
+
+def pin_reason(
+    pull: dict | None, repo: str, body: str, comment_at: str = "", runs: dict | None = None
+) -> tuple[str, dict[str, str]]:
     """Why this fork pull request is not reviewed ("ok" when it is), and the pinned values then.
 
     Every answer is a fixed phrase or a value that passed a strict pattern, so nothing a fork controls reaches a
@@ -297,15 +397,25 @@ def pin_reason(pull: dict | None, repo: str, body: str) -> tuple[str, dict[str, 
         return "bad base branch", {}
     if not REVIEW_COMMENT.search(body):
         return "the comment is not a review request", {}
+    named, as_asked = requested_commit(body)
+    if not as_asked:
+        return "the commit is not written as asked", {}
+    reason = head_matches_request(head_sha, named, comment_at, runs)
+    if reason != "ok":
+        return reason, {}
     pinned = {"head_sha": head_sha, "base_sha": base_sha, "base_ref": base_ref, "number": str(number)}
     return "ok", pinned
 
 
 def pin(args: argparse.Namespace) -> int:
-    """Print `proceed`, `reason` and, when proceeding, the commits and base branch every later job reviews."""
-    reason, pinned = pin_reason(read_pull_request(args.pr_json), args.repo, args.body)
+    """Print `proceed`, `reason`, whether a review was `requested`, the `message` to post when it was refused and,
+    when proceeding, the commits and base branch every later job reviews."""
+    runs = read_pull_request(args.runs_json) if args.runs_json else None
+    reason, pinned = pin_reason(read_pull_request(args.pr_json), args.repo, args.body, args.comment_created_at, runs)
     print(f"proceed={'true' if reason == 'ok' else 'false'}")
     print(f"reason={reason}")
+    print(f"requested={'true' if REVIEW_COMMENT.search(args.body) else 'false'}")
+    print(f"message={REFUSALS.get(reason, '')}")
     for key, value in pinned.items():
         print(f"{key}={value}")
     return 0
@@ -326,7 +436,10 @@ def fork_select(args: argparse.Namespace) -> int:
 
 
 def check_head(args: argparse.Namespace) -> int:
-    """Fail when the pull request is no longer open, on the same head commit and the same base branch."""
+    """Fail when the pull request is no longer open or became a draft, or its head commit or base branch changed.
+
+    The base branch's commit is not compared: on dev it advances all the time, and the review diffs against the
+    base commit pinned at the start, which is what the check records."""
     pull = read_pull_request(args.pr_json)
     head = (pull or {}).get("head")
     base = (pull or {}).get("base")
@@ -334,6 +447,9 @@ def check_head(args: argparse.Namespace) -> int:
     ref = base.get("ref") if isinstance(base, dict) else None
     if pull is None or pull.get("state") != "open":
         print("the pull request is closed or unreadable: comment again once it is open")
+        return 1
+    if pull.get("draft") is not False:
+        print("the pull request is a draft now: mark it ready for review, then comment again")
         return 1
     if now != args.head:
         print(f"the fork pushed {esc(now, 40)} after {esc(args.head, 40)}: comment again")
@@ -525,6 +641,69 @@ def verify(args: argparse.Namespace) -> int:
     return 0
 
 
+def plain_number(value: object) -> int | float | None:
+    """A finite number from the CLI's result, or None."""
+    ok = isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
+    return value if ok else None
+
+
+def exportable(result: dict) -> dict:
+    """The reviewer's result rebuilt from validated parts only, so nothing else in the CLI's JSON is kept.
+
+    Same shape as the CLI's result, so `load_result` reads it. Text is cut and token-redacted here, before it is
+    uploaded; the aggregate cuts and escapes it again for the comment."""
+    findings = [
+        {
+            "severity": finding["severity"],
+            "file": flatten(finding["file"], 200),
+            "line": finding["line"],
+            "summary": flatten(finding["summary"], 600),
+        }
+        for finding in result["findings"]
+    ]
+    verification = {
+        str(i): {"confirmed": False, "reason": flatten(finding["reason"], VERIFY_REASON_LIMIT)}
+        for i, finding in enumerate(result["findings"])
+        if finding.get("verified") is False
+    }
+    usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+    return {
+        "is_error": False,
+        "num_turns": plain_number(result.get("num_turns")),
+        "total_cost_usd": plain_number(result.get("total_cost_usd")),
+        "usage": {key: plain_number(usage.get(key)) for key in USAGE_KEYS},
+        "structured_output": {"findings": findings},
+        "verification": verification,
+    }
+
+
+def export(args: argparse.Namespace) -> int:
+    """Write the one file the reviewer job uploads. An invalid result becomes `{}`, which the aggregate fails.
+
+    Never fails the job: a missing upload fails the check on its own."""
+    if (
+        not re.fullmatch(AGENT_NAME, args.reviewer)
+        or not re.fullmatch("[0-9]+", args.attempt)
+        or not re.fullmatch(r"[0-9a-f]{7,40}", args.head)
+    ):
+        print("::error::bad reviewer, attempt or commit for the export step")
+        return 0
+    result = load_result(Path(args.out) / f"{args.reviewer}.{args.attempt}.json")
+    dest = Path(args.dest)
+    dest.mkdir(mode=0o700, exist_ok=True)
+    path = dest / f"{args.reviewer}.{args.head}.{args.attempt}.json"
+    # The workflow's first step left an empty-object placeholder here; replace it, never follow a link.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump({} if result is None else exportable(result), handle)
+    return 0
+
+
+def deny_rules(args: argparse.Namespace) -> int:
+    print(DENY_RULES)
+    return 0
+
+
 def with_verdicts(findings: list[dict], verification: object) -> list[dict]:
     """The findings, with `verified: False` and a `reason` on each high one the verify step found wrong.
 
@@ -574,7 +753,7 @@ def num(value: object) -> str:
 def reviewer_row(reviewer: str, result: dict) -> str:
     counts = [sum(1 for f in result["findings"] if f["severity"] == s) for s in SEVERITIES]
     usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
-    tokens = [num(usage.get(key)) for key in ("input_tokens", "output_tokens", "cache_read_input_tokens")]
+    tokens = [num(usage.get(key)) for key in USAGE_KEYS]
     cost = result.get("total_cost_usd")
     cost_text = "?" if num(cost) == "?" else f"${cost:.2f}"
     cells = [esc(reviewer), *counts, num(result.get("num_turns")), *tokens, cost_text]
@@ -598,24 +777,34 @@ def newest_attempt(directory: Path, stem: str, suffix: str) -> Path | None:
     """The file `<stem>.<attempt><suffix>` with the highest attempt number, ignoring any other name.
 
     A re-run keeps the earlier attempt's artifacts, so the file name carries the attempt and the newest one wins."""
+    pattern = re.compile(re.escape(stem) + r"\.([0-9]+)" + re.escape(suffix))
     best: tuple[int, Path] | None = None
-    for path in directory.glob(f"{stem}.*{suffix}"):
-        match = re.fullmatch(re.escape(stem) + r"\.([0-9]+)" + re.escape(suffix), path.name)
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return None
+    for path in entries:
+        match = pattern.fullmatch(path.name)
         if match and (best is None or int(match.group(1)) > best[0]):
             best = (int(match.group(1)), path)
     return None if best is None else best[1]
 
 
-def newest_result(directory: Path, reviewer: str) -> Path | None:
-    """The reviewer's file from the highest run attempt (`<reviewer>.<attempt>.json`)."""
-    return newest_attempt(directory, reviewer, ".json")
+def newest_result(directory: Path, reviewer: str, head: str) -> Path | None:
+    """The reviewer's file for this commit from the highest run attempt (`<reviewer>.<commit>.<attempt>.json`).
+
+    The commit is in the name so a result for any other commit is never read. A name that isn't a commit finds
+    nothing, which fails the check."""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", head):
+        return None
+    return newest_attempt(directory, f"{reviewer}.{head}", ".json")
 
 
 def newest_comment_step(args: argparse.Namespace) -> int:
-    """Print the newest `comment.<attempt>.md` in the folder; fail when there is none."""
-    path = newest_attempt(Path(args.dir), "comment", ".md")
+    """Print the newest `<stem>.<attempt>.md` (comment or summary) in the folder; fail when there is none."""
+    path = newest_attempt(Path(args.dir), args.stem, ".md")
     if path is None:
-        print("::error::no comment file from any attempt", file=sys.stderr)
+        print(f"::error::no {args.stem} file from any attempt", file=sys.stderr)
         return 1
     print(path)
     return 0
@@ -630,6 +819,10 @@ def aggregate(args: argparse.Namespace) -> int:
         failures.append(f"The select job did not succeed ({esc(args.select_result)}), so the check fails.")
     elif reviewers is None or gate_files is None:
         failures.append("The reviewer list or the gate file list is not valid JSON, so the check fails.")
+    elif args.mode == "review" and reviewers and args.review_result != "success":
+        # A reviewer job that was skipped, cancelled or failed (the CLI install, say) is never a pass, whatever
+        # files are on disk.
+        failures.append(f"The reviewer jobs did not all succeed ({esc(args.review_result)}), so the check fails.")
     elif args.fork and args.mode == "override":
         failures.append(
             "A fork review run can't be overridden, so the check fails. The owner adds the label on a new run."
@@ -654,14 +847,14 @@ def aggregate(args: argparse.Namespace) -> int:
         )
     elif args.mode == "fork-gate" and args.fork:
         failures.append(
-            "This fork pull request changes the review gate itself ("
+            "No reviewer ran: `@claude review` doesn't review a fork that changes gate files ("
             + ", ".join(code(path, 200) for path in gate_files)
-            + f"). It needs the owner's local review and the `{OVERRIDE_LABEL}` label; the reviewers did not run."
+            + f"). Review it locally, then add `{OVERRIDE_LABEL}`."
         )
     elif args.mode == "review":
         results = {}
         for reviewer in reviewers:
-            path = newest_result(Path(args.dir), reviewer)
+            path = newest_result(Path(args.dir), reviewer, args.head)
             result = None if path is None else load_result(path)
             if result is None:
                 failures.append(f"{esc(reviewer)}: no valid result, so the check fails.")
@@ -739,10 +932,13 @@ def parser() -> argparse.ArgumentParser:
     for name in ("dir", "reviewers", "mode", "gate-files", "select-result", "head", "summary", "comment"):
         three.add_argument(f"--{name}", required=True)
     three.add_argument("--fork", action="store_true")
+    three.add_argument("--review-result", default="")
     three.set_defaults(run=aggregate)
     seven = steps.add_parser("pin")
     for name in ("pr-json", "repo", "body"):
         seven.add_argument(f"--{name}", required=True)
+    seven.add_argument("--comment-created-at", default="")
+    seven.add_argument("--runs-json", default="")
     seven.set_defaults(run=pin)
     eight = steps.add_parser("fork-select")
     for name in ("base", "head"):
@@ -752,8 +948,15 @@ def parser() -> argparse.ArgumentParser:
     for name in ("pr-json", "head", "base-ref"):
         nine.add_argument(f"--{name}", required=True)
     nine.set_defaults(run=check_head)
+    ten = steps.add_parser("export")
+    for name in ("reviewer", "attempt", "head", "out", "dest"):
+        ten.add_argument(f"--{name}", required=True)
+    ten.set_defaults(run=export)
+    eleven = steps.add_parser("deny-rules")
+    eleven.set_defaults(run=deny_rules)
     five = steps.add_parser("newest-comment")
     five.add_argument("--dir", required=True)
+    five.add_argument("--stem", default="comment")
     five.set_defaults(run=newest_comment_step)
     return top
 

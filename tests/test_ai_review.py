@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import importlib.util
-import inspect
 import json
 import os
 import re
@@ -614,7 +613,10 @@ class TestPrompt:
 GOOD = {"severity": "med", "file": "a.py", "line": 3, "summary": "twice"}
 
 
-def write_result(directory: Path, reviewer: str, attempt: int = 1, **overrides) -> None:
+DEFAULT_HEAD = "0123456789abcdef"
+
+
+def result_json(**overrides) -> dict:
     result = {
         "is_error": False,
         "num_turns": 7,
@@ -623,8 +625,19 @@ def write_result(directory: Path, reviewer: str, attempt: int = 1, **overrides) 
         "structured_output": {"findings": []},
     }
     result.update(overrides)
+    return result
+
+
+def write_result(directory: Path, reviewer: str, attempt: int = 1, **overrides) -> None:
+    """The CLI's raw result in the reviewer job's private folder: `<reviewer>.<attempt>.json`."""
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / f"{reviewer}.{attempt}.json").write_text(json.dumps(result))
+    (directory / f"{reviewer}.{attempt}.json").write_text(json.dumps(result_json(**overrides)))
+
+
+def write_exported(directory: Path, reviewer: str, attempt: int = 1, head: str = DEFAULT_HEAD, **overrides) -> None:
+    """What the aggregate reads: the uploaded `<reviewer>.<commit>.<attempt>.json`."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / f"{reviewer}.{head}.{attempt}.json").write_text(json.dumps(result_json(**overrides)))
 
 
 class TestAggregate:
@@ -636,7 +649,8 @@ class TestAggregate:
         mode="review",
         gate=(),
         select_result="success",
-        head="0123456789abcdef",
+        head=DEFAULT_HEAD,
+        review_result="success",
     ):
         argv = [
             "aggregate",
@@ -645,6 +659,7 @@ class TestAggregate:
             *("--mode", mode),
             *("--gate-files", json.dumps(list(gate))),
             *("--select-result", select_result),
+            *("--review-result", review_result),
             *("--head", head),
             *("--summary", str(tmp_path / "summary.md")),
             *("--comment", str(tmp_path / "comment.md")),
@@ -659,7 +674,7 @@ class TestAggregate:
         assert (tmp_path / "comment.md").read_text().startswith("<!-- ai-review -->\n")
 
     def test_one_reviewer_with_its_file_passes(self, tmp_path, capsys):
-        write_result(tmp_path / "results", "code-review")
+        write_exported(tmp_path / "results", "code-review")
 
         code, _ = self.run(tmp_path, capsys)
 
@@ -667,10 +682,10 @@ class TestAggregate:
         assert "no valid result" not in (tmp_path / "comment.md").read_text()
 
     def test_a_newer_attempt_replaces_the_older_one_for_the_same_reviewer(self, tmp_path, capsys):
-        write_result(
+        write_exported(
             tmp_path / "results", "docs-review", 1, structured_output={"findings": [{**GOOD, "severity": "high"}]}
         )
-        write_result(tmp_path / "results", "docs-review", 2)
+        write_exported(tmp_path / "results", "docs-review", 2)
 
         code, _ = self.run(tmp_path, capsys, reviewers=("docs-review",))
 
@@ -678,8 +693,8 @@ class TestAggregate:
         assert "high-severity" not in (tmp_path / "summary.md").read_text()
 
     def test_a_rerun_that_left_only_the_placeholder_does_not_inherit_the_older_pass(self, tmp_path, capsys):
-        write_result(tmp_path / "results", "code-review", 1)
-        (tmp_path / "results" / "code-review.2.json").write_text("{}")
+        write_exported(tmp_path / "results", "code-review", 1)
+        (tmp_path / "results" / f"code-review.{DEFAULT_HEAD}.2.json").write_text("{}")
 
         code, _ = self.run(tmp_path, capsys)
 
@@ -687,8 +702,8 @@ class TestAggregate:
         assert "code-review: no valid result" in (tmp_path / "summary.md").read_text()
 
     def test_the_newest_attempt_counts_even_when_it_is_the_worse_one(self, tmp_path, capsys):
-        write_result(tmp_path / "results", "docs-review", 9)
-        write_result(
+        write_exported(tmp_path / "results", "docs-review", 9)
+        write_exported(
             tmp_path / "results", "docs-review", 10, structured_output={"findings": [{**GOOD, "severity": "high"}]}
         )
 
@@ -697,8 +712,8 @@ class TestAggregate:
         assert code == 1
 
     def test_each_reviewer_uses_its_own_newest_file(self, tmp_path, capsys):
-        write_result(tmp_path / "results", "code-review", 1)
-        write_result(tmp_path / "results", "docs-review", 2)
+        write_exported(tmp_path / "results", "code-review", 1)
+        write_exported(tmp_path / "results", "docs-review", 2)
 
         code, _ = self.run(tmp_path, capsys, reviewers=("code-review", "docs-review"))
 
@@ -710,8 +725,8 @@ class TestAggregate:
         "name", ["code-review.json", "code-review.x.json", "code-review.-1.json", "code-review.1.2.json"]
     )
     def test_a_file_name_without_a_numeric_attempt_is_ignored(self, tmp_path, capsys, name):
-        write_result(tmp_path / "results", "code-review", 1)
-        (tmp_path / "results" / "code-review.1.json").rename(tmp_path / "results" / name)
+        write_exported(tmp_path / "results", "code-review", 1)
+        (tmp_path / "results" / f"code-review.{DEFAULT_HEAD}.1.json").rename(tmp_path / "results" / name)
 
         code, _ = self.run(tmp_path, capsys)
 
@@ -720,7 +735,7 @@ class TestAggregate:
 
     def test_only_med_and_low_findings_pass_and_are_listed(self, tmp_path, capsys):
         findings = [GOOD, {**GOOD, "severity": "low", "line": None, "summary": "note <b>@owner [x](u) & `c`\nnext"}]
-        write_result(tmp_path / "results", "code-review", structured_output={"findings": findings})
+        write_exported(tmp_path / "results", "code-review", structured_output={"findings": findings})
 
         code, _ = self.run(tmp_path, capsys)
 
@@ -732,7 +747,7 @@ class TestAggregate:
         assert "Cost is the CLI's estimate." in summary
 
     def test_a_high_finding_fails(self, tmp_path, capsys):
-        write_result(
+        write_exported(
             tmp_path / "results", "code-review", structured_output={"findings": [{**GOOD, "severity": "high"}]}
         )
 
@@ -778,7 +793,7 @@ class TestAggregate:
         assert "not valid JSON" in (tmp_path / "comment.md").read_text()
 
     def test_values_from_a_result_file_are_validated_and_escaped(self, tmp_path, capsys):
-        write_result(
+        write_exported(
             tmp_path / "results",
             "code-review",
             num_turns="<b>x",
@@ -806,7 +821,7 @@ class TestAggregate:
         ],
     )
     def test_a_token_in_a_finding_is_redacted_from_the_comment_and_summary(self, tmp_path, capsys, token):
-        write_result(
+        write_exported(
             tmp_path / "results",
             "code-review",
             structured_output={"findings": [{**GOOD, "file": f"{token}.py", "summary": f"leaks {token} here"}]},
@@ -836,14 +851,14 @@ class TestAggregate:
         ],
     )
     def test_an_invalid_result_fails(self, tmp_path, capsys, bad):
-        write_result(tmp_path / "results", "code-review", **bad)
+        write_exported(tmp_path / "results", "code-review", **bad)
 
         assert self.run(tmp_path, capsys)[0] == 1
 
     def test_an_unreadable_result_fails(self, tmp_path, capsys):
         folder = tmp_path / "results"
         folder.mkdir(parents=True)
-        (folder / "code-review.1.json").write_text("{not json")
+        (folder / f"code-review.{DEFAULT_HEAD}.1.json").write_text("{not json")
 
         assert self.run(tmp_path, capsys)[0] == 1
 
@@ -868,7 +883,7 @@ class TestAggregate:
             assert "Check this is the commit you read." in text
 
     def test_a_change_to_the_gate_fails_even_when_every_reviewer_is_clean(self, tmp_path, capsys):
-        write_result(tmp_path / "results", "code-review")
+        write_exported(tmp_path / "results", "code-review")
 
         code, _ = self.run(tmp_path, capsys, gate=[".claude/settings.json"])
 
@@ -880,7 +895,7 @@ class TestAggregate:
 
     def test_the_comment_stays_under_the_limit(self, tmp_path, capsys):
         findings = [{**GOOD, "summary": "x" * 500} for _ in range(300)]
-        write_result(tmp_path / "results", "code-review", structured_output={"findings": findings})
+        write_exported(tmp_path / "results", "code-review", structured_output={"findings": findings})
 
         self.run(tmp_path, capsys)
 
@@ -888,15 +903,26 @@ class TestAggregate:
 
 
 WORKFLOW_PATH = SCRIPT.parents[1] / ".github" / "workflows" / "ai-review.yml"
+RUN_PATH = SCRIPT.parents[1] / ".github" / "workflows" / "ai-review-run.yml"
 GATE_SCRIPT = 'python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py"'
 
 
 def workflow() -> dict:
+    """ai-review.yml: the select job, the required check and the comment."""
     return yaml.safe_load(WORKFLOW_PATH.read_text())
 
 
+def run_workflow() -> dict:
+    """ai-review-run.yml: the reviewer jobs and the aggregate both review workflows call."""
+    data = yaml.safe_load(RUN_PATH.read_text())
+    data["on"] = data.pop(True)  # YAML 1.1 reads the bare key `on` as True
+    return data
+
+
 def steps_of(job: str) -> list[dict]:
-    return workflow()["jobs"][job]["steps"]
+    """Steps of a job: `review` and `aggregate` are the shared workflow's, the rest ai-review.yml's."""
+    source = run_workflow() if job in ("review", "aggregate") else workflow()
+    return source["jobs"][job]["steps"]
 
 
 def checks_out_head(step: dict) -> bool:
@@ -944,14 +970,20 @@ class TestVerify:
         return ai_review.verify(ai_review.parser().parse_args(argv))
 
     def aggregate(self, tmp_path, capsys, reviewers=("code-review",)):
+        # The real order: the reviewer job exports its raw result, and the aggregate reads the export.
+        for reviewer in reviewers:
+            exporting = ["export", "--reviewer", reviewer, "--attempt", "1", "--head", DEFAULT_HEAD]
+            exporting += ["--out", str(tmp_path / "results"), "--dest", str(tmp_path / "exported")]
+            ai_review.export(ai_review.parser().parse_args(exporting))
         argv = [
             "aggregate",
-            *("--dir", str(tmp_path / "results")),
+            *("--dir", str(tmp_path / "exported")),
             *("--reviewers", json.dumps(list(reviewers))),
             *("--mode", "review"),
             *("--gate-files", "[]"),
             *("--select-result", "success"),
-            *("--head", "0123456789abcdef"),
+            *("--review-result", "success"),
+            *("--head", DEFAULT_HEAD),
             *("--summary", str(tmp_path / "summary.md")),
             *("--comment", str(tmp_path / "comment.md")),
         ]
@@ -1179,20 +1211,52 @@ class TestVerify:
         assert cli.calls == []
         assert (tmp_path / "results" / "code-review.1.json").read_text() == "{}"
 
-    def test_the_deny_rules_match_the_workflow_review_step(self):
+    def test_the_deny_rules_cover_the_system_folders_and_the_git_config_for_every_tool(self):
+        rules = ai_review.DENY_RULES.split(",")
+
+        for folder in ("proc", "sys", "dev", "etc", "root", "run", "var"):
+            for tool in ("Read", "Grep", "Glob"):
+                assert f"{tool}(//{folder}/**)" in rules
+        for tool in ("Read", "Grep", "Glob"):
+            assert f"{tool}(./.git/config)" in rules
+        assert len(rules) == len(set(rules))
+
+    def test_the_review_step_takes_its_deny_rules_from_the_script_and_loads_no_settings(self):
         step = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
 
-        assert f'--disallowedTools "{ai_review.DENY_RULES}"' in step["run"]
+        assert f'--disallowedTools "$({GATE_SCRIPT} deny-rules)"' in step["run"]
+        assert '--setting-sources ""' in step["run"]
+        assert '--tools "Read,Grep,Glob"' in step["run"]
+        assert "Read(//" not in RUN_PATH.read_text(), "one copy of the rules, in the script"
+
+    def test_the_deny_rules_step_prints_the_rules(self, capsys):
+        assert ai_review.deny_rules(ai_review.parser().parse_args(["deny-rules"])) == 0
+        assert capsys.readouterr().out.strip() == ai_review.DENY_RULES
+
+
+def all_steps() -> list[tuple[str, str, dict]]:
+    """(file, job, step) for every step of both workflows; a job that calls a workflow has no steps."""
+    return [
+        (path, name, step)
+        for path, data in (("ai-review.yml", workflow()), ("ai-review-run.yml", run_workflow()))
+        for name, job in data["jobs"].items()
+        for step in job.get("steps", [])
+    ]
+
+
+def step_named(job: str, prefix: str) -> dict:
+    return next(s for s in steps_of(job) if s.get("name", "").startswith(prefix))
 
 
 class TestVerifyStep:
-    def test_the_verify_step_runs_after_review_and_before_the_upload_with_the_base_copy(self):
+    def test_the_verify_step_runs_after_review_and_before_the_export_and_upload_with_the_base_copy(self):
         steps = steps_of("review")
         review = next(i for i, s in enumerate(steps) if s.get("name", "").startswith("Review"))
         verify = next(i for i, s in enumerate(steps) if s.get("name", "").startswith("Verify"))
+        export = next(i for i, s in enumerate(steps) if s.get("name", "").startswith("Export"))
         step = steps[verify]
 
-        assert review < verify < len(steps) - 1
+        assert review < verify < export < len(steps) - 1
         assert "upload-artifact" in steps[-1]["uses"]
         assert step["working-directory"] == "pr"
         assert f"{GATE_SCRIPT} verify" in step["run"]
@@ -1203,13 +1267,13 @@ class TestVerifyStep:
         assert "Bash" not in step["run"]
 
     def test_the_review_step_is_capped_so_verify_always_has_time(self):
-        review = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
+        review = step_named("review", "Review")
 
         assert review["timeout-minutes"] == 30
-        assert review["timeout-minutes"] + 10 < workflow()["jobs"]["review"]["timeout-minutes"]
+        assert review["timeout-minutes"] + 10 < run_workflow()["jobs"]["review"]["timeout-minutes"]
 
     def test_the_review_job_has_time_for_the_verify_calls(self):
-        assert workflow()["jobs"]["review"]["timeout-minutes"] == 45
+        assert run_workflow()["jobs"]["review"]["timeout-minutes"] == 45
 
 
 class TestWorkflow:
@@ -1217,15 +1281,20 @@ class TestWorkflow:
         assert ai_review.COMMENT_MARKER in WORKFLOW_PATH.read_text()
 
     def test_every_step_that_calls_the_script_runs_the_base_copy_in_isolated_mode(self):
-        calls = [
-            step["run"]
-            for job in workflow()["jobs"].values()
-            for step in job["steps"]
-            if "ai_review.py" in step.get("run", "")
-        ]
+        calls = [step["run"] for _, _, step in all_steps() if "ai_review.py" in step.get("run", "")]
+        commands = {m for call in calls for m in re.findall(r'ai_review\.py" ([a-z-]+)', call)}
 
-        assert len(calls) == 7
         assert all(call.count("ai_review.py") == call.count(GATE_SCRIPT) for call in calls)
+        assert commands == {
+            "select",
+            "unlink-symlinks",
+            "prompt",
+            "deny-rules",
+            "verify",
+            "export",
+            "aggregate",
+            "newest-comment",
+        }
 
     @pytest.mark.parametrize(("job", "step_id"), [("select", "select"), ("review", "prompt")])
     def test_select_and_prompt_run_in_the_head_checkout(self, job, step_id):
@@ -1238,6 +1307,19 @@ class TestWorkflow:
             paths = [s["with"]["path"] for s in steps_of(job) if str(s.get("uses", "")).startswith("actions/checkout")]
             assert paths == ["pr", "gate"]
 
+    def test_the_head_checkout_is_the_pull_ref_for_a_fork_and_the_pinned_commit_otherwise_and_is_verified(self):
+        steps = steps_of("review")
+        head = next(s for s in steps if checks_out_head(s))
+        check = next(s for s in steps if s.get("name") == "The head checkout is the pinned commit")
+
+        assert (
+            head["with"]["ref"]
+            == "${{ inputs.fork && format('refs/pull/{0}/head', inputs.number) || inputs.head_sha }}"
+        )
+        assert steps.index(head) < steps.index(check) < steps.index(step_named("review", "Remove symlinks"))
+        assert 'git -C pr rev-parse HEAD)" = "$HEAD"' in check["run"]
+        assert check["env"] == {"HEAD": "${{ inputs.head_sha }}"}
+
     def test_the_cli_is_installed_and_run_from_the_base_copy(self):
         runs = " ".join(step.get("run", "") for step in steps_of("review"))
 
@@ -1249,13 +1331,54 @@ class TestWorkflow:
     def test_the_check_name_includes_the_base_branch_so_a_retarget_needs_a_new_review(self):
         assert workflow()["jobs"]["ai-review"]["name"] == "ai-review (${{ github.event.pull_request.base.ref }})"
 
-    @pytest.mark.parametrize("job", ["ai-review", "comment"])
+    @pytest.mark.parametrize("job", ["review", "ai-review", "comment"])
     def test_a_cancelled_run_is_not_a_pass_and_drafts_are_skipped(self, job):
         condition = workflow()["jobs"][job]["if"]
 
         assert "!cancelled()" in condition
         assert "github.event.pull_request.draft == false" in condition
         assert "always()" not in condition
+
+    def test_the_required_check_is_the_job_that_fails_unless_the_aggregate_returned_zero(self, tmp_path):
+        job = workflow()["jobs"]["ai-review"]
+        step = next(s for s in job["steps"] if "CODE" in s.get("env", {}))
+
+        assert job["needs"] == ["select", "review"]
+        assert step["env"]["CODE"] == "${{ needs.review.outputs.code }}"
+        for code, expected in (("0", 0), ("1", 1), ("", 1), ("00", 1), ("0; true", 1)):
+            done = subprocess.run(["bash", "-c", step["run"]], env={**os.environ, "CODE": code}, capture_output=True)
+            assert done.returncode == expected, code
+
+    def test_the_caller_passes_the_pull_requests_own_values_and_one_named_secret(self):
+        call = workflow()["jobs"]["review"]
+
+        assert call["uses"] == "./.github/workflows/ai-review-run.yml"
+        assert call["permissions"] == {"contents": "read"}
+        assert call["with"]["head_sha"] == "${{ github.event.pull_request.head.sha }}"
+        assert call["with"]["base_sha"] == "${{ github.event.pull_request.base.sha }}"
+        assert call["with"]["base_ref"] == "${{ github.event.pull_request.base.ref }}"
+        assert call["with"]["fork"] is False
+        assert call["secrets"] == {"CLAUDE_CODE_OAUTH_TOKEN": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"}
+        for key in ("reviewers", "mode", "gate_files", "select_result"):
+            assert call["with"][key].startswith("${{ needs.select.")
+
+    def test_the_shared_workflow_takes_what_it_needs_as_inputs_and_one_optional_secret(self):
+        call = run_workflow()["on"]
+
+        assert set(call) == {"workflow_call"}
+        spec = call["workflow_call"]
+        assert set(spec["inputs"]) == {
+            "head_sha", "base_sha", "base_ref", "number", "reviewers", "mode", "gate_files", "select_result", "fork",
+        }  # fmt: skip
+        assert spec["inputs"]["fork"]["type"] == "boolean"
+        assert spec["secrets"] == {"CLAUDE_CODE_OAUTH_TOKEN": {"required": False}}
+        assert run_workflow()["permissions"] == {}
+
+    def test_the_model_never_runs_without_a_review_mode_and_a_reviewer(self):
+        condition = " ".join(run_workflow()["jobs"]["review"]["if"].split())
+
+        assert "inputs.mode == 'review'" in condition
+        assert "inputs.reviewers != '[]'" in condition
 
     @pytest.mark.parametrize("job", ["select", "review"])
     def test_symlinks_are_deleted_before_any_step_that_holds_the_token(self, job):
@@ -1268,16 +1391,16 @@ class TestWorkflow:
         assert GATE_SCRIPT in steps[removal]["run"]
         assert head < removal
         assert all(removal < i for i in token)
-        # No step between the head checkout and the removal runs anything of the pull request's.
-        assert all("run" not in steps[i] or i == removal for i in range(head + 1, removal + 1))
+        # Between the head checkout and the removal, only the commit check runs, and it only reads git.
+        between = [steps[i].get("run", "") for i in range(head + 1, removal)]
+        assert all(run == "" or run.startswith('[ "$(git -C pr rev-parse HEAD)"') for run in between)
 
     def test_no_step_writes_inside_the_head_checkout(self):
-        for job in workflow()["jobs"].values():
-            for step in job["steps"]:
-                run = step.get("run", "")
-                assert not re.search(r">\s*\"?(\./)?pr/", run)
-                assert "--out pr" not in run
-                assert ".ai-review" not in run
+        for _, _, step in all_steps():
+            run = step.get("run", "")
+            assert not re.search(r">\s*\"?(\./)?pr/", run)
+            assert "--out pr" not in run
+            assert ".ai-review" not in run
         runs = " ".join(step.get("run", "") for step in steps_of("review"))
         assert '--out "$RUNNER_TEMP/ai-review"' in runs
         assert '< "$RUNNER_TEMP/ai-review/prompt.txt" > "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"' in runs
@@ -1287,33 +1410,58 @@ class TestWorkflow:
 
         assert step["working-directory"] == "pr"
         assert '--add-dir "$RUNNER_TEMP/ai-review"' in step["run"]
-        upload = steps_of("review")[-1]["with"]["path"]
-        assert upload == "${{ runner.temp }}/ai-review/${{ matrix.reviewer }}.${{ github.run_attempt }}.json"
         assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
         assert "[0-9]" in step["run"]
 
-    def test_artifact_names_carry_the_attempt_and_the_comment_is_fetched_by_exact_name(self):
+    def test_only_the_checked_export_is_uploaded_never_the_cli_json(self):
         upload = steps_of("review")[-1]["with"]
-        assert upload["name"] == "ai-review-${{ matrix.reviewer }}-${{ github.run_attempt }}"
-        comment_upload = next(s for s in steps_of("ai-review") if "upload-artifact" in s.get("uses", ""))
-        assert comment_upload["with"]["name"] == "comment-${{ github.run_attempt }}"
-        assert comment_upload["with"]["path"] == "${{ runner.temp }}/ai-review/comment.${{ github.run_attempt }}.md"
-        results = next(s for s in steps_of("ai-review") if "download-artifact" in s.get("uses", ""))
-        assert results["with"]["pattern"] == "ai-review-*"
+        export = step_named("review", "Export")
+
+        assert upload["path"].startswith("${{ runner.temp }}/ai-review-export/")
+        assert upload["path"].endswith("${{ inputs.head_sha }}.${{ github.run_attempt }}.json")
+        assert "/ai-review/" not in upload["path"]
+        assert f"{GATE_SCRIPT} export" in export["run"]
+        assert export["if"] == "steps.secret.outputs.present == 'true'"
+        assert "CLAUDE_CODE_OAUTH_TOKEN" not in export.get("env", {})
+        assert '--out "$RUNNER_TEMP/ai-review" --dest "$RUNNER_TEMP/ai-review-export"' in export["run"]
+
+    def test_artifact_names_carry_the_commit_and_the_attempt(self):
+        upload = steps_of("review")[-1]["with"]
+        assert (
+            upload["name"] == "ai-review-result-${{ inputs.head_sha }}-${{ matrix.reviewer }}-${{ github.run_attempt }}"
+        )
+        report = next(s for s in steps_of("aggregate") if "upload-artifact" in s.get("uses", ""))
+        assert report["with"]["name"] == "ai-review-report-${{ inputs.head_sha }}-${{ github.run_attempt }}"
+        assert "comment.${{ github.run_attempt }}.md" in report["with"]["path"]
         fetch = next(s for s in steps_of("comment") if "download-artifact" in s.get("uses", ""))
-        # A re-run of the comment job alone has no artifact of its own attempt, so it takes every attempt's.
-        assert fetch["with"]["pattern"] == "comment-*"
+        # A re-run of the comment job alone has no artifact of its own attempt, so it takes every attempt's, for
+        # this commit only.
+        assert fetch["with"]["pattern"] == "ai-review-report-${{ github.event.pull_request.head.sha }}-*"
         assert fetch["with"]["merge-multiple"] is True
         assert "name" not in fetch["with"]
         post = next(s for s in steps_of("comment") if "newest-comment" in s.get("run", ""))
         assert GATE_SCRIPT in post["run"]
 
-    def test_the_aggregate_names_the_comment_file_by_attempt(self):
-        step = next(s for s in steps_of("ai-review") if s.get("id") == "aggregate")
+    def test_the_aggregate_downloads_only_this_commits_results_into_one_folder(self):
+        download = next(s for s in steps_of("aggregate") if "download-artifact" in s.get("uses", ""))
 
+        assert download["with"]["pattern"] == "ai-review-result-${{ inputs.head_sha }}-*"
+        # Without merge-multiple the layout depends on the artifact count: one artifact is not put in a subfolder.
+        assert download["with"]["merge-multiple"] is True
+        assert download["with"]["path"] == "ai-review-results"
+
+    def test_the_aggregate_gets_the_commit_the_review_job_result_and_the_fork_flag(self):
+        step = next(s for s in steps_of("aggregate") if s.get("id") == "aggregate")
+
+        assert step["env"]["HEAD"] == "${{ inputs.head_sha }}"
+        assert step["env"]["REVIEW_RESULT"] == "${{ needs.review.result }}"
+        assert step["env"]["FORK"] == "${{ inputs.fork }}"
         assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
-        assert '--comment "$RUNNER_TEMP/ai-review/comment.$ATTEMPT.md"' in step["run"]
+        assert '--review-result "$REVIEW_RESULT"' in step["run"]
+        assert '--comment "$RUNNER_TEMP/ai-review-report/comment.$ATTEMPT.md"' in step["run"]
         assert "[0-9]" in step["run"]
+        assert run_workflow()["jobs"]["aggregate"]["outputs"] == {"code": "${{ steps.aggregate.outputs.code }}"}
+        assert run_workflow()["on"]["workflow_call"]["outputs"]["code"]["value"] == "${{ jobs.aggregate.outputs.code }}"
 
     def test_the_placeholder_is_written_before_the_checkout_and_the_upload_always_runs(self):
         steps = steps_of("review")
@@ -1323,16 +1471,12 @@ class TestWorkflow:
 
         assert placeholder < first_checkout
         assert "mkdir -m 700" in run
-        assert '"$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json"' in run
+        assert '"$RUNNER_TEMP/ai-review-export/$REVIEWER.$HEAD.$ATTEMPT.json"' in run
         assert steps[placeholder]["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
+        assert steps[placeholder]["env"]["HEAD"] == "${{ inputs.head_sha }}"
         assert steps[placeholder].get("if") is None
         assert steps[-1]["if"] == "always()"
         assert "upload-artifact" in steps[-1]["uses"]
-
-    def test_the_aggregate_download_puts_every_result_in_one_folder(self):
-        # Without merge-multiple the layout depends on the artifact count: one artifact is not put in a subfolder.
-        download = next(s for s in steps_of("ai-review") if "download-artifact" in s.get("uses", ""))
-        assert download["with"]["merge-multiple"] is True
 
 
 class TestNewestComment:
@@ -1500,8 +1644,29 @@ def pr_json(tmp_path: Path, **overrides) -> Path:
     return path
 
 
-def run_pin(capsys, path: Path, body="@claude review", repo="o/r") -> dict[str, str]:
-    args = ai_review.parser().parse_args(["pin", "--pr-json", str(path), "--repo", repo, "--body", body])
+ARRIVED = "2026-12-10T08:00:00Z"
+COMMENTED = "2026-12-10T08:30:00Z"
+
+
+def runs_json(tmp_path: Path, *created: str, head: str = SHA_A, event: str = "pull_request") -> Path:
+    """`gh api .../workflows/ai-review.yml/runs` for the head commit: one run per created_at."""
+    path = tmp_path / "runs.json"
+    path.write_text(
+        json.dumps({"workflow_runs": [{"head_sha": head, "event": event, "created_at": c} for c in created]})
+    )
+    return path
+
+
+def run_pin(
+    capsys, path: Path, body="@claude review", repo="o/r", commented=COMMENTED, runs: Path | None | bool = True
+) -> dict[str, str]:
+    """Run `pin`; by default the head arrived at ARRIVED, before the comment."""
+    argv = ["pin", "--pr-json", str(path), "--repo", repo, "--body", body, "--comment-created-at", commented]
+    if runs is True:
+        runs = runs_json(path.parent, ARRIVED)
+    if runs:
+        argv += ["--runs-json", str(runs)]
+    args = ai_review.parser().parse_args(argv)
     assert ai_review.pin(args) == 0
     pairs = (line.partition("=") for line in capsys.readouterr().out.splitlines())
     return {key: value for key, _, value in pairs}
@@ -1516,6 +1681,8 @@ class TestPin:
         assert out == {
             "proceed": "true",
             "reason": "ok",
+            "requested": "true",
+            "message": "",
             "head_sha": SHA_A,
             "base_sha": SHA_B,
             "base_ref": "dev",
@@ -1523,19 +1690,31 @@ class TestPin:
         }
 
     @pytest.mark.parametrize(
-        ("overrides", "reason"),
+        ("overrides", "reason", "message"),
         [
-            ({"head": {"sha": SHA_A, "ref": "f", "repo": {"full_name": "o/r"}}}, "not a fork"),
-            ({"head": {"sha": SHA_A, "ref": "f", "repo": {"full_name": "O/R"}}}, "not a fork"),
-            ({"head": {"sha": SHA_A, "ref": "f", "repo": None}}, "the fork repository is gone"),
-            ({"draft": True}, "draft"),
-            ({"state": "closed"}, "not open"),
-            ({"head": {"sha": "abc123", "ref": "f", "repo": {"full_name": "s/r"}}}, "bad head commit"),
-            ({"head": {"sha": SHA_A.upper(), "ref": "f", "repo": {"full_name": "s/r"}}}, "bad head commit"),
-            ({"base": {"sha": "zz", "ref": "dev", "repo": {"full_name": "o/r"}}}, "bad base commit"),
-            ({"base": {"sha": SHA_B, "ref": "a b;c", "repo": {"full_name": "o/r"}}}, "bad base branch"),
-            ({"base": {"sha": SHA_B, "ref": "dev\nx", "repo": {"full_name": "o/r"}}}, "bad base branch"),
-            ({"number": "7; rm"}, "bad pull request number"),
+            (
+                {"head": {"sha": SHA_A, "ref": "f", "repo": {"full_name": "o/r"}}},
+                "not a fork",
+                "It is not from a fork.",
+            ),
+            (
+                {"head": {"sha": SHA_A, "ref": "f", "repo": {"full_name": "O/R"}}},
+                "not a fork",
+                "It is not from a fork.",
+            ),
+            (
+                {"head": {"sha": SHA_A, "ref": "f", "repo": None}},
+                "the fork repository is gone",
+                "The fork repository is gone",
+            ),
+            ({"draft": True}, "draft", "It is a draft: mark it ready for review, then comment `@claude review` again."),
+            ({"state": "closed"}, "not open", "It is closed."),
+            ({"head": {"sha": "abc123", "ref": "f", "repo": {"full_name": "s/r"}}}, "bad head commit", ""),
+            ({"head": {"sha": SHA_A.upper(), "ref": "f", "repo": {"full_name": "s/r"}}}, "bad head commit", ""),
+            ({"base": {"sha": "zz", "ref": "dev", "repo": {"full_name": "o/r"}}}, "bad base commit", ""),
+            ({"base": {"sha": SHA_B, "ref": "a b;c", "repo": {"full_name": "o/r"}}}, "bad base branch", ""),
+            ({"base": {"sha": SHA_B, "ref": "dev\nx", "repo": {"full_name": "o/r"}}}, "bad base branch", ""),
+            ({"number": "7; rm"}, "bad pull request number", ""),
         ],
         ids=[
             "same-repo",
@@ -1551,19 +1730,24 @@ class TestPin:
             "bad-number",
         ],
     )
-    def test_anything_else_is_not_reviewed(self, tmp_path, capsys, overrides, reason):
+    def test_anything_else_is_not_reviewed(self, tmp_path, capsys, overrides, reason, message):
         out = run_pin(capsys, pr_json(tmp_path, **overrides))
 
         assert out["proceed"] == "false"
         assert out["reason"] == reason
+        assert out["requested"] == "true"
+        assert out["message"].startswith(message)
         assert "head_sha" not in out
 
     @pytest.mark.parametrize("text", ["{not json", "[]", '"x"', ""])
-    def test_unreadable_pull_request_data_is_not_reviewed(self, tmp_path, capsys, text):
+    def test_unreadable_pull_request_data_is_not_reviewed_and_says_what_to_do(self, tmp_path, capsys, text):
         path = tmp_path / "pr.json"
         path.write_text(text)
 
-        assert run_pin(capsys, path)["proceed"] == "false"
+        out = run_pin(capsys, path)
+
+        assert out["proceed"] == "false"
+        assert out["message"] == "Couldn't read the pull request. Comment `@claude review` again."
 
     def test_a_missing_file_is_not_reviewed(self, tmp_path, capsys):
         assert run_pin(capsys, tmp_path / "nope.json")["proceed"] == "false"
@@ -1573,7 +1757,7 @@ class TestPin:
         [
             ("@claude review", "true"),
             ("@Claude, review", "true"),
-            ("@claude: please review this", "true"),
+            ("@claude: please review", "true"),
             ("@claude, please review", "true"),
             ("thanks\n@claude review\nmore", "true"),
             ("@claude go", "false"),
@@ -1589,6 +1773,118 @@ class TestPin:
         assert out["proceed"] == proceed
         if proceed == "false":
             assert out["reason"] == "the comment is not a review request"
+            assert out["requested"] == "false"
+            assert out["message"] == ""
+
+    @pytest.mark.parametrize("sha", [SHA_A, SHA_A.upper(), f"`{SHA_A}`"])
+    def test_the_full_commit_after_the_request_must_be_the_head(self, tmp_path, capsys, sha):
+        out = run_pin(capsys, pr_json(tmp_path), body=f"@claude review {sha}")
+
+        assert out["proceed"] == "true"
+        assert out["head_sha"] == SHA_A
+
+    def test_a_named_commit_that_is_not_the_head_is_refused_with_a_comment(self, tmp_path, capsys):
+        out = run_pin(capsys, pr_json(tmp_path), body=f"@claude review {SHA_B}")
+
+        assert out["proceed"] == "false"
+        assert out["reason"] == "the named commit is not the head"
+        assert out["message"].startswith("The head is not the commit you named.")
+
+    def test_a_named_commit_needs_no_arrival_time_because_it_pins_what_was_read(self, tmp_path, capsys):
+        # Pushed after the comment, but the owner named exactly this commit, so it is the one they read.
+        later = runs_json(tmp_path, "2026-12-10T09:00:00Z")
+
+        out = run_pin(capsys, pr_json(tmp_path), body=f"@claude review {SHA_A}", runs=later)
+
+        assert out["proceed"] == "true"
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            f"@claude review {SHA_A[:7]}",
+            f"@claude review {SHA_A[:12]}",
+            f"@claude review {SHA_A[:39]}",
+            f"@claude review {SHA_A}0",
+            f"@claude review {SHA_A} please",
+            f"@claude review the {SHA_A}",
+            "@claude review this",
+            "@claude: please review this",
+            f"@claude review\n{SHA_A}",
+            f"@claude review\n`{SHA_A[:7]}`",
+            f"@claude review\n\n{SHA_A[:12]}\nthanks",
+            f"please @claude review {SHA_A[:7]}",
+        ],
+        ids=[
+            "7-prefix",
+            "12-prefix",
+            "39-chars",
+            "41-chars",
+            "trailing-words",
+            "leading-word",
+            "extra-word",
+            "please-extra-word",
+            "lone-sha-on-line-2",
+            "lone-prefix-on-line-2",
+            "lone-prefix-later",
+            "prefix-after-text",
+        ],
+    )
+    def test_anything_but_a_full_commit_on_the_request_line_is_refused_never_dropped(self, tmp_path, capsys, body):
+        out = run_pin(capsys, pr_json(tmp_path), body=body)
+
+        assert out["proceed"] == "false"
+        assert out["reason"] == "the commit is not written as asked"
+        assert out["requested"] == "true"
+        assert "40-character commit" in out["message"]
+        assert "head_sha" not in out
+
+    def test_a_head_that_arrived_after_the_comment_is_refused_with_a_comment_again(self, tmp_path, capsys):
+        out = run_pin(capsys, pr_json(tmp_path), runs=runs_json(tmp_path, "2026-12-10T08:45:00Z"))
+
+        assert out["proceed"] == "false"
+        assert out["reason"] == "the branch moved after the comment"
+        assert out["message"].startswith("The branch moved after your comment; comment again.")
+        assert "head_sha" not in out
+
+    def test_the_oldest_run_is_when_the_head_arrived_not_a_later_label_or_ready_run(self, tmp_path, capsys):
+        runs = runs_json(tmp_path, "2026-12-10T08:45:00Z", ARRIVED, "2026-12-10T09:30:00Z")
+
+        assert run_pin(capsys, pr_json(tmp_path), runs=runs)["proceed"] == "true"
+
+    def test_the_comment_and_the_head_in_the_same_second_proceeds(self, tmp_path, capsys):
+        assert run_pin(capsys, pr_json(tmp_path), commented=ARRIVED)["proceed"] == "true"
+
+    @pytest.mark.parametrize(
+        "case",
+        ["no-runs", "other-commit", "other-event", "no-file", "bad-time", "no-comment-time", "naive-time"],
+    )
+    def test_when_the_arrival_cannot_be_told_the_run_is_refused_and_says_to_name_the_commit(
+        self, tmp_path, capsys, case
+    ):
+        runs, commented = runs_json(tmp_path), COMMENTED
+        if case == "other-commit":
+            runs = runs_json(tmp_path, ARRIVED, head=SHA_B)
+        elif case == "other-event":
+            runs = runs_json(tmp_path, ARRIVED, event="push")
+        elif case == "no-file":
+            runs = False
+        elif case == "bad-time":
+            runs = runs_json(tmp_path, "yesterday")
+        elif case == "no-comment-time":
+            commented = ""
+        elif case == "naive-time":
+            runs = runs_json(tmp_path, "2026-12-10T08:00:00")
+
+        out = run_pin(capsys, pr_json(tmp_path), runs=runs, commented=commented)
+
+        assert out["proceed"] == "false"
+        assert out["reason"] == "the head's arrival is unknown"
+        assert "`@claude review <commit>`" in out["message"]
+
+    def test_the_refusal_message_is_fixed_text_even_when_the_comment_carries_something_else(self, tmp_path, capsys):
+        out = run_pin(capsys, pr_json(tmp_path, draft=True), body="@claude review ${{ secrets.X }}\n$(id)")
+
+        assert out["message"] == ai_review.REFUSALS["draft"]
 
 
 def run_fork_select(capsys, base, head) -> dict[str, object]:
@@ -1632,14 +1928,21 @@ class TestForkSelect:
 
         assert run_fork_select(capsys, base, head)["reviewers"] == ["code-review"]
 
-    def test_the_step_takes_no_event_and_never_names_an_override(self):
+    def test_the_step_takes_no_event_and_an_override_label_event_changes_nothing(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{f"{PKG}__config__x.py": "X = 1\n"})
         with pytest.raises(SystemExit):
-            ai_review.parser().parse_args(["fork-select", "--base", SHA_B, "--head", SHA_A, "--event", "x.json"])
-        source = inspect.getsource(ai_review.fork_select)
-        assert "OVERRIDE_LABEL" not in source and '"override"' not in source and "event" not in source.split('"""')[2]
+            ai_review.parser().parse_args(["fork-select", "--base", base, "--head", head, "--event", "x.json"])
+        # The same-repo step turns the owner's label into an override; the fork step has no such input to read.
+        overridden = select(capsys, base, head, event_file(tmp_path, action="labeled", label=LABEL))
+        assert overridden["mode"] == "override"
+
+        result = run_fork_select(capsys, base, head)
+
+        assert result["mode"] == "review"
+        assert result["reviewers"] == ["code-review"]
 
 
-def aggregate_fork(tmp_path, reviewers=("code-review",), mode="review", gate=(), head=SHA_A):
+def aggregate_fork(tmp_path, reviewers=("code-review",), mode="review", gate=(), head=SHA_A, review_result="success"):
     argv = [
         "aggregate",
         "--fork",
@@ -1648,6 +1951,7 @@ def aggregate_fork(tmp_path, reviewers=("code-review",), mode="review", gate=(),
         *("--mode", mode),
         *("--gate-files", json.dumps(list(gate))),
         *("--select-result", "success"),
+        *("--review-result", review_result),
         *("--head", head),
         *("--summary", str(tmp_path / "summary.md")),
         *("--comment", str(tmp_path / "comment.md")),
@@ -1658,7 +1962,7 @@ def aggregate_fork(tmp_path, reviewers=("code-review",), mode="review", gate=(),
 
 class TestAggregateFork:
     def test_a_clean_review_passes_and_names_the_commit_first(self, tmp_path):
-        write_result(tmp_path / "results", "code-review")
+        write_exported(tmp_path / "results", "code-review", head=SHA_A)
 
         code, summary = aggregate_fork(tmp_path)
 
@@ -1667,8 +1971,11 @@ class TestAggregateFork:
         assert f"Reviewed commit `{SHA_A}`." in (tmp_path / "comment.md").read_text()
 
     def test_a_high_finding_fails(self, tmp_path):
-        write_result(
-            tmp_path / "results", "code-review", structured_output={"findings": [{**GOOD, "severity": "high"}]}
+        write_exported(
+            tmp_path / "results",
+            "code-review",
+            head=SHA_A,
+            structured_output={"findings": [{**GOOD, "severity": "high"}]},
         )
 
         assert aggregate_fork(tmp_path)[0] == 1
@@ -1681,16 +1988,18 @@ class TestAggregateFork:
 
         assert code == 1
         assert "`.claude/settings.json`" in summary
-        assert f"needs the owner's local review and the `{LABEL}` label" in summary
-        assert "the reviewers did not run" in summary
+        assert (
+            "No reviewer ran: `@claude review` doesn't review a fork that changes gate files "
+            f"(`.claude/settings.json`). Review it locally, then add `{LABEL}`."
+        ) in summary
 
     def test_a_gate_fork_with_a_result_file_on_disk_still_fails(self, tmp_path):
-        write_result(tmp_path / "results", "code-review")
+        write_exported(tmp_path / "results", "code-review", head=SHA_A)
 
         assert aggregate_fork(tmp_path, mode="fork-gate", gate=["AGENTS.md"])[0] == 1
 
     def test_the_override_mode_fails_closed_for_a_fork_run(self, tmp_path):
-        write_result(tmp_path / "results", "code-review")
+        write_exported(tmp_path / "results", "code-review", head=SHA_A)
 
         code, summary = aggregate_fork(tmp_path, mode="override")
 
@@ -1698,7 +2007,7 @@ class TestAggregateFork:
         assert summary.startswith("## ai-review failed")
 
     def test_every_selected_reviewer_must_have_a_result(self, tmp_path):
-        write_result(tmp_path / "results", "code-review")
+        write_exported(tmp_path / "results", "code-review", head=SHA_A)
 
         assert aggregate_fork(tmp_path, reviewers=("code-review", "safety-review"))[0] == 1
 
@@ -1709,7 +2018,7 @@ class TestAggregateFork:
         assert "Reviewed commit `?`." in summary
 
     def test_without_the_flag_the_summary_is_unchanged(self, tmp_path, capsys):
-        write_result(tmp_path / "results", "code-review")
+        write_exported(tmp_path / "results", "code-review", head=SHA_A)
         TestAggregate().run(tmp_path, capsys, head=SHA_A)
 
         assert "Reviewed commit" not in (tmp_path / "summary.md").read_text()
@@ -1760,9 +2069,194 @@ class TestCheckHead:
     def test_a_closed_pull_request_fails(self, tmp_path, capsys):
         assert self.run(tmp_path, capsys, state="closed")[0] == 1
 
+    def test_a_pull_request_that_became_a_draft_fails_and_says_to_mark_it_ready(self, tmp_path, capsys):
+        code, seen = self.run(tmp_path, capsys, draft=True)
+
+        assert code == 1
+        assert "draft" in seen.out and "mark it ready for review" in seen.out
+
+    def test_a_base_branch_that_only_advanced_still_passes(self, tmp_path, capsys):
+        # dev moves with every merge; the review diffed against the base commit pinned at the start.
+        base = {"sha": "c" * 40, "ref": "dev", "repo": {"full_name": "o/r"}}
+
+        assert self.run(tmp_path, capsys, base=base)[0] == 0
+
     def test_unreadable_data_fails(self, tmp_path, capsys):
         path = tmp_path / "pr.json"
         path.write_text("{")
         args = ["check-head", "--pr-json", str(path), "--head", SHA_A, "--base-ref", "dev"]
 
         assert ai_review.check_head(ai_review.parser().parse_args(args)) == 1
+
+
+class TestReviewResultAndFiles:
+    """The aggregate never passes on a reviewer that did not finish, and never reads another commit's file."""
+
+    def test_valid_files_do_not_pass_when_the_review_job_was_skipped_cancelled_or_failed(self, tmp_path, capsys):
+        write_exported(tmp_path / "results", "code-review")
+
+        for result in ("skipped", "cancelled", "failure", ""):
+            code, _ = TestAggregate().run(tmp_path, capsys, review_result=result)
+
+            assert code == 1, result
+            assert "did not all succeed" in (tmp_path / "summary.md").read_text()
+
+    def test_only_a_run_with_no_reviewer_to_run_passes_with_the_review_job_skipped(self, tmp_path, capsys):
+        code, _ = TestAggregate().run(tmp_path, capsys, reviewers=(), review_result="skipped")
+
+        assert code == 0
+
+    def test_a_reviewer_with_no_file_fails_even_when_the_review_job_succeeded(self, tmp_path, capsys):
+        assert TestAggregate().run(tmp_path, capsys, review_result="success")[0] == 1
+
+    def test_a_reviewer_whose_install_failed_leaves_only_the_placeholder_and_fails(self, tmp_path, capsys):
+        folder = tmp_path / "results"
+        folder.mkdir()
+        (folder / f"code-review.{DEFAULT_HEAD}.1.json").write_text("{}")
+
+        assert TestAggregate().run(tmp_path, capsys, review_result="success")[0] == 1
+
+    def test_another_commits_result_is_never_read(self, tmp_path, capsys):
+        write_exported(tmp_path / "results", "code-review", head="f" * 40)
+
+        code, _ = TestAggregate().run(tmp_path, capsys)
+
+        assert code == 1
+        assert "code-review: no valid result" in (tmp_path / "summary.md").read_text()
+
+    def test_a_head_that_is_not_a_commit_finds_no_file_even_if_the_name_matches(self, tmp_path, capsys):
+        write_exported(tmp_path / "results", "code-review", head="*")
+
+        assert TestAggregate().run(tmp_path, capsys, head="*")[0] == 1
+
+    def test_a_pass_for_one_commit_does_not_cover_a_rerun_on_another(self, tmp_path, capsys):
+        write_exported(tmp_path / "results", "code-review", attempt=1, head=SHA_A)
+
+        assert TestAggregate().run(tmp_path, capsys, head=SHA_A)[0] == 0
+        assert TestAggregate().run(tmp_path, capsys, head=SHA_B)[0] == 1
+
+
+class TestExport:
+    def run(self, tmp_path, head=SHA_A, reviewer="code-review", attempt="1") -> Path:
+        argv = ["export", "--reviewer", reviewer, "--attempt", attempt, "--head", head]
+        argv += ["--out", str(tmp_path / "raw"), "--dest", str(tmp_path / "export")]
+        assert ai_review.export(ai_review.parser().parse_args(argv)) == 0
+        return tmp_path / "export" / f"{reviewer}.{head}.{attempt}.json"
+
+    def test_the_file_has_only_the_checked_findings_and_numbers(self, tmp_path):
+        findings = [{**GOOD, "summary": "line one\nline two"}]
+        write_result(
+            tmp_path / "raw",
+            "code-review",
+            structured_output={"findings": findings},
+            result="a long model answer",
+            session_id="abc",
+            permission_denials=[{"tool_input": {"secret": "x"}}],
+        )
+
+        exported = json.loads(self.run(tmp_path).read_text())
+
+        assert set(exported) == {
+            "is_error",
+            "num_turns",
+            "total_cost_usd",
+            "usage",
+            "structured_output",
+            "verification",
+        }
+        assert exported["structured_output"] == {"findings": [{**GOOD, "summary": "line one line two"}]}
+        assert exported["usage"] == {"input_tokens": 11, "output_tokens": 22, "cache_read_input_tokens": 33}
+
+    def test_a_token_in_a_finding_is_redacted_before_the_upload(self, tmp_path):
+        token = "sk-ant-oat01-" + "A" * 30
+        write_result(
+            tmp_path / "raw",
+            "code-review",
+            structured_output={"findings": [{**GOOD, "summary": f"leaks {token}", "file": f"{token}.py"}]},
+        )
+
+        text = self.run(tmp_path).read_text()
+
+        assert token not in text
+        assert "[redacted]" in text
+
+    def test_the_aggregate_reads_the_export_as_if_it_were_the_result(self, tmp_path, capsys):
+        write_result(tmp_path / "raw", "code-review", structured_output={"findings": [{**GOOD, "severity": "high"}]})
+        self.run(tmp_path, head=DEFAULT_HEAD)
+        (tmp_path / "results").mkdir()
+        (tmp_path / "export" / f"code-review.{DEFAULT_HEAD}.1.json").rename(
+            tmp_path / "results" / f"code-review.{DEFAULT_HEAD}.1.json"
+        )
+
+        code, _ = TestAggregate().run(tmp_path, capsys)
+
+        assert code == 1
+        assert "high-severity problem" in (tmp_path / "summary.md").read_text()
+
+    def test_a_dropped_high_keeps_its_verdict_through_the_export(self, tmp_path):
+        write_result(
+            tmp_path / "raw",
+            "code-review",
+            structured_output={"findings": [HIGH]},
+            verification={"0": {"confirmed": False, "reason": "the code handles it"}},
+        )
+
+        exported = json.loads(self.run(tmp_path).read_text())
+
+        assert exported["verification"] == {"0": {"confirmed": False, "reason": "the code handles it"}}
+        assert (
+            ai_review.load_result(Path(tmp_path / "export" / f"code-review.{SHA_A}.1.json"))["findings"][0]["verified"]
+            is False
+        )
+
+    @pytest.mark.parametrize("bad", [{"is_error": True}, {"structured_output": {"findings": "x"}}, "{not json"])
+    def test_an_invalid_result_is_exported_as_an_empty_object_which_fails_the_check(self, tmp_path, bad):
+        raw = tmp_path / "raw"
+        raw.mkdir()
+        (raw / "code-review.1.json").write_text(bad if isinstance(bad, str) else json.dumps(bad))
+
+        assert json.loads(self.run(tmp_path).read_text()) == {}
+
+    def test_a_missing_raw_file_exports_an_empty_object(self, tmp_path):
+        (tmp_path / "raw").mkdir()
+
+        assert json.loads(self.run(tmp_path).read_text()) == {}
+
+    def test_the_placeholder_is_replaced_and_a_link_in_its_place_is_refused(self, tmp_path):
+        write_result(tmp_path / "raw", "code-review")
+        dest = tmp_path / "export"
+        dest.mkdir()
+        (dest / f"code-review.{SHA_A}.1.json").write_text("{}")
+
+        assert json.loads(self.run(tmp_path).read_text())["is_error"] is False
+        (dest / f"code-review.{SHA_A}.1.json").unlink()
+        (dest / f"code-review.{SHA_A}.1.json").symlink_to(tmp_path / "elsewhere")
+        with pytest.raises(OSError):
+            self.run(tmp_path)
+
+    @pytest.mark.parametrize(
+        ("reviewer", "attempt", "head"),
+        [
+            ("../x", "1", SHA_A),
+            ("code-review", "1/../2", SHA_A),
+            ("code-review", "1", "../etc"),
+            ("code-review", "1", ""),
+        ],
+    )
+    def test_a_bad_name_writes_nothing(self, tmp_path, reviewer, attempt, head):
+        argv = ["export", "--reviewer", reviewer, "--attempt", attempt, "--head", head]
+        argv += ["--out", str(tmp_path / "raw"), "--dest", str(tmp_path / "export")]
+
+        assert ai_review.export(ai_review.parser().parse_args(argv)) == 0
+        assert not (tmp_path / "export").exists()
+
+
+class TestNewestSummary:
+    def test_the_stem_picks_the_summary_files_and_the_default_the_comment_files(self, tmp_path, capsys):
+        for name in ("comment.1.md", "comment.2.md", "summary.1.md", "summary.3.md"):
+            (tmp_path / name).write_text("x")
+
+        for stem, expected in (("summary", "summary.3.md"), ("comment", "comment.2.md")):
+            args = ai_review.parser().parse_args(["newest-comment", "--dir", str(tmp_path), "--stem", stem])
+            assert ai_review.newest_comment_step(args) == 0
+            assert capsys.readouterr().out.strip() == str(tmp_path / expected)
