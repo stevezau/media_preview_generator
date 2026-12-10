@@ -10,6 +10,7 @@ on:
       - "!nodes/macos/uninstall-worker.sh"
       - "!nodes/macos/README-worker.md"
       - "!nodes/macos/worker-env.lock"
+      - "!nodes/macos/micromamba.pins"
       - "!nodes/macos/lock-worker-env.sh"
       - "media_preview_generator/nodes/**"
       - "media_preview_generator/markers/publishers/plex_*.py"

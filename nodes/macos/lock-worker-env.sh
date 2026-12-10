@@ -2,7 +2,7 @@
 set -euo pipefail
 # Write worker-env.lock: every conda package (URL and sha256) of the macOS worker's environment, solved for osx-arm64
 # from the pins below. install-worker.sh builds the environment from that file, so a package that changes upstream
-# can't change what an install gets. Run it when bumping a pin below or the micromamba pin in install-worker.sh, then
+# can't change what an install gets. Run it when bumping a pin below or the micromamba pin in micromamba.pins, then
 # commit the lock. It runs on any Mac or Linux dev box with curl, jq and shasum or sha256sum.
 #
 # Usage: ./lock-worker-env.sh
@@ -24,7 +24,8 @@ readonly lock="$here/worker-env.lock"
 
 # The micromamba pin install-worker.sh uses (micromamba_version, micromamba_url, micromamba_sha256), so both solve with
 # the same release.
-eval "$(sed -n 's/^readonly \(micromamba_[a-z0-9]*\)=/\1=/p' "$here/install-worker.sh")"
+# shellcheck source=nodes/macos/micromamba.pins
+source "$here/micromamba.pins"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

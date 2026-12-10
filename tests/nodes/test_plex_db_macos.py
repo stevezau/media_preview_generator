@@ -367,6 +367,21 @@ class TestTheInstaller:
         assert "--store-key" in self.SCRIPT
         assert "NODE_KEY</key>" not in self.SCRIPT
 
+    def test_a_busy_port_after_the_stop_starts_the_old_node_again(self):
+        stop = self.SCRIPT.index('bootout_agent "$label"')
+        busy = self.SCRIPT.index('if port_busy "$port"', stop)
+        restart = self.SCRIPT.index('launchctl bootstrap "gui/$(id -u)" "$agent"', busy)
+        assert restart < self.SCRIPT.index("fail_port_busy", restart) < self.SCRIPT.index("rm -rf", restart)
+
+    def test_the_installer_ships_common_sh_with_the_uninstaller(self):
+        assert "for extra in uninstall.sh _common.sh README.md" in self.SCRIPT
+
+    def test_the_uninstaller_stops_the_node_with_the_shared_helper(self):
+        assert 'source "$here/_common.sh"' in self.UNINSTALL
+        assert 'bootout_agent "$label"' in self.UNINSTALL
+        assert "pkill" not in self.UNINSTALL
+        assert "launchctl bootout" not in self.UNINSTALL
+
     def test_the_uninstaller_keeps_the_undo_record_unless_asked(self):
         data_part = self.UNINSTALL.split('if [[ "$remove_data" == true ]]', 1)[1].split("fi", 1)[0]
         assert "loudness-writes.jsonl" not in data_part

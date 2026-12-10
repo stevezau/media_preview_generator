@@ -12,6 +12,7 @@ on:
       - "nodes/macos/uninstall-worker.sh"
       - "nodes/macos/_common.sh"
       - "nodes/macos/worker-env.lock"
+      - "nodes/macos/micromamba.pins"
       - "nodes/macos/lock-worker-env.sh"
       - ".github/workflows/macos-worker-node.yml"
   workflow_dispatch:
@@ -92,7 +93,7 @@ jobs:
 
           # Again, as an update with the same tools: the key stays and the environment is kept as it is.
           python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
-          pins_before="$(cat "$install_dir/env/.mpg-pins")"
+          lock_sha_before="$(cat "$install_dir/env/.mpg-lock-sha256")"
           nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" > reinstall.out \
             || { grep -v "Key:" reinstall.out; exit 1; }
           grep -v "Key:" reinstall.out
@@ -103,7 +104,7 @@ jobs:
             || { echo "::error::the environment moved from $env_dir to $new_env"; exit 1; }
           [[ "$(stat -f '%i %m' "$install_dir/env/bin/python3.12")" == "$python_before" ]] \
             || { echo "::error::the update replaced the environment's python"; exit 1; }
-          [[ "$(cat "$install_dir/env/.mpg-pins")" == "$pins_before" ]] || { echo "::error::the pins changed"; exit 1; }
+          [[ "$(cat "$install_dir/env/.mpg-lock-sha256")" == "$lock_sha_before" ]] || { echo "::error::the lock hash changed"; exit 1; }
           grep -F "Keeping Python and FFmpeg" reinstall.out >/dev/null \
             || { echo "::error::the update didn't say it kept the environment"; exit 1; }
           clones=("$install_dir"/env/lib/python3.*/site-packages.previous)
@@ -117,11 +118,11 @@ jobs:
 
           # A failure after the node is stopped (the test-only switch): the old node comes back and no rollback copy stays.
           python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
-          pins_before="$(cat "$install_dir/env/.mpg-pins")"
+          lock_sha_before="$(cat "$install_dir/env/.mpg-lock-sha256")"
           if MPG_WORKER_TEST_FAIL_AFTER_STOP=1 nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" > fail.out 2>&1; then
             echo "::error::the forced failure didn't fail"; exit 1
           fi
-          grep -F "Test-only failure" fail.out >/dev/null || { cat fail.out; echo "::error::it failed for another reason"; exit 1; }
+          grep -F "Test failure requested" fail.out >/dev/null || { cat fail.out; echo "::error::it failed for another reason"; exit 1; }
           for _ in $(seq 1 60); do
             curl -fsS --max-time 2 "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1 && break
             sleep 1
@@ -130,7 +131,7 @@ jobs:
           curl -fsS "http://127.0.0.1:$PORT/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1" | jq -e .ok >/dev/null
           [[ "$(stat -f '%i %m' "$install_dir/env/bin/python3.12")" == "$python_before" ]] \
             || { echo "::error::the failed update replaced the environment's python"; exit 1; }
-          [[ "$(cat "$install_dir/env/.mpg-pins")" == "$pins_before" ]] || { echo "::error::the pins changed"; exit 1; }
+          [[ "$(cat "$install_dir/env/.mpg-lock-sha256")" == "$lock_sha_before" ]] || { echo "::error::the lock hash changed"; exit 1; }
           rollback=("$install_dir"/env.previous "$install_dir"/env/lib/python3.*/site-packages.previous "$install_dir/update-in-progress")
           for copy in "${rollback[@]}"; do
             [[ ! -e "$copy" ]] || { echo "::error::the failed update left $copy"; exit 1; }

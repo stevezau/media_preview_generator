@@ -50,16 +50,21 @@ def test_install_worker_uses_the_lock():
     assert all("--no-rc --no-env" in line for line in calls), calls
 
 
-def test_generator_pin_matches_installer():
-    # The generator reads the pin out of install-worker.sh with a sed; run that sed from the generator's own text.
-    generator = GENERATOR.read_text(encoding="utf-8")
-    match = re.search(r"eval \"\$\(sed -n '(.*?)' \"\$here/install-worker\.sh\"\)\"", generator)
-    assert match, "the generator's pin lookup moved; update this test"
-    result = run_bash(f"sed -n '{match.group(1)}' install-worker.sh")
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.splitlines() == [
-        line.removeprefix("readonly ")
-        for line in INSTALLER.read_text(encoding="utf-8").splitlines()
-        if line.startswith("readonly micromamba_")
-    ]
-    assert len(result.stdout.splitlines()) == 3
+PINS = MACOS / "micromamba.pins"
+
+
+def test_micromamba_pins_are_plain_assignments_both_scripts_source():
+    lines = [line for line in PINS.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
+    assert [line.split("=", 1)[0] for line in lines] == ["micromamba_version", "micromamba_url", "micromamba_sha256"]
+    assert all(re.fullmatch(r"micromamba_[a-z0-9]+=[^\s$`\"';&|()]+", line) for line in lines), lines
+    for script in (GENERATOR, INSTALLER):
+        text = script.read_text(encoding="utf-8")
+        assert 'source "$here/micromamba.pins"' in text or 'source "$pins"' in text
+        assert "eval " not in text
+    assert "micromamba_sha256=" not in INSTALLER.read_text(encoding="utf-8")
+
+
+def test_the_generator_reads_the_pinned_version():
+    result = run_bash('here=.; source ./micromamba.pins; echo "$micromamba_version $micromamba_url"')
+    version, url = result.stdout.split()
+    assert f"/download/{version}/micromamba-osx-arm64" in url

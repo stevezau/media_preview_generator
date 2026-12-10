@@ -76,10 +76,12 @@ def _position(needle: str, start: int = 0) -> int:
     return index
 
 
-def test_success_removes_the_marker_before_the_copies():
+def test_success_cleanup_runs_after_done_ok_and_finish_removes_the_marker():
     done = _position("done_ok=true\n", _position("wait_healthy"))
+    finished = function_source(INSTALLER, "finish")
+    assert finished.index('rm -f "$marker" "$previous_agent"') < finished.index("else")
+    assert 'rm -f "$marker"' not in TEXT[done:]
     order = [
-        _position('rm -f "$marker"', done),
         _position('rm -rf "$previous_env"', done),
         _position('firewall_remove "$old_real_python"', done),
         _position('"$micromamba" clean', done),
@@ -233,3 +235,131 @@ def test_a_token_with_a_quote_is_ignored(github):
     result = _tag_commit(github, token='bad"token')
     assert result.stdout == COMMIT + "\n"
     assert not (github / "stdin").exists()
+
+
+def _finish(tmp_path: Path, **state: str) -> tuple[object, list[str]]:
+    """Run finish() with launchctl stubbed; returns the result and the launchctl calls."""
+    install = tmp_path / "install"
+    install.mkdir(exist_ok=True)
+    values = {
+        "done_ok": "false",
+        "stopped": "false",
+        "recovery_stopped": "false",
+        "app_replaced": "false",
+        "env_created": "false",
+        "env_moved": "false",
+        "firewall_added": "false",
+        "listed_before": "false",
+        "src_dir": "",
+        "rollback_failed": "false",
+        "site_packages": "",
+        "old_real_python": "",
+        "new_real_python": "",
+        "label": "test.label",
+        "agent": str(install / "agent.plist"),
+        "marker": str(install / "update-in-progress"),
+        "previous_agent": str(install / "agent.previous"),
+        "env_dir": str(install / "env"),
+        "previous_env": str(install / "env.previous"),
+        **state,
+    }
+    assignments = "\n".join(f'{key}="{value}"' for key, value in values.items())
+    script = f"""source ./_common.sh
+{assignments}
+launchctl() {{ echo "launchctl $*" >>"{tmp_path}/calls"; }}
+bootout_agent() {{ echo "bootout $1" >>"{tmp_path}/calls"; }}
+{function_source(INSTALLER, "finish")}
+finish
+"""
+    result = run_bash(script)
+    calls = (tmp_path / "calls").read_text().splitlines() if (tmp_path / "calls").exists() else []
+    return result, calls
+
+
+def test_finish_starts_the_restored_node_when_recovery_stopped_it(tmp_path):
+    result, calls = _finish(tmp_path, recovery_stopped="true", stopped="false")
+    assert result.returncode == 0
+    assert calls == [f"launchctl bootstrap gui/{os.getuid()} {tmp_path / 'install' / 'agent.plist'}"]
+
+
+def test_finish_leaves_the_node_alone_when_nothing_stopped_it(tmp_path):
+    _, calls = _finish(tmp_path)
+    assert calls == []
+
+
+def test_finish_removes_the_marker_when_the_update_finished(tmp_path):
+    install = tmp_path / "install"
+    install.mkdir()
+    (install / "update-in-progress").write_text("")
+    (install / "agent.previous").write_text("old")
+    _, calls = _finish(tmp_path, done_ok="true", stopped="true")
+    assert not (install / "update-in-progress").exists()
+    assert not (install / "agent.previous").exists()
+    assert calls == []
+
+
+def test_finish_puts_the_previous_login_item_back_when_stopped(tmp_path):
+    install = tmp_path / "install"
+    install.mkdir()
+    (install / "agent.previous").write_text("old plist")
+    (install / "agent.plist").write_text("new plist")
+    _, calls = _finish(tmp_path, stopped="true")
+    assert (install / "agent.plist").read_text() == "old plist"
+    assert calls[-1].startswith("launchctl bootstrap")
+
+
+def _recovery(tmp_path: Path, *, previous_agent: str | None) -> Path:
+    """Run the startup recovery block with a marker, a new login item and the last one's copy."""
+    install = tmp_path / "install"
+    (install / "env" / "lib" / "python3.12" / "site-packages").mkdir(parents=True)
+    (install / "update-in-progress").write_text("")
+    (install / "agent.plist").write_text("new plist")
+    if previous_agent is not None:
+        (install / "agent.previous").write_text(previous_agent)
+    start = TEXT.index("recovery_stopped=false")
+    block = TEXT[start : TEXT.index('rm -rf "$install_dir/wheels"')]
+    script = f"""source ./_common.sh
+install_dir="{install}"; env_dir="$install_dir/env"; previous_env="$install_dir/env.previous"
+marker="$install_dir/update-in-progress"; previous_agent="$install_dir/agent.previous"
+agent="$install_dir/agent.plist"; label=x
+bootout_agent() {{ :; }}
+{block}
+echo "recovery_stopped=$recovery_stopped"
+"""
+    result = run_bash(script)
+    assert result.returncode == 0, result.stderr
+    (tmp_path / "out").write_text(result.stdout)
+    return install
+
+
+def test_recovery_puts_back_the_previous_login_item(tmp_path):
+    install = _recovery(tmp_path, previous_agent="old plist")
+    assert (install / "agent.plist").read_text() == "old plist"
+    assert not (install / "agent.previous").exists()
+    assert not (install / "update-in-progress").exists()
+    assert "recovery_stopped=true" in (tmp_path / "out").read_text()
+
+
+def test_recovery_removes_a_login_item_that_had_no_previous(tmp_path):
+    install = _recovery(tmp_path, previous_agent=None)
+    assert not (install / "agent.plist").exists()
+    assert "recovery_stopped=false" in (tmp_path / "out").read_text()
+
+
+def test_the_main_body_404_fails_without_retries(tmp_path):
+    start = TEXT.index('if git_sha="$(tag_commit)"; then')
+    block = TEXT[start : TEXT.index('mkdir -p "$src_dir/source"')]
+    script = f"""set -euo pipefail
+source ./_common.sh
+version=9.9.9
+archive_url=https://example.invalid
+tag_commit() {{ return 2; }}
+download_file() {{ echo "download_file called" >&2; }}
+{block}
+echo reached
+"""
+    result = run_bash(script)
+    assert result.returncode == 1
+    assert result.stderr.strip() == "Couldn't find version 9.9.9. Check that it is the app's version."
+    assert "download_file" not in result.stderr
+    assert "reached" not in result.stdout

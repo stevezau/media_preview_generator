@@ -1,7 +1,7 @@
 #!/bin/bash
 # Install the Plex database node for this macOS user, start it at every login of this user, and start it now.
 #
-# Copies the built PlexDbNode folder, uninstall.sh and README.md to
+# Copies the built PlexDbNode folder, uninstall.sh, _common.sh and README.md to
 # ~/Library/Application Support/MediaPreviewGenerator/PlexDbNode, clears the download quarantine on it, writes a launchd
 # agent (~/Library/LaunchAgents/dev.mediapreviewgenerator.plexdbnode.plist: no admin, and the node runs as the same
 # user as Plex, which is what lets it open Plex's database), starts it, and prints the address and key to paste into the
@@ -71,7 +71,11 @@ if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
 fi
 # launchd would start the old program again while it is replaced, so it goes first.
 bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
+# bootout stops the job's whole process group, so an orphaned PlexDbNode child dies with it; a node started by hand
+# isn't launchd's and is caught here.
 if port_busy "$port"; then
+    # The old node is already stopped: start it again, or it stays down until the next login.
+    [[ ! -f "$agent" ]] || launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null || true
     fail_port_busy "$port"
 fi
 
@@ -80,7 +84,7 @@ if [[ "$source" != "$install_dir" ]]; then
     mkdir -p "$install_dir"
     cp -R "$source/." "$install_dir/"
 fi
-for extra in uninstall.sh README.md; do
+for extra in uninstall.sh _common.sh README.md; do
     if [[ -f "$here/$extra" && "$here" != "$install_dir" ]]; then
         cp "$here/$extra" "$install_dir/"
     fi

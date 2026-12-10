@@ -26,6 +26,7 @@ def test_worker_workflow_has_a_weekly_schedule():
 def test_worker_workflow_paths():
     paths = _on(WORKER)["pull_request"]["paths"]
     assert "nodes/macos/worker-env.lock" in paths
+    assert "nodes/macos/micromamba.pins" in paths
     assert "nodes/macos/lock-worker-env.sh" in paths
     assert not [path for path in paths if path.startswith("scripts/fetch_")]
 
@@ -38,6 +39,7 @@ def test_plex_node_workflow_ignores_worker_only_files():
         "uninstall-worker.sh",
         "README-worker.md",
         "worker-env.lock",
+        "micromamba.pins",
         "lock-worker-env.sh",
     ):
         assert paths.index(f"!nodes/macos/{name}") > start
@@ -49,4 +51,4 @@ def test_worker_workflow_runs_the_rollback_check():
     assert "MPG_WORKER_TEST_FAIL_AFTER_STOP=1 nodes/macos/install-worker.sh" in text
     assert "update-in-progress" in text
     assert "site-packages.previous" in text
-    assert "Test-only failure" in text
+    assert "Test failure requested" in text

@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 # Install a worker node for this macOS user, start it now and at every login, and print the address and key to paste
-# into the app. usage() is the --help text. It sources _common.sh and reads worker-env.lock, which must sit next to it.
+# into the app. usage() is the --help text. It sources _common.sh and micromamba.pins and reads worker-env.lock, which must sit next to it.
 #
 # Docker on a Mac can't reach the GPU, so the node runs natively: FFmpeg decodes with VideoToolbox, and MoltenVK gives
 # libplacebo a hardware Vulkan device. A pinned micromamba builds a private conda-forge environment from worker-env.lock
@@ -11,7 +11,7 @@ umask 077
 # nothing: the user mounts the media and maps it in the app.
 #
 # macOS asks to let a program reach network volumes per binary, and every new environment has new binaries. So an
-# update keeps $install_dir/env while the hash of worker-env.lock recorded in it (env/.mpg-pins) matches the lock next
+# update keeps $install_dir/env while the hash of worker-env.lock recorded in it (env/.mpg-lock-sha256) matches the lock next
 # to this script, and only replaces the app in it. Everything is downloaded and built while the old node runs: the
 # release and its dependencies become wheels (and, when the environment is rebuilt, a throwaway one proves the solve and
 # fills micromamba's cache). Then the node stops for the install and starts again.
@@ -23,7 +23,8 @@ umask 077
 # deletes them otherwise.
 #
 # MPG_WORKER_TEST_FAIL_AFTER_STOP=1 makes the install fail once the node is stopped and the new app is installed. It is
-# test-only: macos-worker-node.yml sets it to prove the rollback; nothing else does.
+# test-only and the only test switch in this script: macos-worker-node.yml sets it to prove the rollback, and users
+# never do.
 
 usage() {
     cat <<'EOF'
@@ -56,7 +57,8 @@ readonly mamba_dir="$install_dir/micromamba"
 readonly env_dir="$install_dir/env"
 readonly previous_env="$install_dir/env.previous"
 readonly marker="$install_dir/update-in-progress"
-readonly pins_file="$env_dir/.mpg-pins"
+readonly previous_agent="$install_dir/agent.previous"
+readonly lock_sha_file="$env_dir/.mpg-lock-sha256"
 readonly config_dir="$install_dir/config"
 readonly temp_dir="$install_dir/tmp"
 readonly models_dir="$install_dir/models"
@@ -64,10 +66,13 @@ readonly log_dir="$install_dir/logs"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
 readonly repo="stevezau/media_preview_generator"
 readonly archive_url="https://github.com/$repo/archive"
-# micromamba's own release binary, checked against the sha256 its release publishes.
-readonly micromamba_version="2.10.0-0"
-readonly micromamba_url="https://github.com/mamba-org/micromamba-releases/releases/download/$micromamba_version/micromamba-osx-arm64"
-readonly micromamba_sha256="c547639f5caf742236641c362746abb4a3505774753ecd08fe341643670c4c01"
+# micromamba's own release binary and the sha256 its release publishes (micromamba_version, micromamba_url and
+# micromamba_sha256, plain name=value lines that lock-worker-env.sh reads too).
+readonly pins="$here/micromamba.pins"
+[[ -f "$pins" ]] || fail "Couldn't find ${pins##*/} next to $0. Download it from the same folder as this script."
+# shellcheck source=nodes/macos/micromamba.pins
+source "$pins"
+readonly micromamba_version micromamba_url micromamba_sha256
 # The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects.
 readonly min_version="5.4.0"
 
@@ -190,6 +195,27 @@ mkdir -p "$install_dir"
 chmod 700 "$install_dir"
 mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir"
 
+# An update that stopped halfway left the marker: the node may be stopped, and the login item may be the new one.
+# Put back the last working environment and its login item. If this run then fails before it stops the node, finish
+# starts the restored node again.
+recovery_stopped=false
+if [[ -f "$marker" ]]; then
+    # Nothing may run from the folders that are about to be put back.
+    bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
+    if [[ -f "$previous_agent" ]]; then
+        cp -f "$previous_agent" "$agent" || fail "Couldn't put back the last login item $agent. See $install_dir."
+    else
+        rm -f "$agent"
+    fi
+    settle_update_leftovers "$env_dir" "$previous_env" "$marker" \
+        || fail "Couldn't put back the last working node after an update that stopped halfway. See $install_dir."
+    rm -f "$previous_agent"
+    [[ ! -f "$agent" ]] || recovery_stopped=true
+else
+    settle_update_leftovers "$env_dir" "$previous_env" "$marker"
+fi
+rm -rf "$install_dir/wheels"
+
 # The running node, if any: its python (ProgramArguments: caffeinate -i <python> ...) and port.
 old_python=""
 old_port=""
@@ -209,18 +235,10 @@ fi
 if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
     fail "launchd runs the node ($label), but its login item $agent can't be read. Run uninstall-worker.sh, then this again."
 fi
-if [[ -f "$marker" ]]; then
-    # The node was stopped mid-update: nothing may run from the folders that are about to be put back.
-    bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
-fi
-settle_update_leftovers "$env_dir" "$previous_env" "$marker" \
-    || fail "Couldn't put back the last working node after an update that stopped halfway. See $install_dir."
-rm -rf "$install_dir/wheels"
 
 # The environment stays when it was built from this lock and its Python, pip and FFmpeg run.
-pins="$lock_sha"
 keep_env=false
-if [[ -f "$pins_file" && "$(cat "$pins_file")" == "$pins" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
+if [[ -f "$lock_sha_file" && "$(cat "$lock_sha_file")" == "$lock_sha" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
     && "$env_dir/bin/python" -I -m pip --version >/dev/null 2>&1 \
     && "$env_dir/bin/ffmpeg" -hide_banner -version >/dev/null 2>&1; then
     keep_env=true
@@ -250,7 +268,16 @@ new_real_python=""
 finish() {
     local _code=$?
     set +e
-    if [[ "$done_ok" != true ]]; then
+    # Once the new node answers, the update is finished: a signal before the cleanup below must not make the next run
+    # put the old node back.
+    if [[ "$done_ok" == true ]]; then
+        rm -f "$marker" "$previous_agent"
+    else
+        if [[ "$recovery_stopped" == true && "$stopped" != true ]]; then
+            echo "Starting the restored node again." >&2
+            launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
+                || echo "Warning: launchd didn't start the restored node. Run: launchctl bootstrap gui/$(id -u) \"$agent\"" >&2
+        fi
         if [[ "$stopped" == true ]]; then
             bootout_agent "$label" || true
             if [[ "$app_replaced" == true ]]; then
@@ -261,8 +288,8 @@ finish() {
             [[ "$env_created" != true ]] || rm -rf "$env_dir"
             [[ "$env_moved" != true ]] || mv "$previous_env" "$env_dir" \
                 || { rollback_failed=true; echo "Warning: couldn't move $previous_env back to $env_dir." >&2; }
-            if [[ -n "$src_dir" && -f "$src_dir/previous.plist" ]]; then
-                cp -f "$src_dir/previous.plist" "$agent" || true
+            if [[ -f "$previous_agent" ]]; then
+                cp -f "$previous_agent" "$agent" || true
                 echo "Starting the previous node again." >&2
                 launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null \
                     || echo "Warning: launchd didn't start the previous node. Run: launchctl bootstrap gui/$(id -u) \"$agent\"" >&2
@@ -270,7 +297,7 @@ finish() {
                 rm -f "$agent"
             fi
             # A next run restores the copies when this one couldn't.
-            [[ "$rollback_failed" == true ]] || rm -f "$marker"
+            [[ "$rollback_failed" == true ]] || rm -f "$marker" "$previous_agent"
         fi
         [[ "$firewall_added" != true ]] || firewall_remove "$new_real_python"
         # A rebuilt environment at the same path shares its firewall entry with the one just put back.
@@ -397,7 +424,8 @@ plutil -lint "$src_dir/$label.plist" >/dev/null || fail "The new login item didn
 rm -rf "$build_env"
 
 # Everything is downloaded and built: only now is the running node stopped.
-[[ ! -f "$agent" ]] || cp -f "$agent" "$src_dir/previous.plist"
+rm -f "$previous_agent"
+[[ ! -f "$agent" ]] || cp -f "$agent" "$previous_agent"
 : >"$marker"
 stopped=true
 bootout_agent "$label" || fail "launchd didn't stop the running node ($label). Run this again in a minute."
@@ -427,11 +455,11 @@ else
     env_created=true
     "$micromamba" create --no-rc --no-env --offline -y -q -p "$env_dir" -f "$lock" \
         || fail "Couldn't set up the environment from the files already downloaded (see above). Run this again."
-    printf '%s\n' "$pins" >"$pins_file"
+    printf '%s\n' "$lock_sha" >"$lock_sha_file"
 fi
 install_wheels "$wheels" || fail "Couldn't install version $version."
 [[ "${MPG_WORKER_TEST_FAIL_AFTER_STOP:-}" != 1 ]] \
-    || fail "Test-only failure after the node was stopped (MPG_WORKER_TEST_FAIL_AFTER_STOP=1)."
+    || fail "Test failure requested (MPG_WORKER_TEST_FAIL_AFTER_STOP=1)."
 mkdir -p "$(dirname "$agent")"
 mv -f "$src_dir/$label.plist" "$agent"
 load_agent "$agent"
@@ -451,9 +479,8 @@ fi
 wait_healthy "$health" 120 || fail "The node didn't answer on $health; see the logs in $log_dir."
 done_ok=true
 
-# The new node answers. The marker goes first: a crash while deleting a partial copy must not make the next run put that
-# copy back over a good environment.
-rm -f "$marker"
+# The new node answers. finish has removed the marker (done_ok is set): a crash while deleting a rollback copy must not
+# make the next run put that copy back over a good environment.
 rm -rf "$previous_env"
 [[ -z "$site_packages" ]] || rm -rf "$site_packages.previous"
 if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then
