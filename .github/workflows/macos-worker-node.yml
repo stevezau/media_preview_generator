@@ -1,0 +1,110 @@
+name: macOS worker node
+
+# The native macOS worker node: install-worker.sh installs the newest app release as a launchd agent on a real Mac,
+# the node answers, and uninstall-worker.sh removes it again.
+on:
+  pull_request:
+    paths:
+      - "nodes/macos/install-worker.sh"
+      - "nodes/macos/uninstall-worker.sh"
+      - "nodes/macos/_common.sh"
+      - "scripts/fetch_textdet_model.py"
+      - "scripts/fetch_voice_model.py"
+      - ".github/workflows/macos-worker-node.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-worker-node-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Install, call and uninstall the macOS worker node
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      PORT: "9496"
+      LABEL: dev.mediapreviewgenerator.workernode
+      REPO_URL: https://github.com/stevezau/media_preview_generator.git
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pick the newest app release and its commit
+        run: |
+          set -euo pipefail
+          version="$(git ls-remote --tags --refs "$REPO_URL" | python3 -c '
+          import re, sys
+          tags = [line.rsplit("/", 1)[1] for line in sys.stdin.read().splitlines()]
+          versions = [t for t in tags if re.fullmatch(r"\d+\.\d+\.\d+", t)]
+          print(max(versions, key=lambda v: tuple(map(int, v.split(".")))))')"
+          # An annotated tag lists its commit as the peeled ref (^{}); a lightweight one names the commit itself.
+          commit="$(git ls-remote "$REPO_URL" "refs/tags/$version^{}" | cut -f1)"
+          [[ -n "$commit" ]] || commit="$(git ls-remote "$REPO_URL" "refs/tags/$version" | cut -f1)"
+          echo "Version $version, commit $commit"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+      - name: Install, call, uninstall
+        env:
+          # The installer looks the tag's commit up on GitHub's API; the token keeps a shared runner off its rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          install_dir="$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode"
+          agent="$HOME/Library/LaunchAgents/$LABEL.plist"
+          firewall=/usr/libexec/ApplicationFirewall/socketfilterfw
+
+          nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" --allow-firewall | tee install.out
+          key="$(awk '/Key:/ {print $2}' install.out)"
+          echo "::add-mask::$key"
+          [[ -n "$key" ]] || { echo "::error::install-worker.sh printed no key"; exit 1; }
+          [[ -f "$agent" ]] || { echo "::error::install-worker.sh left no launchd agent"; exit 1; }
+          launchctl print "gui/$(id -u)/$LABEL" >/dev/null
+          echo "ok   the launchd agent is loaded"
+          curl -fsS "http://127.0.0.1:$PORT/v1/health" >/dev/null
+          curl -fsS "http://127.0.0.1:$PORT/v1/ping" -H "Authorization: Bearer $key" | jq -e .ok >/dev/null
+          echo "ok   the node answers /v1/health and takes its key"
+
+          sha="$(plutil -extract EnvironmentVariables.GIT_SHA raw "$agent")"
+          [[ "$sha" == "$COMMIT" ]] || { echo "::error::GIT_SHA is '$sha', the tag's commit is $COMMIT"; exit 1; }
+          echo "ok   GIT_SHA is the tag's commit"
+          for variable in MEDIA_PREVIEW_TEXTDET_MODEL MEDIA_PREVIEW_TEXTREC_MODEL; do
+            path="$(plutil -extract "EnvironmentVariables.$variable" raw "$agent")"
+            [[ -f "$path" ]] || { echo "::error::$variable names $path, which isn't there"; exit 1; }
+          done
+          echo "ok   the text models are where the agent points"
+          ffmpeg="$install_dir/env/bin/ffmpeg"
+          "$ffmpeg" -hide_banner -hwaccels | grep -qx videotoolbox || { echo "::error::FFmpeg has no VideoToolbox"; exit 1; }
+          "$ffmpeg" -hide_banner -filters | grep -q " libplacebo " || { echo "::error::FFmpeg has no libplacebo"; exit 1; }
+          echo "ok   FFmpeg has VideoToolbox and libplacebo"
+          "$firewall" --listapps | grep -qF "$install_dir/env/" || { echo "::error::--allow-firewall added no entry"; exit 1; }
+          echo "ok   --allow-firewall added the node's python"
+
+          # Again, as an update: the key stays.
+          nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" | tee reinstall.out
+          grep -qF "Key:     $key" reinstall.out || { echo "::error::reinstalling changed the key"; exit 1; }
+          echo "ok   reinstalling keeps the key"
+
+          nodes/macos/uninstall-worker.sh
+          [[ ! -e "$agent" ]] || { echo "::error::uninstall-worker.sh left the agent"; exit 1; }
+          if launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1; then
+            echo "::error::uninstall-worker.sh left the launchd agent loaded"; exit 1
+          fi
+          [[ ! -e "$install_dir" ]] || { echo "::error::uninstall-worker.sh left $install_dir"; exit 1; }
+          if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1; then
+            echo "::error::uninstall-worker.sh left the node running"; exit 1
+          fi
+          if "$firewall" --listapps | grep -qF "$install_dir/env/"; then
+            echo "::error::uninstall-worker.sh left the firewall entry"; exit 1
+          fi
+          echo "ok   uninstall-worker.sh removed the agent, the folder and the firewall entry"
+      - name: The node's logs
+        if: failure()
+        run: |
+          tail -80 "$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode/logs/"*.log 2>/dev/null || true
+      - name: Uninstall the node
+        if: always()
+        run: nodes/macos/uninstall-worker.sh || true
