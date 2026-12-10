@@ -105,3 +105,21 @@ def test_a_model_already_in_out_is_kept_and_another_replaced(tmp_path, monkeypat
     assert fetch.main(["--out", str(tmp_path)]) == 0
     assert downloads == [fetch.MODEL_URL]
     assert (tmp_path / fetch.MODEL_FILE).read_bytes() == data
+
+
+def test_model_is_written_through_a_temp_file(tmp_path, monkeypatch):
+    import hashlib
+    import os
+
+    data = b"model-bytes"
+    monkeypatch.setattr(fetch, "MODEL_SHA256", hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(fetch, "MODEL_SIZE", len(data))
+    monkeypatch.setattr(fetch, "_download", lambda url: data)
+    replaced = []
+    real_replace = os.replace
+    monkeypatch.setattr(
+        fetch.os, "replace", lambda src, dst: (replaced.append((str(src), str(dst))), real_replace(src, dst))
+    )
+    assert fetch.main(["--out", str(tmp_path)]) == 0
+    assert replaced == [(str(tmp_path / "silero_vad_v4.onnx.tmp"), str(tmp_path / "silero_vad_v4.onnx"))]
+    assert list(tmp_path.glob("*.tmp")) == []

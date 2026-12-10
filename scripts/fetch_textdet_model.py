@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import os
 import sys
 import time
 import urllib.request
@@ -49,6 +50,13 @@ ENV_FILES = {
     "MEDIA_PREVIEW_TEXTREC_MODEL": REC_FILE,
     "MEDIA_PREVIEW_TEXTREC_SCRIPT_DIR": "",
 }
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` through ``path.tmp``, so a node that has the model open never reads half of it."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_bytes(data)
+    os.replace(temporary, path)
 
 
 def _download(url: str) -> bytes:
@@ -125,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         fetched.append((name, data))
     out.mkdir(parents=True, exist_ok=True)
     for name, data in fetched:
-        (out / name).write_bytes(data)
+        _write_atomic(out / name, data)
         print(f"{name}: {len(data)} bytes")
     return 0
 

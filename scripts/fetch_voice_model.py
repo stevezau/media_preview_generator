@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import sys
 import time
 import urllib.request
@@ -24,6 +25,13 @@ MODEL_SHA256 = "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28
 MODEL_SIZE = 1_807_522
 # Where the app reads the model from outside the image (voice/detector.py's MODEL_ENV): variable -> file in --out.
 ENV_FILES = {"MEDIA_PREVIEW_VOICE_MODEL": MODEL_FILE}
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` through ``path.tmp``, so a node that has the model open never reads half of it."""
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_bytes(data)
+    os.replace(temporary, path)
 
 
 def _download(url: str) -> bytes:
@@ -83,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(model) != MODEL_SIZE or _sha256(model) != MODEL_SHA256:
         sys.exit("voice activity model sha256 mismatch")
     out.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(model)
+    _write_atomic(target, model)
     print(f"voice activity model: {len(model)} bytes, sha256 {MODEL_SHA256}")
     return 0
 

@@ -171,3 +171,24 @@ def test_models_already_in_out_are_kept_and_only_the_rest_downloaded(tmp_path, m
     assert asked == [fetch.REC_URL, _script_url("korean_PP-OCRv5_rec_mobile.onnx")]
     assert (tmp_path / "latin_PP-OCRv5_rec_mobile.onnx").read_bytes() == rec
     assert (tmp_path / "korean_PP-OCRv5_rec_mobile.onnx").read_bytes() == b"script-model-bytes"
+
+
+def test_models_are_written_through_a_temp_file(tmp_path, monkeypatch):
+    import os
+
+    _serve(monkeypatch)
+    replaced = []
+    real_replace = os.replace
+    monkeypatch.setattr(
+        fetch.os, "replace", lambda src, dst: (replaced.append((str(src), str(dst))), real_replace(src, dst))
+    )
+    assert fetch.main(["--out", str(tmp_path)]) == 0
+    assert len(replaced) == 4
+    assert all(src == dst + ".tmp" for src, dst in replaced)
+    assert {Path(dst).name for _, dst in replaced} == {
+        "ch_PP-OCRv4_det_infer.onnx",
+        "latin_PP-OCRv5_rec_mobile.onnx",
+        "ch_PP-OCRv5_rec_mobile.onnx",
+        "korean_PP-OCRv5_rec_mobile.onnx",
+    }
+    assert list(tmp_path.glob("*.tmp")) == []
