@@ -57,6 +57,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OVERRIDE_LABEL = "ai-review-override"
 # A release pull request merges dev into one of these. Only that one gets the architecture review alone.
 RELEASE_BASES = {"main", "master"}
+# The fork flow runs from the default branch's workflow and script, so it reviews only pull requests into these.
+FORK_BASES = ("dev", "main")
 RELEASE_HEAD = "dev"
 # `@claude review` as claude.yml reads it: optional comma or colon, optional "please", then the word alone.
 REVIEW_COMMENT = re.compile(r"@claude[,:]?\s+(?:please\s+)?review(?:[^A-Za-z0-9_]|$)", re.IGNORECASE | re.ASCII)
@@ -287,6 +289,9 @@ REFUSALS = {
     "not a fork": ("It is not from a fork. Its own `ai-review` run sets the check, so there is nothing to start here."),
     "draft": "It is a draft: mark it ready for review, then comment `@claude review` again.",
     "not open": "It is closed.",
+    "the base branch is not reviewed for forks": (
+        f"A fork's pull request is reviewed here only when it targets {' or '.join(f'`{b}`' for b in FORK_BASES)}."
+    ),
     "the branch moved after the comment": (
         "The branch moved after your comment; comment again. To review the commit you read, "
         "comment `@claude review <commit>`."
@@ -398,6 +403,8 @@ def pin_reason(
         return "bad base commit", {}
     if not isinstance(base_ref, str) or not re.fullmatch(BRANCH_NAME, base_ref):
         return "bad base branch", {}
+    if base_ref not in FORK_BASES:
+        return "the base branch is not reviewed for forks", {}
     if not REVIEW_COMMENT.search(body):
         return "the comment is not a review request", {}
     named, as_asked = requested_commit(body)

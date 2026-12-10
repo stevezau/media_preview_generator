@@ -793,7 +793,9 @@ def test_the_review_job_calls_the_shared_workflow_the_pull_request_workflow_call
     assert mine["uses"] == theirs["uses"] == f"./.github/workflows/{RUN_WORKFLOW}"
     assert mine["permissions"] == theirs["permissions"] == {"contents": "read"}
     assert mine["secrets"] == theirs["secrets"] == {"CLAUDE_CODE_OAUTH_TOKEN": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"}
-    assert set(mine["with"]) == set(theirs["with"])
+    # The fork flow leaves gate_ref empty, so its gate is the default branch's; the pull request flow pins the base.
+    assert set(mine["with"]) | {"gate_ref"} == set(theirs["with"])
+    assert theirs["with"]["gate_ref"] == "${{ github.event.pull_request.base.sha }}"
     assert mine["with"]["fork"] is True and theirs["with"]["fork"] is False
     for key in ("head_sha", "base_sha", "base_ref", "number", "reviewers", "mode", "gate_files"):
         assert mine["with"][key] == f"${{{{ needs.pin-select.outputs.{key} }}}}", key
@@ -844,33 +846,32 @@ def test_the_model_runs_with_read_grep_and_glob_only_and_no_settings():
     assert '$(python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" deny-rules)' in invocations[0]
 
 
-def test_every_fork_checkout_takes_the_pin_and_the_head_comes_through_this_repositorys_pull_ref():
+def test_the_fork_flow_checks_out_only_the_default_branch_and_the_head_comes_through_this_repositorys_pull_ref():
     for path in (FORK_WORKFLOW, RUN_WORKFLOW):
         text = (WORKFLOW_DIR / path).read_text()
         assert "clone_url" not in text and "head.repo" not in text, "the fork's URL is never fetched"
+    # An issue_comment job runs scripts only from the default branch: no checkout names a ref, and the head is
+    # fetched by a git step, so no checkout action takes a value the pull request controls.
+    for job, spec in _fork_jobs().items():
+        for step in spec.get("steps", []):
+            if str(step.get("uses", "")).startswith("actions/checkout@"):
+                assert "ref" not in step["with"], f"{job}: {step['with']}"
+                assert step["with"]["path"] in ("trusted", "gate")
+    fetch = next(s for s in _fork_steps("pin-select") if s.get("name") == "Fetch the pull request head into pr/")
+    assert "refs/pull/$NUMBER/head" in fetch["run"] and fetch["env"]["NUMBER"] == "${{ steps.pin.outputs.number }}"
     seen = []
-    for source, jobs in ((FORK_WORKFLOW, _fork_jobs()), (RUN_WORKFLOW, _load(RUN_WORKFLOW)["jobs"])):
-        for job, spec in jobs.items():
-            for step in spec.get("steps", []):
-                if not str(step.get("uses", "")).startswith("actions/checkout@"):
-                    continue
-                ref, path = str(step["with"].get("ref", "")), step["with"]["path"]
-                seen.append((source, job, path))
-                assert "github.event" not in ref, f"{source}:{job}: {path}"
-                if path == "pr":
-                    assert ref in (
-                        "refs/pull/${{ steps.pin.outputs.number }}/head",
-                        "${{ inputs.fork && format('refs/pull/{0}/head', inputs.number) || inputs.head_sha }}",
-                    )
-                elif path == "gate":
-                    assert ref in (
-                        "${{ steps.pin.outputs.base_sha }}",
-                        "${{ inputs.base_sha }}",
-                        "${{ needs.pin-select.outputs.base_sha }}",
-                    )
-                else:
-                    assert path == "trusted"
-    assert (FORK_WORKFLOW, "pin-select", "pr") in seen and (RUN_WORKFLOW, "review", "pr") in seen
+    for job, spec in _load(RUN_WORKFLOW)["jobs"].items():
+        for step in spec.get("steps", []):
+            if not str(step.get("uses", "")).startswith("actions/checkout@"):
+                continue
+            ref, path = str(step["with"].get("ref", "")), step["with"]["path"]
+            seen.append((job, path))
+            assert "github.event" not in ref, f"{job}: {path}"
+            if path == "pr":
+                assert ref == "${{ inputs.fork && format('refs/pull/{0}/head', inputs.number) || inputs.head_sha }}"
+            else:
+                assert path == "gate" and ref in ("", "${{ inputs.gate_ref }}")
+    assert ("review", "pr") in seen
 
 
 def test_the_pinned_head_is_checked_before_the_symlinks_go_and_the_model_runs():
@@ -891,7 +892,7 @@ def test_the_fork_select_step_runs_from_the_base_copy_in_the_head_checkout():
     step = next(s for s in _fork_steps("pin-select") if s.get("id") == "select")
 
     assert step["working-directory"] == "pr"
-    assert 'python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" fork-select' in step["run"]
+    assert 'python3 -I "$GITHUB_WORKSPACE/trusted/scripts/ai_review.py" fork-select' in step["run"]
     assert "--event" not in step["run"]
 
 
@@ -1005,7 +1006,7 @@ def test_the_report_job_reads_only_this_commits_report_and_has_no_aggregate_of_i
     gate = next(s for s in _fork_steps("report") if str(s.get("uses", "")).startswith("actions/checkout@"))
 
     assert download["with"]["pattern"] == "ai-review-report-${{ needs.pin-select.outputs.head_sha }}-*"
-    assert gate["with"]["ref"] == "${{ needs.pin-select.outputs.base_sha }}"
+    assert "ref" not in gate["with"] and gate["with"]["path"] == "gate"
     assert all(s.get("id") != "aggregate" for s in _fork_steps("report"))
 
 

@@ -145,6 +145,8 @@ jobs:
       head_sha: ${{ github.event.pull_request.head.sha }}
       base_sha: ${{ github.event.pull_request.base.sha }}
       base_ref: ${{ github.event.pull_request.base.ref }}
+      # The gate's scripts come from the pull request's base commit, so the pull request can't swap them.
+      gate_ref: ${{ github.event.pull_request.base.sha }}
       number: ${{ github.event.pull_request.number }}
       reviewers: ${{ needs.select.outputs.reviewers }}
       mode: ${{ needs.select.outputs.mode }}

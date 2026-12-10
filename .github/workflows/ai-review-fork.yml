@@ -17,11 +17,12 @@ name: AI review (fork)
 # Where the code comes from: an `issue_comment` run uses this file from the default branch, so a fork can't edit the
 # workflow that records its own pass (ai-review.yml's "known limit" does not apply here). The `pin` step reads the
 # pull request once and fixes four values: head commit, base commit, base branch name and number. Every later job
-# uses those and nothing from the event: the fork's head goes in pr/ (read and diffed only), the gate (scripts,
-# prompts, path rules, CLI lockfile) comes from the pinned BASE commit in gate/, as in ai-review.yml, and the review
-# steps are ai-review-run.yml, the workflow ai-review.yml calls too. The head is fetched through this repository's
-# `refs/pull/<n>/head`, never the fork's URL, and must equal the pin. A pull request into a branch whose copy of
-# scripts/ai_review.py lacks the fork steps fails closed until that branch has them.
+# uses those and nothing from the event: the fork's head goes in pr/ (read and diffed only), and the gate (scripts,
+# prompts, path rules, CLI lockfile) comes from the DEFAULT branch, the same branch this workflow file is from, so the
+# two can't be out of step. No job checks out a ref the pull request names with actions/checkout: the head is fetched
+# with git through this repository's `refs/pull/<n>/head`, never the fork's URL, and must equal the pin. Only a pull
+# request into `dev` or `main` is reviewed (`pin` refuses others), and the review steps are ai-review-run.yml, the
+# workflow ai-review.yml calls too (with no `gate_ref`, so it uses the default branch).
 #
 # The comment and the push can race: the fork may push between the owner reading the code and the pin. So the owner
 # can name the commit (`@claude review 1a2b3c4`, which must match the head), and a comment with no commit is refused
@@ -121,20 +122,24 @@ jobs:
           REASON: ${{ steps.pin.outputs.reason }}
         run: |
           echo "::notice::No fork review: ${REASON:-the pull request could not be read}"
-      # The fork's commit is fetched through this repository's pull ref, then compared with the pin below.
-      - if: steps.pin.outputs.proceed == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: refs/pull/${{ steps.pin.outputs.number }}/head
-          path: pr
-          fetch-depth: 0
-          persist-credentials: false
-      - if: steps.pin.outputs.proceed == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ steps.pin.outputs.base_sha }}
-          path: gate
-          persist-credentials: false
+      # The fork's commit is fetched through this repository's pull ref (no checkout action, nothing is checked out
+      # from a ref the pull request names), then compared with the pin below. Only git fetch and checkout run on it.
+      - name: Fetch the pull request head into pr/
+        if: steps.pin.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ steps.pin.outputs.number }}
+          BASE: ${{ steps.pin.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$NUMBER" =~ ^[0-9]+$ && "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad pinned values"; exit 1; }
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git init -q pr
+          git -C pr remote add origin "https://github.com/$REPO"
+          git -C pr -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" fetch -q --no-tags origin \
+            "+refs/pull/$NUMBER/head:refs/remotes/origin/pr" "$BASE"
+          git -C pr -c advice.detachedHead=false checkout -q --detach refs/remotes/origin/pr
       - name: The head checkout is the pinned commit
         if: steps.pin.outputs.proceed == 'true'
         env:
@@ -146,7 +151,7 @@ jobs:
         env:
           BASE: ${{ steps.pin.outputs.base_sha }}
           HEAD: ${{ steps.pin.outputs.head_sha }}
-        run: python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" unlink-symlinks --base "$BASE" --head "$HEAD"
+        run: python3 -I "$GITHUB_WORKSPACE/trusted/scripts/ai_review.py" unlink-symlinks --base "$BASE" --head "$HEAD"
       - id: select
         if: steps.pin.outputs.proceed == 'true'
         working-directory: pr
@@ -155,7 +160,7 @@ jobs:
           HEAD: ${{ steps.pin.outputs.head_sha }}
         run: |
           set -euo pipefail
-          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" fork-select --base "$BASE" --head "$HEAD" | tee -a "$GITHUB_OUTPUT"
+          python3 -I "$GITHUB_WORKSPACE/trusted/scripts/ai_review.py" fork-select --base "$BASE" --head "$HEAD" | tee -a "$GITHUB_OUTPUT"
 
   rerun-refused:
     if: >-
@@ -257,10 +262,9 @@ jobs:
             github.com:443
             results-receiver.actions.githubusercontent.com:443
             *.blob.core.windows.net:443
-      # Only the base commit's copy of the script is needed here.
+      # Only the default branch's copy of the script is needed here (this workflow is the default branch's too).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.pin-select.outputs.base_sha }}
           path: gate
           persist-credentials: false
           sparse-checkout: scripts/ai_review.py

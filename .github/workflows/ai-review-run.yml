@@ -30,6 +30,13 @@ on:
       base_ref:
         type: string
         required: true
+      gate_ref:
+        description: >-
+          The commit the gate scripts are taken from. Empty means the default branch (the fork flow, which runs from
+          the default branch's workflow); the same-repo flow passes the pull request's base commit.
+        type: string
+        required: false
+        default: ""
       number:
         type: string
         required: true
@@ -121,10 +128,15 @@ jobs:
           path: pr
           fetch-depth: 0
           persist-credentials: false
-      - if: steps.secret.outputs.present == 'true'
+      - if: steps.secret.outputs.present == 'true' && inputs.gate_ref == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.base_sha }}
+          path: gate
+          persist-credentials: false
+      - if: steps.secret.outputs.present == 'true' && inputs.gate_ref != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.gate_ref }}
           path: gate
           persist-credentials: false
       - name: The head checkout is the pinned commit
@@ -220,6 +232,11 @@ jobs:
           ATTEMPT: ${{ github.run_attempt }}
           HEAD: ${{ inputs.head_sha }}
         run: |
+          # An older gate script has no export; nothing is uploaded and the aggregate fails the review closed.
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" export --help > /dev/null 2>&1 || {
+            echo "::error::the gate script has no export step; nothing is uploaded, so the check fails"
+            exit 0
+          }
           python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" export --reviewer "$REVIEWER" --attempt "$ATTEMPT" \
             --head "$HEAD" --out "$RUNNER_TEMP/ai-review" --dest "$RUNNER_TEMP/ai-review-export" || true
       - if: always()
@@ -251,10 +268,18 @@ jobs:
             github.com:443
             results-receiver.actions.githubusercontent.com:443
             *.blob.core.windows.net:443
-      # Only the base commit's copy of the script is needed here.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Only the gate's copy of the script is needed here (the base commit's, or the default branch's).
+      - if: inputs.gate_ref == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.base_sha }}
+          path: gate
+          persist-credentials: false
+          sparse-checkout: scripts/ai_review.py
+          sparse-checkout-cone-mode: false
+      - if: inputs.gate_ref != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.gate_ref }}
           path: gate
           persist-credentials: false
           sparse-checkout: scripts/ai_review.py
@@ -282,14 +307,25 @@ jobs:
           [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo "::error::run_attempt is not a number"; echo "code=1" >> "$GITHUB_OUTPUT"; exit 0; }
           mkdir -p "$RUNNER_TEMP/ai-review-report"
           mkdir -p ai-review-results
-          # Only the flags this mode reads: for the same-repo override the base commit's script may be an older copy
-          # that knows neither.
+          # The gate script may be an older copy (a pull request's base commit). Pass only the flags it knows, and
+          # only the ones this mode reads. A mode that needs a flag the script lacks fails closed.
+          help=$(python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" aggregate --help 2>&1) || help=""
+          needs=()
+          [ "$FORK" = true ] && needs+=(--fork)
+          [ "$MODE" = review ] && needs+=(--review-result)
           extra=()
+          for flag in "${needs[@]}"; do
+            if [[ "$help" != *"$flag"* ]]; then
+              echo "::error::the gate script's aggregate does not know $flag, which the $MODE mode needs; failing the check"
+              echo "code=1" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
           [ "$FORK" = true ] && extra+=(--fork)
           [ "$MODE" = review ] && extra+=(--review-result "$REVIEW_RESULT")
+          [[ "$help" == *"--head"* ]] && extra+=(--head "$HEAD")
           python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" aggregate "${extra[@]}" --dir ai-review-results \
             --reviewers "$REVIEWERS" --mode "$MODE" --gate-files "$GATE_FILES" --select-result "$SELECT_RESULT" \
-            --head "$HEAD" \
             --summary "$RUNNER_TEMP/ai-review-report/summary.$ATTEMPT.md" --comment "$RUNNER_TEMP/ai-review-report/comment.$ATTEMPT.md"
           code=$?
           echo "code=$code" >> "$GITHUB_OUTPUT"

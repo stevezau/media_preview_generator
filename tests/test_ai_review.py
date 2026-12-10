@@ -1306,7 +1306,8 @@ class TestWorkflow:
     def test_the_head_goes_in_pr_and_the_base_in_gate(self):
         for job in ("select", "review"):
             paths = [s["with"]["path"] for s in steps_of(job) if str(s.get("uses", "")).startswith("actions/checkout")]
-            assert paths == ["pr", "gate"]
+            # The gate is checked out twice: from the default branch when gate_ref is empty, else from gate_ref.
+            assert paths == (["pr", "gate", "gate"] if job == "review" else ["pr", "gate"])
 
     def test_the_head_checkout_is_the_pull_ref_for_a_fork_and_the_pinned_commit_otherwise_and_is_verified(self):
         steps = steps_of("review")
@@ -1369,8 +1370,10 @@ class TestWorkflow:
         assert set(call) == {"workflow_call"}
         spec = call["workflow_call"]
         assert set(spec["inputs"]) == {
-            "head_sha", "base_sha", "base_ref", "number", "reviewers", "mode", "gate_files", "select_result", "fork",
+            "head_sha", "base_sha", "base_ref", "gate_ref", "number", "reviewers", "mode", "gate_files",
+            "select_result", "fork",
         }  # fmt: skip
+        assert spec["inputs"]["gate_ref"]["default"] == ""
         assert spec["inputs"]["fork"]["type"] == "boolean"
         assert spec["secrets"] == {"CLAUDE_CODE_OAUTH_TOKEN": {"required": False}}
         assert run_workflow()["permissions"] == {}
@@ -1716,6 +1719,11 @@ class TestPin:
             ({"base": {"sha": SHA_B, "ref": "a b;c", "repo": {"full_name": "o/r"}}}, "bad base branch", ""),
             ({"base": {"sha": SHA_B, "ref": "dev\nx", "repo": {"full_name": "o/r"}}}, "bad base branch", ""),
             ({"number": "7; rm"}, "bad pull request number", ""),
+            (
+                {"base": {"sha": SHA_B, "ref": "feature", "repo": {"full_name": "o/r"}}},
+                "the base branch is not reviewed for forks",
+                "A fork's pull request is reviewed here only when it targets `dev` or `main`.",
+            ),
         ],
         ids=[
             "same-repo",
@@ -1729,6 +1737,7 @@ class TestPin:
             "bad-base-ref",
             "newline-base-ref",
             "bad-number",
+            "other-base-branch",
         ],
     )
     def test_anything_else_is_not_reviewed(self, tmp_path, capsys, overrides, reason, message):
@@ -2283,16 +2292,45 @@ class TestNewestSummary:
             assert capsys.readouterr().out.strip() == str(tmp_path / expected)
 
 
-def aggregate_flags_dev_accepts() -> set[str]:
-    """The options dev's current script gives `aggregate`, read from its argparse source."""
-    shown = subprocess.run(
-        ["git", "show", "origin/dev:scripts/ai_review.py"], capture_output=True, text=True, cwd=SCRIPT.parent
-    )
-    if shown.returncode != 0:
-        pytest.skip("origin/dev is not available")
-    block = shown.stdout.split('steps.add_parser("aggregate")', 1)[1].split("set_defaults", 1)[0]
-    names = re.findall(r"for name in \(([^)]*)\)", block)[0]
-    return {"--" + n for n in re.findall(r'"([a-z-]+)"', names)}
+def gate_script_copy(tmp_path: Path, source: str | None) -> None:
+    """tmp_path/gate/scripts/ai_review.py: dev's real script when `source` is None, else the working copy."""
+    if source is None:
+        shown = subprocess.run(
+            ["git", "show", "origin/dev:scripts/ai_review.py"], capture_output=True, text=True, cwd=SCRIPT.parent
+        )
+        if shown.returncode != 0:
+            pytest.skip("origin/dev is not available")
+        source = shown.stdout
+    target = tmp_path / "gate" / "scripts" / "ai_review.py"
+    target.parent.mkdir(parents=True)
+    target.write_text(source, encoding="utf-8")
+    # The working copy imports its sibling modules.
+    for sibling in SCRIPT.parent.glob("*.py"):
+        if sibling.name != SCRIPT.name:
+            (target.parent / sibling.name).write_text(sibling.read_text(encoding="utf-8"), encoding="utf-8")
+
+
+def run_aggregate_step(tmp_path: Path, env: dict[str, str]) -> tuple[str, str]:
+    """Run the aggregate step's bash for real; returns (the `code=` it wrote, its stdout)."""
+    step = next(s for s in steps_of("aggregate") if s.get("id") == "aggregate")
+    (tmp_path / "tmp").mkdir()
+    full = {
+        **os.environ,
+        "GITHUB_WORKSPACE": str(tmp_path),
+        "GITHUB_OUTPUT": str(tmp_path / "out.txt"),
+        "RUNNER_TEMP": str(tmp_path / "tmp"),
+        **env,
+    }
+    done = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=full, capture_output=True, text=True)
+    written = (tmp_path / "out.txt").read_text().strip() if (tmp_path / "out.txt").exists() else ""
+    return written, done.stdout
+
+
+def aggregate_env(**overrides: str) -> dict[str, str]:
+    return {
+        "SELECT_RESULT": "success", "REVIEW_RESULT": "skipped", "REVIEWERS": "[]", "MODE": "override",
+        "GATE_FILES": "[]", "HEAD": DEFAULT_HEAD, "FORK": "false", "ATTEMPT": "1", **overrides,
+    }  # fmt: skip
 
 
 def run_step_with_fake_python(step: dict, tmp_path: Path, env: dict[str, str]) -> list[str]:
@@ -2316,28 +2354,60 @@ def run_step_with_fake_python(step: dict, tmp_path: Path, env: dict[str, str]) -
 
 
 class TestOlderBaseScript:
-    def test_a_same_repo_override_calls_aggregate_with_only_flags_dev_accepts(self, tmp_path):
-        step = next(s for s in steps_of("aggregate") if s.get("id") == "aggregate")
-        env = {
-            "SELECT_RESULT": "success", "REVIEW_RESULT": "skipped", "REVIEWERS": "[]", "MODE": "override",
-            "GATE_FILES": "[]", "HEAD": DEFAULT_HEAD, "FORK": "false", "ATTEMPT": "1",
-        }  # fmt: skip
+    """The base commit's script may be dev's older copy: the aggregate step probes what it accepts."""
 
-        argv = run_step_with_fake_python(step, tmp_path, env)
+    def test_a_same_repo_override_runs_against_the_real_dev_script(self, tmp_path):
+        gate_script_copy(tmp_path, None)
 
-        flags = {a for a in argv if a.startswith("--")}
-        assert flags and flags <= aggregate_flags_dev_accepts()
+        written, _ = run_aggregate_step(tmp_path, aggregate_env())
 
-    def test_review_mode_and_fork_runs_still_pass_the_new_flags(self, tmp_path):
-        step = next(s for s in steps_of("aggregate") if s.get("id") == "aggregate")
-        env = {
-            "SELECT_RESULT": "success", "REVIEW_RESULT": "success", "REVIEWERS": "[]", "MODE": "review",
-            "GATE_FILES": "[]", "HEAD": DEFAULT_HEAD, "FORK": "true", "ATTEMPT": "1",
-        }  # fmt: skip
+        assert written == "code=0"
+        assert (tmp_path / "tmp" / "ai-review-report" / "summary.1.md").exists()
 
-        argv = run_step_with_fake_python(step, tmp_path, env)
+    @pytest.mark.parametrize("fork", ["false", "true"])
+    def test_review_mode_against_the_real_dev_script_fails_closed_with_an_error(self, tmp_path, fork):
+        gate_script_copy(tmp_path, None)
 
-        assert "--fork" in argv and "--review-result" in argv
+        written, out = run_aggregate_step(tmp_path, aggregate_env(MODE="review", REVIEW_RESULT="success", FORK=fork))
+
+        assert written == "code=1"
+        assert "::error::" in out
+        assert "--review-result" in out or "--fork" in out
+
+    def test_a_fork_override_against_the_real_dev_script_fails_closed_on_the_missing_fork_flag(self, tmp_path):
+        gate_script_copy(tmp_path, None)
+
+        written, out = run_aggregate_step(tmp_path, aggregate_env(FORK="true"))
+
+        assert written == "code=1"
+        assert "::error::" in out and "--fork" in out
+
+    def test_the_working_script_is_given_the_new_flags_without_a_complaint(self, tmp_path):
+        gate_script_copy(tmp_path, SCRIPT.read_text(encoding="utf-8"))
+
+        _, out = run_aggregate_step(tmp_path, aggregate_env(MODE="review", REVIEW_RESULT="success", FORK="true"))
+
+        assert "does not know" not in out
+        assert "unrecognized arguments" not in out
+
+    def test_the_gate_checkout_has_no_ref_unless_gate_ref_is_given(self):
+        for job in ("review", "aggregate"):
+            gates = [s for s in steps_of(job) if str(s.get("uses", "")).startswith("actions/checkout")]
+            gates = [s for s in gates if s["with"]["path"] == "gate"]
+            by_condition = {s["if"].split("&&")[-1].strip(): s["with"] for s in gates}
+            assert "ref" not in by_condition["inputs.gate_ref == ''"]
+            assert by_condition["inputs.gate_ref != ''"]["ref"] == "${{ inputs.gate_ref }}"
+
+    def test_the_export_step_says_so_when_the_base_script_has_no_export(self, tmp_path):
+        gate_script_copy(tmp_path, None)
+        step = next(s for s in steps_of("review") if s.get("name", "").startswith("Export"))
+        env = {**os.environ, "GITHUB_WORKSPACE": str(tmp_path), "RUNNER_TEMP": str(tmp_path / "tmp"),
+               "REVIEWER": "code-review", "ATTEMPT": "1", "HEAD": DEFAULT_HEAD}  # fmt: skip
+
+        done = subprocess.run(["bash", "-c", step["run"]], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+        assert done.returncode == 0
+        assert "::error::the gate script has no export step" in done.stdout
 
     def test_the_model_does_not_start_when_the_base_script_gives_no_deny_rules(self, tmp_path):
         step = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
