@@ -68,6 +68,7 @@ from .ffmpeg_runner import (
     STALL_WATCHDOG_LINE,
 )
 from .filter_chain import (
+    DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
@@ -572,6 +573,10 @@ except Exception:
         "Couldn't check the MediaInfo library at startup. Continuing. "
         "If files fail with metadata errors, reinstall MediaInfo."
     )
+
+
+# A native macOS worker node: the app itself only runs in Docker.
+_ON_MACOS = sys.platform == "darwin"
 
 
 class CodecNotSupportedError(Exception):
@@ -2161,7 +2166,8 @@ def generate_images(
             kind=FALLBACK_CODEC,
         )
     # Only frames kept as CUDA or VAAPI surfaces need turning by the app: FFmpeg turns frames in memory itself (the
-    # CPU's, VideoToolbox's and D3D11VA's), so no other worker pays for the probe.
+    # CPU's, VideoToolbox's and D3D11VA's), so no other worker pays for the probe. Apple's Dolby Vision Profile 5 run
+    # keeps VideoToolbox frames on the GPU and probes the turn itself, below.
     shown_turn = display_turn(video_file) if gpu in ("NVIDIA", "INTEL", "AMD") else None
     fps_value = round(1 / config.plex_bif_frame_interval, 6)
 
@@ -2179,6 +2185,8 @@ def generate_images(
     #                         NVIDIA when FFmpeg lacks tonemap_cuda)
     #   "cuda_dv5_nvidia"   — DV Profile 5 on NVIDIA: NVDEC + tonemap_cuda
     #                         apply_dovi, frames stay on the GPU, no Vulkan
+    #   "videotoolbox_dv5_apple" — DV Profile 5 on Apple: VideoToolbox +
+    #                         tonemap_videotoolbox, the same way
     #   "libplacebo_vaapi"  — DV Profile 5 on AMD: VAAPI→Vulkan DMA-BUF
     #   "opencl_dv5_intel"  — DV Profile 5 on Intel: VAAPI→OpenCL tonemap
     #                         (Intel VAAPI + Vulkan libplacebo has an upstream
@@ -2193,7 +2201,7 @@ def generate_images(
     # rewriting).
     libplacebo_vf: str | None = None
 
-    # True for every DV5 GPU tone-map chain (libplacebo, OpenCL or CUDA):
+    # True for every DV5 GPU tone-map chain (libplacebo, OpenCL, CUDA or VideoToolbox):
     # the runs pass it as ``init_vulkan``, which also turns off keyframe skip.
     use_libplacebo = False
     # True when DV5 on NVIDIA uses tonemap_cuda (FFmpeg has it with apply_dovi).
@@ -2207,8 +2215,6 @@ def generate_images(
     # pattern).  Intel's VAAPI→Vulkan libplacebo path is broken upstream on
     # Mesa ANV — see path_kind doc above.
     use_intel_opencl_dv5_path = False
-    # True when an Apple GPU decodes DV5 with VideoToolbox and tone maps with libplacebo.
-    use_apple_dv5_path = False
     # DV5 content + software/missing Vulkan: skip both libplacebo AND
     # the zscale fallback, because zscale on a DV5 stream produces a
     # green overlay (no HDR10 base layer to read).  The SDR path_kind
@@ -2259,15 +2265,41 @@ def generate_images(
             #    unless NVIDIA can use tonemap_cuda, which needs no
             #    Vulkan (Docker Desktop's WSL2 has only Mesa Dozen,
             #    whose hwupload can't take p010 frames).
-            from ..gpu.ffmpeg_capabilities import dv5_uses_cuda
+            #  - Apple uses tonemap_videotoolbox only: the jellyfin-ffmpeg
+            #    install-worker.sh brings has no libplacebo, so an FFmpeg
+            #    without the filter fails the file and says how to fix it.
+            from ..gpu.ffmpeg_capabilities import dv5_uses_cuda, ffmpeg_has_tonemap_videotoolbox_dovi
             from ..gpu.vulkan_probe import dv5_no_vulkan_fix, get_vulkan_device_info
 
-            vulkan_info = get_vulkan_device_info()
-            vk_device = vulkan_info.device
-            vk_is_software = vulkan_info.is_software
-            dv5_vulkan_is_hardware = not vk_is_software and vk_device is not None
+            if gpu is None and _ON_MACOS:
+                reason = (
+                    "Dolby Vision Profile 5 on a Mac is tone-mapped on the GPU with VideoToolbox, which the CPU can't "
+                    "do. If this node's GPU isn't in a worker group, add it in Settings → Workers"
+                )
+                logger.error(
+                    "Couldn't make previews for {}: {}. The file is skipped. " + JOB_CONTINUES, video_file, reason
+                )
+                record_failure(video_file, 0, reason, worker_type="CPU")
+                return False, 0, False, 0.0, "", reason
+            if gpu == "APPLE" and not ffmpeg_has_tonemap_videotoolbox_dovi():
+                reason = (
+                    f"Dolby Vision Profile 5 on a Mac needs FFmpeg's tonemap_videotoolbox filter, which this FFmpeg "
+                    f"({config.ffmpeg_path}) doesn't have or couldn't be checked for. Download the current "
+                    "install-worker.sh and its files and run it again to replace FFmpeg"
+                )
+                logger.error(
+                    "Couldn't make previews for {}: {}. The file is skipped. " + JOB_CONTINUES, video_file, reason
+                )
+                record_failure(video_file, 0, reason, worker_type="GPU")
+                return False, 0, False, 0.0, "", reason
+            use_videotoolbox_dv5_path = gpu == "APPLE"
+            vk_device = None
+            if not use_videotoolbox_dv5_path:
+                vulkan_info = get_vulkan_device_info()
+                vk_device = vulkan_info.device
+                dv5_vulkan_is_hardware = not vulkan_info.is_software and vk_device is not None
             use_cuda_dv5_path = dv5_uses_cuda(gpu)
-            if not dv5_vulkan_is_hardware and not use_cuda_dv5_path:
+            if not dv5_vulkan_is_hardware and not use_cuda_dv5_path and not use_videotoolbox_dv5_path:
                 # A node has no dashboard: the fix is for its own container, so it is said here.
                 how_to_fix = (
                     (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
@@ -2314,8 +2346,8 @@ def generate_images(
                 # NVIDIA without it: CUDA decode (set in _run_ffmpeg)
                 #   + Vulkan libplacebo via hwupload of CPU frames.
                 #
-                # Apple: VideoToolbox decode + Vulkan libplacebo via
-                #   hwupload of the frames it decodes to system memory.
+                # Apple: VideoToolbox decode + tonemap_videotoolbox, frames
+                #   stay on the GPU until hwdownload, no Vulkan.
                 #
                 # Other / no device path: software decode + libplacebo
                 #   via plain vulkan=vk + hwupload.
@@ -2325,6 +2357,8 @@ def generate_images(
                 # per-vendor hwmap/hwupload choices is documented there.
                 if use_cuda_dv5_path:
                     path_kind = DV5_PATH_NVIDIA_CUDA
+                elif use_videotoolbox_dv5_path:
+                    path_kind = DV5_PATH_APPLE_VIDEOTOOLBOX
                 elif gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/"):
                     use_intel_opencl_dv5_path = True
                     path_kind = DV5_PATH_INTEL_OPENCL
@@ -2336,17 +2370,24 @@ def generate_images(
                         and gpu_device_path.startswith("/dev/dri/")
                     )
                     path_kind = DV5_PATH_VAAPI_VULKAN if use_vaapi_dv5_path else DV5_PATH_LIBPLACEBO
-                    use_apple_dv5_path = gpu == "APPLE" and path_kind == DV5_PATH_LIBPLACEBO
                 logger.info(
                     "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
                     video_file,
                     hdr_fmt,
                     transfer,
-                    {DV5_PATH_NVIDIA_CUDA: "CUDA", DV5_PATH_INTEL_OPENCL: "OpenCL"}.get(path_kind, "libplacebo"),
+                    {
+                        DV5_PATH_NVIDIA_CUDA: "CUDA",
+                        DV5_PATH_INTEL_OPENCL: "OpenCL",
+                        DV5_PATH_APPLE_VIDEOTOOLBOX: "VideoToolbox",
+                    }.get(path_kind, "libplacebo"),
                 )
-                # The VAAPI and CUDA paths' frames stay on the GPU until their download, which FFmpeg doesn't
-                # turn upright; the libplacebo path uploads frames FFmpeg has already turned.
-                turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
+                # The VAAPI, CUDA and VideoToolbox paths' frames stay on the GPU until their download, which FFmpeg
+                # doesn't turn upright; the libplacebo path uploads frames FFmpeg has already turned. Apple's other
+                # paths decode to memory, so only this one probes the turn.
+                if use_videotoolbox_dv5_path:
+                    turn = display_turn(video_file)
+                else:
+                    turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
                 libplacebo_vf = build_dv5_vf(
                     path_kind=path_kind,
                     tonemap_algorithm=config.tonemap_algorithm,
@@ -2742,7 +2783,7 @@ def generate_images(
 
     # Hardware DV5 path unavailable — retry with software decode + libplacebo.
     #
-    # Three known scenarios trigger this:
+    # Two known scenarios trigger this:
     #   * Intel iGPU/dGPU under NVIDIA Container Runtime (before the
     #     init-dri-by-path s6 fixup lands on the host): NEO enumerates
     #     GPUs via /dev/dri/by-path/, which the NVIDIA runtime only
@@ -2752,8 +2793,6 @@ def generate_images(
     #     import succeeds but libplacebo's vkCreateImage returns
     #     VK_ERROR_OUT_OF_DEVICE_MEMORY (see libplacebo!117, mpv#8702)
     #     — generic format/modifier-not-supported, not real OOM.
-    #   * Apple: VideoToolbox decode, or its hwupload of the frames to
-    #     Vulkan, failed.
     #
     # Software decode + libplacebo still produces correct DV tonemapping
     # at ~5-10× (CPU-bound HEVC) — preferable to falling through to the
@@ -2765,32 +2804,24 @@ def generate_images(
         and not partial_discarded
         and not no_decoder
         and not input_unreadable
-        and (use_vaapi_dv5_path or use_intel_opencl_dv5_path or use_apple_dv5_path)
+        and (use_vaapi_dv5_path or use_intel_opencl_dv5_path)
     ):
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_sw_libplacebo_retry = True
-        if use_apple_dv5_path:
-            logger.warning(
-                "Hardware Dolby Vision (VideoToolbox) didn't work for {}: the GPU couldn't decode the video or pass "
-                "its frames to Vulkan for tone mapping. Using the CPU with software tone mapping, which is slower. "
-                "If this happens for every Dolby Vision file, update macOS.",
-                video_file,
-            )
+        if use_intel_opencl_dv5_path:
+            hw_name = "Intel OpenCL"
+            reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
         else:
-            if use_intel_opencl_dv5_path:
-                hw_name = "Intel OpenCL"
-                reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
-            else:
-                hw_name = "VAAPI+Vulkan"
-                reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
-            logger.warning(
-                "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
-                "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
-                hw_name,
-                video_file,
-                reason,
-            )
+            hw_name = "VAAPI+Vulkan"
+            reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
+        logger.warning(
+            "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
+            "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
+            hw_name,
+            video_file,
+            reason,
+        )
         stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
         logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
         _clean_output_images(output_folder)
@@ -2826,7 +2857,13 @@ def generate_images(
         diag_label = classify_dv_safe_retry_reason(
             stderr_lines_all,
             use_libplacebo=use_libplacebo,
-            tone_mapper="CUDA" if use_cuda_dv5_path and not did_cuda_libplacebo_retry else "libplacebo",
+            tone_mapper=(
+                "CUDA"
+                if use_cuda_dv5_path and not did_cuda_libplacebo_retry
+                else "VideoToolbox"
+                if path_kind == DV5_PATH_APPLE_VIDEOTOOLBOX
+                else "libplacebo"
+            ),
         )
         if diag_label is not None:
             did_dv_safe_retry = True

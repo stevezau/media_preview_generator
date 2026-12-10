@@ -46,6 +46,15 @@ def test_plex_node_workflow_ignores_worker_only_files():
     assert "nodes/macos/_common.sh" not in [path.removeprefix("!") for path in paths if path.startswith("!")]
 
 
+def test_worker_workflow_checks_jellyfin_ffmpeg_not_libplacebo():
+    text = WORKER.read_text(encoding="utf-8")
+    assert 'plutil -extract EnvironmentVariables.PATH raw "$agent" | cut -d: -f1' in text
+    assert "for filter in zscale tonemap_videotoolbox scale_vt; do" in text
+    assert '[[ ! -e "$env_dir/bin/ffmpeg" ]]' in text
+    assert "libplacebo" not in text
+    assert 'grep -F "Keeping FFmpeg" reinstall.out' in text
+
+
 def test_worker_workflow_runs_the_rollback_check():
     text = WORKER.read_text(encoding="utf-8")
     assert "MPG_WORKER_TEST_FAIL_AFTER_STOP=1 nodes/macos/install-worker.sh" in text

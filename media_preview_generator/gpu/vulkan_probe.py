@@ -29,6 +29,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 from dataclasses import dataclass
 
@@ -771,9 +772,19 @@ def _probe_vulkan_device() -> str | None:
     return device
 
 
+# A macOS worker node's FFmpeg (jellyfin-ffmpeg) has no libplacebo and its Profile 5 path uses VideoToolbox, so there is
+# no Vulkan to find, and the probe's container advice doesn't apply.
+_ON_MACOS = sys.platform == "darwin"
+
+
 def _run_first_vulkan_probe() -> None:
     """Run the probe, cache its result, and log the outcome exactly once. Caller holds ``_VULKAN_PROBE_LOCK``."""
     global _VULKAN_DEVICE_CACHE, _VULKAN_DEVICE_PROBED
+    if _ON_MACOS:
+        logger.debug("Vulkan device info: not probed on macOS")
+        _VULKAN_DEVICE_CACHE = None
+        _VULKAN_DEVICE_PROBED = True
+        return
     logger.debug("Vulkan device info: running first-time probe")
     _VULKAN_DEVICE_CACHE = _probe_vulkan_device()
     _VULKAN_DEVICE_PROBED = True

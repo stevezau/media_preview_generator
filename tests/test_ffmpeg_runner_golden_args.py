@@ -10,12 +10,15 @@ device path × path kind × Vulkan/DV5 flags × keyframe skip, plus thread caps 
 NVIDIA's tonemap_cuda Dolby Vision Profile 5 path came later: its cells (first run, DV-safe retry, and the libplacebo
 retry after it fails) were added to the fixture without changing any older entry.
 
+Apple's tonemap_videotoolbox Dolby Vision Profile 5 cell came later too, added the same way. Apple has no other
+Profile 5 path since; its older ``vulkan=True`` cells stay as coverage of the runner.
+
 Apple's Dolby Vision Profile 5 cells changed on purpose. Every ``APPLE|...|vulkan=True|...`` cell now decodes with
 VideoToolbox instead of in software, as NVIDIA's libplacebo path does, with ``-threads:v 0``, and the software
 libplacebo retry has its own Apple cell.
 
 Every ``NVIDIA|...|vulkan=True|...|no_vaapi_dv5=True`` cell changed on purpose too: ``dv5_software_decode`` now means no
-hardware decode for any vendor. Production sets it only on the AMD, Intel and Apple software retry, so these cells are
+hardware decode for any vendor. Production sets it only on the AMD and Intel software retry, so these cells are
 synthetic.
 """
 
@@ -32,6 +35,7 @@ import pytest
 
 from media_preview_generator.processing import ffmpeg_runner
 from media_preview_generator.processing.filter_chain import (
+    DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
@@ -128,6 +132,10 @@ def _cases() -> dict[str, dict]:
         cases[f"{gpu}|{device}|{DV5_PATH_NVIDIA_CUDA}|vulkan=True|skip=False"] = _case(
             gpu, device, DV5_PATH_NVIDIA_CUDA, init_vulkan=True, use_skip=False
         )
+    # Apple's tonemap_videotoolbox DV5 path, run the same way.
+    cases[f"APPLE|None|{DV5_PATH_APPLE_VIDEOTOOLBOX}|vulkan=True|skip=False"] = _case(
+        "APPLE", None, DV5_PATH_APPLE_VIDEOTOOLBOX, init_vulkan=True, use_skip=False
+    )
     for gpu, device in NVIDIA_DEVICES[:2]:
         cases[f"{gpu}|{device}|{DV5_PATH_NVIDIA_CUDA}|dv_safe_retry"] = _case(
             gpu, device, DV5_PATH_NVIDIA_CUDA, use_skip=False, kind_override="sdr"
@@ -225,6 +233,22 @@ def test_apple_dv5_libplacebo_decodes_with_videotoolbox_to_system_memory(use_ski
     assert args.index("-hwaccel") < args.index("-i")
     assert "-hwaccel_output_format" not in args
     assert args[args.index("-threads:v") + 1] == "0"
+
+
+def test_apple_videotoolbox_dv5_keeps_frames_on_the_gpu_and_opens_no_vulkan() -> None:
+    golden = _golden()[f"APPLE|None|{DV5_PATH_APPLE_VIDEOTOOLBOX}|vulkan=True|skip=False"]
+    args = golden["args"]
+    assert args[args.index("-hwaccel") + 1 : args.index("-hwaccel") + 4] == [
+        "videotoolbox",
+        "-hwaccel_output_format",
+        "videotoolbox_vld",
+    ]
+    assert args.index("-hwaccel") < args.index("-i")
+    assert "-init_hw_device" not in args
+    assert "-filter_hw_device" not in args
+    assert "-skip_frame:v" not in args
+    assert args[args.index("-threads:v") + 1] == "1"
+    assert golden["vk_driver_files"] is None
 
 
 def test_apple_sw_libplacebo_retry_has_no_hardware_decode() -> None:

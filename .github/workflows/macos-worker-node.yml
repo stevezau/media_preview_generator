@@ -84,15 +84,23 @@ jobs:
           done
           echo "ok   the text models are where the agent points"
           env_dir="$(dirname "$(dirname "$(plutil -extract ProgramArguments.2 raw "$agent")")")"
-          ffmpeg="$env_dir/bin/ffmpeg"
-          "$ffmpeg" -hide_banner -hwaccels | grep -x videotoolbox >/dev/null || { echo "::error::FFmpeg has no VideoToolbox"; exit 1; }
-          "$ffmpeg" -hide_banner -filters | grep " libplacebo " >/dev/null || { echo "::error::FFmpeg has no libplacebo"; exit 1; }
-          echo "ok   FFmpeg has VideoToolbox and libplacebo"
+          # jellyfin-ffmpeg's folder is first in the agent's PATH; the environment has no FFmpeg of its own.
+          ffmpeg_dir="$(plutil -extract EnvironmentVariables.PATH raw "$agent" | cut -d: -f1)"
+          [[ "$ffmpeg_dir" == "$install_dir/ffmpeg/"* ]] || { echo "::error::PATH starts with $ffmpeg_dir"; exit 1; }
+          [[ ! -e "$env_dir/bin/ffmpeg" ]] || { echo "::error::the environment still has an FFmpeg"; exit 1; }
+          "$ffmpeg_dir/ffprobe" -hide_banner -version >/dev/null || { echo "::error::ffprobe doesn't run"; exit 1; }
+          "$ffmpeg_dir/ffmpeg" -hide_banner -hwaccels | grep -x videotoolbox >/dev/null || { echo "::error::FFmpeg has no VideoToolbox"; exit 1; }
+          filters="$("$ffmpeg_dir/ffmpeg" -hide_banner -filters | awk '{print $2}')"
+          for filter in zscale tonemap_videotoolbox scale_vt; do
+            grep -x "$filter" <<<"$filters" >/dev/null || { echo "::error::FFmpeg has no $filter"; exit 1; }
+          done
+          echo "ok   jellyfin-ffmpeg is first in PATH, with VideoToolbox, zscale, tonemap_videotoolbox and scale_vt"
           "$firewall" --listapps | grep -F "$env_dir/" >/dev/null || { echo "::error::--allow-firewall added no entry"; exit 1; }
           echo "ok   --allow-firewall added the node's python"
 
-          # Again, as an update with the same tools: the key stays and the environment is kept as it is.
+          # Again, as an update with the same tools: the key stays and the environment and FFmpeg are kept as they are.
           python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
+          ffmpeg_before="$(stat -f '%i %m' "$ffmpeg_dir/ffmpeg")"
           lock_sha_before="$(cat "$install_dir/env/.mpg-lock-sha256")"
           nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" > reinstall.out \
             || { grep -v "Key:" reinstall.out; exit 1; }
@@ -105,8 +113,11 @@ jobs:
           [[ "$(stat -f '%i %m' "$install_dir/env/bin/python3.12")" == "$python_before" ]] \
             || { echo "::error::the update replaced the environment's python"; exit 1; }
           [[ "$(cat "$install_dir/env/.mpg-lock-sha256")" == "$lock_sha_before" ]] || { echo "::error::the lock hash changed"; exit 1; }
-          grep -F "Keeping Python and FFmpeg" reinstall.out >/dev/null \
+          grep -F "Keeping Python" reinstall.out >/dev/null \
             || { echo "::error::the update didn't say it kept the environment"; exit 1; }
+          grep -F "Keeping FFmpeg" reinstall.out >/dev/null || { echo "::error::the update didn't say it kept FFmpeg"; exit 1; }
+          [[ "$(stat -f '%i %m' "$ffmpeg_dir/ffmpeg")" == "$ffmpeg_before" ]] \
+            || { echo "::error::the update replaced FFmpeg"; exit 1; }
           clones=("$install_dir"/env/lib/python3.*/site-packages.previous)
           [[ ! -e "${clones[0]}" ]] || { echo "::error::the update left ${clones[*]}"; exit 1; }
           leftovers=("$install_dir"/env?*)
@@ -114,7 +125,7 @@ jobs:
           [[ ! -e "$install_dir/update-in-progress" ]] || { echo "::error::the update left its marker"; exit 1; }
           "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update lost the firewall entry"; exit 1; }
           curl -fsS "http://127.0.0.1:$PORT/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1" | jq -e .ok >/dev/null
-          echo "ok   the update kept env and its python, kept its firewall entry and answers"
+          echo "ok   the update kept env, its python and FFmpeg, kept its firewall entry and answers"
 
           # A failure after the node is stopped (the test-only switch): the old node comes back and no rollback copy stays.
           python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
@@ -136,6 +147,7 @@ jobs:
           for copy in "${rollback[@]}"; do
             [[ ! -e "$copy" ]] || { echo "::error::the failed update left $copy"; exit 1; }
           done
+          "$ffmpeg_dir/ffmpeg" -hide_banner -version >/dev/null || { echo "::error::the failed update broke FFmpeg"; exit 1; }
           echo "ok   a failed update put the old node back and left no rollback copies"
 
           nodes/macos/uninstall-worker.sh
