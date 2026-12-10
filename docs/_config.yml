@@ -1,5 +1,5 @@
 title: Media Preview Generator
-tagline: Preview thumbnails made on your GPU, plus Skip Intro and Skip Credits, for Plex, Emby and Jellyfin
+tagline: Previews made on your GPU, plus Skip Intro, Skip Credits, volume levelling and subtitle sync, for Plex, Emby and Jellyfin
 description: >-
   Self-hosted, GPU-accelerated preview thumbnails for Plex, Emby and Jellyfin, made as soon as
   Sonarr or Radarr import a file, plus Skip Intro and Skip Credits markers. HDR tone-mapped, runs in
@@ -55,7 +55,7 @@ nav:
     header: true
   - title: How-to
     url: /how-to/
-    blurb: Plex, Jellyfin and Emby previews, Sonarr and Radarr, HDR, Skip Intro and Skip Credits, loudness, worker nodes
+    blurb: Plex, Jellyfin and Emby previews, Sonarr and Radarr, HDR, Skip Intro and Skip Credits, loudness, voice activity, worker nodes
     header: true
     children:
       - title: Slow Plex previews and GPUs
