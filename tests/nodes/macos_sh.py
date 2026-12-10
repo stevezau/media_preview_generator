@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -11,8 +12,12 @@ MACOS = ROOT / "nodes" / "macos"
 
 
 def run_bash(script: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    """Run ``script`` in bash from nodes/macos, so ``source ./_common.sh`` works."""
-    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, cwd=MACOS, check=False, env=env)
+    """Run ``script`` in bash from nodes/macos, so ``source ./_common.sh`` works.
+
+    On macOS that is /bin/bash, the 3.2 the installers' shebang runs, not a newer bash on PATH.
+    """
+    bash = "/bin/bash" if sys.platform == "darwin" else "bash"
+    return subprocess.run([bash, "-c", script], capture_output=True, text=True, cwd=MACOS, check=False, env=env)
 
 
 def function_source(path: Path, name: str) -> str:

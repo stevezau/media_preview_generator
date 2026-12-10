@@ -50,6 +50,7 @@ jobs:
           # Files that a later change removes drop out instead of failing the run.
           for f in \
             tests/nodes/test_plex_db_macos.py \
+            tests/nodes/test_macos_common.py \
             tests/markers/test_plex_db_publisher.py \
             tests/markers/test_plex_db_lock.py \
             tests/markers/test_fs.py \

@@ -248,7 +248,7 @@ finish() {
         [[ "$firewall_added" != true ]] || firewall_remove "$new_real_python"
         # A rebuilt environment at the same path shares its firewall entry with the one just put back.
         if [[ "$stopped" == true && "$listed_before" == true ]] && ! firewall_lists "$old_real_python"; then
-            allow_through_firewall "$old_real_python"
+            allow_through_firewall "$old_real_python" || true
         fi
     fi
     [[ -z "$src_dir" ]] || rm -rf "$src_dir"
@@ -478,8 +478,7 @@ if [[ "$allow_firewall" == true || "$listed_before" == true ]]; then
         firewall_remove "$new_real_python" || true
     fi
     if ! firewall_lists "$new_real_python"; then
-        allow_through_firewall "$new_real_python"
-        firewall_added=true
+        if allow_through_firewall "$new_real_python"; then firewall_added=true; fi
     fi
 fi
 

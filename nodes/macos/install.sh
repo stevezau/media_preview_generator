@@ -105,7 +105,7 @@ write_agent "$agent" "$label" "$install_dir" Interactive "" "${arguments[@]}"
 load_agent "$agent"
 
 if [[ "$allow_firewall" == true ]]; then
-    allow_through_firewall "$exe"
+    allow_through_firewall "$exe" || true
 fi
 
 health="http://127.0.0.1:$port/v1/health"
