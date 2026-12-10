@@ -44,6 +44,7 @@ done
 require_mac "This installs the macOS node. For Linux, use the Docker image (nodes/plex-db)." node \
     "Run this as the macOS user Plex runs as, without sudo: the node must run as that user."
 require_port "$port"
+port="$((10#$port))"
 
 if [[ -z "$source" ]]; then
     for candidate in "$here/PlexDbNode" "$here" "$here/../../dist/PlexDbNode"; do
@@ -62,7 +63,17 @@ if [[ -n "$plex_config_dir" ]]; then
     plex_config_dir="$(cd "$plex_config_dir" && pwd)"
 fi
 
-stop_agent "$label" "^$install_dir/PlexDbNode( |$)"
+# The node's current port, when it is installed: arguments are <program> --port <port> ...
+old_port=""
+[[ ! -f "$agent" ]] || old_port="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
+if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
+    fail_port_busy "$port"
+fi
+# launchd would start the old program again while it is replaced, so it goes first.
+bootout_agent "$label" || fail "launchd didn't stop the node ($label). Run this again in a minute."
+if port_busy "$port"; then
+    fail_port_busy "$port"
+fi
 
 if [[ "$source" != "$install_dir" ]]; then
     rm -rf "$install_dir"
@@ -95,12 +106,7 @@ fi
 
 health="http://127.0.0.1:$port/v1/health"
 wait_healthy "$health" 60 || fail "The node didn't answer on $health; see $node_dir/logs/node.log."
-address="$(lan_address)"
 key="$("$exe" --config-dir "$node_dir" --print-key)" || fail "Couldn't read the node's key from $node_dir/node.json."
 
-echo
-echo "The Plex database node is running and starts at every login of $(id -un)."
-echo "  Address: http://$address:$port"
-echo "  Key:     $key"
-echo "Paste both into the app: Settings → Nodes → Add node."
+print_connection "Plex database node" "$port" "$key"
 firewall_hint "$allow_firewall"

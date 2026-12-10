@@ -88,6 +88,7 @@ require_mac "This installs the macOS worker node. For Linux, use the Docker imag
 [[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z."
 require_port "$port"
+port="$((10#$port))"
 
 # download <seconds> <curl arguments...>
 download() {
@@ -160,20 +161,6 @@ for env, default in pairs:
 ' "$models_dir" "$1" "$2"
 }
 
-# The real file of an environment's python, which the firewall lists.
-real_python() {
-    [[ -x "$1" ]] && "$1" -I -c 'import os, sys; print(os.path.realpath(sys.executable))' 2>/dev/null
-}
-
-firewall_lists() {
-    [[ -n "$1" ]] && "$firewall" --listapps 2>/dev/null | grep -F "$1" >/dev/null
-}
-
-# A firewall entry removed without a prompt when possible; a leftover entry only names a program that is gone.
-firewall_remove() {
-    sudo "$firewall" --remove "$1" >/dev/null 2>&1 || true
-}
-
 mkdir -p "$install_dir"
 chmod 700 "$install_dir"
 mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir"
@@ -188,8 +175,8 @@ fi
 old_real_python="$(real_python "$old_python" || true)"
 health="http://127.0.0.1:$port/v1/health"
 # Checked again once the old node is stopped; this only saves a long build when another program has the port.
-if [[ "$old_port" != "$port" ]] && curl -fsS --connect-timeout 2 --max-time 2 "$health" >/dev/null 2>&1; then
-    fail "Something already answers on port $port. Pass --port with another number."
+if [[ "$old_port" != "$port" ]] && port_busy "$port"; then
+    fail_port_busy "$port"
 fi
 
 if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
@@ -400,8 +387,8 @@ rm -rf "$build_env"
 [[ ! -f "$agent" ]] || cp -f "$agent" "$src_dir/previous.plist"
 stopped=true
 bootout_agent "$label" || fail "launchd didn't stop the running node ($label). Run this again in a minute."
-if curl -fsS --connect-timeout 2 --max-time 2 "$health" >/dev/null 2>&1; then
-    fail "Something else answers on port $port. Pass --port with another number."
+if port_busy "$port"; then
+    fail_port_busy "$port"
 fi
 env_was_there=false
 [[ ! -e "$env_dir" ]] || env_was_there=true
@@ -447,7 +434,7 @@ done_ok=true
 # The new node answers. The previous environment goes, and so do the env-a, env-b and env.* folders and the firewall
 # entry of earlier builds of this installer. micromamba's download cache goes too.
 if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then
-    firewall_remove "$old_real_python"
+    firewall_remove "$old_real_python" || true
 fi
 # Renamed first, so a crash while deleting can't leave a partial env.previous for the next run to put back.
 [[ ! -e "$previous_env" ]] || mv "$previous_env" "$install_dir/env.trash"
@@ -456,13 +443,8 @@ for previous in "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; 
 done
 "$micromamba" clean -a -y -q >/dev/null 2>&1 || true
 [[ -z "$site_packages" ]] || rm -rf "$site_packages.previous"
-address="$(lan_address)"
 
-echo
-echo "The worker node is running and starts at every login of $(id -un)."
-echo "  Address: http://$address:$port"
-echo "  Key:     $key"
-echo "Paste both into the app: Settings → Nodes → Add node."
+print_connection "worker node" "$port" "$key"
 if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
     echo
     echo "The node moved from port $old_port to $port. In the app, change its address under Settings → Nodes."

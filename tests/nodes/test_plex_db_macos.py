@@ -360,7 +360,7 @@ class TestTheInstaller:
         require_mac = common.split("require_mac() {", 1)[1].split("\n}", 1)[0]
         assert '[[ "$(id -u)" != "0" ]] || fail' in require_mac
         assert 'source "$here/_common.sh"' in self.SCRIPT
-        assert self.SCRIPT.index("require_mac ") < self.SCRIPT.index("stop_agent ")
+        assert self.SCRIPT.index("require_mac ") < self.SCRIPT.index("bootout_agent ")
 
     def test_it_keeps_the_key_in_node_json_not_in_the_agent(self):
         # The agent plist is readable by every user of the Mac; node.json is 0600.

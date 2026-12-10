@@ -1,6 +1,6 @@
 #!/bin/bash
-# Helpers shared by install.sh and install-worker.sh: the startup checks, the launchd agent, the firewall and the
-# address the installers print. Sourced, never run; it must sit next to the script that sources it.
+# Helpers shared by install.sh, install-worker.sh and uninstall-worker.sh: the startup checks, the launchd agent, the
+# firewall and the address the installers print. Sourced, never run; it must sit next to the script that sources it.
 
 readonly firewall="/usr/libexec/ApplicationFirewall/socketfilterfw"
 
@@ -16,18 +16,18 @@ require_mac() {
     [[ "$(id -u)" != "0" ]] || fail "$3"
 }
 
+# require_port <value>: callers then read it as decimal with port="$((10#$port))" (010 is 10, not octal).
 require_port() {
-    ([[ "$1" =~ ^[0-9]+$ ]] && (( $1 >= 1 && $1 <= 65535 ))) || fail "--port must be a number from 1 to 65535."
+    ([[ "$1" =~ ^[0-9]{1,5}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 65535 ))) || fail "--port must be a number from 1 to 65535."
 }
 
-# stop_agent <label> <pgrep pattern>: launchd would start the old program again while it is replaced, so it goes first.
-stop_agent() {
-    launchctl bootout "gui/$(id -u)/$1" 2>/dev/null || true
-    for _ in $(seq 1 20); do
-        pgrep -f "$2" >/dev/null || break
-        sleep 0.5
-    done
-    pkill -f "$2" 2>/dev/null || true
+# port_busy <port>: something on this Mac already listens there (any program, not only a node).
+port_busy() {
+    (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null
+}
+
+fail_port_busy() {
+    fail "Port $1 is in use (the Docker worker and the Plex database node both default to 9494). Pass --port with another number."
 }
 
 # bootout_agent <label>: stop a launchd agent by its label alone and wait (up to 30 s) until launchd no longer has it.
@@ -108,6 +108,29 @@ allow_through_firewall() {
     echo "Allowing the node through the macOS firewall (asks for your password once)."
     sudo "$firewall" --add "$1" >/dev/null && sudo "$firewall" --unblockapp "$1" >/dev/null \
         || echo "Warning: couldn't add the firewall entry. Other machines may not reach the node." >&2
+}
+
+# The real file of an environment's python, which the firewall lists.
+real_python() {
+    [[ -x "$1" ]] && "$1" -I -c 'import os, sys; print(os.path.realpath(sys.executable))' 2>/dev/null
+}
+
+firewall_lists() {
+    [[ -n "$1" ]] && "$firewall" --listapps 2>/dev/null | grep -F "$1" >/dev/null
+}
+
+# firewall_remove <program>: returns sudo's status; the caller decides whether a leftover entry matters.
+firewall_remove() {
+    sudo "$firewall" --remove "$1" >/dev/null 2>&1
+}
+
+# print_connection <what, like "worker node"> <port> <key>
+print_connection() {
+    echo
+    echo "The $1 is running and starts at every login of $(id -un)."
+    echo "  Address: http://$(lan_address):$2"
+    echo "  Key:     $3"
+    echo "Paste both into the app: Settings → Nodes → Add node."
 }
 
 # firewall_hint <whether --allow-firewall was given>
