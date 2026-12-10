@@ -26,15 +26,12 @@ the previous stage's output.
 5. **Verify, then commit.** Dispatch `verifier` with the plan's done-when commands (see
    `.agents/skills/scoped-tests/SKILL.md`). When it passes, commit the work to the branch (Conventional Commit
    message), so reviewers see it in `git diff origin/dev...HEAD`.
-6. **Review.** In one message, dispatch in parallel the reviewers the diff needs, by the paths the stop gate
-   checks (`.claude/hooks/stop_gate.py`): `code-review` for any file except `.md`
-   under `docs/` and README files (agent instruction files such as AGENTS.md or CLAUDE.md, and anything under
-   `.claude/` or `.agents/`, still get it), `safety-review` for changes
-   under `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`,
-   `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `web/routes/`, `utils.py` or
-   the Dockerfile (with `model: opus` when a trigger in its description applies; CI follows the same paths), and `docs-review` when user text or docs
-   changed, and `architecture-review` when the diff touches more than one area of the package or changes more than
-   400 lines outside `tests/`. The stop gate enforces this.
+6. **Review.** Run `python .claude/hooks/review_paths.py` (it prints the reviewers the branch's diff from
+   `origin/dev` needs, and "(opus)" after `safety-review` when it runs on Opus). In one message, dispatch those
+   reviewers in parallel: `code-review` for quality and tests, `safety-review` for library safety (with
+   `model: opus` when it says so or a trigger in its description applies), `docs-review` for user text and docs, and
+   `architecture-review` for a change that spans the package or is large. The path rules are in
+   `.claude/hooks/review_paths.py`. `ai-review` in CI enforces this.
 7. **Fix, at most 2 rounds.** Check each finding against the code yourself; a reviewer can be wrong. Send the
    confirmed ones to `implementer`, re-verify, commit, and re-run only the reviewers that found something. If a
    HIGH finding remains after round 2, stop and hand it to the owner.
@@ -51,7 +48,7 @@ needs, no unreviewed merge; a change to a gate file, meaning anything that runs 
 `.github/workflows/`, `.github/actions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `.mcp.json`,
 `.pre-commit-config.yaml` or an agent instruction file, fails until the owner reads it and overrides).
 
-Local speed bumps, which a Bash command gets past: the stop gate (reviewers before a stop) and the merge guard (no
+Local speed bumps, which a Bash command gets past: the merge guard (no
 merge and no protected push). The reviewers run whoever wrote the code.
 
 Judgement: plan approval before code, using `verifier` for test runs, and the 2-round fix cap.

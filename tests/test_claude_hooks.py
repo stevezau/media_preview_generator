@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -21,16 +20,8 @@ RUFF = shutil.which("ruff", path=os.pathsep.join([BIN_DIR, os.environ.get("PATH"
 needs_ruff = pytest.mark.skipif(RUFF is None, reason="ruff is not installed")
 
 
-SWITCHES = ("MPG_REQUIRE_REVIEWERS",)
-
-
-def clean_env() -> dict[str, str]:
-    """os.environ without the switches settings.json exports to every session; a test sets only what it asks for."""
-    return {k: v for k, v in os.environ.items() if k not in SWITCHES}
-
-
 def run_hook(name: str, payload: dict, project: Path, tmp: Path, **env_extra: str) -> subprocess.CompletedProcess[str]:
-    env = {k: v for k, v in clean_env().items() if not k.startswith(("PYTEST_", "MPG_STOP_GATE")) and k != "PYTHONPATH"}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "MPG_STOP_GATE")) and k != "PYTHONPATH"}
     env["PATH"] = os.pathsep.join([BIN_DIR, env.get("PATH", "")])
     env["CLAUDE_PROJECT_DIR"] = str(project)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -353,6 +344,17 @@ class TestStopGate:
         assert result.returncode == 0, result.stderr
 
     @needs_ruff
+    def test_a_change_that_needs_reviewers_stops_when_ruff_and_tests_pass(self, repo, tmp_path):
+        # Reviewer routing is CI's job (ai-review); the gate checks only ruff and the scoped tests.
+        publisher = repo / "media_preview_generator" / "output" / "x.py"
+        publisher.parent.mkdir()
+        publisher.write_text("X = 1\n")
+
+        result = self.stop(repo, tmp_path, publisher)
+
+        assert result.returncode == 0, result.stderr
+
+    @needs_ruff
     def test_a_ruff_failure_blocks_the_stop(self, repo, tmp_path):
         (repo / "media_preview_generator" / "mod.py").write_text("VALUE   = 1\n")
 
@@ -360,553 +362,6 @@ class TestStopGate:
 
         assert result.returncode == 2
         assert "ruff format --check failed" in result.stderr
-
-
-REVIEW_ENV = {**GATE_ENV, "MPG_REQUIRE_REVIEWERS": "1", "MPG_STOP_GATE_BASE": "dev"}
-
-
-class TestStopGateReviewers:
-    """With MPG_REQUIRE_REVIEWERS=1 a run may not finish a code change its reviewers never saw."""
-
-    def test_settings_turn_the_reviewer_check_on_for_every_session(self):
-        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
-
-        assert settings["env"]["MPG_REQUIRE_REVIEWERS"] == "1"
-
-    @pytest.fixture
-    def repo(self, project: Path) -> Path:
-        def git(*args: str) -> None:
-            subprocess.run(["git", *args], cwd=project, check=True, capture_output=True)
-
-        git("init", "-q", "-b", "dev")
-        git("config", "user.email", "t@example.com")
-        git("config", "user.name", "t")
-        (project / "README.md").write_text("base\n")
-        git("add", ".")
-        git("commit", "-qm", "base")
-        git("switch", "-qc", "agent/issue-1")
-        return project
-
-    def commit(self, repo: Path, relative: str, text: str) -> None:
-        path = repo / relative
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-        subprocess.run(["git", "add", relative], cwd=repo, check=True)
-        subprocess.run(["git", "commit", "-qm", "change"], cwd=repo, check=True)
-
-    def stop(
-        self,
-        repo: Path,
-        tmp_path: Path,
-        *agents: str,
-        env: dict[str, str] | None = None,
-        work: dict | None = None,
-    ):
-        """Stop with a transcript where the session did `work` (a tool_use block); by default it ran git commit."""
-        if work is None:
-            work = {"type": "tool_use", "name": "Bash", "input": {"command": "git commit -m 'change'"}}
-        lines = [{"type": "user", "message": {"role": "user", "content": "go"}}]
-        if work:
-            lines.append({"type": "assistant", "message": {"role": "assistant", "content": [work]}})
-        for agent in agents:
-            block = {"type": "tool_use", "name": "Agent", "input": {"description": "review", "subagent_type": agent}}
-            lines.append({"type": "assistant", "message": {"role": "assistant", "content": [block]}})
-        transcript = tmp_path / "transcript.jsonl"
-        transcript.write_text("\n".join(json.dumps(line) for line in lines) + "\n")
-        payload = {"session_id": "r1", "transcript_path": str(transcript), "hook_event_name": "Stop"}
-        return run_hook("stop_gate", payload, repo, tmp_path, **(env or REVIEW_ENV))
-
-    def test_a_publisher_change_without_reviewers_blocks(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
-
-        result = self.stop(repo, tmp_path)
-
-        assert result.returncode == 2
-        assert "code-review" in result.stderr
-        assert "safety-review" in result.stderr
-        assert "docs-review" not in result.stderr
-        assert "GitHub" not in result.stderr
-
-    def test_a_chat_only_session_on_a_branch_with_a_diff_is_not_blocked(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
-
-        assert self.stop(repo, tmp_path, work={}).returncode == 0
-
-    def test_a_session_that_ran_git_commit_is_blocked(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Bash", "input": {"command": "cd x && git commit -m 'a b'"}}
-
-        result = self.stop(repo, tmp_path, work=work)
-
-        assert result.returncode == 2
-        assert "code-review" in result.stderr
-        assert "This branch's changes need them" in result.stderr
-
-    @pytest.mark.parametrize("command", ["git -C sub commit -m x", "git -c k=v commit -m x"])
-    def test_git_commit_with_options_before_the_verb_is_blocked(self, repo, tmp_path, command):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Bash", "input": {"command": command}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 2
-
-    def test_git_status_alone_is_not_a_change(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Bash", "input": {"command": "git status && echo commit"}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 0
-
-    def test_dispatching_the_implementer_counts_as_changing_the_branch(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Agent", "input": {"subagent_type": "implementer"}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 2
-
-    def test_a_session_that_edited_a_file_is_blocked(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(repo / "README.md")}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 2
-
-    @pytest.fixture
-    def sibling(self, repo: Path, tmp_path: Path) -> Path:
-        path = tmp_path / "sibling"
-        subprocess.run(["git", "worktree", "add", "-q", "-b", "other", str(path)], cwd=repo, check=True)
-        return path
-
-    @needs_ruff
-    def test_ruff_is_not_run_on_the_whole_repo_when_no_python_file_was_edited(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/output/x.py", "X   = 1\n")
-
-        result = self.stop(repo, tmp_path)
-
-        assert result.returncode == 2
-        assert "Reviewers not run" in result.stderr
-        assert "ruff" not in result.stderr
-
-    def test_an_edit_in_another_worktree_is_not_a_change_to_this_branch(self, repo, sibling, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(sibling / "README.md")}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 0
-
-    def test_an_edit_in_a_worktree_nested_in_the_repo_is_not_a_change_to_this_branch(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        nested = repo / ".claude" / "worktrees" / "x"
-        subprocess.run(["git", "worktree", "add", "-q", "-b", "nested", str(nested)], cwd=repo, check=True)
-        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(nested / "README.md")}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 0
-
-    def test_a_file_edit_outside_the_repo_is_not_a_change_to_this_branch(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Write", "input": {"file_path": str(tmp_path / "notes.txt")}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 0
-
-    def test_a_commit_in_another_worktree_is_not_a_change_to_this_branch(self, repo, sibling, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        command = f"git -C {sibling} commit -m x"
-        work = {"type": "tool_use", "name": "Bash", "input": {"command": command}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 0
-
-    def test_a_commit_that_names_no_other_worktree_is_a_change_to_this_branch(self, repo, sibling, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Bash", "input": {"command": "git commit -m x"}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 2
-
-    def test_an_implementer_working_in_another_worktree_is_not_a_change_to_this_branch(self, repo, sibling, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        prompt = f"Work only in the worktree {sibling}. Do not commit."
-        work = {"type": "tool_use", "name": "Agent", "input": {"subagent_type": "implementer", "prompt": prompt}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 0
-
-    def test_an_implementer_dispatch_that_names_no_other_worktree_is_a_change(self, repo, sibling, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Agent", "input": {"subagent_type": "implementer", "prompt": "fix it"}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 2
-
-    def test_an_edit_inside_the_repo_is_still_a_change_when_other_worktrees_exist(self, repo, sibling, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(repo / "README.md")}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 2
-
-    @pytest.fixture
-    def nested(self, repo: Path) -> Path:
-        """A linked worktree inside the repo's own `.claude/worktrees`, with a reviewable change on its branch."""
-        path = repo / ".claude" / "worktrees" / "y"
-        subprocess.run(["git", "worktree", "add", "-q", "-b", "y", str(path)], cwd=repo, check=True)
-        self.commit(path, "media_preview_generator/config/x.py", "X = 1\n")
-        return path
-
-    def test_an_edit_inside_a_worktree_nested_in_another_worktree_is_a_change(self, nested, tmp_path):
-        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(nested / "README.md")}}
-
-        assert self.stop(nested, tmp_path, work=work).returncode == 2
-
-    def test_a_commit_in_a_nested_worktree_is_a_change(self, nested, tmp_path):
-        work = {"type": "tool_use", "name": "Bash", "input": {"command": f"git -C {nested} commit -m x"}}
-
-        assert self.stop(nested, tmp_path, work=work).returncode == 2
-
-    def test_a_commit_naming_a_path_that_only_starts_like_another_worktree_is_a_change(self, repo, sibling, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Bash", "input": {"command": f"git -C {sibling}-other commit -m x"}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 2
-
-    def test_a_commit_naming_another_worktree_before_punctuation_is_not_a_change(self, repo, sibling, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        work = {"type": "tool_use", "name": "Bash", "input": {"command": f"cd {sibling}; git commit -m x"}}
-
-        assert self.stop(repo, tmp_path, work=work).returncode == 0
-
-    def test_an_edit_inside_the_repo_is_a_change_when_git_cannot_list_worktrees(self, repo, tmp_path, monkeypatch):
-        module = stop_gate_module()
-        monkeypatch.setattr(module, "run", lambda *args, **kwargs: (1, "fatal"))
-        transcript = tmp_path / "t.jsonl"
-        block = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(repo / "README.md")}}
-        transcript.write_text(json.dumps({"message": {"content": [block]}}) + "\n")
-
-        assert module.session_changed_branch(str(transcript), repo.resolve()) is True
-
-    def test_a_branch_with_no_diff_is_not_blocked(self, repo, tmp_path):
-        assert self.stop(repo, tmp_path).returncode == 0
-
-    def test_a_publisher_change_with_its_reviewers_stops(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
-
-        assert self.stop(repo, tmp_path, "code-review", "safety-review").returncode == 0
-
-    def test_a_change_outside_the_safety_paths_does_not_need_safety_review(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-
-        blocked = self.stop(repo, tmp_path)
-
-        assert blocked.returncode == 2
-        assert "code-review" in blocked.stderr
-        assert "safety-review" not in blocked.stderr
-        assert self.stop(repo, tmp_path, "code-review").returncode == 0
-
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "media_preview_generator/output/x.py",
-            "media_preview_generator/processing/x.py",
-            "media_preview_generator/servers/x.py",
-            "media_preview_generator/markers/publishers/x.py",
-            "media_preview_generator/web/webhooks.py",
-            "media_preview_generator/utils.py",
-            "media_preview_generator/upgrade.py",
-            "media_preview_generator/web/settings_manager.py",
-            "media_preview_generator/web/auth.py",
-            "media_preview_generator/web/webhook_router.py",
-            "media_preview_generator/web/routes/api_jobs.py",
-            "media_preview_generator/gpu/x.py",
-            "media_preview_generator/jobs/x.py",
-        ],
-    )
-    def test_a_safety_path_change_needs_safety_review(self, repo, tmp_path, path):
-        self.commit(repo, path, "X = 1\n")
-
-        blocked = self.stop(repo, tmp_path, "code-review")
-
-        assert blocked.returncode == 2
-        assert "safety-review" in blocked.stderr
-        assert self.stop(repo, tmp_path, "code-review", "safety-review").returncode == 0
-
-    def test_a_change_across_two_areas_needs_the_architecture_review(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
-        self.commit(repo, "media_preview_generator/web/y.py", "Y = 1\n")
-
-        blocked = self.stop(repo, tmp_path, "code-review")
-
-        assert blocked.returncode == 2
-        assert "architecture-review" in blocked.stderr
-        assert self.stop(repo, tmp_path, "code-review", "architecture-review").returncode == 0
-
-    def test_a_dockerfile_change_needs_safety_and_code_review(self, repo, tmp_path):
-        self.commit(repo, "Dockerfile", "FROM scratch\n")
-
-        blocked = self.stop(repo, tmp_path)
-
-        assert blocked.returncode == 2
-        assert "safety-review" in blocked.stderr
-        assert "code-review" in blocked.stderr
-        assert self.stop(repo, tmp_path, "safety-review", "code-review").returncode == 0
-
-    def test_a_template_change_needs_docs_review_and_code_review(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/web/templates/x.html", "words\n")
-
-        blocked = self.stop(repo, tmp_path)
-
-        assert blocked.returncode == 2
-        assert "docs-review" in blocked.stderr
-        assert "code-review" in blocked.stderr
-
-    def test_a_docs_change_needs_only_docs_review(self, repo, tmp_path):
-        self.commit(repo, "docs/guide.md", "words\n")
-
-        blocked = self.stop(repo, tmp_path)
-
-        assert blocked.returncode == 2
-        assert "docs-review" in blocked.stderr
-        assert "code-review" not in blocked.stderr
-        assert self.stop(repo, tmp_path, "docs-review").returncode == 0
-
-    def test_a_base_that_cannot_be_diffed_blocks_with_a_fetch_hint(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
-        env = {**REVIEW_ENV, "MPG_STOP_GATE_BASE": "origin/nonexistent"}
-
-        result = self.stop(repo, tmp_path, env=env)
-
-        assert result.returncode == 2
-        assert "Can't diff against origin/nonexistent: run git fetch" in result.stderr
-
-    def test_a_base_that_cannot_be_diffed_gives_up_after_three_blocks(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
-        env = {**REVIEW_ENV, "MPG_STOP_GATE_BASE": "origin/nonexistent"}
-
-        codes = [self.stop(repo, tmp_path, env=env).returncode for _ in range(4)]
-
-        assert codes == [2, 2, 2, 0]
-
-    def test_required_reviewers_is_none_when_git_cannot_diff(self, repo):
-        assert stop_gate_module().required_reviewers(repo, "origin/nonexistent") is None
-
-    def test_a_run_with_no_changes_stops(self, repo, tmp_path):
-        assert self.stop(repo, tmp_path).returncode == 0
-
-    def test_a_new_untracked_python_file_needs_code_review(self, repo, tmp_path):
-        (repo / "media_preview_generator").mkdir()
-        (repo / "media_preview_generator" / "new.py").write_text("X = 1\n")
-
-        work = {
-            "type": "tool_use",
-            "name": "Write",
-            "input": {"file_path": str(repo / "media_preview_generator" / "new.py")},
-        }
-        blocked = self.stop(repo, tmp_path, work=work)
-
-        assert blocked.returncode == 2
-        assert "code-review" in blocked.stderr
-
-    def test_a_diff_attribute_the_branch_adds_cannot_hide_its_code(self, repo, tmp_path):
-        self.commit(repo, ".gitattributes", "*.py -diff\n")
-        self.commit(repo, "media_preview_generator/config/big.py", "X = 1\n" * 500)
-
-        needed = stop_gate_module().required_reviewers(repo, "dev")
-
-        assert needed == ["code-review", "architecture-review"]
-
-    def test_an_untracked_package_file_counts_its_lines_and_a_binary_one_counts_none(self, repo):
-        module = stop_gate_module()
-        package = repo / "media_preview_generator"
-        package.mkdir()
-        (package / "big.py").write_text("x = 1\n" * 5)
-        (package / "no_newline.py").write_text("x = 1\ny = 2")
-        (package / "img.bin").write_bytes(b"\0\1\2")
-
-        assert sorted(module.untracked_changes(repo)) == [
-            ("media_preview_generator/big.py", 5, 0),
-            ("media_preview_generator/img.bin", 0, 0),
-            ("media_preview_generator/no_newline.py", 2, 0),
-        ]
-
-    def test_an_untracked_file_outside_the_package_is_not_read(self, repo):
-        (repo / "big.txt").write_text("x\n" * 5000)
-
-        assert stop_gate_module().untracked_changes(repo) == [("big.txt", 0, 0)]
-
-    def test_an_untracked_symlink_to_a_device_is_not_followed(self, repo):
-        package = repo / "media_preview_generator"
-        package.mkdir()
-        (package / "zero.py").symlink_to("/dev/zero")
-
-        # Regression check: the old code never read a link either, and read_bytes() on /dev/zero would never return.
-        assert stop_gate_module().untracked_changes(repo) == [("media_preview_generator/zero.py", 0, 0)]
-
-    def test_a_fifo_does_not_block_the_count(self, repo):
-        fifo = repo / "pipe"
-        os.mkfifo(fifo)
-
-        assert stop_gate_module().count_lines(fifo) == 0
-
-    def test_a_file_over_one_chunk_counts_lines_across_the_boundary(self, repo):
-        module = stop_gate_module()
-        text = repo / "big.txt"
-        text.write_text("line\n" * 20000)  # 100000 bytes: two chunks, and a chunk edge falls inside a line
-        assert module.UNTRACKED_CHUNK < text.stat().st_size
-        no_newline = repo / "big2.txt"
-        no_newline.write_text("line\n" * 20000 + "tail")
-
-        assert module.count_lines(text) == 20000
-        assert module.count_lines(no_newline) == 20001
-
-    def test_a_file_with_a_nul_byte_counts_only_when_asked(self, repo):
-        path = repo / "nul.js"
-        path.write_bytes(b"a\0\nb\n")
-
-        module = stop_gate_module()
-
-        assert module.count_lines(path) == 0
-        assert module.count_lines(path, binary_ok=True) == 2
-
-    def test_git_without_attr_source_still_gates(self, repo, tmp_path):
-        real = shutil.which("git")
-        fake = tmp_path / "fakebin"
-        fake.mkdir()
-        shim = fake / "git"
-        shim.write_text(f'#!/bin/sh\ncase "$1" in --attr-source*) exit 129;; esac\nexec {real} "$@"\n')
-        shim.chmod(0o755)
-        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n" * 500)
-
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
-            needed = stop_gate_module().required_reviewers(repo, "dev")
-
-        assert needed == ["code-review", "architecture-review"]
-
-    def test_binary_by_content_files_count_their_newlines(self, repo):
-        web = repo / "media_preview_generator" / "web"
-        web.mkdir(parents=True)
-        (web / "a.js").write_bytes(("// a\0b\n" + "X;\n" * 299).encode())
-        (web / "b.js").write_bytes(("y;\n" * 300).encode("utf-16"))
-        subprocess.run(["git", "add", "."], cwd=repo, check=True)
-        subprocess.run(["git", "commit", "-qm", "change"], cwd=repo, check=True)
-
-        needed = stop_gate_module().required_reviewers(repo, "dev")
-
-        assert "architecture-review" in needed
-
-    def test_without_the_switch_nothing_is_required(self, repo, tmp_path):
-        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
-
-        assert self.stop(repo, tmp_path, env=GATE_ENV).returncode == 0
-
-
-def stop_gate_module():
-    spec = importlib.util.spec_from_file_location("stop_gate_under_test", HOOKS / "stop_gate.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.path.insert(0, str(HOOKS))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(HOOKS))
-    return module
-
-
-class TestReviewersFor:
-    """The pure path rules the stop gate and the ai-review check share."""
-
-    PKG = "media_preview_generator"
-
-    def reviewers(self, *changes):
-        return stop_gate_module().reviewers_for(list(changes))
-
-    def test_a_small_change_in_one_area_needs_no_architecture_review(self):
-        assert self.reviewers((f"{self.PKG}/config/x.py", 10, 2)) == ["code-review"]
-
-    def test_two_areas_need_the_architecture_review(self):
-        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/web/y.py", 1, 0))
-
-        assert result == ["code-review", "architecture-review"]
-
-    def test_a_top_level_module_is_an_area(self):
-        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/plex_client.py", 1, 0))
-
-        assert "architecture-review" in result
-
-    def test_init_and_main_are_not_areas(self):
-        result = self.reviewers((f"{self.PKG}/config/x.py", 1, 0), (f"{self.PKG}/__init__.py", 1, 0))
-
-        assert "architecture-review" not in result
-
-    def test_more_than_400_package_lines_in_one_area_need_it(self):
-        assert "architecture-review" in self.reviewers((f"{self.PKG}/config/x.py", 300, 101))
-        assert "architecture-review" not in self.reviewers((f"{self.PKG}/config/x.py", 300, 100))
-
-    @pytest.mark.parametrize("path", ["tests/test_x.py", "docs/guide.md", "package-lock.json", "CHANGELOG.md"])
-    def test_lines_outside_the_package_do_not_count(self, path):
-        assert "architecture-review" not in self.reviewers((path, 1000, 0))
-
-    @pytest.mark.parametrize(
-        "path",
-        [
-            "scripts/run.sh",
-            "jellyfin-plugin/Plugin.cs",
-            "pyproject.toml",
-            "requirements.txt",
-            "Dockerfile",
-            ".github/workflows/ci.yml",
-            "AGENTS.md",
-            "CLAUDE.local.md",
-            "AGENTS.override.md",
-            "GEMINI.md",
-            "CLAUDE-extra.md",
-            "CHANGELOG.md",
-            ".github/copilot-instructions.md",
-            "docs/CLAUDE.md",
-            "docs/AGENTS.md",
-            "sub/GEMINI.md",
-            ".claude/CLAUDE.md",
-            ".claude/README.md",
-            ".claude/skills",
-            ".claude/agents/x.md",
-            ".agents/skills/y/SKILL.md",
-            "a.png",
-            "docs/img/b.JPG",
-            "docs/notes.txt",
-        ],
-    )
-    def test_any_changed_file_that_is_not_docs_markdown_or_a_readme_gets_a_code_review(self, path):
-        assert "code-review" in self.reviewers((path, 1, 0))
-
-    @pytest.mark.parametrize("path", ["docs/x.md", "docs/sub/y.MD", "README.md"])
-    def test_a_prose_file_gets_only_the_docs_review(self, path):
-        assert self.reviewers((path, 1, 0)) == ["docs-review"]
-
-    @pytest.mark.parametrize("path", ["nodes/README.md", "emby-plugin/readme.MD", "docs/guide.md"])
-    def test_a_readme_in_any_folder_and_docs_markdown_need_no_code_review(self, path):
-        assert "code-review" not in self.reviewers((path, 1, 0))
-
-    def test_the_order_is_code_safety_docs_architecture(self):
-        result = self.reviewers(
-            (f"{self.PKG}/output/x.py", 1, 0), (f"{self.PKG}/config/y.py", 1, 0), ("docs/a.md", 1, 0)
-        )
-
-        assert result == ["code-review", "safety-review", "docs-review", "architecture-review"]
-
-    def test_numstat_rows_without_a_path_are_skipped_and_binary_rows_count_as_zero(self):
-        listing = "3\t1\ta.py\0-\t-\timg.png\x005\t5\t\0"
-
-        assert stop_gate_module().parse_numstat(listing) == [("a.py", 3, 1), ("img.png", 0, 0)]
-
-    def test_a_file_name_git_would_quote_is_read_as_it_is(self, tmp_path):
-        root = tmp_path / "r"
-        (root / ".github" / "workflows").mkdir(parents=True)
-        (root / self.PKG).mkdir()
-        for args in (["init", "-q", "-b", "dev"], ["config", "user.email", "t@e.com"], ["config", "user.name", "t"]):
-            subprocess.run(["git", *args], cwd=root, check=True)
-        (root / "README.md").write_text("x\n")
-        subprocess.run(["git", "add", "."], cwd=root, check=True)
-        subprocess.run(["git", "commit", "-qm", "base"], cwd=root, check=True)
-        (root / ".github" / "workflows" / "ü.yml").write_text("on: x\n")
-        (root / self.PKG / "x_ü.py").write_text("X = 1\n")
-        subprocess.run(["git", "add", "."], cwd=root, check=True)
-        subprocess.run(["git", "commit", "-qm", "change"], cwd=root, check=True)
-        listing = subprocess.run(
-            ["git", "diff", "--numstat", "-z", "--no-renames", "HEAD~1"], cwd=root, check=True, capture_output=True
-        ).stdout.decode()
-
-        paths = [path for path, _, _ in stop_gate_module().parse_numstat(listing)]
-
-        assert paths == [".github/workflows/ü.yml", f"{self.PKG}/x_ü.py"]
-        assert "code-review" in stop_gate_module().required_reviewers(root, "HEAD~1")
 
 
 class TestNoMergeGuard:
@@ -1302,38 +757,6 @@ class TestNoMergeGuard:
         assert "Bash(gh api *)" not in settings["permissions"]["deny"]
 
 
-def test_safety_paths_cover_library_safety_rule():
-    rule = (REPO / ".claude" / "rules" / "library-safety.md").read_text()
-    frontmatter = rule.split("---")[1]
-    globs = re.findall(r'^\s*-\s*"([^"]+)"', frontmatter, re.MULTILINE)
-    globs = [glob for glob in globs if not glob.startswith("tests/")]
-    module = stop_gate_module()
-
-    assert globs
-    for glob in globs:
-        prefix = glob.removesuffix("**")
-        assert any(prefix.startswith(covered) for covered in module.SAFETY_PATHS), glob
-
-
-def test_opus_paths_are_a_subset_of_safety_paths():
-    module = stop_gate_module()
-
-    assert module.OPUS_SAFETY_PATHS
-    for path in module.OPUS_SAFETY_PATHS:
-        assert path.startswith(module.SAFETY_PATHS), path
-
-
-def test_safety_review_needs_opus_only_for_the_risky_paths():
-    module = stop_gate_module()
-    pkg = module.PACKAGE
-
-    assert module.safety_review_needs_opus([f"{pkg}/output/x.py"])
-    assert module.safety_review_needs_opus([f"{pkg}/config/x.py", "Dockerfile"])
-    assert not module.safety_review_needs_opus([f"{pkg}/servers/x.py", f"{pkg}/web/routes/api_jobs.py"])
-    assert not module.safety_review_needs_opus([f"{pkg}/markers/publishers/x.py", "docs/a.md"])
-    assert not module.safety_review_needs_opus([])
-
-
 def test_settings_has_no_edit_guard_or_implementer_switch():
     settings = json.loads((REPO / ".claude" / "settings.json").read_text())
 
@@ -1344,8 +767,21 @@ def test_settings_has_no_edit_guard_or_implementer_switch():
 
 
 def test_no_file_still_mentions_the_removed_guard():
-    names = ("main_edit_guard", "MPG_REQUIRE_IMPLEMENTER")
-    roots = [REPO / "AGENTS.md", REPO / ".claude", REPO / ".agents", REPO / "docs"]
+    names = (
+        "main_edit_guard",
+        "MPG_REQUIRE_IMPLEMENTER",
+        "MPG_REQUIRE_REVIEWERS",
+        "dispatched_agents",
+        "session_changed_branch",
+    )
+    roots = [
+        REPO / "AGENTS.md",
+        REPO / "README.md",
+        REPO / ".claude",
+        REPO / ".agents",
+        REPO / ".github",
+        REPO / "docs",
+    ]
     here = Path(__file__).resolve()
     found = []
     for root in roots:
@@ -1365,7 +801,7 @@ class TestPytestSerialize:
     PAYLOAD = json.dumps({"tool_name": "Bash", "tool_input": {"command": "pytest tests/test_x.py"}})
 
     def _hook(self, project: Path) -> str:
-        env = {**clean_env(), "CLAUDE_PROJECT_DIR": str(project), "PYTHONDONTWRITEBYTECODE": "1"}
+        env = {**os.environ, "CLAUDE_PROJECT_DIR": str(project), "PYTHONDONTWRITEBYTECODE": "1"}
         done = subprocess.run(
             ["bash", str(HOOKS / "pytest-serialize.sh")],
             input=self.PAYLOAD,

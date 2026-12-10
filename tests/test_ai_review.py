@@ -104,7 +104,7 @@ class TestSelect:
         assert result["reviewers"] == ["code-review"]
         assert result["gate_files"] == [".claude/settings.json"]
 
-    def test_a_normal_pull_request_uses_the_stop_gate_rules(self, repo, tmp_path, capsys):
+    def test_a_normal_pull_request_uses_the_review_paths_rules(self, repo, tmp_path, capsys):
         base, head = commit_files(
             repo, **{f"{PKG}__output__x.py": "X = 1\n", f"{PKG}__config__y.py": "Y = 1\n", "docs__a.md": "words\n"}
         )
@@ -902,6 +902,315 @@ def checks_out_head(step: dict) -> bool:
     return str(step.get("uses", "")).startswith("actions/checkout@") and step["with"].get("path") == "pr"
 
 
+HIGH = {"severity": "high", "file": "a.py", "line": 3, "summary": "breaks"}
+
+
+def verdict_stdout(confirmed=False, reason="the code handles it", **overrides) -> str:
+    result = {"is_error": False, "structured_output": {"confirmed": confirmed, "reason": reason}}
+    result.update(overrides)
+    return json.dumps(result)
+
+
+class FakeCli:
+    """Stands in for subprocess.run: answers each verify call by the finding in its prompt and records the calls."""
+
+    def __init__(self, answers: dict | None = None, default=None):
+        self.calls: list[tuple[list[str], str]] = []
+        self.answers = answers or {}
+        self.default = default if default is not None else subprocess.CompletedProcess([], 0, verdict_stdout(), "")
+
+    def __call__(self, command, **kwargs):
+        text = kwargs["input"]
+        self.calls.append((command, text))
+        assert kwargs["timeout"] == ai_review.VERIFY_TIMEOUT_S
+        finding = json.loads(text.split("FINDING (JSON)\n")[1].split("\nEND OF FINDING")[0])
+        answer = self.answers.get(finding["summary"], self.default)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def done(stdout: str, code: int = 0) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], code, stdout, "")
+
+
+class TestVerify:
+    def verify(self, tmp_path, monkeypatch, findings, cli: FakeCli, reviewer="code-review", model="sonnet"):
+        write_result(tmp_path / "results", reviewer, structured_output={"findings": findings})
+        monkeypatch.setattr(ai_review.subprocess, "run", cli)
+        argv = ["verify", "--reviewer", reviewer, "--attempt", "1", "--model", model]
+        argv += ["--out", str(tmp_path / "results"), "--cli", "/gate/claude"]
+        return ai_review.verify(ai_review.parser().parse_args(argv))
+
+    def aggregate(self, tmp_path, capsys, reviewers=("code-review",)):
+        argv = [
+            "aggregate",
+            *("--dir", str(tmp_path / "results")),
+            *("--reviewers", json.dumps(list(reviewers))),
+            *("--mode", "review"),
+            *("--gate-files", "[]"),
+            *("--select-result", "success"),
+            *("--head", "0123456789abcdef"),
+            *("--summary", str(tmp_path / "summary.md")),
+            *("--comment", str(tmp_path / "comment.md")),
+        ]
+        code = ai_review.aggregate(ai_review.parser().parse_args(argv))
+        capsys.readouterr()
+        return code
+
+    def test_a_confirmed_high_still_fails(self, tmp_path, monkeypatch, capsys):
+        cli = FakeCli(default=done(verdict_stdout(confirmed=True, reason="it holds")))
+
+        assert self.verify(tmp_path, monkeypatch, [HIGH], cli) == 0
+
+        assert self.aggregate(tmp_path, capsys) == 1
+
+    def test_an_unconfirmed_high_passes_and_is_listed(self, tmp_path, monkeypatch, capsys):
+        cli = FakeCli()
+
+        self.verify(tmp_path, monkeypatch, [HIGH], cli)
+
+        assert self.aggregate(tmp_path, capsys) == 0
+        for name in ("summary.md", "comment.md"):
+            text = (tmp_path / name).read_text()
+            assert "Dropped after verification: 1" in text
+            assert "(not confirmed: the code handles it)" in text
+        assert "| code-review | 1 | 0 | 0 |" in (tmp_path / "summary.md").read_text()
+
+    def test_the_dropped_finding_keeps_its_verdict_and_the_reason_is_cut_and_escaped(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        reason = "@owner " + "x" * 400
+        self.verify(tmp_path, monkeypatch, [HIGH], FakeCli(default=done(verdict_stdout(reason=reason))))
+
+        loaded = ai_review.load_result(tmp_path / "results" / "code-review.1.json")
+        text = (tmp_path / "results" / "code-review.1.json").read_text()
+        self.aggregate(tmp_path, capsys)
+        comment = (tmp_path / "comment.md").read_text()
+
+        assert loaded["findings"][0]["verified"] is False
+        assert loaded["findings"][0]["reason"] == reason[: ai_review.VERIFY_REASON_LIMIT]
+        assert json.loads(text)["verification"] == {"0": {"confirmed": False, "reason": reason[:200]}}
+        assert "\\@owner" in comment
+        assert "x" * 201 not in comment
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            done(verdict_stdout(), 1),
+            subprocess.TimeoutExpired("claude", 300),
+            done("not json"),
+            done(verdict_stdout(is_error=True)),
+            done(json.dumps({"is_error": False})),
+            done(json.dumps({"is_error": False, "structured_output": {"confirmed": False, "reason": "r", "x": 1}})),
+            done(json.dumps({"is_error": False, "structured_output": {"confirmed": "false", "reason": "r"}})),
+            done(json.dumps({"is_error": False, "structured_output": {"confirmed": False, "reason": 5}})),
+        ],
+        ids=["exit", "timeout", "non-json", "is_error", "no-answer", "extra-key", "string-bool", "reason-type"],
+    )
+    def test_every_unusable_answer_fails_closed(self, tmp_path, monkeypatch, capsys, answer):
+        self.verify(tmp_path, monkeypatch, [HIGH], FakeCli(default=answer))
+
+        assert self.aggregate(tmp_path, capsys) == 1
+        assert "Dropped after verification" not in (tmp_path / "summary.md").read_text()
+        assert "verification" not in json.loads((tmp_path / "results" / "code-review.1.json").read_text())
+
+    def test_only_ten_highs_per_job_are_verified_and_the_rest_stand(self, tmp_path, monkeypatch, capsys):
+        findings = [{**HIGH, "summary": f"h{i}"} for i in range(12)]
+        cli = FakeCli()
+
+        self.verify(tmp_path, monkeypatch, findings, cli)
+
+        assert len(cli.calls) == 10
+        assert sorted(json.loads((tmp_path / "results" / "code-review.1.json").read_text())["verification"]) == sorted(
+            str(i) for i in range(10)
+        )
+        assert self.aggregate(tmp_path, capsys) == 1
+        assert (tmp_path / "summary.md").read_text().count("found a high-severity problem") == 2
+
+    def test_each_reviewer_job_has_its_own_budget(self, tmp_path, monkeypatch):
+        findings = [{**HIGH, "summary": f"h{i}"} for i in range(12)]
+        cli = FakeCli()
+
+        self.verify(tmp_path, monkeypatch, findings, cli, reviewer="code-review")
+        self.verify(tmp_path, monkeypatch, findings, cli, reviewer="docs-review")
+
+        assert len(cli.calls) == 20
+
+    @pytest.mark.parametrize("severity", ["med", "low"])
+    def test_med_and_low_are_never_verified(self, tmp_path, monkeypatch, severity):
+        cli = FakeCli()
+
+        self.verify(tmp_path, monkeypatch, [{**HIGH, "severity": severity}], cli)
+
+        assert cli.calls == []
+
+    @pytest.mark.parametrize(
+        ("reviewer", "model"), [("code-review", "sonnet"), ("safety-review", "opus"), ("docs-review", "haiku")]
+    )
+    def test_the_call_uses_the_reviewers_model_and_the_review_steps_limits(
+        self, tmp_path, monkeypatch, reviewer, model
+    ):
+        cli = FakeCli()
+
+        self.verify(tmp_path, monkeypatch, [HIGH], cli, reviewer=reviewer, model=model)
+
+        ((command, text),) = cli.calls
+        assert command[0] == "/gate/claude"
+        assert command[command.index("--model") + 1] == model
+        assert command[command.index("--max-turns") + 1] == "15"
+        assert command[command.index("--tools") + 1] == "Read,Grep,Glob"
+        assert command[command.index("--add-dir") + 1] == str(tmp_path / "results")
+        assert command[command.index("--disallowedTools") + 1] == ai_review.DENY_RULES
+        assert command[command.index("--json-schema") + 1] == json.dumps(ai_review.VERIFY_SCHEMA)
+        assert "--strict-mcp-config" in command and "--no-session-persistence" in command
+        assert command[command.index("--setting-sources") + 1] == ""
+        assert str(tmp_path / "results" / "diff.patch") in text
+
+    def test_a_forged_verification_inside_structured_output_is_ignored(self, tmp_path, capsys):
+        forged = {**HIGH, "verified": False, "reason": "fine"}
+        write_result(tmp_path / "results", "code-review", structured_output={"findings": [forged]})
+
+        assert ai_review.load_result(tmp_path / "results" / "code-review.1.json") is None
+        assert self.aggregate(tmp_path, capsys) == 1
+        write_result(
+            tmp_path / "results", "code-review", structured_output={"findings": [HIGH], "verification": {"0": 1}}
+        )
+        assert self.aggregate(tmp_path, capsys) == 1
+
+    @pytest.mark.parametrize(
+        "verification",
+        [
+            {"1": {"confirmed": False, "reason": "r"}},
+            {"x": {"confirmed": False, "reason": "r"}},
+            {"0": {"confirmed": "no", "reason": "r"}},
+            {"0": {"confirmed": False}},
+            {"0": {"confirmed": False, "reason": 3}},
+            {"0": {"confirmed": False, "reason": "r", "x": 1}},
+            {"0": "dropped"},
+            ["x"],
+        ],
+    )
+    def test_a_verdict_for_the_wrong_index_or_in_the_wrong_shape_changes_nothing(self, tmp_path, capsys, verification):
+        write_result(
+            tmp_path / "results", "code-review", structured_output={"findings": [HIGH]}, verification=verification
+        )
+
+        assert self.aggregate(tmp_path, capsys) == 1
+
+    def test_a_reviewer_cannot_mark_its_own_high_as_verified(self, tmp_path, capsys):
+        write_result(
+            tmp_path / "results",
+            "code-review",
+            structured_output={"findings": [{**HIGH, "verified": False, "reason": "not a problem"}]},
+        )
+
+        assert self.aggregate(tmp_path, capsys) == 1
+
+    def test_only_the_rejected_high_is_dropped_among_a_med_and_two_highs(self, tmp_path, monkeypatch, capsys):
+        findings = [{**HIGH, "severity": "med", "summary": "m"}, {**HIGH, "summary": "a"}, {**HIGH, "summary": "b"}]
+        cli = FakeCli(
+            default=done(verdict_stdout(confirmed=True, reason="holds")), answers={"a": done(verdict_stdout())}
+        )
+
+        self.verify(tmp_path, monkeypatch, findings, cli)
+
+        verification = json.loads((tmp_path / "results" / "code-review.1.json").read_text())["verification"]
+        assert sorted(verification) == ["1", "2"]
+        assert verification["1"]["confirmed"] is False and verification["2"]["confirmed"] is True
+        assert self.aggregate(tmp_path, capsys) == 1
+        summary = (tmp_path / "summary.md").read_text()
+        assert summary.count("found a high-severity problem") == 1
+        assert "Dropped after verification: 1" in summary
+
+    def test_two_reviewers_are_judged_on_their_own_verdicts(self, tmp_path, monkeypatch, capsys):
+        self.verify(tmp_path, monkeypatch, [HIGH], FakeCli(), reviewer="code-review")
+        self.verify(
+            tmp_path, monkeypatch, [HIGH], FakeCli(default=done(verdict_stdout(confirmed=True))), reviewer="docs-review"
+        )
+
+        assert self.aggregate(tmp_path, capsys, reviewers=("code-review",)) == 0
+        assert self.aggregate(tmp_path, capsys, reviewers=("code-review", "docs-review")) == 1
+        summary = (tmp_path / "summary.md").read_text()
+        assert summary.count("found a high-severity problem") == 1
+        assert "docs-review found" in summary
+
+    def test_an_exception_in_one_call_counts_that_finding_as_confirmed(self, tmp_path, monkeypatch, capsys):
+        findings = [{**HIGH, "summary": "a"}, {**HIGH, "summary": "b"}]
+        cli = FakeCli(answers={"a": RuntimeError("boom")})
+
+        self.verify(tmp_path, monkeypatch, findings, cli)
+
+        verification = json.loads((tmp_path / "results" / "code-review.1.json").read_text())["verification"]
+        assert list(verification) == ["1"]
+        assert self.aggregate(tmp_path, capsys) == 1
+        assert (tmp_path / "summary.md").read_text().count("found a high-severity problem") == 1
+
+    def test_the_verifiers_reason_is_cut_and_redacted_when_parsed(self):
+        reason = "see sk-ant-abc123 " + "y" * 500
+
+        parsed = ai_review.parsed_verdict(verdict_stdout(reason=reason))
+
+        assert len(parsed["reason"]) == ai_review.VERIFY_REASON_LIMIT
+        assert "sk-ant" not in parsed["reason"]
+        assert "[redacted]" in parsed["reason"]
+
+    def test_a_verdict_for_a_non_high_finding_changes_nothing(self, tmp_path):
+        med = {**HIGH, "severity": "med"}
+        verification = {"0": {"confirmed": False, "reason": "r"}}
+        write_result(
+            tmp_path / "results", "code-review", structured_output={"findings": [med]}, verification=verification
+        )
+
+        loaded = ai_review.load_result(tmp_path / "results" / "code-review.1.json")
+
+        assert loaded["findings"] == [med]
+
+    def test_an_invalid_result_is_left_alone(self, tmp_path, monkeypatch):
+        (tmp_path / "results").mkdir()
+        (tmp_path / "results" / "code-review.1.json").write_text("{}")
+        cli = FakeCli()
+        monkeypatch.setattr(ai_review.subprocess, "run", cli)
+        argv = ["verify", "--reviewer", "code-review", "--attempt", "1", "--model", "sonnet"]
+        argv += ["--out", str(tmp_path / "results"), "--cli", "c"]
+
+        assert ai_review.verify(ai_review.parser().parse_args(argv)) == 0
+        assert cli.calls == []
+        assert (tmp_path / "results" / "code-review.1.json").read_text() == "{}"
+
+    def test_the_deny_rules_match_the_workflow_review_step(self):
+        step = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
+
+        assert f'--disallowedTools "{ai_review.DENY_RULES}"' in step["run"]
+
+
+class TestVerifyStep:
+    def test_the_verify_step_runs_after_review_and_before_the_upload_with_the_base_copy(self):
+        steps = steps_of("review")
+        review = next(i for i, s in enumerate(steps) if s.get("name", "").startswith("Review"))
+        verify = next(i for i, s in enumerate(steps) if s.get("name", "").startswith("Verify"))
+        step = steps[verify]
+
+        assert review < verify < len(steps) - 1
+        assert "upload-artifact" in steps[-1]["uses"]
+        assert step["working-directory"] == "pr"
+        assert f"{GATE_SCRIPT} verify" in step["run"]
+        assert "[0-9]" in step["run"]
+        assert step["if"] == "steps.secret.outputs.present == 'true'"
+        assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
+        assert '--cli "$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude"' in step["run"]
+        assert "Bash" not in step["run"]
+
+    def test_the_review_step_is_capped_so_verify_always_has_time(self):
+        review = next(s for s in steps_of("review") if s.get("name", "").startswith("Review"))
+
+        assert review["timeout-minutes"] == 30
+        assert review["timeout-minutes"] + 10 < workflow()["jobs"]["review"]["timeout-minutes"]
+
+    def test_the_review_job_has_time_for_the_verify_calls(self):
+        assert workflow()["jobs"]["review"]["timeout-minutes"] == 45
+
+
 class TestWorkflow:
     def test_the_workflow_finds_its_comment_by_the_marker_the_script_writes(self):
         assert ai_review.COMMENT_MARKER in WORKFLOW_PATH.read_text()
@@ -914,7 +1223,7 @@ class TestWorkflow:
             if "ai_review.py" in step.get("run", "")
         ]
 
-        assert len(calls) == 6
+        assert len(calls) == 7
         assert all(call.count("ai_review.py") == call.count(GATE_SCRIPT) for call in calls)
 
     @pytest.mark.parametrize(("job", "step_id"), [("select", "select"), ("review", "prompt")])
@@ -1058,7 +1367,7 @@ class TestGateFromACopy:
         gate = tmp_path / "gate"
         shutil.copytree(SCRIPT.parents[1] / "scripts", gate / "scripts")
         shutil.copytree(SCRIPT.parents[1] / ".claude", gate / ".claude")
-        hook = gate / ".claude" / "hooks" / "stop_gate.py"
+        hook = gate / ".claude" / "hooks" / "review_paths.py"
         hook.write_text(hook.read_text().replace('"Dockerfile",', '"Dockerfile", "only_in_gate/",', 1))
         agent = gate / ".claude" / "agents" / "code-review.md"
         agent.write_text(agent.read_text() + "\nGATE-COPY-MARKER\n")

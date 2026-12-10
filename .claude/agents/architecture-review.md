@@ -1,6 +1,6 @@
 ---
 name: architecture-review
-description: Reviews the design of a whole change, not its lines. Looks for logic written twice across modules, branches that can never run, keys and names that writers and readers disagree on, layering that breaks ARCHITECTURE.md, and a parallel mechanism where the repo already has one. Run when the diff touches more than one area of the package or changes more than 400 lines outside tests/, and on release pull requests.
+description: Reviews the design of a whole change, not its lines. Looks for logic written twice across modules, branches that can never run, keys and names that writers and readers disagree on, layering that breaks ARCHITECTURE.md, and a parallel mechanism where the repo already has one. Run on a change that spans the package or is large, and on release pull requests; `.claude/hooks/review_paths.py` says when.
 model: sonnet
 tools:
   - Read

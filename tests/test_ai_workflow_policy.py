@@ -126,11 +126,10 @@ def test_the_triage_model_job_runs_only_for_a_new_issue_or_a_dispatch():
     assert not _gate_is_exact({"if": job["if"] + " || github.event_name == 'issue_comment'"}, CLASSIFY_GATE)
 
 
-def test_the_owners_agent_runs_without_secrets_in_subprocesses_and_cannot_finish_unreviewed():
+def test_the_owners_agent_runs_without_secrets_in_subprocesses():
     job = _load("claude.yml")["jobs"]["claude"]
 
     assert job["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
-    assert job["env"]["MPG_REQUIRE_REVIEWERS"] == "1"
     assert job["env"]["DISABLE_TELEMETRY"] == "1"
     assert job["env"]["DISABLE_ERROR_REPORTING"] == "1"
     assert job["permissions"] == {"contents": "read", "pull-requests": "read", "id-token": "write"}

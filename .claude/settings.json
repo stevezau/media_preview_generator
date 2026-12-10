@@ -28,8 +28,7 @@
     ]
   },
   "env": {
-    "PYTEST_XDIST_AUTO_NUM_WORKERS": "8",
-    "MPG_REQUIRE_REVIEWERS": "1"
+    "PYTEST_XDIST_AUTO_NUM_WORKERS": "8"
   },
   "hooks": {
     "PreToolUse": [

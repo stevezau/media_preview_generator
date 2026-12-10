@@ -51,8 +51,6 @@ jobs:
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
       DISABLE_TELEMETRY: "1"
       DISABLE_ERROR_REPORTING: "1"
-      # The stop gate refuses to finish a code change until its reviewers have run (.claude/hooks/stop_gate.py).
-      MPG_REQUIRE_REVIEWERS: "1"
       # The box is small and the suite parallelises by default; four workers keep a test run from starving the job.
       PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
       # Headless, the CLI kills background helper agents still running once a wait limit passes after Claude's own

@@ -3,17 +3,23 @@ name: AI review
 # The required pull request check. The `ai-review` job at the bottom of the chain is the check the owner pins to
 # the GitHub Actions app in the ruleset, once as `ai-review (dev)` and once as `ai-review (main)`: the base branch is
 # in the name so a retargeted pull request has no result until a new commit or a close and reopen runs the new base's
-# check. It runs the same reviewers the local stop gate requires (.claude/hooks/stop_gate.py holds the one set of
-# path rules; scripts/ai_review.py imports it), each as a separate model call, and passes only when every expected
+# check. It runs the reviewers the change needs (.claude/hooks/review_paths.py holds the one set of path rules;
+# scripts/ai_review.py imports it), each as a separate model call, and passes only when every expected
 # reviewer returned a valid result with no high-severity finding. safety-review runs on opus when a changed path is
-# in stop_gate.OPUS_SAFETY_PATHS.
+# in review_paths.OPUS_SAFETY_PATHS.
 # A release pull request (dev into main, from this repository) gets architecture-review alone and is exempt from the
 # gate-files rule below: those changes already passed this check on dev.
 #
 # Each reviewer runs the Claude Code CLI installed from the lockfile in .github/issue-bot/ (as triage.yml does), not
 # claude-code-action. The CLI needs no GitHub App token and no `id-token: write`, so the job keeps `contents: read`
 # only. The model gets Read, Grep and Glob and no Bash. Its `--output-format json` reports the structured answer,
-# turns, tokens and cost, which the summary prints.
+# turns, tokens and cost, which the summary prints. Each reviewer's first 10 high-severity findings are then
+# re-checked by one more read-only call each; only a clear "not confirmed" drops one, and any error leaves it.
+# Accepted risk: the verifier reads files the pull request controls, so planted text could steer it into dropping a
+# high finding. That adds no exposure, since the same text could already steer the reviewer into never reporting it;
+# same-repo pull requests come only from the owner and the agent, and forks never get the token.
+# Time: the Review step is capped at 30 minutes; verify runs at most 10 calls, 5 at a time, 5 minutes each (10 minutes),
+# so with setup both fit the 45-minute job.
 #
 # Where the code comes from: every job checks out the pull request's BASE commit into gate/ and runs the gate from
 # there (`python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py"`, which reads the path rules from
@@ -124,7 +130,7 @@ jobs:
       github.event.pull_request.draft == false && needs.select.outputs.mode == 'review' &&
       needs.select.outputs.reviewers != '[]'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -214,6 +220,7 @@ jobs:
             --base-ref "$BASE_REF" --pr "$PR" --out "$RUNNER_TEMP/ai-review" >> "$GITHUB_OUTPUT"
       - name: Review (Read, Grep and Glob only)
         if: steps.secret.outputs.present == 'true'
+        timeout-minutes: 30
         working-directory: pr
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -236,6 +243,23 @@ jobs:
             jq -r 'select(.is_error) | "::error::Claude call failed: " + (.result | tostring | .[0:200])' \
               "$RUNNER_TEMP/ai-review/$REVIEWER.$ATTEMPT.json" 2>/dev/null | tr -cd '[:print:]' || true
           }
+          exit 0
+      - name: Verify high-severity findings (Read, Grep and Glob only)
+        if: steps.secret.outputs.present == 'true'
+        working-directory: pr
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+          MODEL: ${{ steps.prompt.outputs.model }}
+          REVIEWER: ${{ matrix.reviewer }}
+          ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -uo pipefail
+          [[ "$ATTEMPT" =~ ^[0-9]+$ ]] || { echo "::error::run_attempt is not a number"; exit 0; }
+          # Each high finding is re-checked once. Only a clear "not confirmed" removes it; any error leaves it.
+          python3 -I "$GITHUB_WORKSPACE/gate/scripts/ai_review.py" verify --reviewer "$REVIEWER" --attempt "$ATTEMPT" \
+            --model "$MODEL" --out "$RUNNER_TEMP/ai-review" \
+            --cli "$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude" || true
           exit 0
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
