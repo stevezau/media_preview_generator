@@ -119,15 +119,30 @@ for env, default in pairs:
 ' "$models_dir" "$1" "$2"
 }
 
+src_dir="$(mktemp -d)"
+stopped=false
+loaded=false
+# A failure after the running node was stopped starts the agent that is in place again (the previous one, unless the
+# new one was already written), so a failed update doesn't leave the node down.
+finish() {
+    local _code=$?
+    rm -rf "$src_dir"
+    if [[ "$_code" != 0 && "$stopped" == true && "$loaded" != true && -f "$agent" ]]; then
+        echo "Starting the node from $agent again." >&2
+        launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null || true
+    fi
+    exit "$_code"
+}
+trap finish EXIT
+
 stop_agent "$label" "$env_dir/bin/python -m media_preview_generator"
+stopped=true
 health="http://127.0.0.1:$port/v1/health"
 if curl -fsS --max-time 2 "$health" >/dev/null 2>&1; then
     fail "Something already answers on port $port. Pass --port with another number."
 fi
 
 mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir"
-src_dir="$(mktemp -d)"
-trap 'rm -rf "$src_dir"' EXIT
 
 export MAMBA_ROOT_PREFIX="$mamba_dir"
 micromamba="$mamba_dir/bin/micromamba"
@@ -204,9 +219,14 @@ extra+="
     <key>StandardErrorPath</key><string>$(xml "$log_dir/node.err.log")</string>
     <key>Nice</key><integer>10</integer>"
 # caffeinate keeps the Mac from idle sleep while the node runs.
-write_agent "$agent" "$label" "$install_dir" Standard "$extra" \
+# Written and checked beside the download first, so a failure here leaves the previous agent in place.
+write_agent "$src_dir/$label.plist" "$label" "$install_dir" Standard "$extra" \
     /usr/bin/caffeinate -i "$env_dir/bin/python" -m media_preview_generator.nodes.server.wsgi
+plutil -lint "$src_dir/$label.plist" >/dev/null || fail "The new launchd agent didn't come out valid."
+mkdir -p "$(dirname "$agent")"
+mv -f "$src_dir/$label.plist" "$agent"
 load_agent "$agent"
+loaded=true
 
 if [[ "$allow_firewall" == true ]]; then
     # The firewall allows a program by its real file, and the environment's python is a link to it.

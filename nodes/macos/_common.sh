@@ -39,33 +39,36 @@ plist_env_entry() {
     echo "        <key>$1</key><string>$(xml "$2")</string>"
 }
 
+# Locals here carry a _c_ prefix: a local named like one of the caller's readonly globals (label, agent) aborts the
+# script. tests/nodes/test_macos_common.py runs the helpers with every installer global readonly.
+
 # write_agent <plist> <label> <working folder> <process type> <extra keys (XML, may be empty)> <program> [arguments...]
 write_agent() {
-    local agent="$1" label="$2" workdir="$3" process_type="$4" extra="$5" argument
+    local _c_plist="$1" _c_label="$2" _c_workdir="$3" _c_process_type="$4" _c_extra="$5" _c_argument
     shift 5
-    mkdir -p "$(dirname "$agent")"
+    mkdir -p "$(dirname "$_c_plist")"
     {
         echo '<?xml version="1.0" encoding="UTF-8"?>'
         echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
         echo '<plist version="1.0">'
         echo '<dict>'
-        echo "    <key>Label</key><string>$label</string>"
+        echo "    <key>Label</key><string>$_c_label</string>"
         echo '    <key>ProgramArguments</key>'
         echo '    <array>'
-        for argument in "$@"; do
-            echo "        <string>$(xml "$argument")</string>"
+        for _c_argument in "$@"; do
+            echo "        <string>$(xml "$_c_argument")</string>"
         done
         echo '    </array>'
-        echo "    <key>WorkingDirectory</key><string>$(xml "$workdir")</string>"
+        echo "    <key>WorkingDirectory</key><string>$(xml "$_c_workdir")</string>"
         echo '    <key>RunAtLoad</key><true/>'
         # Started again whenever it stops on its own (a crash, a kill, a refusal to start), at most every 30 s.
         echo '    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>'
         echo '    <key>ThrottleInterval</key><integer>30</integer>'
-        echo "    <key>ProcessType</key><string>$process_type</string>"
-        [[ -z "$extra" ]] || printf '%s\n' "$extra"
+        echo "    <key>ProcessType</key><string>$_c_process_type</string>"
+        [[ -z "$_c_extra" ]] || printf '%s\n' "$_c_extra"
         echo '</dict>'
         echo '</plist>'
-    } >"$agent"
+    } >"$_c_plist"
 }
 
 load_agent() {
@@ -84,11 +87,11 @@ wait_healthy() {
 }
 
 lan_address() {
-    local interface address
-    interface="$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')"
-    address="$( [[ -n "$interface" ]] && ipconfig getifaddr "$interface" 2>/dev/null || true)"
-    [[ -n "$address" ]] || address="$(scutil --get LocalHostName 2>/dev/null).local"
-    echo "$address"
+    local _c_interface _c_address
+    _c_interface="$(route -n get default 2>/dev/null | awk '/interface:/ {print $2}')"
+    _c_address="$( [[ -n "$_c_interface" ]] && ipconfig getifaddr "$_c_interface" 2>/dev/null || true)"
+    [[ -n "$_c_address" ]] || _c_address="$(scutil --get LocalHostName 2>/dev/null).local"
+    echo "$_c_address"
 }
 
 allow_through_firewall() {
