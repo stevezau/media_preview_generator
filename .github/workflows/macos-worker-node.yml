@@ -68,8 +68,8 @@ jobs:
           launchctl print "gui/$(id -u)/$LABEL" >/dev/null
           echo "ok   the launchd agent is loaded"
           curl -fsS "http://127.0.0.1:$PORT/v1/health" >/dev/null
-          curl -fsS "http://127.0.0.1:$PORT/v1/ping" -H "Authorization: Bearer $key" | jq -e .ok >/dev/null
-          echo "ok   the node answers /v1/health and takes its key"
+          curl -fsS "http://127.0.0.1:$PORT/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1" | jq -e .ok >/dev/null
+          echo "ok   the node answers /v1/health, and /v1/info with its key"
 
           sha="$(plutil -extract EnvironmentVariables.GIT_SHA raw "$agent")"
           [[ "$sha" == "$COMMIT" ]] || { echo "::error::GIT_SHA is '$sha', the tag's commit is $COMMIT"; exit 1; }
@@ -108,7 +108,7 @@ jobs:
           leftovers=("$install_dir"/env?*)
           [[ ! -e "${leftovers[0]}" ]] || { echo "::error::the update left ${leftovers[*]}"; exit 1; }
           "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update lost the firewall entry"; exit 1; }
-          curl -fsS "http://127.0.0.1:$PORT/v1/ping" -H "Authorization: Bearer $key" | jq -e .ok >/dev/null
+          curl -fsS "http://127.0.0.1:$PORT/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1" | jq -e .ok >/dev/null
           echo "ok   the update kept env and its python, kept its firewall entry and answers"
 
           nodes/macos/uninstall-worker.sh

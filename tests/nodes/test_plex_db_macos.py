@@ -355,7 +355,12 @@ class TestTheInstaller:
         assert 'xattr -dr com.apple.quarantine "$install_dir"' in self.SCRIPT
 
     def test_it_never_runs_as_root(self):
-        assert '[[ "$(id -u)" != "0" ]]' in self.SCRIPT
+        # The check lives in _common.sh's require_mac, which install.sh sources and calls before it changes anything.
+        common = (REPO_ROOT / "nodes" / "macos" / "_common.sh").read_text()
+        require_mac = common.split("require_mac() {", 1)[1].split("\n}", 1)[0]
+        assert '[[ "$(id -u)" != "0" ]] || fail' in require_mac
+        assert 'source "$here/_common.sh"' in self.SCRIPT
+        assert self.SCRIPT.index("require_mac ") < self.SCRIPT.index("stop_agent ")
 
     def test_it_keeps_the_key_in_node_json_not_in_the_agent(self):
         # The agent plist is readable by every user of the Mac; node.json is 0600.
