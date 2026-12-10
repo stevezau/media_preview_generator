@@ -517,7 +517,6 @@ class Worker:
         self.gpu_error = gpu_error
         self.other_gpu_runs = other_gpu_runs
 
-        self._task_finished = False
         self.is_busy = True
         self.current_task = item.canonical_path
         self.current_item = item
@@ -566,6 +565,8 @@ class Worker:
 
         self.last_verbose_log_time = 0
 
+        # Here, not earlier: until the new thread exists, a failure above must still see the last task as finished.
+        self._task_finished = False
         self.current_thread = threading.Thread(
             target=self._process_item,
             args=(item, config, registry, progress_callback),
@@ -608,7 +609,13 @@ class Worker:
         # Register THIS worker thread under THIS job's id so the per-job
         # log handler captures only its own messages — not a sibling job
         # running concurrently.
-        with job_thread(self.current_job_id), failure_scope(self.current_job_id), placed_on(self.placement):
+        # Listed first so it exits last: after the job thread is unregistered and the GPU tally recorded.
+        with (
+            self._signals_finished(),
+            job_thread(self.current_job_id),
+            failure_scope(self.current_job_id),
+            placed_on(self.placement),
+        ):
             display_name = self.media_file or self.media_title or item.canonical_path
 
             ctx_logger = logger.bind(
@@ -889,8 +896,18 @@ class Worker:
                 self._record_gpu_file(
                     gpu_decoded=gpu_decoded, cancelled=cancelled or self.last_task_requeue is not None
                 )
-        # After the job thread is unregistered and the GPU tally recorded: the dispatcher reads the counters next.
-        self._signal_task_finished()
+
+    @contextmanager
+    def _signals_finished(self) -> Iterator[None]:
+        """Signal the task finished when the block exits, however it exits."""
+        try:
+            yield
+        finally:
+            self._signal_task_finished()
+
+    def running_a_task(self) -> bool:
+        """Whether this worker's thread is still working on a task (not just returning from a finished one)."""
+        return bool(self.current_thread and self.current_thread.is_alive() and not self._task_finished)
 
     def _signal_task_finished(self) -> None:
         """Mark the task finished and wake the dispatch loop; the task's thread's last step."""

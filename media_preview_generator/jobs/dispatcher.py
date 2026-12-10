@@ -1777,7 +1777,7 @@ class JobDispatcher:
             exc,
         )
         # A worker already running a task of its own (assign_task refused it) keeps that task.
-        if not (worker.current_thread and worker.current_thread.is_alive()):
+        if not worker.running_a_task():
             worker.current_task = None
             worker.is_busy = False
         self._record_failed_item(tracker, item, worker.display_name, reason)

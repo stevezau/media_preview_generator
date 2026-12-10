@@ -1584,3 +1584,35 @@ class TestTaskFinishedSignal:
                 worker.current_thread.join(timeout=5)
 
         assert order[-1] == "signalled", "the done signal must be the thread's last step"
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_done_signal_is_sent_when_the_preview_task_raises(self):
+        from media_preview_generator.processing.types import ProcessableItem
+
+        done = threading.Event()
+        worker = Worker(0, "CPU")
+        worker._done_event = done
+        with patch("media_preview_generator.jobs.worker.resolve_per_item_pin", side_effect=RuntimeError("boom")):
+            worker.assign_task(
+                ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
+                MagicMock(cpu_threads=0),
+                MagicMock(),
+                job_id="j",
+            )
+            worker.current_thread.join(timeout=5)
+
+        assert done.is_set()
+        assert worker._task_finished
+
+    def test_running_a_task_is_false_when_the_thread_is_only_returning(self):
+        gate = threading.Event()
+        worker = Worker(0, "CPU")
+        worker.current_thread = threading.Thread(target=gate.wait, args=(10,), daemon=True)
+        worker.current_thread.start()
+        try:
+            assert worker.running_a_task()
+            worker._task_finished = True
+            assert not worker.running_a_task()
+        finally:
+            gate.set()
+            worker.current_thread.join(timeout=5)
