@@ -94,11 +94,13 @@ jobs:
           grep -F "Key:     $key" reinstall.out >/dev/null || { echo "::error::reinstalling changed the key"; exit 1; }
           echo "ok   reinstalling keeps the key"
           new_env="$(dirname "$(dirname "$(plutil -extract ProgramArguments.2 raw "$agent")")")"
-          [[ "$env_dir" == "$install_dir/env-a" && "$new_env" == "$install_dir/env-b" ]] \
-            || { echo "::error::the update went from $env_dir to $new_env, not env-a to env-b"; exit 1; }
-          [[ ! -e "$env_dir" ]] || { echo "::error::the update kept the old environment's files"; exit 1; }
-          "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update added no firewall entry"; exit 1; }
-          echo "ok   the update switched to the other environment folder, with its firewall entry"
+          [[ "$env_dir" == "$install_dir/env" && "$new_env" == "$install_dir/env" ]] \
+            || { echo "::error::the environment moved from $env_dir to $new_env"; exit 1; }
+          leftovers=("$install_dir"/env?*)
+          [[ ! -e "${leftovers[0]}" ]] || { echo "::error::the update left ${leftovers[*]}"; exit 1; }
+          "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update lost the firewall entry"; exit 1; }
+          curl -fsS "http://127.0.0.1:$PORT/v1/ping" -H "Authorization: Bearer $key" | jq -e .ok >/dev/null
+          echo "ok   the update rebuilt env in place, kept its firewall entry and answers"
 
           nodes/macos/uninstall-worker.sh
           [[ ! -e "$agent" ]] || { echo "::error::uninstall-worker.sh left the agent"; exit 1; }

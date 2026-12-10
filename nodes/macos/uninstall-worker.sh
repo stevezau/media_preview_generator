@@ -32,10 +32,9 @@ done
 [[ "$(id -u)" != "0" ]] || fail "Run this as the macOS user who runs the node, without sudo."
 [[ -n "$HOME" && "$HOME" != "/" ]] || fail "HOME isn't set to your home folder."
 
-# install-worker.sh --allow-firewall adds each environment's python by its real file: the ones still there, and the
-# python3.12 of both environment folders it uses in turn.
-# python3.12: the minor install-worker.sh pins.
-programs=("$install_dir/env-a/bin/python3.12" "$install_dir/env-b/bin/python3.12")
+# install-worker.sh --allow-firewall adds the environment's python by its real file (python3.12: the minor it pins),
+# and an environment folder left by an earlier build of the installer may hold another.
+programs=("$install_dir/env/bin/python3.12")
 for python in "$install_dir"/env*/bin/python; do
     [[ -x "$python" ]] || continue
     programs+=("$("$python" -I -c 'import os, sys; print(os.path.realpath(sys.executable))' || true)")

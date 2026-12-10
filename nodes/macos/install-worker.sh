@@ -9,9 +9,11 @@ umask 077
 # Python, FFmpeg and MoltenVK; the app's release (fetched by its tag's commit) and its models go into it, and a
 # launchd agent (no admin needed) runs it. It mounts nothing: the user mounts the media and maps it in the app.
 #
-# An update builds everything into the environment folder (env-a or env-b) the running node doesn't use, then stops
-# the old node, starts the new one, and empties the old folder only once the new node answers. Any failure on the way
-# puts the old agent back.
+# The environment always lives at one path ($install_dir/env): macOS keeps a program's network-volume permission and
+# firewall entry by its path, so it asks once. An update downloads and builds everything while the old node runs (a
+# throwaway environment proves the solve and fills micromamba's cache; the release and its dependencies become wheels;
+# the models are fetched), then stops the node, moves env aside, creates env again offline from the cache and the
+# wheels, and starts the new node. Any failure after the stop puts the old env and agent back.
 
 usage() {
     cat <<'EOF'
@@ -37,6 +39,8 @@ source "$here/_common.sh"
 readonly label="dev.mediapreviewgenerator.workernode"
 readonly install_dir="$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode"
 readonly mamba_dir="$install_dir/micromamba"
+readonly env_dir="$install_dir/env"
+readonly previous_env="$install_dir/env.previous"
 readonly config_dir="$install_dir/config"
 readonly temp_dir="$install_dir/tmp"
 readonly models_dir="$install_dir/models"
@@ -51,7 +55,7 @@ readonly micromamba_sha256="c547639f5caf742236641c362746abb4a3505774753ecd08fe34
 # Exact conda-forge osx-arm64 builds (name=version=build), so one --version always gets the same tools. This FFmpeg
 # build has VideoToolbox, Vulkan and the libplacebo filter; libplacebo and the Vulkan loader are pinned with it.
 packages=(
-    # uninstall-worker.sh names env-a/env-b's bin/python3.12 for their firewall entries: change it with the minor.
+    # uninstall-worker.sh names env/bin/python3.12 for its firewall entry: change it with the minor.
     python=3.12.16=hd05a0c4_0_cpython
     pip=26.3=pyh8b19718_0
     ffmpeg=9.1.0=gpl_hc5df374_101
@@ -89,7 +93,7 @@ download() {
 
 # "<type> <sha>" of the object a GitHub git ref or tag answer (on stdin) points at.
 json_object() {
-    "$env_dir/bin/python" -I -c 'import json, sys; o = json.load(sys.stdin)["object"]; print(o["type"], o["sha"])' \
+    "$py" -I -c 'import json, sys; o = json.load(sys.stdin)["object"]; print(o["type"], o["sha"])' \
         2>/dev/null
 }
 
@@ -116,7 +120,7 @@ tag_commit() {
 # pointing at the file that release's fetch script wrote (MODEL_FILE, or the app's default name) in this node's
 # models folder.
 legacy_model_env() {
-    "$env_dir/bin/python" -I -c '
+    "$py" -I -c '
 import importlib, os, runpy, sys
 models, module, script = sys.argv[1], sys.argv[2], sys.argv[3]
 m = importlib.import_module(module)
@@ -166,29 +170,32 @@ if [[ "$old_port" != "$port" ]] && curl -fsS --connect-timeout 2 --max-time 2 "$
     fail "Something already answers on port $port. Pass --port with another number."
 fi
 
-# Two fixed environment folders, used in turn: the update builds into the one the running node doesn't use. macOS
-# remembers a program's network-volume permission and firewall entry by its path, so fixed paths keep both across
-# updates. A node from an older install runs from env, which counts as neither.
 if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1; then
     fail "launchd runs the node ($label), but its agent $agent can't be read. Run uninstall-worker.sh, then this again."
 fi
-if [[ "$old_python" == "$install_dir/env-a/"* ]]; then
-    env_dir="$install_dir/env-b"
-else
-    env_dir="$install_dir/env-a"
+# A run that stopped halfway left the old environment aside: put it back first.
+if [[ -e "$previous_env" ]]; then
+    [[ -e "$env_dir" ]] || mv "$previous_env" "$env_dir"
+    rm -rf "$previous_env"
 fi
+
 src_dir=""
 stopped=false
+env_moved=false
+env_created=false
 done_ok=false
 firewall_added=false
 new_real_python=""
-# On any failure: drop the new environment, and when the old node was already stopped, put its agent back.
+# On any failure: when the old node was already stopped, put its environment and agent back.
 finish() {
     local _code=$?
     set +e
     if [[ "$done_ok" != true ]]; then
         if [[ "$stopped" == true ]]; then
             bootout_agent "$label" || true
+            [[ "$env_created" != true ]] || rm -rf "$env_dir"
+            [[ "$env_moved" != true ]] || mv "$previous_env" "$env_dir" \
+                || echo "Warning: couldn't move $previous_env back to $env_dir." >&2
             if [[ -n "$src_dir" && -f "$src_dir/previous.plist" ]]; then
                 cp -f "$src_dir/previous.plist" "$agent" || true
                 echo "Starting the previous node again." >&2
@@ -199,14 +206,15 @@ finish() {
             fi
         fi
         [[ "$firewall_added" != true ]] || firewall_remove "$new_real_python"
-        rm -rf "$env_dir"
     fi
     [[ -z "$src_dir" ]] || rm -rf "$src_dir"
     exit "$_code"
 }
 trap finish EXIT
 src_dir="$(mktemp -d)"
-rm -rf "$env_dir"
+build_env="$src_dir/env"
+py="$build_env/bin/python"
+wheels="$src_dir/wheels"
 
 export MAMBA_ROOT_PREFIX="$mamba_dir"
 micromamba="$mamba_dir/bin/micromamba"
@@ -221,10 +229,10 @@ if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1
 fi
 
 echo "Setting up Python and FFmpeg (the first run takes a few minutes)."
-"$micromamba" create --no-rc --override-channels -y -q -p "$env_dir" -c conda-forge "${packages[@]}" \
+"$micromamba" create --no-rc --override-channels -y -q -p "$build_env" -c conda-forge "${packages[@]}" \
     || fail "Couldn't set up Python and FFmpeg with micromamba (see above)."
 
-echo "Installing Media Preview Generator $version."
+echo "Downloading Media Preview Generator $version."
 # By the commit the tag points at, so a tag moved later can't change what this installs.
 if git_sha="$(tag_commit)"; then
     source_url="$archive_url/$git_sha.tar.gz"
@@ -234,12 +242,18 @@ else
     echo "Warning: couldn't look up version $version's commit on GitHub, so this installs it by its tag, and the app" \
         "can't tell when this node needs an update." >&2
 fi
-download 600 "$source_url" | tar -xz -C "$src_dir" --strip-components=1 \
+mkdir -p "$src_dir/source"
+download 600 "$source_url" | tar -xz -C "$src_dir/source" --strip-components=1 \
     || fail "Couldn't download version $version. Check that it is the app's version."
 # The release archive has no .git, so setuptools-scm is told the version. The app has no lock file for its Python
-# dependencies (the Docker image installs them unpinned too), so pip resolves them as the image does.
-SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$env_dir/bin/python" -I -m pip install --isolated -q --no-input "$src_dir" \
-    || fail "Couldn't install version $version."
+# dependencies (the Docker image installs them unpinned too), so pip resolves them as the image does, here into wheels
+# that the real environment installs from without the network.
+SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$py" -I -m pip wheel --isolated -q --no-input --wheel-dir "$wheels" \
+    "$src_dir/source" || fail "Couldn't build version $version."
+app_wheel=("$wheels"/media_preview_generator-*.whl)
+[[ -f "${app_wheel[0]}" ]] || fail "Couldn't build version $version: pip made no wheel of the app."
+pip_offline=(-I -m pip install --isolated -q --no-input --no-index --find-links "$wheels" "${app_wheel[0]}")
+"$py" "${pip_offline[@]}" || fail "Couldn't install version $version."
 
 # The Intro & Credits and voice activity models, which the Docker image carries in /app/models. Each fetch script
 # names the variables that point the app at the models it writes (--print-env).
@@ -248,14 +262,14 @@ model_env=()
 for fetch in fetch_textdet_model:media_preview_generator.markers.credits.textdet_helper \
     fetch_voice_model:media_preview_generator.voice.detector; do
     name="${fetch%%:*}.py"
-    script="$src_dir/scripts/$name"
+    script="$src_dir/source/scripts/$name"
     if [[ ! -f "$script" ]]; then
         echo "Skipped $name: version $version doesn't have it."
         continue
     fi
     # The scripts keep a model already there with the pinned size and sha256, and download the rest.
-    "$env_dir/bin/python" -I "$script" --out "$models_dir" >/dev/null || fail "Couldn't download the models with $name."
-    lines="$("$env_dir/bin/python" -I "$script" --out "$models_dir" --print-env 2>/dev/null)" \
+    "$py" -I "$script" --out "$models_dir" >/dev/null || fail "Couldn't download the models with $name."
+    lines="$("$py" -I "$script" --out "$models_dir" --print-env 2>/dev/null)" \
         || lines="$(legacy_model_env "${fetch#*:}" "$script")" \
         || fail "Couldn't work out where version $version looks for the models of $name."
     while IFS= read -r line; do
@@ -264,7 +278,7 @@ for fetch in fetch_textdet_model:media_preview_generator.markers.credits.textdet
 done
 
 # Creating node.json now, marked as shown, keeps the node from printing the key into its log at first start.
-key="$("$env_dir/bin/python" -I -c 'import sys
+key="$("$py" -I -c 'import sys
 from media_preview_generator.nodes.server.identity import stored_key
 print(stored_key(sys.argv[1]))' "$config_dir")" || fail "Couldn't read the node's key from $config_dir/node.json."
 chmod 600 "$config_dir/node.json"
@@ -294,13 +308,22 @@ write_agent "$src_dir/$label.plist" "$label" "$install_dir" Standard "$extra" \
     /usr/bin/caffeinate -i "$env_dir/bin/python" -m media_preview_generator.nodes.server.wsgi
 plutil -lint "$src_dir/$label.plist" >/dev/null || fail "The new launchd agent didn't come out valid."
 
-# Everything is ready: only now is the running node stopped.
+# Everything is downloaded and built: only now is the running node stopped.
 [[ ! -f "$agent" ]] || cp -f "$agent" "$src_dir/previous.plist"
 stopped=true
 bootout_agent "$label" || fail "launchd didn't stop the running node ($label). Run this again in a minute."
 if curl -fsS --connect-timeout 2 --max-time 2 "$health" >/dev/null 2>&1; then
     fail "Something else answers on port $port. Pass --port with another number."
 fi
+if [[ -e "$env_dir" ]]; then
+    mv "$env_dir" "$previous_env"
+    env_moved=true
+fi
+env_created=true
+echo "Installing Media Preview Generator $version."
+"$micromamba" create --no-rc --override-channels --offline -y -q -p "$env_dir" -c conda-forge "${packages[@]}" \
+    || fail "Couldn't set up the environment from micromamba's cache (see above)."
+"$env_dir/bin/python" "${pip_offline[@]}" || fail "Couldn't install version $version."
 mkdir -p "$(dirname "$agent")"
 mv -f "$src_dir/$label.plist" "$agent"
 load_agent "$agent"
@@ -308,7 +331,7 @@ load_agent "$agent"
 new_real_python="$(real_python "$env_dir/bin/python")"
 if [[ "$allow_firewall" == true ]] || firewall_lists "$old_real_python"; then
     if ! firewall_lists "$new_real_python"; then
-        # The firewall allows a program by its real file, one per environment folder.
+        # The firewall allows a program by its real file, which stays the same across updates.
         allow_through_firewall "$new_real_python"
         firewall_added=true
     fi
@@ -317,14 +340,13 @@ fi
 wait_healthy "$health" 120 || fail "The node didn't answer on $health; see the logs in $log_dir."
 done_ok=true
 
-# The new node answers. The other slot's files go, its path stays for the next update; an older install's env folder
-# and its firewall entry go for good. micromamba's download cache goes too.
-if [[ "$old_python" != "$install_dir/env-a/"* && "$old_python" != "$install_dir/env-b/"* ]] \
-    && firewall_lists "$old_real_python"; then
+# The new node answers. The previous environment goes, and so do the env-a, env-b and env.* folders and the firewall
+# entry of earlier builds of this installer. micromamba's download cache goes too.
+if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then
     firewall_remove "$old_real_python"
 fi
-for previous in "$install_dir/env" "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; do
-    [[ "$previous" == "$env_dir" || ! -e "$previous" ]] || rm -rf "$previous"
+for previous in "$previous_env" "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; do
+    [[ ! -e "$previous" ]] || rm -rf "$previous"
 done
 "$micromamba" clean -a -y -q >/dev/null 2>&1 || true
 address="$(lan_address)"
