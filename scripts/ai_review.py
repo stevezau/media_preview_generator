@@ -11,7 +11,8 @@ so the gate's code, agent prompts and path rules never come from the pull reques
 - `unlink-symlinks`: deletes every symlink in the checkout and warns about the ones the pull request adds or
   changes.
 - `prompt`: the prompt, the diff, the file list and the answer schema for one reviewer, written into a fresh
-  directory outside the checkout.
+  directory outside the checkout. It prints the model: the one in the agent file, except that safety-review runs on
+  opus when a changed path is in stop_gate.OPUS_SAFETY_PATHS.
 - `aggregate`: reads every reviewer's result and passes or fails the required check. It fails closed: a missing,
   broken or invalid result is a failure, never a pass.
 - `newest-comment`: prints the path of the comment file from the highest run attempt.
@@ -280,12 +281,14 @@ def fresh_directory(out: Path) -> None:
 
 def prompt(args: argparse.Namespace) -> int:
     model, body = agent_parts(args.agent)
+    paths = [path for path, _, _ in changed_files(args.base, args.head)]
+    if args.agent == "safety-review" and stop_gate().safety_review_needs_opus(paths):
+        model = "opus"
     out = Path(args.out)
     fresh_directory(out)
     preamble = PREAMBLE.format(pr=args.pr, base_ref=args.base_ref, base=args.base, head=args.head, out=args.out)
     write_new(out / "prompt.txt", preamble + body)
     write_new(out / "diff.patch", diff(args.base, args.head, "--text", paths=binary_excludes(args.base, args.head)))
-    paths = [path for path, _, _ in changed_files(args.base, args.head)]
     write_new(out / "files.txt", "\n".join(paths) + "\n")
     write_new(out / "schema.json", json.dumps(SCHEMA))
     print(f"model={model}")

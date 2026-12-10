@@ -34,7 +34,7 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
    | Changed paths | Reviewer |
    |---|---|
    | any file except `.md` under `docs/` and README files | `code-review` |
-   | `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`, `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `utils.py`, `Dockerfile` | `safety-review` (reads only; it runs nothing on a fork PR) |
+   | `output/`, `processing/`, `servers/`, `gpu/`, `jobs/`, markers publishers, `upgrade.py`, `web/settings_manager.py`, `web/auth.py`, `web/webhooks.py`, `web/webhook_router.py`, `web/routes/`, `utils.py`, `Dockerfile` | `safety-review` (reads only; it runs nothing on a fork PR) |
    | `docs/`, `web/templates/`, `web/static/`, `README.md` | `docs-review` |
 
    Use `model: opus` for `safety-review` when an Opus trigger in its description applies.
@@ -56,3 +56,6 @@ owner approves the run. "Only the scoped tests" and "only ruff" are still runnin
 `@claude review` works on pull requests from this repo and from forks; on a fork it is the only request that runs,
 and the run has no edit, commit, push, test, python, ruff or git tools, so read the diff with `gh pr diff`. The action may have checked out the branch: read files in place
 if you need a whole file, and still run none of them. Reply with the report.
+
+`@claude review` is read-only. `@claude go` on a pull request is how the owner has the agent fix review findings on
+its own branch.

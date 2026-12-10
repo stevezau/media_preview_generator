@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,7 +21,7 @@ RUFF = shutil.which("ruff", path=os.pathsep.join([BIN_DIR, os.environ.get("PATH"
 needs_ruff = pytest.mark.skipif(RUFF is None, reason="ruff is not installed")
 
 
-SWITCHES = ("MPG_REQUIRE_IMPLEMENTER", "MPG_REQUIRE_REVIEWERS")
+SWITCHES = ("MPG_REQUIRE_REVIEWERS",)
 
 
 def clean_env() -> dict[str, str]:
@@ -604,6 +605,7 @@ class TestStopGateReviewers:
             "media_preview_generator/web/settings_manager.py",
             "media_preview_generator/web/auth.py",
             "media_preview_generator/web/webhook_router.py",
+            "media_preview_generator/web/routes/api_jobs.py",
             "media_preview_generator/gpu/x.py",
             "media_preview_generator/jobs/x.py",
         ],
@@ -1300,136 +1302,61 @@ class TestNoMergeGuard:
         assert "Bash(gh api *)" not in settings["permissions"]["deny"]
 
 
-class TestMainEditGuard:
-    """main_edit_guard keeps product code edits with the implementer; it is a speed bump, so Bash gets past it."""
+def test_safety_paths_cover_library_safety_rule():
+    rule = (REPO / ".claude" / "rules" / "library-safety.md").read_text()
+    frontmatter = rule.split("---")[1]
+    globs = re.findall(r'^\s*-\s*"([^"]+)"', frontmatter, re.MULTILINE)
+    globs = [glob for glob in globs if not glob.startswith("tests/")]
+    module = stop_gate_module()
 
-    ON = {"MPG_REQUIRE_IMPLEMENTER": "1"}
+    assert globs
+    for glob in globs:
+        prefix = glob.removesuffix("**")
+        assert any(prefix.startswith(covered) for covered in module.SAFETY_PATHS), glob
 
-    @pytest.fixture
-    def project(self, project: Path) -> Path:
-        (project / ".git").mkdir()
-        return project
 
-    def edit(self, project: Path, tmp_path: Path, relative: str, tool="Edit", key="file_path", env=None, **extra):
-        payload = {"tool_name": tool, "tool_input": {key: str(project / relative)}, **extra}
-        return run_hook("main_edit_guard", payload, project, tmp_path, **(self.ON if env is None else env))
+def test_opus_paths_are_a_subset_of_safety_paths():
+    module = stop_gate_module()
 
-    @pytest.mark.parametrize(
-        "relative",
-        [
-            "media_preview_generator/web/app.py",
-            "tests/test_x.py",
-            "nodes/worker/main.py",
-            "emby-plugin/Plugin.cs",
-            "jellyfin-plugin/Plugin.cs",
-        ],
-    )
-    def test_the_main_session_is_denied_in_each_product_folder(self, project, tmp_path, relative):
-        result = self.edit(project, tmp_path, relative)
+    assert module.OPUS_SAFETY_PATHS
+    for path in module.OPUS_SAFETY_PATHS:
+        assert path.startswith(module.SAFETY_PATHS), path
 
-        assert result.returncode == 2
-        assert "dispatch the implementer" in result.stderr
 
-    @pytest.mark.parametrize("tool", ["Write", "MultiEdit"])
-    def test_every_file_edit_tool_is_covered(self, project, tmp_path, tool):
-        assert self.edit(project, tmp_path, "tests/test_x.py", tool=tool).returncode == 2
+def test_safety_review_needs_opus_only_for_the_risky_paths():
+    module = stop_gate_module()
+    pkg = module.PACKAGE
 
-    def test_a_notebook_edit_is_denied_by_its_notebook_path(self, project, tmp_path):
-        result = self.edit(project, tmp_path, "tests/n.ipynb", tool="NotebookEdit", key="notebook_path")
+    assert module.safety_review_needs_opus([f"{pkg}/output/x.py"])
+    assert module.safety_review_needs_opus([f"{pkg}/config/x.py", "Dockerfile"])
+    assert not module.safety_review_needs_opus([f"{pkg}/servers/x.py", f"{pkg}/web/routes/api_jobs.py"])
+    assert not module.safety_review_needs_opus([f"{pkg}/markers/publishers/x.py", "docs/a.md"])
+    assert not module.safety_review_needs_opus([])
 
-        assert result.returncode == 2
 
-    @pytest.mark.parametrize("agent_id", ["abc123", "x"])
-    def test_a_call_from_a_subagent_is_allowed(self, project, tmp_path, agent_id):
-        result = self.edit(
-            project, tmp_path, "media_preview_generator/x.py", agent_id=agent_id, agent_type="implementer"
-        )
+def test_settings_has_no_edit_guard_or_implementer_switch():
+    settings = json.loads((REPO / ".claude" / "settings.json").read_text())
 
-        assert result.returncode == 0
+    assert "MPG_REQUIRE_IMPLEMENTER" not in settings["env"]
+    commands = [h["command"] for entry in settings["hooks"]["PreToolUse"] for h in entry["hooks"]]
+    assert not any("main_edit_guard" in command for command in commands)
+    assert not (HOOKS / "main_edit_guard.py").exists()
 
-    @pytest.mark.parametrize("agent_id", ["", None])
-    def test_an_empty_agent_id_is_the_main_session(self, project, tmp_path, agent_id):
-        assert self.edit(project, tmp_path, "tests/x.py", agent_id=agent_id).returncode == 2
 
-    @pytest.mark.parametrize(
-        "relative", ["docs/index.md", ".claude/hooks/x.py", ".agents/skills/a/SKILL.md", "scripts/x.py", "README.md"]
-    )
-    def test_everything_else_in_the_repo_is_allowed(self, project, tmp_path, relative):
-        assert self.edit(project, tmp_path, relative).returncode == 0
+def test_no_file_still_mentions_the_removed_guard():
+    names = ("main_edit_guard", "MPG_REQUIRE_IMPLEMENTER")
+    roots = [REPO / "AGENTS.md", REPO / ".claude", REPO / ".agents", REPO / "docs"]
+    here = Path(__file__).resolve()
+    found = []
+    for root in roots:
+        files = [root] if root.is_file() else [f for f in root.rglob("*") if f.is_file()]
+        for file in files:
+            if file.resolve() == here or "__pycache__" in file.parts or "settings.local.json" in file.name:
+                continue
+            text = file.read_text(errors="ignore")
+            found += [f"{file.relative_to(REPO)}: {name}" for name in names if name in text]
 
-    def test_a_path_outside_the_repo_is_allowed(self, project, tmp_path):
-        payload = {"tool_name": "Edit", "tool_input": {"file_path": str(tmp_path / "other" / "tests" / "x.py")}}
-
-        assert run_hook("main_edit_guard", payload, project, tmp_path, **self.ON).returncode == 0
-
-    def test_a_worktree_inside_the_repo_is_guarded_by_its_own_top_level(self, project, tmp_path):
-        tree = project / ".claude" / "worktrees" / "w1"
-        (tree / "tests").mkdir(parents=True)
-        (tree / ".git").write_text("gitdir: elsewhere\n")
-
-        assert self.edit(project, tmp_path, ".claude/worktrees/w1/tests/x.py").returncode == 2
-        assert self.edit(project, tmp_path, ".claude/worktrees/w1/docs/x.py").returncode == 0
-
-    def test_a_checkout_outside_the_project_is_guarded_too(self, project, tmp_path):
-        other = tmp_path / "scratch" / "checkout"
-        (other / ".git").mkdir(parents=True)
-        payload = {"tool_name": "Edit", "tool_input": {"file_path": str(other / "tests" / "x.py")}}
-
-        assert run_hook("main_edit_guard", payload, project, tmp_path, **self.ON).returncode == 2
-
-    @pytest.mark.parametrize(
-        "relative", ["nodes/README.md", "emby-plugin/docs/guide.md", "jellyfin-plugin/CHANGELOG.md", "tests/NOTES.md"]
-    )
-    def test_a_markdown_file_is_allowed_anywhere(self, project, tmp_path, relative):
-        assert self.edit(project, tmp_path, relative).returncode == 0
-
-    def test_a_dotdot_path_that_resolves_into_the_package_is_denied(self, project, tmp_path):
-        result = self.edit(project, tmp_path, "docs/../media_preview_generator/x.py")
-
-        assert result.returncode == 2
-
-    def test_a_link_into_the_package_is_denied(self, project, tmp_path):
-        (project / "media_preview_generator").mkdir()
-        (project / "docs").mkdir()
-        (project / "docs" / "link.py").symlink_to(project / "media_preview_generator" / "x.py")
-
-        assert self.edit(project, tmp_path, "docs/link.py").returncode == 2
-
-    @pytest.mark.parametrize("env", [{}, {"MPG_REQUIRE_IMPLEMENTER": "0"}, {"MPG_REQUIRE_IMPLEMENTER": ""}])
-    def test_it_does_nothing_unless_the_switch_is_one(self, project, tmp_path, env):
-        result = self.edit(project, tmp_path, "tests/test_x.py", env=env)
-
-        assert result.returncode == 0
-
-    @pytest.mark.parametrize(
-        "payload",
-        [
-            {},
-            {"tool_input": None},
-            {"tool_input": {}},
-            {"tool_input": {"file_path": 5}},
-            {"tool_input": {"file_path": ""}},
-        ],
-    )
-    def test_a_missing_or_odd_payload_fails_open(self, project, tmp_path, payload):
-        assert run_hook("main_edit_guard", payload, project, tmp_path, **self.ON).returncode == 0
-
-    def test_settings_turn_it_on_and_wire_it_to_every_edit_tool(self):
-        settings = json.loads((REPO / ".claude" / "settings.json").read_text())
-
-        assert settings["env"]["MPG_REQUIRE_IMPLEMENTER"] == "1"
-        entry = next(
-            e for e in settings["hooks"]["PreToolUse"] if any("main_edit_guard.py" in h["command"] for h in e["hooks"])
-        )
-        assert entry["matcher"] == "Edit|Write|MultiEdit|NotebookEdit"
-        assert entry["hooks"][0]["timeout"] == 10
-
-    def test_it_is_a_gate_file_so_a_pull_request_can_not_loosen_it_unreviewed(self):
-        spec = importlib.util.spec_from_file_location("ai_review", REPO / "scripts" / "ai_review.py")
-        ai_review = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(ai_review)
-
-        assert ai_review.is_gate_file(".claude/hooks/main_edit_guard.py")
+    assert found == []
 
 
 class TestPytestSerialize:

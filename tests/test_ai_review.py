@@ -1088,3 +1088,83 @@ class TestGateFromACopy:
         assert "GATE-COPY-MARKER" in (out / "prompt.txt").read_text()
         assert "only_in_gate/x" in (out / "diff.patch").read_text()
         assert os.path.isdir(out)
+
+
+class TestSafetyReviewModel:
+    """The safety-review model follows the paths: opus for the risky ones, its own frontmatter model otherwise."""
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            f"{PKG}__output__x.py",
+            f"{PKG}__processing__x.py",
+            f"{PKG}__gpu__x.py",
+            f"{PKG}__jobs__x.py",
+            f"{PKG}__upgrade.py",
+            f"{PKG}__web__settings_manager.py",
+            f"{PKG}__web__auth.py",
+            f"{PKG}__web__webhooks.py",
+            f"{PKG}__web__webhook_router.py",
+            f"{PKG}__utils.py",
+            "Dockerfile",
+        ],
+    )
+    def test_safety_review_runs_on_opus_for_each_opus_path(self, repo, tmp_path, capsys, path):
+        base, head = commit_files(repo, **{path: "X = 1\n"})
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "safety-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
+        )
+
+        assert ai_review.prompt(args) == 0
+
+        assert "model=opus" in capsys.readouterr().out.splitlines()
+
+    @pytest.mark.parametrize(
+        "path", [f"{PKG}__servers__x.py", f"{PKG}__markers__publishers__x.py", f"{PKG}__web__routes__api_jobs.py"]
+    )
+    def test_safety_review_stays_on_its_frontmatter_model_for_servers_routes_and_publishers(
+        self, repo, tmp_path, capsys, path
+    ):
+        base, head = commit_files(repo, **{path: "X = 1\n"})
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "safety-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
+        )
+
+        assert ai_review.prompt(args) == 0
+
+        assert "model=sonnet" in capsys.readouterr().out.splitlines()
+
+    def test_other_reviewers_never_switch_to_opus(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{f"{PKG}__output__x.py": "X = 1\n"})
+        out = tmp_path / "out"
+        args = ai_review.parser().parse_args(
+            ["prompt", "--agent", "code-review", "--base", base, "--head", head, "--pr", "1", "--out", str(out)]
+        )
+
+        assert ai_review.prompt(args) == 0
+
+        assert "model=sonnet" in capsys.readouterr().out.splitlines()
+
+
+class TestDependabot:
+    """Dependabot pull requests are reviewed like any same-repo pull request; its gate-file bumps need the override."""
+
+    def test_dependabot_bump_of_dependency_files_selects_review_not_blocked(self, repo, tmp_path, capsys):
+        base, head = commit_files(repo, **{"pyproject.toml": "a = 1\n", "requirements.txt": "x==2\n"})
+
+        result = select(capsys, base, head, event_file(tmp_path, sender="dependabot[bot]"))
+
+        assert result["mode"] == "review"
+        assert result["reviewers"] == ["code-review"]
+        assert result["gate_files"] == []
+
+    def test_dependabot_bump_of_a_workflow_or_issue_bot_lockfile_is_a_gate_file(self, repo, tmp_path, capsys):
+        base, head = commit_files(
+            repo, **{".github__workflows__ci.yml": "a: 1\n", ".github__issue-bot__package-lock.json": "{}\n"}
+        )
+
+        result = select(capsys, base, head, event_file(tmp_path, sender="dependabot[bot]"))
+
+        assert result["gate_files"] == [".github/issue-bot/package-lock.json", ".github/workflows/ci.yml"]

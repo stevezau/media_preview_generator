@@ -224,15 +224,48 @@ def test_deliver_and_review_runs_cannot_edit_commit_or_run_tests(body, tmp_path)
     [
         "@claude go",
         "@claude go, answers: 1 yes",
-        "@claude deliverables are wrong here",
-        "@claude fix the review comments",
-        "@claude reviewer is wrong",
-        "@claude deliverable",
         "@claude, please go",
+        "@Claude GO",
+        "@claude go.",
+        "@claude go!",
+        "Thanks. @claude go",
+        "@claude go\r\nanswers below",
     ],
 )
-def test_go_and_other_requests_may_edit(body, tmp_path):
+def test_only_go_may_edit(body, tmp_path):
     assert not READ_ONLY & _denied_tools(body, tmp_path)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "@claude fix the typo",
+        "@claude hello",
+        "@claude deliverables are wrong here",
+        "@claude reviewer is wrong",
+        "@claude gone",
+        "@claude go-ahead",
+        "@claude",
+        "@claude go review",
+        "@claude deliver go",
+        "@claude go please review",
+        "@claude go\n@claude review",
+        "@claude go to the review step",
+        "@claude go through the logs",
+        "@claude-go",
+        "@claude\ngo",
+        "(@claude go)",
+        "@claude what next? Later I'll say @claude go",
+        '@claude deliver. I will reply "@claude go" later',
+    ],
+)
+def test_every_other_owner_request_is_read_only(body, tmp_path):
+    assert READ_ONLY <= _denied_tools(body, tmp_path)
+
+
+@pytest.mark.parametrize("body", ["@claude fix the typo", "@claude"])
+def test_a_read_only_run_that_is_not_deliver_or_review_says_how_to_build(body, tmp_path):
+    assert "`@claude go`" in _mode_outputs(body, tmp_path)["note"]
 
 
 def test_a_read_only_run_can_still_read_history(tmp_path):
@@ -605,6 +638,18 @@ def test_the_comment_job_runs_for_comments_and_for_the_authors_own_edits_only():
     assert not _gate_is_exact({"if": job["if"] + " || true"}, COMMENT_GATE)
     assert not _gate_is_exact(
         {"if": job["if"].replace("github.event.sender.login == github.event.issue.user.login", "true")}, COMMENT_GATE
+    )
+
+
+def test_the_comment_job_is_skipped_for_dependabot_and_forks():
+    condition = " ".join(_load("ai-review.yml")["jobs"]["comment"]["if"].split())
+
+    # The whole condition, so a stray `||` or a flipped comparison fails: a Dependabot or fork run has a
+    # read-only token and the comment job would fail on it.
+    assert condition == (
+        "!cancelled() && github.event.pull_request.draft == false"
+        " && github.event.pull_request.head.repo.full_name == github.repository"
+        " && github.event.pull_request.user.login != 'dependabot[bot]'"
     )
 
 
