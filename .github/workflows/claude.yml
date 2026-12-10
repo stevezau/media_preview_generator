@@ -151,6 +151,18 @@ jobs:
           fi
           [ -z "$note" ] || echo "note=$note" >> "$GITHUB_OUTPUT"
           echo "deny=$deny" >> "$GITHUB_OUTPUT"
+      # The action reads the head again minutes later; a fork whose head moved since the file check is refused.
+      - name: Fork head unchanged since the file check
+        if: steps.fork.outputs.fork == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          SHA: ${{ steps.fork.outputs.sha }}
+        run: |
+          set -euo pipefail
+          now=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha)
+          [ "$now" = "$SHA" ] || { echo "::error::the fork pushed $now after the check of $SHA: comment again"; exit 1; }
       - uses: anthropics/claude-code-action@79726e053e92242dd7646f03bbe761ca2a2a6aa6 # v1.0.293
         env:
           # The stop gate runs pytest outside the sandbox; on a fork's checkout that would load the fork's conftest.

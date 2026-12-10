@@ -376,8 +376,8 @@ def _run_fork_step(
 
 def test_a_long_file_list_cannot_hide_an_instruction_file_behind_a_pipe(tmp_path):
     # Under pipefail `printf | grep -q` fails open: printf dies of SIGPIPE once grep stops at the first match.
-    files = "\n".join(["0/CLAUDE.md"] + [f"src/{i:04d}/" + "x" * 210 + ".py" for i in range(400)])
-    assert len(files) > 64 * 1024
+    files = "\n".join(["0/CLAUDE.md"] + [f"src/{i:04d}/" + "x" * 190 + ".py" for i in range(5000)])
+    assert len(files) > 1_000_000
 
     _run_fork_step("someone/repo", "issue_comment", "@claude review", files, 1, False, tmp_path)
 
@@ -402,6 +402,57 @@ def test_a_fork_step_that_cannot_read_the_head_commit_refuses(sha, tmp_path):
 
 def test_an_instruction_file_in_a_non_ascii_folder_is_refused(tmp_path):
     _run_fork_step("someone/repo", "issue_comment", "@claude review", "docs/\u00e9/CLAUDE.md", 1, False, tmp_path)
+
+
+@pytest.mark.parametrize("step_id", ["fork", "mode"])
+def test_no_check_on_untrusted_text_pipes_into_grep_q(step_id):
+    # Under pipefail `printf | grep -q` fails open on a long input, and a comment can be 64 KB. Use a here-string.
+    # Comments may name the pattern, so only the code lines count.
+    (step,) = [s for s in _load("claude.yml")["jobs"]["claude"]["steps"] if s.get("id") == step_id]
+    code = "\n".join(line for line in step["run"].splitlines() if not line.lstrip().startswith("#"))
+
+    assert not re.search(r"\|\s*grep\s+-[a-zA-Z]*q", code)
+
+
+def _head_check_step() -> dict:
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    (step,) = [s for s in steps if s.get("name") == "Fork head unchanged since the file check"]
+    return step
+
+
+def test_the_head_is_checked_again_right_before_the_action_runs():
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    step = _head_check_step()
+    index = steps.index(step)
+
+    assert steps[index + 1]["uses"].startswith("anthropics/claude-code-action@")
+    assert step["if"] == "steps.fork.outputs.fork == 'true'"
+    assert step["env"]["SHA"] == "${{ steps.fork.outputs.sha }}"
+    assert "${{" not in step["run"], "pass values through env, not into the script"
+
+
+@pytest.mark.parametrize(("now", "exit_code"), [(GOOD_SHA, 0), ("f" * 40, 1)])
+def test_a_fork_that_pushed_after_the_file_check_is_refused(now, exit_code, tmp_path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    gh = fake_bin / "gh"
+    gh.write_text('#!/bin/sh\ncase "$*" in\n  *.head.sha*) echo "$FAKE_NOW" ;;\n  *) exit 2 ;;\nesac\n')
+    gh.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", "-c", _head_check_step()["run"]],
+        env={
+            **os.environ,
+            "PATH": f"{fake_bin}:{os.environ['PATH']}",
+            "FAKE_NOW": now,
+            "REPO": "owner/repo",
+            "NUMBER": "7",
+            "SHA": GOOD_SHA,
+        },
+        capture_output=True,
+    )
+
+    assert result.returncode == exit_code, result.stderr
 
 
 def test_the_fork_step_reads_names_from_the_files_api():
