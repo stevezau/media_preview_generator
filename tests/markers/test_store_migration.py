@@ -166,3 +166,19 @@ def test_a_database_from_before_use_ours_only_gains_its_table(tmp_path):
         assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
     finally:
         store.close()
+
+
+def test_shares_table_added_without_schema_bump(tmp_path):
+    path = str(tmp_path / "markers.db")
+    _schema_4_database_without_original_title(path)
+    raw = sqlite3.connect(path)
+    raw.execute("DROP TABLE IF EXISTS theintrodb_shares")
+    raw.commit()
+    raw.close()
+
+    store = MarkerStore(path)
+    try:
+        assert store.share_rows(1) == {}
+        assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
+    finally:
+        store.close()

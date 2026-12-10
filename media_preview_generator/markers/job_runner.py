@@ -48,6 +48,7 @@ from ..web.routes.job_runner import (
     _retry_job_label,
 )
 from ..web.settings_manager import get_settings_manager
+from . import share
 from .audio.fingerprint import start_fingerprint_sweep
 from .audio.season import SeasonReadAhead
 from .credits import decode_check
@@ -947,6 +948,32 @@ def _log_summary(jm, job_id: str, outcome: dict[str, int], ctx: PipelineContext)
         logger.warning("Couldn't write the summary of Intro & Credits job {}: {}", job_id, type(exc).__name__)
 
 
+def _share_step(jm, job_id: str, ctx: PipelineContext, cancel_check: Callable[[], bool]) -> list[str]:
+    """Send what is due to TheIntroDB before the job finishes.
+
+    Args:
+        jm: The job manager.
+        job_id: The job.
+        ctx: The job's pipeline context.
+        cancel_check: True once the job is cancelled.
+
+    Returns:
+        Warnings for the job's completion; none for a cancelled job, and a failing step never fails the job.
+    """
+    if cancel_check():
+        return []
+    try:
+        return share.send_ready(
+            store=ctx.store,
+            settings=ctx.settings,
+            cancel_check=cancel_check,
+            pause_check=lambda: jm.is_pause_requested(job_id) or get_settings_manager().processing_paused,
+        )
+    except Exception as exc:
+        logger.warning("Sharing with TheIntroDB failed: {}", type(exc).__name__)
+        return []
+
+
 def finish_job(
     jm,
     job_id: str,
@@ -1640,7 +1667,7 @@ def _run_job(
         jm.set_marker_sources(job_id, ctx.decided_by.snapshot())
     if not items:
         jm.set_job_outcome(job_id, carried)
-        finish_job(jm, job_id, carried, warnings, ctx)
+        finish_job(jm, job_id, carried, [*warnings, *_share_step(jm, job_id, ctx, cancel_check)], ctx)
         if chain_head:
             # A retry revived after a restart that had settled all its files: nothing is left to wait.
             _recount_chain_head(jm, chain_head, ctx.store)
@@ -1745,7 +1772,7 @@ def _run_job(
         jm,
         job_id,
         outcome,
-        [*warnings, *unchecked_warnings, *budget_exhausted_warnings(ctx)],
+        [*warnings, *unchecked_warnings, *budget_exhausted_warnings(ctx), *_share_step(jm, job_id, ctx, cancel_check)],
         ctx,
         retried=bool(retried),
     )

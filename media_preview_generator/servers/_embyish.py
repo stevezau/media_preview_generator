@@ -916,6 +916,8 @@ class EmbyApiClient(MediaServer):
         if kind == "episode":
             out["season"] = item.get("ParentIndexNumber")
             out["episode"] = item.get("IndexNumber")
+            if item.get("Name"):
+                out["episode_title"] = item.get("Name")
             series_id = item.get("SeriesId")
             if not series_id:
                 return out

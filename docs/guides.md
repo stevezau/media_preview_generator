@@ -1098,8 +1098,7 @@ that runs out of time is tried again the next day. Raise a window only if credit
 earlier than it reaches. A longer window takes longer to decode for every file. Credits never start before the middle of the file. Changing
 a window reads files again on the new window (files on Automatic are not read again). Locked markers are unaffected.
 
-**TheIntroDB.** This app uses TheIntroDB without the site's written permission, and its terms restrict server-side use. It's
-off by default, and pasting your own free key is optional. The key is masked (`****`) everywhere it's shown or returned by the
+**TheIntroDB.** It's off by default, and pasting your own free key is optional. The key is masked (`****`) everywhere it's shown or returned by the
 API, and never logged. The usage line in Settings reads "N of today's lookups used · limit set by TheIntroDB". A key raises
 the daily limit. When the limit runs out it reads "Daily limit reached: lookups resume at 00:00 UTC". Files checked without
 TheIntroDB are tried again by the next Intro & Credits job that includes them after the limit resets. To choose when that
@@ -1107,6 +1106,17 @@ happens, create a schedule with **Intro & Credits** ticked under **Automation �
 expression and libraries. A show TheIntroDB has no entry for (talk shows, for example) is left alone for 7 days after 3 of its
 episodes come back empty. After the 7 days the show is asked again, and 3 more empty episodes pause it again. The log says so
 once per pause: "TheIntroDB has no entry for 3 or more episodes of \<show\> …". **Re-detect** in the Inspector always asks.
+
+**Sharing with TheIntroDB.** To send the times this app finds back to TheIntroDB, add your own TheIntroDB key under **Settings → Intro & Credits**, then turn on **Share times this app finds**. The switch stays off until a key is saved. This app sends intro, credits, recap and preview times under your account, and only where TheIntroDB has none. Each request carries the title's id, the episode number and the times. It never carries file paths, file names or server names.
+
+Under **What to send**, pick one:
+
+- **Times from chapters in the file, and times you set.** A time found from a chapter waits 24 hours before it is sent, so you can fix it in the Inspector first. A time you set yourself in the Inspector is sent at once.
+- **Only times you set in the Inspector.**
+
+This app never sends times that came from TheIntroDB, IntroDB.app, SkipDB, a server's own markers, or credit text and season audio alone. It also skips times you set that match another source's times, a file with more than one section of a type, and a section outside what TheIntroDB takes: 5 seconds to 5 minutes for an intro, 20 minutes for a recap, 30 minutes for credits or a preview. For an episode, TheIntroDB's title for the episode must match your server's, or nothing is sent.
+
+Sending happens at the end of each Intro & Credits job. Turning sharing on also covers files checked earlier, on the next job. The Inspector shows what happened to each type of a file, and the usage line under TheIntroDB in Settings reads "N sent today · N waiting · N already on TheIntroDB". A file that was already there or didn't match is looked at again after about six months. When TheIntroDB's daily limit is reached, the rest are sent after 00:00 UTC.
 
 A database that had no entry for a file is asked again once that answer is 14 to 28 days old, by the next job that includes
 the file. For regular re-checks, create a schedule with **Intro & Credits** ticked and set its cron expression (for example
@@ -1532,6 +1542,7 @@ A file's row for one server (the job's Files panel, the Inspector) can also say:
 | **Failed**: "Plex's database was busy (held by another program) for N s; this job tries again in a few minutes" | The job's retry writes it. The log says "N file(s) not written to Plex's busy database yet; retry 1 of 5 in 60s". A file still refused after the last retry stays **Failed**, and Check servers tries it again the next day. |
 | Job **Failed**: "All N file(s) weren't found on disk" | None of the job's files is on disk where the app looks. Check the server's path mappings and that the disk is mounted. |
 | **Not Found**: "File not found on disk" | The file is gone from its library (a series removed by Sonarr, or an upgrade that renamed the file). Its markers, including ones you locked or edited, are kept. A file is not marked missing while its library's folder is missing, empty or not answering (an unmounted or stalled disk), or while a symlink is still at the path. If it comes back, the next job that sees it takes the mark off. A file moved to another folder (same size and modified time) keeps everything at its new path. |
+| Job warning: "Couldn't share with TheIntroDB: it refused your key." | TheIntroDB turned down the key, or the account is locked. Check the key under **Settings → Intro & Credits**, then run an Intro & Credits job. Times waiting to be sent stay queued. |
 | Job warning: "TheIntroDB's daily lookup limit was reached: N files were checked without it…", or a file reason ending "…; TheIntroDB not checked (daily limit reached)" | The daily limit ran out partway through the job. After 00:00 UTC, run an Intro & Credits job or create a schedule. Add your own TheIntroDB API key for a higher limit. |
 | Evidence detail: "Couldn't read this server's plugins, so its markers aren't used" | A Jellyfin or Emby server's plugin list couldn't be read. Its markers are read again on a later job. |
 | Evidence detail: "Markers on this server look imported from …; not a second opinion for that database" | That server's markers came from a plugin that imports a skip database, so they don't confirm that database's own answer. Expected. |

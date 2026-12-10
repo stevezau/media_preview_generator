@@ -442,14 +442,85 @@ class TestIntroCreditsSettings:
         benchmark = re.compile(r"\d+ (of|right|wrong|missed)|verified set|tested alone|sampled", re.IGNORECASE)
         assert not [tip for tip in tips.values() if benchmark.search(tip)]
 
-    def test_theintrodb_detail_keeps_the_key_and_permission_notes(self, authed_page: Page, app_url: str) -> None:
+    def test_theintrodb_detail_keeps_the_key_note_and_makes_no_permission_claim(
+        self, authed_page: Page, app_url: str
+    ) -> None:
         _open_settings(authed_page, app_url, _default_markers())
         authed_page.locator("#markersSourceList .markers-source[data-id='theintrodb'] .info-icon").click()
         expect(authed_page.locator("#globalInfoModal")).to_be_visible(timeout=5000)
         body = authed_page.locator("#globalInfoBody")
         expect(body).to_contain_text("500 lookups a day")
-        expect(body).to_contain_text("without the site's written permission")
+        expect(body).not_to_contain_text("written permission")
         expect(body).to_contain_text("IntroDB.app and TheIntroDB count as one source")
+
+    def test_sharing_is_off_and_disabled_without_a_key(self, authed_page: Page, app_url: str) -> None:
+        _open_settings(authed_page, app_url, _default_markers())
+        expect(authed_page.locator("#markersShare")).to_be_disabled()
+        expect(authed_page.locator("#markersShare")).not_to_be_checked()
+        expect(authed_page.locator("#markersShareModeSure")).to_be_disabled()
+        expect(authed_page.locator("#markersShareModeMine")).to_be_disabled()
+        expect(authed_page.locator("#markersShareNeedsKey")).to_have_text(
+            "Add your own free TheIntroDB key above to share."
+        )
+
+    def test_typing_a_key_enables_sharing(self, authed_page: Page, app_url: str) -> None:
+        _open_settings(authed_page, app_url, _default_markers())
+        authed_page.locator(".markers-key-toggle").click()
+        authed_page.locator("#markersTheIntroDbKey").fill("my-new-key-123")
+        expect(authed_page.locator("#markersShare")).to_be_enabled()
+        expect(authed_page.locator("#markersShareNeedsKey")).to_be_hidden()
+
+    def test_sharing_and_its_mode_are_saved_with_a_key(self, authed_page: Page, app_url: str) -> None:
+        markers = _default_markers()
+        markers["sources"][1] = {"id": "theintrodb", "enabled": True, "api_key": "****"}
+        captured = _open_settings(authed_page, app_url, markers)
+        expect(authed_page.locator("#markersShare")).to_be_enabled(timeout=5000)
+        expect(authed_page.get_by_label("Share times this app finds")).not_to_be_checked()
+        expect(authed_page.get_by_role("group", name="What to send")).to_be_visible()
+
+        authed_page.locator("label[for='markersShare']").click()
+        sent = _wait_for_post(
+            authed_page, captured, lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["share"] is True
+        )
+        theintrodb = next(s for s in sent["sources"] if s["id"] == "theintrodb")
+        assert theintrodb["share_mode"] == "sure"
+
+        authed_page.locator("label[for='markersShareModeMine']").click()
+        sent = _wait_for_post(
+            authed_page,
+            captured,
+            lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["share_mode"] == "mine",
+        )
+        assert next(s for s in sent["sources"] if s["id"] == "theintrodb")["share"] is True
+
+        authed_page.locator("label[for='markersShare']").click()
+        sent = _wait_for_post(
+            authed_page, captured, lambda m: next(s for s in m["sources"] if s["id"] == "theintrodb")["share"] is False
+        )
+        assert next(s for s in sent["sources"] if s["id"] == "theintrodb")["share_mode"] == "mine"
+
+    def test_stored_sharing_choices_are_shown(self, authed_page: Page, app_url: str) -> None:
+        markers = _default_markers()
+        markers["sources"][1] = {
+            "id": "theintrodb",
+            "enabled": True,
+            "api_key": "****",
+            "share": True,
+            "share_mode": "mine",
+        }
+        _open_settings(authed_page, app_url, markers)
+        expect(authed_page.locator("#markersShare")).to_be_checked(timeout=5000)
+        expect(authed_page.locator("#markersShareModeMine")).to_be_checked()
+
+    def test_sharing_counts_line_shows_the_usage_answer(self, authed_page: Page, app_url: str) -> None:
+        usage = {
+            "theintrodb": {"day": "2026-09-14", "used": 83, "limit": 500, "has_key": True},
+            "sharing": {"sent_today": 3, "waiting": 5, "already_there": 2},
+        }
+        _open_settings(authed_page, app_url, _default_markers(), usage=usage)
+        expect(authed_page.locator("#markersShareCounts")).to_have_text(
+            "3 sent today · 5 waiting · 2 already on TheIntroDB", timeout=5000
+        )
 
     def test_how_it_decides_shows_four_steps(self, authed_page: Page, app_url: str) -> None:
         from media_preview_generator.markers.decide import CREDITS_START_TOLERANCE_MS, INTRO_END_TOLERANCE_MS

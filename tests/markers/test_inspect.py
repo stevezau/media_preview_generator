@@ -13,7 +13,7 @@ import pytest
 
 from media_preview_generator.markers import inspect
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.publishers.jellyfin import MARKERS_FEATURE
 from media_preview_generator.markers.publishers.plex_db import SAME_HOST_PATH_ADVICE
@@ -3056,3 +3056,41 @@ class TestOwnMarkerTargets:
         registry = _keeping_plex()
         registry.get("plex").get_markers.return_value = []
         assert inspect.own_marker_targets(PATH, registry=registry, store=store) == []
+
+
+class TestSharingField:
+    @staticmethod
+    def _settings(share_on, mode="sure"):
+        from media_preview_generator.markers import settings as ms
+
+        source = {"id": "theintrodb", "enabled": True, "api_key": "k", "share": share_on, "share_mode": mode}
+        return ms.load_global({"sources": [source]})
+
+    def test_none_when_sharing_is_off(self, store, monkeypatch):
+        monkeypatch.setattr(inspect, "get_global_settings", lambda: self._settings(False))
+        _known_file(store)
+        assert inspect.item_payload(PATH, registry=_registry(), store=store)["sharing"] is None
+
+    def test_none_for_an_unknown_file(self, store, monkeypatch):
+        monkeypatch.setattr(inspect, "get_global_settings", lambda: self._settings(True))
+        assert inspect.item_payload(PATH, registry=_registry(), store=store)["sharing"] is None
+
+    def test_a_status_per_type(self, store, monkeypatch):
+        monkeypatch.setattr(inspect, "get_global_settings", lambda: self._settings(True))
+        rec = _known_file(store)
+        store.queue_share(
+            rec.id,
+            T.CREDITS,
+            ids=MediaIds("episode", tmdb="1", season=1, episode=1),
+            episode_title="Pilot",
+            log_title="Show S01E01",
+            start_ms=CREDITS.start_ms,
+            end_ms=None,
+            duration_ms=DURATION,
+            locked=False,
+            ready_at="2026-09-15T00:00:00+00:00",
+        )
+        sharing = inspect.item_payload(PATH, registry=_registry(), store=store)["sharing"]
+        assert sharing["intro"] == {"status": "from_source", "at": None, "detail": "TheIntroDB"}
+        assert sharing["credits"] == {"status": "waiting", "at": "2026-09-15T00:00:00+00:00", "detail": ""}
+        assert "recap" not in sharing

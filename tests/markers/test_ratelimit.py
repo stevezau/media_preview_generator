@@ -893,6 +893,15 @@ class TestRegistry:
         assert get_limiter("introdb").min_interval_s == 0.5
         assert get_limiter("skipdb").min_interval_s == 0.5
 
+    def test_share_limiters_are_separate_and_spaced(self):
+        submit, map_, lookup = (
+            get_limiter("theintrodb_submit"),
+            get_limiter("theintrodb_map"),
+            get_limiter("theintrodb"),
+        )
+        assert len({id(submit), id(map_), id(lookup)}) == 3
+        assert submit.min_interval_s == map_.min_interval_s == 0.51
+
     def test_reset_limiters_forgets_instances(self):
         first = get_limiter("skipdb")
         reset_limiters()

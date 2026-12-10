@@ -261,10 +261,45 @@ def test_source_usage(client, limiters, loguru_caplog, stored_key, has_key):
             "low_priority_exhausted": False,
             "resets_at": RESET_TIME_LABEL,
         },
+        "sharing": {"sent_today": 0, "waiting": 0, "already_there": 0},
     }
     assert SECRET_MASK not in resp.get_data(as_text=True)
     assert sorted(limiters) == ["introdb", "skipdb", "theintrodb"]
     assert TIDB_KEY not in loguru_caplog.text
+
+
+def test_source_usage_has_sharing_counts(client, monkeypatch):
+    from datetime import UTC, datetime
+
+    from media_preview_generator.markers import store as store_mod
+    from media_preview_generator.markers.models import FileIdentity, MarkerType, MediaIds
+    from media_preview_generator.markers.sources import ratelimit
+    from media_preview_generator.markers.store import get_marker_store
+
+    today = datetime.now(UTC).strftime("%Y-%m-%d")
+    usage = {"day": today, "used": 0, "limit": None, "remaining": None, "blocked_until_s": 0.0}
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda source_id: _Limiter(usage))
+    store = get_marker_store()
+    rec = store.upsert_file(FileIdentity("/m/a.mkv", 1, 1), duration_ms=1_000_000, season_key=None, is_movie=True)
+    for mtype in (MarkerType.INTRO, MarkerType.CREDITS, MarkerType.RECAP):
+        store.queue_share(
+            rec.id,
+            mtype,
+            ids=MediaIds("movie", tmdb="1"),
+            episode_title=None,
+            log_title="A",
+            start_ms=0,
+            end_ms=30_000,
+            duration_ms=1_000_000,
+            locked=False,
+            ready_at="2026-01-01T00:00:00+00:00",
+        )
+    store.record_share_result(rec.id, MarkerType.INTRO, store_mod.SHARE_SENT)
+    store.record_share_result(rec.id, MarkerType.CREDITS, store_mod.SHARE_ALREADY_THERE)
+
+    body = client.get("/api/markers/sources/usage", headers=_api_headers()).get_json()
+
+    assert body["sharing"] == {"sent_today": 1, "waiting": 1, "already_there": 1}
 
 
 def test_source_usage_shows_low_priority_exhausted_from_the_merged_remaining(client, monkeypatch):

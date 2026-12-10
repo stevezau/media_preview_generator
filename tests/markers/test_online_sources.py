@@ -8,7 +8,7 @@ from media_preview_generator.markers.sources import online
 from media_preview_generator.markers.sources.introdb import IntroDbClient
 from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter
 from media_preview_generator.markers.sources.skipdb import SkipDbClient
-from media_preview_generator.markers.sources.theintrodb import TheIntroDbClient
+from media_preview_generator.markers.sources.theintrodb import API_ROOT, BASE_URL, TheIntroDbClient, id_param
 
 T = MarkerType
 RM_S01E01 = MediaIds("episode", tmdb="60625", imdb="tt2861424", tvdb="275274", season=1, episode=1)
@@ -885,3 +885,31 @@ class TestIsBudgetExhausted:
     )
     def test_false_for_every_other_unavailable_detail(self, detail):
         assert online.is_budget_exhausted(detail) is False
+
+
+class TestShareLookupSupport:
+    def test_lookup_sends_details_true_only_when_asked(self):
+        session = MagicMock()
+        session.get.return_value = _resp(200, TIDB_EP)
+        client = TheIntroDbClient("k", limiter=_limiter(), session=session)
+        client.lookup(RM_S01E01, duration_ms=1_000_000, priority=3)
+        assert "details" not in session.get.call_args.kwargs["params"]
+        client.lookup(RM_S01E01, duration_ms=1_000_000, priority=3, details=True)
+        assert session.get.call_args.kwargs["params"]["details"] == "true"
+
+    def test_api_root_and_media_url(self):
+        assert API_ROOT == "https://api.theintrodb.org/v4"
+        assert BASE_URL == f"{API_ROOT}/media"
+
+    @pytest.mark.parametrize(
+        ("ids", "expected"),
+        [
+            (TOY_STORY, ("tmdb_id", "862")),
+            (MediaIds("movie", imdb="tt0114709"), ("imdb_id", "tt0114709")),
+            (MediaIds("movie", tvdb="123"), None),
+            (MediaIds("episode", tvdb="275274", season=1, episode=1), ("tvdb_id", "275274")),
+            (MediaIds("episode", season=1, episode=1), None),
+        ],
+    )
+    def test_id_param_matrix(self, ids, expected):
+        assert id_param(ids) == expected

@@ -3423,11 +3423,60 @@
         return row;
     }
 
+    const SHARE_MAX = { intro: '5 min', recap: '20 min', credits: '30 min', preview: '30 min' };
+
+    function shareText(type, share) {
+        const word = TYPE_WORDS[type] || type;
+        const article = word === 'intro' ? 'an' : 'a';
+        const detail = share.detail || '';
+        switch (share.status) {
+            case 'waiting': {
+                if (detail === 'stopped_today') return 'TheIntroDB: daily limit reached, sends tomorrow';
+                const at = new Date(share.at);
+                if (!Number.isNaN(at.getTime()) && at.getTime() > Date.now()) {
+                    return `TheIntroDB: sends ${when(share.at)}, so you can check it first.`;
+                }
+                return 'TheIntroDB: sends with the next Intro & Credits job.';
+            }
+            case 'sent': return `Sent to TheIntroDB ${when(share.at)}`.trim();
+            case 'already_there': return `Not sent: TheIntroDB already has ${article} ${word} for this ${fileWord()}`;
+            case 'from_source':
+            case 'copied': return `Not sent: these times came from ${detail || 'another source'}`;
+            case 'not_sure': return 'Not sent: no chapter in the file marks it. Set the times yourself to send them.';
+            case 'mine_only': return 'Not sent: you chose to send only times you set.';
+            case 'episode_mismatch': return "Not sent: TheIntroDB's episode title doesn't match your server's";
+            case 'refused': return `Not sent: TheIntroDB turned it down (${detail || 'no reason given'})`;
+            case 'out_of_range': return `Not sent: TheIntroDB takes ${article} ${word} of 5 s to ${SHARE_MAX[type] || '30 min'}.`;
+            case 'several_spans': return 'Not sent: TheIntroDB takes one section of each type.';
+            default: return '';
+        }
+    }
+
+    function shareLines() {
+        const sharing = state.item && state.item.sharing;
+        if (!sharing) return null;
+        const box = el('div', 'insp-share');
+        box.id = 'inspSharing';
+        Object.keys(TYPE_WORDS).forEach(function (type) {
+            const share = sharing[type];
+            const text = share ? shareText(type, share) : '';
+            if (!text) return;
+            const line = el('div', 'insp-small insp-share-line');
+            line.append(el('span', 'insp-share-type', `${capitalise(TYPE_WORDS[type])} · `), el('span', 'insp-share-text', text));
+            line.dataset.type = type;
+            line.dataset.status = share.status;
+            box.appendChild(line);
+        });
+        return box.children.length ? box : null;
+    }
+
     function evidenceCard() {
         const card = el('div', 'insp-card');
         card.id = 'inspEvidence';
         card.appendChild(cardTitle('insp-card-heading', 'How it was decided', 'search-heart'));
         if (lockedTypes().length) card.appendChild(lockedRow());
+        const shares = shareLines();
+        if (shares) card.appendChild(shares);
         const rows = (state.item && state.item.evidence) || [];
         if (!rows.length) {
             card.appendChild(el('div', 'insp-small insp-empty-note', 'No source answered for this file.'));

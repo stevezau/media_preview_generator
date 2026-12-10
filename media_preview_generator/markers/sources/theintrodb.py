@@ -20,7 +20,8 @@ from ..models import Candidate, MarkerType, MediaIds, Source
 from .online import LookupResult, confidence_value, http_session, ms_value, paced_get_json, result_from, valid_imdb
 from .ratelimit import SourceLimiter, get_limiter
 
-BASE_URL = "https://api.theintrodb.org/v4/media"
+API_ROOT = "https://api.theintrodb.org/v4"
+BASE_URL = f"{API_ROOT}/media"
 _LABEL = "TheIntroDB"
 # Bump when parsing changes what a stored answer would hold, so files are asked again.
 PARSER_VERSION = 1
@@ -108,6 +109,7 @@ class TheIntroDbClient:
         duration_ms: int | None,
         priority: int,
         cancel_check: Callable[[], bool] | None = None,
+        details: bool = False,
     ) -> LookupResult:
         """Query TheIntroDB for one movie or episode.
 
@@ -116,6 +118,7 @@ class TheIntroDbClient:
             duration_ms: Duration of this file; required.
             priority: Job priority for the limiter.
             cancel_check: Polled while waiting for a request slot.
+            details: Ask for the full segment records (``details=true``).
 
         Returns:
             The lookup outcome; ``not_applicable`` without a usable id, season/episode or duration.
@@ -127,6 +130,8 @@ class TheIntroDbClient:
             refused = LookupResult("unavailable", detail=_KEY_INVALID)
             self._warn_key(refused.detail)
             return refused
+        if details:
+            params["details"] = "true"
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         auth_refused = _KEY_REJECTED if self._api_key else _KEY_REQUIRED
         body = paced_get_json(
@@ -171,20 +176,34 @@ def series_key(ids: MediaIds) -> str | None:
     return None
 
 
+def id_param(ids: MediaIds) -> tuple[str, str] | None:
+    """The id TheIntroDB is asked with: tmdb, then tvdb (episodes only), then imdb.
+
+    Args:
+        ids: The movie's or episode's ids.
+
+    Returns:
+        ``(parameter name, value)``, or None when no usable id is known.
+    """
+    if ids.tmdb:
+        return "tmdb_id", ids.tmdb
+    if ids.is_episode and ids.tvdb:  # tvdb ids are a separate id space for movies
+        return "tvdb_id", ids.tvdb
+    if ids.imdb and valid_imdb(ids.imdb):
+        return "imdb_id", ids.imdb
+    return None
+
+
 def _params(ids: MediaIds, duration_ms: int | None) -> dict[str, object] | LookupResult:
     if ids.kind not in _API_TYPES:
         return LookupResult("not_applicable", detail=f"{_LABEL} needs a movie or a TV episode")
     if not duration_ms or duration_ms <= 0:
         return LookupResult("not_applicable", detail=f"{_LABEL} needs the file duration")
     params: dict[str, object] = {}
-    if ids.tmdb:
-        params["tmdb_id"] = ids.tmdb
-    elif ids.is_episode and ids.tvdb:  # tvdb ids are a separate id space for movies
-        params["tvdb_id"] = ids.tvdb
-    elif valid_imdb(ids.imdb):
-        params["imdb_id"] = ids.imdb
-    else:
+    id_pair = id_param(ids)
+    if id_pair is None:
         return LookupResult("not_applicable", detail=f"{_LABEL} needs a tmdb, tvdb or imdb id")
+    params[id_pair[0]] = id_pair[1]
     if ids.is_episode:
         if ids.season is None or ids.episode is None or ids.season < 1 or ids.episode < 1:
             return LookupResult("not_applicable", detail=f"{_LABEL} needs season and episode numbers from 1")
