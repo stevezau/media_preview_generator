@@ -52,6 +52,10 @@ jobs:
       MPG_REQUIRE_REVIEWERS: "1"
       # The box is small and the suite parallelises by default; four workers keep a test run from starving the job.
       PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
+      # Headless, the CLI kills background helper agents still running once a wait limit passes after Claude's own
+      # turn ends, so their work is never committed or reported. With background tasks off, Claude waits for each
+      # helper.
+      CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
     steps:
       # Only these hosts: apt, PyPI, npm (the action runs `bun install --production`), GitHub, and Anthropic (API,
       # CLI download, OIDC token exchange), ported from the audited list for the sibling repo. A new dependency source needs adding here.
@@ -164,6 +168,7 @@ jobs:
           now=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha)
           [ "$now" = "$SHA" ] || { echo "::error::the fork pushed $now after the check of $SHA: comment again"; exit 1; }
       - uses: anthropics/claude-code-action@79726e053e92242dd7646f03bbe761ca2a2a6aa6 # v1.0.293
+        id: claude
         env:
           # The stop gate runs pytest outside the sandbox; on a fork's checkout that would load the fork's conftest.
           MPG_STOP_GATE: ${{ steps.fork.outputs.fork == 'true' && '0' || '1' }}
@@ -180,3 +185,14 @@ jobs:
             --append-system-prompt "You are running in GitHub Actions for the repository owner. To build or fix
             an issue, use the deliver-issue skill and its On GitHub section. To review a pull request, use the
             review-pr skill and its On GitHub section. ${{ steps.mode.outputs.note }}"
+      # The action logs only how many tool calls were refused. List them, so a run that did nothing says why. Each is
+      # one @json line, so a refused command holding newlines can't print a `::add-mask::` or `::error::` command.
+      - name: List refused tool calls
+        if: always() && steps.claude.outputs.execution_file != ''
+        continue-on-error: true
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+        run: |
+          jq -r '.[] | select(.type == "result") | .permission_denials[]?
+            | "\(.tool_name): \(.tool_input.command // .tool_input.file_path // (.tool_input | tostring) | .[0:200] | @json)"' \
+            "$EXECUTION_FILE"

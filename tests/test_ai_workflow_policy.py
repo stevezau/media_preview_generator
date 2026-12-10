@@ -726,3 +726,32 @@ def test_read_only_runs_are_told_to_reply_with_the_plan(tmp_path):
             ["bash", "-c", step["run"]], env={**os.environ, "BODY": body, "GITHUB_OUTPUT": str(out)}, check=True
         )
         assert ("note=This run is read-only" in out.read_text()) is told
+
+
+def test_headless_runs_wait_for_their_helper_agents():
+    assert _load("claude.yml")["jobs"]["claude"]["env"]["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+
+
+def test_refused_tool_calls_are_listed_as_escaped_lines_without_a_workflow_command_gap():
+    steps = _load("claude.yml")["jobs"]["claude"]["steps"]
+    (action,) = [s for s in steps if str(s.get("uses", "")).startswith("anthropics/claude-code-action")]
+    assert action["id"] == "claude"
+    (listing,) = [s for s in steps if s.get("name") == "List refused tool calls"]
+
+    assert steps[-1] is listing
+    assert listing["if"] == "always() && steps.claude.outputs.execution_file != ''"
+    assert listing["continue-on-error"] is True
+    assert listing["env"]["EXECUTION_FILE"] == "${{ steps.claude.outputs.execution_file }}"
+    assert "${{" not in listing["run"]
+    assert "permission_denials" in listing["run"]
+    assert "@json" in listing["run"]
+
+
+def test_an_unrelated_label_queues_behind_a_running_review_instead_of_cancelling_it():
+    workflow = _load("ai-review.yml")
+
+    assert workflow["concurrency"]["cancel-in-progress"] == "${{ github.event.action != 'labeled' }}"
+    assert "labeled" in workflow["on"]["pull_request"]["types"]
+    # A skipped required check reads as passing, so no job may skip itself on a label event.
+    for job in workflow["jobs"].values():
+        assert "labeled" not in str(job.get("if", ""))
