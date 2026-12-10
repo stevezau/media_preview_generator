@@ -232,7 +232,7 @@ finish() {
                     || { rollback_failed=true; echo "Warning: couldn't put the previous release back. Run this again with its --version." >&2; }
             fi
             [[ "$env_created" != true ]] || rm -rf "$env_dir"
-            [[ "$env_moved" != true ]] || mv "$previous_env" "$env_dir" \
+            [[ "$env_moved" != true || ! -e "$previous_env" ]] || mv "$previous_env" "$env_dir" \
                 || { rollback_failed=true; echo "Warning: couldn't move $previous_env back to $env_dir." >&2; }
             if [[ -f "$previous_agent" ]]; then
                 cp -f "$previous_agent" "$agent" || true
@@ -269,8 +269,9 @@ if [[ -f "$marker" ]]; then
     fi
     settle_update_leftovers "$env_dir" "$previous_env" "$marker" \
         || fail "Couldn't put back the last working node after an update that stopped halfway. See $install_dir."
-    rm -f "$previous_agent"
+    # The files and the login item are back now, so a signal from here on starts the restored node.
     [[ ! -f "$agent" ]] || recovery_stopped=true
+    rm -f "$previous_agent"
 else
     settle_update_leftovers "$env_dir" "$previous_env" "$marker"
 fi
@@ -454,8 +455,9 @@ if [[ "$keep_env" == true ]]; then
     app_replaced=true
 else
     if [[ "$env_was_there" == true ]]; then
-        mv "$env_dir" "$previous_env"
+        # Set first: a signal between the two lines still rolls back (finish moves it back only if the copy exists).
         env_moved=true
+        mv "$env_dir" "$previous_env"
     fi
     env_created=true
     "$micromamba" create --no-rc --no-env --offline -y -q -p "$env_dir" -f "$lock" \

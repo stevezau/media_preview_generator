@@ -57,9 +57,9 @@ def test_micromamba_pins_are_plain_assignments_both_scripts_source():
     lines = [line for line in PINS.read_text(encoding="utf-8").splitlines() if line and not line.startswith("#")]
     assert [line.split("=", 1)[0] for line in lines] == ["micromamba_version", "micromamba_url", "micromamba_sha256"]
     assert all(re.fullmatch(r"micromamba_[a-z0-9]+=[^\s$`\"';&|()]+", line) for line in lines), lines
-    for script in (GENERATOR, INSTALLER):
+    for script, source_line in ((GENERATOR, 'source "$here/micromamba.pins"'), (INSTALLER, 'source "$pins"')):
         text = script.read_text(encoding="utf-8")
-        assert 'source "$here/micromamba.pins"' in text or 'source "$pins"' in text
+        assert source_line in text.splitlines()
         assert "eval " not in text
     assert "micromamba_sha256=" not in INSTALLER.read_text(encoding="utf-8")
 

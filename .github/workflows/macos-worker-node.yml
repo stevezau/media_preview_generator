@@ -132,7 +132,7 @@ jobs:
           [[ "$(stat -f '%i %m' "$install_dir/env/bin/python3.12")" == "$python_before" ]] \
             || { echo "::error::the failed update replaced the environment's python"; exit 1; }
           [[ "$(cat "$install_dir/env/.mpg-lock-sha256")" == "$lock_sha_before" ]] || { echo "::error::the lock hash changed"; exit 1; }
-          rollback=("$install_dir"/env.previous "$install_dir"/env/lib/python3.*/site-packages.previous "$install_dir/update-in-progress")
+          rollback=("$install_dir"/env.previous "$install_dir"/env/lib/python3.*/site-packages.previous "$install_dir/update-in-progress" "$install_dir/agent.previous")
           for copy in "${rollback[@]}"; do
             [[ ! -e "$copy" ]] || { echo "::error::the failed update left $copy"; exit 1; }
           done

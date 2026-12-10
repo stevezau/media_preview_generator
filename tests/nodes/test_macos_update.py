@@ -81,7 +81,8 @@ def _position(needle: str, start: int = 0) -> int:
 def test_success_cleanup_runs_after_done_ok_and_finish_also_removes_the_marker():
     done = _position("done_ok=true\n", _position("wait_healthy"))
     finished = function_source(INSTALLER, "finish")
-    assert finished.index('rm -f "$marker" "$previous_agent"') < finished.index("else")
+    done_branch = finished.index('if [[ "$done_ok" == true ]]')
+    assert done_branch < finished.index('rm -f "$marker" "$previous_agent"') < finished.index("recovery_stopped")
     order = [
         _position('rm -rf "$previous_env"', done),
         _position('firewall_remove "$old_real_python"', done),
@@ -102,7 +103,7 @@ def test_marker_is_removed_right_after_done_ok_before_any_rollback_copy_is_delet
 def test_finish_trap_is_set_before_the_recovery_block_stops_the_node():
     trap = _position("trap finish EXIT")
     assert trap < _position('bootout_agent "$label" || fail')
-    assert trap < _position("fail_port_busy")
+    assert trap < _position('fail_port_busy "$port"')
     assert _position("finish() {") < trap
     assert TEXT.count("trap finish EXIT") == 1
 
@@ -321,6 +322,21 @@ false
     assert "unbound" not in result.stderr
     calls = (tmp_path / "calls").read_text().splitlines()
     assert calls == [f"launchctl bootstrap gui/{os.getuid()} {install / 'agent.plist'}"]
+
+
+def test_finish_puts_the_environment_back_only_when_the_copy_exists(tmp_path):
+    install = tmp_path / "install"
+    (install / "env.previous").mkdir(parents=True)
+    (install / "env.previous" / "old.txt").write_text("old")
+    _finish(tmp_path, stopped="true", env_moved="true")
+    assert (install / "env" / "old.txt").read_text() == "old"
+    # A signal between the flag and the mv: no copy, so the live environment stays where it is.
+    other = tmp_path / "other"
+    (other / "install" / "env").mkdir(parents=True)
+    (other / "install" / "env" / "live.txt").write_text("live")
+    result, _ = _finish(other, stopped="true", env_moved="true")
+    assert (other / "install" / "env" / "live.txt").read_text() == "live"
+    assert "couldn't move" not in result.stderr
 
 
 def test_finish_leaves_the_node_alone_when_nothing_stopped_it(tmp_path):
