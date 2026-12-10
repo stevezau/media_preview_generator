@@ -58,7 +58,7 @@ Each agent uses the cheapest model that does its job well.
   `ARCHITECTURE.md`, `.github/copilot-instructions.md`, `.mcp.json`, `.pre-commit-config.yaml` and every agent
   instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`). Paths match without regard to case. Dependabot bumps are reviewed normally; a bump of a gate file needs the override.
 - `no_merge_guard.py` is a tripwire for honest mistakes, not a security boundary. Don't extend it to chase deliberate
-  bypasses; the GitHub rulesets are the boundary.
+  bypasses; the GitHub rulesets are the boundary. Fix a common phrasing it misses or a false positive.
 - CI checks the workflows and tests the rules for any job that runs Claude (`tests/test_ai_workflow_policy.py`).
 
 ## On GitHub
