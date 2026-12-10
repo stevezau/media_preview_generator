@@ -199,6 +199,10 @@ def _extracted_frames(ms_result) -> bool:
     )
 
 
+# How long a completion check waits for a worker thread that signalled it is done but hasn't exited yet.
+DONE_JOIN_S = 0.005
+
+
 class Worker:
     """Represents a worker thread for processing media items."""
 
@@ -368,6 +372,8 @@ class Worker:
         # dispatch loop to wake immediately instead of polling on a timer.
         # Set by WorkerPool when the pool has a _worker_done_event.
         self._done_event: threading.Event | None = None
+        # Set by the task's thread just before it exits (``_signal_done``).
+        self._done_signalled = False
 
     @property
     def node_device(self) -> str:
@@ -561,6 +567,7 @@ class Worker:
 
         self.last_verbose_log_time = 0
 
+        self._done_signalled = False
         self.current_thread = threading.Thread(
             target=self._process_item,
             args=(item, config, registry, progress_callback),
@@ -592,8 +599,7 @@ class Worker:
             finally:
                 # Like the dispatcher's check threads: a later thread reusing this ident mustn't log into this job.
                 unregister_job_thread()
-                if self._done_event is not None:
-                    self._done_event.set()
+                self._signal_done()
             return
 
         from ..processing.multi_server import process_canonical_path
@@ -880,14 +886,20 @@ class Worker:
                 self.failed += 1
                 _persist(ProcessingResult.FAILED, str(exc) or type(exc).__name__)
             finally:
-                # Counters are final by here; the dispatcher reads them once this thread has exited.
-                if self._done_event is not None:
-                    self._done_event.set()
                 # A file a node gave back says nothing about the GPU, as a cancelled one doesn't. One handed to another
                 # GPU counts against this GPU like a CPU fallback (``_hand_off_to_another_gpu`` blamed it).
                 self._record_gpu_file(
                     gpu_decoded=gpu_decoded, cancelled=cancelled or self.last_task_requeue is not None
                 )
+                # Last: counters and the GPU record are final by here, and the dispatcher reads them once this thread
+                # has exited.
+                self._signal_done()
+
+    def _signal_done(self) -> None:
+        """Wake the dispatch loop: this task's thread has nothing left to do but exit (see :meth:`check_completion`)."""
+        self._done_signalled = True
+        if self._done_event is not None:
+            self._done_event.set()
 
     def _give_back(self, exc: NodeUnavailableError | FileNotVisibleError, display_name: str) -> None:
         """Record that this task ends without an outcome: the dispatcher queues the file again or fails it.
@@ -1184,7 +1196,11 @@ class Worker:
         if not self.is_busy:
             return False  # Worker is available, not completing
 
-        if self.current_thread and not self.current_thread.is_alive():
+        thread = self.current_thread
+        if thread and self._done_signalled and thread.is_alive():
+            # It signalled and is on its way out: a short join lets the pass it woke collect it.
+            thread.join(DONE_JOIN_S)
+        if thread and not thread.is_alive():
             # Thread finished, mark as completed
             self.task_ended_at = time.monotonic()  # before is_busy: a poll then never sees idle with the old time
             self.is_busy = False
