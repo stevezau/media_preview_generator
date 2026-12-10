@@ -466,6 +466,113 @@ class TestStopGateReviewers:
 
         assert self.stop(repo, tmp_path, work=work).returncode == 2
 
+    @pytest.fixture
+    def sibling(self, repo: Path, tmp_path: Path) -> Path:
+        path = tmp_path / "sibling"
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "other", str(path)], cwd=repo, check=True)
+        return path
+
+    @needs_ruff
+    def test_ruff_is_not_run_on_the_whole_repo_when_no_python_file_was_edited(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/output/x.py", "X   = 1\n")
+
+        result = self.stop(repo, tmp_path)
+
+        assert result.returncode == 2
+        assert "Reviewers not run" in result.stderr
+        assert "ruff" not in result.stderr
+
+    def test_an_edit_in_another_worktree_is_not_a_change_to_this_branch(self, repo, sibling, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(sibling / "README.md")}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 0
+
+    def test_an_edit_in_a_worktree_nested_in_the_repo_is_not_a_change_to_this_branch(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        nested = repo / ".claude" / "worktrees" / "x"
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "nested", str(nested)], cwd=repo, check=True)
+        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(nested / "README.md")}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 0
+
+    def test_a_file_edit_outside_the_repo_is_not_a_change_to_this_branch(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Write", "input": {"file_path": str(tmp_path / "notes.txt")}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 0
+
+    def test_a_commit_in_another_worktree_is_not_a_change_to_this_branch(self, repo, sibling, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        command = f"git -C {sibling} commit -m x"
+        work = {"type": "tool_use", "name": "Bash", "input": {"command": command}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 0
+
+    def test_a_commit_that_names_no_other_worktree_is_a_change_to_this_branch(self, repo, sibling, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Bash", "input": {"command": "git commit -m x"}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 2
+
+    def test_an_implementer_working_in_another_worktree_is_not_a_change_to_this_branch(self, repo, sibling, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        prompt = f"Work only in the worktree {sibling}. Do not commit."
+        work = {"type": "tool_use", "name": "Agent", "input": {"subagent_type": "implementer", "prompt": prompt}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 0
+
+    def test_an_implementer_dispatch_that_names_no_other_worktree_is_a_change(self, repo, sibling, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Agent", "input": {"subagent_type": "implementer", "prompt": "fix it"}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 2
+
+    def test_an_edit_inside_the_repo_is_still_a_change_when_other_worktrees_exist(self, repo, sibling, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(repo / "README.md")}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 2
+
+    @pytest.fixture
+    def nested(self, repo: Path) -> Path:
+        """A linked worktree inside the repo's own `.claude/worktrees`, with a reviewable change on its branch."""
+        path = repo / ".claude" / "worktrees" / "y"
+        subprocess.run(["git", "worktree", "add", "-q", "-b", "y", str(path)], cwd=repo, check=True)
+        self.commit(path, "media_preview_generator/config/x.py", "X = 1\n")
+        return path
+
+    def test_an_edit_inside_a_worktree_nested_in_another_worktree_is_a_change(self, nested, tmp_path):
+        work = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(nested / "README.md")}}
+
+        assert self.stop(nested, tmp_path, work=work).returncode == 2
+
+    def test_a_commit_in_a_nested_worktree_is_a_change(self, nested, tmp_path):
+        work = {"type": "tool_use", "name": "Bash", "input": {"command": f"git -C {nested} commit -m x"}}
+
+        assert self.stop(nested, tmp_path, work=work).returncode == 2
+
+    def test_a_commit_naming_a_path_that_only_starts_like_another_worktree_is_a_change(self, repo, sibling, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Bash", "input": {"command": f"git -C {sibling}-other commit -m x"}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 2
+
+    def test_a_commit_naming_another_worktree_before_punctuation_is_not_a_change(self, repo, sibling, tmp_path):
+        self.commit(repo, "media_preview_generator/config/x.py", "X = 1\n")
+        work = {"type": "tool_use", "name": "Bash", "input": {"command": f"cd {sibling}; git commit -m x"}}
+
+        assert self.stop(repo, tmp_path, work=work).returncode == 0
+
+    def test_an_edit_inside_the_repo_is_a_change_when_git_cannot_list_worktrees(self, repo, tmp_path, monkeypatch):
+        module = stop_gate_module()
+        monkeypatch.setattr(module, "run", lambda *args, **kwargs: (1, "fatal"))
+        transcript = tmp_path / "t.jsonl"
+        block = {"type": "tool_use", "name": "Edit", "input": {"file_path": str(repo / "README.md")}}
+        transcript.write_text(json.dumps({"message": {"content": [block]}}) + "\n")
+
+        assert module.session_changed_branch(str(transcript), repo.resolve()) is True
+
     def test_a_branch_with_no_diff_is_not_blocked(self, repo, tmp_path):
         assert self.stop(repo, tmp_path).returncode == 0
 
@@ -556,7 +663,12 @@ class TestStopGateReviewers:
         (repo / "media_preview_generator").mkdir()
         (repo / "media_preview_generator" / "new.py").write_text("X = 1\n")
 
-        blocked = self.stop(repo, tmp_path, work={"type": "tool_use", "name": "Write", "input": {}})
+        work = {
+            "type": "tool_use",
+            "name": "Write",
+            "input": {"file_path": str(repo / "media_preview_generator" / "new.py")},
+        }
+        blocked = self.stop(repo, tmp_path, work=work)
 
         assert blocked.returncode == 2
         assert "code-review" in blocked.stderr
@@ -818,6 +930,11 @@ class TestNoMergeGuard:
             "git push --all origin",
             "echo hi && git push origin refs/heads/dev",
             "git push origin x:refs/heads/main",
+            "git push origin HEAD:heads/dev",
+            "git push origin HEAD:heads/main",
+            "git push origin 'refs/heads/*:refs/heads/*'",
+            "git push origin '*:*'",
+            "git push --prune origin feature",
             "git push -o ci.skip origin dev",
             "gh -R o/r pr merge 5",
             "gh pr -R o/r merge 5",
@@ -881,6 +998,10 @@ class TestNoMergeGuard:
             "git push origin HEAD:agent/issue-1",
             "git push origin feature/dev-tools",
             "git push origin --delete feature",
+            "git push origin --delete feature-x",
+            "git push origin HEAD:heads/feature",
+            "git push origin v1:refs/tags/dev",
+            "git push origin v1:tags/dev",
             "git push --tags",
             "git push --tags origin",
             "git -C /tmp/x push origin feature",
