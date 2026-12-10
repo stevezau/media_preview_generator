@@ -6,8 +6,8 @@ name: AI review run
 # nothing on GitHub: the caller owns the required check and the comment.
 #
 # Where the code comes from: the base commit goes in gate/ and every script, prompt and the locked CLI come from there;
-# the head goes in pr/, only to be read. For a fork the head is fetched from this repository's `refs/pull/<n>/head`,
-# never from the fork's URL, and must equal the commit the caller pinned. Everything else (symlink removal, no Bash,
+# the head goes in pr/, only to be read. The head is checked out by the commit SHA the caller pinned (a fork's commit
+# is fetched by SHA from this repository, never from the fork's URL, and never through a mutable ref), then verified. Everything else (symlink removal, no Bash,
 # deny rules, no secret in the install step) is explained in ai-review.yml's header.
 #
 # A reviewer's result is uploaded only as the schema-checked, token-redacted findings (`ai_review.py export`), named
@@ -120,11 +120,11 @@ jobs:
           else
             echo "::warning::CLAUDE_CODE_OAUTH_TOKEN is not available; no review ran, so the check fails."
           fi
-      # A fork's commit is fetched through this repository's pull ref, then compared with the pinned commit below.
+      # The head is checked out by its pinned SHA (a fork's commit is fetched by SHA from this repository), then compared below.
       - if: steps.secret.outputs.present == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.fork && format('refs/pull/{0}/head', inputs.number) || inputs.head_sha }}
+          ref: ${{ inputs.head_sha }}
           path: pr
           fetch-depth: 0
           persist-credentials: false

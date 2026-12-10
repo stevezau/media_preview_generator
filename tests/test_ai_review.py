@@ -1309,15 +1309,12 @@ class TestWorkflow:
             # The gate is checked out twice: from the default branch when gate_ref is empty, else from gate_ref.
             assert paths == (["pr", "gate", "gate"] if job == "review" else ["pr", "gate"])
 
-    def test_the_head_checkout_is_the_pull_ref_for_a_fork_and_the_pinned_commit_otherwise_and_is_verified(self):
+    def test_the_head_checkout_is_the_pinned_commit_by_sha_and_is_verified(self):
         steps = steps_of("review")
         head = next(s for s in steps if checks_out_head(s))
         check = next(s for s in steps if s.get("name") == "The head checkout is the pinned commit")
 
-        assert (
-            head["with"]["ref"]
-            == "${{ inputs.fork && format('refs/pull/{0}/head', inputs.number) || inputs.head_sha }}"
-        )
+        assert head["with"]["ref"] == "${{ inputs.head_sha }}"
         assert steps.index(head) < steps.index(check) < steps.index(step_named("review", "Remove symlinks"))
         assert 'git -C pr rev-parse HEAD)" = "$HEAD"' in check["run"]
         assert check["env"] == {"HEAD": "${{ inputs.head_sha }}"}

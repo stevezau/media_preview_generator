@@ -868,7 +868,7 @@ def test_the_fork_flow_checks_out_only_the_default_branch_and_the_head_comes_thr
             seen.append((job, path))
             assert "github.event" not in ref, f"{job}: {path}"
             if path == "pr":
-                assert ref == "${{ inputs.fork && format('refs/pull/{0}/head', inputs.number) || inputs.head_sha }}"
+                assert ref == "${{ inputs.head_sha }}"
             else:
                 assert path == "gate" and ref in ("", "${{ inputs.gate_ref }}")
     assert ("review", "pr") in seen
