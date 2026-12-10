@@ -126,10 +126,18 @@ lan_address() {
     echo "$_c_address"
 }
 
+# allow_through_firewall <program>: never fails the install; warns unless --listapps shows the program afterwards,
+# because socketfilterfw --add can exit 0 without adding anything. Its output is shown only with the warning.
 allow_through_firewall() {
+    local _c_said _c_ok=true
     echo "Allowing the node through the macOS firewall (asks for your password once)."
-    sudo "$firewall" --add "$1" >/dev/null && sudo "$firewall" --unblockapp "$1" >/dev/null \
-        || echo "Warning: couldn't add the firewall entry. Other machines may not reach the node." >&2
+    _c_said="$(sudo "$firewall" --add "$1" && sudo "$firewall" --unblockapp "$1")" || _c_ok=false
+    if [[ "$_c_ok" != true ]] || ! firewall_lists "$1"; then
+        [[ -z "$_c_said" ]] || echo "$_c_said" >&2
+        echo "Warning: couldn't add $1 to the macOS firewall." >&2
+        echo "Add it by hand in System Settings → Network → Firewall → Options: click + and choose that file." >&2
+        echo "Other machines may not reach the node until then." >&2
+    fi
 }
 
 # The real file of an environment's python, which the firewall lists.

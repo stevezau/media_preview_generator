@@ -10,6 +10,7 @@ import plistlib
 import re
 import shutil
 import socket
+import subprocess
 import sys
 
 import pytest
@@ -158,3 +159,40 @@ def test_port_busy_sees_a_listener():
         port = listener.getsockname()[1]
         assert _run(f"source ./_common.sh\nport_busy {port}").returncode == 0
     assert _run(f"source ./_common.sh\nport_busy {port}").returncode == 1
+
+
+# socketfilterfw stands in as a function named by its path; a file in "listed" makes --listapps show the program.
+_FIREWALL_STUBS = """source ./_common.sh
+sudo() {{ "$@"; }}
+/usr/libexec/ApplicationFirewall/socketfilterfw() {{
+    case "$1" in
+        --add) echo "add says hello"; {add} ;;
+        --unblockapp) echo "unblock says hello" ;;
+        --listapps) [[ ! -e "{listed}" ]] || echo "ALF: $(cat "{listed}")" ;;
+    esac
+}}
+"""
+
+
+def _allow(tmp_path, add: str) -> subprocess.CompletedProcess[str]:
+    listed = (tmp_path / "listed").as_posix()
+    stubs = _FIREWALL_STUBS.format(add=add.format(listed=listed), listed=listed)
+    return _run(f"set -euo pipefail\n{stubs}allow_through_firewall /env/bin/python3.12\necho reached")
+
+
+def test_allow_through_firewall_is_quiet_when_the_entry_appears(tmp_path):
+    result = _allow(tmp_path, 'echo /env/bin/python3.12 > "{listed}"')
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Allowing the node through the macOS firewall (asks for your password once).\nreached\n"
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("add", ["true", "false"], ids=["add-exits-0", "add-fails"])
+def test_allow_through_firewall_warns_when_the_entry_is_missing(tmp_path, add):
+    result = _allow(tmp_path, add)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith("reached\n")
+    assert "add says hello" in result.stderr
+    assert "couldn't add /env/bin/python3.12 to the macOS firewall" in result.stderr
+    assert "System Settings \u2192 Network \u2192 Firewall \u2192 Options" in result.stderr
+    assert "Other machines may not reach the node until then." in result.stderr
