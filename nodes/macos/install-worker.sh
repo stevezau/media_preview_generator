@@ -1,18 +1,29 @@
 #!/bin/bash
-# Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode, start
-# it now and at every login of this user, and print the address and key to paste into the app
-# (Settings → Nodes → Add node). Run it again with another --version to update the node: its key stays.
-#
-# --allow-firewall lets other machines reach the node when the macOS firewall is on (asks for your password once).
-#
-# Usage: ./install-worker.sh --version X.Y.Z [--port 9494] [--allow-firewall]
 set -euo pipefail
-# Not part of --help: it sources _common.sh, which must sit next to it.
+umask 077
+# Install a worker node for this macOS user, start it now and at every login, and print the address and key to paste
+# into the app. usage() is the --help text. It sources _common.sh, which must sit next to it.
 #
 # Docker on a Mac can't reach the GPU, so the node runs natively: FFmpeg decodes with VideoToolbox, and MoltenVK gives
-# libplacebo a hardware Vulkan device (correct Dolby Vision Profile 5 colours). A pinned micromamba builds a private
-# conda-forge environment with pinned Python, FFmpeg and MoltenVK; the app's release and its models go into it, and a
+# libplacebo a hardware Vulkan device. A pinned micromamba builds a private conda-forge environment with pinned
+# Python, FFmpeg and MoltenVK; the app's release (fetched by its tag's commit) and its models go into it, and a
 # launchd agent (no admin needed) runs it. It mounts nothing: the user mounts the media and maps it in the app.
+#
+# An update builds everything into a new environment folder while the old node keeps running, then stops the old node,
+# starts the new one, and deletes the old environment only once the new node answers. Any failure on the way puts the
+# old agent back.
+
+usage() {
+    cat <<'EOF'
+Install a worker node for this macOS user into ~/Library/Application Support/MediaPreviewGenerator/WorkerNode, start
+it now and at every login of this user, and print the address and key to paste into the app
+(Settings → Nodes → Add node). Run it again with another --version to update the node: its key stays.
+
+--allow-firewall lets other machines reach the node when the macOS firewall is on (asks for your password once).
+
+Usage: ./install-worker.sh --version X.Y.Z [--port 9494] [--allow-firewall]
+EOF
+}
 
 here="$(cd "$(dirname "$0")" && pwd)"
 readonly here
@@ -26,14 +37,13 @@ source "$here/_common.sh"
 readonly label="dev.mediapreviewgenerator.workernode"
 readonly install_dir="$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode"
 readonly mamba_dir="$install_dir/micromamba"
-readonly env_dir="$install_dir/env"
 readonly config_dir="$install_dir/config"
 readonly temp_dir="$install_dir/tmp"
 readonly models_dir="$install_dir/models"
 readonly log_dir="$install_dir/logs"
 readonly agent="$HOME/Library/LaunchAgents/$label.plist"
 readonly repo="stevezau/media_preview_generator"
-readonly release_url="https://github.com/$repo/archive/refs/tags"
+readonly archive_url="https://github.com/$repo/archive"
 # micromamba's own release binary, checked against the sha256 its release publishes.
 readonly micromamba_version="2.10.0-0"
 readonly micromamba_url="https://github.com/mamba-org/micromamba-releases/releases/download/$micromamba_version/micromamba-osx-arm64"
@@ -58,7 +68,7 @@ while [[ $# -gt 0 ]]; do
         --version) version="${2:?--version needs X.Y.Z}"; shift 2 ;;
         --port) port="${2:?--port needs a number}"; shift 2 ;;
         --allow-firewall) allow_firewall=true; shift ;;
-        -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) usage; exit 0 ;;
         *) fail "Unknown option $1. Run $0 --help for the options." ;;
     esac
 done
@@ -69,11 +79,14 @@ require_mac "This installs the macOS worker node. For Linux, use the Docker imag
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "--version must be the app's version, like X.Y.Z."
 require_port "$port"
 
+# download <seconds> <curl arguments...>
 download() {
-    curl -fsSL --proto '=https' --proto-redir '=https' "$@"
+    local _seconds="$1"
+    shift
+    curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time "$_seconds" "$@"
 }
 
-# "<type> <sha>" of the object a GitHub git ref or tag answer points at.
+# "<type> <sha>" of the object a GitHub git ref or tag answer (on stdin) points at.
 json_object() {
     "$env_dir/bin/python" -I -c 'import json, sys; o = json.load(sys.stdin)["object"]; print(o["type"], o["sha"])' \
         2>/dev/null
@@ -83,17 +96,18 @@ json_object() {
 # tell when a node needs an update. An annotated tag points at a tag object, which points at the commit.
 # A GITHUB_TOKEN, when set, only lifts the API's rate limit; a token GitHub refuses is dropped.
 tag_commit() {
-    local api="https://api.github.com/repos/$repo/git" object
-    local auth=()
-    [[ -z "${GITHUB_TOKEN:-}" ]] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
-    object="$(download ${auth[@]+"${auth[@]}"} "$api/ref/tags/$version" 2>/dev/null | json_object)" || {
-        auth=()
-        object="$(download "$api/ref/tags/$version" 2>/dev/null | json_object)" || return 1
+    local _api="https://api.github.com/repos/$repo/git" _object
+    local _auth=()
+    [[ -z "${GITHUB_TOKEN:-}" ]] || _auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+    _object="$(download 30 ${_auth[@]+"${_auth[@]}"} "$_api/ref/tags/$version" 2>/dev/null | json_object)" || {
+        _auth=()
+        _object="$(download 30 "$_api/ref/tags/$version" 2>/dev/null | json_object)" || return 1
     }
-    while [[ "$object" == "tag "* ]]; do
-        object="$(download ${auth[@]+"${auth[@]}"} "$api/tags/${object#tag }" 2>/dev/null | json_object)" || return 1
+    while [[ "$_object" == "tag "* ]]; do
+        _object="$(download 30 ${_auth[@]+"${_auth[@]}"} "$_api/tags/${_object#tag }" 2>/dev/null | json_object)" \
+            || return 1
     done
-    [[ "$object" =~ ^commit\ ([0-9a-f]{40})$ ]] || return 1
+    [[ "$_object" =~ ^commit\ ([0-9a-f]{40})$ ]] || return 1
     echo "${BASH_REMATCH[1]}"
 }
 
@@ -119,69 +133,123 @@ for env, default in pairs:
 ' "$models_dir" "$1" "$2"
 }
 
-src_dir="$(mktemp -d)"
-stopped=false
-loaded=false
-# A failure after the running node was stopped starts the agent that is in place again (the previous one, unless the
-# new one was already written), so a failed update doesn't leave the node down.
-finish() {
-    local _code=$?
-    rm -rf "$src_dir"
-    if [[ "$_code" != 0 && "$stopped" == true && "$loaded" != true && -f "$agent" ]]; then
-        echo "Starting the node from $agent again." >&2
-        launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null || true
-    fi
-    exit "$_code"
+# Whether every model file a fetch script's variables name is already there (folders don't count).
+models_present() {
+    local _line
+    while IFS= read -r _line; do
+        [[ -z "$_line" || "${_line%%=*}" == *_DIR ]] && continue
+        [[ -f "${_line#*=}" ]] || return 1
+    done <<<"$1"
 }
-trap finish EXIT
 
-stop_agent "$label" "$env_dir/bin/python -m media_preview_generator"
-stopped=true
+# The real file of an environment's python, which the firewall lists.
+real_python() {
+    [[ -x "$1" ]] && "$1" -I -c 'import os, sys; print(os.path.realpath(sys.executable))' 2>/dev/null
+}
+
+firewall_lists() {
+    [[ -n "$1" ]] && "$firewall" --listapps 2>/dev/null | grep -F "$1" >/dev/null
+}
+
+mkdir -p "$install_dir"
+chmod 700 "$install_dir"
+mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir"
+
+# The running node, if any: its python (ProgramArguments: caffeinate -i <python> ...) and port.
+old_python=""
+old_port=""
+if [[ -f "$agent" ]]; then
+    old_python="$(plutil -extract ProgramArguments.2 raw -o - "$agent" 2>/dev/null || true)"
+    old_port="$(plutil -extract EnvironmentVariables.NODE_PORT raw -o - "$agent" 2>/dev/null || true)"
+fi
+old_real_python="$(real_python "$old_python" || true)"
 health="http://127.0.0.1:$port/v1/health"
-if curl -fsS --max-time 2 "$health" >/dev/null 2>&1; then
+# Checked again once the old node is stopped; this only saves a long build when another program has the port.
+if [[ "$old_port" != "$port" ]] && curl -fsS --connect-timeout 2 --max-time 2 "$health" >/dev/null 2>&1; then
     fail "Something already answers on port $port. Pass --port with another number."
 fi
 
-mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir"
+src_dir="$(mktemp -d)"
+# A fresh folder name each run; micromamba wants to create the folder itself.
+env_dir="$(mktemp -d "$install_dir/env.XXXXXX")"
+rmdir "$env_dir"
+stopped=false
+done_ok=false
+# On any failure: drop the new environment, and when the old node was already stopped, put its agent back.
+finish() {
+    local _code=$?
+    if [[ "$done_ok" != true ]]; then
+        if [[ "$stopped" == true ]]; then
+            launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+            if [[ -f "$src_dir/previous.plist" ]]; then
+                cp -f "$src_dir/previous.plist" "$agent"
+                echo "Starting the previous node again." >&2
+                launchctl bootstrap "gui/$(id -u)" "$agent" 2>/dev/null || true
+            else
+                rm -f "$agent"
+            fi
+        fi
+        rm -rf "$env_dir"
+    fi
+    rm -rf "$src_dir"
+    exit "$_code"
+}
+trap finish EXIT
 
 export MAMBA_ROOT_PREFIX="$mamba_dir"
 micromamba="$mamba_dir/bin/micromamba"
 if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1)" != "$micromamba_sha256" ]]; then
     echo "Downloading micromamba $micromamba_version."
-    download -o "$src_dir/micromamba" "$micromamba_url" || fail "Couldn't download micromamba from $micromamba_url."
+    download 300 -o "$src_dir/micromamba" "$micromamba_url" || fail "Couldn't download micromamba from $micromamba_url."
     actual="$(shasum -a 256 "$src_dir/micromamba" | cut -d' ' -f1)"
     [[ "$actual" == "$micromamba_sha256" ]] \
         || fail "The micromamba download doesn't match its checksum (got $actual, expected $micromamba_sha256)."
-    chmod +x "$src_dir/micromamba"
+    chmod 700 "$src_dir/micromamba"
     mv -f "$src_dir/micromamba" "$micromamba"
 fi
 
 echo "Setting up Python and FFmpeg (the first run takes a few minutes)."
-"$micromamba" create --no-rc --override-channels -y -q -p "$env_dir" -c conda-forge "${packages[@]}"
+"$micromamba" create --no-rc --override-channels -y -q -p "$env_dir" -c conda-forge "${packages[@]}" \
+    || fail "Couldn't set up Python and FFmpeg with micromamba (see above)."
 
 echo "Installing Media Preview Generator $version."
-download "$release_url/$version.tar.gz" | tar -xz -C "$src_dir" --strip-components=1 \
+# By the commit the tag points at, so a tag moved later can't change what this installs.
+if git_sha="$(tag_commit)"; then
+    source_url="$archive_url/$git_sha.tar.gz"
+else
+    git_sha=""
+    source_url="$archive_url/refs/tags/$version.tar.gz"
+    echo "Warning: couldn't look up version $version's commit on GitHub, so this installs it by its tag, and the app" \
+        "can't tell when this node needs an update." >&2
+fi
+download 600 "$source_url" | tar -xz -C "$src_dir" --strip-components=1 \
     || fail "Couldn't download version $version. Check that it is the app's version."
-# The release archive has no .git, so setuptools-scm is told the version.
+# The release archive has no .git, so setuptools-scm is told the version. The app has no lock file for its Python
+# dependencies (the Docker image installs them unpinned too), so pip resolves them as the image does.
 SETUPTOOLS_SCM_PRETEND_VERSION="$version" "$env_dir/bin/python" -I -m pip install --isolated -q --no-input "$src_dir" \
     || fail "Couldn't install version $version."
 
 # The Intro & Credits and voice activity models, which the Docker image carries in /app/models. Each fetch script
-# names the variables that point the app at the models it wrote (--print-env).
-echo "Downloading the Intro & Credits and voice activity models."
+# names the variables that point the app at the models it writes (--print-env).
+echo "Checking the Intro & Credits and voice activity models."
 model_env=()
 for fetch in fetch_textdet_model:media_preview_generator.markers.credits.textdet_helper \
     fetch_voice_model:media_preview_generator.voice.detector; do
-    script="$src_dir/scripts/${fetch%%:*}.py"
+    name="${fetch%%:*}.py"
+    script="$src_dir/scripts/$name"
     if [[ ! -f "$script" ]]; then
-        echo "Skipped ${fetch%%:*}.py: version $version doesn't have it."
+        echo "Skipped $name: version $version doesn't have it."
         continue
     fi
-    "$env_dir/bin/python" -I "$script" --out "$models_dir" >/dev/null \
-        || fail "Couldn't download the models with ${fetch%%:*}.py."
     lines="$("$env_dir/bin/python" -I "$script" --out "$models_dir" --print-env 2>/dev/null)" \
         || lines="$(legacy_model_env "${fetch#*:}" "$script")" \
-        || fail "Couldn't work out where version $version looks for the models of ${fetch%%:*}.py."
+        || fail "Couldn't work out where version $version looks for the models of $name."
+    if models_present "$lines"; then
+        echo "Kept the models of $name: they are already downloaded."
+    else
+        echo "Downloading the models of $name."
+        "$env_dir/bin/python" -I "$script" --out "$models_dir" >/dev/null || fail "Couldn't download the models with $name."
+    fi
     while IFS= read -r line; do
         [[ -z "$line" ]] || model_env+=("$line")
     done <<<"$lines"
@@ -191,12 +259,7 @@ done
 key="$("$env_dir/bin/python" -I -c 'import sys
 from media_preview_generator.nodes.server.identity import stored_key
 print(stored_key(sys.argv[1]))' "$config_dir")" || fail "Couldn't read the node's key from $config_dir/node.json."
-
-git_sha="$(tag_commit)" || {
-    git_sha=""
-    echo "Warning: couldn't look up version $version's commit on GitHub, so the app can't tell when this node" \
-        "needs an update." >&2
-}
+chmod 600 "$config_dir/node.json"
 
 # FFmpeg is found on PATH, so the environment's bin comes first.
 extra="    <key>EnvironmentVariables</key>
@@ -219,21 +282,37 @@ extra+="
     <key>StandardErrorPath</key><string>$(xml "$log_dir/node.err.log")</string>
     <key>Nice</key><integer>10</integer>"
 # caffeinate keeps the Mac from idle sleep while the node runs.
-# Written and checked beside the download first, so a failure here leaves the previous agent in place.
 write_agent "$src_dir/$label.plist" "$label" "$install_dir" Standard "$extra" \
     /usr/bin/caffeinate -i "$env_dir/bin/python" -m media_preview_generator.nodes.server.wsgi
 plutil -lint "$src_dir/$label.plist" >/dev/null || fail "The new launchd agent didn't come out valid."
+
+# Everything is ready: only now is the running node stopped.
+[[ ! -f "$agent" ]] || cp -f "$agent" "$src_dir/previous.plist"
+stopped=true
+bootout_agent "$label" || fail "launchd didn't stop the running node ($label). Run this again in a minute."
+if curl -fsS --connect-timeout 2 --max-time 2 "$health" >/dev/null 2>&1; then
+    fail "Something else answers on port $port. Pass --port with another number."
+fi
 mkdir -p "$(dirname "$agent")"
 mv -f "$src_dir/$label.plist" "$agent"
 load_agent "$agent"
-loaded=true
 
-if [[ "$allow_firewall" == true ]]; then
-    # The firewall allows a program by its real file, and the environment's python is a link to it.
-    allow_through_firewall "$("$env_dir/bin/python" -I -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+new_real_python="$(real_python "$env_dir/bin/python")"
+if [[ "$allow_firewall" == true ]] || firewall_lists "$old_real_python"; then
+    # The firewall allows a program by its real file, which is new with every environment.
+    allow_through_firewall "$new_real_python"
 fi
 
 wait_healthy "$health" 120 || fail "The node didn't answer on $health; see the logs in $log_dir."
+done_ok=true
+
+# The new node answers: the previous environments and their firewall entry go.
+if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then
+    sudo "$firewall" --remove "$old_real_python" >/dev/null 2>&1 || true
+fi
+for previous in "$install_dir/env" "$install_dir"/env.*; do
+    [[ "$previous" == "$env_dir" || ! -e "$previous" ]] || rm -rf "$previous"
+done
 address="$(lan_address)"
 
 echo
@@ -241,6 +320,10 @@ echo "The worker node is running and starts at every login of $(id -un)."
 echo "  Address: http://$address:$port"
 echo "  Key:     $key"
 echo "Paste both into the app: Settings → Nodes → Add node."
+if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
+    echo
+    echo "The node moved from port $old_port to $port. In the app, change its address under Settings → Nodes."
+fi
 echo
 echo "Mount your media on this Mac (Finder or SMB), then map each library's folder to it on the node's Media tab."
 firewall_hint "$allow_firewall"

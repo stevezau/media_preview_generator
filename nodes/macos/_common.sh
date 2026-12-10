@@ -30,6 +30,16 @@ stop_agent() {
     pkill -f "$2" 2>/dev/null || true
 }
 
+# bootout_agent <label>: stop a launchd agent by its label alone and wait (up to 30 s) until launchd no longer has it.
+bootout_agent() {
+    launchctl bootout "gui/$(id -u)/$1" 2>/dev/null || true
+    for _ in $(seq 1 60); do
+        launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1 || return 0
+        sleep 0.5
+    done
+    return 1
+}
+
 # A value as plist XML text. sed, not ${var//&/...}: bash 5.2 reads & in a replacement as the match.
 xml() {
     printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'

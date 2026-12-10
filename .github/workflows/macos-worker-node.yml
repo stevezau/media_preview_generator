@@ -79,11 +79,12 @@ jobs:
             [[ -f "$path" ]] || { echo "::error::$variable names $path, which isn't there"; exit 1; }
           done
           echo "ok   the text models are where the agent points"
-          ffmpeg="$install_dir/env/bin/ffmpeg"
+          env_dir="$(dirname "$(dirname "$(plutil -extract ProgramArguments.2 raw "$agent")")")"
+          ffmpeg="$env_dir/bin/ffmpeg"
           "$ffmpeg" -hide_banner -hwaccels | grep -x videotoolbox >/dev/null || { echo "::error::FFmpeg has no VideoToolbox"; exit 1; }
           "$ffmpeg" -hide_banner -filters | grep " libplacebo " >/dev/null || { echo "::error::FFmpeg has no libplacebo"; exit 1; }
           echo "ok   FFmpeg has VideoToolbox and libplacebo"
-          "$firewall" --listapps | grep -F "$install_dir/env/" >/dev/null || { echo "::error::--allow-firewall added no entry"; exit 1; }
+          "$firewall" --listapps | grep -F "$env_dir/" >/dev/null || { echo "::error::--allow-firewall added no entry"; exit 1; }
           echo "ok   --allow-firewall added the node's python"
 
           # Again, as an update: the key stays.
@@ -92,6 +93,15 @@ jobs:
           grep -v "Key:" reinstall.out
           grep -F "Key:     $key" reinstall.out >/dev/null || { echo "::error::reinstalling changed the key"; exit 1; }
           echo "ok   reinstalling keeps the key"
+          new_env="$(dirname "$(dirname "$(plutil -extract ProgramArguments.2 raw "$agent")")")"
+          [[ "$new_env" != "$env_dir" && ! -e "$env_dir" ]] || { echo "::error::the update kept $env_dir"; exit 1; }
+          envs=("$install_dir"/env.*)
+          [[ "${#envs[@]}" == 1 ]] || { echo "::error::environments left: ${envs[*]}"; exit 1; }
+          "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update dropped the firewall entry"; exit 1; }
+          if "$firewall" --listapps | grep -F "$env_dir/" >/dev/null; then
+            echo "::error::the update left the old environment's firewall entry"; exit 1
+          fi
+          echo "ok   the update swapped in a new environment and moved the firewall entry"
 
           nodes/macos/uninstall-worker.sh
           [[ ! -e "$agent" ]] || { echo "::error::uninstall-worker.sh left the agent"; exit 1; }
@@ -102,7 +112,7 @@ jobs:
           if curl -fsS --max-time 2 "http://127.0.0.1:$PORT/v1/health" >/dev/null 2>&1; then
             echo "::error::uninstall-worker.sh left the node running"; exit 1
           fi
-          if "$firewall" --listapps | grep -F "$install_dir/env/" >/dev/null; then
+          if "$firewall" --listapps | grep -F "$install_dir/env" >/dev/null; then
             echo "::error::uninstall-worker.sh left the firewall entry"; exit 1
           fi
           echo "ok   uninstall-worker.sh removed the agent, the folder and the firewall entry"

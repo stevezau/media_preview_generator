@@ -1,8 +1,8 @@
 # Worker node for macOS
 
-Docker on a Mac can't use the GPU. A worker node installed natively gets GPU decoding and correct Dolby Vision
-Profile 5 colours. Use it for previews, Intro & Credits and loudness analysis on a Mac with Apple silicon while the app
-runs anywhere. It keeps the Mac awake while it runs.
+Docker on a Mac can't use the GPU. A worker node installed natively gets GPU decoding. Dolby Vision Profile 5 files
+get correct colours from the first app version after 5.4.0. Use it for previews, Intro & Credits and loudness analysis
+on a Mac with Apple silicon while the app runs anywhere. It keeps the Mac awake while it runs.
 
 ## What you need
 
