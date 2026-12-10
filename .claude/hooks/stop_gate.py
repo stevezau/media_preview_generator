@@ -9,8 +9,8 @@ counts toward the same limit, so a run that never ends can't trap the session ei
 
 .claude/settings.json (and the @claude workflow) sets MPG_REQUIRE_REVIEWERS=1: a session that edited a file,
 ran `git commit` or dispatched the implementer may not finish while the branch's diff from
-MPG_STOP_GATE_BASE needs a reviewer the transcript never dispatched. A chat-only or review-only
-session is not gated. The base is origin/dev, so a stale fork origin/dev widens the diff; fetch first.
+MPG_STOP_GATE_BASE needs a reviewer the transcript never dispatched, or while that diff can't be read
+(a missing or stale base: fetch). A chat-only or review-only session is not gated. The base is origin/dev, so a stale fork origin/dev widens the diff; fetch first.
 The skill asks for the reviewers; this makes it a check. To turn it off, set
 {"env": {"MPG_REQUIRE_REVIEWERS": "0"}} in .claude/settings.local.json (gitignored).
 
@@ -290,11 +290,15 @@ def untracked_changes(repo: Path) -> list[tuple[str, int, int]]:
     ]
 
 
-def required_reviewers(repo: Path, base: str) -> list[str]:
-    """The reviewers deliver-issue requires for the branch's diff from `base` plus new files; none when git can't say."""
+def required_reviewers(repo: Path, base: str) -> list[str] | None:
+    """The reviewers deliver-issue requires for the branch's diff from `base` plus new files; None when git can't diff.
+
+    An empty list means the diff needs none. None must not read as that: a missing or stale `origin/dev` would let
+    any change finish unreviewed.
+    """
     code, merge_base = run(["git", "merge-base", "HEAD", base], repo)
     if code != 0:
-        return []
+        return None
     # Attributes come from the merge base: a branch that adds `*.py -diff` must not hide its own code (git 2.40+).
     diff = ["diff", "--numstat", "-z", "--no-renames", merge_base.strip()]
     code, listing = run(["git", f"--attr-source={merge_base.strip()}", *diff], repo)
@@ -302,15 +306,19 @@ def required_reviewers(repo: Path, base: str) -> list[str]:
         # Older git has no --attr-source: still gate, just without the attribute protection.
         code, listing = run(["git", *diff], repo)
     if code != 0:
-        return []
+        return None
     changes = parse_numstat(listing, lambda name: count_lines(repo / name, binary_ok=True))
     return reviewers_for([*changes, *untracked_changes(repo)])
 
 
-def missing_reviewers(transcript_path: str, repo: Path) -> list[str]:
+def missing_reviewers(transcript_path: str, repo: Path) -> list[str] | None:
+    """The required reviewers the transcript never dispatched; None when the diff can't be read."""
     base = os.environ.get("MPG_STOP_GATE_BASE", "origin/dev")
+    required = required_reviewers(repo, base)
+    if required is None:
+        return None
     dispatched = dispatched_agents(transcript_path)
-    return [agent for agent in required_reviewers(repo, base) if agent not in dispatched]
+    return [agent for agent in required if agent not in dispatched]
 
 
 def is_test_file(relative: Path) -> bool:
@@ -463,7 +471,10 @@ def main() -> int:
         os.environ.get("MPG_REQUIRE_REVIEWERS") == "1" and not is_subagent and session_changed_branch(transcript, repo)
     )
     base = os.environ.get("MPG_STOP_GATE_BASE", "origin/dev")
-    if reviewers_required and (missing := missing_reviewers(transcript, repo)):
+    missing = missing_reviewers(transcript, repo) if reviewers_required else []
+    if missing is None:
+        failures.append(f"Can't diff against {base}: run git fetch, then stop again so the reviewers can be checked.")
+    elif missing:
         failures.append(
             f"Reviewers not run: {', '.join(missing)}. This branch's changes need them (deliver-issue, stage 6): "
             f"dispatch them in parallel on this branch's diff from {base}, act on their findings, then stop."

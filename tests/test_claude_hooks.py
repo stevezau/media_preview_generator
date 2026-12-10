@@ -656,6 +656,26 @@ class TestStopGateReviewers:
         assert "code-review" not in blocked.stderr
         assert self.stop(repo, tmp_path, "docs-review").returncode == 0
 
+    def test_a_base_that_cannot_be_diffed_blocks_with_a_fetch_hint(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
+        env = {**REVIEW_ENV, "MPG_STOP_GATE_BASE": "origin/nonexistent"}
+
+        result = self.stop(repo, tmp_path, env=env)
+
+        assert result.returncode == 2
+        assert "Can't diff against origin/nonexistent: run git fetch" in result.stderr
+
+    def test_a_base_that_cannot_be_diffed_gives_up_after_three_blocks(self, repo, tmp_path):
+        self.commit(repo, "media_preview_generator/output/x.py", "X = 1\n")
+        env = {**REVIEW_ENV, "MPG_STOP_GATE_BASE": "origin/nonexistent"}
+
+        codes = [self.stop(repo, tmp_path, env=env).returncode for _ in range(4)]
+
+        assert codes == [2, 2, 2, 0]
+
+    def test_required_reviewers_is_none_when_git_cannot_diff(self, repo):
+        assert stop_gate_module().required_reviewers(repo, "origin/nonexistent") is None
+
     def test_a_run_with_no_changes_stops(self, repo, tmp_path):
         assert self.stop(repo, tmp_path).returncode == 0
 
@@ -981,6 +1001,30 @@ class TestNoMergeGuard:
             "sh -c 'gh -R o/r pr merge 5'",
             'bash -lc "gh pr merge 5"',
             "gh pr create --title 'it's' && gh pr merge 5",
+            "gh api -X PUT repos/o/r/contents/README.md -f branch=dev -f message=x -f content=eA==",
+            "gh api repos/o/r/git/refs/heads/dev -X PATCH -f sha=abc",
+            "gh api repos/o/r/git/refs/heads/dev -X DELETE",
+            "gh api repos/o/r/pulls/5/reviews -f event=APPROVE",
+            "gh api -X POST repos/o/r/pulls/5/reviews -f event=APPROVE",
+            "gh api repos/o/r/pulls/5 -X PATCH -f base=main",
+            "gh api repos/o/r/pulls/5 -X PATCH -f state=closed -f title=x",
+            "gh api repos/o/r/pulls/5 -X PATCH --input p.json",
+            "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=bug'",
+            "gh api repos/o/r/issues/5/comments --input c.json -X PUT",
+            "gh api -XPUT repos/o/r/contents/x -f content=eA==",
+            "gh api --method=DELETE repos/o/r/git/refs/heads/x",
+            "gh api -fsha=abc repos/o/r/git/refs/heads/dev",
+            "gh api repos/o/r/issues/comments/5 -X POST -f body=x",
+            "sh -c 'gh api repos/o/r/git/refs/heads/dev -X PATCH -f sha=abc'",
+            'gh api graphql -f query=\'mutation { updateRef(input: {refId: "x", oid: "y"}) { clientMutationId } }\'',
+            "gh api graphql -f query='mutation { approvePullRequestReview(input: {pullRequestId: \"x\"}) { clientMutationId } }'",
+            "gh api graphql -f query='mutation { createCommitOnBranch(input: {}) { commit { oid } } }'",
+            "gh api graphql -f query='mutation{updateRef(input:{})}'",
+            "gh api graphql --input q.json",
+            "gh pr review 5 --approve",
+            "gh -R o/r pr review 5 --approve",
+            "gh pr -R o/r review 5 --comment -b ok",
+            "sh -c 'gh pr review 5 --approve'",
         ],
     )
     def test_a_merge_or_protected_push_is_denied(self, project, tmp_path, command):
@@ -1014,7 +1058,21 @@ class TestNoMergeGuard:
             "gh api repos/o/r",
             "gh api -X POST repos/o/r/issues/5/comments -f body=hi",
             "gh api -X PATCH repos/o/r/pulls/5 -F body=@b.md",
-            "gh api -X POST repos/o/r/issues/5/labels -f 'labels[]=bug'",
+            "gh api -X PATCH repos/o/r/pulls/5 -f title=x -F body=@b.md",
+            "gh api --paginate repos/o/r/pulls/5/files --jq '.[].filename'",
+            "gh api -X GET search/issues -f q=is:open",
+            "gh api -X POST repos/o/r/issues/5/comments --input c.json",
+            "gh api repos/o/r/issues/5/comments -f body=hi",
+            "gh api -X PATCH repos/o/r/issues/comments/9 -f body=hi",
+            "gh api -X DELETE repos/o/r/issues/comments/9",
+            "gh api -X POST repos/o/r/pulls/5/comments -f body=hi -f commit_id=a -f path=p -F line=1",
+            "gh api -X POST repos/o/r/pulls/5/comments/9/replies -f body=hi",
+            "gh api -X POST repos/o/r/check-runs -f name=x -f head_sha=a -f status=queued",
+            "gh api graphql -f query='query { viewer { login } }'",
+            'gh api graphql -f query=\'query { repository(owner: "o", name: "r") { id } }\'',
+            "gh pr create --title api -F body.md",
+            "gh issue comment 5 -b api",
+            "echo review gh pr",
             "gh api repos/o/r/merge-queue",
             "gh pr view 5",
             "gh pr create --draft",
@@ -1135,6 +1193,12 @@ class TestNoMergeGuard:
             ("mcp__gh__merge_pull_request", {"pullNumber": 5}, 2),
             ("mcp__GH__merge_pull_request", {"pullNumber": 5}, 2),
             ("mcp__exa__web_search_exa", {"query": "ai-review-override"}, 0),
+            ("mcp__other__merge_pull_request", {"pullNumber": 5}, 2),
+            ("mcp__other__pull_request_review_write", {"method": "create"}, 2),
+            ("mcp__x__delete_repository", {"repo": "r"}, 2),
+            ("mcp__github__delete_repository", {"repo": "r"}, 2),
+            ("mcp__other__create_pull_request", {"title": "x"}, 0),
+            ("mcp__other__push_files", {"branch": "x"}, 0),
         ],
     )
     def test_the_guard_decides_by_server_name_inside_not_by_the_matcher(
