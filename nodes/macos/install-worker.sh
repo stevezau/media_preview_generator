@@ -15,9 +15,9 @@ umask 077
 # wheels (and, when the environment is rebuilt, a throwaway one proves the solve and fills micromamba's cache). Then
 # the node stops for the install and starts again.
 #
-# Rollback after the stop: a kept environment gets the previous release back from the wheels kept in
-# $install_dir/wheels after the last successful install; a rebuilt one gets env.previous moved back. The old agent is
-# put back and started either way.
+# Rollback after the stop: a kept environment gets its site-packages back from a clone taken just before pip ran (an
+# APFS clone costs no space). Console scripts pip writes into env/bin stay; nothing the node runs uses them. A rebuilt
+# environment gets env.previous moved back. The old agent is put back and started either way.
 
 usage() {
     cat <<'EOF'
@@ -46,7 +46,6 @@ readonly mamba_dir="$install_dir/micromamba"
 readonly env_dir="$install_dir/env"
 readonly previous_env="$install_dir/env.previous"
 readonly pins_file="$env_dir/.mpg-pins"
-readonly kept_wheels="$install_dir/wheels"
 readonly config_dir="$install_dir/config"
 readonly temp_dir="$install_dir/tmp"
 readonly models_dir="$install_dir/models"
@@ -185,6 +184,12 @@ if [[ -e "$previous_env" ]]; then
     rm -rf "$env_dir"
     mv "$previous_env" "$env_dir"
 fi
+for clone in "$env_dir"/lib/python3.*/site-packages.previous; do
+    [[ -d "$clone" ]] || continue
+    rm -rf "${clone%.previous}"
+    mv "$clone" "${clone%.previous}"
+done
+rm -rf "$install_dir/wheels"
 
 # The environment stays when it was built from these pins and its Python and FFmpeg run.
 pins="$(printf '%s\n' "${packages[@]}")"
@@ -204,6 +209,7 @@ install_wheels() {
 }
 
 src_dir=""
+site_packages=""
 app_replaced=false
 stopped=false
 env_moved=false
@@ -220,7 +226,7 @@ finish() {
             bootout_agent "$label" || true
             if [[ "$app_replaced" == true ]]; then
                 echo "Putting the previous release back into $env_dir." >&2
-                install_wheels "$kept_wheels" 2>/dev/null \
+                { rm -rf "$site_packages" && mv "$site_packages.previous" "$site_packages"; } \
                     || echo "Warning: couldn't put the previous release back. Run this again with its --version." >&2
             fi
             [[ "$env_created" != true ]] || rm -rf "$env_dir"
@@ -375,6 +381,12 @@ env_was_there=false
 [[ ! -e "$env_dir" ]] || env_was_there=true
 echo "Installing Media Preview Generator $version."
 if [[ "$keep_env" == true ]]; then
+    site_packages="$("$env_dir/bin/python" -I -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+    rm -rf "$site_packages.previous"
+    cp -Rc "$site_packages" "$site_packages.previous" 2>/dev/null || {
+        rm -rf "$site_packages.previous"
+        cp -R "$site_packages" "$site_packages.previous"
+    } || fail "Couldn't copy $site_packages before replacing the app in it."
     app_replaced=true
 else
     if [[ "$env_was_there" == true ]]; then
@@ -414,11 +426,7 @@ for previous in "$install_dir"/env.* "$install_dir/env-a" "$install_dir/env-b"; 
     [[ ! -e "$previous" ]] || rm -rf "$previous"
 done
 "$micromamba" clean -a -y -q >/dev/null 2>&1 || true
-# This release's wheels, for putting it back if the next update fails after the stop. Renamed first, like env.
-rm -rf "$kept_wheels.trash"
-[[ ! -e "$kept_wheels" ]] || mv "$kept_wheels" "$kept_wheels.trash"
-mv "$wheels" "$kept_wheels"
-rm -rf "$kept_wheels.trash"
+[[ -z "$site_packages" ]] || rm -rf "$site_packages.previous"
 address="$(lan_address)"
 
 echo

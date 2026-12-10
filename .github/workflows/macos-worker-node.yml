@@ -103,7 +103,8 @@ jobs:
           [[ "$(cat "$install_dir/env/.mpg-pins")" == "$pins_before" ]] || { echo "::error::the pins changed"; exit 1; }
           grep -F "Keeping Python and FFmpeg" reinstall.out >/dev/null \
             || { echo "::error::the update didn't say it kept the environment"; exit 1; }
-          [[ -d "$install_dir/wheels" ]] || { echo "::error::no wheels kept for a rollback"; exit 1; }
+          clones=("$install_dir"/env/lib/python3.*/site-packages.previous)
+          [[ ! -e "${clones[0]}" ]] || { echo "::error::the update left ${clones[*]}"; exit 1; }
           leftovers=("$install_dir"/env?*)
           [[ ! -e "${leftovers[0]}" ]] || { echo "::error::the update left ${leftovers[*]}"; exit 1; }
           "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update lost the firewall entry"; exit 1; }
