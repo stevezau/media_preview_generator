@@ -209,10 +209,13 @@ class TheIntroDbClient:
         if self._own_sent is None or not found:
             return found
         if ids.is_episode:
-            if "tvdb_id" not in params:
+            if "tvdb_episode_id" in params:
+                sent = self._own_sent(episode_tvdb=str(params["tvdb_episode_id"]))
+            elif "tvdb_id" not in params:
                 return found
-            # The numbers TheIntroDB echoed (equal to the ones sent), under the series id it answered with.
-            sent = self._own_sent(tvdb=str(body.get("tvdb_id")), season=body["season"], episode=body["episode"])
+            else:
+                # The numbers TheIntroDB echoed (equal to the ones sent), under the series id it answered with.
+                sent = self._own_sent(tvdb=str(body.get("tvdb_id")), season=body["season"], episode=body["episode"])
         else:
             pair = id_param(ids)
             if pair is None or pair[0] == "tvdb_id":

@@ -1276,3 +1276,36 @@ class TestRound2Reads:
         ids = MediaIds("episode", tvdb="abc", season=1, episode=1)
         result = TheIntroDbClient("k", limiter=_limiter(), session=_session()).lookup(ids, duration_ms=1000, priority=2)
         assert result.status == "not_applicable"
+
+    def test_a_pinned_read_drops_a_span_sent_under_other_numbers_by_episode_id(self, tmp_path):
+        from media_preview_generator.markers.models import FileIdentity
+        from media_preview_generator.markers.store import SHARE_SENT, MarkerStore
+
+        store = MarkerStore(str(tmp_path / "m.db"))
+        try:
+            rec = store.upsert_file(
+                FileIdentity("/m/a.mkv", 1, 1), duration_ms=2_400_000, season_key="s", is_movie=False
+            )
+            store.queue_share(
+                rec.id,
+                T.INTRO,
+                ids=MediaIds("episode", tvdb="275274", season=3, episode=9),
+                episode_tvdb="9001",
+                mapping="dvd",
+                log_title="t",
+                start_ms=1000,
+                end_ms=30_000,
+                duration_ms=2_400_000,
+                locked=True,
+                ready_at="2026-01-01T00:00:00+00:00",
+            )
+            sent = store.share_rows(rec.id)[T.INTRO]
+            store.record_share_result(rec.id, T.INTRO, SHARE_SENT, row=sent, tidb=("275274", 1, 1))
+            body = {**TIDB_EP, "tvdb_episode_id": 9001, "intro": [{"start_ms": 1200, "end_ms": 30_200}]}
+            client = TheIntroDbClient(
+                "k", limiter=_limiter(), session=_session(_resp(200, body)), own_sent=store.sent_share_spans
+            )
+            result = client.lookup(RM_S01E01, duration_ms=1_321_000, priority=2, tvdb_episode_id="9001")
+            assert result.candidates == ()
+        finally:
+            store.close()

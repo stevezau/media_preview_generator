@@ -1819,7 +1819,7 @@ class TestGetExternalIds:
             "season": 1,
             "episode": 3,
             "episode_tvdb": None,
-            "episode_order": None,
+            "episode_order": "?",
         }
 
     def test_grandparent_lookup_empty_keeps_season_episode_but_no_ids(self, plex_server_under_test):
@@ -1843,7 +1843,7 @@ class TestGetExternalIds:
             "season": 1,
             "episode": 3,
             "episode_tvdb": None,
-            "episode_order": None,
+            "episode_order": "?",
         }
 
     def test_episode_without_grandparent_key_keeps_season_episode_but_no_ids(self, plex_server_under_test):

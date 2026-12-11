@@ -2707,7 +2707,9 @@ class MarkerStore:
         """
         with self._reading() as conn:
             row = conn.execute(
-                "SELECT * FROM theintrodb_shares WHERE file_id=? AND status!=? ORDER BY type LIMIT 1",
+                "SELECT * FROM theintrodb_shares WHERE file_id=? AND status!=?"
+                " AND (kind!='episode' OR (episode_tvdb IS NOT NULL AND episode_tvdb!=''"
+                " AND episode_tvdb NOT GLOB '*[^0-9]*')) ORDER BY type LIMIT 1",
                 (file_id, SHARE_SENT),
             ).fetchone()
         if row is None:
@@ -2725,15 +2727,21 @@ class MarkerStore:
         episode: int | None = None,
         tmdb: str | None = None,
         imdb: str | None = None,
+        episode_tvdb: str | None = None,
     ) -> list[tuple[MarkerType, int, int | None]]:
         """The spans this app sent for one title, as ``(type, start, end)``.
 
-        An episode is matched on the series id and numbers TheIntroDB stored the span under (all three needed). A
+        An episode asked by its TheTVDB id (``episode_tvdb``, digits only) is matched on that id. Otherwise it is
+        matched on the series id and numbers TheIntroDB stored the span under (all three needed). A
         film is matched on the tmdb id, else the imdb id, the span was sent with. Nothing matches on missing values.
         """
         where: str
         args: tuple[Any, ...]
-        if tmdb or imdb:
+        if episode_tvdb is not None:
+            if not episode_tvdb.isascii() or not episode_tvdb.isdigit():
+                return []
+            where, args = "kind='episode' AND episode_tvdb=?", (episode_tvdb,)
+        elif tmdb or imdb:
             column, value = ("tmdb", tmdb) if tmdb else ("imdb", imdb)
             where, args = f"kind='movie' AND {column}=?", (value,)
         elif tvdb and season is not None and episode is not None:

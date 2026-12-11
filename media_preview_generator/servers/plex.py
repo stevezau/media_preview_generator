@@ -2548,6 +2548,9 @@ class PlexServer(MediaServer):
                 if scheme == "tvdb" and value:
                     out["episode_tvdb"] = value
             out["episode_order"] = None
+            from ..markers.external_ids import ORDER_UNKNOWN
+
+            # A show that can't be read leaves the order unknown, never the default.
             grandparent_key = node.get("grandparentRatingKey")
             if not grandparent_key:
                 return out
@@ -2555,8 +2558,10 @@ class PlexServer(MediaServer):
                 guid_node = _first_node(grandparent_key)
             except Exception as exc:
                 logger.debug("Plex show-guid lookup failed for {}: {}", grandparent_key, exc)
+                out["episode_order"] = ORDER_UNKNOWN
                 return out
             if guid_node is None:
+                out["episode_order"] = ORDER_UNKNOWN
                 return out
             out["episode_order"] = (guid_node.get("showOrdering") or "").strip() or None
             if out["episode_order"] is None and node.get("librarySectionID"):

@@ -3304,7 +3304,7 @@ class TestGetExternalIdsEdgeCases:
             "season": 1,
             "episode": 1,
             "episode_tvdb": None,
-            "episode_order": None,
+            "episode_order": "?",
             "multi_episode": False,
         }
 

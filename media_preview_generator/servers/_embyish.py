@@ -927,11 +927,15 @@ class EmbyApiClient(MediaServer):
             out["episode_order"] = None
             first, last = item.get("IndexNumber"), item.get("IndexNumberEnd")
             out["multi_episode"] = isinstance(first, int) and isinstance(last, int) and last > first
+            from ..markers.external_ids import ORDER_UNKNOWN
+
+            # A series that can't be read leaves the order unknown, never the default.
             series_id = item.get("SeriesId")
             if not series_id:
                 return out
             series = self._fetch_item_fields(str(series_id), "ProviderIds,DisplayOrder")
             if series is None:
+                out["episode_order"] = ORDER_UNKNOWN
                 return out
             order = series.get("DisplayOrder")
             out["episode_order"] = str(order).strip() or None if order is not None else None

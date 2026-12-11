@@ -926,7 +926,7 @@ def _send_soon(canonical_path: str, file_id: int, registry: Any, settings: Globa
             mode=shared[1],
             ref=ref,
             log_title=job_log.file_title(canonical_path),
-            ref_is_free=identity is None or identity_is_definite(identity),
+            ref_is_free=identity is not None and identity_is_definite(identity),
         )
         send_ready(
             store=store,

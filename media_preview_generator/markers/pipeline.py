@@ -1954,10 +1954,13 @@ def _lookup(
     """
     extra: dict[str, str] = {}
     if source is Source.THEINTRODB and ids.is_episode and identity is not None:
-        if identity.episode_tvdb:
+        if identity.episode_tvdb and identity.episode_tvdb.isdigit() and identity.episode_tvdb != ids.tvdb:
             extra["tvdb_episode_id"] = identity.episode_tvdb
         elif share.episode_address(identity.episode_order) != ("tvdb", None):  # also an unreadable order
-            return LookupResult("not_applicable", detail=f"{_ONLINE_LABELS[source]} is skipped for this episode order")
+            detail = f"{_ONLINE_LABELS[source]} is skipped for this episode order"
+            # An answer saved under the file numbers of another order no longer holds.
+            ctx.store.replace_evidence(rec.id, source, [], detail=detail, version=PARSER_VERSIONS[source])
+            return LookupResult("not_applicable", detail=detail)
     try:
         with capped_waits(max_wait_s):
             result = client.lookup(
@@ -3471,6 +3474,8 @@ def _attempt(
                     )
                 else:
                     phase(f"Looking up {_ONLINE_LABELS[source]}…")
+                    if source is Source.THEINTRODB and lookup_ids.is_episode:
+                        servers.server_ids()  # one cached request; the order rule needs the server's answer
                     result = _lookup(
                         client,
                         source,

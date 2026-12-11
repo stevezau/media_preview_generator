@@ -839,9 +839,25 @@ class TestKind:
         reg = _registry(path, ServerType.PLEX)
         reg.get("plex-1").get_external_ids.return_value = EPISODE_IDS
         clients = _clients()
-        _run(_ctx(store, reg, clients=clients), path, {"plex-1": ready_publisher()})
+        off = {
+            "sources": [{"id": "theintrodb", "enabled": False}]
+        }  # TheIntroDB asks the server for the episode's order
+        _run(_ctx(store, reg, clients=clients, settings_raw=off), path, {"plex-1": ready_publisher()})
         reg.get("plex-1").get_external_ids.assert_not_called()
         assert clients["introdb"].calls[0]["ids"] == MediaIds("episode", None, "tt1234567", None, 1, 2)
+
+    def test_a_theintrodb_episode_read_asks_the_server_for_the_order_even_with_an_id_in_the_folder(
+        self, store, tmp_path
+    ):
+        folder = tmp_path / "media" / "tv" / "Show (2020) {imdb-tt1234567}" / "Season 01"
+        folder.mkdir(parents=True)
+        path = str(folder / "Show - S01E02.mkv")
+        open(path, "wb").close()
+        reg = _registry(path, ServerType.PLEX)
+        reg.get("plex-1").get_external_ids.return_value = {**EPISODE_IDS, "episode_tvdb": "9001"}
+        clients = _clients()
+        _run(_ctx(store, reg, clients=clients), path, {"plex-1": ready_publisher()})
+        assert clients["theintrodb"].calls[0]["tvdb_episode_id"] == "9001"
 
     def test_path_without_kind_asks_the_server(self, store, tmp_path):
         folder = tmp_path / "media" / "tv" / "Anime Show"
@@ -6380,6 +6396,20 @@ class TestShareQueue:
     def test_the_read_is_pinned_to_the_episode_id_when_the_server_has_one(self, store, media):
         (call,) = self._read_calls(store, media, {**self.SERVER_IDS, "episode_order": "dvd"})
         assert call["tvdb_episode_id"] == "9001"
+
+    def test_an_episode_id_equal_to_the_series_id_is_not_pinned(self, store, media):
+        ids = {**self.SERVER_IDS, "episode_tvdb": self.SERVER_IDS["tvdb"]}
+        (call,) = self._read_calls(store, media, ids)
+        assert "tvdb_episode_id" not in call
+
+    def test_a_skipped_order_clears_the_files_saved_theintrodb_answer(self, store, media):
+        self._read_calls(store, media, {**self.SERVER_IDS, "episode_tvdb": None})
+        rec = store.get_file(media)
+        assert store.evidence_fetched_at(rec.id, Source.THEINTRODB) is not None
+        store.replace_evidence(rec.id, Source.THEINTRODB, [Candidate(T.INTRO, 1, 9, Source.THEINTRODB)], version=99)
+        self._read_calls(store, media, {**self.SERVER_IDS, "episode_tvdb": None, "episode_order": "dvd"})
+        rows = [r for r in store.evidence_rows(rec.id) if r.source is Source.THEINTRODB and r.origin == ""]
+        assert all(r.type is None for r in rows)
 
     @pytest.mark.parametrize("order", ["dvd", "absolute", "tmdbAiring", "mystery", "?"])
     def test_a_non_default_order_without_an_episode_id_skips_the_read(self, store, media, order):

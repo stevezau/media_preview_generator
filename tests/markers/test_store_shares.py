@@ -229,6 +229,23 @@ class TestResultsAndCounts:
         store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
         assert store.share_identity(rec.id) is None
 
+    def test_share_identity_skips_an_incomplete_row_for_a_complete_one(self, store):
+        rec = _file(store)
+        _queue(store, rec, T.INTRO)
+        _queue(store, rec, T.CREDITS, start=2_000_000, end=None)
+        with store._tx() as conn:
+            conn.execute("UPDATE theintrodb_shares SET episode_tvdb=NULL WHERE type=?", (T.INTRO.value,))
+        assert store.share_identity(rec.id) == (EP, "9001", None)
+
+    def test_a_dvd_order_span_is_matched_by_its_episode_id(self, store):
+        rec = _file(store)
+        _queue(store, rec, T.INTRO)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, rec), tidb=("275274", 1, 1))
+        assert store.sent_share_spans(episode_tvdb="9001") == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(episode_tvdb="9002") == []
+        assert store.sent_share_spans(episode_tvdb="abc") == []
+        assert store.sent_share_spans(episode_tvdb="") == []
+
     def test_counts(self, store, clock):
         rec = _file(store)
         _queue(store, rec, T.INTRO)

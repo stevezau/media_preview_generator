@@ -1630,6 +1630,18 @@ class TestRound2:
         )
         assert (ref.ids.tmdb, ref.ids.imdb) == ("862", None)
 
+    def test_a_send_soon_without_a_server_answer_does_not_ask_the_free_ref_to_drop_rows(self, store, net):
+        rec = _ready_episode(store)
+        with (
+            patch.object(share, "get_marker_store", return_value=store),
+            patch.object(share, "utcnow", return_value=NOW),
+            patch.object(share, "queue_file") as queue,
+            patch.object(share, "send_ready"),
+            patch.object(share, "sharing_key", return_value=(KEY, "sure")),
+        ):
+            share._send_soon(EP_PATH, rec.id, MagicMock(), _settings())
+        assert queue.call_args.kwargs["ref_is_free"] is False
+
     def test_a_row_is_kept_when_the_order_could_not_be_read(self, store):
         rec = _file(store)
         _queue(store, rec)
