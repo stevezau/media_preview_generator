@@ -1612,6 +1612,15 @@ class TestRound2:
         assert ("WARNING", share.daily_limit_line(None)) in log
         assert _status(store, rec) == store_mod.SHARE_WAITING
 
+    def test_a_used_up_lookup_budget_holds_the_next_job_too(self, store, net, log):
+        net.lookup = [_resp(429, {"code": "usage_limit_exceeded"})]
+        _ready_episode(store)
+        _send(store)
+        sent_before = len(net.requests)
+        assert _send(store) == []
+        assert len(net.requests) == sent_before
+        assert share._sharing_limit()[0] is True
+
     def test_another_pre_check_429_pauses_without_a_transient_count(self, store, net):
         net.lookup = [_resp(429, {"code": "rate_limited"})]
         rec = _ready_episode(store)

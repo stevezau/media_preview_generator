@@ -437,8 +437,11 @@ def daily_limit_line(when: datetime | None) -> str:
 
 
 def _sharing_limit() -> tuple[bool, datetime | None]:
-    """Whether TheIntroDB says either sharing budget is used up, and when sharing can go on (None when not said)."""
-    used_up = [limiter for limiter in map(_limiter, SHARE_LIMITER_NAMES) if limiter.exhausted()]
+    """Whether TheIntroDB says a budget sharing needs is used up, and when sharing can go on (None when not said).
+
+    Each send starts with a lookup, so a used-up lookup budget stops sharing as well as the two sharing budgets.
+    """
+    used_up = [limiter for limiter in map(_limiter, (*SHARE_LIMITER_NAMES, "theintrodb")) if limiter.exhausted()]
     times = [limiter.resets_at() for limiter in used_up]
     known = [t for t in times if t is not None]
     return bool(used_up), max(known) if known and len(known) == len(times) else None
