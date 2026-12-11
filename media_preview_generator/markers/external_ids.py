@@ -297,6 +297,11 @@ class ServerIdentity:
     episode_order: str | None = None
     multi_episode: bool = False
 
+    def usable_episode_tvdb(self) -> str | None:
+        """TheTVDB's id for the episode, when TheIntroDB can be asked by it: the server gave one, and it isn't the
+        series' own id (a server that fills the episode slot with the show's id)."""
+        return self.episode_tvdb if self.episode_tvdb and self.episode_tvdb != self.ids.tvdb else None
+
 
 def server_identity(raw: dict | None) -> ServerIdentity:
     """Normalise a ``MediaServer.get_external_ids`` result with the episode identity fields.

@@ -2555,16 +2555,3 @@ def test_get_external_ids_reports_episode_tvdb_display_order_and_multi_episode(
         expected_multi,
         "275274",
     )
-
-
-class TestEpisodeTitle:
-    def test_episode_reports_its_name_and_a_movie_does_not(self, make_server):
-        server = make_server()
-        episode = {"Type": "Episode", "Name": "Pilot", "ParentIndexNumber": 1, "IndexNumber": 2, "SeriesId": "s"}
-        series = {"Type": "Series", "ProviderIds": {"Tmdb": "60625"}}
-        server._fetch_item_fields = MagicMock(side_effect=[episode, series])
-        assert server.get_external_ids("e")["episode_title"] == "Pilot"
-
-        movie = {"Type": "Movie", "Name": "Toy Story", "ProviderIds": {"Tmdb": "862"}}
-        server._fetch_item_fields = MagicMock(return_value=movie)
-        assert "episode_title" not in server.get_external_ids("m")

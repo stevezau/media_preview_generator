@@ -239,6 +239,35 @@ def series_key(ids: MediaIds) -> str | None:
     return None if pair is None else f"{pair[0].removesuffix('_id')}:{pair[1]}"
 
 
+# The episode orders a server names, as TheIntroDB takes them: the id space to ask in and the ``mapping``. Keys are
+# normalised (trimmed, spaces, dashes and underscores dropped, lowercase), as the Jellyfin plugin does.
+_AIRED = ("tvdb", None)
+_EPISODE_ORDERS: dict[str, tuple[str, str | None]] = {
+    **dict.fromkeys(
+        ("", "official", "officialorder", "aired", "airedorder", "airdate", "airdateorder", "default", "defaultorder"),
+        _AIRED,
+    ),
+    **dict.fromkeys(("dvd", "altdvd", "dvdorder"), ("tvdb", "dvd")),
+    **dict.fromkeys(("absolute", "absoluteorder", "abso"), ("tvdb", "absolute")),
+    **dict.fromkeys(("alternate", "alternateorder", "alttwo"), ("tvdb", "alternate")),
+    **dict.fromkeys(("regional", "regionalorder"), ("tvdb", "regional")),
+    "tmdbairing": ("tmdb", None),
+}
+
+
+def episode_address(order: str | None) -> tuple[str, str | None] | None:
+    """The id space and ``mapping`` an episode order is sent in, or None when TheIntroDB has no name for it.
+
+    Args:
+        order: What the server calls the show's episode order (None or empty is its default, TheTVDB's aired order).
+
+    Returns:
+        ``("tvdb" | "tmdb", mapping)``.
+    """
+    key = re.sub(r"[\s_-]+", "", (order or "").strip()).lower()
+    return _EPISODE_ORDERS.get(key)
+
+
 def id_param(ids: MediaIds) -> tuple[str, str] | None:
     """The id TheIntroDB is asked with: an episode's tvdb id first (its numbers are TheTVDB's), then tmdb, then imdb;
     a film's tmdb id, then imdb.

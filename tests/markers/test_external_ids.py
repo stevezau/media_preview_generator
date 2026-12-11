@@ -633,3 +633,12 @@ def test_single_episode_and_resolution_suffix_are_not_multi(name):
     from media_preview_generator.markers.external_ids import is_multi_episode_file
 
     assert is_multi_episode_file(f"/m/Show/Season 1/{name}") is False
+
+
+def test_usable_episode_tvdb_needs_an_id_that_is_not_the_series_id():
+    from media_preview_generator.markers.external_ids import ServerIdentity
+
+    ids = MediaIds("episode", tvdb="275274", season=1, episode=1)
+    assert ServerIdentity(ids, "9001").usable_episode_tvdb() == "9001"
+    assert ServerIdentity(ids, "275274").usable_episode_tvdb() is None
+    assert ServerIdentity(ids, None).usable_episode_tvdb() is None

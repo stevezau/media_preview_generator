@@ -173,7 +173,7 @@ from .sources.server_markers import (
     read_server_markers,
 )
 from .sources.skipdb import SkipDbClient
-from .sources.theintrodb import TheIntroDbClient, is_key_refusal
+from .sources.theintrodb import TheIntroDbClient, episode_address, is_key_refusal
 from .store import EvidenceRow, FileRecord, ItemPublishStateRow, MarkerStore, PreviousDecision, get_marker_store
 from .titles import NO_TITLE, TITLE_CACHE, title_of
 from .titles import look_up as look_up_title
@@ -1954,9 +1954,10 @@ def _lookup(
     """
     extra: dict[str, str] = {}
     if source is Source.THEINTRODB and ids.is_episode and identity is not None:
-        if identity.episode_tvdb and identity.episode_tvdb.isdigit() and identity.episode_tvdb != ids.tvdb:
-            extra["tvdb_episode_id"] = identity.episode_tvdb
-        elif share.episode_address(identity.episode_order) != ("tvdb", None):  # also an unreadable order
+        episode_tvdb = identity.usable_episode_tvdb()
+        if episode_tvdb:
+            extra["tvdb_episode_id"] = episode_tvdb
+        elif episode_address(identity.episode_order) != ("tvdb", None):  # also an unreadable order
             detail = f"{_ONLINE_LABELS[source]} is skipped for this episode order"
             # An answer saved under the file numbers of another order no longer holds.
             ctx.store.replace_evidence(rec.id, source, [], detail=detail, version=PARSER_VERSIONS[source])

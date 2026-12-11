@@ -9,7 +9,7 @@ from media_preview_generator.markers import settings as ms
 from media_preview_generator.markers import share
 from media_preview_generator.markers import store as store_mod
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
-from media_preview_generator.markers.external_ids import ServerIdentity
+from media_preview_generator.markers.external_ids import ServerIdentity, server_identity
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.sources.ratelimit import Acquire, SourceLimiter
 from media_preview_generator.markers.store import MarkerStore
@@ -1590,7 +1590,8 @@ class TestRound2:
         assert ("INFO", "Show S02E03 · intro not sent, TheIntroDB already has one") in log
 
     def test_a_junk_episode_id_has_no_ref(self):
-        assert share.share_ref(EP_PATH, _identity(episode_tvdb="abc")) is None
+        junk = server_identity({"kind": "episode", "tvdb": "275274", "season": 2, "episode": 3, "episode_tvdb": "abc"})
+        assert share.share_ref(EP_PATH, junk) is None
 
     def test_an_unreadable_order_has_no_address(self):
         assert share.episode_address(share.ORDER_UNKNOWN) is None

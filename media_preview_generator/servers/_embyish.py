@@ -920,8 +920,6 @@ class EmbyApiClient(MediaServer):
         if kind == "episode":
             out["season"] = item.get("ParentIndexNumber")
             out["episode"] = item.get("IndexNumber")
-            if item.get("Name"):
-                out["episode_title"] = item.get("Name")
             episode_providers = {str(k).lower(): str(v) for k, v in (item.get("ProviderIds") or {}).items() if v}
             out["episode_tvdb"] = episode_providers.get("tvdb")
             out["episode_order"] = None

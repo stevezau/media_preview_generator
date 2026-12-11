@@ -611,7 +611,6 @@ class ShareRow:
     tvdb: str | None
     season: int | None
     episode: int | None
-    episode_title: str | None
     log_title: str
     start_ms: int
     end_ms: int | None
@@ -2561,7 +2560,6 @@ class MarkerStore:
             tvdb=r["tvdb"],
             season=r["season"],
             episode=r["episode"],
-            episode_title=r["episode_title"],
             log_title=r["log_title"],
             start_ms=r["start_ms"],
             end_ms=r["end_ms"],
@@ -2658,7 +2656,7 @@ class MarkerStore:
             if not (same_times and same_identity):
                 conn.execute(
                     "UPDATE theintrodb_shares SET status=?, detail='', checked_at=NULL, kind=?, tmdb=?, imdb=?, "
-                    "tvdb=?, season=?, episode=?, episode_tvdb=?, mapping=?, episode_title=NULL, log_title=?, "
+                    "tvdb=?, season=?, episode=?, episode_tvdb=?, mapping=?, log_title=?, "
                     "start_ms=?, end_ms=?, duration_ms=?, locked=?, ready_at=?, updated_at=? "
                     "WHERE file_id=? AND type=?",
                     (
@@ -2796,7 +2794,7 @@ class MarkerStore:
         """Forget a file's queued and answered spans; what was sent stays so it is never sent twice."""
         conn.execute("DELETE FROM theintrodb_shares WHERE file_id=? AND status!=?", (file_id, SHARE_SENT))
         conn.execute(
-            "UPDATE theintrodb_shares SET log_title='', episode_title=NULL WHERE file_id=? AND status=?",
+            "UPDATE theintrodb_shares SET log_title='' WHERE file_id=? AND status=?",
             (file_id, SHARE_SENT),
         )
 

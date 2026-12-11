@@ -7,7 +7,6 @@ the file's length are sent: never a path, a file name or a server name.
 
 from __future__ import annotations
 
-import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -42,6 +41,7 @@ from .sources.ratelimit import (
 from .sources.theintrodb import (
     API_ROOT,
     TheIntroDbClient,
+    episode_address,
     id_param,
     is_different_item,
     is_forbidden,
@@ -102,21 +102,6 @@ _COPY_SOURCES = ONLINE_SOURCES | {Source.SERVER_MARKERS_IMPORTED}
 _DETAIL_MAX = 120
 
 _send_lock = threading.Lock()
-
-# The episode orders a server names, as TheIntroDB takes them: the id space to ask in and the ``mapping``. Keys are
-# normalised (trimmed, spaces, dashes and underscores dropped, lowercase), as the Jellyfin plugin does.
-_AIRED = ("tvdb", None)
-_EPISODE_ORDERS: dict[str, tuple[str, str | None]] = {
-    **dict.fromkeys(
-        ("", "official", "officialorder", "aired", "airedorder", "airdate", "airdateorder", "default", "defaultorder"),
-        _AIRED,
-    ),
-    **dict.fromkeys(("dvd", "altdvd", "dvdorder"), ("tvdb", "dvd")),
-    **dict.fromkeys(("absolute", "absoluteorder", "abso"), ("tvdb", "absolute")),
-    **dict.fromkeys(("alternate", "alternateorder", "alttwo"), ("tvdb", "alternate")),
-    **dict.fromkeys(("regional", "regionalorder"), ("tvdb", "regional")),
-    "tmdbairing": ("tmdb", None),
-}
 
 
 @dataclass(frozen=True)
@@ -247,19 +232,6 @@ def verdict(
     return None
 
 
-def episode_address(order: str | None) -> tuple[str, str | None] | None:
-    """The id space and ``mapping`` an episode order is sent in, or None when TheIntroDB has no name for it.
-
-    Args:
-        order: What the server calls the show's episode order (None or empty is its default, TheTVDB's aired order).
-
-    Returns:
-        ``("tvdb" | "tmdb", mapping)``.
-    """
-    key = re.sub(r"[\s_-]+", "", (order or "").strip()).lower()
-    return _EPISODE_ORDERS.get(key)
-
-
 def share_ref(canonical_path: str, server: ServerIdentity | None) -> ShareRef | None:
     """The ids to send a file's spans with, or None when TheIntroDB can't be asked about it.
 
@@ -280,7 +252,8 @@ def share_ref(canonical_path: str, server: ServerIdentity | None) -> ShareRef | 
             return None
         if ids.kind != "episode" or ids.season is None or ids.episode is None or ids.season < 1 or ids.episode < 1:
             return None
-        if not server.episode_tvdb or not server.episode_tvdb.isdigit() or server.episode_tvdb == ids.tvdb:
+        episode_tvdb = server.usable_episode_tvdb()
+        if episode_tvdb is None:
             return None
         if server.episode_order == ORDER_UNKNOWN:
             return None
@@ -294,7 +267,7 @@ def share_ref(canonical_path: str, server: ServerIdentity | None) -> ShareRef | 
             media = MediaIds("episode", tmdb=ids.tmdb, season=ids.season, episode=ids.episode)
         else:
             return None
-        return ShareRef(media, server.episode_tvdb, mapping)
+        return ShareRef(media, episode_tvdb, mapping)
     if ids.kind != "movie":
         return None
     if any(a and b and a != b for a, b in ((path_ids.tmdb, ids.tmdb), (path_ids.imdb, ids.imdb))):

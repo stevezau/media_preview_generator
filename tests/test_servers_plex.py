@@ -3651,25 +3651,3 @@ class TestEpisodeIdentity:
         assert plex_server_under_test._section_show_ordering("7") is None
         assert plex_server_under_test._section_show_ordering("7") is None
         assert conn.query.call_count == 1
-
-
-class TestEpisodeTitle:
-    def test_episode_reports_its_title_and_a_movie_does_not(self, plex_server_under_test):
-        import xml.etree.ElementTree as ET
-
-        episode = ET.fromstring(
-            '<MediaContainer><Video type="episode" title="Pilot" parentIndex="1" index="3" '
-            'grandparentRatingKey="99"/></MediaContainer>'
-        )
-        show = ET.fromstring(
-            '<MediaContainer><Directory type="show"><Guid id="tmdb://60625"/></Directory></MediaContainer>'
-        )
-        plex_server_under_test._connect.return_value.query.side_effect = [episode, show]
-        assert plex_server_under_test.get_external_ids("1")["episode_title"] == "Pilot"
-
-        movie = ET.fromstring(
-            '<MediaContainer><Video type="movie" title="Toy Story"><Guid id="tmdb://862"/></Video></MediaContainer>'
-        )
-        plex_server_under_test._connect.return_value.query.side_effect = None
-        plex_server_under_test._connect.return_value.query.return_value = movie
-        assert "episode_title" not in plex_server_under_test.get_external_ids("2")

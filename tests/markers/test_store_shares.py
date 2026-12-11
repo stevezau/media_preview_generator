@@ -73,7 +73,7 @@ class TestQueueShare:
             2,
             3,
         )
-        assert (row.episode_tvdb, row.mapping, row.episode_title) == ("9001", None, None)
+        assert (row.episode_tvdb, row.mapping) == ("9001", None)
         assert (row.log_title, row.duration_ms) == ("Show S02E03", 2_400_000)
         assert row.canonical_path == rec.canonical_path
         assert row.ids == EP
@@ -326,7 +326,7 @@ class TestClearing:
         else:
             _file(store, size=200)
         row = _row(store, rec)
-        assert (row.status, row.log_title, row.episode_title) == (store_mod.SHARE_SENT, "", None)
+        assert (row.status, row.log_title) == (store_mod.SHARE_SENT, "")
 
     def test_rows_go_when_the_file_is_replaced(self, store):
         rec = _file(store)
