@@ -66,6 +66,10 @@ NODE_WAIT_CHECK_S = 1.0
 # How long a job whose queued files all wait for a busy GPU skips its sweep while its queue and which workers are busy
 # stay the same: what else frees one of those files (that GPU removed, out of hours or frozen) is noticed within this.
 GPU_WAIT_RECHECK_S = 0.25
+# How long the dispatch loop sleeps between passes while a worker is busy. Every event that needs a pass sets
+# ``_worker_done`` and wakes it at once, so this only bounds what is polled: pause, a cancel flag set outside the
+# dispatcher, a priority change. Shorter only spends CPU on passes that find nothing to do.
+BUSY_WAIT_S = 0.1
 # The refused GPUs of a file that requires a GPU (``JobTracker.requirements``) and no GPU has refused: none, so it
 # waits for any GPU.
 _ANY_GPU: frozenset[str] = frozenset()
@@ -925,6 +929,7 @@ class JobDispatcher:
             tracker.done_event.set()
         self._ensure_check_pool_running(config)
         self._has_work.set()
+        self._worker_done.set()
         self._ensure_dispatch_running()
         return tracker
 
@@ -960,6 +965,8 @@ class JobDispatcher:
         if tracker:
             tracker.cancel()
             logger.info("Dispatcher: cancelled job {}", job_id[:8])
+            self._has_work.set()
+            self._worker_done.set()
 
     def wake(self) -> None:
         """Reevaluate current groups and queues after a settings change."""
@@ -975,6 +982,7 @@ class JobDispatcher:
                 return False
             tracker.park_requested = True
         self._has_work.set()
+        self._worker_done.set()
         return True
 
     def park_snapshot(self, job_id: str) -> dict | None:
@@ -1049,6 +1057,7 @@ class JobDispatcher:
         """Stop the dispatch loop + checking executor and shut down the pool."""
         self._shutdown = True
         self._has_work.set()  # Wake the dispatch loop so it can exit
+        self._worker_done.set()
         if self._dispatch_thread and self._dispatch_thread.is_alive():
             self._dispatch_thread.join(timeout=30)
         # Checking threads are daemon + short-lived — no executor to drain.
@@ -1069,10 +1078,9 @@ class JobDispatcher:
     def _dispatch_loop(self) -> None:
         """Persistent loop: check completions, assign tasks, sleep adaptively.
 
-        Uses ``_worker_done`` to wake immediately when a worker thread
-        finishes, which is critical for fast-completing tasks like
-        BIF-exists skips that would otherwise sit idle for the full
-        sleep duration (~5 ms) per item.
+        While a worker is busy it sleeps up to ``BUSY_WAIT_S`` between passes. ``_worker_done`` wakes it at once
+        when a worker or check finishes, a job is submitted, cancelled or parked, the pool or groups change, or
+        the dispatcher shuts down, so files that finish quickly never wait out the sleep.
         """
         logger.info("Dispatcher: dispatch loop started")
         last_progress_log = time.time()
@@ -1131,11 +1139,8 @@ class JobDispatcher:
                 logger.exception("Dispatcher: dispatch loop iteration failed; continuing")
                 time.sleep(0.05)
 
-            # Event-based sleep: wake immediately when any worker
-            # completes instead of burning a fixed 5 ms.  Falls back
-            # to a longer idle sleep when no workers are active.
             if self.worker_pool.has_busy_workers():
-                self._worker_done.wait(timeout=0.005)
+                self._worker_done.wait(timeout=BUSY_WAIT_S)
                 self._worker_done.clear()
             else:
                 time.sleep(0.01)
@@ -1772,7 +1777,7 @@ class JobDispatcher:
             exc,
         )
         # A worker already running a task of its own (assign_task refused it) keeps that task.
-        if not (worker.current_thread and worker.current_thread.is_alive()):
+        if not worker.running_a_task():
             worker.current_task = None
             worker.is_busy = False
         self._record_failed_item(tracker, item, worker.display_name, reason)

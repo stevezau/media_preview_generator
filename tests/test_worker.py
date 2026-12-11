@@ -1529,3 +1529,90 @@ class TestCustomKindPhaseResetsTheRow:
         finally:
             logger.remove(sink_id)
         assert [line for line in lines if "Started processing" in line] == ["[CPU]: Started processing /m/t.mkv"]
+
+
+class TestTaskFinishedSignal:
+    """The dispatch loop wakes on a worker's done event and reaps it in that same pass, though the thread lives on."""
+
+    @staticmethod
+    def _lingering_event(order: list[str], gate: threading.Event, fired: threading.Event):
+        class _Event(threading.Event):
+            def set(self):
+                order.append("signalled")
+                super().set()
+                fired.set()
+                gate.wait(10)  # the thread stays alive after its signal, as when the OS hasn't scheduled its exit yet
+
+        return _Event()
+
+    @pytest.mark.parametrize("kind", ["previews", "other job type"])
+    def test_finished_task_is_reaped_when_its_thread_is_still_alive(self, kind):
+        from media_preview_generator.job_kinds import ItemOutcome
+        from media_preview_generator.processing.types import ProcessableItem
+
+        order: list[str] = []
+        gate, fired = threading.Event(), threading.Event()
+        worker = Worker(0, "CPU")
+        worker._done_event = self._lingering_event(order, gate, fired)
+        process_fn = None
+        if kind == "other job type":
+
+            def process_fn(item, **_kwargs):
+                return ItemOutcome("loudness_analysed")
+
+        with (
+            patch("media_preview_generator.processing.multi_server.process_canonical_path", return_value=_ms()),
+            patch("media_preview_generator.jobs.worker._notify_file_result"),
+            patch.object(Worker, "_record_gpu_file", lambda self, **_kw: order.append("gpu tally")),
+        ):
+            worker.assign_task(
+                ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
+                MagicMock(cpu_threads=0),
+                MagicMock(),
+                job_id="j",
+                process_fn=process_fn,
+                outcome_keys=("loudness_analysed", "failed"),
+            )
+            try:
+                assert fired.wait(5)
+                assert worker.current_thread.is_alive()
+
+                assert worker.check_completion() is True
+                assert worker.is_busy is False
+            finally:
+                gate.set()
+                worker.current_thread.join(timeout=5)
+
+        assert order[-1] == "signalled", "the done signal must be the thread's last step"
+
+    @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+    def test_done_signal_is_sent_when_the_preview_task_raises(self):
+        from media_preview_generator.processing.types import ProcessableItem
+
+        done = threading.Event()
+        worker = Worker(0, "CPU")
+        worker._done_event = done
+        with patch("media_preview_generator.jobs.worker.resolve_per_item_pin", side_effect=RuntimeError("boom")):
+            worker.assign_task(
+                ProcessableItem(canonical_path="/m/t.mkv", server_id="s1", title="t"),
+                MagicMock(cpu_threads=0),
+                MagicMock(),
+                job_id="j",
+            )
+            worker.current_thread.join(timeout=5)
+
+        assert done.is_set()
+        assert worker._task_finished
+
+    def test_running_a_task_is_false_when_the_thread_is_only_returning(self):
+        gate = threading.Event()
+        worker = Worker(0, "CPU")
+        worker.current_thread = threading.Thread(target=gate.wait, args=(10,), daemon=True)
+        worker.current_thread.start()
+        try:
+            assert worker.running_a_task()
+            worker._task_finished = True
+            assert not worker.running_a_task()
+        finally:
+            gate.set()
+            worker.current_thread.join(timeout=5)
