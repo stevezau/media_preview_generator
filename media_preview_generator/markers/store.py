@@ -396,6 +396,11 @@ _SCHEMA = (
         season INTEGER,
         episode INTEGER,
         episode_title TEXT,
+        episode_tvdb TEXT,
+        mapping TEXT,
+        tidb_tvdb TEXT,
+        tidb_season INTEGER,
+        tidb_episode INTEGER,
         log_title TEXT NOT NULL,
         start_ms INTEGER NOT NULL,
         end_ms INTEGER,
@@ -606,7 +611,6 @@ class ShareRow:
     tvdb: str | None
     season: int | None
     episode: int | None
-    episode_title: str | None
     log_title: str
     start_ms: int
     end_ms: int | None
@@ -616,11 +620,21 @@ class ShareRow:
     checked_at: str | None
     updated_at: str
     canonical_path: str = ""
+    episode_tvdb: str | None = None
+    mapping: str | None = None
+    tidb_tvdb: str | None = None
+    tidb_season: int | None = None
+    tidb_episode: int | None = None
 
     @property
     def ids(self) -> MediaIds:
         """The external ids the span is sent with."""
         return MediaIds(self.kind, self.tmdb, self.imdb, self.tvdb, self.season, self.episode)
+
+    @property
+    def identity_complete(self) -> bool:
+        """Whether the row holds what an episode is sent with (a movie needs no episode id)."""
+        return self.kind != "episode" or (self.episode_tvdb is not None and self.episode_tvdb.isdigit())
 
 
 @dataclass(frozen=True)
@@ -841,6 +855,7 @@ class MarkerStore:
             for stmt in _SCHEMA:
                 conn.execute(stmt)
             self._add_original_title_column(conn)
+            self._add_share_identity_columns(conn)
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                 (str(current),),
@@ -856,6 +871,24 @@ class MarkerStore:
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(files)")}
         if "original_title" not in columns:
             conn.execute("ALTER TABLE files ADD COLUMN original_title TEXT")
+
+    @staticmethod
+    def _add_share_identity_columns(conn: sqlite3.Connection) -> None:
+        """Add the episode identity columns to a ``theintrodb_shares`` made before them (on open, like the above)."""
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(theintrodb_shares)")}
+        for name, kind in (
+            ("episode_tvdb", "TEXT"),
+            ("mapping", "TEXT"),
+            ("tidb_tvdb", "TEXT"),
+            ("tidb_season", "INTEGER"),
+            ("tidb_episode", "INTEGER"),
+        ):
+            if name not in columns:
+                conn.execute(f"ALTER TABLE theintrodb_shares ADD COLUMN {name} {kind}")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_theintrodb_shares_tidb "
+            "ON theintrodb_shares(tidb_tvdb, tidb_season, tidb_episode)"
+        )
 
     def _backup_before_migrating(self) -> None:
         """Copy markers.db to ``<db>.pre-v4.bak`` once, before the migration to schema 4 runs.
@@ -2527,7 +2560,6 @@ class MarkerStore:
             tvdb=r["tvdb"],
             season=r["season"],
             episode=r["episode"],
-            episode_title=r["episode_title"],
             log_title=r["log_title"],
             start_ms=r["start_ms"],
             end_ms=r["end_ms"],
@@ -2537,6 +2569,11 @@ class MarkerStore:
             checked_at=r["checked_at"],
             updated_at=r["updated_at"],
             canonical_path=r["canonical_path"] if "canonical_path" in r.keys() else "",  # noqa: SIM118
+            episode_tvdb=r["episode_tvdb"],
+            mapping=r["mapping"],
+            tidb_tvdb=r["tidb_tvdb"],
+            tidb_season=r["tidb_season"],
+            tidb_episode=r["tidb_episode"],
         )
 
     def queue_share(
@@ -2545,7 +2582,8 @@ class MarkerStore:
         mtype: MarkerType,
         *,
         ids: MediaIds,
-        episode_title: str | None,
+        episode_tvdb: str | None,
+        mapping: str | None,
         log_title: str,
         start_ms: int,
         end_ms: int | None,
@@ -2555,15 +2593,16 @@ class MarkerStore:
     ) -> None:
         """Queue a span to share, or refresh the queued one.
 
-        No row: a waiting row is added. A sent row never changes. Changed times start over (waiting, a new
-        ``ready_at``, the last answer cleared). The same times only update ``locked``, and a waiting row keeps the
-        earlier ``ready_at``, so locking a span makes it ready now.
+        No row: a waiting row is added. A sent row never changes. Changed times or a changed identity (ids, episode
+        id or order) start over (waiting, a new ``ready_at``, the last answer cleared). Otherwise only ``locked``
+        updates, and a waiting row keeps the earlier ``ready_at``, so locking a span makes it ready now.
 
         Args:
             file_id: The file.
             mtype: The span's type.
             ids: External ids to send it with.
-            episode_title: The server's title for the episode, for the title check.
+            episode_tvdb: The server's TheTVDB id for the episode, None for a film.
+            mapping: The episode order to send, None for the default.
             log_title: How the job log names the file.
             start_ms: Start of the span.
             end_ms: End of the span, None when it runs to the end of the file.
@@ -2574,14 +2613,15 @@ class MarkerStore:
         now = self._now()
         with self._tx() as conn:
             row = conn.execute(
-                "SELECT status, start_ms, end_ms, ready_at FROM theintrodb_shares WHERE file_id=? AND type=?",
+                "SELECT status, start_ms, end_ms, ready_at, kind, tmdb, imdb, tvdb, season, episode, episode_tvdb, "
+                "mapping FROM theintrodb_shares WHERE file_id=? AND type=?",
                 (file_id, mtype.value),
             ).fetchone()
             if row is None:
                 conn.execute(
                     "INSERT INTO theintrodb_shares (file_id, type, status, kind, tmdb, imdb, tvdb, season, episode, "
-                    "episode_title, log_title, start_ms, end_ms, duration_ms, locked, ready_at, updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "episode_tvdb, mapping, log_title, start_ms, end_ms, duration_ms, locked, ready_at, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         file_id,
                         mtype.value,
@@ -2592,7 +2632,8 @@ class MarkerStore:
                         ids.tvdb,
                         ids.season,
                         ids.episode,
-                        episode_title,
+                        episode_tvdb,
+                        mapping,
                         log_title,
                         start_ms,
                         end_ms,
@@ -2605,11 +2646,19 @@ class MarkerStore:
                 return
             if row["status"] == SHARE_SENT:
                 return
-            if (row["start_ms"], row["end_ms"]) != (start_ms, end_ms):
+            same_times = (row["start_ms"], row["end_ms"]) == (start_ms, end_ms)
+            same_identity = (
+                (row["kind"], row["tmdb"], row["imdb"], row["tvdb"], row["season"], row["episode"])
+                == (ids.kind, ids.tmdb, ids.imdb, ids.tvdb, ids.season, ids.episode)
+                and row["episode_tvdb"] == episode_tvdb
+                and row["mapping"] == mapping
+            )
+            if not (same_times and same_identity):
                 conn.execute(
                     "UPDATE theintrodb_shares SET status=?, detail='', checked_at=NULL, kind=?, tmdb=?, imdb=?, "
-                    "tvdb=?, season=?, episode=?, episode_title=?, log_title=?, start_ms=?, end_ms=?, duration_ms=?, "
-                    "locked=?, ready_at=?, updated_at=? WHERE file_id=? AND type=?",
+                    "tvdb=?, season=?, episode=?, episode_tvdb=?, mapping=?, log_title=?, "
+                    "start_ms=?, end_ms=?, duration_ms=?, locked=?, ready_at=?, updated_at=? "
+                    "WHERE file_id=? AND type=?",
                     (
                         SHARE_WAITING,
                         ids.kind,
@@ -2618,7 +2667,8 @@ class MarkerStore:
                         ids.tvdb,
                         ids.season,
                         ids.episode,
-                        episode_title,
+                        episode_tvdb,
+                        mapping,
                         log_title,
                         start_ms,
                         end_ms,
@@ -2648,16 +2698,60 @@ class MarkerStore:
         shares = [self._share_row(r) for r in rows]
         return {share.type: share for share in shares}
 
-    def share_identity(self, file_id: int) -> tuple[MediaIds, str | None] | None:
-        """The ids and episode title a file's share rows were queued with, None when it has none."""
+    def share_identity(self, file_id: int) -> tuple[MediaIds, str | None, str | None] | None:
+        """The ids, episode id and order a file's unsent share rows were queued with.
+
+        None when it has no such row, or an episode row that holds no episode id (queued before it was kept).
+        """
         with self._reading() as conn:
             row = conn.execute(
-                "SELECT * FROM theintrodb_shares WHERE file_id=? ORDER BY type LIMIT 1", (file_id,)
+                "SELECT * FROM theintrodb_shares WHERE file_id=? AND status!=?"
+                " AND (kind!='episode' OR (episode_tvdb IS NOT NULL AND episode_tvdb!=''"
+                " AND episode_tvdb NOT GLOB '*[^0-9]*')) ORDER BY type LIMIT 1",
+                (file_id, SHARE_SENT),
             ).fetchone()
         if row is None:
             return None
         share = self._share_row(row)
-        return share.ids, share.episode_title
+        if not share.identity_complete:
+            return None
+        return share.ids, share.episode_tvdb, share.mapping
+
+    def sent_share_spans(
+        self,
+        *,
+        tvdb: str | None = None,
+        season: int | None = None,
+        episode: int | None = None,
+        tmdb: str | None = None,
+        imdb: str | None = None,
+        episode_tvdb: str | None = None,
+    ) -> list[tuple[MarkerType, int, int | None]]:
+        """The spans this app sent for one title, as ``(type, start, end)``.
+
+        An episode asked by its TheTVDB id (``episode_tvdb``, digits only) is matched on that id. Otherwise it is
+        matched on the series id and numbers TheIntroDB stored the span under (all three needed). A
+        film is matched on the tmdb id, else the imdb id, the span was sent with. Nothing matches on missing values.
+        """
+        where: str
+        args: tuple[Any, ...]
+        if episode_tvdb is not None:
+            if not episode_tvdb.isascii() or not episode_tvdb.isdigit():
+                return []
+            where, args = "kind='episode' AND episode_tvdb=?", (episode_tvdb,)
+        elif tmdb or imdb:
+            column, value = ("tmdb", tmdb) if tmdb else ("imdb", imdb)
+            where, args = f"kind='movie' AND {column}=?", (value,)
+        elif tvdb and season is not None and episode is not None:
+            where, args = "tidb_tvdb=? AND tidb_season=? AND tidb_episode=?", (tvdb, season, episode)
+        else:
+            return []
+        with self._reading() as conn:
+            rows = conn.execute(
+                f"SELECT type, start_ms, end_ms FROM theintrodb_shares WHERE status=? AND {where}",  # noqa: S608
+                (SHARE_SENT, *args),
+            ).fetchall()
+        return [(MarkerType(r["type"]), r["start_ms"], r["end_ms"]) for r in rows]
 
     def ready_shares(
         self, *, now: datetime, recheck_before: datetime, limit: int, file_id: int | None = None
@@ -2699,9 +2793,20 @@ class MarkerStore:
     def _clear_unsent_shares(conn: sqlite3.Connection, file_id: int) -> None:
         """Forget a file's queued and answered spans; what was sent stays so it is never sent twice."""
         conn.execute("DELETE FROM theintrodb_shares WHERE file_id=? AND status!=?", (file_id, SHARE_SENT))
+        conn.execute(
+            "UPDATE theintrodb_shares SET log_title='' WHERE file_id=? AND status=?",
+            (file_id, SHARE_SENT),
+        )
 
     def record_share_result(
-        self, file_id: int, mtype: MarkerType, status: str, detail: str = "", *, row: ShareRow | None = None
+        self,
+        file_id: int,
+        mtype: MarkerType,
+        status: str,
+        detail: str = "",
+        *,
+        row: ShareRow | None = None,
+        tidb: tuple[str | None, int | None, int | None] | None = None,
     ) -> bool:
         """Record what became of a span (sent, already there, ...) and when it was checked.
 
@@ -2713,16 +2818,23 @@ class MarkerStore:
             row: The row that was sent. When given, only a row that still holds those times is updated: one queued
                 again with new times meanwhile stays as it is. A sent row whose (file, type) row is gone (forgotten
                 while it was being sent) is stored again, so the span is never sent twice.
+            tidb: The series id, season and episode TheIntroDB stored a sent span under.
 
         Returns:
             Whether a row was updated.
         """
         now = self._now()
-        sql = "UPDATE theintrodb_shares SET status=?, detail=?, checked_at=?, updated_at=? WHERE file_id=? AND type=?"
-        args: list[Any] = [status, detail, now, now, file_id, mtype.value]
+        sets = ["status=?", "detail=?", "checked_at=?", "updated_at=?"]
+        values: list[Any] = [status, detail, now, now]
+        if tidb is not None:
+            sets = ["tidb_tvdb=?", "tidb_season=?", "tidb_episode=?", *sets]
+            values = [*tidb, *values]
+        where = "file_id=? AND type=?"
+        args: list[Any] = [*values, file_id, mtype.value]
         if row is not None:
-            sql += " AND start_ms IS ? AND end_ms IS ?"
+            where += " AND start_ms IS ? AND end_ms IS ?"
             args += [row.start_ms, row.end_ms]
+        sql = f"UPDATE theintrodb_shares SET {', '.join(sets)} WHERE {where}"  # noqa: S608
         with self._tx() as conn:
             cur = conn.execute(sql, args)
             if cur.rowcount == 0 and row is not None and status == SHARE_SENT:
@@ -2732,8 +2844,9 @@ class MarkerStore:
                 if gone is None:
                     conn.execute(
                         "INSERT INTO theintrodb_shares (file_id, type, status, detail, kind, tmdb, imdb, tvdb, season, "
-                        "episode, episode_title, log_title, start_ms, end_ms, duration_ms, locked, ready_at, "
-                        "checked_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        "episode, episode_tvdb, mapping, tidb_tvdb, tidb_season, tidb_episode, log_title, start_ms, "
+                        "end_ms, duration_ms, locked, ready_at, checked_at, updated_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             file_id,
                             mtype.value,
@@ -2745,7 +2858,9 @@ class MarkerStore:
                             row.tvdb,
                             row.season,
                             row.episode,
-                            row.episode_title,
+                            row.episode_tvdb,
+                            row.mapping,
+                            *(tidb or (None, None, None)),
                             row.log_title,
                             row.start_ms,
                             row.end_ms,

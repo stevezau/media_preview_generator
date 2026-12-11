@@ -839,9 +839,25 @@ class TestKind:
         reg = _registry(path, ServerType.PLEX)
         reg.get("plex-1").get_external_ids.return_value = EPISODE_IDS
         clients = _clients()
-        _run(_ctx(store, reg, clients=clients), path, {"plex-1": ready_publisher()})
+        off = {
+            "sources": [{"id": "theintrodb", "enabled": False}]
+        }  # TheIntroDB asks the server for the episode's order
+        _run(_ctx(store, reg, clients=clients, settings_raw=off), path, {"plex-1": ready_publisher()})
         reg.get("plex-1").get_external_ids.assert_not_called()
         assert clients["introdb"].calls[0]["ids"] == MediaIds("episode", None, "tt1234567", None, 1, 2)
+
+    def test_a_theintrodb_episode_read_asks_the_server_for_the_order_even_with_an_id_in_the_folder(
+        self, store, tmp_path
+    ):
+        folder = tmp_path / "media" / "tv" / "Show (2020) {imdb-tt1234567}" / "Season 01"
+        folder.mkdir(parents=True)
+        path = str(folder / "Show - S01E02.mkv")
+        open(path, "wb").close()
+        reg = _registry(path, ServerType.PLEX)
+        reg.get("plex-1").get_external_ids.return_value = {**EPISODE_IDS, "episode_tvdb": "9001"}
+        clients = _clients()
+        _run(_ctx(store, reg, clients=clients), path, {"plex-1": ready_publisher()})
+        assert clients["theintrodb"].calls[0]["tvdb_episode_id"] == "9001"
 
     def test_path_without_kind_asks_the_server(self, store, tmp_path):
         folder = tmp_path / "media" / "tv" / "Anime Show"
@@ -1475,7 +1491,7 @@ class TestOnlineLookups:
         cancelled = threading.Event()
         clients = _clients()
 
-        def lookup(ids, *, duration_ms, priority, cancel_check=None):
+        def lookup(ids, *, duration_ms, priority, cancel_check=None, **_):
             cancelled.set()
             return LookupResult("unavailable", detail="TheIntroDB cancelled")
 
@@ -1559,7 +1575,7 @@ class TestBudgetExhaustedJobWarning:
         _run(ctx, media, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 1 file was checked without it. "
-            "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that "
+            "Run Find markers again manually or with a schedule after it resets "
             "(or add a TheIntroDB API key for a higher limit)."
         ]
 
@@ -1575,9 +1591,24 @@ class TestBudgetExhaustedJobWarning:
             _run(ctx, p, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 3 files were checked without it. "
-            "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that "
+            "Run Find markers again manually or with a schedule after it resets "
             "(or add a TheIntroDB API key for a higher limit)."
         ]
+
+    @pytest.mark.parametrize(
+        ("reset", "expected"),
+        [
+            (datetime(2026, 12, 11, 14, 32, tzinfo=UTC), "after it resets at 2026-12-11 14:32 UTC"),
+            (None, "after it resets"),
+        ],
+    )
+    def test_budget_warning_names_the_reset_time_when_known(self, store, media, reset, expected):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(store, reg, clients=_clients(theintrodb=TIDB_BUDGET_EXHAUSTED), settings_raw=INTRO_ONLY)
+        _run(ctx, media, {"plex-1": ready_publisher()})
+        with patch.object(pipeline, "get_limiter", return_value=MagicMock(resets_at=lambda: reset)):
+            warning = pipeline.budget_exhausted_warnings(ctx)[0]
+        assert f"with a schedule {expected} (or add a TheIntroDB API key" in warning
 
     def test_a_file_asked_again_on_its_worker_counts_once(self, store, media):
         # The checking thread asks TheIntroDB, then season audio needs a worker; the worker stage asks again.
@@ -1593,7 +1624,7 @@ class TestBudgetExhaustedJobWarning:
         )
 
     def test_a_file_whose_worker_stage_got_an_answer_is_not_counted(self, store, media):
-        # The budget reset (00:00 UTC) between the checking thread and the worker: the file was checked with it.
+        # The budget reset (the day rolled) between the checking thread and the worker: the file was checked with it.
         reg = _registry(media, ServerType.PLEX)
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=[]))
         client = FakeClient(TIDB_BUDGET_EXHAUSTED)
@@ -1647,12 +1678,8 @@ class TestBudgetExhaustedJobWarning:
         assert "API key" not in warnings[0]
         assert warnings[1].startswith("SkipDB's daily lookup limit was reached: 1 file")
         assert "API key" not in warnings[1]
-        assert warnings[0].endswith(
-            "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that."
-        )
-        assert warnings[1].endswith(
-            "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that."
-        )
+        assert warnings[0].endswith("Run Find markers again manually or with a schedule after it resets.")
+        assert warnings[1].endswith("Run Find markers again manually or with a schedule after it resets.")
         assert warnings[2].startswith("TheIntroDB's daily lookup limit was reached: 1 file")
         assert "add a TheIntroDB API key for a higher limit" in warnings[2]
 
@@ -1778,7 +1805,7 @@ class TestJobWideRefusalsAcrossStages:
 
     @pytest.mark.parametrize("force", [False, True], ids=["normal", "forced"])
     def test_a_worker_stage_that_gets_an_answer_is_not_counted(self, store, media, force):
-        # The budget reset (00:00 UTC) between the stages. A forced worker stage doesn't ask again, so there the
+        # The budget reset (the day rolled) between the stages. A forced worker stage doesn't ask again, so there the
         # refusal it was handed stands.
         ctx, client, _ = self._job(store, media, TIDB_BUDGET_EXHAUSTED, force=force)
         assert _run(ctx, media, {"plex-1": ready_publisher()})[0] is None
@@ -5387,7 +5414,7 @@ class TestConcurrentJobs:
 
         clients["introdb"].lookup = introdb_lookup
 
-        def lookup(ids, *, duration_ms, priority, cancel_check=None):
+        def lookup(ids, *, duration_ms, priority, cancel_check=None, **_):
             if duration_ms == old_duration and "N" not in results:
                 with open(media, "wb") as f:
                     f.write(b"y" * 200)
@@ -5592,7 +5619,7 @@ class TestWorkerStageWaits:
         client = FakeClient(result)
         caps = []
 
-        def lookup(ids, *, duration_ms, priority, cancel_check=None):
+        def lookup(ids, *, duration_ms, priority, cancel_check=None, **_):
             caps.append(ratelimit.wait_cap())
             client.calls.append({"ids": ids})
             return client.result
@@ -6070,6 +6097,13 @@ class TestHandlersAndContext:
         assert isinstance(clients["theintrodb"], TheIntroDbClient) and isinstance(clients["introdb"], IntroDbClient)
         assert clients["theintrodb"]._api_key == "k-123"
 
+    def test_detection_client_drops_own_sent_spans(self, store):
+        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k-123"}]}
+        settings = load_global(validate_global(raw, None)[0])
+        assert pipeline.build_clients(settings)["theintrodb"]._own_sent is None
+        client = pipeline.build_clients(settings, store)["theintrodb"]
+        assert client._own_sent == store.sent_share_spans
+
     @pytest.mark.parametrize("theintrodb", [True, False])
     @pytest.mark.parametrize("introdb", [True, False])
     @pytest.mark.parametrize("skipdb", [True, False])
@@ -6096,7 +6130,7 @@ class TestHandlersAndContext:
         ):
             ctx = pipeline.build_context(registry=registry, config=config, priority=3, force=True)
         ffprobe_for.assert_called_once_with("/usr/lib/jellyfin-ffmpeg/ffmpeg")
-        build.assert_called_once_with(settings)
+        build.assert_called_once_with(settings, store)
         assert (ctx.registry, ctx.config, ctx.settings, ctx.store) == (registry, config, settings, store)
         assert (ctx.priority(), ctx.force, ctx.ffprobe, ctx.clients) == (3, True, "/x/ffprobe", {"introdb": "client"})
         assert ctx.local_detectors == ()
@@ -6302,30 +6336,89 @@ class TestShareQueue:
         "kind": "episode",
         "tmdb": "60625",
         "imdb": None,
-        "tvdb": None,
+        "tvdb": "275274",
         "season": 1,
         "episode": 1,
-        "episode_title": "Pilot",
+        "episode_tvdb": "9001",
+        "episode_order": None,
+        "multi_episode": False,
     }
 
-    def _check(self, store, media, server_type=ServerType.PLEX, settings_raw=None, reg=None):
+    def _check(self, store, media, server_type=ServerType.PLEX, settings_raw=None, reg=None, server_ids=None):
         reg = reg or _registry(media, server_type)
         sid = f"{server_type.value}-1"
-        reg.get(sid).get_external_ids.return_value = self.SERVER_IDS
+        reg.get(sid).get_external_ids.return_value = server_ids or self.SERVER_IDS
         ctx = _ctx(store, reg, settings_raw=settings_raw or self.SHARING)
         out, _ = _run(ctx, media, {sid: ready_publisher(sid)}, probe=_probe(CHAPTERS_BOTH))
         return out, reg
 
     @pytest.mark.parametrize("server_type", [ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN])
-    def test_a_chapter_marker_is_queued_with_the_episode_title(self, store, media, server_type):
+    def test_a_chapter_marker_is_queued_with_the_servers_episode_identity(self, store, media, server_type):
         self._check(store, media, server_type)
         rows = store.share_rows(store.get_file(media).id)
         assert set(rows) == {T.INTRO, T.CREDITS}
         intro = rows[T.INTRO]
         assert (intro.status, intro.start_ms, intro.end_ms) == ("waiting", 126_771, 157_068)
-        assert (intro.episode_title, intro.season, intro.episode, intro.tmdb) == ("Pilot", 1, 1, "60625")
+        assert (intro.episode_tvdb, intro.mapping, intro.season, intro.episode) == ("9001", None, 1, 1)
+        assert (intro.tvdb, intro.tmdb) == ("275274", None)
         assert intro.log_title.startswith("Rick and Morty")
         assert rows[T.CREDITS].end_ms is None
+
+    def test_queue_shares_passes_the_server_identity(self, store, media):
+        self._check(store, media, server_ids={**self.SERVER_IDS, "episode_order": "dvd"})
+        intro = store.share_rows(store.get_file(media).id)[T.INTRO]
+        assert (intro.ids.tvdb, intro.episode_tvdb, intro.mapping) == ("275274", "9001", "dvd")
+
+    def test_a_server_without_an_episode_id_queues_nothing(self, store, media):
+        self._check(store, media, server_ids={**self.SERVER_IDS, "episode_tvdb": None})
+        assert store.share_rows(store.get_file(media).id) == {}
+
+    def test_ref_is_free_only_when_the_server_already_answered(self, store, media):
+        seen = []
+        real = pipeline.share.queue_file
+
+        def spy(*args, **kwargs):
+            seen.append(kwargs["ref_is_free"])
+            return real(*args, **kwargs)
+
+        with patch.object(pipeline.share, "queue_file", side_effect=spy):
+            _, reg = self._check(store, media)
+            self._check(store, media, reg=reg)
+        assert seen == [True, False]  # the rerun didn't ask the server, so a ref would cost a request
+
+    def _read_calls(self, store, media, server_ids):
+        reg = _registry(media, ServerType.PLEX)
+        reg.get("plex-1").get_external_ids.return_value = server_ids
+        clients = _clients()
+        _run(_ctx(store, reg, clients=clients), media, {"plex-1": ready_publisher()}, probe=_probe(CHAPTERS_BOTH))
+        return clients["theintrodb"].calls
+
+    def test_the_read_is_pinned_to_the_episode_id_when_the_server_has_one(self, store, media):
+        (call,) = self._read_calls(store, media, {**self.SERVER_IDS, "episode_order": "dvd"})
+        assert call["tvdb_episode_id"] == "9001"
+
+    def test_an_episode_id_equal_to_the_series_id_is_not_pinned(self, store, media):
+        ids = {**self.SERVER_IDS, "episode_tvdb": self.SERVER_IDS["tvdb"]}
+        (call,) = self._read_calls(store, media, ids)
+        assert "tvdb_episode_id" not in call
+
+    def test_a_skipped_order_clears_the_files_saved_theintrodb_answer(self, store, media):
+        self._read_calls(store, media, {**self.SERVER_IDS, "episode_tvdb": None})
+        rec = store.get_file(media)
+        assert store.evidence_fetched_at(rec.id, Source.THEINTRODB) is not None
+        store.replace_evidence(rec.id, Source.THEINTRODB, [Candidate(T.INTRO, 1, 9, Source.THEINTRODB)], version=99)
+        self._read_calls(store, media, {**self.SERVER_IDS, "episode_tvdb": None, "episode_order": "dvd"})
+        rows = [r for r in store.evidence_rows(rec.id) if r.source is Source.THEINTRODB and r.origin == ""]
+        assert all(r.type is None for r in rows)
+
+    @pytest.mark.parametrize("order", ["dvd", "absolute", "tmdbAiring", "mystery", "?"])
+    def test_a_non_default_order_without_an_episode_id_skips_the_read(self, store, media, order):
+        ids = {**self.SERVER_IDS, "episode_tvdb": None, "episode_order": order}
+        assert self._read_calls(store, media, ids) == []
+
+    def test_the_default_order_without_an_episode_id_reads_as_before(self, store, media):
+        (call,) = self._read_calls(store, media, {**self.SERVER_IDS, "episode_tvdb": None})
+        assert "tvdb_episode_id" not in call
 
     def test_nothing_is_queued_when_sharing_is_off(self, store, media):
         self._check(store, media, settings_raw={"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k"}]})

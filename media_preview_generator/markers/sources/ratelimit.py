@@ -31,9 +31,7 @@ _WAIT_POLL_S = 0.5
 # Reset/Retry-After values this large are absolute Unix times, not delta-seconds: some APIs send X-RateLimit-Reset as
 # epoch seconds, and Retry-After may be an HTTP-date (RFC 9110). 1e9 s of delta would be 31 years.
 _EPOCH_THRESHOLD_S = 1_000_000_000
-# The daily budget always ends at the UTC day roll (see ``_roll_day``), never a source's own reset header — shown to
-# users so they know when a "daily limit reached" state will clear.
-RESET_TIME_LABEL = "00:00 UTC"
+_MAX_USAGE_RESET_S = 86_400
 DEFAULT_RESERVE_FRACTION = 0.2
 
 
@@ -42,6 +40,13 @@ _caps = threading.local()
 
 def _utc_day() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%d")
+
+
+def after_reset(when: datetime | None) -> str:
+    """Words for "when a daily limit clears": ``after it resets at 2026-12-11 14:32 UTC``, or ``after it resets``."""
+    if when is None:
+        return "after it resets"
+    return f"after it resets at {when.astimezone(UTC).strftime('%Y-%m-%d %H:%M')} UTC"
 
 
 @contextlib.contextmanager
@@ -144,6 +149,7 @@ class SourceLimiter:
         utc_day: Callable[[], str] = _utc_day,
         on_usage: Callable[[str, str, int, int | None, int | None], None] | None = None,
         wall_clock: Callable[[], float] = time.time,
+        trust_usage_reset: bool = False,
     ) -> None:
         """Create a limiter.
 
@@ -159,6 +165,8 @@ class SourceLimiter:
             on_usage: Called after every ``record()`` (responses and network errors) with
                 (source, day, used, limit, remaining).
             wall_clock: Unix time, only for headers that carry an absolute time.
+            trust_usage_reset: Whether a positive ``x-usagelimit-reset`` (seconds until the daily budget resets) ends
+                the budget at that time. Off for sources whose header isn't known to mean that.
         """
         self.source_id = source_id
         self.min_interval_s = min_interval_s
@@ -172,6 +180,9 @@ class SourceLimiter:
         self._utc_day = utc_day
         self._on_usage = on_usage
         self._wall_clock = wall_clock
+        self._trust_usage_reset = trust_usage_reset
+        # Unix time the source said the daily budget resets, None when it hasn't said (or said 0).
+        self._reset_at: float | None = None
         self._lock = threading.Lock()
         self._next_slot = 0.0
         self._blocked_until = 0.0
@@ -194,16 +205,21 @@ class SourceLimiter:
         self._remaining_gen += 1
 
     def _roll_day(self) -> None:
-        """Start a new UTC day's count. Caller holds the lock.
+        """End the budget when its time has come. Caller holds the lock.
 
-        The day, not ``x-usagelimit-reset``, ends the budget: TheIntroDB sends that header as ``0`` while 173 of 500
-        requests remain (measured), so it can't mean "seconds until reset".
+        A reset time the source gave ends it then. Without one the UTC day does: TheIntroDB sends
+        ``x-usagelimit-reset`` as ``0`` mid-day while requests remain, so a zero is no reset time. A pending reset
+        time survives the day roll, which only starts a new count of requests used.
         """
+        if self._reset_at is not None and self._wall_clock() >= self._reset_at:
+            self._reset_at = None
+            self._replace_remaining(None)
         day = self._utc_day()
         if day != self._day:
             self._day = day
             self._used = 0
-            self._replace_remaining(None)
+            if self._reset_at is None:
+                self._replace_remaining(None)
 
     def _refund(self, day: str, remaining_gen: int) -> None:
         """Give back a reservation that never sent a request. Caller holds the lock."""
@@ -337,6 +353,9 @@ class SourceLimiter:
         remaining = _number(lowered.get("x-usagelimit-remaining"))
         if remaining is not None:
             self._replace_remaining(max(0, int(remaining)))
+        usage_reset = _number(lowered.get("x-usagelimit-reset"))
+        if self._trust_usage_reset and usage_reset is not None and usage_reset > 0:
+            self._reset_at = wall_now + min(usage_reset, _MAX_USAGE_RESET_S)
         rate_remaining = _number(lowered.get("x-ratelimit-remaining"))
         rate_reset = _delay_s(lowered.get("x-ratelimit-reset"), wall_now)
         if rate_remaining is not None and rate_remaining <= 0 and rate_reset:
@@ -383,13 +402,38 @@ class SourceLimiter:
             if remaining is not None:
                 self._replace_remaining(max(0, int(remaining)))
 
+    def mark_exhausted(self, retry_after_s: float | None = None) -> None:
+        """Treat today's budget as used up, for a refusal that said so without saying how much was left.
+
+        Args:
+            retry_after_s: Seconds until the budget resets, when the refusal said. Ignored unless positive, and for a
+                source whose reset isn't trusted; the budget then lasts until the UTC day rolls.
+        """
+        with self._lock:
+            self._roll_day()
+            self._replace_remaining(0)
+            if self._trust_usage_reset and retry_after_s is not None and retry_after_s > 0 and self._reset_at is None:
+                self._reset_at = self._wall_clock() + min(retry_after_s, _MAX_USAGE_RESET_S)
+
+    def resets_at(self) -> datetime | None:
+        """When the source said the daily budget resets (UTC), or None when it hasn't."""
+        with self._lock:
+            self._roll_day()
+            return datetime.fromtimestamp(self._reset_at, UTC) if self._reset_at is not None else None
+
+    def exhausted(self) -> bool:
+        """Whether the source says nothing is left of today's budget."""
+        with self._lock:
+            self._roll_day()
+            return self._remaining is not None and self._remaining <= 0
+
     def usage(self) -> dict:
         """Snapshot for the Settings page.
 
         Returns:
             ``{"day", "used", "limit", "remaining", "blocked_until_s", "low_priority_exhausted", "resets_at"}``;
-            limit/remaining are None until a response carried them. ``resets_at`` is always the day boundary in the
-            user's words (``RESET_TIME_LABEL``): this source's own reset header can't be trusted (see ``_roll_day``).
+            limit/remaining are None until a response carried them. ``resets_at`` is an ISO 8601 UTC time when the
+            source's last answer gave one, otherwise None.
         """
         with self._lock:
             self._roll_day()
@@ -403,7 +447,9 @@ class SourceLimiter:
                 "low_priority_exhausted": low_priority_exhausted(
                     limit=self._limit, remaining=self._remaining, reserve_fraction=self.reserve_fraction
                 ),
-                "resets_at": RESET_TIME_LABEL,
+                "resets_at": (
+                    datetime.fromtimestamp(self._reset_at, UTC).isoformat() if self._reset_at is not None else None
+                ),
             }
 
 
@@ -412,7 +458,11 @@ _MIN_INTERVALS = {"theintrodb": 10.0 / 30.0 + 0.01, "introdb": 0.5, "skipdb": 0.
 # TheIntroDB limits each endpoint separately (/media: 30 per 10 s anonymous, 120 with a key; /map and /submit: 40 per
 # 10 s), so each has its own limiter. Lookups are paced by the "theintrodb" limiter above. Sharing alternates map and
 # submit calls; 0.51 s apart that is about 39 requests per 10 s across both, and fewer than 40 for each.
-_MIN_INTERVALS["theintrodb_submit"] = _MIN_INTERVALS["theintrodb_map"] = 0.51
+SUBMIT_LIMITER = "theintrodb_submit"
+MAP_LIMITER = "theintrodb_map"
+SHARE_LIMITER_NAMES = (SUBMIT_LIMITER, MAP_LIMITER)
+_MIN_INTERVALS[SUBMIT_LIMITER] = _MIN_INTERVALS[MAP_LIMITER] = 0.51
+_TRUSTED_RESET = frozenset({"theintrodb", *SHARE_LIMITER_NAMES})
 _limiters: dict[str, SourceLimiter] = {}
 _limiters_lock = threading.Lock()
 
@@ -440,8 +490,13 @@ def get_limiter(source_id: str) -> SourceLimiter:
     """
     with _limiters_lock:
         if source_id not in _limiters:
+            # Nothing else spends the share limiters' budgets at a higher priority, so there is no reserve to keep.
             limiter = SourceLimiter(
-                source_id, min_interval_s=_MIN_INTERVALS.get(source_id, 1.0), on_usage=_persist_usage
+                source_id,
+                min_interval_s=_MIN_INTERVALS.get(source_id, 1.0),
+                on_usage=_persist_usage,
+                reserve_fraction=0.0 if source_id in SHARE_LIMITER_NAMES else DEFAULT_RESERVE_FRACTION,
+                trust_usage_reset=source_id in _TRUSTED_RESET,
             )
             day = limiter.usage()["day"]
             try:

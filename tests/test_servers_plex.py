@@ -1765,8 +1765,10 @@ class TestGetExternalIds:
             "tvdb": "275274",
             "season": 1,
             "episode": 3,
+            "episode_tvdb": None,
+            "episode_order": None,
         }
-        assert [c.args[0] for c in conn.query.call_args_list] == [
+        assert [c.args[0] for c in conn.query.call_args_list][:2] == [
             "/library/metadata/123?includeGuids=1",
             "/library/metadata/99?includeGuids=1",
         ]
@@ -1809,7 +1811,16 @@ class TestGetExternalIds:
         conn = plex_server_under_test._connect.return_value
         conn.query.side_effect = [episode, RuntimeError("show down")]
         ids = plex_server_under_test.get_external_ids("123")
-        assert ids == {"kind": "episode", "tmdb": None, "imdb": None, "tvdb": None, "season": 1, "episode": 3}
+        assert ids == {
+            "kind": "episode",
+            "tmdb": None,
+            "imdb": None,
+            "tvdb": None,
+            "season": 1,
+            "episode": 3,
+            "episode_tvdb": None,
+            "episode_order": "?",
+        }
 
     def test_grandparent_lookup_empty_keeps_season_episode_but_no_ids(self, plex_server_under_test):
         """RULING (fix round 1, HIGH-1): an empty show container (no children
@@ -1824,7 +1835,16 @@ class TestGetExternalIds:
         conn = plex_server_under_test._connect.return_value
         conn.query.side_effect = [episode, empty_show]
         ids = plex_server_under_test.get_external_ids("123")
-        assert ids == {"kind": "episode", "tmdb": None, "imdb": None, "tvdb": None, "season": 1, "episode": 3}
+        assert ids == {
+            "kind": "episode",
+            "tmdb": None,
+            "imdb": None,
+            "tvdb": None,
+            "season": 1,
+            "episode": 3,
+            "episode_tvdb": None,
+            "episode_order": "?",
+        }
 
     def test_episode_without_grandparent_key_keeps_season_episode_but_no_ids(self, plex_server_under_test):
         """RULING (fix round 1, HIGH-1): no grandparentRatingKey at all (e.g. a
@@ -1839,7 +1859,16 @@ class TestGetExternalIds:
         conn = plex_server_under_test._connect.return_value
         conn.query.return_value = episode
         ids = plex_server_under_test.get_external_ids("1")
-        assert ids == {"kind": "episode", "tmdb": None, "imdb": None, "tvdb": None, "season": 1, "episode": 3}
+        assert ids == {
+            "kind": "episode",
+            "tmdb": None,
+            "imdb": None,
+            "tvdb": None,
+            "season": 1,
+            "episode": 3,
+            "episode_tvdb": None,
+            "episode_order": None,
+        }
         conn.query.assert_called_once()
 
     def test_unknown_type_maps_to_unknown_kind_with_no_ids(self, plex_server_under_test):
@@ -3502,23 +3531,123 @@ class TestListItemsPaging:
         assert [i.remote_path for i in items] == ["/data/a.mkv", "/data/b.mkv"]
 
 
-class TestEpisodeTitle:
-    def test_episode_reports_its_title_and_a_movie_does_not(self, plex_server_under_test):
+class TestEpisodeIdentity:
+    _EPISODE = (
+        '<MediaContainer><Video type="episode" parentIndex="2" index="3" grandparentRatingKey="99" '
+        'librarySectionID="7"><Guid id="imdb://tt5555555"/><Guid id="tvdb://9001"/></Video></MediaContainer>'
+    )
+
+    def _show(self, ordering=None):
+        attr = f' showOrdering="{ordering}"' if ordering is not None else ""
+        return (
+            f'<MediaContainer><Directory type="show"{attr}><Guid id="tmdb://60625"/>'
+            '<Guid id="tvdb://275274"/></Directory></MediaContainer>'
+        )
+
+    @staticmethod
+    def _prefs(value):
+        return f'<MediaContainer><Setting id="showOrdering" value="{value}"/></MediaContainer>'
+
+    @pytest.mark.parametrize("ordering", ["aired", "dvd", "absolute", "tmdbAiring"])
+    def test_episode_reports_its_own_tvdb_guid_and_show_ordering(self, plex_server_under_test, ordering):
         import xml.etree.ElementTree as ET
 
-        episode = ET.fromstring(
-            '<MediaContainer><Video type="episode" title="Pilot" parentIndex="1" index="3" '
-            'grandparentRatingKey="99"/></MediaContainer>'
-        )
-        show = ET.fromstring(
-            '<MediaContainer><Directory type="show"><Guid id="tmdb://60625"/></Directory></MediaContainer>'
-        )
-        plex_server_under_test._connect.return_value.query.side_effect = [episode, show]
-        assert plex_server_under_test.get_external_ids("1")["episode_title"] == "Pilot"
+        conn = plex_server_under_test._connect.return_value
+        conn.query.side_effect = [ET.fromstring(self._EPISODE), ET.fromstring(self._show(ordering))]
+        out = plex_server_under_test.get_external_ids("1")
+        assert (out["episode_tvdb"], out["episode_order"], out["tvdb"]) == ("9001", ordering, "275274")
+        assert "multi_episode" not in out
+        assert conn.query.call_count == 2
 
-        movie = ET.fromstring(
-            '<MediaContainer><Video type="movie" title="Toy Story"><Guid id="tmdb://862"/></Video></MediaContainer>'
-        )
-        plex_server_under_test._connect.return_value.query.side_effect = None
-        plex_server_under_test._connect.return_value.query.return_value = movie
-        assert "episode_title" not in plex_server_under_test.get_external_ids("2")
+    def test_missing_ordering_and_no_episode_guid_stay_none_when_prefs_have_none(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+        episode = '<MediaContainer><Video type="episode" parentIndex="2" index="3" grandparentRatingKey="99"/></MediaContainer>'
+        conn.query.side_effect = [ET.fromstring(episode), ET.fromstring(self._show())]
+        out = plex_server_under_test.get_external_ids("1")
+        assert (out["episode_tvdb"], out["episode_order"]) == (None, None)
+        assert conn.query.call_count == 2
+
+    def test_missing_show_ordering_reads_the_library_default_once(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+
+        def answer(path):
+            if path.startswith("/library/sections/7/prefs"):
+                return ET.fromstring(self._prefs("dvd"))
+            if path.startswith("/library/metadata/99"):
+                return ET.fromstring(self._show())
+            return ET.fromstring(self._EPISODE)
+
+        conn.query.side_effect = answer
+        assert plex_server_under_test.get_external_ids("1")["episode_order"] == "dvd"
+        assert plex_server_under_test.get_external_ids("2")["episode_order"] == "dvd"
+        prefs = [c.args[0] for c in conn.query.call_args_list if "/prefs" in c.args[0]]
+        assert prefs == ["/library/sections/7/prefs"]
+
+    def test_the_library_default_is_used_when_the_setting_has_no_value(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+
+        def answer(path):
+            if "/prefs" in path:
+                return ET.fromstring(
+                    '<MediaContainer><Setting id="showOrdering" default="tmdbAiring"/></MediaContainer>'
+                )
+            if path.startswith("/library/metadata/99"):
+                return ET.fromstring(self._show())
+            return ET.fromstring(self._EPISODE)
+
+        conn.query.side_effect = answer
+        assert plex_server_under_test.get_external_ids("1")["episode_order"] == "tmdbAiring"
+
+    def test_unreadable_library_prefs_leave_the_order_unknown(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
+
+        conn = plex_server_under_test._connect.return_value
+
+        def answer(path):
+            if "/prefs" in path:
+                raise RuntimeError("down")
+            if path.startswith("/library/metadata/99"):
+                return ET.fromstring(self._show())
+            return ET.fromstring(self._EPISODE)
+
+        conn.query.side_effect = answer
+        out = plex_server_under_test.get_external_ids("1")
+        assert out["episode_order"] == ORDER_UNKNOWN
+        assert out["episode_tvdb"] == "9001"
+
+    def test_a_failed_prefs_read_is_asked_again_and_a_good_one_is_kept(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
+
+        conn = plex_server_under_test._connect.return_value
+        results = [RuntimeError("down"), ET.fromstring(self._prefs("dvd"))]
+
+        def answer(path):
+            item = results.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        conn.query.side_effect = answer
+        assert plex_server_under_test._section_show_ordering("7") == ORDER_UNKNOWN
+        assert plex_server_under_test._section_show_ordering("7") == "dvd"
+        assert plex_server_under_test._section_show_ordering("7") == "dvd"
+        assert conn.query.call_count == 2
+
+    def test_a_library_without_the_setting_is_cached_as_the_default(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+        conn.query.return_value = ET.fromstring("<MediaContainer/>")
+        assert plex_server_under_test._section_show_ordering("7") is None
+        assert plex_server_under_test._section_show_ordering("7") is None
+        assert conn.query.call_count == 1

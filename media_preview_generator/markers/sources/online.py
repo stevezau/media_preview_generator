@@ -12,7 +12,7 @@ from typing import Any, cast
 import requests
 from loguru import logger
 
-from ..models import Candidate
+from ..models import Candidate, MarkerType
 from .ratelimit import Acquire, SourceLimiter
 
 REQUEST_TIMEOUT_S = 15
@@ -34,6 +34,12 @@ class LookupResult:
     status: str
     candidates: tuple[Candidate, ...] = ()
     detail: str = ""
+    # Types whose array held any row at all (a "no segment" 0/0 row too), as opposed to ``candidates``, the usable ones.
+    present: frozenset[MarkerType] = frozenset()
+    # Types whose array held only "no segment" rows (0/0, both null, credits or a preview starting at 0).
+    marked_none: frozenset[MarkerType] = frozenset()
+    # The ``code`` of a JSON 404 (``episode_not_found``, ``media_not_found``, ...), empty when it had none.
+    code: str = ""
 
 
 def http_session() -> requests.Session:
@@ -205,6 +211,7 @@ def paced_get_json(
     cancel_check: Callable[[], bool] | None,
     headers: Mapping[str, str] | None = None,
     auth_refused: str = "",
+    rejects: tuple[int, ...] = (),
 ) -> dict[str, Any] | LookupResult:
     """GET one JSON object through the source's limiter.
 
@@ -218,6 +225,8 @@ def paced_get_json(
         cancel_check: Polled while waiting for a slot.
         headers: Extra request headers (may hold the Authorization header; never logged).
         auth_refused: Detail for 401/403 (the status is appended); empty treats them like any other error status.
+        rejects: Statuses that mean the request itself is wrong (400, 422): the lookup is ``not_applicable`` with the
+            answer's short error text, instead of ``unavailable`` (which is tried again).
 
     Returns:
         The decoded JSON object on HTTP 200, otherwise the LookupResult to return (a JSON-object 404 → ``no_data``).
@@ -238,8 +247,18 @@ def paced_get_json(
     resp = sent
     if resp.status_code in (401, 403) and auth_refused:
         return LookupResult("unavailable", detail=f"{auth_refused} (HTTP {resp.status_code})")
+    if resp.status_code in rejects:
+        return LookupResult("not_applicable", detail=_rejection(label, resp))
     if resp.status_code not in (200, 404):
-        return LookupResult("unavailable", detail=f"{label} HTTP {resp.status_code}")
+        code = ""
+        if resp.status_code == 429:
+            try:
+                answer = resp.json()
+            except ValueError:
+                answer = None
+            if isinstance(answer, dict) and isinstance(answer.get("code"), str):
+                code = answer["code"]
+        return LookupResult("unavailable", detail=f"{label} HTTP {resp.status_code}", code=code)
     try:
         body = resp.json()
     except ValueError:
@@ -247,7 +266,8 @@ def paced_get_json(
     if resp.status_code == 404:
         # The APIs answer "not found" with a JSON object; an HTML page is a proxy or a moved endpoint, not an answer.
         if isinstance(body, dict):
-            return LookupResult("no_data")
+            answered = body.get("code")
+            return LookupResult("no_data", code=answered if isinstance(answered, str) else "")
         return LookupResult("unavailable", detail=f"{label} HTTP 404")
     if body is _INVALID_JSON:
         return LookupResult("unavailable", detail=f"{label} returned invalid JSON")
@@ -256,6 +276,26 @@ def paced_get_json(
     return body
 
 
-def result_from(candidates: list[Candidate]) -> LookupResult:
-    """``ok`` with the candidates, or ``no_data`` when the answer held nothing usable."""
-    return LookupResult("ok", tuple(candidates)) if candidates else LookupResult("no_data")
+def _rejection(label: str, resp: requests.Response) -> str:
+    """A short, one-line reason from a rejected request's JSON error, else ``<label> HTTP n``."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        for key in ("error", "message"):
+            value = body.get(key)
+            if isinstance(value, str) and value.strip():
+                return " ".join(value.split())[:120]
+    return f"{label} HTTP {resp.status_code}"
+
+
+def result_from(
+    candidates: list[Candidate],
+    present: frozenset[MarkerType] = frozenset(),
+    marked_none: frozenset[MarkerType] = frozenset(),
+) -> LookupResult:
+    """``ok`` with the candidates, or ``no_data`` when the answer held nothing usable; the sets ride on both."""
+    if candidates:
+        return LookupResult("ok", tuple(candidates), present=present, marked_none=marked_none)
+    return LookupResult("no_data", present=present, marked_none=marked_none)

@@ -3082,7 +3082,8 @@ class TestSharingField:
             rec.id,
             T.CREDITS,
             ids=MediaIds("episode", tmdb="1", season=1, episode=1),
-            episode_title="Pilot",
+            episode_tvdb="9001",
+            mapping=None,
             log_title="Show S01E01",
             start_ms=CREDITS.start_ms,
             end_ms=None,
@@ -3091,6 +3092,11 @@ class TestSharingField:
             ready_at="2026-09-15T00:00:00+00:00",
         )
         sharing = inspect.item_payload(PATH, registry=_registry(), store=store)["sharing"]
-        assert sharing["intro"] == {"status": "from_source", "at": None, "detail": "TheIntroDB"}
-        assert sharing["credits"] == {"status": "waiting", "at": "2026-09-15T00:00:00+00:00", "detail": ""}
+        assert sharing["intro"] == {"status": "from_source", "at": None, "detail": "TheIntroDB", "resets_at": None}
+        assert sharing["credits"] == {
+            "status": "waiting",
+            "at": "2026-09-15T00:00:00+00:00",
+            "detail": "",
+            "resets_at": None,
+        }
         assert "recap" not in sharing

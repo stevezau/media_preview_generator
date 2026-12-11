@@ -230,8 +230,6 @@ def test_source_usage(client, limiters, loguru_caplog, stored_key, has_key):
 
     resp = _secret_free(client.get("/api/markers/sources/usage", headers=_api_headers()))
 
-    from media_preview_generator.markers.sources.ratelimit import RESET_TIME_LABEL
-
     assert resp.status_code == 200
     assert resp.get_json() == {
         "theintrodb": {
@@ -241,7 +239,7 @@ def test_source_usage(client, limiters, loguru_caplog, stored_key, has_key):
             "remaining": 460,
             "has_key": has_key,
             "low_priority_exhausted": False,
-            "resets_at": RESET_TIME_LABEL,
+            "resets_at": None,
         },
         "introdb": {
             "day": "2026-09-14",
@@ -250,7 +248,7 @@ def test_source_usage(client, limiters, loguru_caplog, stored_key, has_key):
             "remaining": 988,
             "has_key": False,
             "low_priority_exhausted": False,
-            "resets_at": RESET_TIME_LABEL,
+            "resets_at": None,
         },
         "skipdb": {
             "day": "2026-09-14",
@@ -259,7 +257,7 @@ def test_source_usage(client, limiters, loguru_caplog, stored_key, has_key):
             "remaining": None,
             "has_key": False,
             "low_priority_exhausted": False,
-            "resets_at": RESET_TIME_LABEL,
+            "resets_at": None,
         },
         "sharing": {"sent_today": 0, "waiting": 0, "already_there": 0},
     }
@@ -286,7 +284,8 @@ def test_source_usage_has_sharing_counts(client, monkeypatch):
             rec.id,
             mtype,
             ids=MediaIds("movie", tmdb="1"),
-            episode_title=None,
+            episode_tvdb=None,
+            mapping=None,
             log_title="A",
             start_ms=0,
             end_ms=30_000,
@@ -317,7 +316,24 @@ def test_source_usage_shows_low_priority_exhausted_from_the_merged_remaining(cli
     body = resp.get_json()["theintrodb"]
     assert body["remaining"] == 39 and body["limit"] == 500
     assert body["low_priority_exhausted"] is True
-    assert body["resets_at"] == ratelimit.RESET_TIME_LABEL
+    assert body["resets_at"] is None
+
+
+@pytest.mark.parametrize("resets_at", ["2026-12-11T14:32:00+00:00", None])
+def test_source_usage_reports_the_limiters_reset_time(client, monkeypatch, resets_at):
+    from media_preview_generator.markers.sources import ratelimit
+
+    usage = {
+        "day": "2026-09-14",
+        "used": 0,
+        "limit": 500,
+        "remaining": 0,
+        "blocked_until_s": 0.0,
+        "resets_at": resets_at,
+    }
+    monkeypatch.setattr(ratelimit, "get_limiter", lambda source_id: _Limiter(usage))
+    body = client.get("/api/markers/sources/usage", headers=_api_headers()).get_json()
+    assert all(body[name]["resets_at"] == resets_at for name in ("theintrodb", "introdb", "skipdb"))
 
 
 def test_source_usage_honours_the_limiters_own_reserve_fraction_not_the_module_default(client, monkeypatch):

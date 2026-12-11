@@ -1852,16 +1852,19 @@ class TestRegistryWiring:
         (
             None,
             "/Items",
-            {"Ids": "ep-1", "Fields": "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId,OriginalTitle"},
+            {
+                "Ids": "ep-1",
+                "Fields": "ProviderIds,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesId,OriginalTitle",
+            },
             "/Items",
-            {"Ids": "series-9", "Fields": "ProviderIds"},
+            {"Ids": "series-9", "Fields": "ProviderIds,DisplayOrder"},
         ),
         (
             "u1",
             "/Users/u1/Items/ep-1",
-            {"Fields": "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId,OriginalTitle"},
+            {"Fields": "ProviderIds,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesId,OriginalTitle"},
             "/Users/u1/Items/series-9",
-            {"Fields": "ProviderIds"},
+            {"Fields": "ProviderIds,DisplayOrder"},
         ),
     ],
 )
@@ -1896,6 +1899,9 @@ def test_get_external_ids_episode_fetches_series_provider_ids(
         "tvdb": "275274",
         "season": 1,
         "episode": 2,
+        "episode_tvdb": None,
+        "episode_order": None,
+        "multi_episode": False,
     }
     assert server._request.call_args_list == [
         call("GET", item_path, params=item_params),
@@ -1945,7 +1951,7 @@ class TestGetExternalIdsEdgeCases:
             "original_title": "Toy Story Original",
         }
         server._fetch_item_fields.assert_called_once_with(
-            "m-1", "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId,OriginalTitle"
+            "m-1", "ProviderIds,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesId,OriginalTitle"
         )
 
     def test_movie_never_reports_season_episode_even_if_fields_present(self, make_server):
@@ -2002,7 +2008,17 @@ class TestGetExternalIdsEdgeCases:
         }
         server._fetch_item_fields = MagicMock(return_value=episode)
         result = server.get_external_ids("ep")
-        assert result == {"kind": "episode", "tmdb": None, "imdb": None, "tvdb": None, "season": 1, "episode": 1}
+        assert result == {
+            "kind": "episode",
+            "tmdb": None,
+            "imdb": None,
+            "tvdb": None,
+            "season": 1,
+            "episode": 1,
+            "episode_tvdb": None,
+            "episode_order": None,
+            "multi_episode": False,
+        }
         server._fetch_item_fields.assert_called_once()
 
     def test_series_fetch_failure_keeps_season_episode_no_ids(self, make_server):
@@ -2020,7 +2036,17 @@ class TestGetExternalIdsEdgeCases:
         }
         server._fetch_item_fields = MagicMock(side_effect=[episode, None])
         result = server.get_external_ids("ep")
-        assert result == {"kind": "episode", "tmdb": None, "imdb": None, "tvdb": None, "season": 1, "episode": 1}
+        assert result == {
+            "kind": "episode",
+            "tmdb": None,
+            "imdb": None,
+            "tvdb": None,
+            "season": 1,
+            "episode": 1,
+            "episode_tvdb": None,
+            "episode_order": "?",
+            "multi_episode": False,
+        }
 
     def test_season_episode_always_read_from_the_episode_item_not_the_series(self, make_server):
         # Season/episode numbers must come from the episode's own fields even
@@ -2496,14 +2522,36 @@ class TestSetVendorExtraction:
         assert posted["LibraryOptions"] == {"ExtractChapterImagesDuringLibraryScan": False}
 
 
-class TestEpisodeTitle:
-    def test_episode_reports_its_name_and_a_movie_does_not(self, make_server):
-        server = make_server()
-        episode = {"Type": "Episode", "Name": "Pilot", "ParentIndexNumber": 1, "IndexNumber": 2, "SeriesId": "s"}
-        series = {"Type": "Series", "ProviderIds": {"Tmdb": "60625"}}
-        server._fetch_item_fields = MagicMock(side_effect=[episode, series])
-        assert server.get_external_ids("e")["episode_title"] == "Pilot"
-
-        movie = {"Type": "Movie", "Name": "Toy Story", "ProviderIds": {"Tmdb": "862"}}
-        server._fetch_item_fields = MagicMock(return_value=movie)
-        assert "episode_title" not in server.get_external_ids("m")
+@pytest.mark.parametrize(
+    ("display_order", "index_end", "expected_order", "expected_multi"),
+    [
+        ("Aired", None, "Aired", False),
+        ("DVD", 2, "DVD", False),
+        ("", 3, None, True),
+        (None, 2, None, False),
+    ],
+)
+def test_get_external_ids_reports_episode_tvdb_display_order_and_multi_episode(
+    make_server, display_order, index_end, expected_order, expected_multi
+):
+    server = make_server()
+    episode = {
+        "Type": "Episode",
+        "ParentIndexNumber": 1,
+        "IndexNumber": 2,
+        "SeriesId": "s",
+        "ProviderIds": {"Tvdb": "9001"},
+    }
+    if index_end is not None:
+        episode["IndexNumberEnd"] = index_end
+    series = {"Type": "Series", "ProviderIds": {"Tvdb": "275274"}}
+    if display_order is not None:
+        series["DisplayOrder"] = display_order
+    server._fetch_item_fields = MagicMock(side_effect=[episode, series])
+    out = server.get_external_ids("e")
+    assert (out["episode_tvdb"], out["episode_order"], out["multi_episode"], out["tvdb"]) == (
+        "9001",
+        expected_order,
+        expected_multi,
+        "275274",
+    )
