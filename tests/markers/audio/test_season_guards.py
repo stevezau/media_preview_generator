@@ -40,16 +40,20 @@ def _season(
 
 
 class Pictures:
-    """A fake end-picture check: the pictures differ for candidates starting near one of ``differ_at``."""
+    """A fake end-picture check: the pictures differ for candidates starting near one of ``differ_at`` or ending near
+    one of ``ends`` (a block is judged by where it ends)."""
 
-    def __init__(self, *differ_at: float) -> None:
+    def __init__(self, *differ_at: float, ends: tuple[float, ...] = ()) -> None:
         self.differ_at = differ_at
+        self.ends = ends
         self.asked: list[float] = []
 
     def __call__(self, candidate: IntroCandidate) -> bool:
-        start = candidate.segment.start_s
+        start, end = candidate.segment.start_s, candidate.segment.end_s
         self.asked.append(start)
-        return not any(abs(start - at) < 1.0 for at in self.differ_at)
+        return not any(abs(start - at) < 1.0 for at in self.differ_at) and not any(
+            abs(end - at) < 1.0 for at in self.ends
+        )
 
 
 TITLE_CARD = Plant(2, TITLE_AT, 12.0)
@@ -119,7 +123,9 @@ class TestAccusedShapes:
 
     def test_no_title_card_and_every_repeat_guarded_leaves_no_intro(self):
         files, points = _season(Plant(1, 0.0, 9.5), Plant(3, 14.0, 16.0))  # 4.5 s apart: two runs
-        matcher, guarded = answers(files, points, Pictures(14.0))
+        # The logo and the music bed chain into one 0-30 s block, which the start-keyed fake can't see ends on the music
+        # bed's differing picture: it is told so by where the block ends.
+        matcher, guarded = answers(files, points, Pictures(14.0, ends=(29.9,)))
         assert all(seg is not None for seg in matcher) and guarded == [None] * EPISODES
 
 
@@ -230,6 +236,104 @@ class TestDenseCoreExemptions:
         assert all(near(seg, 12.0, 47.9) for seg in matcher)
         assert guarded == [None] * EPISODES
         assert pictures.asked and all(abs(start - 12.0) < 1.0 for start in pictures.asked)
+
+
+class TestSplitOpenings:
+    """An opening split by a stretch that differs between episodes (a couch gag, an edit) is two clusters the matcher
+    can't bridge. Season audio joins the pieces that follow each other here and in the partners, then judges the
+    block."""
+
+    @staticmethod
+    def _split(*lengths_s: float, gap_s: float = 4.3, at: tuple[float, ...] = TITLE_AT) -> list[Plant]:
+        """Pieces of ``lengths_s``, ``gap_s`` apart, floating with ``at``; each its own audio."""
+        plants, offset = [], 0.0
+        for seed, length_s in enumerate(lengths_s, start=40):
+            plants.append(Plant(seed, tuple(a + offset for a in at), length_s))
+            offset += length_s + gap_s
+        return plants
+
+    def test_two_pieces_split_by_a_varying_stretch_are_published_as_one_block(self):
+        files, points = _season(*self._split(29.6, 31.0), length_s=300.0)
+        pictures = Pictures()
+        matcher, guarded = answers(files, points, pictures)
+        assert all(
+            seg is not None and seg.end_s - seg.start_s < 35.0 for seg in matcher
+        )  # the matcher alone: one piece
+        assert all(near(seg, at, at + 65.0) for seg, at in zip(guarded, TITLE_AT, strict=True))
+        assert pictures.asked == []  # starting after 30 s: no picture is asked
+
+    def test_a_first_piece_ending_on_the_varying_stretch_is_kept_inside_the_block(self):
+        # A couch gag: the first piece ends on the gag's differing picture; the block ends where the second does.
+        files, points = _season(Plant(41, 0.0, 36.5), Plant(42, 43.5, 36.2), length_s=300.0)
+        pictures = Pictures(ends=(36.5,))
+        matcher, guarded = answers(files, points, pictures)
+        assert all(near(seg, 0.0, 36.5) or near(seg, 43.5, 79.7) for seg in matcher)
+        assert all(near(seg, 0.0, 79.7) for seg in guarded)
+        assert pictures.asked
+
+    def test_a_two_episode_season_joins_pieces_found_by_its_one_partner(self):
+        at = TITLE_AT[:2]
+        files, points = _season(*self._split(29.6, 31.0, at=at), length_s=300.0, episodes=2)
+        _matcher, guarded = answers(files, points, Pictures())
+        assert all(near(seg, a, a + 65.0) and seg.support == 1 for seg, a in zip(guarded, at, strict=True))
+
+    @pytest.mark.parametrize(
+        ("moved", "jump_s", "joins"),
+        [(0, 9.0, True), (2, 9.0, True), (3, 9.0, False), (4, 7.0, True), (4, 9.0, False)],
+        ids=["none-moved", "half-moved", "3-of-4-moved", "all-moved-7s", "all-moved-9s"],
+    )
+    def test_pieces_join_only_when_half_their_partners_keep_the_alignment(self, moved, jump_s, joins):
+        # E01's second piece sits a further ``jump_s`` later in the first ``moved`` of its 4 partners.
+        starts = tuple(at + 34.3 + (jump_s if 0 < i <= moved else 0.0) for i, at in enumerate(TITLE_AT))
+        files, points = _season(Plant(40, TITLE_AT, 30.0), Plant(41, starts, 31.0), length_s=300.0)
+        _matcher, guarded = answers(files, points, Pictures())
+        whole = near(guarded[0], TITLE_AT[0], TITLE_AT[0] + 65.0)
+        assert whole is joins
+        if not joins:
+            assert guarded[0] is not None and guarded[0].end_s - guarded[0].start_s < 40.0
+
+    @pytest.mark.parametrize(("first_s", "joins"), [(55.0, True), (60.0, False)], ids=["116s", "121s"])
+    def test_a_block_longer_than_120_s_is_not_joined(self, first_s, joins):
+        files, points = _season(*self._split(first_s, 57.0, gap_s=4.0), length_s=400.0)
+        _matcher, guarded = answers(files, points, Pictures())
+        long_enough = [seg.end_s - seg.start_s for seg in guarded if seg is not None]
+        assert len(long_enough) == EPISODES
+        assert all((length > 100.0) is joins for length in long_enough)
+
+    def test_a_block_starting_early_is_taken_when_its_later_anchor_passes_alone(self):
+        # Star Trek: TNG S01E01 shape: the first piece starts at 0.7 s on a differing picture, so the block fails the
+        # end-picture check; the second piece passes alone, and the block is still the opening.
+        files, points = _season(Plant(43, 0.7, 39.0), Plant(44, 44.1, 53.1), length_s=300.0)
+        pictures = Pictures(0.7)
+        _matcher, guarded = answers(files, points, pictures)
+        assert all(near(seg, 0.7, 97.2) for seg in guarded)
+
+    def test_the_anchor_rescues_only_the_end_picture_not_a_block_cut_by_the_window(self):
+        # E01's second piece runs to the end of its fingerprint, so the block may go on past it. The first piece passes
+        # alone, but the anchor rule is for a differing end picture only: the block is passed over, and so is each
+        # piece.
+        files, points = _season(*self._split(29.6, 31.0), length_s=300.0)
+        points[files[0]] = points[files[0]][: pts(TITLE_AT[0] + 65.5)]  # its fingerprint ends 0.5 s after the block
+        pictures = Pictures()
+        _matcher, guarded = answers(files, points, pictures)
+        assert guarded[0] is None
+        assert pictures.asked == []  # the end picture is asked after the guards that don't decode
+
+    def test_the_end_picture_of_an_early_block_is_asked_with_the_last_pieces_partners(self):
+        # The first piece's partners are 2 to 8 s from its own start, the second's 10 to 16 s: the check gets the
+        # second's.
+        first = Plant(43, (20.0, 22.0, 24.0, 26.0, 28.0), 30.0)
+        second = Plant(44, (54.3, 64.3, 66.3, 68.3, 70.3), 31.0)
+        files, points = _season(first, second, length_s=300.0)
+        asked: list[list[int]] = []
+
+        def record(candidate: IntroCandidate) -> bool:
+            asked.append(sorted(round(h.partner_start_s - h.start_s) for h in candidate.members))
+            return True
+
+        segment = season.season_intro(files[0], files, points, runs(points), end_picture_passes=record)
+        assert near(segment, 20.0, 85.3)
+        assert asked == [[10, 12, 14, 16]]
 
 
 def _first_clusters(files, points):
