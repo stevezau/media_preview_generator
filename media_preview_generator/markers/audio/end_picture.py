@@ -3,7 +3,7 @@ same picture in the episodes it repeats in.
 
 A theme tune ends on the show's title card, the same picture in every episode. A network ident, or music under a cold
 open, repeats in the audio too, but it ends over whatever each episode shows at that point. The last 3 s of a
-candidate are decoded at 2 fps as 64×36 grey in this episode and in its two partners with the longest matching runs, at
+candidate are decoded at 2 fps as 64×36 grey in this episode and in its three partners with the longest matching runs, at
 their aligned times. Two frames match when their correlation is above 0.6 (two flat frames: when their mean
 brightness is within 12); the candidate passes when, in the median partner, at least 75% of the frame pairs match, or
 the last 1.5 s all match on pictures whose inside isn't flat (the same end card after shots that differ: an opening
@@ -44,7 +44,7 @@ CHECK_VERSION = 4
 EARLY_START_S = 30.0
 TAIL_S = 3.0
 FPS = 2
-PARTNERS = 2
+PARTNERS = 3
 MIN_SHARE = 0.75
 MIN_CORRELATION = 0.6
 # 64×36 frames whose grey levels vary by less than this are flat (a black or white card): compared by brightness.
@@ -115,13 +115,13 @@ def sample_times(start_s: float, end_s: float) -> list[float]:
 
 
 def partners(members: Sequence[Hit]) -> list[Hit]:
-    """The partners compared: the two whose longest hit in the cluster is longest, each with that hit.
+    """The partners compared: the three whose longest hit in the cluster is longest, each with that hit.
 
     Args:
         members: The cluster's hits.
 
     Returns:
-        Up to two hits, one per partner, longest first (ties in hit order).
+        Up to three hits, one per partner, longest first (ties in hit order).
     """
     longest: dict[str, Hit] = {}
     for hit in members:

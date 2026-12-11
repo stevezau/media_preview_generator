@@ -73,6 +73,8 @@ class TestVerdict:
         ("shares", "passes"),
         [
             ([1.0, 0.5], True),  # median 0.75
+            ([1.0, 1.0, 0.17], True),  # one odd partner of three
+            ([1.0, 0.17, 0.17], False),
             ([0.8, 0.5], False),  # median 0.65
             ([0.74], False),
             ([None, 0.9], True),  # a pair with no frames doesn't count
@@ -92,7 +94,7 @@ class TestVerdict:
     def test_only_a_candidate_starting_in_the_first_30_s_is_checked(self, start, early):
         assert ep.is_early(start) is early
 
-    def test_the_two_partners_with_the_longest_hits_are_compared(self):
+    def test_the_three_partners_with_the_longest_hits_are_compared(self):
         members = [
             Hit(0.0, 20.0, "b", 1.0),
             Hit(0.5, 30.0, "c", 2.0),
@@ -100,8 +102,8 @@ class TestVerdict:
             Hit(0.0, 25.0, "b", 3.0),  # b's longest
             Hit(0.1, 24.8, "d", 4.0),
         ]
-        assert ep.partners(members) == [members[1], members[3]]
-        assert ep.partners(members[2:]) == [members[2], members[3]]
+        assert ep.partners(members) == [members[1], members[3], members[2]]
+        assert ep.partners(members[2:]) == [members[2], members[3], members[4]]
 
 
 def _frames_at(times, picture_at):
