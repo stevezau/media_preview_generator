@@ -17,8 +17,8 @@ while it runs.
 ## Before you upgrade
 
 The installer replaces the FFmpeg that older nodes use. An app older than 5.5.1 can't send Dolby Vision Profile 5
-files to the new FFmpeg: it asks for a libplacebo filter the new FFmpeg doesn't have, so those files fail or come out
-with a green and purple tint. Update the app first, or at the same time, then run the installer with the new
+files to the new FFmpeg: it uses a tone-mapping method the new FFmpeg doesn't have, so those files fail or come
+out with a green and purple tint. Update the app first, or at the same time, then run the installer with the new
 `--version`.
 
 ## Install
