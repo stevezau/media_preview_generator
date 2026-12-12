@@ -1168,10 +1168,13 @@ _EPISODE_TOKEN_RE = re.compile(r"(?<![a-z0-9])s\d{1,4}e\d{1,4}(?![0-9])", re.IGN
 
 
 def _show_title_key(file_name: str) -> str:
-    """The letters and digits of the title before the SxxEyy token, case folded (``""`` when there is none)."""
+    """The letters and digits of the title before the SxxEyy token or, in a dated name, the air date, case folded.
+
+    ``""`` when the name has neither.
+    """
     stem = os.path.splitext(file_name)[0]
-    token = _EPISODE_TOKEN_RE.search(stem)
-    head = stem[: token.start()] if token else ""
+    marker = _EPISODE_TOKEN_RE.search(stem) or _AIR_DATE_RE.search(stem)
+    head = stem[: marker.start()] if marker else ""
     return re.sub(r"[\W_]+", "", _name_key(head))
 
 
@@ -1232,7 +1235,7 @@ def _replacement_video(canonical_path: str, *, movie_library: bool, library_root
             found = [
                 entry
                 for entry in _scan_videos(search_folder, missing_key) or []
-                if not is_extra(entry.path) and (not ids.is_episode or _show_title_key(entry.name) == show_key)
+                if not is_extra(entry.path) and _show_title_key(entry.name) == show_key
             ]
         if not found:
             continue

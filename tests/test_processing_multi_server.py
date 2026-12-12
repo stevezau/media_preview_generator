@@ -894,6 +894,30 @@ class TestReplacementInNeighbouringFolders:
 
         assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
 
+    def test_another_show_s_dated_episode_in_the_series_folder_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Anime"
+        _video(show / "Other Daily 2024-05-01.mkv")
+        missing = show / "Season 1" / "Daily 2024-05-01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_the_same_show_s_dated_episode_in_the_series_folder_is_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Daily"
+        _video(show / "Daily - 2024-05-01.mkv")
+        missing = show / "Season 1" / "Daily 2024.05.01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        found = _replacement_video(str(missing), movie_library=False, library_roots=[str(root)])
+
+        assert found == "Daily - 2024-05-01.mkv"
+
     def test_a_season_folder_that_is_a_symlink_is_not_searched(self, tmp_path):
         from media_preview_generator.processing.multi_server import _episode_search_folders
 
