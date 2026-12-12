@@ -6573,11 +6573,11 @@ class TestLogFitted:
     END = 600_000
 
     @staticmethod
-    def _log(monkeypatch, fitted, ctx_memo=None):
+    def _log(monkeypatch, fitted, logged=None):
         lines: list[tuple[str, str]] = []
         monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append((level, text)))
         rec = SimpleNamespace(canonical_path="/m/Show/S01E01.mkv")
-        ctx = SimpleNamespace(run_memo=lambda path: {} if ctx_memo is None else ctx_memo)
+        ctx = SimpleNamespace(_fitted_logged={} if logged is None else logged)
         pipeline._log_fitted(rec, fitted, TestLogFitted.END, ctx)
         return lines
 
@@ -6612,6 +6612,25 @@ class TestLogFitted:
 
         assert len(first) == 1
         assert second == []
+
+    def test_logged_once_across_decisions_around_a_detector_run(self, monkeypatch, store):
+        # Real sequence: decide, credit text runs (``run_memo(path).clear()``), decide again on another thread's stage.
+        dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
+        fitted = FittedCandidates([], [dropped], [])
+        lines: list = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        ctx = _ctx(store, _registry("/media/Show/S01E01.mkv", ServerType.JELLYFIN))
+        rec = SimpleNamespace(canonical_path="/media/Show/S01E01.mkv")
+        with ctx._running(rec.canonical_path):
+            pipeline._log_fitted(rec, fitted, self.END, ctx)
+            ctx.run_memo(rec.canonical_path).clear()
+            pipeline._log_fitted(rec, fitted, self.END, ctx)
+        pipeline._log_fitted(rec, fitted, self.END, ctx)  # outside a run: the memo is empty
+
+        assert len(lines) == 1
+        pipeline._forget_run(ctx, rec.canonical_path)
+        pipeline._log_fitted(rec, fitted, self.END, ctx)
+        assert len(lines) == 2
 
     def test_nothing_changed_logs_nothing(self, monkeypatch):
         assert self._log(monkeypatch, FittedCandidates([Candidate(T.INTRO, 1, 2, Source.CHAPTERS)], [], [])) == []

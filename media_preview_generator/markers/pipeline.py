@@ -505,6 +505,9 @@ class PipelineContext:
     # Per file being run: the thread running it and what that run computes once (``run_memo``).
     _run_memos: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict, repr=False)
     _run_memos_guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Per file of this job, dropped with its outcome: the cut-short warnings already logged for it (``_log_fitted``).
+    # Not in ``run_memo``, which is emptied after a detector ran and is empty on another thread's stage.
+    _fitted_logged: dict[str, set[str]] = field(default_factory=dict, repr=False)
     # Per file handed on before it finished, like ``_pending_skips``: what its earlier stages did with each source, so
     # the stage that finishes it logs a source the checking thread asked as asked by this job.
     _run_notes: dict[str, RunNotes] = field(default_factory=dict, repr=False)
@@ -766,6 +769,7 @@ def _forget_run(ctx: PipelineContext, path: str) -> None:
     ctx._run_notes.pop(path, None)
     ctx._answers_before.pop(path, None)
     ctx._replaced_at_start.pop(path, None)
+    ctx._fitted_logged.pop(path, None)
 
 
 # Versions of one Plex item run on different threads under different path locks. Each publish reads what is ours on
@@ -1297,7 +1301,7 @@ def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
 
 
 def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: PipelineContext) -> None:
-    """Say, once a run, what a cut-short file's end did to its candidates: a warning for a credits marker skipped and
+    """Say, once a file a job, what a cut-short file's end did to its candidates: a warning for a credits marker skipped and
     another for one shortened (both when one of each happened), and a debug line, every time, for a preview marker."""
     credits_dropped = [c for c in fitted.dropped if c.type is MarkerType.CREDITS]
     credits_trimmed = [c for c in fitted.trimmed if c.type is MarkerType.CREDITS]
@@ -1309,7 +1313,7 @@ def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: Pip
         )
     if credits_trimmed:
         texts.append(f"Credits marker shortened to {clock(end_ms)}: the file can only be read that far.")
-    logged = ctx.run_memo(rec.canonical_path).setdefault("readable_end_logged", set())
+    logged = ctx._fitted_logged.setdefault(rec.canonical_path, set())
     for text in texts:
         if text not in logged:
             logged.add(text)
