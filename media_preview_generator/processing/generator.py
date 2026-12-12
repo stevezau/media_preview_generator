@@ -1716,19 +1716,19 @@ def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: i
     return [duration_s * i / (count + 1) for i in range(1, count + 1)]
 
 
-def _parse_keyframe_times(stdout: str) -> list[float]:
+def _parse_keyframe_times(stdout: str, dts_fallback: bool = False) -> list[float]:
     """Extract keyframe timestamps from ``ffprobe`` csv output.
 
     Input rows are ``pts_time,dts_time,flags`` (``-of csv=p=0``); FFprobe
     prints the fields in that order whatever order they were requested in.
     Fields are read by position because a row can carry more after the
     flags: MPEG-TS rows end in a trailing comma (``10.041700,10.008333,K__,``).
-    A keyframe whose ``pts_time`` is ``N/A`` uses its ``dts_time``: AVI
-    keyframes (Xvid, DivX) can carry only DTS. DTS trails PTS by the stream's
-    reorder delay, so a gap measured from the first keyframe can read short by
-    a frame or two; the duplicate-thumbnail check covers a file that lands
-    that close to the limit. Rows whose flags lack ``K`` are non-key packets;
-    rows with neither timestamp readable are skipped.
+    With ``dts_fallback``, a keyframe whose ``pts_time`` is ``N/A`` uses its
+    ``dts_time``: AVI keyframes of MPEG-4 Part 2 (Xvid, DivX) carry only DTS,
+    and there DTS equals the display time. Any other codec reorders frames, so
+    its DTS runs ahead of the display time; such a keyframe is skipped, which
+    leaves the probe without a verdict. Rows whose flags lack ``K`` are
+    non-key packets; rows with no usable timestamp are skipped.
     """
     kf_times: list[float] = []
     for line in stdout.splitlines():
@@ -1740,7 +1740,7 @@ def _parse_keyframe_times(stdout: str) -> list[float]:
         # packets and "_" on non-key. Pure "K" substring check is fine.
         if "K" not in flags:
             continue
-        for value in (pts, dts):
+        for value in (pts, dts) if dts_fallback else (pts,):
             try:
                 kf_times.append(float(value))
                 break
@@ -1804,6 +1804,7 @@ def _probe_max_keyframe_gap(
     video_file: str,
     duration_s: float | None = None,
     gap_limit: float | None = None,
+    dts_keyframes: bool = False,
 ) -> float | None:
     """Return the biggest gap, in seconds, between consecutive keyframes
     on the first video stream — without decoding anything.
@@ -1829,6 +1830,8 @@ def _probe_max_keyframe_gap(
         duration_s: Runtime in seconds, when known.
         gap_limit: Largest keyframe gap the caller would still accept, used
             to size the sample windows.
+        dts_keyframes: Read a keyframe's DTS when it has no PTS. Only for
+            MPEG-4 Part 2, whose DTS is its display time.
 
     Returns:
         Max keyframe gap in seconds, or ``None`` when the probe could
@@ -1883,7 +1886,7 @@ def _probe_max_keyframe_gap(
         )
         return None
 
-    kf_times = _parse_keyframe_times(proc.stdout)
+    kf_times = _parse_keyframe_times(proc.stdout, dts_fallback=dts_keyframes)
 
     if window_len is not None:
         # A file holding less video than its container declares (truncated
@@ -2116,6 +2119,13 @@ def is_greyscale_h264(media_info: MediaInfo) -> bool:
 
 
 _MPEG4_PART2_CODEC_IDS = frozenset({"XVID", "DIVX", "DX50", "FMP4"})
+# MS-MPEG4 (DivX 3 and Microsoft's own v1 to v3) is not MPEG-4 Part 2, though MediaInfo can name it the same.
+_MS_MPEG4_CODEC_IDS = frozenset({"DIV1", "DIV2", "DIV3", "DIV4", "MPG4", "MP41", "MP42", "MP43", "COL0", "COL1"})
+
+
+def _is_avi_container(media_info: MediaInfo) -> bool:
+    """Whether MediaInfo reads the file's container as AVI."""
+    return any(track.format == "AVI" for track in getattr(media_info, "general_tracks", ()))
 
 
 def is_mpeg4_part2(media_info: MediaInfo) -> bool:
@@ -2123,7 +2133,7 @@ def is_mpeg4_part2(media_info: MediaInfo) -> bool:
 
     MediaInfo names the format ``MPEG-4 Visual`` on most such files but leaves the
     FourCC (``xvid``) as the format on some, so the codec ID is checked too. MS-MPEG4
-    (DivX 3) can match as well; low_delay leaves its keyframes unchanged.
+    (DivX 3, ``DIV3`` and ``MP43``) is not MPEG-4 Part 2 and is excluded.
 
     Args:
         media_info: The file's ``MediaInfo.parse`` result.
@@ -2135,7 +2145,10 @@ def is_mpeg4_part2(media_info: MediaInfo) -> bool:
     if not tracks:
         return False
     track = tracks[0]
-    return track.format == "MPEG-4 Visual" or str(track.codec_id or "").upper() in _MPEG4_PART2_CODEC_IDS
+    codec_id = str(track.codec_id or "").upper()
+    if codec_id in _MS_MPEG4_CODEC_IDS:
+        return False
+    return track.format == "MPEG-4 Visual" or codec_id in _MPEG4_PART2_CODEC_IDS
 
 
 def generate_images(
@@ -2433,6 +2446,7 @@ def generate_images(
     # _run_ffmpeg had, so the retry cascade below reads identically.
     from .ffmpeg_runner import create_ffmpeg_runner
 
+    mpeg4_part2 = is_mpeg4_part2(media_info)
     last_command: list[str] = []
     run_ffmpeg_once = create_ffmpeg_runner(
         video_file=video_file,
@@ -2453,7 +2467,10 @@ def generate_images(
         hdr10_zscale_chain=hdr10_zscale_chain,
         last_command=last_command,
         turn=shown_turn,
-        keyframes_low_delay=is_mpeg4_part2(media_info),
+        # low_delay only where the keyframes have no PTS, which is MPEG-4 Part 2 in AVI. In Matroska or MP4 they
+        # carry real timestamps, and the flag would change how FFmpeg decodes for nothing. The container is
+        # known before FFmpeg runs, unlike whether the probe fell back to DTS, so it is the condition.
+        keyframes_low_delay=mpeg4_part2 and _is_avi_container(media_info),
     )
 
     def _run_ffmpeg(*args: Any, **kwargs: Any) -> tuple[int, float, str, list[str]]:
@@ -2522,6 +2539,7 @@ def generate_images(
             video_file,
             duration_s=_video_duration_seconds(media_info),
             gap_limit=gap_limit,
+            dts_keyframes=mpeg4_part2,
         )
         if max_gap is None:
             logger.info(
