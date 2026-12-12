@@ -2274,7 +2274,7 @@ class TestPlexOutageLogging:
 
     @pytest.fixture(autouse=True)
     def _fresh_outage_state(self, monkeypatch):
-        monkeypatch.setattr("media_preview_generator.plex_client._plex_unreachable", False)
+        monkeypatch.setattr("media_preview_generator.plex_client._unreachable_plex_urls", set())
 
     @staticmethod
     def _call(mock_config, plex_class, outcome) -> list[str]:
@@ -2303,7 +2303,8 @@ class TestPlexOutageLogging:
         first = self._call(mock_config, mock_plex_server, down)
         assert len(first) == 1
         assert first[0].startswith("ERROR|Can't reach Plex at ")
-        assert "keeps retrying" in first[0]
+        assert "keeps retrying" not in first[0]
+        assert "Further failures are logged at debug level until Plex answers." in first[0]
 
         for _ in range(3):
             again = self._call(mock_config, mock_plex_server, down)
@@ -2323,4 +2324,20 @@ class TestPlexOutageLogging:
         down = requests.exceptions.RetryError("too many 503 error responses")
 
         assert self._call(mock_config, mock_plex_server, down)[0].startswith("ERROR|")
+        assert self._call(mock_config, mock_plex_server, down)[0].startswith("DEBUG|")
+
+    @patch("plexapi.server.PlexServer")
+    @patch("media_preview_generator.plex_client._PlexSession")
+    def test_two_servers_have_their_own_outages(self, mock_session, mock_plex_server, mock_config):
+        down = requests.exceptions.ConnectionError("Connection refused")
+        mock_config.plex_url = "http://plex-a:32400"
+        assert self._call(mock_config, mock_plex_server, down)[0].startswith("ERROR|")
+        assert self._call(mock_config, mock_plex_server, down)[0].startswith("DEBUG|")
+
+        mock_config.plex_url = "http://plex-b:32400"
+        assert self._call(mock_config, mock_plex_server, down)[0].startswith("ERROR|")
+
+        # B answering ends only B's outage: A is still down, and B is quiet.
+        assert self._call(mock_config, mock_plex_server, [MagicMock()]) == ["INFO|Plex is reachable again"]
+        mock_config.plex_url = "http://plex-a:32400"
         assert self._call(mock_config, mock_plex_server, down)[0].startswith("DEBUG|")

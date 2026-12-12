@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from loguru import logger
 
+from ...media_length import is_cut_short
 from ...shutdown import is_shutting_down
 from ..decide import (
     CREDITS_START_TOLERANCE_MS,
@@ -37,7 +38,6 @@ from ..decide import (
 from ..freeze import Freeze
 from ..job_log import clock
 from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
-from ..probe import CUT_SHORT_MIN_S
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
 from . import cards, credit_words, frames, rule_j
@@ -1866,23 +1866,42 @@ def _cut_short_before(rec: FileRecord, ctx: PipelineContext) -> str | None:
     if ctx.force:
         return None
     failure = ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT)
-    if failure is None or not failure.startswith(CUT_SHORT):
+    return failure if readable_end_from_reason(failure, cast(int, rec.duration_ms)) is not None else None
+
+
+def cut_short_reason(readable_s: float, duration_ms: int) -> str:
+    """The failure kept for a file cut short: ``CUT_SHORT`` with how much of it can be read."""
+    return f"{CUT_SHORT} ({clock(int(readable_s * 1000))} of {clock(duration_ms)} readable)"
+
+
+def readable_end_from_reason(reason: str | None, duration_ms: int) -> int | None:
+    """Where the file's video ends, in ms to the second, from a kept ``CUT_SHORT`` reason; None for any other reason
+    (or none), and for one measured against another length than ``duration_ms`` (it doesn't hold for the file now)."""
+    prefix = f"{CUT_SHORT} ("
+    suffix = f" of {clock(duration_ms)} readable)"
+    if not reason or not reason.startswith(prefix) or not reason.endswith(suffix):
         return None
-    return failure if failure.endswith(f" of {clock(cast(int, rec.duration_ms))} readable)") else None
+    parts = reason[len(prefix) : -len(suffix)].split(":")
+    if not 2 <= len(parts) <= 3 or not all(part.isdigit() for part in parts):
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return seconds * 1000
 
 
 def _cut_short(
     rec: FileRecord, ctx: PipelineContext, ffmpeg: str, cancel_check: Callable[[], bool] | None
 ) -> str | None:
     """Why a file whose tail gave no frame on the CPU has none there: ``CUT_SHORT`` with how much of it can be read,
-    when its video stops ``CUT_SHORT_MIN_S`` or more before its stated length; None when it doesn't, or that can't be
+    when its video stops ``media_length.CUT_SHORT_MIN_S`` or more before its stated length; None when it doesn't, or that can't be
     told (its tail is then "nothing found", as a VP9 tail whose container flags no keyframe always was)."""
     duration_ms = cast(int, rec.duration_ms)
     tail_start = frames.tail_start_s(duration_ms, tail_s=_tail_s(rec, ctx))
     readable_s = frames.readable_video_s(rec.canonical_path, ffmpeg, from_s=tail_start, cancel_check=cancel_check)
-    if readable_s is None or readable_s > duration_ms / 1000.0 - CUT_SHORT_MIN_S:
+    if readable_s is None or not is_cut_short(readable_s, duration_ms / 1000.0):
         return None
-    return f"{CUT_SHORT} ({clock(int(readable_s * 1000))} of {clock(duration_ms)} readable)"
+    return cut_short_reason(readable_s, duration_ms)
 
 
 def _gpu_missed(name: str, fallback_callback: Callable[[str], None] | None) -> None:

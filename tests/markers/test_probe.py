@@ -262,7 +262,11 @@ def test_untagged_picture_with_subtitle_length_uses_video_end(streams, reads_end
     assert end_read.called is reads_end
     if reads_end:
         end_read.assert_called_once_with(
-            "/m/a.mkv", ffprobe="/usr/bin/ffprobe", from_s=pytest.approx(POLLUTED_CONTAINER_S - 10), timeout_s=30.0
+            "/m/a.mkv",
+            ffprobe="/usr/bin/ffprobe",
+            from_s=pytest.approx(POLLUTED_CONTAINER_S - 10),
+            timeout_s=30.0,
+            max_span_s=60.0,
         )
 
 
@@ -694,6 +698,12 @@ class TestLastVideoTime:
             "-show_entries", "packet=pts_time:format=start_time", "-of", "json=compact=1", "/m/a.mkv",
         ]  # fmt: skip
         assert proc.communicate.call_args.kwargs == {"timeout": 30.0}
+
+    def test_the_read_stops_a_span_after_where_it_starts_when_given_one(self):
+        with patch(RUN, return_value=_ok({"packets": [{"pts_time": "2195.5"}]})) as run:
+            last_video_time_s("/m/a.mkv", ffprobe="ffprobe", from_s=2190.0, max_span_s=60.0)
+        cmd = run.call_args.args[0]
+        assert cmd[cmd.index("-read_intervals") + 1] == "2190.000%+60.000"
 
     def test_the_whole_file_is_read_without_a_start(self):
         with patch(RUN, return_value=_ok({"packets": [{"pts_time": "12.5"}]})) as run:

@@ -4798,3 +4798,98 @@ class TestRemoveServerMarkers:
             )
 
         assert _served(db)[0] == self.PLEX_INTRO
+
+
+class TestCutShortServerLength:
+    """A file Plex measured as shorter than its stated length (a cut-short download) gets no marker past Plex's end."""
+
+    FILE_MS = 3_361_000
+    PLEX_MS = 1_129_000
+    PATH = "/data/tv/S01E01.mkv"
+
+    def _write(self, tmp_path, markers, *, plex_ms=PLEX_MS, previous=(), setup=None):
+        folder = tmp_path / "Plex Media Server"
+        db = _make_db(folder)
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE media_items SET duration=?", (plex_ms,))
+        conn.commit()
+        conn.close()
+        pub = _publisher(tmp_path, folder)
+        if setup is not None:
+            setup(pub)
+        ours = pub.write("7", markers, previous=list(previous), duration_ms=self.FILE_MS, canonical_path=self.PATH)
+        return db, ours
+
+    def test_a_credits_marker_starting_past_plexs_end_is_not_written(self, tmp_path):
+        past = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
+
+        db, ours = self._write(tmp_path, [INTRO, past])
+
+        assert ours == [INTRO]
+        assert [mtype for mtype, *_ in _served(db)] == [T.INTRO]
+
+    def test_a_credits_marker_ending_past_plexs_end_ends_there(self, tmp_path):
+        runs_over = Marker(T.CREDITS, 1_000_000, self.FILE_MS, ("credits_text",))
+
+        db, ours = self._write(tmp_path, [runs_over])
+
+        assert ours == [Marker(T.CREDITS, 1_000_000, self.PLEX_MS, ("credits_text",))]
+        assert [(mtype, end) for mtype, _start, end in _served(db)] == [(T.CREDITS, self.PLEX_MS)]
+
+    def test_a_preview_marker_past_plexs_end_is_not_written(self, tmp_path):
+        past = Marker(T.PREVIEW, 3_000_000, self.FILE_MS, ("chapters",))
+
+        _db, ours = self._write(tmp_path, [INTRO, past])
+
+        assert ours == [INTRO]
+
+    def test_the_intro_is_never_clamped(self, tmp_path):
+        late_intro = Marker(T.INTRO, 1_100_000, 1_300_000, ("chapters",))
+
+        _db, ours = self._write(tmp_path, [late_intro])
+
+        assert ours == [late_intro]
+
+    def test_a_marker_written_earlier_is_removed(self, tmp_path):
+        past = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
+        folder = tmp_path / "Plex Media Server"
+        db = _make_db(folder)
+        pub = _publisher(tmp_path, folder)
+        pub.write("7", [past], previous=[], duration_ms=self.FILE_MS, canonical_path=self.PATH)
+        assert [mtype for mtype, *_ in _served(db)] == [T.CREDITS]
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE media_items SET duration=?", (self.PLEX_MS,))
+        conn.commit()
+        conn.close()
+
+        ours = pub.write("7", [past], previous=[past], duration_ms=self.FILE_MS, canonical_path=self.PATH)
+
+        assert ours == []
+        assert _served(db) == []
+
+    @pytest.mark.parametrize(
+        "plex_ms",
+        [FILE_MS, FILE_MS - 29_000, None, 0],
+        ids=["equal", "within the slack", "unknown", "zero"],
+    )
+    def test_nothing_changes_when_plex_agrees_or_has_no_length(self, tmp_path, plex_ms):
+        late = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
+
+        _db, ours = self._write(tmp_path, [late], plex_ms=plex_ms)
+
+        assert ours == [late]
+
+    def test_the_longest_version_decides_for_an_item_with_several(self, tmp_path):
+        folder = tmp_path / "Plex Media Server"
+        db = _make_db(folder, parts=(("/data/tv/S01E01.mkv", None), ("/data/tv/S01E01 - 4K.mkv", None)))
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE media_items SET duration=? WHERE id=1", (self.PLEX_MS,))
+        conn.execute("UPDATE media_items SET duration=? WHERE id=2", (self.FILE_MS,))
+        conn.commit()
+        conn.close()
+        pub = _publisher(tmp_path, folder)
+        late = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
+
+        ours = pub.write("7", [late], previous=[], duration_ms=self.FILE_MS, canonical_path=self.PATH)
+
+        assert ours == [late]

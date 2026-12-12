@@ -3381,3 +3381,27 @@ def test_a_section_after_another_walks_back_no_further_than_its_end() -> None:
     sections = [detector.Section(50.0, 96.0), detector.Section(100.0, None)]
     out = detector._from_cards_before(sections, read, frozenset())
     assert out[1] == detector.Section(97.0, None)
+
+
+class TestCutShortReason:
+    """The stored reason carries where the file ends, so a later run clamps markers without reading the file."""
+
+    def test_the_reason_round_trips_to_the_end_it_names(self):
+        reason = detector.cut_short_reason(1630.4, 6_000_000)
+        assert reason == "the file ends before its stated length (27:10 of 1:40:00 readable)"
+        assert detector.readable_end_from_reason(reason, 6_000_000) == 1_630_000
+
+    def test_an_hour_long_end_round_trips(self):
+        reason = detector.cut_short_reason(3725.0, 7_200_000)
+        assert detector.readable_end_from_reason(reason, 7_200_000) == 3_725_000
+
+    def test_a_reason_measured_against_another_length_gives_no_end(self):
+        reason = detector.cut_short_reason(1630.4, 6_000_000)
+        assert detector.readable_end_from_reason(reason, 6_100_000) is None
+
+    @pytest.mark.parametrize(
+        "failure",
+        [None, "", "the GPU read no frames", "reading the file timed out", "the file ends before its stated length"],
+    )
+    def test_anything_but_a_cut_short_reason_gives_no_end(self, failure):
+        assert detector.readable_end_from_reason(failure, 6_000_000) is None

@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from itertools import combinations
-from typing import cast
+from typing import NamedTuple, cast
 
 from loguru import logger
 
@@ -423,33 +423,71 @@ def unusable_server_marker(candidate: Candidate, limits: FileLimits) -> str | No
     return None
 
 
-def fit_to_readable_end(candidates: Sequence[Candidate], end_ms: int | None) -> list[Candidate]:
-    """The candidates that fit a file whose video can only be read to ``end_ms`` (it was cut short): one starting at or
-    past that is dropped, and one ending past it, or running to the file's end, ends there. Nothing changes when
-    ``end_ms`` is None (the file is read to its stated length, or can't be told).
+def _fit_span(start_ms: int, end_ms: int | None, limit_ms: int) -> tuple[bool, int | None]:
+    """The one rule for a span against where its file ends: one starting at or past ``limit_ms`` is dropped, and one
+    ending past it, or running to the file's end, ends there.
+
+    Returns:
+        Whether the span stays, and the end it has then.
+    """
+    if start_ms >= limit_ms:
+        return False, end_ms
+    if end_ms is None or end_ms > limit_ms:
+        return True, limit_ms
+    return True, end_ms
+
+
+class FittedCandidates(NamedTuple):
+    """What :func:`fit_to_readable_end` made of the candidates: those that remain, those dropped, and the originals of
+    those that remain with an earlier end."""
+
+    candidates: list[Candidate]
+    dropped: list[Candidate]
+    trimmed: list[Candidate]
+
+
+def fit_to_readable_end(candidates: Sequence[Candidate], end_ms: int | None) -> FittedCandidates:
+    """The candidates that fit a file whose video can only be read to ``end_ms`` (it was cut short). Nothing changes
+    when ``end_ms`` is None (the file is read to its stated length, or can't be told).
 
     Args:
         candidates: Every candidate for the file.
         end_ms: Where the file's video ends, or None.
 
     Returns:
-        The candidates that remain, in their order.
+        The candidates that remain in their order, those dropped and the originals of those trimmed.
     """
     if end_ms is None:
-        return list(candidates)
-    fitted: list[Candidate] = []
+        return FittedCandidates(list(candidates), [], [])
+    fitted = FittedCandidates([], [], [])
     for candidate in candidates:
-        if candidate.start_ms >= end_ms:
+        kept, end = _fit_span(candidate.start_ms, candidate.end_ms, end_ms)
+        if not kept:
             logger.debug(
                 "{} candidate of {} dropped: starts past the end of the file (it can be read to {} ms)",
                 candidate.type.value,
                 candidate.source.value,
                 end_ms,
             )
+            fitted.dropped.append(candidate)
             continue
-        if candidate.end_ms is None or candidate.end_ms > end_ms:
-            candidate = replace(candidate, end_ms=end_ms)
-        fitted.append(candidate)
+        if end != candidate.end_ms:
+            fitted.trimmed.append(candidate)
+            candidate = replace(candidate, end_ms=end)
+        fitted.candidates.append(candidate)
+    return fitted
+
+
+def fit_markers_to_end(markers: Sequence[Marker], end_ms: int | None) -> list[Marker]:
+    """The decided markers a server can show for a file it can only play to ``end_ms``, by the rule of
+    :func:`fit_to_readable_end`; all of them when ``end_ms`` is None."""
+    if end_ms is None:
+        return list(markers)
+    fitted = []
+    for marker in markers:
+        kept, end = _fit_span(marker.start_ms, marker.end_ms, end_ms)
+        if kept:
+            fitted.append(replace(marker, end_ms=cast(int, end)))
     return fitted
 
 

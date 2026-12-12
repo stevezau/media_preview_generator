@@ -32,26 +32,25 @@ from .config import (
 _unchecked_certificate_warned: set[str] = set()
 
 # One outage logs one error line: every job and every retry reaches Plex through plex_server(), so a Plex that is
-# down would otherwise log the same error once per call (thousands of lines).
+# down would otherwise log the same error once per call (thousands of lines). Tracked per server address: one server
+# being down says nothing about another.
 _outage_lock = threading.Lock()
-_plex_unreachable = False
+_unreachable_plex_urls: set[str] = set()
 
 
-def _note_plex_unreachable() -> bool:
-    """Record a failed connection; True for the first failure of an outage."""
-    global _plex_unreachable
+def _note_plex_unreachable(plex_url: str) -> bool:
+    """Record a failed connection to ``plex_url``; True for the first failure of its outage."""
     with _outage_lock:
-        first = not _plex_unreachable
-        _plex_unreachable = True
+        first = plex_url not in _unreachable_plex_urls
+        _unreachable_plex_urls.add(plex_url)
         return first
 
 
-def _note_plex_reachable() -> bool:
-    """Record a successful connection; True when it ends an outage."""
-    global _plex_unreachable
+def _note_plex_reachable(plex_url: str) -> bool:
+    """Record a successful connection to ``plex_url``; True when it ends its outage."""
     with _outage_lock:
-        recovered = _plex_unreachable
-        _plex_unreachable = False
+        recovered = plex_url in _unreachable_plex_urls
+        _unreachable_plex_urls.discard(plex_url)
         return recovered
 
 
@@ -232,7 +231,7 @@ def plex_server(config: Config):
             session=session,
         )
         logger.info("{}Successfully connected to Plex", _log_prefix(config))
-        if _note_plex_reachable():
+        if _note_plex_reachable(config.plex_url):
             logger.info("Plex is reachable again")
         return plex
     except requests.exceptions.SSLError as e:
@@ -250,12 +249,11 @@ def plex_server(config: Config):
         requests.exceptions.ReadTimeout,
         requests.exceptions.RequestException,
     ) as e:
-        if _note_plex_unreachable():
+        if _note_plex_unreachable(config.plex_url):
             logger.error(
                 "Can't reach Plex at {} ({}). Check that Plex is running and that the URL on the server's "
                 "Connection tab is right (include http:// or https:// and the port, usually 32400). "
-                "This job stops; other jobs go on. This app keeps retrying and logs the next failures only "
-                "at debug level until Plex answers.",
+                "This job stops; other jobs go on. Further failures are logged at debug level until Plex answers.",
                 config.plex_url,
                 e,
             )

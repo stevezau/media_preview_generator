@@ -3,6 +3,7 @@
 import pytest
 
 from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus, with_cut_short_note
+from tests.helpers.multi_server import emby_registry, populate_frames, seed_canonical_file
 
 NOTE = "The file looks cut short at {clock}; the preview covers only that part."
 
@@ -44,26 +45,51 @@ def config(mock_config, tmp_path):
     return mock_config
 
 
-@pytest.mark.parametrize("cut", [True, False])
-def test_local_extraction_carries_the_cut_into_the_result(config, tmp_path, cut):
+def _run(config, tmp_path, extract, *, node=None):
     from unittest.mock import patch
 
-    from tests.test_processing_multi_server import _populate_frames, _seed_canonical_file
-    from tests.test_slow_path_reporting import _registry
+    from media_preview_generator.nodes.executor import placed_on
+    from media_preview_generator.processing.multi_server import process_canonical_path
 
-    media_file = _seed_canonical_file(tmp_path / "data" / "movies" / "Test (2024)")
+    media_file = seed_canonical_file(tmp_path / "data" / "movies" / "Test (2024)")
+    # A placed worker's extraction goes to its node through ``remote_ops``, not to the local generator.
+    target = "remote_ops.generate_images" if node else "generate_images"
+    with (
+        patch(f"media_preview_generator.processing.multi_server.{target}", side_effect=extract),
+        placed_on(node),
+    ):
+        return process_canonical_path(canonical_path=str(media_file), registry=emby_registry(tmp_path), config=config)
 
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_local_extraction_carries_the_cut_into_the_result(config, tmp_path, cut):
     def extract(video_file, output_folder, *args, cut_short_callback=None, **kwargs):
-        _populate_frames(output_folder, count=3)
+        populate_frames(output_folder, count=3)
         if cut:
             cut_short_callback(632.1)
         return (True, 3, False, 1.0, "1.0x", None)
 
-    with patch("media_preview_generator.processing.multi_server.generate_images", side_effect=extract):
-        from media_preview_generator.processing.multi_server import process_canonical_path
-
-        result = process_canonical_path(canonical_path=str(media_file), registry=_registry(tmp_path), config=config)
+    result = _run(config, tmp_path, extract)
 
     assert result.status is MultiServerStatus.PUBLISHED
     assert result.cut_short_s == (632.1 if cut else None)
     assert ("cut short at 10:32" in result.message) is cut
+
+
+def test_a_node_run_gets_no_callback_and_no_note(config, tmp_path):
+    """A node's extraction doesn't report where the file ends, so the result says nothing of it."""
+    from media_preview_generator.nodes.executor import Placement
+
+    seen: list[dict] = []
+
+    def extract(video_file, output_folder, *args, **kwargs):
+        seen.append(kwargs)
+        populate_frames(output_folder, count=3)
+        return (True, 3, False, 1.0, "1.0x", None)
+
+    result = _run(config, tmp_path, extract, node=Placement("node-1", "Node"))
+
+    assert result.status is MultiServerStatus.PUBLISHED
+    assert "cut_short_callback" not in seen[0]
+    assert result.cut_short_s is None
+    assert "cut short" not in result.message

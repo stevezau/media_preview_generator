@@ -21,6 +21,7 @@ from media_preview_generator.markers.decide import (
     decide,
     earliest_credits_start_ms,
     file_clock_may_matter,
+    fit_markers_to_end,
     fit_to_readable_end,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
@@ -4817,20 +4818,60 @@ class TestFitToReadableEnd:
         at_end = credits(S.CHAPTERS, self.READABLE, None)
         inside = credits(S.CREDITS_TEXT, 500_000, 590_000)
 
-        assert fit_to_readable_end([past, at_end, inside], self.READABLE) == [inside]
+        fitted = fit_to_readable_end([past, at_end, inside], self.READABLE)
+
+        assert fitted.candidates == [inside]
+        assert fitted.dropped == [past, at_end]
+        assert fitted.trimmed == []
 
     @pytest.mark.parametrize("end", [None, 1_320_000])
     def test_fit_clamps_end_past_readable_end(self, end):
         cut = credits(S.INTRODB, 500_000, end)
 
-        assert fit_to_readable_end([cut], self.READABLE) == [replace(cut, end_ms=self.READABLE)]
+        fitted = fit_to_readable_end([cut], self.READABLE)
+
+        assert fitted.candidates == [replace(cut, end_ms=self.READABLE)]
+        assert fitted.trimmed == [cut]
+        assert fitted.dropped == []
 
     def test_fit_leaves_inside_markers(self):
         inside = [intro(S.CHAPTERS, 30_000, 90_000), credits(S.CREDITS_TEXT, 500_000, 590_000)]
 
-        assert fit_to_readable_end(inside, self.READABLE) == inside
+        fitted = fit_to_readable_end(inside, self.READABLE)
+
+        assert fitted.candidates == inside
+        assert fitted.dropped == fitted.trimmed == []
 
     def test_fit_changes_nothing_without_a_readable_end(self):
         cands = [credits(S.INTRODB, 1_200_000, None)]
 
-        assert fit_to_readable_end(cands, None) == cands
+        fitted = fit_to_readable_end(cands, None)
+
+        assert fitted.candidates == cands
+        assert fitted.dropped == fitted.trimmed == []
+
+
+class TestFitMarkersToEnd:
+    """What a server's publisher writes for a file whose video its server can only play to ``END``."""
+
+    END = 1_129_000
+
+    def test_a_credits_marker_starting_past_the_end_is_dropped(self):
+        past = Marker(T.CREDITS, 3_000_000, 3_361_000, ("credits_text",))
+
+        assert fit_markers_to_end([past], self.END) == []
+
+    def test_a_credits_marker_ending_past_the_end_ends_there(self):
+        runs_over = Marker(T.CREDITS, 1_000_000, 3_361_000, ("credits_text",))
+
+        assert fit_markers_to_end([runs_over], self.END) == [replace(runs_over, end_ms=self.END)]
+
+    def test_a_marker_inside_the_end_is_untouched(self):
+        inside = Marker(T.CREDITS, 1_000_000, 1_100_000, ("credits_text",))
+
+        assert fit_markers_to_end([inside], self.END) == [inside]
+
+    def test_no_end_changes_nothing(self):
+        marker = Marker(T.CREDITS, 3_000_000, 3_361_000, ("credits_text",))
+
+        assert fit_markers_to_end([marker], None) == [marker]

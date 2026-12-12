@@ -69,6 +69,13 @@ class TestCutShortWarning:
         assert "Re-download the file" in text
         assert "Please report it" not in text
 
+    def test_asks_for_a_report_when_the_video_stops_less_than_the_cut_short_minimum_early(self, loguru_caplog):
+        """20 s early is the container's own slack (the shared 30 s minimum), though it is over two intervals."""
+        _warn(image_count=421, video_end_s=STATED_S - 20.0)
+
+        assert "Please report it" in loguru_caplog.text
+        assert "cut short" not in loguru_caplog.text
+
     def test_asks_for_a_report_when_file_runs_to_its_stated_end(self, loguru_caplog):
         _warn(image_count=106, video_end_s=STATED_S - 0.04)
 

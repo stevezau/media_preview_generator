@@ -3043,11 +3043,14 @@ def process_canonical_path(
             publisher.message = "Preview ready; chapter thumbnails ready"
     if changed:
         result.status = MultiServerStatus.PUBLISHED
+    rewritten = None
     if incomplete:
-        result.message = "Previews ready; chapter work incomplete"
+        rewritten = "Previews ready; chapter work incomplete"
     elif changed and scrubbers_existed:
         # Counted as generated, so say the scrubber previews were reused rather than regenerated (#436).
-        result.message = "Chapter thumbnails updated; previews already existed"
+        rewritten = "Chapter thumbnails updated; previews already existed"
     elif changed:
-        result.message = "Enabled preview outputs ready"
+        rewritten = "Enabled preview outputs ready"
+    if rewritten is not None:
+        result.message = with_cut_short_note(rewritten, result.status, result.cut_short_s)
     return result

@@ -258,6 +258,7 @@ def part_to_json(part: Part) -> dict:
         "extra_data": part.extra_data,
         "proxy_type": part.proxy_type,
         "updated_at": part.updated_at,
+        "duration_ms": part.duration_ms,
     }
 
 
@@ -279,6 +280,7 @@ def part_from_json(raw: Any) -> Part:
             # Absent from an app or agent older than the staleness check, or not a whole number: unknown, which the
             # check treats as fresh.
             _lenient_int(raw.get("updated_at")),
+            _lenient_int(raw.get("duration_ms")),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"not a media part: {exc}") from exc

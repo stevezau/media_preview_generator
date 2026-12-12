@@ -53,6 +53,7 @@ from loguru import logger
 from .. import utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
+from ..media_length import is_cut_short
 from ..shutdown import is_shutting_down
 from ..utils import (
     JOB_CONTINUES,
@@ -1706,7 +1707,7 @@ def _warn_if_frame_count_disagrees_with_duration(
         span_s = image_count * interval
         slack_s = 2 * interval
         video_end_s = _probe_video_end_seconds(video_file, duration_s) if image_count < expected else None
-        if video_end_s is not None and video_end_s < duration_s - slack_s and span_s >= video_end_s - slack_s:
+        if video_end_s is not None and is_cut_short(video_end_s, duration_s) and span_s >= video_end_s - slack_s:
             logger.warning(
                 "'{}' looks cut short: it says it runs {:.0f} min, but its video stops at {:.0f} min, so its "
                 "preview thumbnails stop there too. The download or copy was probably interrupted. "

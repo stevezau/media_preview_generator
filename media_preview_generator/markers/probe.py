@@ -24,6 +24,7 @@ from typing import Any
 from loguru import logger
 
 from ..display_rotation import display_matrix, rotation_filter
+from ..media_length import is_cut_short
 
 KILL_WAIT_S = 5.0
 FFPROBE_REAPER = "ffprobe-reaper"
@@ -31,10 +32,10 @@ FFPROBE_REAPER = "ffprobe-reaper"
 NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
 # ffprobes left stuck on their files (after timing out) before no new one is started.
 MAX_STUCK_FFPROBES = 2
-# A video that stops at least this long before its stated length is a file cut short; less is the container's own slack.
-CUT_SHORT_MIN_S = 30.0
 # Where the end read starts before the stated length: enough to reach the last keyframe of any sane GOP.
 _END_READ_BACK_S = 10.0
+# The end read stops this many seconds past where it starts: ffprobe has no bound on both seconds and packets at once.
+_END_READ_SPAN_S = 60.0
 _stuck: dict[str, int] = {}
 _stuck_lock = threading.Lock()
 
@@ -227,20 +228,25 @@ def _video_end_under_a_stream_length(
     picture, sets the container's). One read of the packets from just before that length, never the whole file.
 
     Returns:
-        The picture's end in ms when it stops ``CUT_SHORT_MIN_S`` or more before the container's length; None when it
-        doesn't, no stream shares the container's length, or ffprobe has no answer (the container's length stands).
+        The picture's end in ms when it stops ``media_length.CUT_SHORT_MIN_S`` or more before the container's length;
+        None when it doesn't, no stream shares the container's length, or ffprobe has no answer (the container's
+        length stands).
     """
     other_ms = _non_picture_ms(streams)
     if other_ms is None or other_ms < container_ms - 1000:
         return None
     try:
         end_s = last_video_time_s(
-            path, ffprobe=ffprobe, from_s=start_s + container_ms / 1000.0 - _END_READ_BACK_S, timeout_s=timeout_s
+            path,
+            ffprobe=ffprobe,
+            from_s=start_s + container_ms / 1000.0 - _END_READ_BACK_S,
+            timeout_s=timeout_s,
+            max_span_s=_END_READ_SPAN_S,
         )
     except ProbeError as exc:
         logger.debug("Couldn't read where the video of {} ends: {}", os.path.basename(path), exc)
         return None
-    if end_s is None or end_s > container_ms / 1000.0 - CUT_SHORT_MIN_S:
+    if end_s is None or not is_cut_short(end_s, container_ms / 1000.0):
         return None
     return _ms(end_s)
 
@@ -560,7 +566,9 @@ def video_packets(path: str, *, ffprobe: str, packets: int, timeout_s: float = 6
     )
 
 
-def last_video_time_s(path: str, *, ffprobe: str, from_s: float | None, timeout_s: float = 60.0) -> float | None:
+def last_video_time_s(
+    path: str, *, ffprobe: str, from_s: float | None, timeout_s: float = 60.0, max_span_s: float | None = None
+) -> float | None:
     """How far into the file its main video stream can be read: the latest timestamp among its packets from ``from_s``
     to the end of the file (from the start when None), with the container's own start time taken off.
 
@@ -573,6 +581,8 @@ def last_video_time_s(path: str, *, ffprobe: str, from_s: float | None, timeout_
         ffprobe: ffprobe binary.
         from_s: Where to start reading, in the stream's own times; None reads the whole file.
         timeout_s: Hard timeout, as for :func:`probe_media`.
+        max_span_s: With ``from_s``, stop reading this many seconds after it, for a caller that
+            only needs the packets near ``from_s``; None reads to the end of the file.
 
     Returns:
         Seconds from the start of the file; None when no packet with a time was read.
@@ -584,7 +594,8 @@ def last_video_time_s(path: str, *, ffprobe: str, from_s: float | None, timeout_
     """
     cmd = [ffprobe, "-v", "error", "-select_streams", "V:0"]
     if from_s is not None:
-        cmd += ["-read_intervals", f"{from_s:.3f}%"]
+        bound = f"+{max_span_s:.3f}" if max_span_s is not None else ""
+        cmd += ["-read_intervals", f"{from_s:.3f}%{bound}"]
     cmd += ["-show_entries", "packet=pts_time:format=start_time", "-of", "json=compact=1", path]
     stdout = _run_ffprobe(cmd, path, timeout_s)
     try:

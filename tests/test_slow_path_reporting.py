@@ -20,11 +20,12 @@ from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     process_canonical_path,
 )
-from media_preview_generator.servers import Library, ServerRegistry, ServerType
 from media_preview_generator.web.jobs import JobManager, JobStorage
 from tests.conftest import _ms, _pi
+from tests.helpers.multi_server import emby_registry as _registry
+from tests.helpers.multi_server import populate_frames as _populate_frames
+from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
 from tests.test_processing_keyframe_probe import _make_integration_config, _wire_integration_mocks
-from tests.test_processing_multi_server import _populate_frames, _seed_canonical_file, _server_config
 
 GENERATOR = "media_preview_generator.processing.generator"
 
@@ -126,29 +127,6 @@ def config(mock_config, tmp_path):
     mock_config.working_tmp_folder = str(tmp_path / "tmp")
     mock_config.plex_bif_frame_interval = 6
     return mock_config
-
-
-def _registry(tmp_path, *, with_plex: bool = False) -> ServerRegistry:
-    movies = str(tmp_path / "data" / "movies")
-    libraries = [Library(id="1", name="Movies", remote_paths=(movies,), enabled=True)]
-    configs = [
-        _server_config(
-            server_id="emby-1",
-            server_type=ServerType.EMBY,
-            libraries=libraries,
-            output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-        )
-    ]
-    if with_plex:
-        configs.append(
-            _server_config(
-                server_id="plex-1",
-                server_type=ServerType.PLEX,
-                libraries=libraries,
-                output={"adapter": "plex_bundle", "plex_config_folder": str(tmp_path / "plex")},
-            )
-        )
-    return ServerRegistry.from_settings(configs)
 
 
 class TestResultCarriesTheInterval:

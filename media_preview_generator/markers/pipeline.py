@@ -40,8 +40,7 @@ from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
 from .audio.season import SeasonReadAhead, frame_rate_of, season_audio_spec, season_intro_chapter_limit
 from .carry_over import ReadNow, carry_over, is_carried_over, previous_decisions
-from .credits import frames
-from .credits.detector import CPU_RECHECK_PHASE, CUT_SHORT, credits_text_spec
+from .credits.detector import CPU_RECHECK_PHASE, CUT_SHORT, credits_text_spec, readable_end_from_reason
 from .credits.frames import gpu_failure_lines, tail_length_s
 from .credits.textdet_helper import TextDetState, text_detection_state
 from .decide import (
@@ -52,6 +51,7 @@ from .decide import (
     DecisionContext,
     DecisionStatus,
     FileLimits,
+    FittedCandidates,
     TypeDecision,
     credits_limits_ms,
     decide,
@@ -135,7 +135,7 @@ from .outcomes import (
     with_sentence,
 )
 from .ownership import marker_matches, owning_servers
-from .probe import CUT_SHORT_MIN_S, ProbeError, ffprobe_path_for, probe_media
+from .probe import ProbeError, ffprobe_path_for, probe_media
 from .publishers.base import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
@@ -203,9 +203,6 @@ MAX_ATTEMPTS = 3
 # A stored length past this is read again once: an older build took a subtitle track's wrong length (49 days) as the
 # file's, and the same file then reads to its picture's end (``probe.probe_media``).
 LONG_FILE_REPROBE_MS = 4 * 3600 * 1000
-# Where a file's video can be read to, by (path, size, mtime, stated length, earliest outro start); None when it can be
-# read to its stated length. A file's decision is made up to four times a run, and each answer costs an ffprobe.
-_READABLE_ENDS: dict[tuple[str, int, int, int, int], int | None] = {}
 # How long a job reuses what it read of a season (its folders' listing, its files' stored facts) for the season's next
 # episodes: a file added or replaced on disk meanwhile is seen at most this late.
 SEASON_CACHE_TTL_S = 60.0
@@ -1285,37 +1282,42 @@ def _file_limits(rec: FileRecord) -> FileLimits:
     return FileLimits(rec.duration_ms or 0)
 
 
-def _readable_end_ms(rec: FileRecord, candidates: Iterable[Candidate], ctx: PipelineContext) -> int | None:
-    """Where the file's video can be read to when it stops ``CUT_SHORT_MIN_S`` or more before its stated length (an
-    interrupted download keeps the length its header states), so a credits or preview marker timed on the whole file
-    isn't published past its end. Asked only when a candidate for an outro exists, by one read of the packets from the
-    earliest such start (``frames.readable_video_s``).
+def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
+    """Where the file's video can be read to when an earlier read found it cut short (an interrupted download keeps the
+    length its header states), so a credits or preview marker timed on the whole file isn't published past its end.
+    From the reason the credit text detector kept for the file as it is; nothing is read from the file.
 
     Returns:
-        The end in ms; None when the file reads to its stated length, there is no such candidate, or that can't be told.
+        The end in ms; None when no such reason is kept for the file's length now.
     """
-    duration_ms = rec.duration_ms or 0
-    starts = [c.start_ms for c in candidates if c.type in (MarkerType.CREDITS, MarkerType.PREVIEW) and c.start_ms >= 0]
-    if not starts or duration_ms <= 0:
-        return None
-    start_ms = min(starts)
-    key = (rec.canonical_path, rec.size, rec.mtime_ns, duration_ms, start_ms)
-    if key not in _READABLE_ENDS:
-        readable_s = frames.readable_video_s(rec.canonical_path, ctx.ffprobe, from_s=start_ms / 1000.0)
-        cut_short = readable_s is not None and readable_s <= duration_ms / 1000.0 - CUT_SHORT_MIN_S
-        if len(_READABLE_ENDS) >= 1024:
-            _READABLE_ENDS.clear()
-        _READABLE_ENDS[key] = int(cast(float, readable_s) * 1000) if cut_short else None
-        if cut_short:
-            write_line(
-                titled(
-                    display_name(rec.canonical_path),
-                    f"Credits marker skipped: it starts at {clock(start_ms)} but the file can only be read to "
-                    f"{clock(cast(int, _READABLE_ENDS[key]))}.",
-                ),
-                "WARNING",
-            )
-    return _READABLE_ENDS[key]
+    failure = ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT)
+    return readable_end_from_reason(failure, rec.duration_ms or 0)
+
+
+def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: PipelineContext) -> None:
+    """Say, once a run, what a cut-short file's end did to its candidates: a warning when a credits marker was skipped
+    or shortened, a debug line for a preview marker."""
+    credits_dropped = [c for c in fitted.dropped if c.type is MarkerType.CREDITS]
+    credits_trimmed = [c for c in fitted.trimmed if c.type is MarkerType.CREDITS]
+    if credits_dropped:
+        start = min(c.start_ms for c in credits_dropped)
+        text = f"Credits marker skipped: it starts at {clock(start)} but the file can only be read to {clock(end_ms)}."
+    elif credits_trimmed:
+        text = f"Credits marker shortened to {clock(end_ms)}: the file can only be read that far."
+    else:
+        text = ""
+    logged = ctx.run_memo(rec.canonical_path).setdefault("readable_end_logged", set())
+    if text and text not in logged:
+        logged.add(text)
+        write_line(titled(display_name(rec.canonical_path), text), "WARNING")
+    previews = [c for c in (*fitted.dropped, *fitted.trimmed) if c.type is MarkerType.PREVIEW]
+    if previews:
+        logger.debug(
+            "{}: {} preview marker(s) past the end of the file (it can be read to {}) dropped or shortened",
+            display_name(rec.canonical_path),
+            len(previews),
+            clock(end_ms),
+        )
 
 
 def _decide(
@@ -1340,7 +1342,7 @@ def _decide(
     # let detection decide a type again the user unlocks it.
     locked = ctx.store.get_locked(rec.id)
     frame_rate = _frame_rate(ctx, rec, evidence, order)
-    readable_end_ms = _readable_end_ms(rec, evidence, ctx)
+    readable_end_ms = _readable_end_ms(rec, ctx)
 
     # The window of the file's kind, chosen the way the detector chooses it (an episode has a season key); the credit
     # text detector bounds its reads with the same two numbers (``credits.detector._earliest_start_s``).
@@ -1371,8 +1373,10 @@ def _decide(
             credits_scan_window_ms=credits_scan_window_ms,
             episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
         )
-        candidates = fit_to_readable_end([c for c in evidence if c.source.value in enabled], readable_end_ms)
-        return decide(candidates, dctx, locked)
+        fitted = fit_to_readable_end([c for c in evidence if c.source.value in enabled], readable_end_ms)
+        if readable_end_ms is not None:
+            _log_fitted(rec, fitted, readable_end_ms, ctx)
+        return decide(fitted.candidates, dctx, locked)
 
     registered = {source.value for spec in ctx.local_detectors for source in (spec.source, *spec.stored_sources)}
     unavailable = {source.value for source in _LOCAL_DETECTOR_SOURCES} - registered
@@ -3334,20 +3338,27 @@ def _attempt(
         ctx._replaced_at_start[path] = existing is not None and not unchanged
     probe = None
     stale_rules = unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
-    # A file recorded as cut short is measured again (one ffprobe, no decode): older builds took a subtitle track's
-    # length as the file's (#434), and the detector reads it once more when its length changed.
-    found_cut_short = unchanged and (
-        ctx.store.get_detector_failure(unchanged_rec.id, Source.CREDITS_TEXT) or ""
-    ).startswith(CUT_SHORT)
-    overlong = unchanged and (unchanged_rec.duration_ms or 0) > LONG_FILE_REPROBE_MS
-    if refresh_probe or not unchanged or not unchanged_rec.duration_ms or stale_rules or found_cut_short or overlong:
+    # A stored length that looks wrong is measured once per file as it is (one ffprobe, no decode): a file recorded as
+    # cut short (older builds took a subtitle track's length as the file's, and the detector reads it once more when
+    # its length changed), or one over 4 h. Whatever the answer, it isn't asked again.
+    needs_remeasure = unchanged and (
+        (unchanged_rec.duration_ms or 0) > LONG_FILE_REPROBE_MS
+        or (ctx.store.get_detector_failure(unchanged_rec.id, Source.CREDITS_TEXT) or "").startswith(CUT_SHORT)
+    )
+    needs_remeasure = needs_remeasure and not ctx.store.duration_remeasured(unchanged_rec.id)
+    must_probe = refresh_probe or not unchanged or not unchanged_rec.duration_ms or stale_rules
+    if must_probe or needs_remeasure:
         phase("Reading chapters…")
         try:
             probe = probe_media(path, ffprobe=ctx.ffprobe)
         except ProbeError as exc:
             if not os.path.exists(path):
                 return _not_on_disk(path, ctx)
-            return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
+            if must_probe:
+                return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
+            logger.debug("Couldn't measure {} again; its stored length stands: {}", os.path.basename(path), exc)
+        if needs_remeasure:
+            ctx.store.mark_duration_remeasured(unchanged_rec.id)
     if cancelled():
         return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
 
