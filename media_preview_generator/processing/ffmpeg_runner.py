@@ -440,7 +440,7 @@ def create_ffmpeg_runner(
         elif use_apple_videotoolbox_dv5:
             args += ["-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld"]
             hw_decode_active = True
-        elif use_gpu and effective_gpu in ("NVIDIA", "APPLE"):
+        elif use_gpu and effective_gpu == "NVIDIA":
             decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
             args += list(decode.args)
             hw_decode_active = decode.active
@@ -473,10 +473,7 @@ def create_ffmpeg_runner(
         # hardware accelerator: the CPU thread is just an orchestrator, and
         # the cap prevents thread oversubscription across parallel GPU
         # workers.  A DV Profile 5 decoder that may run in software (the
-        # software retry, Quick Sync, or an Apple run that downloads the
-        # frames, where VideoToolbox can drop to software inside the run
-        # without failing; Apple's tonemap_videotoolbox run can't, since its
-        # filter takes only VideoToolbox frames)
+        # software retry or Quick Sync)
         # must not inherit the global "-threads N" / "-filter_threads N"
         # above: FFmpeg applies "-threads N" to every codec pool including
         # the video decoder, so a 4K 10-bit HEVC decode would run on only N
@@ -485,7 +482,7 @@ def create_ffmpeg_runner(
         # threads bounded.  Fixes issue #212 (DV P5 pinned to one core at
         # ~0.8x).  Pure CPU workers have no such override and keep the
         # default.
-        if hw_decode_active and not (init_vulkan and effective_gpu == "APPLE" and not use_apple_videotoolbox_dv5):
+        if hw_decode_active:
             args += ["-threads:v", "1"]
         elif init_vulkan and use_gpu:
             args += ["-threads:v", "0"]

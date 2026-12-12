@@ -16,8 +16,10 @@ while it runs.
 
 ## Before you upgrade
 
-This installer replaces the FFmpeg that older nodes use, and Dolby Vision Profile 5 needs the app's matching
-VideoToolbox support. Update the app to 5.5.1 or later before you run it, or at the same time.
+The installer replaces the FFmpeg that older nodes use. An app older than 5.5.1 can't send Dolby Vision Profile 5
+files to the new FFmpeg: it asks for a libplacebo filter the new FFmpeg doesn't have, so those files fail or come out
+with a green and purple tint. Update the app first, or at the same time, then run the installer with the new
+`--version`.
 
 ## Install
 
@@ -35,8 +37,8 @@ every login, and prints an address and a key. Run it again with the new `--versi
 key stays. An update stops the node for a short time while it installs.
 
 The FFmpeg is jellyfin-ffmpeg's macOS build. If HDR10 files fail with "Filter not found", or Dolby Vision Profile 5
-files fail with a message about `tonemap_videotoolbox`, download this folder's files again and run the installer to
-replace FFmpeg.
+files fail with a message about `tonemap_videotoolbox`, download `install-worker.sh` and its files again, then run
+`install-worker.sh --version X.Y.Z` to replace FFmpeg.
 
 | Option | What it does |
 |---|---|

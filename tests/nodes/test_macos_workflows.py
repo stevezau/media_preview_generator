@@ -68,5 +68,5 @@ def test_worker_workflow_skips_while_no_release_meets_the_installers_floor():
     floor = re.search(r'readonly min_version="([\d.]+)"', (ROOT / "nodes/macos/install-worker.sh").read_text())
     text = WORKER.read_text(encoding="utf-8")
     assert floor
-    assert f'!= "{floor.group(1)}"' in text
+    assert "(" + ", ".join(floor.group(1).split(".")) + ")" in text
     assert "SKIP_INSTALL" in text

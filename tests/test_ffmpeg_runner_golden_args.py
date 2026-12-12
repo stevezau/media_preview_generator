@@ -11,11 +11,8 @@ NVIDIA's tonemap_cuda Dolby Vision Profile 5 path came later: its cells (first r
 retry after it fails) were added to the fixture without changing any older entry.
 
 Apple's tonemap_videotoolbox Dolby Vision Profile 5 cell came later too, added the same way. Apple has no other
-Profile 5 path since; its older ``vulkan=True`` cells stay as coverage of the runner.
-
-Apple's Dolby Vision Profile 5 cells changed on purpose. Every ``APPLE|...|vulkan=True|...`` cell now decodes with
-VideoToolbox instead of in software, as NVIDIA's libplacebo path does, with ``-threads:v 0``, and the software
-libplacebo retry has its own Apple cell.
+Profile 5 path, so its ``vulkan=True`` cells for the other kinds, and its software libplacebo retry, are gone: the
+generator never runs them.
 
 Every ``NVIDIA|...|vulkan=True|...|no_vaapi_dv5=True`` cell changed on purpose too: ``dv5_software_decode`` now means no
 hardware decode for any vendor. Production sets it only on the AMD and Intel software retry, so these cells are
@@ -96,6 +93,8 @@ def _cases() -> dict[str, dict]:
     for (gpu, device), kind, init_vulkan, use_skip, no_dv5 in itertools.product(
         DEVICES, KINDS, (False, True), (False, True), (False, True)
     ):
+        if gpu == "APPLE" and init_vulkan:
+            continue  # Apple's only Vulkan-flag run is the VideoToolbox cell below
         cases[f"{gpu}|{device}|{kind}|vulkan={init_vulkan}|skip={use_skip}|no_vaapi_dv5={no_dv5}"] = _case(
             gpu, device, kind, init_vulkan=init_vulkan, use_skip=use_skip, no_dv5=no_dv5
         )
@@ -115,9 +114,6 @@ def _cases() -> dict[str, dict]:
         "AMD", "/dev/dri/renderD129", DV5_PATH_VAAPI_VULKAN, init_vulkan=True, use_skip=False, no_dv5=True,
         vf_override=SW_LIBPLACEBO_VF,
     )  # fmt: skip
-    cases[f"APPLE|None|{DV5_PATH_LIBPLACEBO}|sw_libplacebo_retry"] = _case(
-        "APPLE", None, DV5_PATH_LIBPLACEBO, init_vulkan=True, use_skip=False, no_dv5=True, vf_override=SW_LIBPLACEBO_VF
-    )
     # One override cell per hwaccel call site: the NVIDIA branch, then the non-Vulkan VAAPI branch.
     cases["INTEL|/dev/dri/renderD128|sdr|override=NVIDIA,cuda:1"] = _case(
         "INTEL", "/dev/dri/renderD128", "sdr", gpu_override="NVIDIA", device_override="cuda:1"
@@ -225,16 +221,6 @@ def test_libplacebo_retry_after_tonemap_cuda_is_the_libplacebo_first_run(device:
     assert retry["vk_driver_files"] == first_run["vk_driver_files"] == "/icd.json"
 
 
-@pytest.mark.parametrize("use_skip", [False, True])
-def test_apple_dv5_libplacebo_decodes_with_videotoolbox_to_system_memory(use_skip: bool) -> None:
-    """VideoToolbox frames reach hwupload from system memory, so no ``-hwaccel_output_format`` is passed."""
-    args = _argv(_case("APPLE", None, DV5_PATH_LIBPLACEBO, init_vulkan=True, use_skip=use_skip))["args"]
-    assert args[args.index("-hwaccel") + 1] == "videotoolbox"
-    assert args.index("-hwaccel") < args.index("-i")
-    assert "-hwaccel_output_format" not in args
-    assert args[args.index("-threads:v") + 1] == "0"
-
-
 def test_apple_videotoolbox_dv5_keeps_frames_on_the_gpu_and_opens_no_vulkan() -> None:
     golden = _golden()[f"APPLE|None|{DV5_PATH_APPLE_VIDEOTOOLBOX}|vulkan=True|skip=False"]
     args = golden["args"]
@@ -251,15 +237,9 @@ def test_apple_videotoolbox_dv5_keeps_frames_on_the_gpu_and_opens_no_vulkan() ->
     assert golden["vk_driver_files"] is None
 
 
-def test_apple_sw_libplacebo_retry_has_no_hardware_decode() -> None:
-    args = _golden()[f"APPLE|None|{DV5_PATH_LIBPLACEBO}|sw_libplacebo_retry"]["args"]
-    assert "-hwaccel" not in args
-    assert args[args.index("-threads:v") + 1] == "0"
-
-
 @pytest.mark.parametrize(
     ("gpu", "device"),
-    [("NVIDIA", "cuda:0"), ("APPLE", None), ("INTEL", "/dev/dri/renderD128"), ("AMD", "/dev/dri/renderD129")],
+    [("NVIDIA", "cuda:0"), ("INTEL", "/dev/dri/renderD128"), ("AMD", "/dev/dri/renderD129")],
 )
 def test_dv5_software_decode_adds_no_hardware_decode_for_any_vendor(gpu: str, device: str | None) -> None:
     """The flag is one check ahead of every vendor's decode, so each vendor ends up with no ``-hwaccel``."""

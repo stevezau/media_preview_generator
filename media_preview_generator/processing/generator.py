@@ -576,6 +576,15 @@ except Exception:
     )
 
 
+def _refuse_profile_5_on_a_mac(
+    video_file: str, reason: str, worker_type: str
+) -> tuple[bool, int, bool, float, str, str]:
+    """Log and record why a Mac worker can't make a Profile 5 file's previews, and return the failed result."""
+    logger.error("Couldn't make previews for {}: {}. The file is skipped. " + JOB_CONTINUES, video_file, reason)
+    record_failure(video_file, 0, reason, worker_type=worker_type)
+    return False, 0, False, 0.0, "", reason
+
+
 class CodecNotSupportedError(Exception):
     """A GPU run couldn't produce the preview; the file goes to another GPU, or the same worker reruns it on the CPU.
 
@@ -2269,26 +2278,20 @@ def generate_images(
             from ..gpu.vulkan_probe import dv5_no_vulkan_fix, get_vulkan_device_info
 
             if gpu is None and utils.is_macos():
-                reason = (
+                return _refuse_profile_5_on_a_mac(
+                    video_file,
                     "Dolby Vision Profile 5 on a Mac is tone-mapped on the GPU with VideoToolbox, which the CPU can't "
-                    "do. If this node's GPU isn't in a worker group, add it in Settings → Workers"
+                    "do. Add this node's GPU to a worker group in Settings → Workers",
+                    "CPU",
                 )
-                logger.error(
-                    "Couldn't make previews for {}: {}. The file is skipped. " + JOB_CONTINUES, video_file, reason
-                )
-                record_failure(video_file, 0, reason, worker_type="CPU")
-                return False, 0, False, 0.0, "", reason
             if gpu == "APPLE" and not ffmpeg_has_tonemap_videotoolbox_dovi():
-                reason = (
+                return _refuse_profile_5_on_a_mac(
+                    video_file,
                     f"Dolby Vision Profile 5 on a Mac needs FFmpeg's tonemap_videotoolbox filter, which this FFmpeg "
-                    f"({config.ffmpeg_path}) doesn't have or couldn't be checked for. Download the current "
-                    "install-worker.sh and its files and run it again to replace FFmpeg"
+                    f"({config.ffmpeg_path}) doesn't have or couldn't be checked for. Download install-worker.sh and "
+                    "its files again, then run install-worker.sh --version X.Y.Z to replace FFmpeg",
+                    "GPU",
                 )
-                logger.error(
-                    "Couldn't make previews for {}: {}. The file is skipped. " + JOB_CONTINUES, video_file, reason
-                )
-                record_failure(video_file, 0, reason, worker_type="GPU")
-                return False, 0, False, 0.0, "", reason
             use_videotoolbox_dv5_path = gpu == "APPLE"
             vk_device = None
             if not use_videotoolbox_dv5_path:

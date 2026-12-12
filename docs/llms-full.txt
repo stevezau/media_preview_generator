@@ -2974,7 +2974,7 @@ your GPU:
 | Intel iGPU / Arc | Uses Jellyfin's Dolby Vision patch. |
 | NVIDIA | Uses CUDA when the container's FFmpeg has CUDA tone mapping with Dolby Vision support, as the FFmpeg in this app's image does. Falls back to Vulkan. See the warning below. |
 | AMD Radeon | Untested. |
-| Apple silicon (macOS worker node) | Uses VideoToolbox tone mapping in the FFmpeg the installer brings, on the node's GPU only: a CPU worker on the node fails Profile 5 files. Without that FFmpeg, Profile 5 files fail and the log says to run `install-worker.sh` again. |
+| Apple silicon (macOS worker node) | Uses VideoToolbox tone mapping in the FFmpeg the installer brings, on the node's GPU only. A CPU worker on the node fails Profile 5 files. If that FFmpeg is missing, Profile 5 files fail and the log says to run `install-worker.sh` again. |
 | CPU only | No hardware Vulkan, so previews come out with a green and purple tint. |
 
 The container re-adds DRI symlinks that NVIDIA's runtime hides from an Intel iGPU, and on hosts with two GPUs it retries up
