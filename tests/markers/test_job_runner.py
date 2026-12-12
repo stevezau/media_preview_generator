@@ -380,7 +380,6 @@ def env(monkeypatch):
     monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: {"open": 1})
     monkeypatch.setattr(job_runner, "refresh_worker_groups", MagicMock(return_value=False))
     jm = MagicMock()
-    jm._find_live_retry.return_value = None
     jm.retry_slot = retry_slot_of(jm)
     job = MagicMock(id="j1", kind=JOB_KIND_INTRO_CREDITS, priority=3, paused=False, config={"libraries": []})
     jm.get_job.return_value = job
@@ -2542,9 +2541,7 @@ class TestRetryChain:
             status="pending",
             config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 2, "file_paths": ["/m/a.mkv"]},
         )
-        env.jm._find_live_retry.side_effect = lambda parent, attempt: (
-            twin if (parent, attempt) == ("head-1", 2) else None
-        )
+        env.jm.live_retries = {("head-1", 2): twin}
         env.job.config = {"libraries": [], "source": "sonarr", "parent_job_id": "head-1", "retry_attempt": 1}
         waiting = {job_runner.NOT_ON_DISK: {"/m/a.mkv", "/m/b.mkv"}}
 
@@ -2558,9 +2555,7 @@ class TestRetryChain:
             status="pending",
             config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 3, "file_paths": ["/m/a.mkv"]},
         )
-        env.jm._find_live_retry.side_effect = lambda parent, attempt: (
-            twin if (parent, attempt) == ("head-1", 3) else None
-        )
+        env.jm.live_retries = {("head-1", 3): twin}
         env.job.config = {"libraries": [], "source": "sonarr", "parent_job_id": "head-1", "retry_attempt": 1}
 
         listed = job_runner._queue_retry(env.job, env.job.config, {job_runner.NOT_ON_DISK: {"/m/a.mkv"}}, {})
@@ -2574,7 +2569,7 @@ class TestRetryChain:
             status="pending",
             config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 2, "file_paths": ["/m/a.mkv"]},
         )
-        env.jm._find_live_retry.return_value = twin
+        env.jm.live_retries = {("head-1", 2): twin}
         chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
         self._run()
         chain_env.create.assert_not_called()

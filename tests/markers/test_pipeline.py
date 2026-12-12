@@ -6561,8 +6561,9 @@ class TestCutShortFile:
     def test_a_whole_file_logs_nothing_about_its_end(self, store, media, monkeypatch):
         lines: list[str] = []
         monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
-        self._check(store, media, monkeypatch, "online", None)
+        out, _ = self._check(store, media, monkeypatch, "online", None)
 
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert not any("can only be read" in line for line in lines)
 
 

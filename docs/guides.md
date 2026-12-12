@@ -1476,8 +1476,8 @@ is a film whose credit text a GPU worker read:
   corrected a chapter or an online answer, for example "moved to the first credit card by credit text".
 - Credit text logs "the file ends before its stated length (27:10 of 44:02 readable)" for a cut-short file, and "read on the
   CPU after the GPU read nothing" when the CPU read the ending instead.
-- The result of a preview for a cut-short file says where the file ends. A credits marker that starts past that point is
-  skipped, and one that runs past it is shortened, each with a warning.
+- The result of a published preview for a cut-short file says where the file ends. Markers past that point are left out or
+  shortened: on Plex by Plex's own length, elsewhere when the credits reader recorded the cut.
 - Each server gets one line starting with its name: `[Plex] Added …`, `Replaced …`, `Already up to date`, `Kept Plex's own
   credits`, `Failed (…)`, `Waiting (…)` or `Not in Plex's library yet (…)` (the job tries it again).
 - A file that failed has its lines as warnings, with the reason.

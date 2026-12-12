@@ -3347,6 +3347,7 @@ def _attempt(
     # its length changed), or one over 4 h. Whatever the answer, it isn't asked again.
     needs_remeasure = unchanged and (
         (unchanged_rec.duration_ms or 0) > LONG_FILE_REPROBE_MS
+        # Loose on purpose: a reason measured against an older length still triggers a re-measure.
         or (ctx.store.get_detector_failure(unchanged_rec.id, Source.CREDITS_TEXT) or "").startswith(CUT_SHORT)
     )
     needs_remeasure = needs_remeasure and not ctx.store.duration_remeasured(unchanged_rec.id)

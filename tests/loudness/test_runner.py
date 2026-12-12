@@ -22,7 +22,6 @@ from tests.retry_slot_fakes import retry_slot_of
 def run(monkeypatch, tmp_path):
     """run_loudness_job with its collaborators faked; returns what they saw."""
     jm = MagicMock()
-    jm._find_live_retry.return_value = None
     jm.retry_slot = retry_slot_of(jm)
     jm.config_dir = str(tmp_path)
     jm.get_job.return_value = SimpleNamespace(

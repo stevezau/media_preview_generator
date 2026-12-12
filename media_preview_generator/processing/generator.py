@@ -1688,7 +1688,7 @@ def _warn_if_frame_count_disagrees_with_duration(
     nothing in the logs to show for it.
 
     Too few thumbnails from a file whose video stops where the thumbnails do,
-    well before its stated runtime, is the file's fault, not ours: the file
+    30 s or more before its stated runtime (``is_cut_short``), is the file's fault, not ours: the file
     was cut short, and the warning says so and suggests re-downloading it.
     Every other mismatch is unexplained and asks to be reported.
 

@@ -4,11 +4,12 @@ from contextlib import contextmanager
 
 
 def retry_slot_of(jm):
-    """A retry_slot that asks the mocked manager's _find_live_retry, as the real one does."""
+    """A retry_slot for a mocked manager: yields jm.live_retries[(parent, attempt)], or None when absent."""
+    jm.live_retries = {}
 
     @contextmanager
     def slot(parent_id, attempt):
-        yield jm._find_live_retry(parent_id, attempt)
+        yield jm.live_retries.get((parent_id, attempt))
 
     return slot
 

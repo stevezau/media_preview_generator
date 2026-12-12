@@ -264,22 +264,28 @@ def test_retry_slot_lets_only_one_of_two_racing_threads_create_the_retry(tmp_pat
 
     manager = jobs.JobManager(str(tmp_path))
     created: list[str] = []
+    problems: list[str] = []
     first_in_slot = threading.Event()
-    second_about_to_enter = threading.Event()
+    second_started = threading.Event()
+    second_in_slot = threading.Event()
 
     def first() -> None:
         with manager.retry_slot("p1", 2) as existing:
-            assert existing is None
             first_in_slot.set()
-            # The second thread is trying to enter the slot while this one still holds it.
-            second_about_to_enter.wait(timeout=5)
+            second_started.wait(timeout=5)
+            # The second thread is about to ask for the slot; while this one holds it, it must not get in.
+            if second_in_slot.wait(timeout=0.5):
+                problems.append("the second thread entered while the first held the slot")
+            if existing is not None:
+                problems.append("the first thread saw a retry that did not exist")
             job = manager.create_job(config={"is_retry": True, "parent_job_id": "p1", "retry_attempt": 2})
             created.append(job.id)
 
     def second() -> None:
         first_in_slot.wait(timeout=5)
-        second_about_to_enter.set()
+        second_started.set()
         with manager.retry_slot("p1", 2) as existing:
+            second_in_slot.set()
             if existing is not None:
                 return
             job = manager.create_job(config={"is_retry": True, "parent_job_id": "p1", "retry_attempt": 2})
@@ -291,6 +297,7 @@ def test_retry_slot_lets_only_one_of_two_racing_threads_create_the_retry(tmp_pat
             t.start()
         for t in threads:
             t.join()
+        assert problems == []
         assert len(created) == 1
         with manager.retry_slot("p1", 2) as existing:
             assert existing.id == created[0]

@@ -43,7 +43,7 @@ def _media_info(duration_s: float) -> SimpleNamespace:
     return SimpleNamespace(video_tracks=[SimpleNamespace(duration=duration_s * 1000)])
 
 
-def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None) -> MagicMock:
+def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None, interval: int = INTERVAL) -> MagicMock:
     with patch(
         "media_preview_generator.processing.generator._probe_video_end_seconds", return_value=video_end_s
     ) as probe:
@@ -52,7 +52,7 @@ def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None) 
             "/tmp/frames",
             image_count,
             _media_info(STATED_S),
-            SimpleNamespace(plex_bif_frame_interval=INTERVAL),
+            SimpleNamespace(plex_bif_frame_interval=interval),
             cut_short_callback=cut_short_callback,
         )
     return probe
@@ -72,6 +72,13 @@ class TestCutShortWarning:
     def test_asks_for_a_report_when_the_video_stops_less_than_the_cut_short_minimum_early(self, loguru_caplog):
         """20 s early is the container's own slack (the shared 30 s minimum), though it is over two intervals."""
         _warn(image_count=421, video_end_s=STATED_S - 20.0)
+
+        assert "Please report it" in loguru_caplog.text
+        assert "cut short" not in loguru_caplog.text
+
+    def test_a_video_20_s_early_is_not_cut_short_even_with_a_small_interval(self, loguru_caplog):
+        """With a 2 s interval the slack is 4 s, yet 20 s early is still under the shared minimum."""
+        _warn(image_count=int((STATED_S - 20.0) / 2), video_end_s=STATED_S - 20.0, interval=2)
 
         assert "Please report it" in loguru_caplog.text
         assert "cut short" not in loguru_caplog.text
