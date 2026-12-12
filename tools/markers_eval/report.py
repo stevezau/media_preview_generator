@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
 from media_preview_generator.markers.external_ids import ids_from_path
+from media_preview_generator.servers.base import ServerConfig
 
 from .cache import FingerprintCache, ProbeCache
 from .credits import CreditsReport, CreditsRows, chapter_rules, compare_credits_with_plex, title_coverage
@@ -32,6 +34,7 @@ def _online(
     baseline: dict[str, list[PlexMarker]],
     fingerprints: FingerprintCache,
     end_pictures: EndPictures,
+    configs: Sequence[ServerConfig] = (),
 ) -> tuple[dict, dict]:
     results, dump = load_online(evidence)
     files = {case_key(r["case"]): case_file(r["case"], baseline.keys()) for r in results}
@@ -39,7 +42,8 @@ def _online(
     cases = {case_key(r["case"]): r["case"] for r in results}
     episodes = [EvalEpisode(os.path.dirname(path), path, tuple(cases[key]["intro"]), None, None, cases[key]["dur"])
                 for key, path in found.items()]  # fmt: skip
-    segments = season_segments(episodes, points=fingerprints.points, full_folder=True, end_pictures=end_pictures)
+    segments = season_segments(episodes, points=fingerprints.points, full_folder=True, end_pictures=end_pictures,
+                               configs=configs)  # fmt: skip
     extra = {
         key: server_candidates(baseline[path]) + ([audio_candidate(segments[path])] if segments.get(path) else [])
         for key, path in found.items()
@@ -150,6 +154,7 @@ def full_report(
     baseline_path: Path,
     full_folder: bool,
     end_pictures: EndPictures,
+    configs: Sequence[ServerConfig] = (),
 ) -> tuple[dict, dict, bool]:
     """Run every part of the report.
 
@@ -160,6 +165,8 @@ def full_report(
         full_folder: The 118-episode rows match whole season folders (the app) instead of the eval lists. Online cases
             always match whole folders.
         end_pictures: The season step's end-picture check (``intros.DecodedEndPictures`` on real files).
+        configs: The library's folders (``intros.library_configs``): a season on several disks is matched whole.
+            Empty matches each file's own folder.
 
     Returns:
         The summary (counts and folder names only), the details (file paths: local-only), and whether the shipped
@@ -168,11 +175,12 @@ def full_report(
     evidence = evidence_dir()
     baseline = load_baseline(baseline_path)
     episodes = load_v3_results()
-    segments = season_segments(episodes, points=fingerprints.points, full_folder=full_folder, end_pictures=end_pictures)
+    segments = season_segments(episodes, points=fingerprints.points, full_folder=full_folder, end_pictures=end_pictures,
+                               configs=configs)  # fmt: skip
     on = compare_with_plex(episodes, segments, baseline, frame_rate=fingerprints.frame_rate)
     off = compare_with_plex(episodes, segments, baseline, g3=False, frame_rate=fingerprints.frame_rate)
     differences = g3_differences(on, off)
-    online_summary, online_details = _online(evidence, baseline, fingerprints, end_pictures)
+    online_summary, online_details = _online(evidence, baseline, fingerprints, end_pictures, configs)
     credits_summary, credits_details = _credits(evidence, baseline, ProbeCache(fingerprints.root, ffprobe=ffprobe))
     summary = {
         "mode": "full folder" if full_folder else "eval lists",
