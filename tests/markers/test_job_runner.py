@@ -768,7 +768,7 @@ class TestRun:
             (
                 {"skipped_file_not_found": 3},
                 [],
-                {"error": "All 3 file(s) weren't found on disk. Check the server's Path mappings tab."},
+                {"error": "All 3 file(s) weren't found on disk. See each file's reason in the Files panel."},
             ),
             (
                 {"skipped_file_not_found": 2, "failed": 1},
@@ -2067,7 +2067,7 @@ class TestLibraryRetry:
         ("source", "expected"),
         [
             ("sonarr", {"warning": None}),  # the retry waits for the files: the chain head stays pending
-            ("manual", {"error": "All 1 file(s) weren't found on disk. Check the server's Path mappings tab."}),
+            ("manual", {"error": "All 1 file(s) weren't found on disk. See each file's reason in the Files panel."}),
         ],
         ids=["retried", "not-retried"],
     )

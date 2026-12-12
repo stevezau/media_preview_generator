@@ -3301,6 +3301,8 @@ def _attempt(
         try:
             probe = probe_media(path, ffprobe=ctx.ffprobe)
         except ProbeError as exc:
+            if not os.path.exists(path):
+                return _not_on_disk(path, ctx)
             return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
     if cancelled():
         return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)

@@ -1018,6 +1018,9 @@ def _gpu_hand_off(
     Returns:
         ``(kind, reason)`` for the hand-off (``FALLBACK_*``), or None when the CPU wouldn't do better.
     """
+    if is_shutting_down():
+        # A stop kills FFmpeg (SIGTERM, exit 143): the app ending, not the GPU failing. The file is dropped unrecorded.
+        return None
     if rc != 0 and STALL_WATCHDOG_LINE in stderr_lines:
         return FALLBACK_STALL, f"FFmpeg stopped making progress for {FFMPEG_STALL_TIMEOUT_SEC} s"
     if rc != 0 and GPU_CANT_DECODE_LINE in stderr_lines:

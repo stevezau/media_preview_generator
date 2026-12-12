@@ -1132,26 +1132,36 @@ def _same_dated_episode(name: str, air_date: tuple[str, str, str], videos: list[
     return dated if len(dated) == 1 and not _date_title(dated[0].name) else []
 
 
-def _replacement_video(canonical_path: str, *, movie_library: bool) -> str | None:
-    """Name the video that took a missing file's place in its folder, or ``None`` when there's no clear one.
+_SEASON_FOLDER_RE = re.compile(r"^(season\s*\d+|specials?)$", re.IGNORECASE)
+_MAX_SEASON_SUBFOLDERS = 50
 
-    Outside a movie library a replacement is another video of the same SxxEyy (the newest, when there are several).
-    A name without one but with a full air date (a daily show) matches another video with the same date and the same
-    title after it (several events can share a date); with no title on either side, the one other video of that date.
-    A bare year or anime absolute numbering can't be matched, since the video next to it is usually another episode.
-    In a movie library it's the one other feature video in the movie's folder; extras
-    don't count, and several candidates are too ambiguous to call. A file whose name matches the missing one after
-    Unicode normalisation and case folding is the same file under another spelling of its name, not a replacement.
 
-    Args:
-        canonical_path: The missing file's local path; its folder exists.
-        movie_library: The file is in a movie library.
+def _episode_search_folders(folder: str, library_roots: Collection[str]) -> list[str]:
+    """The folders a replacement episode can sit in: the file's own, then one level of its neighbours.
 
-    Returns:
-        The replacement's file name, or ``None``.
+    A season folder adds its parent (the series folder); any other folder adds its season subfolders (at most
+    ``_MAX_SEASON_SUBFOLDERS``). Never a library folder or anything above it: the next folders there hold other shows.
     """
-    folder, name = os.path.split(canonical_path)
-    missing_key = _name_key(name)
+    roots = {root.rstrip("/") for root in library_roots if root}
+    folders = [folder]
+    if folder.rstrip("/") in roots:
+        return folders
+    if _SEASON_FOLDER_RE.match(os.path.basename(folder)):
+        parent = os.path.dirname(folder)
+        if parent.rstrip("/") not in roots and any(parent.startswith(root + "/") for root in roots):
+            folders.append(parent)
+        return folders
+    try:
+        with os.scandir(folder) as entries:
+            seasons = [entry.path for entry in entries if _SEASON_FOLDER_RE.match(entry.name) and entry.is_dir()]
+    except OSError:
+        return folders
+    folders.extend(sorted(seasons)[:_MAX_SEASON_SUBFOLDERS])
+    return folders
+
+
+def _scan_videos(folder: str, missing_key: str) -> list[os.DirEntry] | None:
+    """The video files of a folder, or ``None`` when one is the missing file under another spelling or it can't be read."""
     videos: list[os.DirEntry] = []
     try:
         with os.scandir(folder) as entries:
@@ -1162,22 +1172,58 @@ def _replacement_video(canonical_path: str, *, movie_library: bool) -> str | Non
                     videos.append(entry)
     except OSError:
         return None
+    return videos
+
+
+def _replacement_video(canonical_path: str, *, movie_library: bool, library_roots: Collection[str] = ()) -> str | None:
+    """Name the video that took a missing file's place, or ``None`` when there's no clear one.
+
+    Outside a movie library a replacement is another video of the same SxxEyy (the newest, when there are several).
+    A name without one but with a full air date (a daily show) matches another video with the same date and the same
+    title after it (several events can share a date); with no title on either side, the one other video of that date.
+    A bare year or anime absolute numbering can't be matched, since the video next to it is usually another episode.
+    It is looked for in the file's own folder first, then one level out (``_episode_search_folders``): an import can
+    land in the series folder instead of the season folder, or the reverse.
+    In a movie library it's the one other feature video in the movie's folder; extras
+    don't count, and several candidates are too ambiguous to call. A file whose name matches the missing one after
+    Unicode normalisation and case folding is the same file under another spelling of its name, not a replacement.
+
+    Args:
+        canonical_path: The missing file's local path; its folder exists.
+        movie_library: The file is in a movie library.
+        library_roots: The local folders of the libraries holding the file; the search never reaches them or above.
+
+    Returns:
+        The replacement's file name, or ``None``.
+    """
+    folder, name = os.path.split(canonical_path)
+    missing_key = _name_key(name)
+    videos = _scan_videos(folder, missing_key)
+    if videos is None:
+        return None
     if movie_library:
         features = [entry for entry in videos if not is_extra(entry.path)]
         return features[0].name if len(features) == 1 and not is_extra(canonical_path) else None
     ids = ids_from_path(canonical_path)
-    if ids.is_episode:
-        same_episode = [
-            entry
-            for entry in videos
-            if (other := ids_from_path(entry.path)).is_episode
-            and (other.season, other.episode) == (ids.season, ids.episode)
-        ]
-    elif (air_date := _air_date(name)) is not None:
-        same_episode = _same_dated_episode(name, air_date, videos)
-    else:
+    air_date = None if ids.is_episode else _air_date(name)
+    if not ids.is_episode and air_date is None:
         return None
-    return max(same_episode, key=_entry_mtime).name if same_episode else None
+    for search_folder in _episode_search_folders(folder, library_roots):
+        found = videos if search_folder == folder else _scan_videos(search_folder, missing_key)
+        if not found:
+            continue
+        if ids.is_episode:
+            same_episode = [
+                entry
+                for entry in found
+                if (other := ids_from_path(entry.path)).is_episode
+                and (other.season, other.episode) == (ids.season, ids.episode)
+            ]
+        else:
+            same_episode = _same_dated_episode(name, air_date, found)  # type: ignore[arg-type]
+        if same_episode:
+            return max(same_episode, key=_entry_mtime).name
+    return None
 
 
 def _same_file_on_other_library_folders(canonical_path: str, configs: list[ServerConfig]) -> list[str]:
@@ -1219,6 +1265,7 @@ def source_replaced_reason(canonical_path: str, registry: ServerRegistry) -> str
         configs = registry.configs()
         candidates = [canonical_path, *_same_file_on_other_library_folders(canonical_path, configs)]
         roots = {path: disk_roots(path, configs) for path in candidates}
+        library_roots = [folder for folders in library_folders(configs) for folder, _mapping_root in folders if folder]
     except Exception as exc:
         logger.debug("Couldn't read the library folders for {}: {}", canonical_path, exc)
         return None
@@ -1229,7 +1276,9 @@ def source_replaced_reason(canonical_path: str, registry: ServerRegistry) -> str
             continue
         if not os.path.isdir(os.path.dirname(path)):
             continue
-        replacement = _replacement_video(path, movie_library=_in_movie_library(canonical_path, configs))
+        replacement = _replacement_video(
+            path, movie_library=_in_movie_library(canonical_path, configs), library_roots=library_roots
+        )
         if replacement:
             return f"Skipped: replaced by a newer file ({replacement})"
     return None

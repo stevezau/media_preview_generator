@@ -31,6 +31,7 @@ from ..processing.generator import (
     gpu_fallback_advice,
 )
 from ..processing.types import ProcessableItem
+from ..shutdown import is_shutting_down
 from ..utils import JOB_CONTINUES, format_display_title, redact_secrets, redacted_traceback
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
@@ -818,6 +819,13 @@ class Worker:
                         self.outcome_counts["failed"] += 1
                         self.failed += 1
                         _persist(ProcessingResult.FAILED, "cancelled before CPU fallback")
+                    elif is_shutting_down():
+                        # The stop killed FFmpeg: the GPU didn't fail. Nothing is blamed or handed on; the file is
+                        # redone when the job is revived at the next start.
+                        ctx_logger.info("{} stopped on {}: the app is stopping", self.display_name, display_name)
+                        self.outcome_counts["failed"] += 1
+                        self.failed += 1
+                        _persist(ProcessingResult.FAILED, "the app is stopping")
                     elif not self._hand_off_to_another_gpu(e, reason, display_name):
                         self.fallback_active = True
                         self.decoding_on_cpu = True
@@ -1118,14 +1126,17 @@ class Worker:
             except CodecNotSupportedError as exc:
                 cancelled = bool(self.cancel_check and self.cancel_check())
                 reason = redact_secrets(str(exc)) or "GPU processing failed"
-                if (
+                if self.worker_type == "GPU" and not cancelled and is_shutting_down():
+                    logger.info("{} stopped on {}: the app is stopping", self.display_name, display_name)
+                    outcome = ItemOutcome("failed", "the app is stopping")
+                elif (
                     self.worker_type == "GPU"
                     and not cancelled
                     and self._hand_off_to_another_gpu(exc, reason, display_name)
                 ):
                     self._record_gpu_file(gpu_decoded=False, cancelled=False)
                     return
-                if self.worker_type == "GPU" and not cancelled:
+                elif self.worker_type == "GPU" and not cancelled:
                     self.fallback_active = True
                     self.decoding_on_cpu = True
                     cpu_rerun = True

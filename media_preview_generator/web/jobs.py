@@ -180,6 +180,8 @@ SLOT_WAIT_SINCE = "slot_wait_since"
 SLOT_WAIT_HEARTBEAT_S = 60.0
 LAST_ACTIVE_AT = "last_active_at"
 ACTIVITY_HEARTBEAT_S = 60.0
+# Beside jobs.db: when the app last ran, written on the same heartbeat.
+LIVENESS_FILE = "last_alive"
 # A scan replaces its per-server counts after every file, up to hundreds a second; saving the job and telling each
 # open Jobs page (which then reloads the whole list) that often took CPU from the scan itself. Progress events carry
 # the live counts, and finishing, cancelling, parking or stopping the app saves the last ones.
@@ -904,6 +906,10 @@ class JobManager:
         # Set when the saved jobs could not be read: an empty job list then says nothing about which logs are orphans.
         self._jobs_load_failed = False
 
+        # When the previous run last wrote its liveness file; read before this run's first write.
+        self.previous_alive_at: datetime | None = self._read_liveness()
+        self.write_liveness()
+
         # Load existing jobs from disk
         self._load_jobs()
         try:
@@ -921,6 +927,7 @@ class JobManager:
                 e,
             )
         self._start_retention_timer()
+        self._start_activity_timer()
 
     def set_socketio(self, socketio) -> None:
         """Set the SocketIO instance for real-time updates."""
@@ -1424,6 +1431,36 @@ class JobManager:
             if not self._closed:
                 self._start_retention_timer()
 
+    def _liveness_path(self) -> str:
+        return os.path.join(self.config_dir, LIVENESS_FILE)
+
+    def _read_liveness(self) -> datetime | None:
+        """When the previous run last wrote its liveness file, or None if it is missing or unreadable."""
+        try:
+            with open(self._liveness_path(), encoding="utf-8") as fh:
+                return _parse_utc(fh.read().strip())
+        except OSError:
+            return None
+
+    def write_liveness(self) -> None:
+        """Record that the app is alive now, so a restart can tell downtime from time the app was running."""
+        path = self._liveness_path()
+        tmp = f"{path}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(_now().isoformat())
+            os.replace(tmp, path)
+        except OSError as e:
+            logger.debug("Could not write {}: {}", path, e)
+
+    def age_reference_now(self) -> datetime:
+        """The "now" that interrupted work is aged against: the moment the app stopped, if that was earlier.
+
+        Time the app was stopped doesn't count toward a job's age, so a long outage doesn't make every job stale.
+        """
+        now = _now()
+        return min(now, self.previous_alive_at) if self.previous_alive_at else now
+
     def _start_activity_timer(self) -> None:
         """Keep crash recovery alive for long tasks with no per-file progress yet."""
         if self._activity_timer is not None:
@@ -1439,6 +1476,7 @@ class JobManager:
             if self._closed:
                 return
             now = _now()
+            self.write_liveness()
             for job_id in tuple(self._running_job_ids):
                 job = self._jobs.get(job_id)
                 if job is None or job.status != JobStatus.RUNNING:
@@ -1448,13 +1486,7 @@ class JobManager:
                     continue
                 job.config[LAST_ACTIVE_AT] = now.isoformat()
                 self._persist_job(job)
-            if any(
-                self._jobs.get(job_id) and self._jobs[job_id].status == JobStatus.RUNNING
-                for job_id in self._running_job_ids
-            ):
-                self._start_activity_timer()
-            else:
-                self._activity_timer = None
+            self._start_activity_timer()
 
     def close(self) -> None:
         """Stop the background timers and close jobs.db. Safe to call more than once.
@@ -1613,7 +1645,7 @@ class JobManager:
             return []
 
         max_age_minutes = max(5, min(1440, max_age_minutes))
-        cutoff = datetime.now(UTC) - timedelta(minutes=max_age_minutes)
+        cutoff = self.age_reference_now() - timedelta(minutes=max_age_minutes)
         revived: list[Job] = []
         not_revived: list[Job] = []
 

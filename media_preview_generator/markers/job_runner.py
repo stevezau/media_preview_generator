@@ -1008,7 +1008,7 @@ def finish_job(
         if not missing:
             message = f"All {failed} file(s) failed. See the Files panel."
         elif not failed:
-            message = f"All {missing} file(s) weren't found on disk. Check the server's Path mappings tab."
+            message = f"All {missing} file(s) weren't found on disk. See each file's reason in the Files panel."
         else:
             message = f"All {failed + missing} file(s) failed or weren't found on disk. See the Files panel."
         jm.complete_job(job_id, error=" | ".join([message, *warnings]))

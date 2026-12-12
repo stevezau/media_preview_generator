@@ -256,7 +256,9 @@ def test_a_last_retry_queues_no_more(run):
     job.run_loudness_job("j1")
     assert run["retries"] == []
     run["gate"].release.assert_called_once()
-    assert "1 file(s) still waiting for Plex or the disk" in run["jm"].complete_job.call_args.kwargs["error"]
+    error = run["jm"].complete_job.call_args.kwargs["error"]
+    assert "1 file(s) still waiting for Plex or the disk after 3 retries. Check the Files panel." in error
+    assert "not tried again" not in error
 
 
 def test_a_job_cancelled_waiting_for_its_slot_holds_none(run):
@@ -783,7 +785,8 @@ def test_failed_file_keeps_pending_publisher_retries_scoped_and_bounded(run, pin
     )
     if attempt == 3:
         assert run["retries"] == []
-        assert "still waiting" in run["jm"].complete_job.call_args.kwargs["error"]
+        # One sentence for the file's state; the removed second warning ("not tried again") doesn't come back.
+        assert run["jm"].complete_job.call_args.kwargs["error"] == "1 file(s) failed. Check the Files panel."
     else:
         (retried,) = run["retries"]
         baseline = retried.pop("retry_baseline")

@@ -1489,6 +1489,8 @@ def _sections(
     elif not holds_roll:
         sections.append(Section(roll_start, found.end_s))
     sections = _bridged(_kept(sections), read, name)
+    if not sections:
+        return dataclasses.replace(found, start_s=None, end_s=None, sections=())
     roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
     if roll is None and not holds_roll and short:
         roll = sections[-1]
@@ -2009,7 +2011,8 @@ def detect_credits_text(
 
     reason = _gives_up(rec, ctx)
     if reason is not None:
-        raise DetectorUnavailableError(reason, this_file=True)
+        # A file cut short was counted failed on the run that found it; a redo only repeats the stored reason.
+        raise DetectorUnavailableError(reason, this_file=not reason.startswith(CUT_SHORT))
     # The process's one pool: never closed here, since closing it ends it for every later file.
     pool = get_textdet_pool()
     name = os.path.basename(rec.canonical_path)

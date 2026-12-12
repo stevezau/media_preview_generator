@@ -1472,7 +1472,7 @@ def count_successes(outcome: dict | None) -> int:
     return sum((outcome or {}).get(key, 0) for key in SUCCESS_OUTCOME_KEYS)
 
 
-def _maybe_log_path_mapping_misconfig(aggregate_outcome: dict, processed: int) -> bool:
+def _maybe_log_path_mapping_misconfig(aggregate_outcome: dict, processed: int, mode: str | None = None) -> bool:
     """Emit the path-mapping misconfiguration warning when the run looks broken.
 
     Returns ``True`` when the warning fired so callers and tests can assert on
@@ -1482,9 +1482,19 @@ def _maybe_log_path_mapping_misconfig(aggregate_outcome: dict, processed: int) -
     ``run_processing`` pipeline; before the extraction the only test coverage
     re-implemented dictionary arithmetic in the test file and never ran the
     real predicate.
+
+    A webhook run names its files, and a file deleted since is as likely as a wrong mapping, so it gets no mapping
+    advice (``mode == "webhook_paths"``).
     """
     not_found = aggregate_outcome.get("skipped_file_not_found", 0)
     if processed > 0 and not_found > 0 and count_successes(aggregate_outcome) == 0:
+        if mode == "webhook_paths":
+            logger.warning(
+                "None of the {} item(s) were found on disk, so no previews were made. "
+                "See each file's reason in the Files panel.",
+                not_found,
+            )
+            return True
         logger.warning(
             "None of the {} item(s) were found on disk, so no previews were made. The server reports each file at "
             "a path this app can't see. Add a row on the server's Path mappings tab that turns the server's path "
@@ -2307,7 +2317,7 @@ def run_processing(
         else:
             logger.info("Processing complete: {}", summary)
 
-        _maybe_log_path_mapping_misconfig(aggregate_outcome, totals["processed"])
+        _maybe_log_path_mapping_misconfig(aggregate_outcome, totals["processed"], mode)
 
         # The app log's copy: the job log gets its failed-files list from the job runner, which every scan mode reaches.
         with logger.contextualize(**{JOB_LOG_SKIP: True}):

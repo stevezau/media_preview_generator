@@ -38,6 +38,7 @@ from ..processing.retry_queue import retry_policy, scaled_backoff_delay
 from ..processing.types import ProcessableItem
 from ..results_versions import registry as results_registry
 from ..scan_filters import pick_filter_config
+from ..shutdown import is_shutting_down
 from ..utils import redact_secrets
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import JobLogSink, JobStatus, get_job_manager
@@ -450,13 +451,23 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 retried = bool(to_retry) and _queue_retry(
                     job, cfg, to_retry, sender_paths, retry_previous, spec=spec, waits=retry_waits
                 )
-                if to_retry and not retried:
-                    warnings.append(f"{len(set(to_retry))} file(s) still waiting for Plex or the disk; not tried again")
+                stopping = bool(to_retry) and not retried and is_shutting_down()
+                gave_up_after = (
+                    (int(cfg.get("retry_attempt") or 0) or None) if to_retry and not retried and not stopping else None
+                )
                 missing_not_queued = 0 if retry_missing else outcome.get(FILE_NOT_FOUND, 0)
                 _finish(
-                    jm, job_id, outcome, warnings, retry_queued=bool(retried), unretried=missing_not_queued, spec=spec
+                    jm,
+                    job_id,
+                    outcome,
+                    warnings,
+                    retry_queued=bool(retried),
+                    unretried=missing_not_queued,
+                    spec=spec,
+                    gave_up_after=gave_up_after,
                 )
-                if chain_head:
+                # While stopping, the head stays open: the attempt is revived at the next start and settles it then.
+                if chain_head and not stopping:
                     if not retried:
                         _finish_chain(
                             jm,
@@ -466,6 +477,7 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                             attempt_id=job_id,
                             completion_ledger=completion_ledger,
                             spec=spec,
+                            gave_up_after=gave_up_after,
                         )
             finally:
                 clear_failures()
@@ -769,8 +781,14 @@ def _recount_chain(
     return outcome
 
 
-def _completion(outcome: dict[str, int], warnings: list[str], spec: AudioJobKind) -> tuple[int, str | None]:
-    """Count verified successes; waiting and missing results can never produce a green completion."""
+def _completion(
+    outcome: dict[str, int], warnings: list[str], spec: AudioJobKind, gave_up_after: int | None = None
+) -> tuple[int, str | None]:
+    """Count verified successes; waiting and missing results can never produce a green completion.
+
+    ``gave_up_after`` is the number of retries that ran out; the waiting and missing sentences then say so.
+    """
+    after = f" after {gave_up_after} {'retry' if gave_up_after == 1 else 'retries'}" if gave_up_after else ""
     successes = outcome.get(spec.written, 0) + outcome.get(spec.up_to_date, 0)
     failed = outcome.get(FAILED, 0)
     missing = outcome.get(FILE_NOT_FOUND, 0)
@@ -778,11 +796,11 @@ def _completion(outcome: dict[str, int], warnings: list[str], spec: AudioJobKind
     details = list(warnings)
     # Separate counts: a library job's missing files are usually deleted files Plex still lists, not failures.
     if missing:
-        details.insert(0, f"{missing:,} file(s) aren't on disk. Check the Files panel.")
+        details.insert(0, f"{missing:,} file(s) aren't on disk{after}. Check the Files panel.")
     if failed:
         details.insert(0, f"{failed:,} file(s) failed. Check the Files panel.")
     if waiting:
-        details.insert(0, f"{waiting} file(s) still waiting for Plex or the disk. Check the Files panel.")
+        details.insert(0, f"{waiting} file(s) still waiting for Plex or the disk{after}. Check the Files panel.")
     return successes, " ".join(details) or None
 
 
@@ -795,6 +813,7 @@ def _finish(
     retry_queued: bool = False,
     unretried: int = 0,
     spec: AudioJobKind,
+    gave_up_after: int | None = None,
 ) -> None:
     """Settle one attempt, leaving a scheduled chain's lifecycle to the shared manager.
 
@@ -802,7 +821,7 @@ def _finish(
     a warning. A file that truly failed, or one nothing will retry (``unretried``: unresolved files not queued, such as
     a missing file when missing files aren't retried), fails it.
     """
-    successes, reason = _completion(outcome, warnings, spec)
+    successes, reason = _completion(outcome, warnings, spec, gave_up_after)
     unresolved = sum(outcome.get(key, 0) for key in (FAILED, FILE_NOT_FOUND, spec.waiting, spec.not_in_library))
     only_waiting = retry_queued and not outcome.get(FAILED, 0) and not unretried
     failed = bool(unresolved) and not successes and not only_waiting
@@ -818,10 +837,11 @@ def _finish_chain(
     attempt_id: str | None = None,
     completion_ledger: CompletionLedger | None = None,
     spec: AudioJobKind,
+    gave_up_after: int | None = None,
 ) -> None:
     """Finish from all files, preserving earlier failures outside this retry attempt."""
     outcome = _recount_chain(jm, head_id, cfg, attempt_id, completion_ledger=completion_ledger)
-    successes, reason = _completion(outcome, warnings, spec)
+    successes, reason = _completion(outcome, warnings, spec, gave_up_after)
     _chain_state(jm, head_id, cfg, "exhausted" if reason else "completed", successes=successes, reason=reason)
 
 
@@ -858,12 +878,23 @@ def _queue_retry(
     try:
         count, delay_setting = retry_policy(get_settings_manager())
         attempt = int(cfg.get("retry_attempt") or 0) + 1
-        if not paths or attempt > count:
+        # A stop kills this run's files: no retry is queued, the attempt stays RUNNING and the next start revives it.
+        if not paths or attempt > count or is_shutting_down():
             return []
         paths = sorted({sender_paths.get(path, path) for path in paths})
         delay = scaled_backoff_delay(attempt, delay_setting)
         head_id = cfg.get("parent_job_id") or job.id
         jm = get_job_manager()
+        # One live retry per parent and attempt: a second one would run the same files twice.
+        for existing in jm.get_all_jobs():
+            existing_cfg = existing.config or {}
+            if (
+                existing.status in (JobStatus.PENDING, JobStatus.RUNNING)
+                and existing_cfg.get("is_retry")
+                and existing_cfg.get("parent_job_id") == head_id
+                and existing_cfg.get("retry_attempt") == attempt
+            ):
+                return paths
         baseline = chain.snapshot(jm.get_job(head_id), previous) if previous is not None else None
         redo_options: dict[str, Any] = {}
         if cfg.get("redo_older"):

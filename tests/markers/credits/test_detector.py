@@ -1997,6 +1997,25 @@ class TestDetect:
         assert "couldn't" not in loguru_caplog.text.lower()
         assert f"Credit text can't be read for Movie (2020).mkv: {cut_short}" in loguru_caplog.text
 
+    def test_replayed_cut_short_is_not_a_failed_file(self, monkeypatch, pool, ctx):
+        rec = self._stored(ctx)
+        self._gpu_reads_nothing(monkeypatch, self.READ_NOTHING)
+        self._readable(monkeypatch, 1630.4)
+        with pytest.raises(DetectorUnavailableError):
+            detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0")
+        with pytest.raises(DetectorUnavailableError) as again:
+            detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0")
+        assert again.value.this_file is False
+        assert ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT).startswith(detector.CUT_SHORT)
+
+    def test_first_cut_short_detection_still_fails(self, monkeypatch, pool, ctx):
+        rec = self._stored(ctx)
+        self._gpu_reads_nothing(monkeypatch, self.READ_NOTHING)
+        self._readable(monkeypatch, 1630.4)
+        with pytest.raises(DetectorUnavailableError) as first:
+            detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0")
+        assert first.value.this_file is True
+
     def test_a_file_cut_short_is_not_read_again_until_it_changes_or_is_forced(self, monkeypatch, pool, ctx):
         rec = self._stored(ctx)
         seen = self._gpu_reads_nothing(monkeypatch, self.READ_NOTHING)
@@ -2011,7 +2030,7 @@ class TestDetect:
             DetectorUnavailableError, match=r"^the file ends before its stated length \(27:10 of"
         ) as cut:
             detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0")
-        assert cut.value.this_file is True
+        assert cut.value.this_file is False
         assert len(seen) == 2
 
         # A new download of the file is read.
