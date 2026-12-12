@@ -80,7 +80,7 @@ def _generate(
 
 class TestGeneratorReportsTheSlowPath:
     def test_reports_when_the_upfront_check_finds_keyframes_too_far_apart(self, tmp_path):
-        assert _generate(tmp_path, probe_stdout="0.000000,K_\n10.000000,K_\n", interval=6) == [6]
+        assert _generate(tmp_path, probe_stdout="0.000000,0.000000,K_\n10.000000,10.000000,K_\n", interval=6) == [6]
 
     def test_is_silent_when_the_frame_layout_cannot_be_read(self, tmp_path):
         """That file is fully decoded too, but a longer interval wouldn't help it, so the note mustn't count it."""
@@ -88,7 +88,10 @@ class TestGeneratorReportsTheSlowPath:
 
     def test_reports_when_the_fast_pass_left_duplicate_thumbnails(self, tmp_path):
         reports = _generate(
-            tmp_path, probe_stdout="0.000000,K_\n1.000000,K_\n2.000000,K_\n", interval=2, has_duplicates=True
+            tmp_path,
+            probe_stdout="0.000000,0.000000,K_\n1.000000,1.000000,K_\n2.000000,2.000000,K_\n",
+            interval=2,
+            has_duplicates=True,
         )
         assert reports == [2]
 
@@ -98,7 +101,7 @@ class TestGeneratorReportsTheSlowPath:
         alone, so a longer interval wouldn't help it and the note mustn't count it, duplicates or not."""
         reports = _generate(
             tmp_path,
-            probe_stdout="0.000000,K_\n1.000000,K_\n2.000000,K_\n",
+            probe_stdout="0.000000,0.000000,K_\n1.000000,1.000000,K_\n2.000000,2.000000,K_\n",
             interval=2,
             has_duplicates=has_duplicates,
             duration_ms=600_000,
@@ -107,10 +110,15 @@ class TestGeneratorReportsTheSlowPath:
         assert reports == []
 
     def test_is_silent_when_the_fast_path_holds(self, tmp_path):
-        assert _generate(tmp_path, probe_stdout="0.000000,K_\n1.000000,K_\n2.000000,K_\n", interval=2) == []
+        assert (
+            _generate(
+                tmp_path, probe_stdout="0.000000,0.000000,K_\n1.000000,1.000000,K_\n2.000000,2.000000,K_\n", interval=2
+            )
+            == []
+        )
 
     def test_is_silent_inside_the_keyframe_tolerance(self, tmp_path):
-        assert _generate(tmp_path, probe_stdout="0.000000,K_\n10.400000,K_\n", interval=10) == []
+        assert _generate(tmp_path, probe_stdout="0.000000,0.000000,K_\n10.400000,10.400000,K_\n", interval=10) == []
 
 
 @pytest.fixture

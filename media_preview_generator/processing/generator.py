@@ -1717,26 +1717,35 @@ def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: i
 
 
 def _parse_keyframe_times(stdout: str) -> list[float]:
-    """Extract keyframe presentation timestamps from ``ffprobe`` csv output.
+    """Extract keyframe timestamps from ``ffprobe`` csv output.
 
-    Input rows are ``pts_time,flags`` (``-of csv=p=0``).  Rows whose flags
-    lack ``K`` are non-key packets; rows with an unparseable timestamp
-    (``N/A`` on a stream carrying only DTS) are skipped rather than fatal.
+    Input rows are ``pts_time,dts_time,flags`` (``-of csv=p=0``); FFprobe
+    prints the fields in that order whatever order they were requested in.
+    Fields are read by position because a row can carry more after the
+    flags: MPEG-TS rows end in a trailing comma (``10.041700,10.008333,K__,``).
+    A keyframe whose ``pts_time`` is ``N/A`` uses its ``dts_time``: AVI
+    keyframes (Xvid, DivX) can carry only DTS. DTS trails PTS by the stream's
+    reorder delay, so a gap measured from the first keyframe can read short by
+    a frame or two; the duplicate-thumbnail check covers a file that lands
+    that close to the limit. Rows whose flags lack ``K`` are non-key packets;
+    rows with neither timestamp readable are skipped.
     """
     kf_times: list[float] = []
     for line in stdout.splitlines():
         parts = line.strip().split(",")
-        if len(parts) < 2:
+        if len(parts) < 3:
             continue
-        flags = parts[-1]
+        pts, dts, flags = parts[0], parts[1], parts[2]
         # FFprobe flags column contains "K" (or "K_", "K__") on keyframe
         # packets and "_" on non-key. Pure "K" substring check is fine.
         if "K" not in flags:
             continue
-        try:
-            kf_times.append(float(parts[0]))
-        except ValueError:
-            continue
+        for value in (pts, dts):
+            try:
+                kf_times.append(float(value))
+                break
+            except ValueError:
+                continue
     return kf_times
 
 
@@ -1846,7 +1855,7 @@ def _probe_max_keyframe_gap(
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
     if read_intervals:
         cmd += ["-read_intervals", read_intervals]
-    cmd += ["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", video_file]
+    cmd += ["-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", video_file]
 
     try:
         proc = subprocess.run(
@@ -2104,6 +2113,29 @@ def is_greyscale_h264(media_info: MediaInfo) -> bool:
     """
     tracks = media_info.video_tracks
     return bool(tracks) and tracks[0].format == "AVC" and tracks[0].color_space == "Y"
+
+
+_MPEG4_PART2_CODEC_IDS = frozenset({"XVID", "DIVX", "DX50", "FMP4"})
+
+
+def is_mpeg4_part2(media_info: MediaInfo) -> bool:
+    """Whether the video is MPEG-4 Part 2 (Xvid, DivX), as MediaInfo reads it.
+
+    MediaInfo names the format ``MPEG-4 Visual`` on most such files but leaves the
+    FourCC (``xvid``) as the format on some, so the codec ID is checked too. MS-MPEG4
+    (DivX 3) can match as well; low_delay leaves its keyframes unchanged.
+
+    Args:
+        media_info: The file's ``MediaInfo.parse`` result.
+
+    Returns:
+        True when the first video track is MPEG-4 Part 2.
+    """
+    tracks = media_info.video_tracks
+    if not tracks:
+        return False
+    track = tracks[0]
+    return track.format == "MPEG-4 Visual" or str(track.codec_id or "").upper() in _MPEG4_PART2_CODEC_IDS
 
 
 def generate_images(
@@ -2421,6 +2453,7 @@ def generate_images(
         hdr10_zscale_chain=hdr10_zscale_chain,
         last_command=last_command,
         turn=shown_turn,
+        keyframes_low_delay=is_mpeg4_part2(media_info),
     )
 
     def _run_ffmpeg(*args: Any, **kwargs: Any) -> tuple[int, float, str, list[str]]:
