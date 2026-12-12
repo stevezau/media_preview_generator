@@ -87,7 +87,7 @@ class Choppy:
 
 
 class TestAccusedShapes:
-    def test_a_logo_at_the_file_start_shorter_than_10_s_is_passed_over_for_the_title_card(self):
+    def test_a_logo_at_the_file_start_shorter_than_20_s_is_passed_over_for_the_title_card(self):
         files, points = _season(Plant(1, 0.0, 9.5), Plant(2, TITLE_AT, 8.6))
         pictures = Pictures()
         matcher, guarded = answers(files, points, pictures)
@@ -141,10 +141,10 @@ class TestRealOpenings:
 
     @pytest.mark.parametrize(
         ("at", "length_s", "kept"),
-        [(0.0, 9.9, False), (0.0, 10.2, True), (1.9, 9.5, False), (2.1, 9.5, True)],
-        ids=["9.9s-at-0", "10.2s-at-0", "9.5s-at-1.9s", "9.5s-at-2.1s"],
+        [(0.0, 15.0, False), (0.0, 19.9, False), (0.0, 20.2, True), (1.9, 19.5, False), (2.1, 9.5, True)],
+        ids=["15s-ident-at-0", "19.9s-at-0", "20.2s-at-0", "19.5s-at-1.9s", "9.5s-at-2.1s"],
     )
-    def test_only_a_stretch_starting_in_the_first_2_s_must_be_10_s_long(self, at, length_s, kept):
+    def test_only_a_stretch_starting_in_the_first_2_s_must_be_20_s_long(self, at, length_s, kept):
         files, points = _season(Plant(4, at, length_s))
         matcher, guarded = answers(files, points, Pictures())
         assert all(seg is not None for seg in matcher)

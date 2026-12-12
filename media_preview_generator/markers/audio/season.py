@@ -88,9 +88,9 @@ if TYPE_CHECKING:
 # releases at one speed, v8 with the end-picture check's move to one scaler for every vendor, v9 a file retimed only
 # when its audio says so, and v10 a season's folders on every disk of the library, the quorum of a second opening, a
 # bumper at the file start giving way to the title sequence and a stretch cut by the fingerprint window passed over,
-# and v11 the pieces of an opening split by a stretch that differs between episodes, judged as one block): stored
-# with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 11
+# v11 the pieces of an opening split by a stretch that differs between episodes, judged as one block, and v12 a
+# stretch at the file start at least 20 s long): stored with its answers, so a change to any of them is decided again.
+SEASON_AUDIO_VERSION = 12
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
 # changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
@@ -109,12 +109,14 @@ _RETIMED_TO = {FILM_FPS: 1, PAL_FPS: 2}
 # Guards on the repeated stretches season audio takes for the intro: a network ident at the
 # very start of the file, or a music bed under the cold open, repeats in every episode as well as the theme does
 # ("Accused: Guilty or Innocent": 13 of 15 intros were the A&E logo, the logo plus the cold-open music, or the music).
-# A stretch starting in the first 2 s must be at least 10 s long; one starting in the first 30 s must end on the same
-# picture in the episodes it repeats in (end_picture); and every one needs a dense core: in the median partner, 8 s
-# where the two recordings match with gaps of at most 4 points (an ident followed by a music bed, merged by the
-# matcher's 3.5 s gap bridge, has none).
+# A stretch starting in the first 2 s must be at least 20 s long: studio and network idents, rating cards and content
+# warnings open every episode, most under 20 s even back to back (Toei, FX's rating card and logo, A&E's warnings, BBC
+# Earth), and 11 of the 12 shorter ones season audio took on the labelled sets were one. One starting in the first 30 s
+# must end on the same picture in the episodes it repeats in (end_picture); and every one needs a dense core: in the
+# median partner, 8 s where the two recordings match with gaps of at most 4 points (an ident followed by a music bed,
+# merged by the matcher's 3.5 s gap bridge, has none).
 FILE_START_S = 2.0
-MIN_FILE_START_LENGTH_S = 10.0
+MIN_FILE_START_LENGTH_S = 20.0
 MIN_DENSE_CORE_S = 8.0
 DENSE_CORE_GAP_PTS = 4
 # A theme sung or played under dialogue has no dense core either, so two kinds of stretch are let off it:

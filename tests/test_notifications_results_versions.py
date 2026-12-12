@@ -67,7 +67,7 @@ def test_card_lists_two_pending_features_with_both_buttons(world):
     assert card["permanent_dismissable"] is False
     assert [s["text"] for s in card["sections"]] == [
         "Previews made before 7 Dec 2026 use an earlier version.",
-        "Intro & Credits: finds the whole intro when part of it differs between episodes. 4,812 files were read by an earlier version of Intro & Credits.",
+        "Intro & Credits: finds the whole intro when part of it differs between episodes, and ignores the logos and rating cards that open an episode. 4,812 files were read by an earlier version of Intro & Credits.",
     ]
     assert card["sections"][0]["buttons"] == [
         {"label": "Redo them", "post": "/api/results-versions/previews/redo"},

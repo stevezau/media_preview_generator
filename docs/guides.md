@@ -1170,8 +1170,9 @@ Season audio compares an episode with the other episodes of its season.
 - If a season is split across disks, the show's folders for that season on every disk of the library count as one season.
   Shows are told apart by the id in the folder name (`{tvdb-…}`, then `{tmdb-…}`, then `{imdb-…}`), or by the folder name
   when there is none. If one disk can't be read, season audio waits instead of deciding without it.
-- It ignores a channel logo or music under the cold open that repeats in every episode. A show whose title card after the
-  cold open lasts only a few seconds gets no intro, as with Plex. An intro still playing 15 minutes into the file is left
+- It ignores studio and channel logos, rating cards and music under the cold open that repeat in every episode. A show
+  whose theme opens the file and lasts under 20 seconds gets no intro. Neither does one whose title card after the cold
+  open lasts only a few seconds, as with Plex. An intro still playing 15 minutes into the file is left
   out rather than cut short.
 - A season can mix releases that play at slightly different speeds (European broadcasts, some web releases). Season audio
   matches them at the season's speed and publishes the intro in the file's own time.

@@ -98,7 +98,8 @@ app is useful where Plex isn't on 24 of them, Plex where this app isn't on 11: t
 Golden Girls, The Uncanny Counter) and single cases (Flight of the Conchords, Ten Year Old Tom S02E13, X-Men '97
 S02E05, Dimension 20 S15E08, Hoarders S08E01, The Fresh Prince of Bel-Air S05, Planet Earth III S01E04).
 
-Plex fingerprints the first half of each episode (this app 35 %, at most 900 s; no labelled opening lies past that),
+Plex fingerprints the first half of each episode (this app 35 %, at most 900 s; one labelled opening runs past that, American Horror Story S13E09's
+at 654-716 s),
 and clears a season's intros when fewer than half its episodes have one (every wrong answer here is already found by at
 least half of its season, so the rule would remove only useful ones). Plex cuts several split openings short or misses
 them (Blade Runner 2099 S01E02: its first piece only; Ballers S04E01: none).
@@ -109,7 +110,7 @@ tests.
 
 ## Out of scope
 
-The matcher and the decision step, the pair runs, the end-picture check's own version, file-start idents, reality-show
+The matcher and the decision step, the pair runs, the end-picture check's own version, file-start idents ([file-start-idents.md](file-start-idents.md)), reality-show
 openings and the dense core length.
 
 ## Versions
