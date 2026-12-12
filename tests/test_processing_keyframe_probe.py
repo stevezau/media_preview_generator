@@ -660,36 +660,64 @@ def test_healthy_file_with_a_sparse_tail_still_takes_the_slow_path(tmp_path):
 # sidx/mfra, no idx1.
 _NO_INDEX_MUXERS = {
     "mkv": ("Matroska", ["-f", "matroska"], ["-c:v", "libx264"]),
-    "mp4": ("MPEG-4", ["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+skip_trailer"], ["-c:v", "libx264"]),
+    "mp4": (
+        "MPEG-4",
+        ["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+skip_trailer"],
+        ["-c:v", "libx264"],
+    ),
     "avi": ("AVI", ["-f", "avi"], ["-c:v", "mpeg4"]),
 }
+
+
+_NO_INDEX_DURATION_S = 1330
+_NO_INDEX_FPS = 2
+
+
+@pytest.fixture(scope="module")
+def no_index_video(tmp_path_factory):
+    """Build each (container, GOP) file once for the module.  Tiny frames at
+    2 fps keep a 1330 s file to a second or so of encoding."""
+    built: dict[tuple[str, int], str] = {}
+    root = tmp_path_factory.mktemp("noindex")
+
+    def build(kind: str, gop_s: int) -> str:
+        if (kind, gop_s) not in built:
+            _, mux, codec = _NO_INDEX_MUXERS[kind]
+            path = root / f"gop{gop_s}.{kind}"
+            gop_frames = str(gop_s * _NO_INDEX_FPS)
+            with path.open("wb") as out:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-v", "error", "-y",
+                        "-f", "lavfi", "-i", f"testsrc=size=64x64:rate={_NO_INDEX_FPS}:duration={_NO_INDEX_DURATION_S}",
+                        *codec, "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                        "-g", gop_frames, "-keyint_min", gop_frames, "-sc_threshold", "0", *mux, "pipe:1",
+                    ],
+                    check=True,
+                    stdout=out,
+                    stderr=subprocess.PIPE,
+                )  # fmt: skip
+            built[(kind, gop_s)] = str(path)
+        return built[(kind, gop_s)]
+
+    return build
 
 
 @needs_ffmpeg
 @pytest.mark.parametrize(("gop_s", "compliant"), [(10, True), (15, False)])
 @pytest.mark.parametrize("kind", sorted(_NO_INDEX_MUXERS))
-def test_files_without_a_seek_index_keep_the_right_verdict_with_the_short_window(tmp_path, kind, gop_s, compliant):
+def test_files_without_a_seek_index_keep_the_right_verdict_with_the_short_window(
+    no_index_video, kind, gop_s, compliant
+):
     """ffprobe finds each window's keyframe by scanning when there is no index.
     Measured on 1330 s files at a 10 s interval: the 1.5x and the 3x window
     both gave 10.0 s for all three containers."""
-    container, mux, codec = _NO_INDEX_MUXERS[kind]
-    interval, duration = 10, 1330
-    path = tmp_path / f"noindex.{kind}"
-    with path.open("wb") as out:
-        subprocess.run(
-            [
-                "ffmpeg", "-v", "error", "-y",
-                "-f", "lavfi", "-i", f"testsrc=size=64x48:rate=5:duration={duration}",
-                *codec, "-pix_fmt", "yuv420p", "-g", str(gop_s * 5), "-keyint_min", str(gop_s * 5),
-                "-sc_threshold", "0", *mux, "pipe:1",
-            ],
-            check=True,
-            stdout=out,
-            stderr=subprocess.PIPE,
-        )  # fmt: skip
-    gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+    container = _NO_INDEX_MUXERS[kind][0]
+    gap_limit = 10 / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
 
-    gap = _probe_max_keyframe_gap(str(path), duration_s=float(duration), gap_limit=gap_limit, container=container)
+    gap = _probe_max_keyframe_gap(
+        no_index_video(kind, gop_s), duration_s=float(_NO_INDEX_DURATION_S), gap_limit=gap_limit, container=container
+    )
 
     assert gap is not None
     assert (gap <= gap_limit) is compliant, f"{kind} gop={gop_s}s: gap={gap} against limit {gap_limit:.2f}"
