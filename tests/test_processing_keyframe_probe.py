@@ -34,6 +34,7 @@ from unittest.mock import MagicMock, mock_open, patch
 import pytest
 from loguru import logger
 
+from media_preview_generator.processing.filter_chain import build_fps_filter
 from media_preview_generator.processing.generator import (
     KEYFRAME_DUPLICATE_TOLERANCE,
     KEYFRAME_PROBE_MIN_SPACING_FACTOR,
@@ -565,14 +566,52 @@ def test_h264_in_avi_without_pts_gets_no_verdict(tmp_path):
 
 
 @needs_ffmpeg
-def test_xvid_in_avi_without_pts_gets_a_verdict_and_low_delay(tmp_path):
-    """MPEG-4 Part 2 in AVI has DTS only, which is its display time: the probe measures it, and the
-    keyframe pass gets low_delay."""
+def test_xvid_in_avi_without_pts_gets_a_verdict_and_is_detected(tmp_path):
+    """MPEG-4 Part 2 in AVI has DTS only, which is its display time: the probe measures it, and the file is
+    detected as the case that needs low_delay."""
     video = _make_avi_or_mkv(tmp_path / "x.avi", ["-c:v", "mpeg4", "-vtag", "xvid"])
     assert _probe_max_keyframe_gap(video, dts_keyframes=True) == pytest.approx(5.0, abs=0.1)
     info = MagicMock(video_tracks=[MagicMock(format="MPEG-4 Visual", codec_id="XVID")])
     info.general_tracks = [MagicMock(format="AVI")]
     assert is_mpeg4_part2(info) and _is_avi_container(info)
+
+
+def _keyframe_pass_jpgs(video: str, out: Path, flags: list[str]) -> list[bytes]:
+    """The app's keyframe pass: ``-skip_frame:v nokey`` (plus ``flags``), the fps filter at a 5 s interval."""
+    out.mkdir()
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-y", "-skip_frame:v", "nokey", *flags, "-i", video,
+            "-vf", build_fps_filter(0.2), "-an", "-q:v", "2", str(out / "img-%06d.jpg"),
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    return [p.read_bytes() for p in sorted(out.glob("img-*.jpg"))]
+
+
+@needs_ffmpeg
+def test_low_delay_puts_xvid_avi_thumbnails_on_their_own_keyframes(tmp_path):
+    """Xvid with B-frames in AVI: without low_delay the keyframe pass lands each thumbnail a keyframe late
+    (and repeats the first); with it, thumbnail N is keyframe N."""
+    video = _make_avi_or_mkv(tmp_path / "x.avi", ["-c:v", "mpeg4", "-vtag", "XVID"])
+    keyframes_dir = tmp_path / "keyframes"
+    keyframes_dir.mkdir()
+    subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-y", "-i", video, "-vf", r"select=eq(pict_type\,I)",
+            "-fps_mode", "passthrough", "-an", "-q:v", "2", str(keyframes_dir / "i%d.jpg"),
+        ],
+        check=True,
+        capture_output=True,
+    )  # fmt: skip
+    keyframes = [p.read_bytes() for p in sorted(keyframes_dir.glob("i*.jpg"), key=lambda p: int(p.stem[1:]))]
+
+    with_flag = _keyframe_pass_jpgs(video, tmp_path / "with", ["-flags:v", "+low_delay"])
+    without_flag = _keyframe_pass_jpgs(video, tmp_path / "without", [])
+
+    assert with_flag == keyframes[: len(with_flag)] and len(with_flag) >= 5
+    assert without_flag != keyframes[: len(without_flag)]
 
 
 @needs_ffmpeg
@@ -1197,12 +1236,12 @@ def test_integration_validator_retry_fires_when_fast_path_duplicates(
 @patch("media_preview_generator.processing.generator.glob.glob")
 @patch("media_preview_generator.processing.generator._detect_codec_error")
 @pytest.mark.parametrize(
-    ("probe_stdout", "video_format", "container"),
+    ("probe_stdout", "video_format", "container", "extension"),
     [
-        ("0.000000,0.000000,K_\n10.400000,10.400000,K_\n", "AVC", "Matroska"),
-        ("0.040000,0.000000,K__,\n10.440000,10.400000,K__,\n", "AVC", "MPEG-TS"),
-        ("N/A,0.000000,K__\nN/A,10.400000,K__\n", "MPEG-4 Visual", "AVI"),
-        ("0.000000,0.000000,K_\n10.400000,10.400000,K_\n", "MPEG-4 Visual", "Matroska"),
+        ("0.000000,0.000000,K_\n10.400000,10.400000,K_\n", "AVC", "Matroska", "mkv"),
+        ("0.040000,0.000000,K__,\n10.440000,10.400000,K__,\n", "AVC", "MPEG-TS", "ts"),
+        ("N/A,0.000000,K__\nN/A,10.400000,K__\n", "MPEG-4 Visual", "AVI", "avi"),
+        ("0.000000,0.000000,K_\n10.400000,10.400000,K_\n", "MPEG-4 Visual", "Matroska", "mkv"),
     ],
     ids=["mkv", "mpegts-trailing-comma", "avi-dts-only", "xvid-in-mkv"],
 )
@@ -1224,6 +1263,7 @@ def test_integration_gap_just_within_tolerance_keeps_skip_frame(
     probe_stdout,
     video_format,
     container,
+    extension,
 ):
     """Issue #256 — a keyframe gap a hair beyond the interval but inside the
     6% tolerance keeps the fast path instead of slow-decoding the whole file.
@@ -1251,7 +1291,7 @@ def test_integration_gap_just_within_tolerance_keeps_skip_frame(
     mock_mediainfo.parse.return_value.general_tracks = [MagicMock(format=container)]
 
     with loguru_caplog.at_level("INFO"):
-        generate_images("/test/borderline.mkv", str(tmp_path), None, None, cfg)
+        generate_images(f"/test/borderline.{extension}", str(tmp_path), None, None, cfg)
 
     # Single fast-path FFmpeg call, WITH -skip_frame, no slow-path warning.
     assert mock_popen.call_count == 1, "Within-tolerance file must not slow-decode"

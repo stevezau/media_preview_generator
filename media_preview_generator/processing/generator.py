@@ -1716,7 +1716,7 @@ def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: i
     return [duration_s * i / (count + 1) for i in range(1, count + 1)]
 
 
-def _parse_keyframe_times(stdout: str, dts_fallback: bool = False) -> list[float]:
+def _parse_keyframe_times(stdout: str, dts_fallback: bool) -> list[float]:
     """Extract keyframe timestamps from ``ffprobe`` csv output.
 
     Input rows are ``pts_time,dts_time,flags`` (``-of csv=p=0``); FFprobe
@@ -1831,7 +1831,7 @@ def _probe_max_keyframe_gap(
         gap_limit: Largest keyframe gap the caller would still accept, used
             to size the sample windows.
         dts_keyframes: Read a keyframe's DTS when it has no PTS. Only for
-            MPEG-4 Part 2, whose DTS is its display time.
+            MPEG-4 Part 2 in AVI, whose DTS is its display time.
 
     Returns:
         Max keyframe gap in seconds, or ``None`` when the probe could
@@ -2124,7 +2124,11 @@ _MS_MPEG4_CODEC_IDS = frozenset({"DIV1", "DIV2", "DIV3", "DIV4", "MPG4", "MP41",
 
 
 def _is_avi_container(media_info: MediaInfo) -> bool:
-    """Whether MediaInfo reads the file's container as AVI."""
+    """Whether MediaInfo reads the file's container as AVI.
+
+    MediaInfo names an OpenDML (large) AVI ``AVI`` too and lists OpenDML in its format profile, so it matches.
+    A variant this misses only leaves low_delay and the DTS fallback off, which is the behaviour without them.
+    """
     return any(track.format == "AVI" for track in getattr(media_info, "general_tracks", ()))
 
 
@@ -2446,7 +2450,10 @@ def generate_images(
     # _run_ffmpeg had, so the retry cascade below reads identically.
     from .ffmpeg_runner import create_ffmpeg_runner
 
-    mpeg4_part2 = is_mpeg4_part2(media_info)
+    # AVI keyframes of MPEG-4 Part 2 have no PTS. The probe then reads their DTS, which is their display time, and
+    # the keyframe pass needs low_delay for FFmpeg to give them that time too. Matroska and MP4 keep a real PTS, so
+    # neither is needed there. The container is known before FFmpeg runs, unlike whether the probe fell back.
+    keyframes_without_pts = is_mpeg4_part2(media_info) and _is_avi_container(media_info)
     last_command: list[str] = []
     run_ffmpeg_once = create_ffmpeg_runner(
         video_file=video_file,
@@ -2467,10 +2474,7 @@ def generate_images(
         hdr10_zscale_chain=hdr10_zscale_chain,
         last_command=last_command,
         turn=shown_turn,
-        # low_delay only where the keyframes have no PTS, which is MPEG-4 Part 2 in AVI. In Matroska or MP4 they
-        # carry real timestamps, and the flag would change how FFmpeg decodes for nothing. The container is
-        # known before FFmpeg runs, unlike whether the probe fell back to DTS, so it is the condition.
-        keyframes_low_delay=mpeg4_part2 and _is_avi_container(media_info),
+        keyframes_low_delay=keyframes_without_pts,
     )
 
     def _run_ffmpeg(*args: Any, **kwargs: Any) -> tuple[int, float, str, list[str]]:
@@ -2539,7 +2543,7 @@ def generate_images(
             video_file,
             duration_s=_video_duration_seconds(media_info),
             gap_limit=gap_limit,
-            dts_keyframes=mpeg4_part2,
+            dts_keyframes=keyframes_without_pts,
         )
         if max_gap is None:
             logger.info(
