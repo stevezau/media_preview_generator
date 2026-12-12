@@ -31,6 +31,29 @@ from .config import (
 # Plex URLs already warned about in this process: the warning is for a choice the user made, so once per start.
 _unchecked_certificate_warned: set[str] = set()
 
+# One outage logs one error line: every job and every retry reaches Plex through plex_server(), so a Plex that is
+# down would otherwise log the same error once per call (thousands of lines).
+_outage_lock = threading.Lock()
+_plex_unreachable = False
+
+
+def _note_plex_unreachable() -> bool:
+    """Record a failed connection; True for the first failure of an outage."""
+    global _plex_unreachable
+    with _outage_lock:
+        first = not _plex_unreachable
+        _plex_unreachable = True
+        return first
+
+
+def _note_plex_reachable() -> bool:
+    """Record a successful connection; True when it ends an outage."""
+    global _plex_unreachable
+    with _outage_lock:
+        recovered = _plex_unreachable
+        _plex_unreachable = False
+        return recovered
+
 
 class _PlexSession(requests.Session):
     """A session whose ``verify = False`` holds even when ``REQUESTS_CA_BUNDLE`` is set.
@@ -209,6 +232,8 @@ def plex_server(config: Config):
             session=session,
         )
         logger.info("{}Successfully connected to Plex", _log_prefix(config))
+        if _note_plex_reachable():
+            logger.info("Plex is reachable again")
         return plex
     except requests.exceptions.SSLError as e:
         from .servers.connection_messages import ssl_failed_message
@@ -225,13 +250,17 @@ def plex_server(config: Config):
         requests.exceptions.ReadTimeout,
         requests.exceptions.RequestException,
     ) as e:
-        logger.error(
-            "Can't reach Plex at {} ({}). Check that Plex is running and that the URL on the server's "
-            "Connection tab is right (include http:// or https:// and the port, usually 32400). "
-            "This job stops; other jobs go on.",
-            config.plex_url,
-            e,
-        )
+        if _note_plex_unreachable():
+            logger.error(
+                "Can't reach Plex at {} ({}). Check that Plex is running and that the URL on the server's "
+                "Connection tab is right (include http:// or https:// and the port, usually 32400). "
+                "This job stops; other jobs go on. This app keeps retrying and logs the next failures only "
+                "at debug level until Plex answers.",
+                config.plex_url,
+                e,
+            )
+        else:
+            logger.debug("Can't reach Plex at {} ({}); Plex is still unreachable.", config.plex_url, e)
         raise ConnectionError(f"Unable to connect to Plex server at {config.plex_url}: {e}") from e
 
 

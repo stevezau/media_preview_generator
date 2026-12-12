@@ -2267,3 +2267,60 @@ class TestMismatchCoveredByMappings:
             },
         ]
         assert _mismatch_covered_by_mappings("/nas/tv", "/tv", mappings)
+
+
+class TestPlexOutageLogging:
+    """A Plex outage logs one error, then debug lines, and says when Plex is back."""
+
+    @pytest.fixture(autouse=True)
+    def _fresh_outage_state(self, monkeypatch):
+        monkeypatch.setattr("media_preview_generator.plex_client._plex_unreachable", False)
+
+    @staticmethod
+    def _call(mock_config, plex_class, outcome) -> list[str]:
+        from loguru import logger
+
+        mock_config.server_display_name = "Plex"
+        plex_class.side_effect = outcome
+        lines: list[str] = []
+        sink = logger.add(lambda m: lines.append(str(m).rstrip()), level="DEBUG", format="{level}|{message}")
+        try:
+            try:
+                plex_server(mock_config)
+            except ConnectionError:
+                pass
+        finally:
+            logger.remove(sink)
+        return [line for line in lines if not line.startswith(("INFO|[", "DEBUG|[Plex] Plex address"))]
+
+    @patch("plexapi.server.PlexServer")
+    @patch("media_preview_generator.plex_client._PlexSession")
+    def test_first_failure_is_an_error_repeats_are_debug_and_recovery_is_info(
+        self, mock_session, mock_plex_server, mock_config
+    ):
+        down = requests.exceptions.ConnectionError("Connection refused")
+
+        first = self._call(mock_config, mock_plex_server, down)
+        assert len(first) == 1
+        assert first[0].startswith("ERROR|Can't reach Plex at ")
+        assert "keeps retrying" in first[0]
+
+        for _ in range(3):
+            again = self._call(mock_config, mock_plex_server, down)
+            assert len(again) == 1
+            assert again[0].startswith("DEBUG|Can't reach Plex at ")
+
+        assert self._call(mock_config, mock_plex_server, [MagicMock()]) == ["INFO|Plex is reachable again"]
+        assert self._call(mock_config, mock_plex_server, [MagicMock()]) == []
+
+        new_outage = self._call(mock_config, mock_plex_server, down)
+        assert len(new_outage) == 1
+        assert new_outage[0].startswith("ERROR|Can't reach Plex at ")
+
+    @patch("plexapi.server.PlexServer")
+    @patch("media_preview_generator.plex_client._PlexSession")
+    def test_a_503_that_exhausts_the_retries_counts_as_an_outage_too(self, mock_session, mock_plex_server, mock_config):
+        down = requests.exceptions.RetryError("too many 503 error responses")
+
+        assert self._call(mock_config, mock_plex_server, down)[0].startswith("ERROR|")
+        assert self._call(mock_config, mock_plex_server, down)[0].startswith("DEBUG|")
