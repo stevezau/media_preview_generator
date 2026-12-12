@@ -135,7 +135,7 @@ from .outcomes import (
     with_sentence,
 )
 from .ownership import marker_matches, owning_servers
-from .probe import ProbeError, ffprobe_path_for, probe_media
+from .probe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ffprobe_path_for, probe_media
 from .publishers.base import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
@@ -176,7 +176,15 @@ from .sources.server_markers import (
 )
 from .sources.skipdb import SkipDbClient
 from .sources.theintrodb import TheIntroDbClient, episode_address, is_key_refusal
-from .store import EvidenceRow, FileRecord, ItemPublishStateRow, MarkerStore, PreviousDecision, get_marker_store
+from .store import (
+    DURATION_REMEASURE_VERSION,
+    EvidenceRow,
+    FileRecord,
+    ItemPublishStateRow,
+    MarkerStore,
+    PreviousDecision,
+    get_marker_store,
+)
 from .titles import NO_TITLE, TITLE_CACHE, title_of
 from .titles import look_up as look_up_title
 
@@ -200,9 +208,6 @@ EMPTY_SERVER_MARKERS_RETRY = timedelta(days=1)
 RECHECK_AFTER = tuple(timedelta(days=days) for days in (1, 2, 4, 8, 16))
 # A file replaced while it is analysed is detected again from scratch; one that keeps changing is being written.
 MAX_ATTEMPTS = 3
-# A stored length past this is read again once: an older build took a subtitle track's wrong length (49 days) as the
-# file's, and the same file then reads to its picture's end (``probe.probe_media``).
-LONG_FILE_REPROBE_MS = 4 * 3600 * 1000
 # How long a job reuses what it read of a season (its folders' listing, its files' stored facts) for the season's next
 # episodes: a file added or replaced on disk meanwhile is seen at most this late.
 SEASON_CACHE_TTL_S = 60.0
@@ -3346,15 +3351,14 @@ def _attempt(
         ctx._replaced_at_start[path] = existing is not None and not unchanged
     probe = None
     stale_rules = unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
-    # A stored length that looks wrong is measured once per file as it is (one ffprobe, no decode): a file recorded as
-    # cut short (older builds took a subtitle track's length as the file's, and the detector reads it once more when
-    # its length changed), or one over 4 h. Whatever the answer, it isn't asked again.
+    # A stored length that looks wrong is measured once per file as it is (one ffprobe, no decode): one over 12 h (an
+    # older build took a subtitle track's garbage length as the file's), or one measured again by the first rule, which
+    # replaced a truncated film's real length with its video's end. Whatever the answer, it isn't asked again.
+    remeasure_stamp = ctx.store.duration_remeasure_stamp(unchanged_rec.id) if unchanged else None
+    measured_by_old_rule = remeasure_stamp is not None and remeasure_stamp < DURATION_REMEASURE_VERSION
     needs_remeasure = unchanged and (
-        (unchanged_rec.duration_ms or 0) > LONG_FILE_REPROBE_MS
-        # Loose on purpose: a reason measured against an older length still triggers a re-measure.
-        or (ctx.store.get_detector_failure(unchanged_rec.id, Source.CREDITS_TEXT) or "").startswith(CUT_SHORT)
+        measured_by_old_rule or (remeasure_stamp is None and (unchanged_rec.duration_ms or 0) > IMPLAUSIBLE_LENGTH_MS)
     )
-    needs_remeasure = needs_remeasure and not ctx.store.duration_remeasured(unchanged_rec.id)
     must_probe = refresh_probe or not unchanged or not unchanged_rec.duration_ms or stale_rules
     if must_probe or needs_remeasure:
         phase("Reading chapters…")
@@ -3391,6 +3395,8 @@ def _attempt(
         original_title=item.original_title or servers.answered_original_title(),
     )
     if needs_remeasure and probe is not None:
+        if probe.duration_ms and probe.duration_ms != unchanged_rec.duration_ms:
+            ctx.store.forget_length_answers(rec.id)  # read against the old length: asked again, decided without it
         ctx.store.mark_duration_remeasured(rec.id)  # only once the length just measured is stored
     if confirmed_kind is not None:
         ctx.store.set_server_kind(rec.id, confirmed_kind)

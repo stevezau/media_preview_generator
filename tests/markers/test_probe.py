@@ -12,6 +12,7 @@ import pytest
 
 from media_preview_generator.markers import probe
 from media_preview_generator.markers.probe import (
+    IMPLAUSIBLE_LENGTH_MS,
     Chapter,
     ProbeError,
     ProbeStalledError,
@@ -270,6 +271,54 @@ def test_untagged_picture_with_subtitle_length_uses_video_end(streams, reads_end
         )
 
 
+def _sub(duration_s):
+    return {"codec_type": "subtitle", "duration": str(duration_s)}
+
+
+def _probe_with(container_s, streams, video_end_s):
+    payload = {"format": {"duration": str(container_s)}, "chapters": [], "streams": streams}
+    with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", return_value=video_end_s):
+        return probe_media("/m/a.mkv", ffprobe="ffprobe")
+
+
+def test_a_truncated_film_with_subtitle_lengths_keeps_its_real_runtime():
+    # Iron Man 2: the container's 2 h 5 min is the film's runtime; the file stops at 51 min. Cut short, not healed.
+    streams = [
+        {"codec_type": "video"},
+        {"codec_type": "audio"},
+        _sub(7497.792),
+        _sub(7497.792),
+        {"codec_type": "video", "disposition": {"attached_pic": 1}, "duration": "7497.792"},
+    ]
+    assert _probe_with(7497.792, streams, 3070.859).duration_ms == 7_497_792
+
+
+def test_a_garbage_container_length_uses_the_video_end():
+    # Mad Men S03E11: 49 days.
+    streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(4297767.936), _sub(4297767.936)]
+    assert _probe_with(4297767.936, streams, 2850.6).duration_ms == 2_850_600
+
+
+def test_a_ten_hour_film_with_no_stream_lengths_keeps_its_length():
+    streams = [{"codec_type": "video"}, {"codec_type": "audio"}]
+    assert _probe_with(36_000.0, streams, 1000.0).duration_ms == 36_000_000
+
+
+@pytest.mark.parametrize(
+    ("container_s", "expected_ms"),
+    [(IMPLAUSIBLE_LENGTH_MS / 1000.0, IMPLAUSIBLE_LENGTH_MS), (IMPLAUSIBLE_LENGTH_MS / 1000.0 + 1, 1_000_000)],
+    ids=["at-12h-kept", "over-12h-healed"],
+)
+def test_the_twelve_hour_boundary(container_s, expected_ms):
+    streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(container_s)]
+    assert _probe_with(container_s, streams, 1000.0).duration_ms == expected_ms
+
+
+def test_an_over_12h_container_keeps_its_length_when_the_video_ends_past_half():
+    streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(50_000.0)]
+    assert _probe_with(50_000.0, streams, 30_000.0).duration_ms == 50_000_000
+
+
 @pytest.mark.parametrize("failure", [ProbeError("bad"), ProbeTimeoutError("slow"), ProbeStalledError("stuck"), None])
 def test_probe_error_keeps_container_length(failure):
     # No answer from the end read (an error, or no packet) leaves the container's length: never a full read.
@@ -289,11 +338,11 @@ def test_a_video_ending_within_the_slack_keeps_container_length():
 
 def test_the_end_read_starts_after_the_containers_start_time():
     streams = _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"})
-    payload = {"format": {"duration": "3000", "start_time": "30000"}, "chapters": [], "streams": streams}
-    streams[2]["tags"]["DURATION"] = "00:50:00.000000000"
+    payload = {"format": {"duration": "50000", "start_time": "30000"}, "chapters": [], "streams": streams}
+    streams[2]["tags"]["DURATION"] = "13:53:20.000000000"
     with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", return_value=1000.0) as read:
         assert probe_media("/m/a.ts", ffprobe="ffprobe").duration_ms == 1_000_000
-    assert read.call_args.kwargs["from_s"] == pytest.approx(32_990.0)
+    assert read.call_args.kwargs["from_s"] == pytest.approx(79_990.0)
 
 
 def test_missing_duration_is_none():

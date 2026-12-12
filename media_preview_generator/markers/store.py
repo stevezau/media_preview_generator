@@ -44,6 +44,9 @@ from .sources.server_markers import importer_database
 SCHEMA_VERSION = 4
 # The lookup key of the version row that marks a file whose stored length was measured again.
 DURATION_REMEASURED = "duration-remeasured"
+# The rule the stamp was made under. v1 stamps came from a rule that took the video's end for a truncated film's real
+# length (Iron Man 2 stored 51:10 of 2:05), so a v1-stamped file is measured once more under the current rule.
+DURATION_REMEASURE_VERSION = 2
 _SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
 # A file Check servers took for a server isn't taken for it again sooner (it may not have run: gone from disk, cancelled).
 _RECHECK_TAKEN_AGAIN = timedelta(days=1)
@@ -1731,9 +1734,23 @@ class MarkerStore:
                 ),
             )
 
+    def duration_remeasure_stamp(self, file_id: int) -> int | None:
+        """The rule (``DURATION_REMEASURE_VERSION``) the file's stored length was last measured again under; None when
+        it never was (a changed file starts unmarked)."""
+        return self.evidence_version(file_id, Source.CHAPTERS, DURATION_REMEASURED)
+
     def duration_remeasured(self, file_id: int) -> bool:
-        """Whether a stored length was measured again for the file as it is (a changed file starts unmarked)."""
-        return self.evidence_version(file_id, Source.CHAPTERS, DURATION_REMEASURED) is not None
+        """Whether a stored length was measured again, under the current rule, for the file as it is."""
+        stamp = self.duration_remeasure_stamp(file_id)
+        return stamp is not None and stamp >= DURATION_REMEASURE_VERSION
+
+    def forget_length_answers(self, file_id: int) -> None:
+        """Drop the credit text answer and what it was based on, for a file whose stored length just changed: it was
+        read against the old length (a cut-short file's end, a credits start), so it is read again, and the next
+        decision is made without it."""
+        with self._tx() as conn:
+            for table in ("evidence", "evidence_versions", "detector_runs", "detector_failures"):
+                conn.execute(f"DELETE FROM {table} WHERE file_id=? AND source=?", (file_id, Source.CREDITS_TEXT.value))  # noqa: S608
 
     def mark_duration_remeasured(self, file_id: int) -> None:
         """Record that the file's stored length was measured again, whatever the answer was. Kept as a version row
@@ -1741,7 +1758,7 @@ class MarkerStore:
         with self._tx(season_reads_unchanged=True) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO evidence_versions (file_id, source, origin, version) VALUES (?,?,?,?)",
-                (file_id, Source.CHAPTERS.value, DURATION_REMEASURED, 1),
+                (file_id, Source.CHAPTERS.value, DURATION_REMEASURED, DURATION_REMEASURE_VERSION),
             )
 
     @read_memoised

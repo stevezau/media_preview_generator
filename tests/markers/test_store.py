@@ -2053,6 +2053,17 @@ class TestDurationRemeasured:
         assert store.evidence_version(rec.id, Source.CHAPTERS) == 7
         assert len(store.get_evidence(rec.id)) == 0
 
+    def test_a_stamp_from_the_first_rule_is_not_current(self, store):
+        rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
+        with patch("media_preview_generator.markers.store.DURATION_REMEASURE_VERSION", 1):
+            store.mark_duration_remeasured(rec.id)
+
+        assert store.duration_remeasured(rec.id) is False
+        assert store.duration_remeasure_stamp(rec.id) == 1
+        store.mark_duration_remeasured(rec.id)
+        assert store.duration_remeasured(rec.id) is True
+        assert store.duration_remeasure_stamp(rec.id) == 2
+
     def test_a_replaced_file_is_not_marked(self, store):
         rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
         store.mark_duration_remeasured(rec.id)
