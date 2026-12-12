@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -16,24 +15,15 @@ from media_preview_generator.processing.retry_queue import scaled_backoff_delay
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library
 from media_preview_generator.web.jobs import Job, JobStatus
-
-
-def _retry_slot_of(jm):
-    """A retry_slot that asks the mocked manager's find_live_retry, as the real one does."""
-
-    @contextmanager
-    def slot(parent_id, attempt):
-        yield jm.find_live_retry(parent_id, attempt)
-
-    return slot
+from tests.retry_slot_fakes import retry_slot_of
 
 
 @pytest.fixture
 def run(monkeypatch, tmp_path):
     """run_loudness_job with its collaborators faked; returns what they saw."""
     jm = MagicMock()
-    jm.find_live_retry.return_value = None
-    jm.retry_slot = _retry_slot_of(jm)
+    jm._find_live_retry.return_value = None
+    jm.retry_slot = retry_slot_of(jm)
     jm.config_dir = str(tmp_path)
     jm.get_job.return_value = SimpleNamespace(
         id="j1",
@@ -92,6 +82,7 @@ def run(monkeypatch, tmp_path):
     }.items():
         monkeypatch.setattr(audio_runner, name, value)
     monkeypatch.setattr(job, "create_loudness_job", create_retry)
+    monkeypatch.setattr(job, "start_loudness_job_async", MagicMock())
     seen.update(jm=jm, gate=gate, dispatcher=dispatcher, settings=settings)
     return seen
 
@@ -816,6 +807,7 @@ def test_failed_file_keeps_pending_publisher_retries_scoped_and_bounded(run, pin
             "retry_delay_s": scaled_backoff_delay(attempt + 1, 30),
             "parent_job_id": "j1",
             "max_retries": 3,
+            "start": False,
             "retry_reason": {"unresolved": 0, "stale_paths": 0, "pending_by_server": {"Plex": 1}},
         }
 

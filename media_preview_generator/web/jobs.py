@@ -1890,7 +1890,7 @@ class JobManager:
         """Get all jobs."""
         return list(self._jobs.values())
 
-    def find_live_retry(self, parent_id: str, attempt: int) -> Job | None:
+    def _find_live_retry(self, parent_id: str, attempt: int) -> Job | None:
         """The pending or running retry of ``parent_id`` for ``attempt``, if one exists."""
         with self._lock:
             for job in self._jobs.values():
@@ -1909,11 +1909,12 @@ class JobManager:
         """Hold the right to create the retry of ``parent_id`` for ``attempt``.
 
         Yields the live retry when one exists, otherwise ``None``; in that case create the retry inside the
-        ``with`` block. A second retry for the same parent and attempt would run the same files twice, so every
+        ``with`` block, and start it after the block (the job gate's lock must never be taken under the manager's).
+        A second retry for the same parent and attempt would run the same files twice, so every
         retry creator wraps its check and its create in this, and two threads can't both pass the check.
         """
         with self._lock:
-            yield self.find_live_retry(parent_id, attempt)
+            yield self._find_live_retry(parent_id, attempt)
 
     def leave_for_revive(self, job_id: str) -> None:
         """Keep a job pending or running while the app stops, so the next start revives it.

@@ -363,9 +363,12 @@ def _queue_retry(
                 verify_chain=bool(cfg.get("verify") or cfg.get("verify_chain")),
                 parent_job_id=head_id,
                 max_retries=count,
+                start=False,
                 **_redo_older_of(cfg),
                 **_pinned_to(cfg),
             )
+        # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
+        start_intro_credits_job_async(retry.id)
         _upsert_chain(
             jm,
             head_id,

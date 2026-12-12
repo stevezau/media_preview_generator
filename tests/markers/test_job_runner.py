@@ -4,7 +4,6 @@ import json
 import os
 import sqlite3
 import threading
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,16 +21,7 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import FakeRegistry, server_config
-
-
-def _retry_slot_of(jm):
-    """A retry_slot that asks the mocked manager's find_live_retry, as the real one does."""
-
-    @contextmanager
-    def slot(parent_id, attempt):
-        yield jm.find_live_retry(parent_id, attempt)
-
-    return slot
+from tests.retry_slot_fakes import retry_slot_of
 
 
 class TestBuildItems:
@@ -390,8 +380,8 @@ def env(monkeypatch):
     monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: {"open": 1})
     monkeypatch.setattr(job_runner, "refresh_worker_groups", MagicMock(return_value=False))
     jm = MagicMock()
-    jm.find_live_retry.return_value = None
-    jm.retry_slot = _retry_slot_of(jm)
+    jm._find_live_retry.return_value = None
+    jm.retry_slot = retry_slot_of(jm)
     job = MagicMock(id="j1", kind=JOB_KIND_INTRO_CREDITS, priority=3, paused=False, config={"libraries": []})
     jm.get_job.return_value = job
     jm.is_cancellation_requested.return_value = False
@@ -1870,6 +1860,8 @@ class TestLibraryRetry:
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": "sonarr"}
         create = MagicMock(return_value=MagicMock(id="retry-1"))
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        start = MagicMock()
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", start)
         results = []
 
         def during_wait(timeout=None):
@@ -1881,7 +1873,7 @@ class TestLibraryRetry:
         env.tracker.wait.side_effect = during_wait
         set_cb = MagicMock()
         monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-        return SimpleNamespace(settings=settings, create=create, results=results)
+        return SimpleNamespace(settings=settings, create=create, start=start, results=results)
 
     def _run(self, paths=("/m/a.mkv", "/m/b.mkv"), listing=None):
         from media_preview_generator.markers import reconcile
@@ -1927,7 +1919,9 @@ class TestLibraryRetry:
             verify_chain=False,
             parent_job_id="j1",
             max_retries=3,
+            start=False,
         )
+        retry_env.start.assert_called_once_with("retry-1")
         env.jm.complete_job.assert_called_once_with("j1", warning=None)
         assert any("retry" in c.args[1].lower() for c in env.jm.add_log.call_args_list)
 
@@ -2056,6 +2050,7 @@ class TestLibraryRetry:
                 verify_chain=False,
                 parent_job_id="j1",
                 max_retries=3,
+                start=False,
             )
             logs = [c.args[1] for c in env.jm.add_log.call_args_list]
             assert any("not on disk yet" in line and "retry 1 of 3" in line for line in logs), logs
@@ -2292,6 +2287,7 @@ class TestLibraryRetry:
                 verify_chain=False,
                 parent_job_id="j1",
                 max_retries=3,
+                start=False,
             )
         else:
             assert order == []
@@ -2400,6 +2396,7 @@ class TestLaterJobNamesCountTheirOwnFiles:
         env.job.config = {"libraries": [], "source": "sonarr"}
         create = MagicMock(return_value=MagicMock(id="later-1", config={}))
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
         return create
 
     @pytest.mark.parametrize(
@@ -2447,6 +2444,7 @@ class TestRetryChain:
         retry = MagicMock(id="retry-1", config={"retry_not_before": "2026-09-23T10:01:00+00:00"})
         create = MagicMock(return_value=retry)
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
         order = []
         env.jm.upsert_retry_chain_job.side_effect = lambda **kw: order.append(("chain", kw["outcome"]))
         env.jm.complete_job.side_effect = lambda job_id, **kw: order.append(("complete", job_id))
@@ -2544,7 +2542,7 @@ class TestRetryChain:
             status="pending",
             config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 2, "file_paths": ["/m/a.mkv"]},
         )
-        env.jm.find_live_retry.side_effect = lambda parent, attempt: (
+        env.jm._find_live_retry.side_effect = lambda parent, attempt: (
             twin if (parent, attempt) == ("head-1", 2) else None
         )
         env.job.config = {"libraries": [], "source": "sonarr", "parent_job_id": "head-1", "retry_attempt": 1}
@@ -2560,7 +2558,7 @@ class TestRetryChain:
             status="pending",
             config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 3, "file_paths": ["/m/a.mkv"]},
         )
-        env.jm.find_live_retry.side_effect = lambda parent, attempt: (
+        env.jm._find_live_retry.side_effect = lambda parent, attempt: (
             twin if (parent, attempt) == ("head-1", 3) else None
         )
         env.job.config = {"libraries": [], "source": "sonarr", "parent_job_id": "head-1", "retry_attempt": 1}
@@ -2576,7 +2574,7 @@ class TestRetryChain:
             status="pending",
             config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 2, "file_paths": ["/m/a.mkv"]},
         )
-        env.jm.find_live_retry.return_value = twin
+        env.jm._find_live_retry.return_value = twin
         chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
         self._run()
         chain_env.create.assert_not_called()
@@ -2849,6 +2847,7 @@ class TestVerifyReplacedFilesLater:
         }
         create = MagicMock(side_effect=lambda **kw: MagicMock(id=f"job-{create.call_count}"))
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
         results = []
         set_cb = MagicMock()
         monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
@@ -2961,6 +2960,7 @@ class TestVerifyReplacedFilesLater:
             verify_chain=True,
             parent_job_id="j1",
             max_retries=3,
+            start=False,
         )
 
     def test_a_retry_of_a_retry_in_a_verify_chain_stays_in_the_chain(self, env, verify_env):
@@ -3192,6 +3192,7 @@ class TestRetryCarriesTheSenderPath:
         env.job.library_name = "Show - S01E01.mkv"
         create = MagicMock(return_value=MagicMock(id="retry-1"))
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
         set_cb = MagicMock()
         monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
         return SimpleNamespace(tmp=tmp_path, registry=reg, create=create, set_cb=set_cb)
@@ -3241,6 +3242,7 @@ class TestRetryCarriesTheSenderPath:
             verify_chain=False,
             parent_job_id="j1",
             max_retries=3,
+            start=False,
         )
 
         # Sonarr's copy lands on the second disk before the retry runs: the retry reads it there.

@@ -604,6 +604,7 @@ def create_kind_job(
     sort_by: str | None = None,
     redo_older: bool = False,
     results_versions_redo: str | None = None,
+    start: bool = True,
 ):
     """Create and start a job of the kind.
 
@@ -633,6 +634,8 @@ def create_kind_job(
             (``LoudnessContext.redo_older``).
         results_versions_redo: For a retry of a results versions redo: the feature key the job redoes, so the end of
             the chain marks it redone.
+        start: False leaves the job pending for the caller to start (``spec.start``), so a caller holding the job
+            manager's lock never takes the job gate's lock.
 
     Returns:
         The created job.
@@ -674,7 +677,8 @@ def create_kind_job(
         kind=spec.kind,
         parent_schedule_id=parent_schedule_id,
     )
-    spec.start(job.id)
+    if start:
+        spec.start(job.id)
     logger.info("Created {} job {} ({}, source={})", spec.noun, job.id[:8], library_name, source)
     return job
 
@@ -907,8 +911,11 @@ def _queue_retry(
                 max_retries=count,
                 retry_baseline=baseline,
                 retry_reason=_retry_reason(paths, waits) if waits is not None else None,
+                start=False,
                 **redo_options,
             )
+        # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
+        spec.start(retry.id)
         _chain_state(
             get_job_manager(),
             head_id,

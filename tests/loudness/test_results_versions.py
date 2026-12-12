@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from unittest.mock import MagicMock
 
 import pytest
@@ -11,24 +10,13 @@ from media_preview_generator.audio_jobs import runner as audio_runner
 from media_preview_generator.loudness import job, measured, plex_db
 from media_preview_generator.loudness.plex_db import PublishError, decode_extra_data
 from media_preview_generator.results_versions import registry
+from tests.retry_slot_fakes import NoLiveRetryJobManager
 
 from .test_job import _streams, ctx, media  # noqa: F401 - fixtures
 from .test_plex_db import FIELDS, FILE, db  # noqa: F401 - the fixture
 from .test_silent import MEASURED, _needed
 from .test_undecodable import _fixed_identity, _part_hash, _run_with  # noqa: F401 - fixtures
 from .test_undo import BEFORE, _extra, undo
-
-
-class _FakeJobManager:
-    """A job manager with no live retries."""
-
-    @staticmethod
-    @contextmanager
-    def retry_slot(parent_id, attempt):
-        yield None
-
-    def get_job(self, job_id):
-        return None
 
 
 def _plex_analysed_item(db):  # noqa: F811
@@ -172,7 +160,7 @@ def test_create_job_retry_and_api_carry_redo_older(monkeypatch):
     created = []
     monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw))
     monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
-    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: _FakeJobManager())
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: NoLiveRetryJobManager())
     monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
     parent = MagicMock(id="j1", priority=3)
     audio_runner._queue_retry(
