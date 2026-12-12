@@ -34,6 +34,7 @@ from dataclasses import dataclass
 
 from loguru import logger
 
+from .. import utils
 from ..utils import is_node_mode, scratch_dir
 from .enumeration import _is_wsl2
 from .ffmpeg_capabilities import _is_hwaccel_available, ffmpeg_binary, ffmpeg_has_tonemap_cuda_dovi
@@ -774,6 +775,13 @@ def _probe_vulkan_device() -> str | None:
 def _run_first_vulkan_probe() -> None:
     """Run the probe, cache its result, and log the outcome exactly once. Caller holds ``_VULKAN_PROBE_LOCK``."""
     global _VULKAN_DEVICE_CACHE, _VULKAN_DEVICE_PROBED
+    # A macOS worker node's FFmpeg (jellyfin-ffmpeg) has no libplacebo and its Profile 5 path uses VideoToolbox, so
+    # there is no Vulkan to find, and the probe's container advice doesn't apply.
+    if utils.is_macos():
+        logger.debug("Vulkan device info: not probed on macOS")
+        _VULKAN_DEVICE_CACHE = None
+        _VULKAN_DEVICE_PROBED = True
+        return
     logger.debug("Vulkan device info: running first-time probe")
     _VULKAN_DEVICE_CACHE = _probe_vulkan_device()
     _VULKAN_DEVICE_PROBED = True

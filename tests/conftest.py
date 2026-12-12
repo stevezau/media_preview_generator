@@ -87,6 +87,16 @@ def _plex_folders_are_linux_plex(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _profile_5_off_a_mac(monkeypatch):
+    """Run the Profile 5 and Vulkan-probe tests as on Linux, also when the suite runs on a Mac. The tests of the Mac
+    branches set ``utils.is_macos`` back to True themselves."""
+    if sys.platform == "darwin":
+        from media_preview_generator import utils
+
+        monkeypatch.setattr(utils, "is_macos", lambda: False)
+
+
+@pytest.fixture(autouse=True)
 def _reset_gpu_fallback_history():
     """Keep process-wide GPU failure streaks inside the test that produces them.
 
@@ -282,13 +292,15 @@ def _no_real_vulkan_check(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _no_real_tonemap_cuda_probe(monkeypatch):
-    """The ``tonemap_cuda`` probe runs FFmpeg; no test wants the host's answer. Every test starts with it answered
-    "not available", so NVIDIA Dolby Vision Profile 5 takes the libplacebo path unless the test patches
-    ``ffmpeg_has_tonemap_cuda_dovi``, and the once-only INFO line about the NVIDIA path counts as logged. Tests of the
+    """The ``tonemap_cuda`` and ``tonemap_videotoolbox`` probes run FFmpeg; no test wants the host's answer. Every test
+    starts with both answered "not available", so NVIDIA Dolby Vision Profile 5 takes the libplacebo path unless the
+    test patches ``ffmpeg_has_tonemap_cuda_dovi``, Apple's fails unless it patches
+    ``ffmpeg_has_tonemap_videotoolbox_dovi``, and the once-only INFO line about the NVIDIA path counts as logged. Tests of the
     probe itself call ``_reset_tonemap_cuda_dovi_cache`` first."""
     from media_preview_generator.gpu import ffmpeg_capabilities
 
     monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", False)
+    monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_VIDEOTOOLBOX_DOVI", False)
     monkeypatch.setattr(ffmpeg_capabilities, "_NVIDIA_DV5_PATH_LOGGED", True)
     yield
 

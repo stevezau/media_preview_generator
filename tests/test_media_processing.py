@@ -19,6 +19,7 @@ from loguru import logger
 
 from media_preview_generator.gpu import VulkanProbeResult
 from media_preview_generator.processing import (
+    DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
@@ -2760,6 +2761,7 @@ class TestDV5NvidiaTonemapCuda:
         device: str | None,
         vulkan: VulkanProbeResult,
         tonemap_cuda: bool,
+        tonemap_videotoolbox: bool = False,
         returncodes: tuple[int, ...] = (0,),
         turn: str | None = None,
         cancel_after_first_run: bool = False,
@@ -2831,6 +2833,10 @@ class TestDV5NvidiaTonemapCuda:
                     "media_preview_generator.gpu.ffmpeg_capabilities.ffmpeg_has_tonemap_cuda_dovi",
                     return_value=tonemap_cuda,
                 ) as probe,
+                patch(
+                    "media_preview_generator.gpu.ffmpeg_capabilities.ffmpeg_has_tonemap_videotoolbox_dovi",
+                    return_value=tonemap_videotoolbox,
+                ),
             ):
                 mediainfo.parse.return_value = info
                 try:
@@ -3107,35 +3113,106 @@ class TestDV5NvidiaTonemapCuda:
             for m in messages
         )
 
-    def test_apple_with_software_vulkan_runs_once_without_a_videotoolbox_retry(self, temp_dir, mock_config):
-        success, runs, messages, _ = self._run(
-            temp_dir, mock_config, gpu="APPLE", device=None, vulkan=self._SW_VULKAN, tonemap_cuda=False
+    def test_videotoolbox_chain_tone_maps_on_the_gpu_then_scales_on_the_cpu(self):
+        """This chain, run on an M2 Max on a 4K Profile 5 sample, exited 0 with each of the six tone-mapping
+        algorithms, with correct colours for hable. It scales after the download as the CUDA chain does (only one frame
+        per interval gets past fps)."""
+        assert build_dv5_vf(DV5_PATH_APPLE_VIDEOTOOLBOX, "bt2390", 0.2, "SCALE") == (
+            "fps=fps=0.2:round=up:start_time=0,"
+            "tonemap_videotoolbox=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=bt2390:apply_dovi=1,"
+            "hwdownload,format=nv12,format=yuv420p,SCALE"
         )
+
+    def test_apple_dv5_tone_maps_with_videotoolbox_and_needs_no_vulkan(self, temp_dir, mock_config):
+        success, runs, messages, _ = self._run(
+            temp_dir, mock_config, gpu="APPLE", device=None, vulkan=self._NO_VULKAN, tonemap_cuda=False,
+            tonemap_videotoolbox=True,
+        )  # fmt: skip
 
         assert success is True
         assert len(runs) == 1
-        assert not any("VideoToolbox" in m for m in messages)
+        args = runs[0][0]
+        assert self._after(args, "-hwaccel") == "videotoolbox"
+        assert self._after(args, "-hwaccel_output_format") == "videotoolbox_vld"
+        assert args.index("-hwaccel") < args.index("-i")
+        assert "-init_hw_device" not in args
+        assert "-filter_hw_device" not in args
+        assert "-skip_frame:v" not in args
+        assert self._after(args, "-vf") == self._vf(DV5_PATH_APPLE_VIDEOTOOLBOX)
+        assert any("Using VideoToolbox tone mapping" in m for m in messages)
+        assert not any("green and purple" in m for m in messages)
 
-    def test_apple_videotoolbox_dv5_failure_retries_with_software_decode_and_libplacebo(self, temp_dir, mock_config):
-        result, runs, messages, _ = self._run(
-            temp_dir,
-            mock_config,
-            gpu="APPLE",
-            device=None,
-            vulkan=self._HW_VULKAN,
-            tonemap_cuda=False,
-            returncodes=(1, 0),
-            stderr_by_run=("[Parsed_hwupload_1] Failed to upload frame: Cannot allocate memory\nConversion failed!",),
+    def test_apple_dv5_turns_the_frames_after_their_download(self, temp_dir, mock_config):
+        success, runs, _, _ = self._run(
+            temp_dir, mock_config, gpu="APPLE", device=None, vulkan=self._NO_VULKAN, tonemap_cuda=False,
+            tonemap_videotoolbox=True, turn="transpose=1",
+        )  # fmt: skip
+
+        assert success is True
+        assert self._after(runs[0][0], "-vf") == self._vf(DV5_PATH_APPLE_VIDEOTOOLBOX, "transpose=1")
+
+    @pytest.mark.parametrize("vulkan", ["_HW_VULKAN", "_NO_VULKAN"])
+    def test_apple_dv5_fails_and_says_to_rerun_the_installer_when_ffmpeg_lacks_the_filter(
+        self, temp_dir, mock_config, vulkan
+    ):
+        success, runs, messages, _ = self._run(
+            temp_dir, mock_config, gpu="APPLE", device=None, vulkan=getattr(self, vulkan), tonemap_cuda=False,
+            tonemap_videotoolbox=False,
+        )  # fmt: skip
+
+        assert success is False
+        assert runs == []
+        errors = [m for m in messages if m.startswith("ERROR - ")]
+        assert len(errors) == 1
+        assert "/test/dv5.mkv" in errors[0]
+        assert "tonemap_videotoolbox" in errors[0]
+        assert "install-worker.sh" in errors[0]
+
+    @pytest.mark.parametrize("vulkan", ["_HW_VULKAN", "_SW_VULKAN", "_NO_VULKAN"])
+    def test_a_cpu_worker_on_a_mac_fails_profile_5_and_says_to_use_the_gpu(self, temp_dir, mock_config, vulkan):
+        with patch("media_preview_generator.utils.is_macos", return_value=True):
+            success, runs, messages, _ = self._run(
+                temp_dir, mock_config, gpu=None, device=None, vulkan=getattr(self, vulkan), tonemap_cuda=False,
+                tonemap_videotoolbox=True,
+            )  # fmt: skip
+
+        assert success is False
+        assert runs == []
+        errors = [m for m in messages if m.startswith("ERROR - ")]
+        assert len(errors) == 1
+        assert "/test/dv5.mkv" in errors[0]
+        assert "Settings → Workers" in errors[0]
+        assert not any("green and purple" in m or "Vulkan" in m for m in messages)
+
+    def test_a_cpu_worker_off_a_mac_keeps_the_no_vulkan_path(self, temp_dir, mock_config):
+        with patch("media_preview_generator.utils.is_macos", return_value=False):
+            success, runs, messages, _ = self._run(
+                temp_dir, mock_config, gpu=None, device=None, vulkan=self._NO_VULKAN, tonemap_cuda=False
+            )
+
+        assert success is True
+        assert len(runs) == 1
+        assert any("green and purple" in m for m in messages)
+
+    def test_a_failed_videotoolbox_run_has_no_libplacebo_retry(self, temp_dir, mock_config):
+        success, runs, messages, _ = self._run(
+            temp_dir, mock_config, gpu="APPLE", device=None, vulkan=self._HW_VULKAN, tonemap_cuda=False,
+            tonemap_videotoolbox=True, returncodes=(1, 0),
+            stderr_by_run=("[Parsed_tonemap_videotoolbox_1] Failed to create Metal pipeline\nConversion failed!",),
+        )  # fmt: skip
+
+        assert len(runs) == 2
+        retry = runs[1][0]
+        # The retry keeps VideoToolbox decoding and drops the tone map: a plain fps and scale chain.
+        assert self._after(retry, "-hwaccel") == "videotoolbox"
+        assert (
+            self._after(retry, "-vf")
+            == "fps=fps=0.2:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease"
         )
-
-        assert result is True
-        first, retry = runs[0][0], runs[1][0]
-        assert self._after(first, "-hwaccel") == "videotoolbox"
-        assert "-hwaccel" not in retry
-        assert self._after(retry, "-threads:v") == "0"
-        assert self._after(retry, "-vf") == self._vf(DV5_PATH_LIBPLACEBO)
-        assert self._after(retry, "-init_hw_device") == "vulkan=vk"
-        assert any("Hardware Dolby Vision (VideoToolbox) didn't work" in m for m in messages)
+        assert "libplacebo" not in self._after(retry, "-vf")
+        assert "tonemap_videotoolbox" not in self._after(retry, "-vf")
+        assert "-init_hw_device" not in retry
+        assert not any("libplacebo" in m for m in messages if m.startswith("WARNING - "))
 
     @pytest.mark.parametrize(
         "generator_patches",

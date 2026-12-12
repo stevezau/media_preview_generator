@@ -7,15 +7,11 @@ set -euo pipefail
 #
 # Usage: ./lock-worker-env.sh
 
-# Exact conda-forge osx-arm64 builds (name=version=build). This FFmpeg build has VideoToolbox, Vulkan and the libplacebo
-# filter; libplacebo and the Vulkan loader are pinned with it.
+# Exact conda-forge osx-arm64 builds (name=version=build). FFmpeg isn't here: install-worker.sh downloads jellyfin-ffmpeg,
+# the FFmpeg line the Docker image uses.
 readonly specs=(
     python=3.12.16=hd05a0c4_0_cpython
-    pip=26.3=pyh8b19718_0
-    ffmpeg=9.1.0=gpl_hc5df374_101
-    libplacebo=7.387.0=hdbc5398_1
-    libvulkan-loader=1.4.363.0=hfbe1efa_0
-    moltenvk=1.4.2=h372eee9_0
+    pip=26.3.1=pyh8b19718_0
 )
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -47,7 +43,7 @@ fi
 chmod 700 "$work/micromamba"
 
 echo "Solving for osx-arm64."
-# Off a Mac the solver has no macOS version for the __osx requirement (MoltenVK needs 14.0).
+# Off a Mac the solver has no macOS version for a package's __osx requirement, so it is given one.
 CONDA_OVERRIDE_OSX=14.0 MAMBA_ROOT_PREFIX="$work/root" "$work/micromamba" create --no-rc --no-env --override-channels -c conda-forge \
     --platform osx-arm64 --dry-run --json -y -p "$work/env" "${specs[@]}" >"$work/solve.json"
 {

@@ -4,17 +4,22 @@ umask 077
 # Install a worker node for this macOS user, start it now and at every login, and print the address and key to paste
 # into the app. usage() is the --help text. It sources _common.sh and micromamba.pins and reads worker-env.lock, which must sit next to it.
 #
-# Docker on a Mac can't reach the GPU, so the node runs natively: FFmpeg decodes with VideoToolbox, and MoltenVK gives
-# libplacebo a hardware Vulkan device. A pinned micromamba builds a private conda-forge environment from worker-env.lock
-# (every package with its URL and sha256; lock-worker-env.sh writes it): Python, FFmpeg and MoltenVK. The app's release
-# (fetched by its tag's commit) and its models go into it, and a launchd agent (no admin needed) runs it. It mounts
-# nothing: the user mounts the media and maps it in the app.
+# Docker on a Mac can't reach the GPU, so the node runs natively and FFmpeg decodes with VideoToolbox. A pinned
+# micromamba builds a private conda-forge Python environment from worker-env.lock (every package with its URL and
+# sha256; lock-worker-env.sh writes it). FFmpeg is jellyfin-ffmpeg's portable macOS build, pinned below, the FFmpeg line
+# the Docker image uses: it has zscale for HDR10 and tonemap_videotoolbox for Dolby Vision Profile 5. The app's release
+# (fetched by its tag's commit) and its models go into the environment, and a launchd agent (no admin needed) runs it.
+# It mounts nothing: the user mounts the media and maps it in the app.
 #
 # macOS asks to let a program reach network volumes per binary, and every new environment has new binaries. So an
 # update keeps $install_dir/env while the hash of worker-env.lock recorded in it (env/.mpg-lock-sha256) matches the lock next
 # to this script, and only replaces the app in it. Everything is downloaded and built while the old node runs: the
 # release and its dependencies become wheels (and, when the environment is rebuilt, a throwaway one proves the solve and
 # fills micromamba's cache). Then the node stops for the install and starts again.
+#
+# FFmpeg goes into a folder named for its version under $install_dir/ffmpeg, before the node stops. The login item puts
+# that folder first in PATH, so the running node and a rolled-back one keep the FFmpeg their login item names. Other
+# versions are deleted once the new node answers.
 #
 # Rollback after the stop: a kept environment gets its site-packages back from a clone taken just before pip ran (an
 # APFS clone costs no space). Console scripts pip writes into env/bin stay; nothing the node runs uses them. A rebuilt
@@ -73,8 +78,16 @@ readonly pins="$here/micromamba.pins"
 # shellcheck source=nodes/macos/micromamba.pins
 source "$pins"
 readonly micromamba_version micromamba_url micromamba_sha256
-# The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects.
-readonly min_version="5.4.0"
+# jellyfin-ffmpeg's portable macOS arm64 build and the sha256 of its release download.
+readonly ffmpeg_version="8.1.3-2"
+readonly ffmpeg_url="https://github.com/jellyfin/jellyfin-ffmpeg/releases/download/v$ffmpeg_version/jellyfin-ffmpeg_${ffmpeg_version}_portable_macarm64-gpl.tar.xz"
+readonly ffmpeg_sha256="d898cc819e7c4e9219d6410ddbdaada0838f14bec6ff89e283639915394cb43f"
+readonly ffmpeg_root="$install_dir/ffmpeg"
+readonly ffmpeg_dir="$ffmpeg_root/$ffmpeg_version"
+# The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects, and
+# it has the VideoToolbox Dolby Vision Profile 5 path. This installer replaces the conda FFmpeg, libplacebo and
+# MoltenVK that 5.5.0 and older use for Profile 5, so those apps would lose it.
+readonly min_version="5.5.1"
 
 # version_at_least <X.Y.Z> <minimum X.Y.Z>
 version_at_least() {
@@ -135,6 +148,19 @@ download_file() {
         "Mac's internet connection and run the installer again."
 }
 
+# ffmpeg_ready <folder>: its ffprobe runs, and its ffmpeg runs with VideoToolbox, zscale (HDR10) and tonemap_videotoolbox
+# with apply_dovi (Dolby Vision Profile 5, the option the app checks for). Outputs are read whole before grep: grep -q
+# quitting early would fail the pipe.
+ffmpeg_ready() {
+    local _hwaccels _filters _tonemap
+    "$1/ffprobe" -hide_banner -version >/dev/null 2>&1 || return 1
+    _hwaccels="$("$1/ffmpeg" -hide_banner -hwaccels 2>/dev/null)" || return 1
+    _filters="$("$1/ffmpeg" -hide_banner -filters 2>/dev/null | awk '{print $2}')" || return 1
+    _tonemap="$("$1/ffmpeg" -hide_banner -h filter=tonemap_videotoolbox 2>/dev/null | awk '{print $1}')" || return 1
+    grep -qx videotoolbox <<<"$_hwaccels" && grep -qx zscale <<<"$_filters" \
+        && grep -qx tonemap_videotoolbox <<<"$_filters" && grep -qx apply_dovi <<<"$_tonemap"
+}
+
 # "<type> <sha>" of the object a GitHub git ref or tag answer (on stdin) points at.
 json_object() {
     "$py" -I -c 'import json, sys; o = json.load(sys.stdin)["object"]; print(o["type"], o["sha"])' \
@@ -193,7 +219,7 @@ models_env_5_4_0() {
 
 mkdir -p "$install_dir"
 chmod 700 "$install_dir"
-mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir"
+mkdir -p "$mamba_dir/bin" "$config_dir" "$temp_dir" "$models_dir" "$log_dir" "$ffmpeg_root"
 
 src_dir=""
 site_packages=""
@@ -297,11 +323,10 @@ if [[ -z "$old_python" ]] && launchctl print "gui/$(id -u)/$label" >/dev/null 2>
     fail "launchd runs the node ($label), but its login item $agent can't be read. Run uninstall-worker.sh, then this again."
 fi
 
-# The environment stays when it was built from this lock and its Python, pip and FFmpeg run.
+# The environment stays when it was built from this lock and its Python and pip run.
 keep_env=false
 if [[ -f "$lock_sha_file" && "$(cat "$lock_sha_file")" == "$lock_sha" ]] && "$env_dir/bin/python" -I -c '' 2>/dev/null \
-    && "$env_dir/bin/python" -I -m pip --version >/dev/null 2>&1 \
-    && "$env_dir/bin/ffmpeg" -hide_banner -version >/dev/null 2>&1; then
+    && "$env_dir/bin/python" -I -m pip --version >/dev/null 2>&1; then
     keep_env=true
 fi
 
@@ -329,22 +354,59 @@ export MAMBA_ROOT_PREFIX="$mamba_dir"
 micromamba="$mamba_dir/bin/micromamba"
 if [[ ! -x "$micromamba" ]] || [[ "$(shasum -a 256 "$micromamba" | cut -d' ' -f1)" != "$micromamba_sha256" ]]; then
     echo "Downloading the Python installer."
-    download_file "$micromamba_url" "$src_dir/micromamba" "the Python and FFmpeg installer" \
-        "Couldn't find the Python and FFmpeg installer at $micromamba_url. Run this again later."
+    download_file "$micromamba_url" "$src_dir/micromamba" "the Python installer" \
+        "Couldn't find the Python installer at $micromamba_url. Run this again later."
     actual="$(shasum -a 256 "$src_dir/micromamba" | cut -d' ' -f1)"
     [[ "$actual" == "$micromamba_sha256" ]] \
-        || fail "The download of the Python and FFmpeg installer didn't match its checksum (got $actual, expected" \
+        || fail "The download of the Python installer didn't match its checksum (got $actual, expected" \
             "$micromamba_sha256). Run this again; if it happens again, report it."
     chmod 700 "$src_dir/micromamba"
     mv -f "$src_dir/micromamba" "$micromamba"
 fi
 
 if [[ "$keep_env" == true ]]; then
-    echo "Keeping Python and FFmpeg: they are already this installer's build."
+    echo "Keeping Python: it is already this installer's build."
 else
-    echo "Setting up Python and FFmpeg (the first run takes a few minutes)."
+    echo "Setting up Python (the first run takes a few minutes)."
     "$micromamba" create --no-rc --no-env -y -q -p "$build_env" -f "$lock" \
-        || fail "Couldn't set up Python and FFmpeg (see above). Check the Mac's internet connection and run this again."
+        || fail "Couldn't set up Python (see above). Check the Mac's internet connection and run this again."
+fi
+
+if ffmpeg_ready "$ffmpeg_dir"; then
+    echo "Keeping FFmpeg $ffmpeg_version: it is already installed."
+else
+    echo "Downloading FFmpeg $ffmpeg_version (jellyfin-ffmpeg)."
+    download_file "$ffmpeg_url" "$src_dir/ffmpeg.tar.xz" "FFmpeg $ffmpeg_version" \
+        "Couldn't find FFmpeg $ffmpeg_version at $ffmpeg_url. Run this again later; if it happens again, report it."
+    actual="$(shasum -a 256 "$src_dir/ffmpeg.tar.xz" | cut -d' ' -f1)"
+    [[ "$actual" == "$ffmpeg_sha256" ]] \
+        || fail "The download of FFmpeg $ffmpeg_version didn't match its checksum (got $actual, expected" \
+            "$ffmpeg_sha256). Run this again; if it happens again, report it."
+    mkdir -p "$src_dir/ffmpeg"
+    tar -xJf "$src_dir/ffmpeg.tar.xz" -C "$src_dir/ffmpeg" \
+        || fail "Couldn't unpack FFmpeg $ffmpeg_version's download. Run the installer again."
+    rm -f "$src_dir/ffmpeg.tar.xz"
+    # The binaries sit at the top of the archive or in its one folder.
+    unpacked="$src_dir/ffmpeg"
+    if [[ ! -f "$unpacked/ffmpeg" ]]; then
+        found=("$src_dir"/ffmpeg/*/ffmpeg)
+        [[ ${#found[@]} -eq 1 && -f "${found[0]}" ]] \
+            || fail "FFmpeg $ffmpeg_version's download has no ffmpeg in it. Report it."
+        unpacked="${found[0]%/ffmpeg}"
+    fi
+    ffmpeg_ready "$unpacked" \
+        || fail "FFmpeg $ffmpeg_version doesn't run on this Mac, or lacks VideoToolbox, zscale or" \
+            "tonemap_videotoolbox. Report it with your macOS version."
+    # Copied in under another name first, so $ffmpeg_dir is never a partial copy. A broken copy already there is moved
+    # aside, not deleted: the running node may use it until it stops, and the cleanup after the update deletes it.
+    rm -rf "$ffmpeg_dir.new" "$ffmpeg_dir.old"
+    cp -Rp "$unpacked" "$ffmpeg_dir.new" || fail "Couldn't put FFmpeg $ffmpeg_version into $ffmpeg_root."
+    [[ ! -e "$ffmpeg_dir" ]] || mv "$ffmpeg_dir" "$ffmpeg_dir.old" \
+        || fail "Couldn't move the FFmpeg in $ffmpeg_dir aside."
+    if ! mv "$ffmpeg_dir.new" "$ffmpeg_dir"; then
+        [[ ! -e "$ffmpeg_dir.old" ]] || mv "$ffmpeg_dir.old" "$ffmpeg_dir"
+        fail "Couldn't put FFmpeg $ffmpeg_version into $ffmpeg_root."
+    fi
 fi
 
 echo "Downloading Media Preview Generator $version."
@@ -402,10 +464,10 @@ from media_preview_generator.nodes.server.identity import stored_key
 print(stored_key(sys.argv[1]))' "$config_dir")" || fail "Couldn't read the node's key from $config_dir/node.json."
 chmod 600 "$config_dir/node.json"
 
-# FFmpeg is found on PATH, so the environment's bin comes first.
+# The app finds FFmpeg on PATH, so jellyfin-ffmpeg's folder comes first.
 extra="    <key>EnvironmentVariables</key>
     <dict>
-$(plist_env_entry PATH "$env_dir/bin:/usr/bin:/bin:/usr/sbin:/sbin")
+$(plist_env_entry PATH "$ffmpeg_dir:$env_dir/bin:/usr/bin:/bin:/usr/sbin:/sbin")
 $(plist_env_entry PYTHONNOUSERSITE 1)
 $(plist_env_entry CONFIG_DIR "$config_dir")
 $(plist_env_entry NODE_TEMP_DIR "$temp_dir")
@@ -489,6 +551,9 @@ done_ok=true
 rm -f "$marker" "$previous_agent"
 rm -rf "$previous_env"
 [[ -z "$site_packages" ]] || rm -rf "$site_packages.previous"
+for other_ffmpeg in "$ffmpeg_root"/*; do
+    [[ "$other_ffmpeg" == "$ffmpeg_dir" || ! -e "$other_ffmpeg" ]] || rm -rf "$other_ffmpeg"
+done
 if [[ -n "$old_real_python" && "$old_real_python" != "$new_real_python" ]] && firewall_lists "$old_real_python"; then
     firewall_remove "$old_real_python" || true
 fi
@@ -502,7 +567,7 @@ if [[ -n "$old_port" && "$old_port" != "$port" ]]; then
 fi
 if [[ "$keep_env" != true && "$env_was_there" == true ]]; then
     echo
-    echo "The Python and FFmpeg build changed, so macOS asks again at the Mac's screen to let python reach network"
+    echo "The Python build changed, so macOS asks again at the Mac's screen to let python reach network"
     echo "volumes. Click Allow: until then, jobs on network media wait."
 fi
 echo

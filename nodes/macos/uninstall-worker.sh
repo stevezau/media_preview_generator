@@ -6,7 +6,8 @@ usage() {
     cat <<'EOF2'
 Remove the worker node for this macOS user: stop it, remove its login item and its firewall entry if
 install-worker.sh --allow-firewall added one, and delete its folder
-(~/Library/Application Support/MediaPreviewGenerator/WorkerNode: environment, key and logs). Your media isn't touched.
+(~/Library/Application Support/MediaPreviewGenerator/WorkerNode: environment, FFmpeg, key and logs). Your media isn't
+touched.
 
 Usage: ./uninstall-worker.sh
 EOF2

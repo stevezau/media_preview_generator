@@ -16,6 +16,7 @@ DV5_PATH_INTEL_OPENCL = "opencl_dv5_intel"
 DV5_PATH_VAAPI_VULKAN = "libplacebo_vaapi"
 DV5_PATH_LIBPLACEBO = "libplacebo_dv5"
 DV5_PATH_NVIDIA_CUDA = "cuda_dv5_nvidia"
+DV5_PATH_APPLE_VIDEOTOOLBOX = "videotoolbox_dv5_apple"
 
 # jellyfin-ffmpeg's tonemap_opencl / tonemap_cuda options for Dolby Vision Profile 5. No ``peak``, so each frame's peak
 # comes from its RPU (L1 max), as libplacebo does: an override (``peak=100`` and anything lower all mean 1000 nits)
@@ -69,7 +70,7 @@ def build_dv5_vf(
 ) -> str:
     """Return the ``-vf`` filter string for a DV Profile 5 thumbnail run.
 
-    Four vendor variants share the same high-level shape:
+    Five vendor variants share the same high-level shape:
 
         fps-drop → upload-to-GPU → tonemap → hwdownload → format → scale
 
@@ -86,6 +87,10 @@ def build_dv5_vf(
       on the GPU.  No GPU hop and no Vulkan device, so it also works where
       the only Vulkan driver can't take CUDA frames (Mesa Dozen under WSL2).
       Used for NVIDIA when the FFmpeg build has the filter.
+    * ``videotoolbox_dv5_apple`` – VideoToolbox frames stay on the GPU,
+      ``tonemap_videotoolbox`` (jellyfin-ffmpeg) reads the RPU.  The
+      only Apple path: the jellyfin-ffmpeg the macOS installer brings has
+      no libplacebo.
     * ``libplacebo_dv5``     – CPU → Vulkan hwupload, libplacebo.  Used
       for NVIDIA without ``tonemap_cuda`` (CUDA→Vulkan interop is not
       available in FFmpeg), for the NVIDIA retry after ``tonemap_cuda``
@@ -127,6 +132,14 @@ def build_dv5_vf(
             f"{fps},"
             f"tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap={tonemap_algorithm}"
             f":{_DV5_PEAK_OPTS}:apply_dovi=1,"
+            f"hwdownload,format=nv12,format=yuv420p,{base_scale}"
+        )
+    if path_kind == DV5_PATH_APPLE_VIDEOTOOLBOX:
+        # Run on an M2 Max on a 4K Profile 5 sample, this chain exited 0 with each of the six tone-mapping algorithms,
+        # with correct colours for hable.
+        return (
+            f"{fps},"
+            f"tonemap_videotoolbox=format=nv12:p=bt709:t=bt709:m=bt709:tonemap={tonemap_algorithm}:apply_dovi=1,"
             f"hwdownload,format=nv12,format=yuv420p,{base_scale}"
         )
     libplacebo_opts = f"libplacebo=tonemapping={tonemap_algorithm}:format=yuv420p:contrast=1.3:saturation=1.3"

@@ -34,11 +34,17 @@ def test_lock_holds_every_pin():
     block = re.search(r"readonly specs=\(\n(.*?)\n\)", GENERATOR.read_text(encoding="utf-8"), re.S)
     assert block
     specs = [line.strip() for line in block.group(1).splitlines()]
-    assert len(specs) == 6
+    assert [spec.split("=")[0] for spec in specs] == ["python", "pip"]
     lock = "\n".join(_lock_lines())
     for spec in specs:
         name, version, build = spec.split("=")
         assert re.search(rf"/{re.escape(name)}-{re.escape(version)}-{re.escape(build)}\.(conda|tar\.bz2)#", lock), spec
+
+
+def test_the_lock_has_no_ffmpeg_or_vulkan():
+    """FFmpeg is jellyfin-ffmpeg, which install-worker.sh downloads; nothing else needs conda-forge's or MoltenVK."""
+    names = {line.rsplit("/", 1)[1].rsplit("-", 2)[0] for line in _lock_lines()[1:]}
+    assert not names & {"ffmpeg", "libplacebo", "libvulkan-loader", "moltenvk"}, names
 
 
 def test_install_worker_uses_the_lock():
