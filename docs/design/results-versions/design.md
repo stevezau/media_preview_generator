@@ -115,7 +115,7 @@ Bumping a feature's version is the only thing a developer does to trigger the of
   `since` = now, `offer` = "pending".
 - Migration to schema 25: existing installs get `seen` = current for previews, chapter thumbnails and loudness (nothing
   pending). For Intro & Credits, `offer` = "pending" when the markers store holds older expensive answers, so installs
-  upgrading into this release (including sflix, mid re-read) get the choice instead of an automatic re-read. Fresh
+  upgrading into this release (including the production server, mid re-read) get the choice instead of an automatic re-read. Fresh
   installs: everything current, nothing pending.
 
 ### The card

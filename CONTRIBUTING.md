@@ -230,7 +230,6 @@ The GitHub Actions workflows live in `.github/workflows/`:
 | `docs.yml`, `docs-check.yml` | Build and publish the Jekyll docs site; check docs-only PRs | Nothing to change |
 | `emby-plugin.yml`, `jellyfin-plugin.yml`, `plugins-ci.yml` | Build and release the Emby and Jellyfin plugins | Nothing to change |
 | `marker-agent.yml` | Builds and publishes the Plex database node image to GHCR, and attaches the Windows node zip to the release, on `marker-agent-v*` tags | Nothing to change |
-| `gpu-tests.yml` | GPU-marker tests; needs a self-hosted runner labelled `gpu` | Skip it unless you run a self-hosted GPU runner |
 
 Repository secrets (**Settings → Secrets and variables → Actions**):
 

@@ -854,7 +854,7 @@ def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: 
     source of another group (rule 3): the file's own frames and an independent answer outvote the chapter (one season's
     run of episodes: a streaming release's "Credits" chapters 40-70 s late, credit text and SkipDB within 2 s of the
     frame-checked start). A server's own marker counts: Plex and Emby markers are never read back from an item this app
-    published to, so it is the server's own reading of the frames (sflix 2026-12-06: 195 files left without credits,
+    published to, so it is the server's own reading of the frames (production server, 2026-12-06: 195 files left without credits,
     the chapter starting on the closing scene in 4 of 5 frame-checked). The start is credit text's; the rest is
     composed as rule 4 composes.
 
