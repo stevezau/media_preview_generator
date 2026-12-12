@@ -3170,7 +3170,7 @@ class TestDV5NvidiaTonemapCuda:
 
     @pytest.mark.parametrize("vulkan", ["_HW_VULKAN", "_SW_VULKAN", "_NO_VULKAN"])
     def test_a_cpu_worker_on_a_mac_fails_profile_5_and_says_to_use_the_gpu(self, temp_dir, mock_config, vulkan):
-        with patch("media_preview_generator.processing.generator._ON_MACOS", True):
+        with patch("media_preview_generator.utils.is_macos", return_value=True):
             success, runs, messages, _ = self._run(
                 temp_dir, mock_config, gpu=None, device=None, vulkan=getattr(self, vulkan), tonemap_cuda=False,
                 tonemap_videotoolbox=True,
@@ -3185,7 +3185,7 @@ class TestDV5NvidiaTonemapCuda:
         assert not any("green and purple" in m or "Vulkan" in m for m in messages)
 
     def test_a_cpu_worker_off_a_mac_keeps_the_no_vulkan_path(self, temp_dir, mock_config):
-        with patch("media_preview_generator.processing.generator._ON_MACOS", False):
+        with patch("media_preview_generator.utils.is_macos", return_value=False):
             success, runs, messages, _ = self._run(
                 temp_dir, mock_config, gpu=None, device=None, vulkan=self._NO_VULKAN, tonemap_cuda=False
             )
@@ -3203,6 +3203,12 @@ class TestDV5NvidiaTonemapCuda:
 
         assert len(runs) == 2
         retry = runs[1][0]
+        # The retry keeps VideoToolbox decoding and drops the tone map: a plain fps and scale chain.
+        assert self._after(retry, "-hwaccel") == "videotoolbox"
+        assert (
+            self._after(retry, "-vf")
+            == "fps=fps=0.2:round=up:start_time=0,scale=w=320:h=240:force_original_aspect_ratio=decrease"
+        )
         assert "libplacebo" not in self._after(retry, "-vf")
         assert "tonemap_videotoolbox" not in self._after(retry, "-vf")
         assert "-init_hw_device" not in retry

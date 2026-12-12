@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
@@ -61,3 +62,11 @@ def test_worker_workflow_runs_the_rollback_check():
     assert "update-in-progress" in text
     assert "site-packages.previous" in text
     assert "Test failure requested" in text
+
+
+def test_worker_workflow_skips_while_no_release_meets_the_installers_floor():
+    floor = re.search(r'readonly min_version="([\d.]+)"', (ROOT / "nodes/macos/install-worker.sh").read_text())
+    text = WORKER.read_text(encoding="utf-8")
+    assert floor
+    assert f'!= "{floor.group(1)}"' in text
+    assert "SKIP_INSTALL" in text

@@ -89,13 +89,11 @@ def _plex_folders_are_linux_plex(monkeypatch):
 @pytest.fixture(autouse=True)
 def _profile_5_off_a_mac(monkeypatch):
     """Run the Profile 5 and Vulkan-probe tests as on Linux, also when the suite runs on a Mac. The tests of the Mac
-    branches set ``_ON_MACOS`` back to True themselves."""
+    branches set ``utils.is_macos`` back to True themselves."""
     if sys.platform == "darwin":
-        from media_preview_generator.gpu import vulkan_probe
-        from media_preview_generator.processing import generator
+        from media_preview_generator import utils
 
-        monkeypatch.setattr(generator, "_ON_MACOS", False)
-        monkeypatch.setattr(vulkan_probe, "_ON_MACOS", False)
+        monkeypatch.setattr(utils, "is_macos", lambda: False)
 
 
 @pytest.fixture(autouse=True)

@@ -7,12 +7,17 @@ while it runs.
 ## What you need
 
 - A Mac with Apple silicon, signed in as the user who will run the node.
-- The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.4.0 and later.
+- The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.5.1 and later.
 - Your media mounted on this Mac (Finder or SMB). The installer mounts nothing.
 - After the first install, macOS asks at the Mac's screen to let python reach network volumes. It asks again only
   when an update changes the Python build, and the installer says so. Click **Allow**: until then, jobs on
   network media wait.
 - For NFS media, mount with NFS v3 and `soft`: a hard mount that drops hangs the node.
+
+## Before you upgrade
+
+This installer replaces the FFmpeg that older nodes use, and Dolby Vision Profile 5 needs the app's matching
+VideoToolbox support. Update the app to 5.5.1 or later before you run it, or at the same time.
 
 ## Install
 

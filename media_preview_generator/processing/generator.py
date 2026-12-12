@@ -50,6 +50,7 @@ from typing import Any, Protocol
 
 from loguru import logger
 
+from .. import utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
 from ..shutdown import is_shutting_down
@@ -573,10 +574,6 @@ except Exception:
         "Couldn't check the MediaInfo library at startup. Continuing. "
         "If files fail with metadata errors, reinstall MediaInfo."
     )
-
-
-# A native macOS worker node: the app itself only runs in Docker.
-_ON_MACOS = sys.platform == "darwin"
 
 
 class CodecNotSupportedError(Exception):
@@ -2271,7 +2268,7 @@ def generate_images(
             from ..gpu.ffmpeg_capabilities import dv5_uses_cuda, ffmpeg_has_tonemap_videotoolbox_dovi
             from ..gpu.vulkan_probe import dv5_no_vulkan_fix, get_vulkan_device_info
 
-            if gpu is None and _ON_MACOS:
+            if gpu is None and utils.is_macos():
                 reason = (
                     "Dolby Vision Profile 5 on a Mac is tone-mapped on the GPU with VideoToolbox, which the CPU can't "
                     "do. If this node's GPU isn't in a worker group, add it in Settings → Workers"

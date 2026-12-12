@@ -84,8 +84,10 @@ readonly ffmpeg_url="https://github.com/jellyfin/jellyfin-ffmpeg/releases/downlo
 readonly ffmpeg_sha256="d898cc819e7c4e9219d6410ddbdaada0838f14bec6ff89e283639915394cb43f"
 readonly ffmpeg_root="$install_dir/ffmpeg"
 readonly ffmpeg_dir="$ffmpeg_root/$ffmpeg_version"
-# The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects.
-readonly min_version="5.4.0"
+# The oldest app this installer can set up: its fetch scripts and node identity match what the installer expects, and
+# it has the VideoToolbox Dolby Vision Profile 5 path. This installer replaces the conda FFmpeg, libplacebo and
+# MoltenVK that 5.5.0 and older use for Profile 5, so those apps would lose it.
+readonly min_version="5.5.1"
 
 # version_at_least <X.Y.Z> <minimum X.Y.Z>
 version_at_least() {

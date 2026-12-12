@@ -66,7 +66,7 @@ def test_no_vulkan_probe_or_container_advice_on_macos(monkeypatch: pytest.Monkey
     """A macOS node has no Vulkan to find (its FFmpeg has no libplacebo), so the probe and its advice are skipped."""
     from media_preview_generator.gpu import vulkan_probe
 
-    monkeypatch.setattr(vulkan_probe, "_ON_MACOS", True)
+    monkeypatch.setattr("media_preview_generator.utils.is_macos", lambda: True)
     messages, sink_id = _capture_logs("INFO")
     try:
         with patch.object(vulkan_probe, "_probe_vulkan_device") as probe:

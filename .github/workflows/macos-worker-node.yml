@@ -49,9 +49,17 @@ jobs:
           commit="$(git ls-remote "$REPO_URL" "refs/tags/$version^{}" | cut -f1)"
           [[ -n "$commit" ]] || commit="$(git ls-remote "$REPO_URL" "refs/tags/$version" | cut -f1)"
           echo "Version $version, commit $commit"
+          # The installer refuses an app older than 5.5.1 (min_version), and it installs a release's code, not this pull
+          # request's. Until a release 5.5.1 or later exists there is nothing it can install: skip the install, and
+          # delete this check once a later release is out.
+          if [[ "$(printf '%s\n%s\n' "$version" 5.5.1 | sort -V | head -n1)" != "5.5.1" ]]; then
+            echo "::notice::The newest release is $version, older than the installer's minimum 5.5.1, so the install is skipped."
+            echo "SKIP_INSTALL=1" >> "$GITHUB_ENV"
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "COMMIT=$commit" >> "$GITHUB_ENV"
       - name: Install, call, uninstall
+        if: env.SKIP_INSTALL != '1'
         env:
           # The installer looks the tag's commit up on GitHub's API; the token keeps a shared runner off its rate limit.
           GITHUB_TOKEN: ${{ github.token }}
@@ -164,7 +172,7 @@ jobs:
           fi
           echo "ok   uninstall-worker.sh removed the agent, the folder and the firewall entry"
       - name: The node's logs
-        if: failure()
+        if: failure() && env.SKIP_INSTALL != '1'
         run: |
           tail -80 "$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode/logs/"*.log 2>/dev/null || true
       - name: Uninstall the node
