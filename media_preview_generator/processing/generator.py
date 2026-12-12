@@ -131,6 +131,17 @@ KEYFRAME_PROBE_WINDOWS = 12
 KEYFRAME_PROBE_WINDOW_FACTOR = 3.0
 KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 
+# Containers whose seek lands on the keyframe at or before each window start,
+# and whose -read_intervals output includes that keyframe.  In those, every
+# window opens on a keyframe, so a window just over one gap_limit long already
+# holds a second keyframe for a compliant file and 1.5x keeps the guarantee
+# above with half the read.  The names are MediaInfo's General ``Format``.
+# Others keep the 3x window: MPEG-TS seeks to a timestamp, not a keyframe
+# (checked against real files), and the rest are untested.  WebM shares the
+# Matroska demuxer and QuickTime files report as MPEG-4.
+KEYFRAME_PROBE_ANCHORED_FORMATS = frozenset({"Matroska", "WebM", "MPEG-4", "AVI"})
+KEYFRAME_PROBE_ANCHORED_WINDOW_FACTOR = 1.5
+
 # Sampling requires the *jumps between* windows to be clearly longer than a
 # window, so _max_gap_within_windows can tell a boundary from a keyframe gap.
 # Windows sit ``duration / (WINDOWS + 1)`` apart, so demanding a runtime of
@@ -141,6 +152,14 @@ KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 # the default 10 s interval reported a 30 s gap and slow-decoded — precisely
 # the #283 symptom this change exists to remove).
 KEYFRAME_PROBE_MIN_SPACING_FACTOR = 2.5
+
+# An anchored window starts on the keyframe before its nominal start, up to one
+# gap_limit early, so the jump to the previous window's last keyframe shrinks by
+# that much.  The split needs ``spacing > 2 * window + gap_limit``; with the
+# 1.5x window that is 2.67 windows, so 3 keeps a margin.  ffprobe gets starts
+# and lengths in whole seconds, which at short intervals eats that margin, so
+# _keyframe_probe_min_spacing also checks the condition on the rounded values.
+KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR = 3.0
 
 
 class ProcessingResult(Enum):
@@ -1692,17 +1711,60 @@ def _warn_if_frame_count_disagrees_with_duration(
         )
 
 
-def _keyframe_probe_window_length(gap_limit: float) -> float:
+def _keyframe_probe_window_length(gap_limit: float, anchored: bool = False) -> float:
     """Window length, in seconds, for one sample of the keyframe probe.
 
     Sized so a file whose keyframes honour ``gap_limit`` always lands at
     least two keyframes inside a window — that's what lets the parser read
     "this window held one keyframe" as "the gap here is larger than the
-    window", rather than as a measurement artefact.  The result is therefore
-    always ``>= 2 * gap_limit``, which also keeps the sparse verdict
-    reachable (the probe can never report a gap larger than one window).
+    window", rather than as a measurement artefact.  It is always longer than
+    ``gap_limit``, which also keeps the sparse verdict reachable (the probe
+    can never report a gap larger than one window).
+
+    Args:
+        gap_limit: Largest keyframe gap the caller would still accept.
+        anchored: The container's windows open on a keyframe (see
+            :data:`KEYFRAME_PROBE_ANCHORED_FORMATS`), so one gap_limit plus a
+            margin is enough.  Otherwise the window must fit two full gaps.
+
+    Returns:
+        The window length in seconds.
     """
+    if anchored:
+        return gap_limit * KEYFRAME_PROBE_ANCHORED_WINDOW_FACTOR
     return max(KEYFRAME_PROBE_WINDOW_MIN_S, gap_limit * KEYFRAME_PROBE_WINDOW_FACTOR)
+
+
+def _container_format(media_info) -> str | None:
+    """MediaInfo's General ``Format`` for the file (``Matroska``, ``MPEG-4``,
+    ``MPEG-TS``...), or ``None`` when MediaInfo didn't report one."""
+    tracks = getattr(media_info, "general_tracks", None) or []
+    try:
+        fmt = getattr(tracks[0], "format", None) if tracks else None
+    except (TypeError, IndexError, KeyError):
+        return None
+    return fmt if isinstance(fmt, str) else None
+
+
+def _keyframe_probe_min_spacing(window_len: float, gap_limit: float, anchored: bool) -> float:
+    """Shortest distance between window starts that keeps adjacent windows
+    apart, in seconds.
+
+    Args:
+        window_len: The window length from :func:`_keyframe_probe_window_length`.
+        gap_limit: Largest keyframe gap the caller would still accept.
+        anchored: Whether the container's windows open on a keyframe.
+
+    Returns:
+        The minimum spacing; a file whose windows would sit closer is scanned
+        in full instead.
+    """
+    if not anchored:
+        return window_len * KEYFRAME_PROBE_MIN_SPACING_FACTOR
+    # The rounded length ffprobe reads, one second of start rounding, and the
+    # one-gap_limit rewind all shorten the jump between windows.
+    rounded = round(window_len) + window_len + gap_limit + 1.0
+    return max(window_len * KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR, rounded)
 
 
 def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: int) -> list[float]:
@@ -1795,6 +1857,7 @@ def _probe_max_keyframe_gap(
     video_file: str,
     duration_s: float | None = None,
     gap_limit: float | None = None,
+    container: str | None = None,
 ) -> float | None:
     """Return the biggest gap, in seconds, between consecutive keyframes
     on the first video stream — without decoding anything.
@@ -1820,6 +1883,8 @@ def _probe_max_keyframe_gap(
         duration_s: Runtime in seconds, when known.
         gap_limit: Largest keyframe gap the caller would still accept, used
             to size the sample windows.
+        container: MediaInfo's General ``Format``.  A container in
+            :data:`KEYFRAME_PROBE_ANCHORED_FORMATS` gets the shorter window.
 
     Returns:
         Max keyframe gap in seconds, or ``None`` when the probe could
@@ -1832,13 +1897,15 @@ def _probe_max_keyframe_gap(
     read_intervals: str | None = None
 
     if duration_s and gap_limit and duration_s > 0 and gap_limit > 0:
-        candidate = _keyframe_probe_window_length(gap_limit)
+        anchored = container in KEYFRAME_PROBE_ANCHORED_FORMATS
+        candidate = _keyframe_probe_window_length(gap_limit, anchored=anchored)
+        min_spacing = _keyframe_probe_min_spacing(candidate, gap_limit, anchored)
         # Sampling needs the runtime to be long enough that the windows sit
-        # well apart (see KEYFRAME_PROBE_MIN_SPACING_FACTOR) — otherwise
-        # adjacent windows merge and their boundary reads as a keyframe gap.
+        # well apart (see _keyframe_probe_min_spacing). Otherwise adjacent
+        # windows merge and their boundary reads as a keyframe gap.
         # Short files fall back to the full scan, which is cheap on exactly
         # those files and exact besides.
-        if duration_s > candidate * (KEYFRAME_PROBE_WINDOWS + 1) * KEYFRAME_PROBE_MIN_SPACING_FACTOR:
+        if duration_s > (KEYFRAME_PROBE_WINDOWS + 1) * min_spacing:
             window_len = candidate
             starts = _keyframe_probe_window_starts(duration_s, window_len, KEYFRAME_PROBE_WINDOWS)
             read_intervals = ",".join(f"{start:.0f}%+{window_len:.0f}" for start in starts)
@@ -2489,6 +2556,7 @@ def generate_images(
             video_file,
             duration_s=_video_duration_seconds(media_info),
             gap_limit=gap_limit,
+            container=_container_format(media_info),
         )
         if max_gap is None:
             logger.info(
