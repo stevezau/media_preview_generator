@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,6 +22,16 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import FakeRegistry, server_config
+
+
+def _retry_slot_of(jm):
+    """A retry_slot that asks the mocked manager's find_live_retry, as the real one does."""
+
+    @contextmanager
+    def slot(parent_id, attempt):
+        yield jm.find_live_retry(parent_id, attempt)
+
+    return slot
 
 
 class TestBuildItems:
@@ -380,6 +391,7 @@ def env(monkeypatch):
     monkeypatch.setattr(job_runner, "refresh_worker_groups", MagicMock(return_value=False))
     jm = MagicMock()
     jm.find_live_retry.return_value = None
+    jm.retry_slot = _retry_slot_of(jm)
     job = MagicMock(id="j1", kind=JOB_KIND_INTRO_CREDITS, priority=3, paused=False, config={"libraries": []})
     jm.get_job.return_value = job
     jm.is_cancellation_requested.return_value = False

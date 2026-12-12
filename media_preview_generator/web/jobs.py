@@ -19,7 +19,8 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -1890,11 +1891,7 @@ class JobManager:
         return list(self._jobs.values())
 
     def find_live_retry(self, parent_id: str, attempt: int) -> Job | None:
-        """The pending or running retry of ``parent_id`` for ``attempt``, if one exists.
-
-        A second retry for the same parent and attempt would run the same files twice, so every retry creator
-        asks here first.
-        """
+        """The pending or running retry of ``parent_id`` for ``attempt``, if one exists."""
         with self._lock:
             for job in self._jobs.values():
                 config = job.config or {}
@@ -1906,6 +1903,17 @@ class JobManager:
                 ):
                     return job
         return None
+
+    @contextmanager
+    def retry_slot(self, parent_id: str, attempt: int) -> Iterator[Job | None]:
+        """Hold the right to create the retry of ``parent_id`` for ``attempt``.
+
+        Yields the live retry when one exists, otherwise ``None``; in that case create the retry inside the
+        ``with`` block. A second retry for the same parent and attempt would run the same files twice, so every
+        retry creator wraps its check and its create in this, and two threads can't both pass the check.
+        """
+        with self._lock:
+            yield self.find_live_retry(parent_id, attempt)
 
     def leave_for_revive(self, job_id: str) -> None:
         """Keep a job pending or running while the app stops, so the next start revives it.

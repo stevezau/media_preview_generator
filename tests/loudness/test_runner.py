@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -17,11 +18,22 @@ from media_preview_generator.servers.base import Library
 from media_preview_generator.web.jobs import Job, JobStatus
 
 
+def _retry_slot_of(jm):
+    """A retry_slot that asks the mocked manager's find_live_retry, as the real one does."""
+
+    @contextmanager
+    def slot(parent_id, attempt):
+        yield jm.find_live_retry(parent_id, attempt)
+
+    return slot
+
+
 @pytest.fixture
 def run(monkeypatch, tmp_path):
     """run_loudness_job with its collaborators faked; returns what they saw."""
     jm = MagicMock()
     jm.find_live_retry.return_value = None
+    jm.retry_slot = _retry_slot_of(jm)
     jm.config_dir = str(tmp_path)
     jm.get_job.return_value = SimpleNamespace(
         id="j1",

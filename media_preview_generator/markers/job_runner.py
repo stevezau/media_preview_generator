@@ -349,23 +349,23 @@ def _queue_retry(
         # A retry's own retry joins the same chain; any other job (an old top-level "Retry:" job included) heads one.
         head_id = cfg.get("parent_job_id") or job.id
         # One live retry per parent and attempt: a second one would run the same files twice.
-        existing = jm.find_live_retry(head_id, attempt)
-        if existing is not None:
-            return list((existing.config or {}).get("file_paths") or paths)
-        retry = create_intro_credits_job(
-            library_name=_later_job_name("Retry: ", job, paths),
-            priority=job.priority,
-            source=str(cfg.get("source") or "retry"),
-            file_paths=paths,
-            item_id_hints=_hints_for(cfg, paths) or None,
-            retry_attempt=attempt,
-            retry_delay_s=delay,
-            verify_chain=bool(cfg.get("verify") or cfg.get("verify_chain")),
-            parent_job_id=head_id,
-            max_retries=count,
-            **_redo_older_of(cfg),
-            **_pinned_to(cfg),
-        )
+        with jm.retry_slot(head_id, attempt) as existing:
+            if existing is not None:
+                return list((existing.config or {}).get("file_paths") or paths)
+            retry = create_intro_credits_job(
+                library_name=_later_job_name("Retry: ", job, paths),
+                priority=job.priority,
+                source=str(cfg.get("source") or "retry"),
+                file_paths=paths,
+                item_id_hints=_hints_for(cfg, paths) or None,
+                retry_attempt=attempt,
+                retry_delay_s=delay,
+                verify_chain=bool(cfg.get("verify") or cfg.get("verify_chain")),
+                parent_job_id=head_id,
+                max_retries=count,
+                **_redo_older_of(cfg),
+                **_pinned_to(cfg),
+            )
         _upsert_chain(
             jm,
             head_id,

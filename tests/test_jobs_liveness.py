@@ -258,3 +258,31 @@ def test_startup_removes_old_liveness_temp_files_only(tmp_path):
     assert not old_tmp.exists()
     assert new_tmp.exists()
     assert other.exists()
+
+
+def test_retry_slot_lets_only_one_of_two_racing_threads_create_the_retry(tmp_path):
+    import threading
+
+    manager = jobs.JobManager(str(tmp_path))
+    created: list[str] = []
+    barrier = threading.Barrier(2)
+
+    def spawn() -> None:
+        barrier.wait()
+        with manager.retry_slot("p1", 2) as existing:
+            if existing is not None:
+                return
+            time.sleep(0.05)  # widen the gap between the check and the create
+            job = manager.create_job(config={"is_retry": True, "parent_job_id": "p1", "retry_attempt": 2})
+            created.append(job.id)
+
+    try:
+        threads = [threading.Thread(target=spawn) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(created) == 1
+        assert manager.find_live_retry("p1", 2).id == created[0]
+    finally:
+        manager.close()
