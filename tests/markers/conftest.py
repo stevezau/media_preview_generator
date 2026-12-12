@@ -222,12 +222,27 @@ def loguru_caplog(caplog):
         logger.remove(handler_id)
 
 
+def _forget_session_marker_db() -> None:
+    """Delete the worker-wide markers.db that tests without their own CONFIG_DIR share.
+
+    A limiter persists a source's daily usage there, so one test's used-up TheIntroDB budget would otherwise seed the
+    next test's limiter. Only the session folder made by tests/conftest.py is touched.
+    """
+    base = os.environ.get("CONFIG_DIR", "")
+    if not os.path.basename(base).startswith("mpg-test-config-"):
+        return
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.unlink(os.path.join(base, "markers.db" + suffix))
+        except FileNotFoundError:
+            pass
+
+
 @pytest.fixture(autouse=True)
 def _reset_marker_singletons():
-    # Before as well as after: a test outside tests/markers can leave a used-up limiter on this worker.
-    reset_limiters()
     yield
     reset_marker_store()
+    _forget_session_marker_db()
     reset_limiters()
     clear_capability_cache()
 
