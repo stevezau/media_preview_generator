@@ -1279,13 +1279,15 @@ def _decision_order(settings: GlobalMarkersSettings) -> tuple[str, ...]:
 
 def _file_limits(rec: FileRecord) -> FileLimits:
     """The limits a server's own marker must fit for this file (``decide.unusable_server_marker``)."""
-    return FileLimits(rec.duration_ms or 0)
+    return FileLimits(rec.duration_ms or 0, rec.size)
 
 
 def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
     """Where the file's video can be read to when an earlier read found it cut short (an interrupted download keeps the
     length its header states), so a credits or preview marker timed on the whole file isn't published past its end.
-    From the reason the credit text detector kept for the file as it is; nothing is read from the file.
+    From the reason the credit text detector kept for the file as it is; nothing is read from the file. Emby and
+    Jellyfin markers rely on that stored record alone: they have no publisher clamp (Plex's publisher also clamps to the
+    length Plex measured).
 
     Returns:
         The end in ms; None when no such reason is kept for the file's length now.
@@ -1295,21 +1297,23 @@ def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
 
 
 def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: PipelineContext) -> None:
-    """Say, once a run, what a cut-short file's end did to its candidates: a warning when a credits marker was skipped
-    or shortened, a debug line for a preview marker."""
+    """Say, once a run, what a cut-short file's end did to its candidates: a warning for a credits marker skipped and
+    another for one shortened (both when one of each happened), and a debug line, every time, for a preview marker."""
     credits_dropped = [c for c in fitted.dropped if c.type is MarkerType.CREDITS]
     credits_trimmed = [c for c in fitted.trimmed if c.type is MarkerType.CREDITS]
+    texts = []
     if credits_dropped:
         start = min(c.start_ms for c in credits_dropped)
-        text = f"Credits marker skipped: it starts at {clock(start)} but the file can only be read to {clock(end_ms)}."
-    elif credits_trimmed:
-        text = f"Credits marker shortened to {clock(end_ms)}: the file can only be read that far."
-    else:
-        text = ""
+        texts.append(
+            f"Credits marker skipped: it starts at {clock(start)} but the file can only be read to {clock(end_ms)}."
+        )
+    if credits_trimmed:
+        texts.append(f"Credits marker shortened to {clock(end_ms)}: the file can only be read that far.")
     logged = ctx.run_memo(rec.canonical_path).setdefault("readable_end_logged", set())
-    if text and text not in logged:
-        logged.add(text)
-        write_line(titled(display_name(rec.canonical_path), text), "WARNING")
+    for text in texts:
+        if text not in logged:
+            logged.add(text)
+            write_line(titled(display_name(rec.canonical_path), text), "WARNING")
     previews = [c for c in (*fitted.dropped, *fitted.trimmed) if c.type is MarkerType.PREVIEW]
     if previews:
         logger.debug(
@@ -3357,8 +3361,8 @@ def _attempt(
             if must_probe:
                 return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
             logger.debug("Couldn't measure {} again; its stored length stands: {}", os.path.basename(path), exc)
-        if needs_remeasure:
-            ctx.store.mark_duration_remeasured(unchanged_rec.id)
+            if needs_remeasure:
+                ctx.store.mark_duration_remeasured(unchanged_rec.id)
     if cancelled():
         return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
 
@@ -3381,6 +3385,8 @@ def _attempt(
         is_movie=ids.kind == "movie",
         original_title=item.original_title or servers.answered_original_title(),
     )
+    if needs_remeasure and probe is not None:
+        ctx.store.mark_duration_remeasured(rec.id)  # only once the length just measured is stored
     if confirmed_kind is not None:
         ctx.store.set_server_kind(rec.id, confirmed_kind)
     if probe is not None:

@@ -76,6 +76,16 @@ class TestCutShortWarning:
         assert "Please report it" in loguru_caplog.text
         assert "cut short" not in loguru_caplog.text
 
+    @pytest.mark.parametrize(
+        ("early_s", "cut_short"), [(30.0, True), (29.9, False)], ids=["at the minimum", "just under it"]
+    )
+    def test_the_shared_cut_short_minimum_decides_the_message(self, loguru_caplog, early_s, cut_short):
+        """The 30 s from ``media_length.CUT_SHORT_MIN_S``: a video stopping that much early is cut short, less is not."""
+        _warn(image_count=421, video_end_s=STATED_S - early_s)
+
+        assert ("looks cut short" in loguru_caplog.text) is cut_short
+        assert ("Please report it" in loguru_caplog.text) is not cut_short
+
     def test_asks_for_a_report_when_file_runs_to_its_stated_end(self, loguru_caplog):
         _warn(image_count=106, video_end_s=STATED_S - 0.04)
 

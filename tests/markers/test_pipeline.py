@@ -6,6 +6,7 @@ import copy
 import dataclasses
 import os
 import sqlite3
+import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -18,7 +19,6 @@ import pytest
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.markers import decide, pipeline
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
-from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.credits.detector import CUT_SHORT, cut_short_reason
 from media_preview_generator.markers.decide import (
     DECIDE_RULES,
@@ -6498,16 +6498,14 @@ class TestCutShortFile:
                 introdb=LookupResult("ok", (Candidate(T.CREDITS, credits_start, None, Source.INTRODB),)),
                 skipdb=LookupResult("ok", (Candidate(T.CREDITS, credits_start + 2000, None, Source.SKIPDB),)),
             )
-        reads = MagicMock(return_value=None)
-        monkeypatch.setattr(frames, "readable_video_s", reads)
         self._keep_reason(store, media, readable_s)
         ctx = _ctx(store, reg, clients=clients, settings_raw=raw)
         out, _ = _run(ctx, media, {"jellyfin-1": jf}, probe=_probe(chapters or (), duration=DUR))
-        return out, jf, reads
+        return out, jf
 
     @pytest.mark.parametrize("source", ["online", "chapters"])
     def test_cut_short_file_publishes_no_credits_past_end(self, store, media, monkeypatch, source):
-        out, jf, reads = self._check(store, media, monkeypatch, source, self.READABLE_S)
+        out, jf = self._check(store, media, monkeypatch, source, self.READABLE_S)
 
         assert out.outcome_key == FileOutcome.NO_MARKERS.value
         jf.write.assert_not_called()
@@ -6515,22 +6513,32 @@ class TestCutShortFile:
 
     @pytest.mark.parametrize("source", ["online", "chapters"])
     def test_a_file_that_reads_to_its_end_publishes_credits(self, store, media, monkeypatch, source):
-        out, jf, _ = self._check(store, media, monkeypatch, source, None)
+        out, jf = self._check(store, media, monkeypatch, source, None)
 
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         jf.write.assert_called_once()
 
-    def test_the_file_is_never_read_for_its_end(self, store, media, monkeypatch):
-        """The end comes from the stored reason: no packet read in the decision, on a cut-short file or a whole one."""
-        for readable_s in (self.READABLE_S, None):
-            _, _, reads = self._check(store, media, monkeypatch, "online", readable_s)
-            reads.assert_not_called()
+    @pytest.mark.parametrize(
+        ("readable_s", "outcome"),
+        [(READABLE_S, FileOutcome.NO_MARKERS), (None, FileOutcome.PUBLISHED)],
+        ids=["cut short", "whole"],
+    )
+    def test_the_file_is_never_read_for_its_end(self, store, media, monkeypatch, readable_s, outcome):
+        """The end comes from the stored reason: the decision finishes without starting a process to read the file."""
+        started = MagicMock()
+        monkeypatch.setattr(subprocess, "run", started)
+        monkeypatch.setattr(subprocess, "Popen", started)
+
+        out, _ = self._check(store, media, monkeypatch, "online", readable_s)
+
+        assert out.outcome_key == outcome.value
+        started.assert_not_called()
 
     def test_a_marker_running_past_the_end_is_shortened_to_it(self, store, media, monkeypatch):
         lines: list[str] = []
         monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(f"{level} {text}"))
 
-        out, jf, _ = self._check(store, media, monkeypatch, "online", 1280.0)
+        out, jf = self._check(store, media, monkeypatch, "online", 1280.0)
 
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert store.get_markers(store.get_file(media).id)[T.CREDITS][0].end_ms == 1_280_000
@@ -6584,16 +6592,25 @@ class TestLogFitted:
 
         assert self._log(monkeypatch, FittedCandidates([], [], [preview])) == []
 
-    def test_a_dropped_credits_marker_wins_over_a_trimmed_one(self, monkeypatch):
+    def test_a_dropped_and_a_trimmed_credits_marker_log_both(self, monkeypatch):
         dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
         trimmed = Candidate(T.CREDITS, 500_000, None, Source.SKIPDB)
 
         lines = self._log(monkeypatch, FittedCandidates([], [dropped], [trimmed]))
 
-        assert [level for level, _ in lines] == ["WARNING"]
-        assert lines[0][1].endswith(
-            "Credits marker skipped: it starts at 20:00 but the file can only be read to 10:00."
-        )
+        assert [level for level, _ in lines] == ["WARNING", "WARNING"]
+        assert "Credits marker skipped" in lines[0][1]
+        assert "Credits marker shortened to 10:00" in lines[1][1]
+
+    def test_the_same_warning_is_logged_once_a_run(self, monkeypatch):
+        dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
+        memo: dict = {}
+
+        first = self._log(monkeypatch, FittedCandidates([], [dropped], []), memo)
+        second = self._log(monkeypatch, FittedCandidates([], [dropped], []), memo)
+
+        assert len(first) == 1
+        assert second == []
 
     def test_nothing_changed_logs_nothing(self, monkeypatch):
         assert self._log(monkeypatch, FittedCandidates([Candidate(T.INTRO, 1, 2, Source.CHAPTERS)], [], [])) == []
@@ -6634,6 +6651,24 @@ class TestLongStoredDuration:
         _, third = run(probe=_probe(duration=4_297_767_936))
 
         assert (again.call_count, third.call_count) == (1, 0)
+
+    def test_a_stop_before_the_length_is_stored_leaves_it_to_be_measured_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        stop = threading.Event()
+
+        def probe_then_stop(*_args, **_kwargs):
+            stop.set()
+            return _probe(duration=DUR)
+
+        out, _ = run(probe_effect=probe_then_stop, cancel_check=stop.is_set)
+        assert out.outcome_key == FileOutcome.FAILED.value
+        assert not store.duration_remeasured(store.get_file(media).id)
+        assert store.get_file(media).duration_ms == 4_297_767_936
+
+        _, again = run(probe=_probe(duration=DUR))
+        assert again.call_count == 1
+        assert store.get_file(media).duration_ms == DUR
 
     def test_a_failed_remeasure_keeps_the_stored_length_and_is_not_asked_again(self, store, media):
         run = self._runs(store, media)

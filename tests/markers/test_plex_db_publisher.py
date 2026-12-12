@@ -2600,7 +2600,15 @@ class TestSchemaGuards:
         _write_one(_publisher(tmp_path, folder), [INTRO])
         assert _rows(db, "SELECT extra_data FROM media_parts WHERE id=2") == [(None,)]
 
-    @pytest.mark.parametrize(("table", "column"), [("media_items", "deleted_at"), ("media_items", "proxy_type")])
+    @pytest.mark.parametrize(
+        ("table", "column"),
+        [
+            ("media_items", "deleted_at"),
+            ("media_items", "proxy_type"),
+            ("media_items", "duration"),
+            ("media_parts", "size"),
+        ],
+    )
     def test_media_items_columns_we_read_are_required(self, tmp_path, table, column):
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
@@ -4805,19 +4813,29 @@ class TestCutShortServerLength:
 
     FILE_MS = 3_361_000
     PLEX_MS = 1_129_000
+    FILE_SIZE = 1_500_000_000
     PATH = "/data/tv/S01E01.mkv"
+    LIMITS = FileLimits(FILE_MS, FILE_SIZE)
 
-    def _write(self, tmp_path, markers, *, plex_ms=PLEX_MS, previous=(), setup=None):
+    def _write(self, tmp_path, markers, *, plex_ms=PLEX_MS, plex_size=FILE_SIZE, previous=(), setup=None):
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
         conn = sqlite3.connect(db)
         conn.execute("UPDATE media_items SET duration=?", (plex_ms,))
+        conn.execute("UPDATE media_parts SET size=?", (plex_size,))
         conn.commit()
         conn.close()
         pub = _publisher(tmp_path, folder)
         if setup is not None:
             setup(pub)
-        ours = pub.write("7", markers, previous=list(previous), duration_ms=self.FILE_MS, canonical_path=self.PATH)
+        ours = pub.write(
+            "7",
+            markers,
+            previous=list(previous),
+            duration_ms=self.FILE_MS,
+            canonical_path=self.PATH,
+            limits=self.LIMITS,
+        )
         return db, ours
 
     def test_a_credits_marker_starting_past_plexs_end_is_not_written(self, tmp_path):
@@ -4855,14 +4873,17 @@ class TestCutShortServerLength:
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
         pub = _publisher(tmp_path, folder)
-        pub.write("7", [past], previous=[], duration_ms=self.FILE_MS, canonical_path=self.PATH)
+        pub.write("7", [past], previous=[], duration_ms=self.FILE_MS, canonical_path=self.PATH, limits=self.LIMITS)
         assert [mtype for mtype, *_ in _served(db)] == [T.CREDITS]
         conn = sqlite3.connect(db)
         conn.execute("UPDATE media_items SET duration=?", (self.PLEX_MS,))
+        conn.execute("UPDATE media_parts SET size=?", (self.FILE_SIZE,))
         conn.commit()
         conn.close()
 
-        ours = pub.write("7", [past], previous=[past], duration_ms=self.FILE_MS, canonical_path=self.PATH)
+        ours = pub.write(
+            "7", [past], previous=[past], duration_ms=self.FILE_MS, canonical_path=self.PATH, limits=self.LIMITS
+        )
 
         assert ours == []
         assert _served(db) == []
@@ -4879,17 +4900,99 @@ class TestCutShortServerLength:
 
         assert ours == [late]
 
-    def test_the_longest_version_decides_for_an_item_with_several(self, tmp_path):
+    def _two_versions(self, tmp_path, *, published_ms, other_ms):
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder, parts=(("/data/tv/S01E01.mkv", None), ("/data/tv/S01E01 - 4K.mkv", None)))
         conn = sqlite3.connect(db)
-        conn.execute("UPDATE media_items SET duration=? WHERE id=1", (self.PLEX_MS,))
-        conn.execute("UPDATE media_items SET duration=? WHERE id=2", (self.FILE_MS,))
+        conn.execute("UPDATE media_items SET duration=? WHERE id=1", (published_ms,))
+        conn.execute("UPDATE media_items SET duration=? WHERE id=2", (other_ms,))
+        conn.execute("UPDATE media_parts SET size=?", (self.FILE_SIZE,))
+        conn.commit()
+        conn.close()
+        return _publisher(tmp_path, folder)
+
+    def test_only_the_published_versions_length_counts(self, tmp_path):
+        pub = self._two_versions(tmp_path, published_ms=None, other_ms=self.PLEX_MS)
+        late = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
+
+        ours = pub.write(
+            "7", [late], previous=[], duration_ms=self.FILE_MS, canonical_path=self.PATH, limits=self.LIMITS
+        )
+
+        assert ours == [late]
+
+    def test_a_shorter_published_version_clamps_whatever_the_others_are(self, tmp_path):
+        pub = self._two_versions(tmp_path, published_ms=self.PLEX_MS, other_ms=self.FILE_MS)
+        late = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
+
+        ours = pub.write(
+            "7", [late], previous=[], duration_ms=self.FILE_MS, canonical_path=self.PATH, limits=self.LIMITS
+        )
+
+        assert ours == []
+
+    @pytest.mark.parametrize("plex_size", [FILE_SIZE - 1, None, 0], ids=["differs", "unknown", "zero"])
+    def test_a_length_measured_for_another_file_clamps_nothing(self, tmp_path, plex_size):
+        # The cut-short file was replaced by the full copy and Plex hasn't looked at it again: its length is the old one.
+        late = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
+
+        _db, ours = self._write(tmp_path, [late], plex_size=plex_size)
+
+        assert ours == [late]
+
+    def test_nothing_is_clamped_without_the_files_size(self, tmp_path):
+        late = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
+        folder = tmp_path / "Plex Media Server"
+        db = _make_db(folder)
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE media_items SET duration=?", (self.PLEX_MS,))
+        conn.execute("UPDATE media_parts SET size=?", (self.FILE_SIZE,))
+        conn.commit()
+        conn.close()
+
+        ours = _publisher(tmp_path, folder).write(
+            "7",
+            [late],
+            previous=[],
+            duration_ms=self.FILE_MS,
+            canonical_path=self.PATH,
+            limits=FileLimits(self.FILE_MS),
+        )
+
+        assert ours == [late]
+
+
+class TestPartsFromAnOlderApp:
+    def test_parts_without_a_length_or_size_are_the_same_files(self):
+        fresh = [plex_db.Part(1, 1, "/a.mkv", None, None, 5, 1_129_000, 123)]
+        old = [plex_db.Part(1, 1, "/a.mkv", None, None, None, None, None)]
+
+        assert plex_db._same_files(old, fresh)
+        assert plex_db._same_files(fresh, old)
+
+    def test_a_write_from_an_older_app_goes_through(self, tmp_path):
+        folder = tmp_path / "Plex Media Server"
+        db = _make_db(folder)
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE media_items SET duration=?", (TestCutShortServerLength.FILE_MS,))
+        conn.execute("UPDATE media_parts SET size=?", (TestCutShortServerLength.FILE_SIZE,))
         conn.commit()
         conn.close()
         pub = _publisher(tmp_path, folder)
-        late = Marker(T.CREDITS, 3_000_000, self.FILE_MS, ("credits_text",))
+        item = pub._db.read_item(7, deadline=time.monotonic() + 5)
+        old_parts = [p._replace(duration_ms=None, size=None, updated_at=None) for p in item.parts]
+        request = plex_db.WriteRequest(
+            rating_key=7,
+            parts=old_parts,
+            wanted=[INTRO],
+            prior=[],
+            duration_ms=DUR,
+            own_prior=[],
+            calling_part_ids=(1,),
+            kept_types=frozenset(),
+            keep_plex=False,
+        )
 
-        ours = pub.write("7", [late], previous=[], duration_ms=self.FILE_MS, canonical_path=self.PATH)
+        pub._db.write_item(request, deadline=time.monotonic() + 5)
 
-        assert ours == [late]
+        assert [mtype for mtype, *_ in _served(db)] == [T.INTRO]

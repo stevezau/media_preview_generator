@@ -383,9 +383,11 @@ class FileLimits:
 
     Attributes:
         duration_ms: The file's duration; 0 or less when unknown.
+        size: The file's size in bytes now; None when unknown (an app older than this field), or 0.
     """
 
     duration_ms: int
+    size: int | None = None
 
 
 def unusable_server_marker(candidate: Candidate, limits: FileLimits) -> str | None:

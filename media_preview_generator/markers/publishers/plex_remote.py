@@ -259,6 +259,7 @@ def part_to_json(part: Part) -> dict:
         "proxy_type": part.proxy_type,
         "updated_at": part.updated_at,
         "duration_ms": part.duration_ms,
+        "size": part.size,
     }
 
 
@@ -281,6 +282,7 @@ def part_from_json(raw: Any) -> Part:
             # check treats as fresh.
             _lenient_int(raw.get("updated_at")),
             _lenient_int(raw.get("duration_ms")),
+            _lenient_int(raw.get("size")),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"not a media part: {exc}") from exc
@@ -301,7 +303,7 @@ def _types_from_json(raw: Any) -> frozenset[MarkerType]:
 def _limits_to_json(limits: FileLimits | None) -> dict | None:
     if limits is None:
         return None
-    return {"duration_ms": limits.duration_ms}
+    return {"duration_ms": limits.duration_ms, "size": limits.size}
 
 
 def _limits_from_json(raw: Any) -> FileLimits | None:
@@ -310,7 +312,7 @@ def _limits_from_json(raw: Any) -> FileLimits | None:
         return None
     if not isinstance(raw, dict):
         raise ValueError("limits must be an object")
-    return FileLimits(_as_int(raw.get("duration_ms")))
+    return FileLimits(_as_int(raw.get("duration_ms")), _lenient_int(raw.get("size")))
 
 
 def _markers_from_json(raw: Any) -> list[Marker]:

@@ -1876,7 +1876,10 @@ def cut_short_reason(readable_s: float, duration_ms: int) -> str:
 
 def readable_end_from_reason(reason: str | None, duration_ms: int) -> int | None:
     """Where the file's video ends, in ms to the second, from a kept ``CUT_SHORT`` reason; None for any other reason
-    (or none), and for one measured against another length than ``duration_ms`` (it doesn't hold for the file now)."""
+    (or none), and for one measured against another length than ``duration_ms`` (it doesn't hold for the file now).
+
+    This parses the text ``cut_short_reason`` writes; the round-trip tests guard the two staying in step.
+    """
     prefix = f"{CUT_SHORT} ("
     suffix = f" of {clock(duration_ms)} readable)"
     if not reason or not reason.startswith(prefix) or not reason.endswith(suffix):
