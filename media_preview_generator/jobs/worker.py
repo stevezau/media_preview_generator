@@ -31,6 +31,7 @@ from ..processing.generator import (
     gpu_fallback_advice,
 )
 from ..processing.types import ProcessableItem
+from ..shutdown import is_shutting_down
 from ..utils import JOB_CONTINUES, format_display_title, redact_secrets, redacted_traceback
 from .gpu_fallback import get_gpu_fallback_tracker
 from .node_members import (
@@ -818,6 +819,13 @@ class Worker:
                         self.outcome_counts["failed"] += 1
                         self.failed += 1
                         _persist(ProcessingResult.FAILED, "cancelled before CPU fallback")
+                    elif is_shutting_down():
+                        # The stop killed FFmpeg: the GPU didn't fail. Nothing is blamed or handed on; the file is
+                        # redone when the job is revived at the next start.
+                        stopped_reason = self._note_stopped(ctx_logger, display_name)
+                        self.outcome_counts["failed"] += 1
+                        self.failed += 1
+                        _persist(ProcessingResult.FAILED, stopped_reason)
                     elif not self._hand_off_to_another_gpu(e, reason, display_name):
                         self.fallback_active = True
                         self.decoding_on_cpu = True
@@ -930,6 +938,15 @@ class Worker:
         """This worker's GPU as people know it ("Quadro M1200"), with its node's name in front on a node."""
         label = friendly_device_label({"name": self.gpu_name or ""}, self.gpu_device, self.gpu)
         return f"{self.node_name} {label}" if self.node_id is not None else label
+
+    def _note_stopped(self, log, display_name: str) -> str:
+        """Log that a stop cut this file short and return the reason to record for it.
+
+        The stop killed FFmpeg, so the GPU didn't fail: nothing is blamed or handed on, and the file is redone when
+        the job is revived at the next start.
+        """
+        log.info("{}: {} wasn't finished because the app is stopping", self.display_name, display_name)
+        return "the app is stopping"
 
     def _hand_off_to_another_gpu(self, exc: CodecNotSupportedError, reason: str, display_name: str) -> bool:
         """Give the file back for a worker on another GPU, when this GPU couldn't run it and another runs its kind.
@@ -1118,14 +1135,16 @@ class Worker:
             except CodecNotSupportedError as exc:
                 cancelled = bool(self.cancel_check and self.cancel_check())
                 reason = redact_secrets(str(exc)) or "GPU processing failed"
-                if (
+                if self.worker_type == "GPU" and not cancelled and is_shutting_down():
+                    outcome = ItemOutcome("failed", self._note_stopped(logger, display_name))
+                elif (
                     self.worker_type == "GPU"
                     and not cancelled
                     and self._hand_off_to_another_gpu(exc, reason, display_name)
                 ):
                     self._record_gpu_file(gpu_decoded=False, cancelled=False)
                     return
-                if self.worker_type == "GPU" and not cancelled:
+                elif self.worker_type == "GPU" and not cancelled:
                     self.fallback_active = True
                     self.decoding_on_cpu = True
                     cpu_rerun = True

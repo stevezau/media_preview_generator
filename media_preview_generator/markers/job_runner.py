@@ -29,6 +29,7 @@ from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import ScanFilters, pick_filter_config
 from ..servers.base import ServerConfig
+from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
@@ -347,6 +348,10 @@ def _queue_retry(
         delay = scaled_backoff_delay(attempt, delay_setting)
         # A retry's own retry joins the same chain; any other job (an old top-level "Retry:" job included) heads one.
         head_id = cfg.get("parent_job_id") or job.id
+        # One live retry per parent and attempt: a second one would run the same files twice.
+        existing = jm.find_live_retry(head_id, attempt)
+        if existing is not None:
+            return list((existing.config or {}).get("file_paths") or paths)
         retry = create_intro_credits_job(
             library_name=_later_job_name("Retry: ", job, paths),
             priority=job.priority,
@@ -1008,7 +1013,7 @@ def finish_job(
         if not missing:
             message = f"All {failed} file(s) failed. See the Files panel."
         elif not failed:
-            message = f"All {missing} file(s) weren't found on disk. Check the server's Path mappings tab."
+            message = f"All {missing} file(s) weren't found on disk. See each file's reason in the Files panel."
         else:
             message = f"All {failed + missing} file(s) failed or weren't found on disk. See the Files panel."
         jm.complete_job(job_id, error=" | ".join([message, *warnings]))
@@ -1766,6 +1771,12 @@ def _run_job(
     # Check servers only waits for files whose old item a server confirmed gone: they get the retry a normal
     # job queues (once from here, the retry job counts on), and only then leave Check servers. Any other
     # file still waiting keeps its item and is listed again by a later run.
+    # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
+    # head open, and the next start revives it and settles them.
+    # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work, not a result.
+    if is_shutting_down() and (waiting or outcome.get(FileOutcome.FAILED.value, 0)):
+        jm.leave_for_revive(job_id)
+        return
     retried = _queue_retry(job, cfg, waiting, sender_paths, ctx.busy_promised()) if waiting else []
     _mark_retried_items_gone(ctx.store, gone_items, retried, sender_paths)
     finish_job(

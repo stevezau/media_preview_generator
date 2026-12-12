@@ -21,6 +21,7 @@ from ...processing.retry_queue import scaled_backoff_delay
 from ...results_versions.registry import REDO_MARKER, redo_scope
 from ...results_versions.state import read_state
 from ...scan_filters import FILTER_CONFIG_KEYS
+from ...shutdown import is_shutting_down
 from ..job_gate import format_wait_message, release_slot
 from ..jobs import (
     JobLogSink,
@@ -96,8 +97,8 @@ def _not_found_message(not_found: int, total: int, *, nothing_succeeded: bool, r
     if not nothing_succeeded:
         return f"{not_found:,} file(s) weren't found on disk"
     if retry_scheduled:
-        return f"{not_found} of {total} items had stale Plex paths: Plex rescan triggered, retry scheduled"
-    return f"{not_found} of {total} items skipped (file not found locally): check path mapping configuration"
+        return f"{not_found} of {total} item(s) weren't on disk yet. A retry is scheduled."
+    return f"{not_found} of {total} item(s) weren't found on disk. See each file's reason in the Files panel."
 
 
 def _node_failure_clauses(node_failed: dict[str, str]) -> list[str]:
@@ -1748,6 +1749,11 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # raw-basename fallback only applies when no parent
                         # title can be recovered. Strips any existing "Retry: "
                         # to avoid stacking on a retry-of-a-retry.
+                        parent_id = job_config.get("parent_job_id") or job_id
+                        # One live retry per parent and attempt: a second one would run the same files twice.
+                        existing = job_manager.find_live_retry(parent_id, attempt)
+                        if existing is not None:
+                            return existing.id
                         basenames = [os.path.basename(p) for p in paths]
                         parent_library = (current_job.library_name or "") if current_job else ""
                         if parent_library.startswith("Retry: "):
@@ -1755,7 +1761,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         if not parent_library:
                             parent_library = basenames[0] if len(paths) == 1 else f"{len(paths)} files"
                         retry_library_name = _retry_job_label(parent_library, paths)
-                        parent_id = job_config.get("parent_job_id") or job_id
                         # the slow backoff schedule (1m, 2m, 5m, 15m, 60m).
                         # The old formula `30 * 2^(n-1)` capped at 5min spaced
                         # 3 attempts inside ~3.5 minutes — far too tight for
@@ -1930,7 +1935,12 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         return rj.id
 
                     spawned_retry_id = None
+                    # A stop kills this run's files, so no retry is queued from it and the job isn't finished:
+                    # it stays RUNNING and the next start revives it, whether or not it has an error to report.
                     if retry_paths and not (result.get("cancelled") or status_value == "cancelled"):
+                        if is_shutting_down():
+                            job_manager.leave_for_revive(job_id)
+                            return None
                         # Single source of truth for the retry trigger
                         # data. Both the WARNING log line below AND the
                         # spawned child's persisted ``config["retry_reason"]``

@@ -159,7 +159,7 @@ def test_create_job_retry_and_api_carry_redo_older(monkeypatch):
     created = []
     monkeypatch.setattr(job, "create_loudness_job", lambda **kw: created.append(kw))
     monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
-    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: MagicMock())
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: MagicMock(find_live_retry=lambda *a: None))
     monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
     parent = MagicMock(id="j1", priority=3)
     audio_runner._queue_retry(

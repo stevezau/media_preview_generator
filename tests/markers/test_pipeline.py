@@ -356,6 +356,23 @@ class TestIdentityAndProbe:
         plex.write.assert_not_called()
         assert store.get_file(media) is None
 
+    def test_probe_error_on_vanished_file_is_file_not_found(self, store, media):
+        # The file went between the existence check and ffprobe: not the file's fault, and not a failure.
+        reg = _registry(media, ServerType.PLEX)
+        plex = ready_publisher()
+
+        def vanish(path, **kwargs):
+            os.remove(path)
+            raise ProbeError("No such file")
+
+        with (
+            patch.object(pipeline, "probe_media", side_effect=vanish),
+            patch.object(pipeline, "publisher_for", return_value=plex),
+        ):
+            out = check_item(_item(media), ctx=_ctx(store, reg))
+        assert out.outcome_key == FileOutcome.FILE_NOT_FOUND.value
+        plex.write.assert_not_called()
+
     def test_an_original_title_from_the_listing_is_stored_with_the_file(self, store, media):
         reg = _registry(media, ServerType.PLEX)
         item = dataclasses.replace(pipeline_helpers._item(media), original_title="PREZIDENTKA")

@@ -858,7 +858,7 @@ class TestGoneFromDiskThroughThePipeline:
             assert _outcome(engine.jm, first) == {"skipped_file_not_found": 1}
             assert (job.status, job.error) == (
                 JobStatus.FAILED,
-                "All 1 file(s) weren't found on disk. Check the server's Path mappings tab.",
+                "All 1 file(s) weren't found on disk. See each file's reason in the Files panel.",
             )
             os.rename(away, setup.path)
             second = self._job(engine, monkeypatch, setup.path, "schedule")
@@ -1137,18 +1137,18 @@ class TestCreditTextOnTheWorkers:
         assert f"INFO - {episode} · Credit text: {cut_short}" in first
         assert f"INFO - {episode} · [PLEX-1] Failed (Couldn't read the credits: {cut_short})" in first
 
-        # The next scan of the same file: no worker, no decode; the recorded reason fails the file again.
+        # The next scan of the same file: no worker, no decode; the recorded reason is kept, but the file isn't
+        # counted failed again.
         again = self._run(engine, setup)
         assert setup.decodes == [("NVIDIA", "cuda:0"), (None, None)]
         assert measured == [DURATION / 1000 - frames.EPISODE_TAIL_S]
-        assert again.status is JobStatus.FAILED and _outcome(engine.jm, again.id) == {"failed": 1}
+        assert again.status is not JobStatus.FAILED and _outcome(engine.jm, again.id).get("failed", 0) == 0
         assert any(cut_short in line for line in engine.jm.get_logs(again.id))
         # Nothing changed since, so the file still gets its full lines, not a decode.
         messages = [line.split("] ", 1)[1] for line in engine.jm.get_logs(again.id)]
         assert f"INFO - {episode}: checking credits" in messages
         assert f"INFO - {episode} · Credit text: {cut_short}" in messages
         assert f"INFO - {episode} · Decided: credits nothing found" in messages
-        assert f"INFO - {episode} · [PLEX-1] Failed (Couldn't read the credits: {cut_short})" in messages
         assert detector.credits_text_failed_here(rec, SimpleNamespace(store=setup.store)) is True
 
     def test_a_detector_stopped_by_a_siblings_folder_leaves_the_job_green(self, engine, setup):

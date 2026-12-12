@@ -1959,9 +1959,12 @@ def test_get_textdet_pool_is_one_pool_for_the_process_closed_at_exit(monkeypatch
     monkeypatch.setattr(th, "_pool", None)
     registered: list = []
     monkeypatch.setattr(th.atexit, "register", lambda func, *args, **kwargs: registered.append(func))
+    on_stop: list = []
+    monkeypatch.setattr(th, "on_shutdown", lambda func, *, name=None: on_stop.append((name, func)))
     pool = th.get_textdet_pool()
     assert th.get_textdet_pool() is pool
     assert registered == [pool.close_all]
+    assert on_stop == [("text detection helpers", pool.close_all)]
     # The app's pool sizes its CPU helpers by the saved CPU worker count.
     assert pool._cpu_limit is th._cpu_limit and th._cpu_limit_source is None
 
@@ -2508,3 +2511,14 @@ class TestDeviceStatusForTheBundle:
         monkeypatch.setattr(th, "_pool", None)
         assert th.credits_text_devices() == []
         assert th._pool is None
+
+
+class TestStopKill:
+    def test_helper_killed_by_stop_raises_shutting_down_not_gpu_failed(self, envs, monkeypatch):
+        """A stop kills the helper with the app before close_all runs: the request reports the app stopping, not a
+        GPU failure."""
+        env = envs()
+        monkeypatch.setattr(th, "is_shutting_down", lambda: True)
+        with pytest.raises(th.TextDetShuttingDownError):
+            env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
+        assert not env.pool._helpers

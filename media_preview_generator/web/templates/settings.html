@@ -158,8 +158,10 @@
 
                 <div class="setting-row" id="requeueMaxAgeGroup">
                     <div class="sr-label">
-                        <label for="requeueMaxAge" class="sr-title">Max requeue age</label>
-                        <div class="sr-hint">Older interrupted jobs are not re-queued (5 minutes to 24 hours).</div>
+                        <label for="requeueMaxAge" class="sr-title">Max requeue age
+                            <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="How old an interrupted job can be and still restart." data-explain-title="Max requeue age" data-explain-template="infoRequeueMaxAgeTpl"><i class="bi bi-info-circle"></i></button>
+                        </label>
+                        <div class="sr-hint">Jobs last active more than this long before the app stopped aren't restarted.</div>
                     </div>
                     <div class="sr-control">
                         <div class="range-ctl">
@@ -944,6 +946,10 @@
 </div>
 
 <!-- ⓘ details: each opens in #globalInfoModal from the ⓘ whose data-explain-template names it. -->
+<template id="infoRequeueMaxAgeTpl">
+    <p>Time the app was stopped doesn't count. A job that isn't restarted is marked failed, and you can run it again from the Dashboard.</p>
+    <p>Choose between 5 minutes and 24 hours.</p>
+</template>
 <template id="infoIncomingPriorityTpl">
     <p>Priority for jobs this app starts when new media lands: webhooks (Sonarr, Radarr, Plex, Emby, Jellyfin) and Recently added scans.</p>
     <p>High lets a new episode go ahead of a running full-library job, both in the queue and file by file. Schedules with their own priority keep it.</p>

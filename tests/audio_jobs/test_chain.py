@@ -1,5 +1,6 @@
 """Retry accounting survives capped history, source relocation and another process."""
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -118,3 +119,87 @@ def test_a_retry_wait_hands_the_mirror_every_write_the_job_gets(monkeypatch):
     assert child[0]["percent"] == 0 and child[0]["total_items"] == 0
     assert child[0]["retry_eta"] == due and child[0]["retry_wait_total"] == 60
     assert [row["retry_eta"] for row in mirrored] == [due, None]
+
+
+@pytest.mark.parametrize(
+    ("outcome", "expected"),
+    [
+        ({job.FILE_NOT_FOUND: 1}, "1 file(s) aren't on disk after 5 retries. Check the Files panel."),
+        (
+            {job.NOT_IN_LIBRARY: 1},
+            "1 file(s) still waiting for Plex or the disk after 5 retries. Check the Files panel.",
+        ),
+    ],
+    ids=["missing", "waiting"],
+)
+def test_exhausted_retries_say_one_sentence_per_state(outcome, expected):
+    successes, reason = audio_runner._completion(outcome, [], job.LOUDNESS_KIND, gave_up_after=5)
+
+    assert successes == 0
+    assert reason == expected
+    assert "not tried again" not in reason
+
+
+def test_one_retry_is_singular_and_no_retries_add_nothing():
+    _, one = audio_runner._completion({job.FILE_NOT_FOUND: 1}, [], job.LOUDNESS_KIND, gave_up_after=1)
+    _, none = audio_runner._completion({job.FILE_NOT_FOUND: 1}, [], job.LOUDNESS_KIND)
+
+    assert one == "1 file(s) aren't on disk after 1 retry. Check the Files panel."
+    assert none == "1 file(s) aren't on disk. Check the Files panel."
+
+
+def _queue_one_retry(monkeypatch, tmp_path, created):
+    manager = JobManager(config_dir=str(tmp_path))
+    parent = manager.create_job(kind="loudness")
+    monkeypatch.setattr(audio_runner, "get_job_manager", lambda: manager)
+    monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
+    monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
+
+    def create(**kw):
+        child = manager.create_job(
+            kind="loudness",
+            config={"is_retry": True, "parent_job_id": kw["parent_job_id"], "retry_attempt": kw["retry_attempt"]},
+        )
+        created.append(child)
+        return child
+
+    return parent, dataclasses.replace(job.LOUDNESS_KIND, create=create)
+
+
+def test_duplicate_retry_returns_only_the_paths_the_existing_one_covers(monkeypatch, tmp_path):
+    created = []
+    parent, spec = _queue_one_retry(monkeypatch, tmp_path, created)
+    manager = audio_runner.get_job_manager()
+    manager.create_job(
+        kind="loudness",
+        config={"is_retry": True, "parent_job_id": parent.id, "retry_attempt": 1, "file_paths": ["/m/a.mkv"]},
+    )
+
+    queued = audio_runner._queue_retry(parent, {"source": "manual"}, ["/m/a.mkv", "/m/b.mkv"], {}, spec=spec)
+
+    assert queued == ["/m/a.mkv"]
+    assert created == []
+
+
+def test_retry_for_another_attempt_is_still_created(monkeypatch, tmp_path):
+    created = []
+    parent, spec = _queue_one_retry(monkeypatch, tmp_path, created)
+    audio_runner.get_job_manager().create_job(
+        kind="loudness", config={"is_retry": True, "parent_job_id": parent.id, "retry_attempt": 2}
+    )
+
+    queued = audio_runner._queue_retry(parent, {"source": "manual"}, ["/m/a.mkv"], {}, spec=spec)
+
+    assert queued == ["/m/a.mkv"]
+    assert len(created) == 1
+
+
+def test_queue_retry_twice_for_one_attempt_makes_one_child(monkeypatch, tmp_path):
+    created = []
+    parent, spec = _queue_one_retry(monkeypatch, tmp_path, created)
+
+    first = audio_runner._queue_retry(parent, {"source": "manual"}, ["/m/a.mkv"], {}, spec=spec)
+    second = audio_runner._queue_retry(parent, {"source": "manual"}, ["/m/a.mkv"], {}, spec=spec)
+
+    assert first == second == ["/m/a.mkv"]
+    assert len(created) == 1

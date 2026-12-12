@@ -180,6 +180,9 @@ SLOT_WAIT_SINCE = "slot_wait_since"
 SLOT_WAIT_HEARTBEAT_S = 60.0
 LAST_ACTIVE_AT = "last_active_at"
 ACTIVITY_HEARTBEAT_S = 60.0
+# Beside jobs.db: when the app last ran, written on the same heartbeat. It covers the idle gaps that LAST_ACTIVE_AT
+# (kept per running job) can't: a stop with nothing running still tells the next start how long the app was down.
+LIVENESS_FILE = "last_alive"
 # A scan replaces its per-server counts after every file, up to hundreds a second; saving the job and telling each
 # open Jobs page (which then reloads the whole list) that often took CPU from the scan itself. Progress events carry
 # the live counts, and finishing, cancelling, parking or stopping the app saves the last ones.
@@ -904,6 +907,14 @@ class JobManager:
         # Set when the saved jobs could not be read: an empty job list then says nothing about which logs are orphans.
         self._jobs_load_failed = False
 
+        # When the previous run last wrote its liveness file; read before this run's first write.
+        self.previous_alive_at: datetime | None = self._read_liveness()
+        # The newest activity the saved jobs show, read before the load below stamps interrupted jobs with the boot
+        # time. A stale liveness file can't make the app look stopped earlier than this.
+        self._newest_saved_activity: datetime | None = None
+        self._remove_stale_liveness_temps()
+        self.write_liveness()
+
         # Load existing jobs from disk
         self._load_jobs()
         try:
@@ -921,6 +932,7 @@ class JobManager:
                 e,
             )
         self._start_retention_timer()
+        self._start_activity_timer()
 
     def set_socketio(self, socketio) -> None:
         """Set the SocketIO instance for real-time updates."""
@@ -982,6 +994,7 @@ class JobManager:
                 legacy_retry_ids.append(job.id)
                 continue
 
+            self._note_saved_activity(job)
             if job.status == JobStatus.RUNNING:
                 # Older releases had no heartbeat. Only this job's pre-existing
                 # activity log can extend its age; boot-time database writes cannot.
@@ -1424,6 +1437,73 @@ class JobManager:
             if not self._closed:
                 self._start_retention_timer()
 
+    def _liveness_path(self) -> str:
+        return os.path.join(self.config_dir, LIVENESS_FILE)
+
+    def _remove_stale_liveness_temps(self) -> None:
+        """Delete ``last_alive.*.tmp`` files a crashed write left behind (older than a minute, so a live writer is safe)."""
+        try:
+            names = os.listdir(self.config_dir)
+        except OSError:
+            return
+        cutoff = time.time() - 60
+        for name in names:
+            if not (name.startswith(f"{LIVENESS_FILE}.") and name.endswith(".tmp")):
+                continue
+            path = os.path.join(self.config_dir, name)
+            try:
+                if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                    os.unlink(path)
+            except OSError:
+                pass
+
+    def _read_liveness(self) -> datetime | None:
+        """When the previous run last wrote its liveness file, or None if it is missing or unreadable."""
+        try:
+            with open(self._liveness_path(), encoding="utf-8") as fh:
+                return _parse_utc(fh.read().strip())
+        except (OSError, ValueError):
+            return None
+
+    def write_liveness(self) -> None:
+        """Record that the app is alive now, so a restart can tell downtime from time the app was running."""
+        path = self._liveness_path()
+        # A name per writer: two managers on one folder (a reload) must not write the same temp file.
+        tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(_now().isoformat())
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+        except OSError as e:
+            logger.debug("Could not write {}: {}", path, e)
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    def _note_saved_activity(self, job: Job) -> None:
+        """Remember the newest creation, start, heartbeat or finish a saved job shows."""
+        config = job.config or {}
+        for raw in (job.created_at, job.started_at, config.get(LAST_ACTIVE_AT), job.completed_at):
+            when = _parse_utc(raw)
+            if when is not None and (self._newest_saved_activity is None or when > self._newest_saved_activity):
+                self._newest_saved_activity = when
+
+    def age_reference_now(self) -> datetime:
+        """The "now" that interrupted work is aged against: the moment the app stopped, if that was earlier.
+
+        Time the app was stopped doesn't count toward a job's age, so a long outage doesn't make every job stale.
+        A liveness file older than the newest saved job activity is stale (the app was running then), so the
+        reference never falls before that activity.
+        """
+        now = _now()
+        if self.previous_alive_at is None:
+            return now
+        alive = max(self.previous_alive_at, self._newest_saved_activity or self.previous_alive_at)
+        return min(now, alive)
+
     def _start_activity_timer(self) -> None:
         """Keep crash recovery alive for long tasks with no per-file progress yet."""
         if self._activity_timer is not None:
@@ -1435,6 +1515,10 @@ class JobManager:
 
     def _activity_tick(self) -> None:
         """Persist running-job liveness at most once per minute per job."""
+        if self._closed:
+            return
+        # The file write (an fsync) stays outside the manager's lock, which progress updates share.
+        self.write_liveness()
         with self._lock:
             if self._closed:
                 return
@@ -1448,13 +1532,7 @@ class JobManager:
                     continue
                 job.config[LAST_ACTIVE_AT] = now.isoformat()
                 self._persist_job(job)
-            if any(
-                self._jobs.get(job_id) and self._jobs[job_id].status == JobStatus.RUNNING
-                for job_id in self._running_job_ids
-            ):
-                self._start_activity_timer()
-            else:
-                self._activity_timer = None
+            self._start_activity_timer()
 
     def close(self) -> None:
         """Stop the background timers and close jobs.db. Safe to call more than once.
@@ -1613,7 +1691,7 @@ class JobManager:
             return []
 
         max_age_minutes = max(5, min(1440, max_age_minutes))
-        cutoff = datetime.now(UTC) - timedelta(minutes=max_age_minutes)
+        cutoff = self.age_reference_now() - timedelta(minutes=max_age_minutes)
         revived: list[Job] = []
         not_revived: list[Job] = []
 
@@ -1810,6 +1888,37 @@ class JobManager:
     def get_all_jobs(self) -> list[Job]:
         """Get all jobs."""
         return list(self._jobs.values())
+
+    def find_live_retry(self, parent_id: str, attempt: int) -> Job | None:
+        """The pending or running retry of ``parent_id`` for ``attempt``, if one exists.
+
+        A second retry for the same parent and attempt would run the same files twice, so every retry creator
+        asks here first.
+        """
+        with self._lock:
+            for job in self._jobs.values():
+                config = job.config or {}
+                if (
+                    job.status in (JobStatus.PENDING, JobStatus.RUNNING)
+                    and config.get("is_retry")
+                    and config.get("parent_job_id") == parent_id
+                    and config.get("retry_attempt") == attempt
+                ):
+                    return job
+        return None
+
+    def leave_for_revive(self, job_id: str) -> None:
+        """Keep a job pending or running while the app stops, so the next start revives it.
+
+        A runner calls this instead of finishing a job whose retry a stop cut short. It saves the job and logs why;
+        a retry chain's head is left alone, and the revived job settles it.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.status not in (JobStatus.PENDING, JobStatus.RUNNING):
+                return
+            self._persist_job(job)
+        self.add_log(job_id, "INFO - The app is stopping. This job continues when the app starts again.")
 
     def get_pending_jobs(self) -> list[Job]:
         """Get all pending jobs."""
@@ -2247,8 +2356,6 @@ class JobManager:
                 job.started_at = job.started_at or datetime.now(UTC).isoformat()
                 job.config[LAST_ACTIVE_AT] = _now().isoformat()
                 self._running_job_ids.add(job_id)
-                if self._activity_timer is None and not self._closed:
-                    self._start_activity_timer()
                 self._persist_job(job)
                 self._emit_event("job_started", job.to_dict())
                 started = True

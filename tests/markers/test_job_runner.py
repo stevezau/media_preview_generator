@@ -379,6 +379,7 @@ def env(monkeypatch):
     monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: {"open": 1})
     monkeypatch.setattr(job_runner, "refresh_worker_groups", MagicMock(return_value=False))
     jm = MagicMock()
+    jm.find_live_retry.return_value = None
     job = MagicMock(id="j1", kind=JOB_KIND_INTRO_CREDITS, priority=3, paused=False, config={"libraries": []})
     jm.get_job.return_value = job
     jm.is_cancellation_requested.return_value = False
@@ -768,7 +769,7 @@ class TestRun:
             (
                 {"skipped_file_not_found": 3},
                 [],
-                {"error": "All 3 file(s) weren't found on disk. Check the server's Path mappings tab."},
+                {"error": "All 3 file(s) weren't found on disk. See each file's reason in the Files panel."},
             ),
             (
                 {"skipped_file_not_found": 2, "failed": 1},
@@ -2067,7 +2068,7 @@ class TestLibraryRetry:
         ("source", "expected"),
         [
             ("sonarr", {"warning": None}),  # the retry waits for the files: the chain head stays pending
-            ("manual", {"error": "All 1 file(s) weren't found on disk. Check the server's Path mappings tab."}),
+            ("manual", {"error": "All 1 file(s) weren't found on disk. See each file's reason in the Files panel."}),
         ],
         ids=["retried", "not-retried"],
     )
@@ -2476,6 +2477,97 @@ class TestRetryChain:
         ]
         # complete_job then keeps the row pending ("chain drives lifecycle") and only settles the run.
         assert chain_env.order == [("chain", "scheduled"), ("complete", "j1")]
+
+    def test_no_retry_is_queued_while_the_app_is_stopping_and_the_chain_stays_open(self, env, chain_env):
+        # A stop kills this run's files: the attempt stays for the next start to revive, and the head isn't settled.
+        self._as_retry(env)
+        chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        with patch.object(job_runner, "is_shutting_down", return_value=True):
+            self._run()
+        chain_env.create.assert_not_called()
+        assert [c["outcome"] for c in self._chain_calls(env)] == ["running"]
+
+    def test_a_retry_whose_only_files_failed_is_left_for_revival_while_the_app_stops(self, env, chain_env):
+        # The stop kills FFmpeg, so the file fails with nothing waiting: it is unfinished, not a result.
+        self._as_retry(env)
+        env.tracker.get_result.return_value = {
+            **env.tracker.get_result.return_value,
+            "outcome": {"failed": 1},
+        }
+        with patch.object(job_runner, "is_shutting_down", return_value=True):
+            self._run()
+        env.jm.leave_for_revive.assert_called_once_with("j1")
+        env.jm.complete_job.assert_not_called()
+        chain_env.create.assert_not_called()
+        assert "completed" not in [c["outcome"] for c in self._chain_calls(env)]
+
+    @pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
+    def test_a_job_with_files_waiting_and_no_error_is_left_for_revival_while_the_app_stops(
+        self, env, chain_env, stopping
+    ):
+        # markers_waiting counts as a success, so the job has no error or warning to keep it RUNNING on its own.
+        chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
+        chain_env.rows.append(("/m/b.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        chain_env.rows.append(("/m/c.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        env.job.config = {**env.job.config, "file_paths": ["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"]}
+        items = [_item("/m/a.mkv"), _item("/m/b.mkv"), _item("/m/c.mkv")]
+        with (
+            patch.object(job_runner, "build_items", return_value=(items, [], {})),
+            patch.object(job_runner, "is_shutting_down", return_value=stopping),
+        ):
+            job_runner.run_intro_credits_job("j1")
+
+        if stopping:
+            env.jm.leave_for_revive.assert_called_once_with("j1")
+            env.jm.complete_job.assert_not_called()
+            chain_env.create.assert_not_called()
+            assert "completed" not in [c["outcome"] for c in self._chain_calls(env)]
+        else:
+            env.jm.leave_for_revive.assert_not_called()
+            env.jm.complete_job.assert_called_once()
+            chain_env.create.assert_called_once()
+
+    def test_a_duplicate_retry_returns_only_the_paths_the_existing_one_covers(self, env, chain_env):
+        twin = SimpleNamespace(
+            status="pending",
+            config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 2, "file_paths": ["/m/a.mkv"]},
+        )
+        env.jm.find_live_retry.side_effect = lambda parent, attempt: (
+            twin if (parent, attempt) == ("head-1", 2) else None
+        )
+        env.job.config = {"libraries": [], "source": "sonarr", "parent_job_id": "head-1", "retry_attempt": 1}
+        waiting = {job_runner.NOT_ON_DISK: {"/m/a.mkv", "/m/b.mkv"}}
+
+        listed = job_runner._queue_retry(env.job, env.job.config, waiting, {})
+
+        assert listed == ["/m/a.mkv"]
+        chain_env.create.assert_not_called()
+
+    def test_a_retry_for_another_attempt_is_still_created(self, env, chain_env):
+        twin = SimpleNamespace(
+            status="pending",
+            config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 3, "file_paths": ["/m/a.mkv"]},
+        )
+        env.jm.find_live_retry.side_effect = lambda parent, attempt: (
+            twin if (parent, attempt) == ("head-1", 3) else None
+        )
+        env.job.config = {"libraries": [], "source": "sonarr", "parent_job_id": "head-1", "retry_attempt": 1}
+
+        listed = job_runner._queue_retry(env.job, env.job.config, {job_runner.NOT_ON_DISK: {"/m/a.mkv"}}, {})
+
+        assert listed == ["/m/a.mkv"]
+        assert chain_env.create.call_args.kwargs["retry_attempt"] == 2
+
+    def test_a_second_retry_for_the_same_parent_and_attempt_is_not_created(self, env, chain_env):
+        self._as_retry(env)
+        twin = SimpleNamespace(
+            status="pending",
+            config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 2, "file_paths": ["/m/a.mkv"]},
+        )
+        env.jm.find_live_retry.return_value = twin
+        chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        self._run()
+        chain_env.create.assert_not_called()
 
     def test_a_job_with_nothing_waiting_starts_no_chain(self, env, chain_env):
         chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))

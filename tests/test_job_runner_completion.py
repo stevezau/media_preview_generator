@@ -468,13 +468,13 @@ class TestNotIndexedMessage:
 
 
 class TestNotFoundMessage:
-    """What a job says about files that weren't on disk. Only a job where nothing succeeded blames path mappings."""
+    """What a job says about files that weren't on disk. Only a job where nothing succeeded says the count out of the total."""
 
     @pytest.mark.parametrize(
         ("nothing_succeeded", "retry_scheduled", "expected"),
         [
-            (True, False, "6 of 20 items skipped (file not found locally): check path mapping configuration"),
-            (True, True, "6 of 20 items had stale Plex paths: Plex rescan triggered, retry scheduled"),
+            (True, False, "6 of 20 item(s) weren't found on disk. See each file's reason in the Files panel."),
+            (True, True, "6 of 20 item(s) weren't on disk yet. A retry is scheduled."),
             (False, False, "6 file(s) weren't found on disk"),
             (False, True, "6 file(s) weren't found on disk"),
         ],
@@ -489,7 +489,7 @@ class TestFileProblemClauses:
     """A finished job's summary says each count once. Scan f9ced906 ended "2 failed file(s). 286 file(s) weren't found
     on disk. 2 of 116125 item(s) failed (but 115806 succeeded)": the two failed files twice."""
 
-    PATH_MAPPINGS = "items skipped (file not found locally): check path mapping configuration"
+    PATH_MAPPINGS = "item(s) weren't found on disk. See each file's reason in the Files panel."
     NOTHING_MADE = "item(s) failed; no previews were generated. Check the per-item logs above."
 
     @pytest.mark.parametrize(
@@ -509,7 +509,7 @@ class TestFileProblemClauses:
                 0,
                 {"skipped_file_not_found": 6},
                 True,
-                ["6 of 6 items had stale Plex paths: Plex rescan triggered, retry scheduled"],
+                ["6 of 6 item(s) weren't on disk yet. A retry is scheduled."],
             ),
             (
                 2,

@@ -815,6 +815,7 @@ class TestResumeInterruptedRetryChains:
             unrelated,
             other_chain_child,
         ]
+        mock_get_job_manager.return_value.age_reference_now.return_value = datetime.now(UTC)
 
         _resume_interrupted_retry_chains_on_startup("/tmp/config")
 
@@ -853,6 +854,7 @@ class TestResumeInterruptedRetryChains:
         )()
         mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = [chain]
         mock_get_job_manager.return_value.get_all_jobs.return_value = [chain]
+        mock_get_job_manager.return_value.age_reference_now.return_value = datetime.now(UTC)
 
         _resume_interrupted_retry_chains_on_startup("/tmp/config")
 
