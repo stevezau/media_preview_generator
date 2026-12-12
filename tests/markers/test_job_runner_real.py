@@ -126,6 +126,7 @@ class TestRetryThroughThePipeline:
             monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
             monkeypatch.setattr(job_runner, "build_context", build_context)
             monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+            monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
             return registry, publishers
 
         yield SimpleNamespace(path=str(media), make=make, store=store)
@@ -953,6 +954,7 @@ class TestCreditTextOnTheWorkers:
         )
         monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
 
         def build_context(
             *,
@@ -1403,6 +1405,7 @@ class TestACancelStopsTheFileWheneverItLands:
         # Every decode loop asks the job's freeze check once per poll: a poll held there hasn't looked at the cancel.
         monkeypatch.setattr(job_runner, "job_freeze_check", lambda jm, job_id: frozen)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
         monkeypatch.setattr(pipeline, "log_pickup", log_pickup)
         monkeypatch.setattr(pipeline, "probe_media", probe)
         monkeypatch.setattr(pipeline, "publisher_for", lambda *args, **kwargs: lab.publisher)
@@ -1583,6 +1586,7 @@ class TestStopDuringAFile:
         monkeypatch.setattr(job_runner, "kind_handlers", lambda ctx: handlers)
         monkeypatch.setattr(job_runner, "build_items", lambda cfg, **kw: ([ProcessableItem("/m/a.mkv", "")], [], {}))
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
         job = triggers.create_intro_credits_job(library_name="stopped", priority=3, source="manual")
 
         job_runner.run_intro_credits_job(job.id)

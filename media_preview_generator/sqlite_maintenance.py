@@ -34,7 +34,7 @@ def ensure_incremental_autovacuum(conn: sqlite3.Connection, label: str) -> None:
         conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
         conn.execute("VACUUM")
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        logger.info("{}: auto_vacuum set to INCREMENTAL and compacted", label)
+        logger.debug("{}: auto_vacuum set to INCREMENTAL and compacted", label)
     except Exception as exc:
         logger.warning(
             "Could not enable incremental auto_vacuum on {} ({}); "
