@@ -37,6 +37,7 @@ from ..decide import (
 from ..freeze import Freeze
 from ..job_log import clock
 from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
+from ..probe import CUT_SHORT_MIN_S
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
 from . import cards, credit_words, frames, rule_j
@@ -197,8 +198,6 @@ _GIVES_UP = "credits_text_gives_up"
 # (a download or copy cut short: 105 MB of a 42-minute remux). Kept as the file's detector
 # failure: it isn't read again until it changes (a new download) or a forced re-detect (:func:`_gives_up`).
 CUT_SHORT = "the file ends before its stated length"
-# ... when its video stops at least this long before its stated length; less is the container's own slack.
-CUT_SHORT_MIN_S = 30.0
 # The failure kept for a file others decided when the read that only checks it timed out or stalled, followed by the
 # version it was read at: not asked again until the version changes or the file does (``credits_text_failed_here``).
 CHECK_GAVE_UP = "reading it to check the decided credits ran out of time; read at version "

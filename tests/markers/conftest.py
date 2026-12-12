@@ -48,6 +48,12 @@ def _fresh_gpu_decode_checks(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _fresh_readable_ends(monkeypatch):
+    """Where a file's video can be read to is remembered per file; tests reuse paths."""
+    monkeypatch.setattr(pipeline, "_READABLE_ENDS", {})
+
+
+@pytest.fixture(autouse=True)
 def _readable_video_unknown(monkeypatch):
     """A credits tail that gave no frame isn't measured with a real ffprobe (``frames.readable_video_s`` can't tell),
     since faked decodes give no frames for "nothing found". Tests of files cut short install their own answer, and the

@@ -6457,3 +6457,87 @@ class TestShareQueue:
         assert store.share_rows(store.get_file(media).id) == {}
         self._check(store, media)
         assert set(store.share_rows(store.get_file(media).id)) == {T.INTRO, T.CREDITS}
+
+
+class TestCutShortFile:
+    """A file whose video stops well before its stated length gets no credits marker past that end."""
+
+    READABLE_S = 600.0  # a 22:00 file whose video stops at 10:00
+
+    SOURCES = {
+        "online": (CREDITS_DEFAULTS, None),
+        "chapters": ({"sources": [{"id": "chapters", "enabled": True}], **CREDITS_DEFAULTS}, CHAPTERS_BOTH),
+    }
+
+    def _check(self, store, media, monkeypatch, source, readable_s):
+        raw, chapters = self.SOURCES[source]
+        reg = _registry(media, ServerType.JELLYFIN)
+        jf = ready_publisher("jellyfin_bridge")
+        clients = _clients()
+        if source == "online":
+            clients = _clients(
+                introdb=LookupResult("ok", (Candidate(T.CREDITS, 1_239_000, None, Source.INTRODB),)),
+                skipdb=LookupResult("ok", (Candidate(T.CREDITS, 1_241_000, None, Source.SKIPDB),)),
+            )
+        reads = MagicMock(return_value=readable_s)
+        monkeypatch.setattr(pipeline.frames, "readable_video_s", reads)
+        ctx = _ctx(store, reg, clients=clients, settings_raw=raw)
+        out, _ = _run(ctx, media, {"jellyfin-1": jf}, probe=_probe(chapters or (), duration=DUR))
+        return out, jf, reads
+
+    @pytest.mark.parametrize("source", ["online", "chapters"])
+    def test_cut_short_file_publishes_no_credits_past_end(self, store, media, monkeypatch, source):
+        out, jf, reads = self._check(store, media, monkeypatch, source, self.READABLE_S)
+
+        assert out.outcome_key == FileOutcome.NO_MARKERS.value
+        jf.write.assert_not_called()
+        assert T.CREDITS not in store.get_markers(store.get_file(media).id)
+
+    @pytest.mark.parametrize("source", ["online", "chapters"])
+    def test_a_file_that_reads_to_its_end_publishes_credits(self, store, media, monkeypatch, source):
+        out, jf, _ = self._check(store, media, monkeypatch, source, None)
+
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        jf.write.assert_called_once()
+
+    def test_the_read_gets_the_files_path_and_the_earliest_credits_start(self, store, media, monkeypatch):
+        _, _, reads = self._check(store, media, monkeypatch, "online", self.READABLE_S)
+
+        reads.assert_called()
+        assert reads.call_args.args == (store.get_file(media).canonical_path, "ffprobe")
+        assert reads.call_args.kwargs == {"from_s": 1239.0}
+
+    def test_the_job_log_says_which_marker_was_skipped(self, store, media, monkeypatch):
+        lines: list[str] = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        self._check(store, media, monkeypatch, "online", self.READABLE_S)
+
+        assert any(
+            line.endswith("Credits marker skipped: it starts at 20:39 but the file can only be read to 10:00.")
+            for line in lines
+        )
+
+    def test_a_file_without_a_credits_candidate_is_not_read(self, store, media, monkeypatch):
+        reads = MagicMock(return_value=self.READABLE_S)
+        monkeypatch.setattr(pipeline.frames, "readable_video_s", reads)
+        reg = _registry(media, ServerType.JELLYFIN)
+        _run(_ctx(store, reg, settings_raw=INTRO_ONLY), media, {"jellyfin-1": ready_publisher("jellyfin_bridge")})
+
+        reads.assert_not_called()
+
+
+class TestOverlongStoredDuration:
+    def test_overlong_stored_duration_is_reprobed_once(self, store, media):
+        # An older build stored a subtitle track's 49 days as the file's length; a file at 4 h or more is measured again.
+        reg = _registry(media, ServerType.JELLYFIN)
+        jf = ready_publisher("jellyfin_bridge")
+        raw = {"sources": [{"id": "chapters", "enabled": True}], "detect": {"intro": False, "credits": True}}
+        _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=_probe(duration=4_297_767_936))
+        assert store.get_file(media).duration_ms == 4_297_767_936
+
+        _, probe_mock = _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=_probe(duration=DUR))
+        assert probe_mock.call_count == 1
+        assert store.get_file(media).duration_ms == DUR
+
+        _, probe_mock = _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=_probe(duration=1))
+        assert probe_mock.call_count == 0

@@ -1671,6 +1671,7 @@ def _warn_if_frame_count_disagrees_with_duration(
     image_count: int,
     media_info,
     config: Config,
+    cut_short_callback: Callable[[float], None] | None = None,
 ) -> None:
     """Warn when the thumbnails don't span the movie's actual runtime.
 
@@ -1690,8 +1691,8 @@ def _warn_if_frame_count_disagrees_with_duration(
     was cut short, and the warning says so and suggests re-downloading it.
     Every other mismatch is unexplained and asks to be reported.
 
-    Logs only; a slightly-off count is never worth failing an otherwise good
-    preview over.
+    Logs only (and tells ``cut_short_callback`` where the video ends, for a cut-short file); a slightly-off count
+    is never worth failing an otherwise good preview over.
     """
     duration_s = _video_duration_seconds(media_info)
     if duration_s is None:
@@ -1714,6 +1715,8 @@ def _warn_if_frame_count_disagrees_with_duration(
                 duration_s / 60,
                 video_end_s / 60,
             )
+            if cut_short_callback is not None:
+                cut_short_callback(video_end_s)
             return
         logger.warning(
             "Preview thumbnails for '{}' span {:.0f} min but the video runs {:.0f} min "
@@ -2249,6 +2252,7 @@ def generate_images(
     cancel_check=None,
     pause_check=None,
     slow_path_callback: Callable[[], None] | None = None,
+    cut_short_callback: Callable[[float], None] | None = None,
 ) -> tuple[bool, int, bool, float, str, str | None]:
     """Generate thumbnail images from ``video_file`` using FFmpeg.
 
@@ -2269,6 +2273,8 @@ def generate_images(
         slow_path_callback: Optional callable invoked when this file's snapshot frames are too far apart for the
             interval, so it is fully decoded (decided up front, or after the fast pass produced duplicate thumbnails).
             Not for a file whose layout couldn't be read: the interval isn't why that one is slow.
+        cut_short_callback: Optional callable invoked with the second where the video really ends when the file stops
+            well before the runtime it states (an interrupted download or copy).
 
     Returns:
         Tuple of ``(success, image_count, hw_used, seconds, speed, error_summary)``.
@@ -3136,7 +3142,9 @@ def generate_images(
         image_count = len(glob.glob(os.path.join(glob.escape(output_folder), "*.jpg")))
         # A short set kept from a non-zero exit was already warned about; the drift backstop would call it a bug.
         if rc == 0:
-            _warn_if_frame_count_disagrees_with_duration(video_file, output_folder, image_count, media_info, config)
+            _warn_if_frame_count_disagrees_with_duration(
+                video_file, output_folder, image_count, media_info, config, cut_short_callback
+            )
 
     hw = gpu is not None
     success = image_count > 0

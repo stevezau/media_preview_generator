@@ -16,6 +16,8 @@ from enum import Enum
 from itertools import combinations
 from typing import cast
 
+from loguru import logger
+
 from .models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source, ordered_spans, spans_problem
 from .speed import online_time_scale
 
@@ -419,6 +421,36 @@ def unusable_server_marker(candidate: Candidate, limits: FileLimits) -> str | No
     if resolve_end_ms(candidate, d) - start < MIN_SEGMENT_MS:
         return "segment too short"
     return None
+
+
+def fit_to_readable_end(candidates: Sequence[Candidate], end_ms: int | None) -> list[Candidate]:
+    """The candidates that fit a file whose video can only be read to ``end_ms`` (it was cut short): one starting at or
+    past that is dropped, and one ending past it, or running to the file's end, ends there. Nothing changes when
+    ``end_ms`` is None (the file is read to its stated length, or can't be told).
+
+    Args:
+        candidates: Every candidate for the file.
+        end_ms: Where the file's video ends, or None.
+
+    Returns:
+        The candidates that remain, in their order.
+    """
+    if end_ms is None:
+        return list(candidates)
+    fitted: list[Candidate] = []
+    for candidate in candidates:
+        if candidate.start_ms >= end_ms:
+            logger.debug(
+                "{} candidate of {} dropped: starts past the end of the file (it can be read to {} ms)",
+                candidate.type.value,
+                candidate.source.value,
+                end_ms,
+            )
+            continue
+        if candidate.end_ms is None or candidate.end_ms > end_ms:
+            candidate = replace(candidate, end_ms=end_ms)
+        fitted.append(candidate)
+    return fitted
 
 
 def _earliest_placed_ms(duration_ms: int, window_ms: int) -> int:

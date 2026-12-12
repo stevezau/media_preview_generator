@@ -31,6 +31,10 @@ FFPROBE_REAPER = "ffprobe-reaper"
 NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
 # ffprobes left stuck on their files (after timing out) before no new one is started.
 MAX_STUCK_FFPROBES = 2
+# A video that stops at least this long before its stated length is a file cut short; less is the container's own slack.
+CUT_SHORT_MIN_S = 30.0
+# Where the end read starts before the stated length: enough to reach the last keyframe of any sane GOP.
+_END_READ_BACK_S = 10.0
 _stuck: dict[str, int] = {}
 _stuck_lock = threading.Lock()
 
@@ -198,12 +202,67 @@ def probe_media(path: str, *, ffprobe: str, timeout_s: float = 60.0) -> MediaPro
             continue
         chapters.append(Chapter(start, _ms(raw.get("end_time")), str(tags.get("title") or "")))
     fmt = data.get("format") or {}
+    streams = data.get("streams")
+    container_ms = _ms(fmt.get("duration"))
+    picture_and_sound_ms = _picture_and_sound_ms(streams)
+    duration_ms = _file_ms(picture_and_sound_ms, container_ms)
+    if picture_and_sound_ms is None and container_ms is not None:
+        start_s = _seconds(fmt.get("start_time")) or 0.0
+        duration_ms = (
+            _video_end_under_a_stream_length(path, ffprobe, timeout_s, streams, container_ms, start_s) or duration_ms
+        )
     return MediaProbe(
-        duration_ms=_file_ms(_picture_and_sound_ms(data.get("streams")), _ms(fmt.get("duration"))),
+        duration_ms=duration_ms,
         chapters=tuple(chapters),
         start_time_ms=_ms(fmt.get("start_time")),
         frame_rate=_video_frame_rate(data.get("streams")),
     )
+
+
+def _video_end_under_a_stream_length(
+    path: str, ffprobe: str, timeout_s: float, streams: object, container_ms: int, start_s: float
+) -> int | None:
+    """Where the picture ends when the container's length is a non-picture stream's and the picture's own length is
+    unstated, so the container says nothing of it (a subtitle track left with a wrong length, or one running past the
+    picture, sets the container's). One read of the packets from just before that length, never the whole file.
+
+    Returns:
+        The picture's end in ms when it stops ``CUT_SHORT_MIN_S`` or more before the container's length; None when it
+        doesn't, no stream shares the container's length, or ffprobe has no answer (the container's length stands).
+    """
+    other_ms = _non_picture_ms(streams)
+    if other_ms is None or other_ms < container_ms - 1000:
+        return None
+    try:
+        end_s = last_video_time_s(
+            path, ffprobe=ffprobe, from_s=start_s + container_ms / 1000.0 - _END_READ_BACK_S, timeout_s=timeout_s
+        )
+    except ProbeError as exc:
+        logger.debug("Couldn't read where the video of {} ends: {}", os.path.basename(path), exc)
+        return None
+    if end_s is None or end_s > container_ms / 1000.0 - CUT_SHORT_MIN_S:
+        return None
+    return _ms(end_s)
+
+
+def _non_picture_ms(streams: object) -> int | None:
+    """The longest length a stream other than video (a subtitle or audio track) states; None when none does."""
+    ends_s = []
+    for stream in streams if isinstance(streams, list) else []:
+        if not isinstance(stream, dict) or stream.get("codec_type") == "video":
+            continue
+        tagged = next(
+            (
+                value
+                for key, value in (stream.get("tags") or {}).items()
+                if str(key).upper().split("-")[0] == "DURATION"
+            ),
+            None,
+        )
+        seconds = _seconds(stream.get("duration")) or _clock_s(tagged)
+        if seconds and seconds > 0:
+            ends_s.append(seconds)
+    return _ms(max(ends_s)) if ends_s else None
 
 
 def _rate(value: object) -> float | None:

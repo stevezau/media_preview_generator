@@ -21,6 +21,7 @@ from media_preview_generator.markers.decide import (
     decide,
     earliest_credits_start_ms,
     file_clock_may_matter,
+    fit_to_readable_end,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
     sanity_problem,
@@ -4806,3 +4807,30 @@ class TestAPartialSeasonMatchDoesntSetTheStart:
         ]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.markers[0].start_ms == 63_406  # SkipDB starts only 3.4 s earlier; the server's marker never counts
+
+
+class TestFitToReadableEnd:
+    READABLE = 600_000  # a file stating 22:00 whose video stops at 10:00
+
+    def test_fit_drops_start_past_readable_end(self):
+        past = credits(S.INTRODB, 1_200_000, 1_320_000)
+        at_end = credits(S.CHAPTERS, self.READABLE, None)
+        inside = credits(S.CREDITS_TEXT, 500_000, 590_000)
+
+        assert fit_to_readable_end([past, at_end, inside], self.READABLE) == [inside]
+
+    @pytest.mark.parametrize("end", [None, 1_320_000])
+    def test_fit_clamps_end_past_readable_end(self, end):
+        cut = credits(S.INTRODB, 500_000, end)
+
+        assert fit_to_readable_end([cut], self.READABLE) == [replace(cut, end_ms=self.READABLE)]
+
+    def test_fit_leaves_inside_markers(self):
+        inside = [intro(S.CHAPTERS, 30_000, 90_000), credits(S.CREDITS_TEXT, 500_000, 590_000)]
+
+        assert fit_to_readable_end(inside, self.READABLE) == inside
+
+    def test_fit_changes_nothing_without_a_readable_end(self):
+        cands = [credits(S.INTRODB, 1_200_000, None)]
+
+        assert fit_to_readable_end(cands, None) == cands

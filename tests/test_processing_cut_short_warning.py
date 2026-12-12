@@ -43,12 +43,17 @@ def _media_info(duration_s: float) -> SimpleNamespace:
     return SimpleNamespace(video_tracks=[SimpleNamespace(duration=duration_s * 1000)])
 
 
-def _warn(image_count: int, video_end_s: float | None) -> MagicMock:
+def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None) -> MagicMock:
     with patch(
         "media_preview_generator.processing.generator._probe_video_end_seconds", return_value=video_end_s
     ) as probe:
         _warn_if_frame_count_disagrees_with_duration(
-            VIDEO, "/tmp/frames", image_count, _media_info(STATED_S), SimpleNamespace(plex_bif_frame_interval=INTERVAL)
+            VIDEO,
+            "/tmp/frames",
+            image_count,
+            _media_info(STATED_S),
+            SimpleNamespace(plex_bif_frame_interval=INTERVAL),
+            cut_short_callback=cut_short_callback,
         )
     return probe
 
@@ -103,6 +108,27 @@ def _ffprobe_result(packets: list[str], *, start_time: str = "0.000000", returnc
     proc.stdout = json.dumps({"packets": [{"pts_time": t} for t in packets], "format": {"start_time": start_time}})
     proc.stderr = "[matroska,webm @ 0x1] File ended prematurely"
     return proc
+
+
+class TestCutShortCallback:
+    def test_cut_short_reports_end_to_callback(self):
+        callback = MagicMock()
+        _warn(image_count=106, video_end_s=632.1, cut_short_callback=callback)
+        callback.assert_called_once_with(632.1)
+
+    @pytest.mark.parametrize(
+        ("image_count", "video_end_s"),
+        [
+            (425, None),  # complete file: thumbnails span the runtime, nothing to say
+            (106, STATED_S - 0.04),  # mismatch, but the video runs to its stated end
+            (106, 1800.0),  # mismatch the cut doesn't explain
+            (106, None),  # probe has no answer
+        ],
+    )
+    def test_other_cases_do_not_call_it(self, image_count, video_end_s):
+        callback = MagicMock()
+        _warn(image_count=image_count, video_end_s=video_end_s, cut_short_callback=callback)
+        callback.assert_not_called()
 
 
 class TestProbeVideoEnd:
