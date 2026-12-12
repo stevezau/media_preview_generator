@@ -1751,15 +1751,9 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # to avoid stacking on a retry-of-a-retry.
                         parent_id = job_config.get("parent_job_id") or job_id
                         # One live retry per parent and attempt: a second one would run the same files twice.
-                        for existing in job_manager.get_all_jobs():
-                            existing_cfg = existing.config or {}
-                            if (
-                                existing.status in (JobStatus.PENDING, JobStatus.RUNNING)
-                                and existing_cfg.get("is_retry")
-                                and existing_cfg.get("parent_job_id") == parent_id
-                                and existing_cfg.get("retry_attempt") == attempt
-                            ):
-                                return existing.id
+                        existing = job_manager.find_live_retry(parent_id, attempt)
+                        if existing is not None:
+                            return existing.id
                         basenames = [os.path.basename(p) for p in paths]
                         parent_library = (current_job.library_name or "") if current_job else ""
                         if parent_library.startswith("Retry: "):
@@ -1941,13 +1935,12 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         return rj.id
 
                     spawned_retry_id = None
-                    # A stop kills this run's files, so no retry is queued from it: the job stays RUNNING
-                    # (JobManager.complete_job) and the next start revives it.
-                    if (
-                        retry_paths
-                        and not (result.get("cancelled") or status_value == "cancelled")
-                        and not is_shutting_down()
-                    ):
+                    # A stop kills this run's files, so no retry is queued from it and the job isn't finished:
+                    # it stays RUNNING and the next start revives it, whether or not it has an error to report.
+                    if retry_paths and not (result.get("cancelled") or status_value == "cancelled"):
+                        if is_shutting_down():
+                            job_manager.leave_for_revive(job_id)
+                            return None
                         # Single source of truth for the retry trigger
                         # data. Both the WARNING log line below AND the
                         # spawned child's persisted ``config["retry_reason"]``
@@ -2032,7 +2025,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     if (
                         is_retry
                         and not spawned_retry_id
-                        and not is_shutting_down()
                         and not (result.get("cancelled") or status_value == "cancelled")
                     ):
                         _chain_parent_id = job_config.get("parent_job_id")

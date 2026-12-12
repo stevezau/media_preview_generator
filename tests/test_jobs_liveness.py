@@ -96,3 +96,129 @@ def test_activity_tick_writes_liveness_with_no_running_jobs(tmp_path, monkeypatc
         assert (tmp_path / "last_alive").read_text() == later.isoformat()
     finally:
         manager.close()
+
+
+def test_garbage_liveness_file_does_not_stop_startup(tmp_path, monkeypatch):
+    (tmp_path / "last_alive").write_bytes(b"\xff\xfe\x80")
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    manager = _reopen(tmp_path, monkeypatch, now)
+    try:
+        assert manager.previous_alive_at is None
+        assert manager.age_reference_now() == now
+    finally:
+        manager.close()
+
+
+def test_liveness_write_leaves_no_temp_file_and_uses_a_unique_name(tmp_path, monkeypatch):
+    now = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    manager = _reopen(tmp_path, monkeypatch, now)
+    opened = []
+    real_open = open
+
+    def spy(path, *args, **kwargs):
+        opened.append(str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", spy)
+    try:
+        manager.write_liveness()
+    finally:
+        manager.close()
+    temps = [p for p in opened if p.startswith(str(tmp_path / "last_alive"))]
+    assert temps and all(p != str(tmp_path / "last_alive.tmp") for p in temps)
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith("last_alive")) == ["last_alive"]
+
+
+def test_activity_tick_writes_liveness_outside_the_manager_lock(tmp_path, monkeypatch):
+    manager = _reopen(tmp_path, monkeypatch, datetime(2026, 1, 1, 12, 0, tzinfo=UTC))
+    held = []
+    monkeypatch.setattr(manager, "write_liveness", lambda: held.append(manager._lock._is_owned()))
+    try:
+        manager._activity_tick()
+    finally:
+        manager.close()
+    assert held == [False]
+
+
+def test_stale_liveness_file_does_not_revive_jobs_beyond_max_age(tmp_path, monkeypatch):
+    newest = datetime(2026, 1, 20, 12, 0, tzinfo=UTC)
+    first = jobs.JobManager(str(tmp_path))
+    old, new = first.create_job(), first.create_job()
+    for job, activity in ((old, newest - timedelta(hours=10)), (new, newest)):
+        first.start_job(job.id)
+        job.started_at = (activity - timedelta(hours=5)).isoformat()
+        job.config[jobs.LAST_ACTIVE_AT] = activity.isoformat()
+        first._persist_job(job)
+    first.close()
+    old_id, new_id = old.id, new.id
+    _write_alive(tmp_path, newest - timedelta(days=28))
+    manager = _reopen(tmp_path, monkeypatch, newest + timedelta(days=1))
+    try:
+        assert manager.age_reference_now() == newest
+        assert [j.id for j in manager.requeue_interrupted_jobs(max_age_minutes=60)] == [new_id]
+        assert old_id != new_id
+    finally:
+        manager.close()
+
+
+def test_stale_liveness_file_still_applies_the_chain_age_cap(tmp_path, monkeypatch):
+    newest = datetime(2026, 1, 20, 12, 0, tzinfo=UTC)
+    _stopped_running_job(tmp_path, newest)
+    _write_alive(tmp_path, newest - timedelta(days=28))
+    manager = _reopen(tmp_path, monkeypatch, newest + timedelta(days=3))
+    try:
+        chain_started = newest - timedelta(hours=30)
+        assert manager.age_reference_now() - chain_started > timedelta(hours=24)
+    finally:
+        manager.close()
+
+
+def test_close_cancels_the_activity_timer(tmp_path, monkeypatch):
+    monkeypatch.undo()
+    manager = jobs.JobManager(str(tmp_path))
+    timer = manager._activity_timer
+    assert timer is not None
+    manager.close()
+    assert manager._activity_timer is None
+    assert timer.finished.is_set()
+    assert not timer.is_alive() or timer.finished.is_set()
+
+
+def test_leave_for_revive_keeps_a_running_job_revivable_and_logs_why(tmp_path):
+    manager = jobs.JobManager(str(tmp_path))
+    job = manager.create_job()
+    manager.start_job(job.id)
+    manager.leave_for_revive(job.id)
+    assert manager.get_job(job.id).status is jobs.JobStatus.RUNNING
+    assert any("app is stopping" in line for line in manager.get_logs(job.id))
+    manager.close()
+    restored = jobs.JobManager(str(tmp_path))
+    try:
+        assert [j.id for j in restored.requeue_interrupted_jobs()] == [job.id]
+    finally:
+        restored.close()
+
+
+def test_leave_for_revive_ignores_a_finished_job(tmp_path):
+    manager = jobs.JobManager(str(tmp_path))
+    job = manager.create_job()
+    manager.start_job(job.id)
+    manager.complete_job(job.id)
+    manager.leave_for_revive(job.id)
+    assert manager.get_job(job.id).status is jobs.JobStatus.COMPLETED
+    manager.close()
+
+
+def test_find_live_retry(tmp_path):
+    manager = jobs.JobManager(str(tmp_path))
+    try:
+        retry = manager.create_job(config={"is_retry": True, "parent_job_id": "p1", "retry_attempt": 2})
+        done = manager.create_job(config={"is_retry": True, "parent_job_id": "p1", "retry_attempt": 3})
+        manager.start_job(done.id)
+        manager.complete_job(done.id)
+        assert manager.find_live_retry("p1", 2).id == retry.id
+        assert manager.find_live_retry("p1", 1) is None
+        assert manager.find_live_retry("p1", 3) is None
+        assert manager.find_live_retry("other", 2) is None
+    finally:
+        manager.close()

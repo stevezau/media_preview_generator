@@ -872,6 +872,65 @@ class TestReplacementInNeighbouringFolders:
         # And a file directly in the library folder looks nowhere else, season folders below it included.
         assert _episode_search_folders(str(root), [str(root)]) == [str(root)]
 
+    def test_an_extra_in_another_folder_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / "Show (2020) - S01E05 - Old-sample.mkv")
+        missing = show / "Season 01" / "Show (2020) - S01E05 - Old.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_a_dated_extra_in_another_folder_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Daily"
+        _video(show / "Daily 2024-05-01-sample.mkv")
+        missing = show / "Season 1" / "Daily 2024-05-01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_a_season_folder_that_is_a_symlink_is_not_searched(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _episode_search_folders
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        show.mkdir(parents=True)
+        (show / "Season 01").symlink_to(elsewhere, target_is_directory=True)
+        (show / "Season 02").mkdir()
+
+        assert _episode_search_folders(str(show), [str(root)]) == [str(show), str(show / "Season 02")]
+
+    def test_another_show_s_episode_in_the_series_folder_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        anime = root / "Anime"
+        _video(anime / "B S01E01.mkv")
+        missing = anime / "Season 1" / "A S01E01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_the_same_show_under_another_spelling_of_its_title_is_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show Name"
+        _video(show / "Show.Name.S01E05.1080p.mkv")
+        missing = show / "Season 1" / "Show Name - S01E05 - Old.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) == (
+            "Show.Name.S01E05.1080p.mkv"
+        )
+
     def test_a_different_episode_is_not_a_replacement(self, tmp_path):
         from media_preview_generator.processing.multi_server import _replacement_video
 

@@ -35,7 +35,6 @@ from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
     PAUSED_BY_SCHEDULE,
     JobLogSink,
-    JobStatus,
     WorkerStatus,
     get_job_manager,
     wait_for_job_log,
@@ -315,9 +314,6 @@ def _queue_retry(
     Returns:
         The paths the retry job lists (as sent); empty when none was queued.
     """
-    # A stop kills this run's files: no retry is queued, the attempt stays RUNNING and the next start revives it.
-    if is_shutting_down():
-        return []
     jm = get_job_manager()
     waiting_paths = {path for files in waiting.values() for path in files}
     first = _sent_paths(waiting_paths & set(promised), sender_paths)
@@ -353,15 +349,9 @@ def _queue_retry(
         # A retry's own retry joins the same chain; any other job (an old top-level "Retry:" job included) heads one.
         head_id = cfg.get("parent_job_id") or job.id
         # One live retry per parent and attempt: a second one would run the same files twice.
-        for existing in jm.get_all_jobs():
-            existing_cfg = existing.config or {}
-            if (
-                existing.status in (JobStatus.PENDING, JobStatus.RUNNING)
-                and existing_cfg.get("is_retry")
-                and existing_cfg.get("parent_job_id") == head_id
-                and existing_cfg.get("retry_attempt") == attempt
-            ):
-                return paths
+        existing = jm.find_live_retry(head_id, attempt)
+        if existing is not None:
+            return list((existing.config or {}).get("file_paths") or paths)
         retry = create_intro_credits_job(
             library_name=_later_job_name("Retry: ", job, paths),
             priority=job.priority,
@@ -1781,6 +1771,11 @@ def _run_job(
     # Check servers only waits for files whose old item a server confirmed gone: they get the retry a normal
     # job queues (once from here, the retry job counts on), and only then leave Check servers. Any other
     # file still waiting keeps its item and is listed again by a later run.
+    # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
+    # head open, and the next start revives it and settles them.
+    if waiting and is_shutting_down():
+        jm.leave_for_revive(job_id)
+        return
     retried = _queue_retry(job, cfg, waiting, sender_paths, ctx.busy_promised()) if waiting else []
     _mark_retried_items_gone(ctx.store, gone_items, retried, sender_paths)
     finish_job(
@@ -1791,8 +1786,7 @@ def _run_job(
         ctx,
         retried=bool(retried),
     )
-    # While stopping, the head stays open: the attempt is revived at the next start and settles it then.
-    if chain_head and not retried and not is_shutting_down():
+    if chain_head and not retried:
         _end_chain(jm, cfg, waiting)
     if replaced and checks_replaced_later:
         _queue_verify(job, cfg, replaced, sender_paths)

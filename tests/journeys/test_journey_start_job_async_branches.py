@@ -2578,6 +2578,57 @@ def test_no_retry_spawned_while_shutting_down(app, no_retry_wait):
         assert _retries_of(manager, job.id) == []
 
 
+def _pending_registration_processing(path):
+    from media_preview_generator.jobs.orchestrator import fold_publisher_rows_into_aggregate
+    from media_preview_generator.processing.generator import ProcessingResult, _notify_file_result
+    from media_preview_generator.web.jobs import get_job_manager
+
+    def processing(config, selected_gpus, **kwargs):
+        row = {
+            "server_id": "plex-1",
+            "server_name": "Plex Main",
+            "server_type": "plex",
+            "status": "published_pending_registration",
+        }
+        _notify_file_result(path, ProcessingResult.GENERATED, "", "Checking", servers=[row])
+        aggregate = {}
+        fold_publisher_rows_into_aggregate(aggregate, [row])
+        get_job_manager().set_publishers(kwargs["job_id"], list(aggregate.values()))
+        return {"outcome": {"generated": 1}, "webhook_resolution": _all_resolved(1, {path: path})}
+
+    return processing
+
+
+@pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
+def test_a_job_waiting_only_on_registration_stays_revivable_while_the_app_stops(app, no_retry_wait, stopping):
+    from media_preview_generator.web.jobs import JobStatus, get_job_manager
+    from media_preview_generator.web.routes.job_runner import _start_job_async
+
+    path = "/data/movies/Waiting movie.mkv"
+    with (
+        app.app_context(),
+        patch(
+            "media_preview_generator.jobs.orchestrator.run_processing",
+            side_effect=_pending_registration_processing(path),
+        ),
+        patch("media_preview_generator.web.routes.job_runner.is_shutting_down", return_value=stopping),
+    ):
+        manager = get_job_manager()
+        job = manager.create_job(library_name="Waiting movie", config={"source": "manual"})
+        _start_job_async(
+            job.id,
+            config_overrides={"webhook_paths": [path], "server_id": "plex-1", "webhook_retry_count": 1},
+        )
+        retries = _retries_of(manager, job.id)
+        status = manager.get_job(job.id).status
+
+    if stopping:
+        assert (status, retries) == (JobStatus.RUNNING, [])
+        assert any("app is stopping" in line for line in manager.get_logs(job.id))
+    else:
+        assert len(retries) == 1
+
+
 def test_spawn_retry_is_idempotent_per_parent_and_attempt(app, no_retry_wait):
     from media_preview_generator.web.jobs import JobStatus, get_job_manager
     from media_preview_generator.web.routes.job_runner import _start_job_async

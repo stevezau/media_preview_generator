@@ -448,13 +448,15 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     return None
                 if chain_head:
                     _recount_chain(jm, chain_head, cfg, job_id, completion_ledger=completion_ledger)
+                # A stop kills this run's files: no retry is queued and nothing is finished. The attempt stays
+                # RUNNING and the next start revives it and settles the chain.
+                if to_retry and is_shutting_down():
+                    jm.leave_for_revive(job_id)
+                    return None
                 retried = bool(to_retry) and _queue_retry(
                     job, cfg, to_retry, sender_paths, retry_previous, spec=spec, waits=retry_waits
                 )
-                stopping = bool(to_retry) and not retried and is_shutting_down()
-                gave_up_after = (
-                    (int(cfg.get("retry_attempt") or 0) or None) if to_retry and not retried and not stopping else None
-                )
+                gave_up_after = (int(cfg.get("retry_attempt") or 0) or None) if to_retry and not retried else None
                 missing_not_queued = 0 if retry_missing else outcome.get(FILE_NOT_FOUND, 0)
                 _finish(
                     jm,
@@ -466,19 +468,17 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     spec=spec,
                     gave_up_after=gave_up_after,
                 )
-                # While stopping, the head stays open: the attempt is revived at the next start and settles it then.
-                if chain_head and not stopping:
-                    if not retried:
-                        _finish_chain(
-                            jm,
-                            chain_head,
-                            cfg,
-                            warnings,
-                            attempt_id=job_id,
-                            completion_ledger=completion_ledger,
-                            spec=spec,
-                            gave_up_after=gave_up_after,
-                        )
+                if chain_head and not retried:
+                    _finish_chain(
+                        jm,
+                        chain_head,
+                        cfg,
+                        warnings,
+                        attempt_id=job_id,
+                        completion_ledger=completion_ledger,
+                        spec=spec,
+                        gave_up_after=gave_up_after,
+                    )
             finally:
                 clear_failures()
     except JobParked:
@@ -878,23 +878,16 @@ def _queue_retry(
     try:
         count, delay_setting = retry_policy(get_settings_manager())
         attempt = int(cfg.get("retry_attempt") or 0) + 1
-        # A stop kills this run's files: no retry is queued, the attempt stays RUNNING and the next start revives it.
-        if not paths or attempt > count or is_shutting_down():
+        if not paths or attempt > count:
             return []
         paths = sorted({sender_paths.get(path, path) for path in paths})
         delay = scaled_backoff_delay(attempt, delay_setting)
         head_id = cfg.get("parent_job_id") or job.id
         jm = get_job_manager()
         # One live retry per parent and attempt: a second one would run the same files twice.
-        for existing in jm.get_all_jobs():
-            existing_cfg = existing.config or {}
-            if (
-                existing.status in (JobStatus.PENDING, JobStatus.RUNNING)
-                and existing_cfg.get("is_retry")
-                and existing_cfg.get("parent_job_id") == head_id
-                and existing_cfg.get("retry_attempt") == attempt
-            ):
-                return paths
+        existing = jm.find_live_retry(head_id, attempt)
+        if existing is not None:
+            return list((existing.config or {}).get("file_paths") or paths)
         baseline = chain.snapshot(jm.get_job(head_id), previous) if previous is not None else None
         redo_options: dict[str, Any] = {}
         if cfg.get("redo_older"):

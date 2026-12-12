@@ -21,6 +21,7 @@ from media_preview_generator.web.jobs import Job, JobStatus
 def run(monkeypatch, tmp_path):
     """run_loudness_job with its collaborators faked; returns what they saw."""
     jm = MagicMock()
+    jm.find_live_retry.return_value = None
     jm.config_dir = str(tmp_path)
     jm.get_job.return_value = SimpleNamespace(
         id="j1",
@@ -821,3 +822,27 @@ def test_a_failed_file_is_named_in_the_job_log(run, loguru_caplog):
 
     failed_lines = [r.getMessage() for r in loguru_caplog.records if "Loudness of" in r.getMessage()]
     assert failed_lines == [f"Loudness of {job.display_name('/m/a.mkv')} failed: "]
+
+
+@pytest.mark.parametrize("attempt", [0, 3], ids=["retry-left", "retries-spent"])
+@pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
+def test_a_success_with_a_server_still_waiting_is_left_for_revival_while_the_app_stops(
+    run, monkeypatch, stopping, attempt
+):
+    # The file's own outcome is a success, so the job has no error or warning to keep it RUNNING on its own.
+    ended = []
+    monkeypatch.setattr(audio_runner, "is_shutting_down", lambda: stopping)
+    monkeypatch.setattr(audio_runner, "_finish_chain", lambda *a, **kw: ended.append(kw.get("gave_up_after", "end")))
+    run["jm"].get_job.return_value.config.update(parent_job_id="head-1", is_retry=True, retry_attempt=attempt)
+    run["outcomes"] = {"/m/a.mkv": job.WRITTEN}
+    run["publisher_rows"] = {"/m/a.mkv": [{"server_id": "plex-2", "status": job.WAITING, "message": "later"}]}
+
+    job.run_loudness_job("j1")
+
+    if stopping:
+        run["jm"].leave_for_revive.assert_called_once_with("j1")
+        run["jm"].complete_job.assert_not_called()
+        assert run["retries"] == [] and ended == []
+    else:
+        run["jm"].leave_for_revive.assert_not_called()
+        assert len(run["retries"]) == (1 if attempt == 0 else 0)

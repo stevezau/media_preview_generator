@@ -148,13 +148,12 @@ def test_one_retry_is_singular_and_no_retries_add_nothing():
     assert none == "1 file(s) aren't on disk. Check the Files panel."
 
 
-def _queue_one_retry(monkeypatch, tmp_path, created, *, shutting_down=False):
+def _queue_one_retry(monkeypatch, tmp_path, created):
     manager = JobManager(config_dir=str(tmp_path))
     parent = manager.create_job(kind="loudness")
     monkeypatch.setattr(audio_runner, "get_job_manager", lambda: manager)
     monkeypatch.setattr(audio_runner, "retry_policy", lambda _sm: (3, 10))
     monkeypatch.setattr(audio_runner, "_chain_state", lambda *a, **k: None)
-    monkeypatch.setattr(audio_runner, "is_shutting_down", lambda: shutting_down)
 
     def create(**kw):
         child = manager.create_job(
@@ -167,14 +166,32 @@ def _queue_one_retry(monkeypatch, tmp_path, created, *, shutting_down=False):
     return parent, dataclasses.replace(job.LOUDNESS_KIND, create=create)
 
 
-def test_no_retry_queued_while_shutting_down(monkeypatch, tmp_path):
+def test_duplicate_retry_returns_only_the_paths_the_existing_one_covers(monkeypatch, tmp_path):
     created = []
-    parent, spec = _queue_one_retry(monkeypatch, tmp_path, created, shutting_down=True)
+    parent, spec = _queue_one_retry(monkeypatch, tmp_path, created)
+    manager = audio_runner.get_job_manager()
+    manager.create_job(
+        kind="loudness",
+        config={"is_retry": True, "parent_job_id": parent.id, "retry_attempt": 1, "file_paths": ["/m/a.mkv"]},
+    )
+
+    queued = audio_runner._queue_retry(parent, {"source": "manual"}, ["/m/a.mkv", "/m/b.mkv"], {}, spec=spec)
+
+    assert queued == ["/m/a.mkv"]
+    assert created == []
+
+
+def test_retry_for_another_attempt_is_still_created(monkeypatch, tmp_path):
+    created = []
+    parent, spec = _queue_one_retry(monkeypatch, tmp_path, created)
+    audio_runner.get_job_manager().create_job(
+        kind="loudness", config={"is_retry": True, "parent_job_id": parent.id, "retry_attempt": 2}
+    )
 
     queued = audio_runner._queue_retry(parent, {"source": "manual"}, ["/m/a.mkv"], {}, spec=spec)
 
-    assert queued == []
-    assert created == []
+    assert queued == ["/m/a.mkv"]
+    assert len(created) == 1
 
 
 def test_queue_retry_twice_for_one_attempt_makes_one_child(monkeypatch, tmp_path):

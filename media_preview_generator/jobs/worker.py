@@ -822,10 +822,10 @@ class Worker:
                     elif is_shutting_down():
                         # The stop killed FFmpeg: the GPU didn't fail. Nothing is blamed or handed on; the file is
                         # redone when the job is revived at the next start.
-                        ctx_logger.info("{} stopped on {}: the app is stopping", self.display_name, display_name)
+                        stopped_reason = self._note_stopped(ctx_logger, display_name)
                         self.outcome_counts["failed"] += 1
                         self.failed += 1
-                        _persist(ProcessingResult.FAILED, "the app is stopping")
+                        _persist(ProcessingResult.FAILED, stopped_reason)
                     elif not self._hand_off_to_another_gpu(e, reason, display_name):
                         self.fallback_active = True
                         self.decoding_on_cpu = True
@@ -938,6 +938,15 @@ class Worker:
         """This worker's GPU as people know it ("Quadro M1200"), with its node's name in front on a node."""
         label = friendly_device_label({"name": self.gpu_name or ""}, self.gpu_device, self.gpu)
         return f"{self.node_name} {label}" if self.node_id is not None else label
+
+    def _note_stopped(self, log, display_name: str) -> str:
+        """Log that a stop cut this file short and return the reason to record for it.
+
+        The stop killed FFmpeg, so the GPU didn't fail: nothing is blamed or handed on, and the file is redone when
+        the job is revived at the next start.
+        """
+        log.info("{}: {} wasn't finished because the app is stopping", self.display_name, display_name)
+        return "the app is stopping"
 
     def _hand_off_to_another_gpu(self, exc: CodecNotSupportedError, reason: str, display_name: str) -> bool:
         """Give the file back for a worker on another GPU, when this GPU couldn't run it and another runs its kind.
@@ -1127,8 +1136,7 @@ class Worker:
                 cancelled = bool(self.cancel_check and self.cancel_check())
                 reason = redact_secrets(str(exc)) or "GPU processing failed"
                 if self.worker_type == "GPU" and not cancelled and is_shutting_down():
-                    logger.info("{} stopped on {}: the app is stopping", self.display_name, display_name)
-                    outcome = ItemOutcome("failed", "the app is stopping")
+                    outcome = ItemOutcome("failed", self._note_stopped(logger, display_name))
                 elif (
                     self.worker_type == "GPU"
                     and not cancelled

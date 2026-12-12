@@ -1153,11 +1153,26 @@ def _episode_search_folders(folder: str, library_roots: Collection[str]) -> list
         return folders
     try:
         with os.scandir(folder) as entries:
-            seasons = [entry.path for entry in entries if _SEASON_FOLDER_RE.match(entry.name) and entry.is_dir()]
+            seasons = [
+                entry.path
+                for entry in entries
+                if _SEASON_FOLDER_RE.match(entry.name) and entry.is_dir(follow_symlinks=False)
+            ]
     except OSError:
         return folders
     folders.extend(sorted(seasons)[:_MAX_SEASON_SUBFOLDERS])
     return folders
+
+
+_EPISODE_TOKEN_RE = re.compile(r"(?<![a-z0-9])s\d{1,4}e\d{1,4}(?![0-9])", re.IGNORECASE)
+
+
+def _show_title_key(file_name: str) -> str:
+    """The letters and digits of the title before the SxxEyy token, case folded (``""`` when there is none)."""
+    stem = os.path.splitext(file_name)[0]
+    token = _EPISODE_TOKEN_RE.search(stem)
+    head = stem[: token.start()] if token else ""
+    return re.sub(r"[\W_]+", "", _name_key(head))
 
 
 def _scan_videos(folder: str, missing_key: str) -> list[os.DirEntry] | None:
@@ -1208,8 +1223,17 @@ def _replacement_video(canonical_path: str, *, movie_library: bool, library_root
     air_date = None if ids.is_episode else _air_date(name)
     if not ids.is_episode and air_date is None:
         return None
+    show_key = _show_title_key(name)
     for search_folder in _episode_search_folders(folder, library_roots):
-        found = videos if search_folder == folder else _scan_videos(search_folder, missing_key)
+        if search_folder == folder:
+            found = videos
+        else:
+            # A neighbouring folder may hold other shows' files and extras: only the same show's episodes count.
+            found = [
+                entry
+                for entry in _scan_videos(search_folder, missing_key) or []
+                if not is_extra(entry.path) and (not ids.is_episode or _show_title_key(entry.name) == show_key)
+            ]
         if not found:
             continue
         if ids.is_episode:

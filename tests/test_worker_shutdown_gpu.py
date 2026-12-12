@@ -31,6 +31,13 @@ def _assert_nothing_blamed(worker: Worker, calls: list, tracker: MagicMock) -> N
     assert worker.last_task_handed_off is None
 
 
+def _stop_messages() -> tuple[list[str], int]:
+    from loguru import logger
+
+    messages: list[str] = []
+    return messages, logger.add(lambda m: messages.append(m.record["message"]), level="INFO")
+
+
 def test_shutdown_does_not_blame_or_hand_off_the_gpu():
     calls = []
 
@@ -40,6 +47,7 @@ def test_shutdown_does_not_blame_or_hand_off_the_gpu():
 
     worker = _gpu_worker()
     tracker = MagicMock()
+    messages, sink = _stop_messages()
     with (
         patch("media_preview_generator.jobs.worker.is_shutting_down", return_value=True),
         patch("media_preview_generator.jobs.worker._notify_file_result"),
@@ -48,7 +56,11 @@ def test_shutdown_does_not_blame_or_hand_off_the_gpu():
     ):
         worker.assign_task(_pi("k", title="Film"), MagicMock(cpu_threads=0), MagicMock())
         worker.current_thread.join(timeout=5)
+    from loguru import logger
+
+    logger.remove(sink)
     _assert_nothing_blamed(worker, calls, tracker)
+    assert f"{worker.display_name}: /data/k.mkv wasn't finished because the app is stopping" in messages
 
 
 def test_shutdown_does_not_blame_or_hand_off_the_gpu_for_other_kinds():
@@ -60,6 +72,7 @@ def test_shutdown_does_not_blame_or_hand_off_the_gpu_for_other_kinds():
 
     worker = _gpu_worker()
     tracker = MagicMock()
+    messages, sink = _stop_messages()
     with (
         patch("media_preview_generator.jobs.worker.is_shutting_down", return_value=True),
         patch("media_preview_generator.jobs.worker._notify_file_result"),
@@ -74,4 +87,8 @@ def test_shutdown_does_not_blame_or_hand_off_the_gpu_for_other_kinds():
             outcome_keys=("markers_published",),
         )
         worker.current_thread.join(timeout=5)
+    from loguru import logger
+
+    logger.remove(sink)
     _assert_nothing_blamed(worker, calls, tracker)
+    assert any(m.endswith("wasn't finished because the app is stopping") for m in messages)
