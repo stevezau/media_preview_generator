@@ -1680,11 +1680,12 @@ class TestSanity:
             (intro(S.SKIPDB, 0, SHORT_DUR - 2_000), False, SHORT_DUR, "runs to end of file"),
             (intro(S.SKIPDB, 0, SHORT_DUR - 2_001), False, SHORT_DUR, None),
             (Candidate(T.RECAP, 0, SHORT_DUR, S.THEINTRODB), False, SHORT_DUR, "runs to end of file"),  # explicit end
-            # -- an online intro in the first 2 s shorter than 10 s is a logo (The Fixers: Netflix's "N", 0-7 s) --
+            # -- an online intro in the first 2 s shorter than 20 s is a logo (The Fixers: Netflix's "N", 0-7 s) --
             (intro(S.INTRODB, 0, 7_000), False, DUR, "logo at the start of the file"),
             (intro(S.THEINTRODB, 0, 7_000), False, DUR, "logo at the start of the file"),
-            (intro(S.INTRODB, 1_999, 11_998), False, DUR, "logo at the start of the file"),  # 9_999 long
-            (intro(S.INTRODB, 1_999, 11_999), False, DUR, None),  # exactly 10 s long
+            (intro(S.INTRODB, 0, 15_000), False, DUR, "logo at the start of the file"),  # FX's rating card and logo
+            (intro(S.INTRODB, 1_999, 21_998), False, DUR, "logo at the start of the file"),  # 19_999 long
+            (intro(S.INTRODB, 1_999, 21_999), False, DUR, None),  # exactly 20 s long
             (intro(S.INTRODB, 2_000, 9_000), False, DUR, None),  # starts at 2 s
             (intro(S.SKIPDB, 0, 7_000), False, DUR, None),  # SkipDB matches this file's duration
             (intro(S.CHAPTERS, 0, 7_000), False, DUR, None),  # the file's own chapters
@@ -1741,7 +1742,7 @@ class TestSanity:
 class TestOnlineLogoAtTheFileStart:
     """The Fixers (Netflix): IntroDB gives 0-7 s, the "N" logo, for all 10 episodes, and season audio finds the theme
     (E01 263.0-284.8 s, E07 205.0-227.2 s). Prod left every episode in Needs review ("sources disagree"), proposing
-    the logo. An IntroDB or TheIntroDB intro starting in the first 2 s and shorter than 10 s is now dropped as a logo,
+    the logo. An IntroDB or TheIntroDB intro starting in the first 2 s and shorter than 20 s is now dropped as a logo,
     the rule season audio applies to itself (``audio.season.FILE_START_S``), so season audio decides alone."""
 
     @pytest.mark.parametrize(
@@ -1779,21 +1780,21 @@ class TestOnlineLogoAtTheFileStart:
         d = decide([intro(S.INTRODB, 0, 7_000)], ctx(publish_when="medium", duration=2_694_464), {})[T.INTRO]
         assert (d.status, next(iter(d.markers), None), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, None)
 
-    def test_a_10_s_online_intro_at_the_start_still_counts(self):
+    def test_a_20_s_online_intro_at_the_start_still_counts(self):
         # Kept, it disagrees with season audio, which the reason says; an intro disagreement writes nothing.
-        cands = [intro(S.INTRODB, 0, 10_000), Candidate(T.INTRO, 263_036, 284_831, S.SEASON_AUDIO, 1.0, "9/9")]
+        cands = [intro(S.INTRODB, 0, 20_000), Candidate(T.INTRO, 263_036, 284_831, S.SEASON_AUDIO, 1.0, "9/9")]
         d = decide(cands, ctx(publish_when="medium", duration=2_694_464), {})[T.INTRO]
         assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
-        assert d.proposed == Marker(T.INTRO, 0, 10_000, ("introdb",))
+        assert d.proposed == Marker(T.INTRO, 0, 20_000, ("introdb",))
         assert d.reason == "sources disagree: introdb/theintrodb, season_audio"
 
     def test_a_marker_composed_from_a_kept_online_intro_is_not_judged_as_a_logo(self):
-        # IntroDB's 10 s (kept), ranked first, gives the end; Plex's later start makes the marker 8.5 s long.
+        # IntroDB's 20 s (kept), ranked first, gives the end; Plex's later start makes the marker 18.5 s long.
         order = ("introdb", *(o for o in ORDER if o != "introdb"))
-        cands = [intro(S.INTRODB, 0, 10_000), intro(S.SERVER_MARKERS, 1_500, 10_000, "plex")]
+        cands = [intro(S.INTRODB, 0, 20_000), intro(S.SERVER_MARKERS, 1_500, 20_000, "plex")]
         d = decide(cands, ctx(publish_when="medium", order=order), {})[T.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: introdb, server_markers")
-        assert next(iter(d.markers), None) == Marker(T.INTRO, 1_500, 10_000, ("introdb", "server_markers"))
+        assert next(iter(d.markers), None) == Marker(T.INTRO, 1_500, 20_000, ("introdb", "server_markers"))
 
     def test_the_limits_are_season_audios_own(self):
         assert decide_module.ONLINE_LOGO_BEFORE_MS == round(season.FILE_START_S * 1000)
@@ -2093,7 +2094,7 @@ def _ref_timed_on_any_release(c):
 
 def _ref_is_sane(c, x):
     if c.type is T.INTRO and _ref_timed_on_any_release(c) and c.start_ms < 2_000:
-        if _ref_end(c, x.duration_ms) - c.start_ms < 10_000:
+        if _ref_end(c, x.duration_ms) - c.start_ms < 20_000:
             return False
     return _ref_times_sane(c, x)
 
@@ -2708,13 +2709,15 @@ def _random_file(rng):
             named[id(c)] = replace(c, copied_from=rng.choice(("", "introdb", "skipdb", "aniskip")))
     cands = [named.get(id(c), c) for c in cands]
     # A tenth of the files have their intros moved into the first seconds of the file, where an online one shorter than
-    # 10 s is a logo and is left out; drawn last for the same reason.
+    # 20 s is a logo and is left out; drawn last for the same reason.
     if rng.random() < 0.1:
         moved = {}
         for c in cands:
             if c.type is T.INTRO and id(c) not in moved:
                 start = rng.choice((0, 1_999, 2_000))
-                moved[id(c)] = replace(c, start_ms=start, end_ms=start + rng.choice((7_000, 9_999, 10_000, 12_000)))
+                moved[id(c)] = replace(
+                    c, start_ms=start, end_ms=start + rng.choice((7_000, 15_000, 19_999, 20_000, 22_000))
+                )
         cands = [moved.get(id(c), c) for c in cands]
     cands, x, locked = _draws_for_the_newer_rules(
         *_draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor)

@@ -25,7 +25,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 6
+DECIDE_RULES_VERSION = 7
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -140,13 +140,14 @@ _START_SEGMENTS = (MarkerType.INTRO, MarkerType.RECAP)
 # duration, so its times are this file's.
 _TIMED_ON_ANY_RELEASE = frozenset({Source.INTRODB, Source.THEINTRODB})
 _TIMED_ON_ANY_RELEASE_COPY = "introdb"
-# An IntroDB or TheIntroDB intro (or an importer plugin's copy of one) starting in the first 2 s and shorter than 10 s
+# An IntroDB or TheIntroDB intro (or an importer plugin's copy of one) starting in the first 2 s and shorter than 20 s
 # is a logo at the start of the file, not the show's intro (one show: IntroDB gives Netflix's "N", 0-7 s, for all
 # 10 episodes, where season audio finds the theme at 263.0-284.8 s on E01). Season audio passes over the same
 # stretches of its own (``audio.season``'s ``FILE_START_S`` and ``MIN_FILE_START_LENGTH_S``, which a test keeps equal
-# to these); none of 43 verified online intros is one.
+# to these); none of 43 verified online intros was shorter than 10 s there, and the 3 IntroDB and TheIntroDB intros of
+# 10-20 s there on the labelled sets were all wrong.
 ONLINE_LOGO_BEFORE_MS = 2_000
-MIN_ONLINE_INTRO_AT_START_MS = 10_000
+MIN_ONLINE_INTRO_AT_START_MS = 20_000
 # Credits or a preview of IntroDB, TheIntroDB or an importer plugin's copy of them run to the end of the release their
 # users timed, which can run a few seconds past this file's end (one show: IntroDB 2.8-4.8 s past on 20 episodes;
 # two of those episodes start within 1 s of credit text). Up to this far past the end such an answer is clamped like any other; further,
@@ -299,13 +300,16 @@ def sanity_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
     """
     problem = _times_problem(candidate, ctx)
     if problem is None and _is_online_logo(candidate, ctx.duration_ms):
-        return "online intro shorter than 10 s from the file's first 2 s: a logo at the start of the file"
+        return (
+            f"online intro shorter than {MIN_ONLINE_INTRO_AT_START_MS // 1000} s from the file's first 2 s:"
+            " a logo at the start of the file"
+        )
     return problem
 
 
 def _is_online_logo(candidate: Candidate, duration_ms: int) -> bool:
     """An intro of IntroDB, TheIntroDB or an importer plugin's copy of them (:func:`timed_on_any_release`) starting in
-    the first 2 s and shorter than 10 s (``ONLINE_LOGO_BEFORE_MS``)."""
+    the first 2 s and shorter than 20 s (``ONLINE_LOGO_BEFORE_MS``, ``MIN_ONLINE_INTRO_AT_START_MS``)."""
     if candidate.type is not MarkerType.INTRO or not timed_on_any_release(candidate):
         return False
     length = resolve_end_ms(candidate, duration_ms) - candidate.start_ms
