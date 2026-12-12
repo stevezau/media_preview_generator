@@ -2477,6 +2477,26 @@ class TestRetryChain:
         # complete_job then keeps the row pending ("chain drives lifecycle") and only settles the run.
         assert chain_env.order == [("chain", "scheduled"), ("complete", "j1")]
 
+    def test_no_retry_is_queued_while_the_app_is_stopping_and_the_chain_stays_open(self, env, chain_env):
+        # A stop kills this run's files: the attempt stays for the next start to revive, and the head isn't settled.
+        self._as_retry(env)
+        chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        with patch.object(job_runner, "is_shutting_down", return_value=True):
+            self._run()
+        chain_env.create.assert_not_called()
+        assert [c["outcome"] for c in self._chain_calls(env)] == ["running"]
+
+    def test_a_second_retry_for_the_same_parent_and_attempt_is_not_created(self, env, chain_env):
+        self._as_retry(env)
+        twin = SimpleNamespace(
+            status=job_runner.JobStatus.PENDING,
+            config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 2},
+        )
+        env.jm.get_all_jobs.return_value = [twin]
+        chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        self._run()
+        chain_env.create.assert_not_called()
+
     def test_a_job_with_nothing_waiting_starts_no_chain(self, env, chain_env):
         chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
         self._run()

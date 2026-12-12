@@ -818,6 +818,104 @@ def _spanning_registry(disks: list[Path], *, folder: str = "TV Shows", kind: str
     return ServerRegistry.from_settings([cfg])
 
 
+class TestReplacementInNeighbouringFolders:
+    """An import can land in the series folder instead of the season folder, or the reverse: one level is searched.
+
+    Only reads: the search never goes above a library folder (the next folders there hold other shows).
+    """
+
+    _run = staticmethod(TestSourceGoneFromDisk._run)
+    _assert_retries = staticmethod(TestSourceGoneFromDisk._assert_retries)
+
+    @staticmethod
+    def _tv_root(tmp_path: Path) -> Path:
+        return TestSourceGoneFromDisk._tv_root(tmp_path)
+
+    def test_replacement_in_a_season_subfolder_when_the_missing_file_was_in_the_series_root(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / "Season 01" / "Show (2020) - S01E05 - New.mkv")
+
+        found = _replacement_video(
+            str(show / "Show (2020) - S01E05 - Old.mkv"), movie_library=False, library_roots=[str(root)]
+        )
+
+        assert found == "Show (2020) - S01E05 - New.mkv"
+
+    def test_replacement_in_the_series_root_when_the_missing_file_was_in_a_season_folder(
+        self, mock_config_for_processing, tmp_path
+    ):
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / "Season 01" / "Show (2020) - S01E01 - Other.mkv")
+        _video(show / "Show (2020) - S01E05 - New.mkv")
+        missing = show / "Season 01" / "Show (2020) - S01E05 - Old.mkv"
+
+        result = self._run(missing, _emby_registry(root), mock_config_for_processing)
+
+        assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
+        assert result.message == "Skipped: replaced by a newer file (Show (2020) - S01E05 - New.mkv)"
+
+    def test_never_searches_above_a_library_folder(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _episode_search_folders, _replacement_video
+
+        root = self._tv_root(tmp_path)
+        # The season folder sits directly in the library folder: its parent is the library folder itself.
+        _video(root / "Season 01" / "Show - S01E01 - Other.mkv")
+        _video(root / "Show - S01E05 - Stranger.mkv")
+        missing = root / "Season 01" / "Show - S01E05 - Old.mkv"
+
+        assert _episode_search_folders(str(missing.parent), [str(root)]) == [str(missing.parent)]
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+        # And a file directly in the library folder looks nowhere else, season folders below it included.
+        assert _episode_search_folders(str(root), [str(root)]) == [str(root)]
+
+    def test_a_different_episode_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / "Season 01" / "Show (2020) - S01E06 - Next.mkv")
+        _video(show / "Show (2020) - S02E05 - Wrong Season.mkv")
+
+        assert (
+            _replacement_video(
+                str(show / "Show (2020) - S01E05 - Old.mkv"), movie_library=False, library_roots=[str(root)]
+            )
+            is None
+        )
+
+    def test_a_file_directly_in_a_library_folder_never_reads_as_replaced(self, mock_config_for_processing, tmp_path):
+        # A stale mount can show the library folder with only a leftover: nothing seen there proves a deletion.
+        root = self._tv_root(tmp_path)
+        _video(root / "Season 01" / "Show - S01E05 - New.mkv")
+        missing = root / "Show - S01E05 - Old.mkv"
+
+        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
+
+    def test_an_unmounted_library_folder_never_reads_as_replaced(self, mock_config_for_processing, tmp_path):
+        root = tmp_path / "not-mounted"
+        missing = root / "Show (2020)" / "Show (2020) - S01E05 - Old.mkv"
+
+        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
+
+    def test_at_most_fifty_season_subfolders_are_searched(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _MAX_SEASON_SUBFOLDERS, _episode_search_folders
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        for number in range(1, _MAX_SEASON_SUBFOLDERS + 11):
+            (show / f"Season {number:03d}").mkdir(parents=True)
+
+        folders = _episode_search_folders(str(show), [str(root)])
+
+        assert _MAX_SEASON_SUBFOLDERS == 50
+        assert folders[0] == str(show)
+        assert len(folders) == 1 + 50
+
+
 class TestSourceReplacedOnAnotherDisk:
     """A library spread over several disks: the file that replaced a missing one can land on another of them.
 
