@@ -141,6 +141,12 @@ KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 # Matroska demuxer and QuickTime files report as MPEG-4.
 KEYFRAME_PROBE_ANCHORED_FORMATS = frozenset({"Matroska", "WebM", "MPEG-4", "AVI"})
 KEYFRAME_PROBE_ANCHORED_WINDOW_FACTOR = 1.5
+#
+# Halved windows sample less of the file, so a sparse stretch is a little more
+# likely to slip through; that costs one keyframe pass, because the duplicate
+# check then reruns the file with a full decode.  Files with no seek index
+# (Matroska without Cues, fragmented MP4, AVI without idx1) were measured and
+# get the same verdict as indexed ones.
 
 # Sampling requires the *jumps between* windows to be clearly longer than a
 # window, so _max_gap_within_windows can tell a boundary from a keyframe gap.
