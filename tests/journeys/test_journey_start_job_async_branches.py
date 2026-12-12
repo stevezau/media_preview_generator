@@ -550,6 +550,56 @@ class TestStartJobAsyncRetryBranch:
             f"(retry_paths logic must not drop them); got {retry_run['webhook_paths']!r}"
         )
 
+    def test_a_retry_already_queued_for_the_attempt_is_not_queued_again(self, app, tmp_path):
+        from media_preview_generator.web.jobs import get_job_manager
+        from media_preview_generator.web.routes.job_runner import _start_job_async
+
+        run_calls: list[str] = []
+
+        def fake_run_processing(config, selected_gpus, **kwargs):
+            run_calls.append(kwargs.get("job_id"))
+            get_job_manager().record_file_result(
+                kwargs.get("job_id"), "/data/tv/Show/S01E01.mkv", "skipped_file_not_found", "file gone", "[GPU 0]"
+            )
+            return {
+                "outcome": {"skipped_file_not_found": 1, "generated": 0, "failed": 0},
+                "webhook_resolution": {
+                    "unresolved_paths": [],
+                    "skipped_paths": [],
+                    "resolved_count": 1,
+                    "total_paths": 1,
+                    "path_hints": [],
+                },
+            }
+
+        with (
+            app.app_context(),
+            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
+            patch("media_preview_generator.plex_client.trigger_plex_partial_scan", return_value=[]),
+        ):
+            jm = get_job_manager()
+            job = jm.create_job(library_name="The Show", config={"source": "sonarr"})
+            twin = jm.create_job(
+                library_name="Retry: The Show",
+                config={"is_retry": True, "parent_job_id": job.id, "retry_attempt": 1},
+            )
+            _start_job_async(
+                job.id,
+                config_overrides={
+                    "webhook_paths": ["/data/tv/Show/S01E01.mkv"],
+                    "webhook_retry_count": 3,
+                    "webhook_retry_delay": 30,
+                },
+            )
+
+        retries = [
+            j
+            for j in jm.get_all_jobs()
+            if (j.config or {}).get("is_retry") is True and (j.config or {}).get("parent_job_id") == job.id
+        ]
+        assert [j.id for j in retries] == [twin.id]
+        assert run_calls == [job.id]
+
     def test_file_missing_when_the_worker_reaches_it_spawns_a_retry(self, app, tmp_path):
         """The file was there for the checking stage and gone when a processing worker ran it. The worker must record
         ``skipped_file_not_found`` (not ``failed``) so job_runner retries it like any other not-found file.

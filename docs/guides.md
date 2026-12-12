@@ -1476,6 +1476,8 @@ is a film whose credit text a GPU worker read:
   corrected a chapter or an online answer, for example "moved to the first credit card by credit text".
 - Credit text logs "the file ends before its stated length (27:10 of 44:02 readable)" for a cut-short file, and "read on the
   CPU after the GPU read nothing" when the CPU read the ending instead.
+- The result of a published preview for a cut-short file says where the file ends. Markers past that point are left out or
+  shortened: on Plex by Plex's own length, elsewhere when the credits reader recorded the cut.
 - Each server gets one line starting with its name: `[Plex] Added …`, `Replaced …`, `Already up to date`, `Kept Plex's own
   credits`, `Failed (…)`, `Waiting (…)` or `Not in Plex's library yet (…)` (the job tries it again).
 - A file that failed has its lines as warnings, with the reason.
@@ -1622,7 +1624,7 @@ to four Vulkan setups to force NVIDIA. Log lines about DRI symlinks or Vulkan pr
 | Job **Completed with warnings** (amber): "N file(s) weren't found on disk" | Some files weren't on disk and the rest were fine, so the path mappings work. Usually files were deleted or renamed since the server last scanned. | The Files panel lists them as **Not Found**. If the files should exist, check the disk is mounted. |
 | `GPU permission denied` | The container user can't access the GPU device files. | Set `PUID` and `PGID` to a user with GPU access. On Unraid use `PUID=99` and `PGID=100`. |
 | `Plex config folder does not exist` or unwritable | The mount is wrong, or the Plex config folder path on the **Servers** page doesn't match it. | Confirm the mounted `/plex` path contains `Cache`, `Media` and `Metadata` (`ls -la "/path/to/Library/Application Support/Plex Media Server"`). Setup Health shows this per Plex server. |
-| `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. |
+| `Connection failed` on a server card | Wrong URL, unreachable host, or wrong token. | Use the server's IP address (not `localhost` in Docker), check the server is running, and test the URL and token with curl. The job log reports a Plex outage once, then stays quiet until it logs "Plex is reachable again". |
 | Job waits for workers | No compatible enabled group, outside group hours, unavailable GPU, or compatible workers busy. | Read the waiting reason. In **Settings → Workers**, check job permissions, hours and hardware. Loudness needs a CPU device. Busy workers finish their current files, and outside-hours jobs start at the next opening. |
 | Job shows **Waiting to start** | Three other jobs are loading and listing their files. | It starts as soon as one of them has listed its files. A High-priority job goes first. Also check whether Pause or a job pause is holding it. |
 | Job shows **Waiting for a free worker** | Every worker that handles this job type is busy, or the job is paused. | It starts when one frees up. Add workers or turn on a worker group for this job type under **Settings → Workers**, or **Resume** the job. |

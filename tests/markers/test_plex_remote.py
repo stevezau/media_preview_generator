@@ -146,12 +146,21 @@ class TestCodec:
 
     def test_the_files_limits_travel_with_a_write(self):
         # The agent runs "Keep Plex's": a kept Plex marker must fit the same limits the app checks.
-        request = WriteRequest(7, [PART], [INTRO], [], 2_498_304, [], (1,), frozenset(), True, FileLimits(2_498_304))
+        request = WriteRequest(
+            7, [PART], [INTRO], [], 2_498_304, [], (1,), frozenset(), True, FileLimits(2_498_304, 1_500_000_000)
+        )
 
         body = plex_remote.write_request_to_json(request)
 
-        assert body["limits"] == {"duration_ms": 2_498_304}
+        assert body["limits"] == {"duration_ms": 2_498_304, "size": 1_500_000_000}
         assert plex_remote.write_request_from_json(body) == request
+
+    def test_limits_from_an_older_app_have_no_size(self):
+        assert plex_remote._limits_from_json({"duration_ms": 5}) == FileLimits(5, None)
+
+    def test_a_parts_measured_length_and_size_round_trip(self):
+        part = PART._replace(duration_ms=1_129_000, size=1_500_000_000)
+        assert plex_remote.part_from_json(plex_remote.part_to_json(part)) == part
 
     def test_a_write_from_an_app_without_limits_checks_nothing(self):
         body = plex_remote.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))

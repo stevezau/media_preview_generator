@@ -6,10 +6,12 @@ import copy
 import dataclasses
 import os
 import sqlite3
+import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
@@ -17,8 +19,13 @@ import pytest
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.markers import decide, pipeline
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
-from media_preview_generator.markers.credits.detector import CUT_SHORT
-from media_preview_generator.markers.decide import DECIDE_RULES, DECIDE_RULES_VERSION, DecisionStatus
+from media_preview_generator.markers.credits.detector import CUT_SHORT, cut_short_reason
+from media_preview_generator.markers.decide import (
+    DECIDE_RULES,
+    DECIDE_RULES_VERSION,
+    DecisionStatus,
+    FittedCandidates,
+)
 from media_preview_generator.markers.job_log import RunNotes
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.outcomes import (
@@ -6457,3 +6464,239 @@ class TestShareQueue:
         assert store.share_rows(store.get_file(media).id) == {}
         self._check(store, media)
         assert set(store.share_rows(store.get_file(media).id)) == {T.INTRO, T.CREDITS}
+
+
+class TestCutShortFile:
+    """A file whose video stops well before its stated length gets no credits marker past that end.
+
+    The end comes from the reason the credit text detector kept for the file; nothing is read from the file here.
+    """
+
+    READABLE_S = 600.0  # a 22:01 file whose video stops at 10:00
+
+    SOURCES = {
+        "online": (CREDITS_DEFAULTS, None),
+        "chapters": ({"sources": [{"id": "chapters", "enabled": True}], **CREDITS_DEFAULTS}, CHAPTERS_BOTH),
+    }
+
+    @staticmethod
+    def _keep_reason(store, media, readable_s):
+        st = os.stat(media)
+        rec = store.upsert_file(
+            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
+        )
+        if readable_s is not None:
+            store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short_reason(readable_s, DUR))
+
+    def _check(self, store, media, monkeypatch, source, readable_s, credits_start=1_239_000):
+        raw, chapters = self.SOURCES[source]
+        reg = _registry(media, ServerType.JELLYFIN)
+        jf = ready_publisher("jellyfin_bridge")
+        clients = _clients()
+        if source == "online":
+            clients = _clients(
+                introdb=LookupResult("ok", (Candidate(T.CREDITS, credits_start, None, Source.INTRODB),)),
+                skipdb=LookupResult("ok", (Candidate(T.CREDITS, credits_start + 2000, None, Source.SKIPDB),)),
+            )
+        self._keep_reason(store, media, readable_s)
+        ctx = _ctx(store, reg, clients=clients, settings_raw=raw)
+        out, _ = _run(ctx, media, {"jellyfin-1": jf}, probe=_probe(chapters or (), duration=DUR))
+        return out, jf
+
+    @pytest.mark.parametrize("source", ["online", "chapters"])
+    def test_cut_short_file_publishes_no_credits_past_end(self, store, media, monkeypatch, source):
+        out, jf = self._check(store, media, monkeypatch, source, self.READABLE_S)
+
+        assert out.outcome_key == FileOutcome.NO_MARKERS.value
+        jf.write.assert_not_called()
+        assert T.CREDITS not in store.get_markers(store.get_file(media).id)
+
+    @pytest.mark.parametrize("source", ["online", "chapters"])
+    def test_a_file_that_reads_to_its_end_publishes_credits(self, store, media, monkeypatch, source):
+        out, jf = self._check(store, media, monkeypatch, source, None)
+
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        jf.write.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("readable_s", "outcome"),
+        [(READABLE_S, FileOutcome.NO_MARKERS), (None, FileOutcome.PUBLISHED)],
+        ids=["cut short", "whole"],
+    )
+    def test_the_file_is_never_read_for_its_end(self, store, media, monkeypatch, readable_s, outcome):
+        """The end comes from the stored reason: the decision finishes without starting a process to read the file."""
+        started = MagicMock()
+        monkeypatch.setattr(subprocess, "run", started)
+        monkeypatch.setattr(subprocess, "Popen", started)
+
+        out, _ = self._check(store, media, monkeypatch, "online", readable_s)
+
+        assert out.outcome_key == outcome.value
+        started.assert_not_called()
+
+    def test_a_marker_running_past_the_end_is_shortened_to_it(self, store, media, monkeypatch):
+        lines: list[str] = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(f"{level} {text}"))
+
+        out, jf = self._check(store, media, monkeypatch, "online", 1280.0)
+
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        assert store.get_markers(store.get_file(media).id)[T.CREDITS][0].end_ms == 1_280_000
+        shortened = [line for line in lines if "Credits marker shortened" in line]
+        assert len(shortened) == 1
+        assert shortened[0].startswith("WARNING ")
+        assert shortened[0].endswith("Credits marker shortened to 21:20: the file can only be read that far.")
+        assert not any("skipped" in line for line in lines)
+
+    def test_the_job_log_says_which_marker_was_skipped_once(self, store, media, monkeypatch):
+        lines: list[str] = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(f"{level} {text}"))
+        self._check(store, media, monkeypatch, "online", self.READABLE_S)
+
+        skipped = [line for line in lines if "Credits marker skipped" in line]
+        assert len(skipped) == 1
+        assert skipped[0].startswith("WARNING ")
+        assert skipped[0].endswith("Credits marker skipped: it starts at 20:39 but the file can only be read to 10:00.")
+
+    def test_a_whole_file_logs_nothing_about_its_end(self, store, media, monkeypatch):
+        lines: list[str] = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        out, _ = self._check(store, media, monkeypatch, "online", None)
+
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        assert not any("can only be read" in line for line in lines)
+
+
+class TestLogFitted:
+    """What the job log says of a cut-short file's candidates, by what happened to them."""
+
+    END = 600_000
+
+    @staticmethod
+    def _log(monkeypatch, fitted, ctx_memo=None):
+        lines: list[tuple[str, str]] = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append((level, text)))
+        rec = SimpleNamespace(canonical_path="/m/Show/S01E01.mkv")
+        ctx = SimpleNamespace(run_memo=lambda path: {} if ctx_memo is None else ctx_memo)
+        pipeline._log_fitted(rec, fitted, TestLogFitted.END, ctx)
+        return lines
+
+    def test_a_dropped_preview_marker_is_no_warning(self, monkeypatch):
+        preview = Candidate(T.PREVIEW, 1_200_000, None, Source.CHAPTERS)
+
+        lines = self._log(monkeypatch, FittedCandidates([], [preview], []))
+
+        assert lines == []
+
+    def test_a_trimmed_preview_marker_is_no_warning(self, monkeypatch):
+        preview = Candidate(T.PREVIEW, 500_000, None, Source.CHAPTERS)
+
+        assert self._log(monkeypatch, FittedCandidates([], [], [preview])) == []
+
+    def test_a_dropped_and_a_trimmed_credits_marker_log_both(self, monkeypatch):
+        dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
+        trimmed = Candidate(T.CREDITS, 500_000, None, Source.SKIPDB)
+
+        lines = self._log(monkeypatch, FittedCandidates([], [dropped], [trimmed]))
+
+        assert [level for level, _ in lines] == ["WARNING", "WARNING"]
+        assert "Credits marker skipped" in lines[0][1]
+        assert "Credits marker shortened to 10:00" in lines[1][1]
+
+    def test_the_same_warning_is_logged_once_a_run(self, monkeypatch):
+        dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
+        memo: dict = {}
+
+        first = self._log(monkeypatch, FittedCandidates([], [dropped], []), memo)
+        second = self._log(monkeypatch, FittedCandidates([], [dropped], []), memo)
+
+        assert len(first) == 1
+        assert second == []
+
+    def test_nothing_changed_logs_nothing(self, monkeypatch):
+        assert self._log(monkeypatch, FittedCandidates([Candidate(T.INTRO, 1, 2, Source.CHAPTERS)], [], [])) == []
+
+
+class TestLongStoredDuration:
+    """A stored length over 4 h is measured again once per file as it is, whatever the answer."""
+
+    RAW = {"sources": [{"id": "chapters", "enabled": True}], "detect": {"intro": False, "credits": True}}
+
+    def _runs(self, store, media):
+        reg = _registry(media, ServerType.JELLYFIN)
+        jf = ready_publisher("jellyfin_bridge")
+
+        def run(**kwargs):
+            return _run(_ctx(store, reg, settings_raw=self.RAW), media, {"jellyfin-1": jf}, **kwargs)
+
+        return run
+
+    def test_overlong_stored_duration_is_reprobed_once(self, store, media):
+        # An older build stored a subtitle track's 49 days as the file's length.
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        assert store.get_file(media).duration_ms == 4_297_767_936
+
+        _, probe_mock = run(probe=_probe(duration=DUR))
+        assert probe_mock.call_count == 1
+        assert store.get_file(media).duration_ms == DUR
+
+        _, probe_mock = run(probe=_probe(duration=1))
+        assert probe_mock.call_count == 0
+
+    def test_a_length_that_is_still_long_is_not_measured_a_third_time(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+
+        _, again = run(probe=_probe(duration=4_297_767_936))
+        _, third = run(probe=_probe(duration=4_297_767_936))
+
+        assert (again.call_count, third.call_count) == (1, 0)
+
+    def test_a_stop_before_the_length_is_stored_leaves_it_to_be_measured_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        stop = threading.Event()
+
+        def probe_then_stop(*_args, **_kwargs):
+            stop.set()
+            return _probe(duration=DUR)
+
+        out, _ = run(probe_effect=probe_then_stop, cancel_check=stop.is_set)
+        assert out.outcome_key == FileOutcome.FAILED.value
+        assert not store.duration_remeasured(store.get_file(media).id)
+        assert store.get_file(media).duration_ms == 4_297_767_936
+
+        _, again = run(probe=_probe(duration=DUR))
+        assert again.call_count == 1
+        assert store.get_file(media).duration_ms == DUR
+
+    def test_a_failed_remeasure_keeps_the_stored_length_and_is_not_asked_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+
+        out, probe_mock = run(probe_effect=ProbeError("ffprobe timed out"))
+        assert probe_mock.call_count == 1
+        assert out.outcome_key != FileOutcome.FAILED.value
+        assert store.get_file(media).duration_ms == 4_297_767_936
+
+        _, probe_mock = run(probe_effect=ProbeError("ffprobe timed out"))
+        assert probe_mock.call_count == 0
+
+    def test_a_new_file_that_cannot_be_probed_still_fails(self, store, media):
+        run = self._runs(store, media)
+
+        out, _ = run(probe_effect=ProbeError("ffprobe timed out"))
+
+        assert out.outcome_key == FileOutcome.FAILED.value
+
+    def test_a_file_recorded_as_cut_short_is_measured_again_once(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        rec = store.get_file(media)
+        store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short_reason(600.0, DUR))
+
+        _, first = run(probe=_probe(duration=DUR))
+        _, second = run(probe=_probe(duration=DUR))
+
+        assert (first.call_count, second.call_count) == (1, 0)

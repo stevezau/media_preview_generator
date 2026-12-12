@@ -14,7 +14,9 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from itertools import combinations
-from typing import cast
+from typing import NamedTuple, cast
+
+from loguru import logger
 
 from .models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source, ordered_spans, spans_problem
 from .speed import online_time_scale
@@ -381,9 +383,11 @@ class FileLimits:
 
     Attributes:
         duration_ms: The file's duration; 0 or less when unknown.
+        size: The file's size in bytes now; None when unknown (an app older than this field), or 0.
     """
 
     duration_ms: int
+    size: int | None = None
 
 
 def unusable_server_marker(candidate: Candidate, limits: FileLimits) -> str | None:
@@ -419,6 +423,74 @@ def unusable_server_marker(candidate: Candidate, limits: FileLimits) -> str | No
     if resolve_end_ms(candidate, d) - start < MIN_SEGMENT_MS:
         return "segment too short"
     return None
+
+
+def _fit_span(start_ms: int, end_ms: int | None, limit_ms: int) -> tuple[bool, int | None]:
+    """The one rule for a span against where its file ends: one starting at or past ``limit_ms`` is dropped, and one
+    ending past it, or running to the file's end, ends there.
+
+    Returns:
+        Whether the span stays, and the end it has then.
+    """
+    if start_ms >= limit_ms:
+        return False, end_ms
+    if end_ms is None or end_ms > limit_ms:
+        return True, limit_ms
+    return True, end_ms
+
+
+class FittedCandidates(NamedTuple):
+    """What :func:`fit_to_readable_end` made of the candidates: those that remain, those dropped, and the originals of
+    those that remain with an earlier end."""
+
+    candidates: list[Candidate]
+    dropped: list[Candidate]
+    trimmed: list[Candidate]
+
+
+def fit_to_readable_end(candidates: Sequence[Candidate], end_ms: int | None) -> FittedCandidates:
+    """The candidates that fit a file whose video can only be read to ``end_ms`` (it was cut short). Nothing changes
+    when ``end_ms`` is None (the file is read to its stated length, or can't be told).
+
+    Args:
+        candidates: Every candidate for the file.
+        end_ms: Where the file's video ends, or None.
+
+    Returns:
+        The candidates that remain in their order, those dropped and the originals of those trimmed.
+    """
+    if end_ms is None:
+        return FittedCandidates(list(candidates), [], [])
+    fitted = FittedCandidates([], [], [])
+    for candidate in candidates:
+        kept, end = _fit_span(candidate.start_ms, candidate.end_ms, end_ms)
+        if not kept:
+            logger.debug(
+                "{} candidate of {} dropped: starts past the end of the file (it can be read to {} ms)",
+                candidate.type.value,
+                candidate.source.value,
+                end_ms,
+            )
+            fitted.dropped.append(candidate)
+            continue
+        if end != candidate.end_ms:
+            fitted.trimmed.append(candidate)
+            candidate = replace(candidate, end_ms=end)
+        fitted.candidates.append(candidate)
+    return fitted
+
+
+def fit_markers_to_end(markers: Sequence[Marker], end_ms: int | None) -> list[Marker]:
+    """The decided markers a server can show for a file it can only play to ``end_ms``, by the rule of
+    :func:`fit_to_readable_end`; all of them when ``end_ms`` is None."""
+    if end_ms is None:
+        return list(markers)
+    fitted = []
+    for marker in markers:
+        kept, end = _fit_span(marker.start_ms, marker.end_ms, end_ms)
+        if kept:
+            fitted.append(replace(marker, end_ms=cast(int, end)))
+    return fitted
 
 
 def _earliest_placed_ms(duration_ms: int, window_ms: int) -> int:
@@ -854,7 +926,7 @@ def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: 
     source of another group (rule 3): the file's own frames and an independent answer outvote the chapter (one season's
     run of episodes: a streaming release's "Credits" chapters 40-70 s late, credit text and SkipDB within 2 s of the
     frame-checked start). A server's own marker counts: Plex and Emby markers are never read back from an item this app
-    published to, so it is the server's own reading of the frames (sflix 2026-12-06: 195 files left without credits,
+    published to, so it is the server's own reading of the frames (production server, 2026-12-06: 195 files left without credits,
     the chapter starting on the closing scene in 4 of 5 frame-checked). The start is credit text's; the rest is
     composed as rule 4 composes.
 

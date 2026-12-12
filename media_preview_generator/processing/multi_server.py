@@ -51,6 +51,7 @@ from ..library_health.models import Feature
 from ..logging_config import per_file_logger
 from ..markers.external_ids import ids_from_path, is_extra
 from ..markers.fs import gone_from_disk
+from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
 from ..nodes import executor, remote_ops
 from ..output import BifBundle, EmbyBifAdapter, JellyfinTrickplayAdapter, PlexBundleAdapter
@@ -169,6 +170,8 @@ class MultiServerResult:
     # The thumbnail interval (seconds) when this file's snapshot frames were too far apart for the fast path and it was
     # fully decoded (slower); None when it took the fast path or no frames were extracted.
     slow_path_interval: int | None = None
+    # Seconds into the file where its video really ends, when it stops well before the runtime it states; None otherwise.
+    cut_short_s: float | None = None
 
     @property
     def published_count(self) -> int:
@@ -1168,10 +1171,13 @@ _EPISODE_TOKEN_RE = re.compile(r"(?<![a-z0-9])s\d{1,4}e\d{1,4}(?![0-9])", re.IGN
 
 
 def _show_title_key(file_name: str) -> str:
-    """The letters and digits of the title before the SxxEyy token, case folded (``""`` when there is none)."""
+    """The letters and digits of the title before the SxxEyy token or, in a dated name, the air date, case folded.
+
+    ``""`` when the name has neither.
+    """
     stem = os.path.splitext(file_name)[0]
-    token = _EPISODE_TOKEN_RE.search(stem)
-    head = stem[: token.start()] if token else ""
+    marker = _EPISODE_TOKEN_RE.search(stem) or _AIR_DATE_RE.search(stem)
+    head = stem[: marker.start()] if marker else ""
     return re.sub(r"[\W_]+", "", _name_key(head))
 
 
@@ -1232,7 +1238,7 @@ def _replacement_video(canonical_path: str, *, movie_library: bool, library_root
             found = [
                 entry
                 for entry in _scan_videos(search_folder, missing_key) or []
-                if not is_extra(entry.path) and (not ids.is_episode or _show_title_key(entry.name) == show_key)
+                if not is_extra(entry.path) and _show_title_key(entry.name) == show_key
             ]
         if not found:
             continue
@@ -1347,6 +1353,14 @@ def _source_missing_result(
         status=MultiServerStatus.SKIPPED_FILE_NOT_FOUND,
         message=f"Source file not found: {canonical_path}",
     )
+
+
+def with_cut_short_note(message: str, status: MultiServerStatus, cut_short_s: float | None) -> str:
+    """Add where a cut-short file ends to a published result's message; any other result is returned as it is."""
+    if cut_short_s is None or status is not MultiServerStatus.PUBLISHED:
+        return message
+    note = f"The file looks cut short at {clock(int(cut_short_s * 1000))}; the preview covers only that part."
+    return f"{message}. {note}" if message else note
 
 
 def _summarise_results(results: list[PublisherResult], status: MultiServerStatus) -> str:
@@ -2359,6 +2373,7 @@ def _process_canonical_path_previews(
                 )
 
         took_slow_path = False
+        cut_short_s: float | None = None
         if not cache_hit:
             # Generate into the cache slot (if cache enabled) or an ad-hoc tmp.
             if use_frame_cache:
@@ -2392,6 +2407,12 @@ def _process_canonical_path_previews(
                 nonlocal took_slow_path
                 took_slow_path = True
 
+            def _note_cut_short(video_end_s: float) -> None:
+                nonlocal cut_short_s
+                cut_short_s = video_end_s
+
+            # A node's run doesn't report where the file ends.
+            local_only = {} if executor.current_placement() else {"cut_short_callback": _note_cut_short}
             try:
                 gen_result = extract(
                     canonical_path,
@@ -2404,6 +2425,7 @@ def _process_canonical_path_previews(
                     cancel_check=cancel_check,
                     pause_check=pause_check,
                     slow_path_callback=_note_slow_path,
+                    **local_only,
                 )
             except CodecNotSupportedError as exc:
                 if not os.path.isfile(canonical_path):
@@ -2694,8 +2716,9 @@ def _process_canonical_path_previews(
             status=status,
             publishers=results,
             frame_count=frame_count,
-            message=_summarise_results(results, status),
+            message=with_cut_short_note(_summarise_results(results, status), status, cut_short_s),
             slow_path_interval=int(config.plex_bif_frame_interval) if took_slow_path else None,
+            cut_short_s=cut_short_s,
         )
     finally:
         # Only clean up tmp dirs that are *not* in the cache. Cache
@@ -3020,11 +3043,14 @@ def process_canonical_path(
             publisher.message = "Preview ready; chapter thumbnails ready"
     if changed:
         result.status = MultiServerStatus.PUBLISHED
+    rewritten = None
     if incomplete:
-        result.message = "Previews ready; chapter work incomplete"
+        rewritten = "Previews ready; chapter work incomplete"
     elif changed and scrubbers_existed:
         # Counted as generated, so say the scrubber previews were reused rather than regenerated (#436).
-        result.message = "Chapter thumbnails updated; previews already existed"
+        rewritten = "Chapter thumbnails updated; previews already existed"
     elif changed:
-        result.message = "Enabled preview outputs ready"
+        rewritten = "Enabled preview outputs ready"
+    if rewritten is not None:
+        result.message = with_cut_short_note(rewritten, result.status, result.cut_short_s)
     return result

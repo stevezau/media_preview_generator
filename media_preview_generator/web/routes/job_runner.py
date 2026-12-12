@@ -1750,10 +1750,6 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # title can be recovered. Strips any existing "Retry: "
                         # to avoid stacking on a retry-of-a-retry.
                         parent_id = job_config.get("parent_job_id") or job_id
-                        # One live retry per parent and attempt: a second one would run the same files twice.
-                        existing = job_manager.find_live_retry(parent_id, attempt)
-                        if existing is not None:
-                            return existing.id
                         basenames = [os.path.basename(p) for p in paths]
                         parent_library = (current_job.library_name or "") if current_job else ""
                         if parent_library.startswith("Retry: "):
@@ -1815,14 +1811,18 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # A retry of a results versions redo belongs to it: the chain's last job marks it done.
                         if job_config.get(REDO_MARKER):
                             retry_child_config[REDO_MARKER] = job_config[REDO_MARKER]
-                        rj = job_manager.create_job(
-                            library_name=retry_library_name,
-                            config=retry_child_config,
-                            priority=parent_priority,
-                            server_id=parent_server_id,
-                            server_name=parent_server_name,
-                            server_type=parent_server_type,
-                        )
+                        # One live retry per parent and attempt: a second one would run the same files twice.
+                        with job_manager.retry_slot(parent_id, attempt) as existing:
+                            if existing is not None:
+                                return existing.id
+                            rj = job_manager.create_job(
+                                library_name=retry_library_name,
+                                config=retry_child_config,
+                                priority=parent_priority,
+                                server_id=parent_server_id,
+                                server_name=parent_server_name,
+                                server_type=parent_server_type,
+                            )
                         selected_libs = settings.get("selected_libraries", []) or []
                         if not isinstance(selected_libs, list):
                             selected_libs = []

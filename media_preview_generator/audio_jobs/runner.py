@@ -604,6 +604,7 @@ def create_kind_job(
     sort_by: str | None = None,
     redo_older: bool = False,
     results_versions_redo: str | None = None,
+    start: bool = True,
 ):
     """Create and start a job of the kind.
 
@@ -633,6 +634,8 @@ def create_kind_job(
             (``LoudnessContext.redo_older``).
         results_versions_redo: For a retry of a results versions redo: the feature key the job redoes, so the end of
             the chain marks it redone.
+        start: False leaves the job pending for the caller to start (``spec.start``), so a caller holding the job
+            manager's lock never takes the job gate's lock.
 
     Returns:
         The created job.
@@ -674,7 +677,8 @@ def create_kind_job(
         kind=spec.kind,
         parent_schedule_id=parent_schedule_id,
     )
-    spec.start(job.id)
+    if start:
+        spec.start(job.id)
     logger.info("Created {} job {} ({}, source={})", spec.noun, job.id[:8], library_name, source)
     return job
 
@@ -885,30 +889,33 @@ def _queue_retry(
         delay = scaled_backoff_delay(attempt, delay_setting)
         head_id = cfg.get("parent_job_id") or job.id
         jm = get_job_manager()
-        # One live retry per parent and attempt: a second one would run the same files twice.
-        existing = jm.find_live_retry(head_id, attempt)
-        if existing is not None:
-            return list((existing.config or {}).get("file_paths") or paths)
         baseline = chain.snapshot(jm.get_job(head_id), previous) if previous is not None else None
         redo_options: dict[str, Any] = {}
         if cfg.get("redo_older"):
             redo_options["redo_older"] = True
         if cfg.get(results_registry.REDO_MARKER):
             redo_options["results_versions_redo"] = cfg[results_registry.REDO_MARKER]
-        retry = spec.create(
-            library_name=f"Retry: {spec.label}: {len(paths)} file(s)",
-            priority=job.priority,
-            source=str(cfg.get("source") or "retry"),
-            file_paths=paths,
-            server_id=cfg.get("server_id"),
-            retry_attempt=attempt,
-            retry_delay_s=delay,
-            parent_job_id=head_id,
-            max_retries=count,
-            retry_baseline=baseline,
-            retry_reason=_retry_reason(paths, waits) if waits is not None else None,
-            **redo_options,
-        )
+        # One live retry per parent and attempt: a second one would run the same files twice.
+        with jm.retry_slot(head_id, attempt) as existing:
+            if existing is not None:
+                return list((existing.config or {}).get("file_paths") or paths)
+            retry = spec.create(
+                library_name=f"Retry: {spec.label}: {len(paths)} file(s)",
+                priority=job.priority,
+                source=str(cfg.get("source") or "retry"),
+                file_paths=paths,
+                server_id=cfg.get("server_id"),
+                retry_attempt=attempt,
+                retry_delay_s=delay,
+                parent_job_id=head_id,
+                max_retries=count,
+                retry_baseline=baseline,
+                retry_reason=_retry_reason(paths, waits) if waits is not None else None,
+                start=False,
+                **redo_options,
+            )
+        # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
+        spec.start(retry.id)
         _chain_state(
             get_job_manager(),
             head_id,

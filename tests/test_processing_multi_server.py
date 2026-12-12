@@ -42,6 +42,9 @@ from media_preview_generator.servers import (
     ServerType,
 )
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.helpers.multi_server import populate_frames as _populate_frames
+from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
+from tests.helpers.multi_server import server_config as _server_config
 
 
 @pytest.fixture(autouse=True)
@@ -53,74 +56,6 @@ def _reset_frame_cache_singleton():
     reset_frame_cache()
     yield
     reset_frame_cache()
-
-
-def _populate_frames(directory: str | Path, count: int, *, real_images: bool = True) -> None:
-    """Create ``count`` JPGs under ``directory``.
-
-    When ``real_images`` is True (default) we write valid Pillow-encoded
-    JPGs — the Jellyfin trickplay adapter passes them through Pillow,
-    so its tests need decodable inputs. When False we write minimal
-    JPEG-magic byte sequences which is enough for the BIF packer that
-    only reads file lengths.
-    """
-    Path(directory).mkdir(parents=True, exist_ok=True)
-    if real_images:
-        from PIL import Image
-
-        img = Image.new("RGB", (320, 180), (10, 20, 30))
-        for i in range(count):
-            img.save(Path(directory) / f"{i:05d}.jpg", "JPEG", quality=70)
-    else:
-        for i in range(count):
-            (Path(directory) / f"{i:05d}.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 100)
-
-
-def _seed_canonical_file(media_dir: Path, *, name: str = "Test (2024).mkv") -> Path:
-    """Create a fake media file so ``os.path.isfile`` passes."""
-    media_dir.mkdir(parents=True, exist_ok=True)
-    media_file = media_dir / name
-    media_file.write_bytes(b"placeholder")
-    return media_file
-
-
-def _server_config(
-    *,
-    server_id: str,
-    server_type: ServerType,
-    libraries: list[Library],
-    output: dict | None = None,
-    exclude_paths: list[dict] | None = None,
-) -> dict:
-    return {
-        "id": server_id,
-        "type": server_type.value,
-        "name": server_id,
-        "enabled": True,
-        "url": "http://x",
-        "auth": {"token": "t", "method": "api_key", "api_key": "k"},
-        "libraries": [
-            {
-                "id": lib.id,
-                "name": lib.name,
-                "remote_paths": list(lib.remote_paths),
-                "enabled": lib.enabled,
-            }
-            for lib in libraries
-        ],
-        "exclude_paths": exclude_paths or [],
-        "output": output
-        or {
-            "adapter": {
-                ServerType.PLEX: "plex_bundle",
-                ServerType.EMBY: "emby_sidecar",
-                ServerType.JELLYFIN: "jellyfin_trickplay",
-            }[server_type],
-            "plex_config_folder": "/cfg",
-            "width": 320,
-            "frame_interval": 10,
-        },
-    }
 
 
 @pytest.fixture
@@ -893,6 +828,30 @@ class TestReplacementInNeighbouringFolders:
         missing.parent.mkdir(parents=True)
 
         assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_another_show_s_dated_episode_in_the_series_folder_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Anime"
+        _video(show / "Other Daily 2024-05-01.mkv")
+        missing = show / "Season 1" / "Daily 2024-05-01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_the_same_show_s_dated_episode_in_the_series_folder_is_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Daily"
+        _video(show / "Daily - 2024-05-01.mkv")
+        missing = show / "Season 1" / "Daily 2024.05.01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        found = _replacement_video(str(missing), movie_library=False, library_roots=[str(root)])
+
+        assert found == "Daily - 2024-05-01.mkv"
 
     def test_a_season_folder_that_is_a_symlink_is_not_searched(self, tmp_path):
         from media_preview_generator.processing.multi_server import _episode_search_folders

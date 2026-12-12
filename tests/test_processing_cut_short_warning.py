@@ -43,12 +43,17 @@ def _media_info(duration_s: float) -> SimpleNamespace:
     return SimpleNamespace(video_tracks=[SimpleNamespace(duration=duration_s * 1000)])
 
 
-def _warn(image_count: int, video_end_s: float | None) -> MagicMock:
+def _warn(image_count: int, video_end_s: float | None, cut_short_callback=None, interval: int = INTERVAL) -> MagicMock:
     with patch(
         "media_preview_generator.processing.generator._probe_video_end_seconds", return_value=video_end_s
     ) as probe:
         _warn_if_frame_count_disagrees_with_duration(
-            VIDEO, "/tmp/frames", image_count, _media_info(STATED_S), SimpleNamespace(plex_bif_frame_interval=INTERVAL)
+            VIDEO,
+            "/tmp/frames",
+            image_count,
+            _media_info(STATED_S),
+            SimpleNamespace(plex_bif_frame_interval=interval),
+            cut_short_callback=cut_short_callback,
         )
     return probe
 
@@ -63,6 +68,30 @@ class TestCutShortWarning:
         assert "says it runs 42 min, but its video stops at 11 min" in text
         assert "Re-download the file" in text
         assert "Please report it" not in text
+
+    def test_asks_for_a_report_when_the_video_stops_less_than_the_cut_short_minimum_early(self, loguru_caplog):
+        """20 s early is the container's own slack (the shared 30 s minimum), though it is over two intervals."""
+        _warn(image_count=421, video_end_s=STATED_S - 20.0)
+
+        assert "Please report it" in loguru_caplog.text
+        assert "cut short" not in loguru_caplog.text
+
+    def test_a_video_20_s_early_is_not_cut_short_even_with_a_small_interval(self, loguru_caplog):
+        """With a 2 s interval the slack is 4 s, yet 20 s early is still under the shared minimum."""
+        _warn(image_count=int((STATED_S - 20.0) / 2), video_end_s=STATED_S - 20.0, interval=2)
+
+        assert "Please report it" in loguru_caplog.text
+        assert "cut short" not in loguru_caplog.text
+
+    @pytest.mark.parametrize(
+        ("early_s", "cut_short"), [(30.0, True), (29.9, False)], ids=["at the minimum", "just under it"]
+    )
+    def test_the_shared_cut_short_minimum_decides_the_message(self, loguru_caplog, early_s, cut_short):
+        """The 30 s from ``media_length.CUT_SHORT_MIN_S``: a video stopping that much early is cut short, less is not."""
+        _warn(image_count=421, video_end_s=STATED_S - early_s)
+
+        assert ("looks cut short" in loguru_caplog.text) is cut_short
+        assert ("Please report it" in loguru_caplog.text) is not cut_short
 
     def test_asks_for_a_report_when_file_runs_to_its_stated_end(self, loguru_caplog):
         _warn(image_count=106, video_end_s=STATED_S - 0.04)
@@ -103,6 +132,27 @@ def _ffprobe_result(packets: list[str], *, start_time: str = "0.000000", returnc
     proc.stdout = json.dumps({"packets": [{"pts_time": t} for t in packets], "format": {"start_time": start_time}})
     proc.stderr = "[matroska,webm @ 0x1] File ended prematurely"
     return proc
+
+
+class TestCutShortCallback:
+    def test_cut_short_reports_end_to_callback(self):
+        callback = MagicMock()
+        _warn(image_count=106, video_end_s=632.1, cut_short_callback=callback)
+        callback.assert_called_once_with(632.1)
+
+    @pytest.mark.parametrize(
+        ("image_count", "video_end_s"),
+        [
+            (425, None),  # complete file: thumbnails span the runtime, nothing to say
+            (106, STATED_S - 0.04),  # mismatch, but the video runs to its stated end
+            (106, 1800.0),  # mismatch the cut doesn't explain
+            (106, None),  # probe has no answer
+        ],
+    )
+    def test_other_cases_do_not_call_it(self, image_count, video_end_s):
+        callback = MagicMock()
+        _warn(image_count=image_count, video_end_s=video_end_s, cut_short_callback=callback)
+        callback.assert_not_called()
 
 
 class TestProbeVideoEnd:

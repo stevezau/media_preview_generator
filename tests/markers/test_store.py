@@ -2032,3 +2032,31 @@ class TestForgetFile:
 
     def test_an_unknown_file_does_nothing(self, store):
         store.forget_file(12345)
+
+
+class TestDurationRemeasured:
+    """A stored length is measured again at most once for a file as it is."""
+
+    def test_a_new_file_was_not_remeasured(self, store):
+        rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
+
+        assert store.duration_remeasured(rec.id) is False
+
+    def test_marked_stays_marked_for_the_same_file_and_leaves_chapters_alone(self, store):
+        rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
+        store.replace_evidence(rec.id, Source.CHAPTERS, [], version=7)
+
+        store.mark_duration_remeasured(rec.id)
+        same = store.upsert_file(_ident(), duration_ms=2, season_key=None, is_movie=False)
+
+        assert store.duration_remeasured(same.id) is True
+        assert store.evidence_version(rec.id, Source.CHAPTERS) == 7
+        assert len(store.get_evidence(rec.id)) == 0
+
+    def test_a_replaced_file_is_not_marked(self, store):
+        rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
+        store.mark_duration_remeasured(rec.id)
+
+        replaced = store.upsert_file(_ident(size=101), duration_ms=2, season_key=None, is_movie=False)
+
+        assert store.duration_remeasured(replaced.id) is False

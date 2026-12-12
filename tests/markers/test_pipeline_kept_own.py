@@ -17,7 +17,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.markers import pipeline
-from media_preview_generator.markers.decide import DecisionStatus, FileLimits
+from media_preview_generator.markers.decide import DecisionStatus
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import LocalDetectorSpec
@@ -28,7 +28,7 @@ from media_preview_generator.markers.sources.server_markers import PLEX_CHECKED_
 from media_preview_generator.servers.base import ServerType
 from tests.markers import pipeline_helpers
 from tests.markers.fakes import ready_publisher, server_config
-from tests.markers.pipeline_helpers import DUR, _clients, _ctx, _media_root, _registry, _run
+from tests.markers.pipeline_helpers import DUR, EPISODE_LIMITS, _clients, _ctx, _media_root, _registry, _run
 
 # pipeline_helpers fixtures, shared by name (an import of them reads as unused to the linter).
 media = pipeline_helpers.media
@@ -262,7 +262,7 @@ class TestAServersMarkerThatCantBeRight:
         assert credits.status is DecisionStatus.DECIDED
         call = plex.write.call_args
         assert [m.type for m in call.args[1]] == [T.CREDITS]
-        assert call.kwargs["limits"] == FileLimits(DUR)
+        assert call.kwargs["limits"] == EPISODE_LIMITS
 
     def test_emby_keeps_its_own_whatever_it_says_so_the_file_still_isnt_read(self, store, movie):
         # Emby's plugin leaves Emby's own rows alone under "Keep Emby's", so an answer of ours would never be shown.
@@ -290,7 +290,7 @@ class TestAServersMarkerThatCantBeRight:
         # An episode: the TV credits window, and a season key.
         plex = ready_publisher()
         _job(store, _plex(media, setting="restore"), media, _Detectors(), {"plex-1": plex})
-        assert plex.write.call_args.kwargs["limits"] == FileLimits(DUR)
+        assert plex.write.call_args.kwargs["limits"] == EPISODE_LIMITS
 
 
 class TestPlexsMarkerMadeForAnEarlierFile:

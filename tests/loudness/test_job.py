@@ -300,6 +300,20 @@ def test_worker_analyses_each_stream_once_and_writes_it(ctx, db, media):  # noqa
     assert job.check_item(_item(media), ctx=ctx).outcome_key == job.UP_TO_DATE
 
 
+def test_short_file_still_gets_loudness(ctx, db, media):  # noqa: F811
+    # A file cut short (an interrupted copy) states a length its picture doesn't reach, and a short one is no reason
+    # to skip: loudness reads whatever audio the file has, so neither is refused on length.
+    conn = sqlite3.connect(db._path())
+    conn.execute("UPDATE media_items SET duration = 20000 WHERE id = 1")
+    conn.commit()
+    conn.close()
+    with patch.object(job.analyze, "run", return_value=FIELDS) as run:
+        outcome = job.process_item(_item(media), ctx=ctx, gpu=None)
+    assert [c.args[2] for c in run.call_args_list] == [1, 2]
+    assert outcome.outcome_key == job.WRITTEN
+    assert all(json.loads(v)["ln:loudness"] == "-23.23" for v in _streams(db).values())
+
+
 def test_worker_reports_percent_scaled_across_streams_in_the_previews_callback_shape(ctx, media):
     calls = []
 

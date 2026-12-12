@@ -21,7 +21,7 @@ from tests.markers.fakes import FakeClient, FakeRegistry, server_config
 T = MarkerType
 DUR = 1_321_472
 # What every write for ``media`` carries as the file's limits.
-EPISODE_LIMITS = FileLimits(DUR)
+EPISODE_LIMITS = FileLimits(DUR, 100)  # the 100-byte file the media fixture writes
 # A file replaced by another cut (another length): nothing of the file it replaced carries over.
 NEW_CUT = DUR + 2_000
 NO_DATA = LookupResult("no_data")

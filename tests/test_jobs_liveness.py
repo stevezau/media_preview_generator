@@ -216,17 +216,16 @@ def test_leave_for_revive_ignores_a_finished_job(tmp_path):
     manager.close()
 
 
-def test_find_live_retry(tmp_path):
+def test_retry_slot_yields_only_the_live_retry_of_that_parent_and_attempt(tmp_path):
     manager = jobs.JobManager(str(tmp_path))
     try:
         retry = manager.create_job(config={"is_retry": True, "parent_job_id": "p1", "retry_attempt": 2})
         done = manager.create_job(config={"is_retry": True, "parent_job_id": "p1", "retry_attempt": 3})
         manager.start_job(done.id)
         manager.complete_job(done.id)
-        assert manager.find_live_retry("p1", 2).id == retry.id
-        assert manager.find_live_retry("p1", 1) is None
-        assert manager.find_live_retry("p1", 3) is None
-        assert manager.find_live_retry("other", 2) is None
+        for parent, attempt, expected in [("p1", 2, retry.id), ("p1", 1, None), ("p1", 3, None), ("other", 2, None)]:
+            with manager.retry_slot(parent, attempt) as existing:
+                assert (existing.id if existing else None) == expected
     finally:
         manager.close()
 
@@ -258,3 +257,49 @@ def test_startup_removes_old_liveness_temp_files_only(tmp_path):
     assert not old_tmp.exists()
     assert new_tmp.exists()
     assert other.exists()
+
+
+def test_retry_slot_lets_only_one_of_two_racing_threads_create_the_retry(tmp_path):
+    import threading
+
+    manager = jobs.JobManager(str(tmp_path))
+    created: list[str] = []
+    problems: list[str] = []
+    first_in_slot = threading.Event()
+    second_started = threading.Event()
+    second_in_slot = threading.Event()
+
+    def first() -> None:
+        with manager.retry_slot("p1", 2) as existing:
+            first_in_slot.set()
+            second_started.wait(timeout=5)
+            # The second thread is about to ask for the slot; while this one holds it, it must not get in.
+            if second_in_slot.wait(timeout=0.5):
+                problems.append("the second thread entered while the first held the slot")
+            if existing is not None:
+                problems.append("the first thread saw a retry that did not exist")
+            job = manager.create_job(config={"is_retry": True, "parent_job_id": "p1", "retry_attempt": 2})
+            created.append(job.id)
+
+    def second() -> None:
+        first_in_slot.wait(timeout=5)
+        second_started.set()
+        with manager.retry_slot("p1", 2) as existing:
+            second_in_slot.set()
+            if existing is not None:
+                return
+            job = manager.create_job(config={"is_retry": True, "parent_job_id": "p1", "retry_attempt": 2})
+            created.append(job.id)
+
+    try:
+        threads = [threading.Thread(target=first), threading.Thread(target=second)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert problems == []
+        assert len(created) == 1
+        with manager.retry_slot("p1", 2) as existing:
+            assert existing.id == created[0]
+    finally:
+        manager.close()

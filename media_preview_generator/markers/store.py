@@ -42,6 +42,8 @@ from .outcomes import VERSIONS_WAITING, is_kept_own
 from .sources.server_markers import importer_database
 
 SCHEMA_VERSION = 4
+# The lookup key of the version row that marks a file whose stored length was measured again.
+DURATION_REMEASURED = "duration-remeasured"
 _SERVER_SOURCE_VALUES = (Source.SERVER_MARKERS.value, Source.SERVER_MARKERS_IMPORTED.value)
 # A file Check servers took for a server isn't taken for it again sooner (it may not have run: gone from disk, cancelled).
 _RECHECK_TAKEN_AGAIN = timedelta(days=1)
@@ -1727,6 +1729,19 @@ class MarkerStore:
                     _row_detail(c, detail),
                     now,
                 ),
+            )
+
+    def duration_remeasured(self, file_id: int) -> bool:
+        """Whether a stored length was measured again for the file as it is (a changed file starts unmarked)."""
+        return self.evidence_version(file_id, Source.CHAPTERS, DURATION_REMEASURED) is not None
+
+    def mark_duration_remeasured(self, file_id: int) -> None:
+        """Record that the file's stored length was measured again, whatever the answer was. Kept as a version row
+        under its own key, so it goes with the file's other versions when the file changes and shows as no evidence."""
+        with self._tx(season_reads_unchanged=True) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO evidence_versions (file_id, source, origin, version) VALUES (?,?,?,?)",
+                (file_id, Source.CHAPTERS.value, DURATION_REMEASURED, 1),
             )
 
     @read_memoised
