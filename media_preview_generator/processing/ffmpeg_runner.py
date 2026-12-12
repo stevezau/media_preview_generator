@@ -159,6 +159,7 @@ def create_ffmpeg_runner(
     active_timeout_s: float | None = None,
     last_command: list[str] | None = None,
     turn: str | None = None,
+    keyframes_low_delay: bool = False,
 ) -> Callable[..., tuple[int, float, str, list[str]]]:
     """Factory: return a configured ffmpeg-runner closure for one media item.
 
@@ -176,6 +177,12 @@ def create_ffmpeg_runner(
     ``turn`` is the filters that show the stream as FFmpeg shows it (:func:`generator.display_turn`). FFmpeg turns
     and mirrors frames in memory by itself but not frames that stay on the GPU, so the GPU scale paths turn them after
     download.
+
+    ``keyframes_low_delay`` adds ``-flags:v +low_delay`` to keyframe-only runs. The MPEG-4 Part 2 decoder holds each
+    picture back one frame in case a B-frame comes first; with ``-skip_frame nokey`` the next frame it sees is the
+    next keyframe, and in an AVI without PTS the held picture takes that keyframe's timestamp, so every thumbnail is
+    one keyframe late. Keyframe-only decode has no B-frames to reorder, so releasing each picture at once is safe; a
+    full decode with this flag would output B-frames out of order.
     """
     # Import at factory-call time to avoid a circular dependency at module
     # load (orchestrator imports create_ffmpeg_runner from here). Runs
@@ -484,6 +491,8 @@ def create_ffmpeg_runner(
         # inter-frame dependencies that break with keyframe-only decode.
         if use_skip and not init_vulkan:
             args += ["-skip_frame:v", "nokey"]
+            if keyframes_low_delay:
+                args += ["-flags:v", "+low_delay"]
 
         # Assemble the vf chain now that effective_gpu / hw_decode_active
         # are known.  Explicit vf_override (software libplacebo retry)
