@@ -37,12 +37,16 @@ from loguru import logger
 from media_preview_generator.processing.filter_chain import build_fps_filter
 from media_preview_generator.processing.generator import (
     KEYFRAME_DUPLICATE_TOLERANCE,
+    KEYFRAME_PROBE_ANCHORED_FORMATS,
     KEYFRAME_PROBE_MIN_SPACING_FACTOR,
     KEYFRAME_PROBE_WINDOWS,
+    _container_format,
     _fast_pass_came_up_short,
     _has_duplicate_thumbnails,
     _is_avi_container,
+    _keyframe_probe_min_spacing,
     _keyframe_probe_window_length,
+    _keyframe_probe_window_starts,
     _max_gap_within_windows,
     _probe_max_keyframe_gap,
     _video_duration_seconds,
@@ -407,6 +411,106 @@ def test_sampled_windows_never_merge_into_each_other(interval):
         )
 
 
+@pytest.mark.parametrize("interval", [0.5, 0.75, 1, 1.3, 1.5, 2, 3, 5, 10, 20, 60])
+def test_anchored_windows_at_minimum_spacing_measure_the_true_gap(interval):
+    """Worst case for anchored windows, through the real clustering.
+
+    Keyframes sit at most gap_limit apart.  ffprobe gets each start and length
+    rounded to whole seconds, so the two roundings can go opposite ways.  Each
+    window gets its own worst-case grid: it opens a keyframe (a full gap_limit,
+    or less, per ``phase``) before its rounded start, steps gap_limit at a time,
+    and ends on a keyframe exactly at ``start + round(window)``.  Runtimes just
+    above the shortest that samples, at many fractional offsets, put the starts
+    on every rounding.  The windows must stay apart and the measured gap must
+    be the true one, which also needs two keyframes in every window.
+    """
+    gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+    window = _keyframe_probe_window_length(gap_limit, anchored=True)
+    assert window < _keyframe_probe_window_length(gap_limit), "the anchored window must be the shorter one"
+    length = round(window)
+    shortest = (KEYFRAME_PROBE_WINDOWS + 1) * _keyframe_probe_min_spacing(window, gap_limit, anchored=True)
+
+    for offset in (0.0001 + 0.05 * step for step in range(30)):
+        duration = shortest * (1 + 0.0001) + offset
+        for phase in (1.0, 0.5, 0.0):
+            kf_times: list[float] = []
+            for nominal in _keyframe_probe_window_starts(duration, window, KEYFRAME_PROBE_WINDOWS):
+                start = float(f"{nominal:.0f}")
+                t = start - phase * gap_limit
+                while t < start + length:
+                    kf_times.append(t)
+                    t += gap_limit
+                kf_times.append(start + length)
+
+            measured = _max_gap_within_windows(kf_times, window)
+            assert measured == pytest.approx(gap_limit, abs=0.002), (
+                f"interval={interval} duration={duration:.2f} phase={phase}: measured {measured}, true {gap_limit:.3f}"
+            )
+
+
+@pytest.mark.parametrize(
+    ("container", "anchored"),
+    [
+        ("Matroska", True),
+        ("WebM", True),
+        ("MPEG-4", True),
+        ("AVI", True),
+        ("MPEG-TS", False),
+        ("BDAV", False),
+        ("MPEG-PS", False),
+        (None, False),
+    ],
+)
+def test_sampled_probe_window_follows_the_container(container, anchored):
+    """Only containers known to open each window on a keyframe get the short
+    window; MPEG-TS seeks to a timestamp, and unknown formats keep the
+    window that needs no such assumption."""
+    gap_limit = 10 / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
+        mock_run.return_value = _mock_ffprobe(0, _healthy_rows())
+        _probe_max_keyframe_gap("/fake/video", duration_s=7200.0, gap_limit=gap_limit, container=container)
+    args = mock_run.call_args[0][0]
+    length = float(args[args.index("-read_intervals") + 1].split(",")[0].split("%+")[1])
+    assert length == round(_keyframe_probe_window_length(gap_limit, anchored=anchored))
+    assert (container in KEYFRAME_PROBE_ANCHORED_FORMATS) is anchored
+
+
+def test_anchored_probe_samples_shorter_files():
+    """The shorter window lets a 15-minute episode be sampled instead of read
+    in full; the unanchored window still needs the whole-file scan there."""
+    gap_limit = 10 / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+    stdout = _ffprobe_stdout([(t, "K_") for t in range(0, 900, 4)])
+    with patch("media_preview_generator.processing.generator.subprocess.run") as mock_run:
+        mock_run.return_value = _mock_ffprobe(0, stdout)
+        _probe_max_keyframe_gap("/fake/video.mkv", duration_s=900.0, gap_limit=gap_limit, container="Matroska")
+        anchored_args = mock_run.call_args[0][0]
+        _probe_max_keyframe_gap("/fake/video.ts", duration_s=900.0, gap_limit=gap_limit, container="MPEG-TS")
+        unanchored_args = mock_run.call_args[0][0]
+    assert "-read_intervals" in anchored_args
+    assert "-read_intervals" not in unanchored_args
+
+
+def test_container_format_reads_the_general_track():
+    info = MagicMock()
+    info.general_tracks = [MagicMock(format="Matroska")]
+    assert _container_format(info) == "Matroska"
+
+
+@pytest.mark.parametrize("tracks", [[], None])
+def test_container_format_none_without_general_track(tracks):
+    info = MagicMock()
+    info.general_tracks = tracks
+    assert _container_format(info) is None
+
+
+def test_container_format_none_when_format_is_not_text():
+    """A MediaInfo build that leaves the field unset must not pass as a known
+    container."""
+    info = MagicMock()
+    info.general_tracks = [MagicMock(format=None)]
+    assert _container_format(info) is None
+
+
 def test_short_file_in_the_old_merge_band_falls_back_to_full_scan():
     """A 13-minute file at the default 10 s interval sits in the band where
     windows would crowd together — it must take the exact whole-file scan
@@ -625,6 +729,7 @@ def test_xvid_in_mkv_has_real_pts_and_no_low_delay(tmp_path):
 
 
 @needs_ffmpeg
+@pytest.mark.parametrize(("suffix", "container"), [("mp4", None), ("mp4", "MPEG-4"), ("mkv", "Matroska")])
 @pytest.mark.parametrize(
     ("gop_s", "expect"),
     [
@@ -640,15 +745,19 @@ def test_xvid_in_mkv_has_real_pts_and_no_low_delay(tmp_path):
         (100, "slow"),
     ],
 )
-def test_sampled_verdict_matches_full_scan_on_real_files(tmp_path, gop_s, expect):
+def test_sampled_verdict_matches_full_scan_on_real_files(tmp_path, gop_s, expect, suffix, container):
     """The property the whole change rests on: sampling reaches the same
     fast/slow decision as reading the entire file — driven through the real
     ffprobe binary, whose output shape the mocked tests cannot reproduce."""
-    video = _make_test_video(tmp_path / f"gop{gop_s}.mp4", _REAL_PROBE_DURATION_S, gop_s)
+    video = _make_test_video(tmp_path / f"gop{gop_s}.{suffix}", _REAL_PROBE_DURATION_S, gop_s)
     gap_limit = _REAL_PROBE_INTERVAL / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
 
     full = _probe_max_keyframe_gap(video)
-    sampled = _probe_max_keyframe_gap(video, duration_s=float(_REAL_PROBE_DURATION_S), gap_limit=gap_limit)
+    with patch("media_preview_generator.processing.generator.subprocess.run", wraps=subprocess.run) as spy:
+        sampled = _probe_max_keyframe_gap(
+            video, duration_s=float(_REAL_PROBE_DURATION_S), gap_limit=gap_limit, container=container
+        )
+    assert "-read_intervals" in spy.call_args[0][0], "the fixture must be long enough to sample"
 
     def verdict(gap):
         return "slow" if (gap is None or gap > gap_limit) else "fast"
@@ -729,12 +838,81 @@ def test_healthy_file_with_a_sparse_tail_still_takes_the_slow_path(tmp_path):
 
     gap_limit = 10 / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
     full_scan = _probe_max_keyframe_gap(str(mixed))
-    sampled = _probe_max_keyframe_gap(str(mixed), duration_s=1600.0, gap_limit=gap_limit)
-
     assert full_scan is not None and full_scan > gap_limit, "fixture must genuinely need the slow path"
-    assert sampled is None or sampled > gap_limit, (
-        f"sparse tail must keep the file on the slow path, got gap={sampled} against limit {gap_limit:.2f}"
+
+    for container in (None, "MPEG-4"):
+        sampled = _probe_max_keyframe_gap(str(mixed), duration_s=1600.0, gap_limit=gap_limit, container=container)
+        assert sampled is None or sampled > gap_limit, (
+            f"sparse tail must keep the file on the slow path ({container=}), got gap={sampled} "
+            f"against limit {gap_limit:.2f}"
+        )
+
+
+# Muxed to a pipe so the container can't seek back to write its index: no Cues, no
+# sidx/mfra, no idx1.
+_NO_INDEX_MUXERS = {
+    "mkv": ("Matroska", ["-f", "matroska"], ["-c:v", "libx264"]),
+    "mp4": (
+        "MPEG-4",
+        ["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+skip_trailer"],
+        ["-c:v", "libx264"],
+    ),
+    "avi": ("AVI", ["-f", "avi"], ["-c:v", "mpeg4"]),
+}
+
+
+_NO_INDEX_DURATION_S = 1330
+_NO_INDEX_FPS = 2
+
+
+@pytest.fixture(scope="module")
+def no_index_video(tmp_path_factory):
+    """Build each (container, GOP) file once for the module.  Tiny frames at
+    2 fps keep a 1330 s file to a second or so of encoding."""
+    built: dict[tuple[str, int], str] = {}
+    root = tmp_path_factory.mktemp("noindex")
+
+    def build(kind: str, gop_s: int) -> str:
+        if (kind, gop_s) not in built:
+            _, mux, codec = _NO_INDEX_MUXERS[kind]
+            path = root / f"gop{gop_s}.{kind}"
+            gop_frames = str(gop_s * _NO_INDEX_FPS)
+            with path.open("wb") as out:
+                subprocess.run(
+                    [
+                        "ffmpeg", "-v", "error", "-y",
+                        "-f", "lavfi", "-i", f"testsrc=size=64x64:rate={_NO_INDEX_FPS}:duration={_NO_INDEX_DURATION_S}",
+                        *codec, "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                        "-g", gop_frames, "-keyint_min", gop_frames, "-sc_threshold", "0", *mux, "pipe:1",
+                    ],
+                    check=True,
+                    stdout=out,
+                    stderr=subprocess.PIPE,
+                )  # fmt: skip
+            built[(kind, gop_s)] = str(path)
+        return built[(kind, gop_s)]
+
+    return build
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(("gop_s", "compliant"), [(10, True), (15, False)])
+@pytest.mark.parametrize("kind", sorted(_NO_INDEX_MUXERS))
+def test_files_without_a_seek_index_keep_the_right_verdict_with_the_short_window(
+    no_index_video, kind, gop_s, compliant
+):
+    """ffprobe finds each window's keyframe by scanning when there is no index.
+    Measured on 1330 s files at a 10 s interval: the 1.5x and the 3x window
+    both gave 10.0 s for all three containers."""
+    container = _NO_INDEX_MUXERS[kind][0]
+    gap_limit = 10 / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+
+    gap = _probe_max_keyframe_gap(
+        no_index_video(kind, gop_s), duration_s=float(_NO_INDEX_DURATION_S), gap_limit=gap_limit, container=container
     )
+
+    assert gap is not None
+    assert (gap <= gap_limit) is compliant, f"{kind} gop={gop_s}s: gap={gap} against limit {gap_limit:.2f}"
 
 
 @needs_ffmpeg
@@ -1556,3 +1734,58 @@ def test_fast_pass_with_every_thumbnail_runs_once(tmp_path, loguru_caplog):
 )
 def test_fast_pass_came_up_short(written, expected, short):
     assert _fast_pass_came_up_short(written, expected) is short
+
+
+@patch("media_preview_generator.processing.generator.MediaInfo")
+@patch("subprocess.Popen")
+@patch("media_preview_generator.processing.generator.subprocess.run")
+@patch("media_preview_generator.processing.generator.os.rename")
+@patch("media_preview_generator.processing.generator.os.remove")
+@patch("os.path.exists")
+@patch("builtins.open", new_callable=mock_open)
+@patch("time.sleep")
+@patch("media_preview_generator.processing.generator.glob.glob")
+@patch("media_preview_generator.processing.generator._detect_codec_error")
+@patch("media_preview_generator.processing.generator._has_duplicate_thumbnails")
+@pytest.mark.parametrize(("container", "anchored"), [("Matroska", True), ("MPEG-TS", False)])
+def test_integration_container_from_mediainfo_sizes_the_windows(
+    mock_has_dupes,
+    mock_detect,
+    mock_glob,
+    mock_sleep,
+    mock_file,
+    mock_exists,
+    mock_remove,
+    mock_rename,
+    mock_run,
+    mock_popen,
+    mock_mediainfo,
+    container,
+    anchored,
+    tmp_path,
+):
+    """generate_images must pass MediaInfo's container format to the probe.
+    Without it every file silently keeps the long window, and the only
+    symptom is the extra read on slow storage."""
+    mock_has_dupes.return_value = False
+    cfg = _make_integration_config(tmp_path)
+    _wire_integration_mocks(
+        mock_run=mock_run,
+        mock_popen=mock_popen,
+        mock_mediainfo=mock_mediainfo,
+        mock_exists=mock_exists,
+        mock_file=mock_file,
+        mock_detect=mock_detect,
+        mock_glob=mock_glob,
+        probe_stdout=_ffprobe_stdout([(600.0, "K_"), (601.0, "K_"), (3600.0, "K_"), (3601.0, "K_")]),
+        temp_dir=str(tmp_path),
+        duration_ms=7200_000,
+    )
+    mock_mediainfo.parse.return_value.general_tracks = [MagicMock(format=container)]
+
+    generate_images("/test/long_movie", str(tmp_path), None, None, cfg)
+
+    probe_argv = next(c.args[0] for c in mock_run.call_args_list if "-read_intervals" in c.args[0])
+    intervals = probe_argv[probe_argv.index("-read_intervals") + 1].split(",")
+    gap_limit = cfg.plex_bif_frame_interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
+    assert float(intervals[0].split("%+")[1]) == round(_keyframe_probe_window_length(gap_limit, anchored=anchored))
