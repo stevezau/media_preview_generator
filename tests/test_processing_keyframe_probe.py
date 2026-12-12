@@ -321,39 +321,41 @@ def test_sampled_windows_never_merge_into_each_other(interval):
         )
 
 
-@pytest.mark.parametrize("interval", range(1, 61))
+@pytest.mark.parametrize("interval", [0.5, 0.75, 1, 1.3, 1.5, 2, 3, 5, 10, 20, 60])
 def test_anchored_windows_at_minimum_spacing_measure_the_true_gap(interval):
     """Worst case for anchored windows, through the real clustering.
 
-    Keyframes sit exactly gap_limit apart.  Each window opens one gap_limit
-    before its start (the keyframe the seek lands on) and reads a whole-second
-    length; odd windows end on a keyframe at the very end of the read, so the
-    jump to the next window's first keyframe is as short as it can be.  At the
-    shortest spacing that still samples, the windows must stay apart and the
-    measured gap must be the true one, which needs two keyframes in every window.
+    Keyframes sit at most gap_limit apart.  ffprobe gets each start and length
+    rounded to whole seconds, so the two roundings can go opposite ways.  Each
+    window gets its own worst-case grid: it opens a keyframe (a full gap_limit,
+    or less, per ``phase``) before its rounded start, steps gap_limit at a time,
+    and ends on a keyframe exactly at ``start + round(window)``.  Runtimes just
+    above the shortest that samples, at many fractional offsets, put the starts
+    on every rounding.  The windows must stay apart and the measured gap must
+    be the true one, which also needs two keyframes in every window.
     """
     gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
     window = _keyframe_probe_window_length(gap_limit, anchored=True)
     assert window < _keyframe_probe_window_length(gap_limit), "the anchored window must be the shorter one"
-    spacing = _keyframe_probe_min_spacing(window, gap_limit, anchored=True) * 1.001
-    duration = spacing * (KEYFRAME_PROBE_WINDOWS + 1)
+    length = round(window)
+    shortest = (KEYFRAME_PROBE_WINDOWS + 1) * _keyframe_probe_min_spacing(window, gap_limit, anchored=True)
 
-    kf_times: list[float] = []
-    for i, nominal in enumerate(_keyframe_probe_window_starts(duration, window, KEYFRAME_PROBE_WINDOWS)):
-        start, end = float(f"{nominal:.0f}"), float(f"{nominal:.0f}") + round(window)
-        if i % 2:
-            # Last keyframe on the end of the read, then back towards the start.
-            t = end
-            while t >= start - gap_limit:
-                kf_times.append(t)
-                t -= gap_limit
-        else:
-            t = start - gap_limit
-            while t <= end:
-                kf_times.append(t)
-                t += gap_limit
+    for offset in (0.0001 + 0.05 * step for step in range(30)):
+        duration = shortest * (1 + 0.0001) + offset
+        for phase in (1.0, 0.5, 0.0):
+            kf_times: list[float] = []
+            for nominal in _keyframe_probe_window_starts(duration, window, KEYFRAME_PROBE_WINDOWS):
+                start = float(f"{nominal:.0f}")
+                t = start - phase * gap_limit
+                while t < start + length:
+                    kf_times.append(t)
+                    t += gap_limit
+                kf_times.append(start + length)
 
-    assert _max_gap_within_windows(kf_times, window) == pytest.approx(gap_limit, abs=0.002)
+            measured = _max_gap_within_windows(kf_times, window)
+            assert measured == pytest.approx(gap_limit, abs=0.002), (
+                f"interval={interval} duration={duration:.2f} phase={phase}: measured {measured}, true {gap_limit:.3f}"
+            )
 
 
 @pytest.mark.parametrize(
