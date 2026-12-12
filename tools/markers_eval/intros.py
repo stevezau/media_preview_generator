@@ -8,7 +8,7 @@ markers.db, the harness for the run.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -26,6 +26,7 @@ from media_preview_generator.markers.audio.matcher import (
 )
 from media_preview_generator.markers.audio.season import (
     SeasonClock,
+    SeasonGroup,
     _mostly_silence,
     clock_by_audio,
     guarded_pick,
@@ -35,7 +36,9 @@ from media_preview_generator.markers.audio.season import (
     in_own_times,
     season_clock,
     season_group,
+    season_videos,
 )
+from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 from . import fp3_reference
 from .data import EvalEpisode, by_season
@@ -144,9 +147,47 @@ def _drifted(stored: tuple[float, float, int] | None, got: tuple | None) -> bool
     )
 
 
-def season_folder_episodes(group: list[EvalEpisode]) -> list[str]:
-    """The app's season group of the group's folder (spec §5.3: group = season folder), the eval's own files included."""
-    return sorted(set(season_group(group[0].file).episodes) | {e.file for e in group})
+def library_configs(folders: Sequence[str]) -> list[ServerConfig]:
+    """An enabled server config holding the folders as one library, so the app's season lookup sees every disk.
+
+    The lookup only crosses disks between the folders of one library, so they all go in one.
+
+    Args:
+        folders: The library's folders (local paths, no path mappings).
+
+    Returns:
+        One config with one library holding every folder; none for no folders.
+    """
+    if not folders:
+        return []
+    library = Library(id="eval", name="eval", remote_paths=tuple(folders), enabled=True)
+    return [
+        ServerConfig(id="eval", type=ServerType.PLEX, name="eval", enabled=True, url="", auth={}, libraries=[library])
+    ]
+
+
+def season_files(path: str, configs: Sequence[ServerConfig]) -> SeasonGroup:
+    """The app's season group of a file: its own folder without ``configs``, its season on every library disk with.
+
+    Raises:
+        OSError: A folder of the season is there but can't be read right now (a stale network mount): the group would be
+            a part-season, where the app holds the file until it can tell the season.
+    """
+    if not configs:
+        return season_group(path)
+    unreadable: set[str] = set()
+    videos = season_videos(path, configs, unreadable)
+    if unreadable:
+        raise OSError(f"can't read {', '.join(sorted(unreadable))}, so the season of {path} can't be told")
+    return season_group(path, videos)
+
+
+def season_folder_episodes(group: list[EvalEpisode], *, configs: Sequence[ServerConfig] = ()) -> list[str]:
+    """The app's season group of the group's folder (spec §5.3: group = season folder), the eval's own files included.
+
+    ``configs`` (:func:`library_configs`) groups the season across the library's disks, as the app does.
+    """
+    return sorted(set(season_files(group[0].file, configs).episodes) | {e.file for e in group})
 
 
 # A file's playback speed (``speed.playback_speed`` of its frame rate) and its fingerprint retimed by a factor.
@@ -262,6 +303,7 @@ def reproduce(
     full_folder: bool = False,
     speed: Speed | None = None,
     retimed: Retimed | None = None,
+    configs: Sequence[ServerConfig] = (),
 ) -> ReproductionReport:
     """Run the port (and the reference) season by season and judge the eval episodes against their truth.
 
@@ -275,6 +317,8 @@ def reproduce(
         speed: A file's playback speed; with ``retimed``, the season step matches a season at one speed (the port and
             the reference always match every file as it plays).
         retimed: A file's fingerprint retimed by a factor.
+        configs: With ``full_folder``, the library's folders (:func:`library_configs`): a season on several disks is
+            matched whole. Empty matches each file's own folder.
 
     Returns:
         The report.
@@ -282,7 +326,7 @@ def reproduce(
     report = ReproductionReport()
     for season, group in by_season(episodes).items():
         report.seasons += 1
-        files = season_folder_episodes(group) if full_folder else [e.file for e in group]
+        files = season_folder_episodes(group, configs=configs) if full_folder else [e.file for e in group]
         fps = {f: points(f) for f in files}
         port = {f: _as_tuple(seg) for f, seg in season_intros(fps).items()}
         step = SeasonStep(season, fps, report, end_pictures, speed=speed, retimed=retimed)
@@ -326,8 +370,10 @@ def season_truth(
     end_pictures: EndPictures,
     speed: Speed | None = None,
     retimed: Retimed | None = None,
+    configs: Sequence[ServerConfig] = (),
 ) -> TruthReport:
-    """The app's season step on each truth file, matched with its season group (``season_group``, as the app does).
+    """The app's season step on each truth file, matched with its season group (``season_group``, as the app does):
+    its own folder, or with ``configs`` its season on every library disk.
 
     Args:
         truth: Intro (start, end) seconds per file path, None for a file with no intro (a wrong answer if it gets one).
@@ -335,6 +381,7 @@ def season_truth(
         end_pictures: The season step's end-picture check.
         speed: A file's playback speed; with ``retimed``, a season is matched at one speed (:class:`SeasonStep`).
         retimed: A file's fingerprint retimed by a factor.
+        configs: The library's folders (:func:`library_configs`); empty groups each file with its own folder.
 
     Returns:
         The report.
@@ -342,7 +389,7 @@ def season_truth(
     report = TruthReport()
     groups: dict[tuple[str, ...], list[str]] = {}
     for path in sorted(truth):
-        groups.setdefault(season_group(path).episodes, []).append(path)
+        groups.setdefault(season_files(path, configs).episodes, []).append(path)
     for episodes, paths in groups.items():
         files = sorted(set(episodes) | set(paths))
         step = SeasonStep(os.path.dirname(paths[0]), {f: points(f) for f in files}, ReproductionReport(), end_pictures,
