@@ -547,3 +547,4 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
     .day-presets button { padding: 12px 6px; margin: -12px 0; }
     .settings-page .markers-source-arrows .btn-link { min-width: 44px; min-height: 44px; }
 }
+.read-limit-row .read-limit-max { flex: 0 0 5.5rem; }

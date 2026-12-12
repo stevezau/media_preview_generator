@@ -20,6 +20,7 @@ from typing import Any, NamedTuple, cast, overload
 from loguru import logger
 
 from ..config import Config
+from ..config.read_limits import ReadLimit, current_read_limits, full_folders, is_held
 from ..job_kinds import JOB_KIND_PREVIEWS, ItemOutcome, KindHandlers, normalize_outcome, outcome_value
 from ..nodes.executor import REQUEUE_NODE_NOT_STARTED, REQUEUE_NODE_UNAVAILABLE, NodeRequeue
 from ..processing.generator import CodecNotSupportedError, ProcessingResult
@@ -63,8 +64,9 @@ NODE_START_RETRY_MAX_S = 30.0
 EXCLUDED_SCAN_LIMIT = 64
 # How often the dispatch loop works out why a job's queued files all wait for workers that are away.
 NODE_WAIT_CHECK_S = 1.0
-# How long a job whose queued files all wait for a busy GPU skips its sweep while its queue and which workers are busy
-# stay the same: what else frees one of those files (that GPU removed, out of hours or frozen) is noticed within this.
+# How long a job whose queued files all wait for a busy GPU (or a full read_limits folder) skips its sweep while its
+# queue and which workers are busy stay the same: what else frees one of those files (that GPU removed, out of hours or
+# frozen, the limits changed) is noticed within this.
 GPU_WAIT_RECHECK_S = 0.25
 # How long the dispatch loop sleeps between passes while a worker is busy. Every event that needs a pass sets
 # ``_worker_done`` and wakes it at once, so this only bounds what is polled: pause, a cancel flag set outside the
@@ -77,7 +79,8 @@ _ANY_GPU: frozenset[str] = frozenset()
 
 @dataclass
 class AllWaiting:
-    """When a claim pass last found every queued file of a job waiting for a busy GPU (``JobTracker.all_waiting``)."""
+    """When a claim pass last found every queued file of a job waiting, for a busy GPU or a full ``read_limits`` folder
+    (``JobTracker.all_waiting``)."""
 
     at: float = 0.0
     # The queue length and which workers were busy then: while both stay the same, so does the answer.
@@ -814,6 +817,8 @@ class JobDispatcher:
         self._start_lock = threading.Lock()
         self._has_work = threading.Event()
         self._shutdown = False
+        # The read_limits setting as the last assign pass read it, outside the locks (``current_read_limits``).
+        self._read_limits: tuple[ReadLimit, ...] = ()
         # Signalled by worker threads on completion so the dispatch loop
         # wakes immediately instead of sleeping through the full cycle.
         self._worker_done = threading.Event()
@@ -1402,10 +1407,12 @@ class JobDispatcher:
         stranded: list[tuple[JobTracker, Any, str]] = []
         self.worker_pool.refresh_suspect_nodes()
         back_nodes = self._nodes_back_since_drop()
+        self._read_limits = current_read_limits()
         with self._trackers_lock:
             gpu_waits = any(t.gpus_refused or t.requirements for t in self._trackers.values())
         try:
-            self._assign_tasks_locked(stranded, back_nodes, self._frozen_jobs() if gpu_waits else frozenset())
+            frozen_jobs = self._frozen_jobs() if gpu_waits or self._read_limits else frozenset()
+            self._assign_tasks_locked(stranded, back_nodes, frozen_jobs)
         finally:
             # Failed outside the locks: completion runs the job's callbacks.
             for tracker, item, reason in stranded:
@@ -1467,13 +1474,14 @@ class JobDispatcher:
         waits the same way for any GPU worker. A free CPU worker takes a later file meanwhile. Once no GPU worker the
         file can go to runs its kind, any worker takes it. With ``idle``, only the files a ``NEEDS`` rule matched
         (``needed``) wait: the free worker has nothing else to do, so it takes a file a rule only prefers on a GPU.
+        A file under a folder at its ``read_limits`` count stays queued and a later file takes the free worker.
 
         Args:
             tracker: The job.
             stranded: Collects ``(tracker, item, reason)`` to fail once the locks are released.
             back_nodes: The nodes that checked ready since they last dropped a file (:meth:`_nodes_back_since_drop`).
             frozen_jobs: The jobs whose running files are frozen (:meth:`_frozen_jobs`): a GPU busy on one isn't
-                waited for.
+                waited for, and their files don't count toward ``read_limits``.
             idle: No job had a file the free workers could take while the routing rules' preferences held.
 
         Returns:
@@ -1481,7 +1489,8 @@ class JobDispatcher:
         """
         pool = self.worker_pool
         requirements = tracker.needed if idle else tracker.requirements
-        if not (tracker.excluded_nodes or tracker.dropped_on or tracker.gpus_refused or requirements):
+        full = full_folders(self._read_limits, pool.workers, frozen_jobs) if self._read_limits else ()
+        if not (tracker.excluded_nodes or tracker.dropped_on or tracker.gpus_refused or requirements or full):
             worker = pool._find_available_worker(claim=True, kind=tracker.kind)
             if worker is None:
                 return None
@@ -1497,17 +1506,23 @@ class JobDispatcher:
         # is worked out once per pass, not once per file.
         any_node_limits = bool(tracker.excluded_nodes or tracker.dropped_on or tracker.start_waits)
         gpu_waits = bool(tracker.gpus_refused or requirements)
-        sweep = gpu_waits and pool._find_available_worker(kind=tracker.kind) is not None
+        worker_free = pool._find_available_worker(kind=tracker.kind) is not None
+        sweep = gpu_waits and worker_free
+        # A full folder's files can fill far more than the usual head, so a free worker looks past all of them.
+        past_held = bool(full) and worker_free
         if gpu_waits and not sweep and not any_node_limits:
             return None  # no free worker for this kind at all
         state = (len(tracker.item_queue), tuple(worker.is_busy for worker in pool.workers))
         all_waiting = tracker.all_waiting[idle]
-        if sweep and state == all_waiting.state and now - all_waiting.at < GPU_WAIT_RECHECK_S:
+        if (sweep or past_held) and state == all_waiting.state and now - all_waiting.at < GPU_WAIT_RECHECK_S:
             return None
         # A file that requires a GPU can sit anywhere in the queue, so a sweep reaches past every one of them. With no
         # worker free, a job with node limits still looks at its head file by file: a file there may have no worker
         # left that can run it.
-        head = _queue_head(tracker.item_queue, len(tracker.gpus_refused) + (len(requirements) if sweep else 0))
+        extra = (
+            len(tracker.item_queue) if past_held else len(tracker.gpus_refused) + (len(requirements) if sweep else 0)
+        )
+        head = _queue_head(tracker.item_queue, extra)
         start = 0
         if sweep:
             first_free = self._first_free_file(tracker, head, frozen_jobs, requirements)
@@ -1519,6 +1534,8 @@ class JobDispatcher:
         other_gpu_runs: dict[tuple[frozenset[str], frozenset[str]], bool] = {}
         no_free_gpu: set[frozenset[str]] = set()
         for index, item in enumerate(itertools.islice(head, start, None), start):
+            if full and is_held(item.canonical_path, full):
+                continue
             refused = tracker.gpus_refused.get(item.canonical_path) or {}
             requirement = requirements.get(item.canonical_path)
             excluded = tracker.excluded_nodes.get(item.canonical_path) or {}
@@ -1585,6 +1602,8 @@ class JobDispatcher:
                 tracker.active_processing += 1
                 stranded.append((tracker, item, self._not_visible_failure(tracker.kind, excluded)))
                 return None
+        if past_held:
+            all_waiting.at, all_waiting.state = now, state
         return None
 
     def _first_free_file(

@@ -2461,6 +2461,56 @@ class TestSettingsAPI:
             "vc1": False,
         }
 
+    def test_read_limits_start_empty(self, client):
+        assert client.get("/api/settings", headers=_api_headers()).get_json()["read_limits"] == []
+
+    def test_save_read_limits_round_trips_cleaned(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        posted = [{"path": " /mnt/usb-share/ ", "max_files": "3"}, {"path": "/mnt/nas", "max_files": 1}]
+        resp = client.post("/api/settings", headers=_api_headers(), json={"read_limits": posted})
+
+        assert resp.status_code == 200, resp.get_json()
+        expected = [{"path": "/mnt/usb-share/", "max_files": 3}, {"path": "/mnt/nas", "max_files": 1}]
+        assert get_settings_manager().get("read_limits") == expected
+        assert client.get("/api/settings", headers=_api_headers()).get_json()["read_limits"] == expected
+
+    @pytest.mark.parametrize(
+        ("bad", "reason"),
+        [
+            ([{"path": "/x", "max_files": "²"}], "row 1: /x: the number of files must be a whole number"),
+            ([{"path": "/ok", "max_files": 1}, {"path": "/x", "max_files": "abc"}], "row 2: /x: the number of files"),
+            ([{"path": "/x", "max_files": 0}], "row 1: /x: the number of files must be 1 or more"),
+            ([{"path": "/x", "max_files": -1}], "row 1: /x: the number of files must be 1 or more"),
+            ([{"path": "/x", "max_files": ""}], "row 1: /x: the number of files must be a whole number"),
+            ([{"path": "relative", "max_files": 1}], "row 1: the folder must be an absolute path"),
+            ({"path": "/x", "max_files": 1}, "expected a list"),
+        ],
+    )
+    def test_save_read_limits_refuses_a_bad_row_and_keeps_the_stored_ones(self, client, bad, reason):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        stored = [{"path": "/mnt/usb-share", "max_files": 2}]
+        get_settings_manager().set("read_limits", stored)
+
+        resp = client.post("/api/settings", headers=_api_headers(), json={"read_limits": bad, "thumbnail_quality": 3})
+
+        assert resp.status_code == 400
+        assert resp.get_json()["error"].startswith("Couldn't save the folder limits: ")
+        assert reason in resp.get_json()["error"]
+        assert get_settings_manager().get("read_limits") == stored
+
+    def test_a_save_without_read_limits_keeps_them(self, client):
+        from media_preview_generator.web.settings_manager import get_settings_manager
+
+        stored = [{"path": "/mnt/usb-share", "max_files": 2}]
+        get_settings_manager().set("read_limits", stored)
+
+        resp = client.post("/api/settings", headers=_api_headers(), json={"thumbnail_quality": 3})
+
+        assert resp.status_code == 200, resp.get_json()
+        assert get_settings_manager().get("read_limits") == stored
+
     def test_a_hand_edited_non_boolean_or_a_rule_since_removed_reads_as_off(self, client, monkeypatch):
         from media_preview_generator.web.settings_manager import get_settings_manager
 

@@ -202,6 +202,29 @@
                     </div>
                 </div>
 
+                <!-- Folder limits (config.read_limits): one row per folder, rows from the readLimitRowTpl template. -->
+                <h3 class="settings-subheading" id="folder-limits"><i class="bi bi-hdd" aria-hidden="true"></i>Folder limits
+                    <button type="button" class="info-icon ms-1" tabindex="0" data-bs-toggle="tooltip" data-bs-placement="top" title="Cap how many files under a slow folder are processed at once." data-explain-title="Folder limits" data-explain-template="infoReadLimitsTpl"><i class="bi bi-info-circle"></i></button>
+                </h3>
+                <p class="sr-hint">Use the folder path this app sees, such as <code>/mnt/usb-share</code>.</p>
+                <div id="readLimitRows"></div>
+                <div class="form-actions form-actions-start mb-3">
+                    <button type="button" class="btn btn-sm btn-outline-secondary" id="addReadLimitBtn">
+                        <i class="bi bi-plus me-1"></i>Add folder
+                    </button>
+                </div>
+                <template id="readLimitRowTpl">
+                    <div class="read-limit-row mb-2">
+                        <div class="input-group input-group-sm">
+                            <input type="text" class="form-control read-limit-path" placeholder="/mnt/usb-share" aria-label="Folder">
+                            <input type="number" class="form-control read-limit-max" min="1" step="1" value="2" aria-label="Files at once">
+                            <span class="input-group-text">files at once</span>
+                            <button type="button" class="btn btn-outline-secondary read-limit-remove" title="Remove folder" aria-label="Remove folder"><i class="bi bi-x-lg"></i></button>
+                        </div>
+                        <div class="small text-danger mt-1 read-limit-error" role="alert" hidden></div>
+                    </div>
+                </template>
+
                 <!-- Thumbnails -->
                 <h3 class="settings-subheading"><i class="bi bi-image" aria-hidden="true"></i>Thumbnails</h3>
                 <div class="results-version-line mb-3" data-feature="previews" hidden></div>
@@ -961,6 +984,10 @@
     <p>It only matters when the CPU is fully busy. On an idle CPU, loudness runs at full speed at any level. It doesn't change how many loudness jobs run at once (that's your worker groups) or how fast files are read from disk.</p>
     <p>Applies to worker nodes too, from the next file analysed.</p>
 </template>
+<template id="infoReadLimitsTpl">
+    <p>While a folder has this many files in progress, counted over every job and every worker (this app's and the nodes'), a free worker takes a file from another folder or waits. The other files stay Pending and start as soon as one finishes, fails or is cancelled.</p>
+    <p>A file stopped by <strong>Pause all</strong> or the <strong>Pause schedule</strong> frees its place. When processing resumes it carries on, even if that briefly puts the folder over its limit.</p>
+</template>
 <template id="infoRoutingRulesTpl">
     <p>Routing rules only change anything when you have both GPU and CPU workers making previews. Each rule says what happens to the files it matches.</p>
     <p>While files wait for a GPU, the job card shows how many and why, and the job log names each file. Changes apply to preview jobs started afterwards.</p>
@@ -1052,9 +1079,16 @@ document.addEventListener('DOMContentLoaded', function() {
             containerSelector: '.settings-content',
             saveFn: saveAllSettings,
             indicatorId: 'saveStatusIndicator',
-            skipSelectors: ['#workerGroupSettings input', '#workerGroupSettings select', '#section-worker-quiet-hours input'],
+            skipSelectors: ['#workerGroupSettings input', '#workerGroupSettings select', '#section-worker-quiet-hours input', '#readLimitRows input'],
         });
     }
+
+    document.getElementById('addReadLimitBtn').addEventListener('click', () => {
+        addReadLimitRow().querySelector('.read-limit-path').focus();
+    });
+    // Folder limits save on their own (left out of autosave above) when a field is left, so a half-typed folder
+    // never becomes a live limit, and only once every row is valid.
+    document.getElementById('readLimitRows').addEventListener('change', queueReadLimitsSave);
 
     _wireMarkersSettings();
     loadMarkersUsage();
@@ -1145,6 +1179,74 @@ function markDirty() {
     }
 }
 
+function addReadLimitRow(row) {
+    const el = document.getElementById('readLimitRowTpl').content.firstElementChild.cloneNode(true);
+    if (row) {
+        el.querySelector('.read-limit-path').value = row.path ?? '';
+        el.querySelector('.read-limit-max').value = row.max_files ?? '';
+    }
+    el.querySelector('.read-limit-remove').addEventListener('click', () => { el.remove(); queueReadLimitsSave(); });
+    document.getElementById('readLimitRows').appendChild(el);
+    return el;
+}
+
+function renderReadLimits(rows) {
+    document.getElementById('readLimitRows').replaceChildren();
+    (Array.isArray(rows) ? rows : []).forEach((row) => addReadLimitRow(row));
+}
+
+// What is wrong with a row, as the server would refuse it, or '' when it can be saved.
+function readLimitRowProblem(path, maxFiles) {
+    if (!path.startsWith('/')) return 'Start the folder with /, such as /mnt/usb-share.';
+    if (!/^\d+$/.test(maxFiles) || parseInt(maxFiles, 10) < 1) return 'Enter a whole number of files, 1 or more.';
+    return '';
+}
+
+// The rows to save, or null while one can't be saved, so the stored folder limits stay as they are. A row with neither
+// a folder nor a number is left out.
+function collectReadLimits() {
+    const rows = [];
+    let complete = true;
+    document.querySelectorAll('#readLimitRows .read-limit-row').forEach((el) => {
+        const path = el.querySelector('.read-limit-path').value.trim();
+        const maxFiles = el.querySelector('.read-limit-max').value.trim();
+        const empty = !path && !maxFiles;
+        const problem = empty ? '' : readLimitRowProblem(path, maxFiles);
+        const error = el.querySelector('.read-limit-error');
+        error.textContent = problem;
+        error.hidden = !problem;
+        el.querySelector('.read-limit-path').classList.toggle('is-invalid', problem !== '' && !path.startsWith('/'));
+        el.querySelector('.read-limit-max').classList.toggle('is-invalid', problem !== '' && path.startsWith('/'));
+        if (problem) complete = false;
+        else if (!empty) rows.push({ path, max_files: parseInt(maxFiles, 10) });
+    });
+    return complete ? rows : null;
+}
+
+let _readLimitsSaving = Promise.resolve();
+
+// Chained so two saves never race; the request carries only read_limits, so it can't undo another field.
+function queueReadLimitsSave() {
+    _readLimitsSaving = _readLimitsSaving.then(saveReadLimits, saveReadLimits);
+}
+
+async function saveReadLimits() {
+    const rows = collectReadLimits();
+    if (rows === null) return;
+    const inputs = Array.from(document.querySelectorAll('#readLimitRows .read-limit-row'))
+        .filter((el) => el.querySelector('.read-limit-path').value.trim())
+        .flatMap((el) => Array.from(el.querySelectorAll('input')));
+    try {
+        await new SettingsManager().save({ read_limits: rows });
+        inputs.forEach((input) => {
+            input.classList.add('is-saved');
+            setTimeout(() => input.classList.remove('is-saved'), 1000);
+        });
+    } catch (error) {
+        showFailure('save the folder limits', error);
+    }
+}
+
 async function loadSettings() {
     try {
         const settings = await new SettingsManager().get();
@@ -1192,6 +1294,8 @@ async function loadSettings() {
         document.querySelectorAll('[data-routing-rule]').forEach((input) => {
             input.checked = routingRules[input.dataset.routingRule] === true;
         });
+        renderReadLimits(settings.read_limits || []);
+        collectReadLimits();  // marks a stored row the server would refuse
 
         // 0 is a real setting (retries off): only a missing or unreadable count falls back to the default.
         const retryCount = parseInt(settings.webhook_retry_count, 10);

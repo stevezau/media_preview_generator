@@ -405,6 +405,8 @@ def get_settings():
             "loudness_nice_level": settings.get("loudness_nice_level", 10),
             # Every routing rule's switch (jobs.routing): as saved, else the rule's default.
             "routing_rules": routing.rule_states(settings.get("routing_rules")),
+            # Files processed at once per folder (config.read_limits), as stored: the page shows a bad row to fix.
+            "read_limits": settings.get("read_limits") or [],
             # backup retention (count + max-age days). 0 max_age_days
             # disables age-based pruning so existing installs keep behaving
             # exactly as before until the user opts in.
@@ -457,6 +459,7 @@ _SAVE_SETTINGS_ALLOWED_FIELDS = (
     "incoming_job_priority",
     "loudness_nice_level",
     "routing_rules",
+    "read_limits",
     "frame_reuse",
     "config_backup_keep",
     "config_backup_max_age_days",
@@ -695,6 +698,14 @@ def _validate_and_coerce_settings_updates(
                 400,
             )
         updates["routing_rules"] = {**stored, **posted}
+
+    if "read_limits" in updates:
+        from ...config.read_limits import validate_read_limits
+
+        try:
+            updates["read_limits"] = validate_read_limits(updates["read_limits"])
+        except ValueError as exc:
+            return None, (jsonify({"error": f"Couldn't save the folder limits: {exc}"}), 400)
 
     # GET masks ``webhook_secret`` to "****". If a UI/script reads the
     # current settings and POSTs them back wholesale (a common pattern
