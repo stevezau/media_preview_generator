@@ -187,7 +187,7 @@ def test_the_summary_never_reports_a_port_comparison_it_skipped(monkeypatch, cap
 
     wired = []
 
-    def fake_reproduce(episodes, *, points, end_pictures, with_reference, full_folder, speed, retimed):
+    def fake_reproduce(episodes, *, points, end_pictures, with_reference, full_folder, speed, retimed, configs):
         asked.append(with_reference)
         wired.append((speed, retimed))
         return ReproductionReport(tally=Tally(*SPEC_SEASON_STEP))
@@ -352,3 +352,183 @@ def test_the_season_truth_command_exits_on_its_expected_numbers(tmp_path, monkey
     assert cli.main(argv) == code
     summary = json.loads(capsys.readouterr().out)
     assert summary["tally"] == {"useful": 1, "wrong": 1, "missed": 0} and summary["none_ok"] == 0
+
+
+def _two_disks(tmp_path, *, season_folders=True):
+    """A show on two disks: E01 and E02 on disk1, E03 and E04 on disk2 (empty files); the fingerprints by path."""
+    sub = "Season 01" if season_folders else ""
+    fps = {}
+    for disk, numbers in (("disk1", (1, 2)), ("disk2", (3, 4))):
+        folder = tmp_path / disk / "TV" / "Show" / sub
+        folder.mkdir(parents=True)
+        for e, points in _fps(10, episodes=4).items():
+            if int(e[-6:-4]) in numbers:
+                path = folder / Path(e).name
+                path.touch()
+                fps[str(path)] = points
+    return fps, [str(tmp_path / "disk1" / "TV"), str(tmp_path / "disk2" / "TV")]
+
+
+def test_library_configs_gives_one_enabled_library_holding_every_folder():
+    from media_preview_generator.markers.missing import library_folders
+    from tools.markers_eval.intros import library_configs
+
+    assert library_configs([]) == []
+    configs = library_configs(["/media/disk1/TV", "/media/disk2/TV"])
+    assert list(library_folders(configs)) == [[("/media/disk1/TV", None), ("/media/disk2/TV", None)]]
+
+
+def test_season_files_groups_a_season_across_the_library_disks(tmp_path):
+    from tools.markers_eval.intros import library_configs, season_files
+
+    fps, folders = _two_disks(tmp_path)
+    files = sorted(fps)
+    assert season_files(files[0], []).episodes == tuple(files[:2])
+    assert season_files(files[0], library_configs(folders)).episodes == tuple(files)
+    assert season_files(files[3], library_configs(folders)).episodes == tuple(files)
+
+
+def test_season_files_groups_a_show_kept_without_season_folders_across_disks(tmp_path):
+    from tools.markers_eval.intros import library_configs, season_files
+
+    fps, folders = _two_disks(tmp_path, season_folders=False)
+    files = sorted(fps)
+    assert season_files(files[0], []).episodes == tuple(files[:2])
+    assert season_files(files[0], library_configs(folders)).episodes == tuple(files)
+
+
+def test_season_files_fails_when_a_disk_of_the_season_cant_be_read(tmp_path, monkeypatch):
+    import tools.markers_eval.intros as intros
+
+    fps, folders = _two_disks(tmp_path)
+    files = sorted(fps)
+    stale = str(Path(files[2]).parent)
+    real = intros.season_videos
+
+    def one_disk_stale(path, configs, unreadable):
+        videos = real(path, configs, unreadable)
+        unreadable.add(stale)
+        return tuple(v for v in videos if not v.path.startswith(stale + "/"))
+
+    monkeypatch.setattr(intros, "season_videos", one_disk_stale)
+    with pytest.raises(OSError, match="can't read"):
+        intros.season_files(files[0], intros.library_configs(folders))
+
+
+def test_season_files_on_one_disk_is_the_same_with_or_without_the_folders(tmp_path):
+    from tools.markers_eval.intros import library_configs, season_files
+
+    fps = _truth_season(tmp_path)
+    files = sorted(fps)
+    configs = library_configs([str(tmp_path)])
+    assert season_files(files[0], configs).episodes == season_files(files[0], []).episodes == tuple(files)
+
+
+def test_season_truth_asks_every_disks_fingerprints_only_with_the_library_folders(tmp_path):
+    from tools.markers_eval.intros import library_configs, season_truth
+
+    fps, folders = _two_disks(tmp_path)
+    files = sorted(fps)
+    truth = {files[0]: (110 * POINT_S, 309 * POINT_S)}
+    asked = []
+
+    def points(f):
+        asked.append(f)
+        return fps[f]
+
+    season_truth(truth, points=points, end_pictures=ALIKE)
+    assert sorted(set(asked)) == files[:2]
+    asked.clear()
+    season_truth(truth, points=points, end_pictures=ALIKE, configs=library_configs(folders))
+    assert sorted(set(asked)) == files
+
+
+def test_reproduce_full_folder_with_the_library_folders_includes_the_other_disks_files(tmp_path):
+    from tools.markers_eval.intros import library_configs
+
+    fps, folders = _two_disks(tmp_path)
+    files = sorted(fps)
+    episodes = [EvalEpisode(str(Path(files[0]).parent), files[0], (110 * POINT_S, 309 * POINT_S), None, None)]
+    asked = []
+
+    def points(f):
+        asked.append(f)
+        return fps[f]
+
+    configs = library_configs(folders)
+    reproduce(episodes, points=points, end_pictures=ALIKE, with_reference=False, full_folder=True)
+    assert sorted(set(asked)) == files[:2]
+    asked.clear()
+    reproduce(episodes, points=points, end_pictures=ALIKE, with_reference=False, full_folder=True, configs=configs)
+    assert sorted(set(asked)) == files
+    asked.clear()
+    reproduce(episodes, points=points, end_pictures=ALIKE, with_reference=False, full_folder=False, configs=configs)
+    assert sorted(set(asked)) == [files[0]]
+
+
+def _stub_commands(monkeypatch, tmp_path):
+    """Stub the cache, the decode and the engines; return what each engine received as ``configs``."""
+    from types import SimpleNamespace
+
+    from tools.markers_eval import __main__ as cli
+    from tools.markers_eval.intros import SPEC_SEASON_STEP, ReproductionReport, TruthReport
+    from tools.markers_eval.score import Tally
+
+    got = {}
+
+    def reproduce_stub(episodes, **kwargs):
+        got["reproduce"] = kwargs["configs"]
+        return ReproductionReport(tally=Tally(*SPEC_SEASON_STEP))
+
+    def truth_stub(truth, **kwargs):
+        got["season-truth"] = kwargs["configs"]
+        return TruthReport()
+
+    def report_stub(fingerprints, **kwargs):
+        got["report"] = kwargs["configs"]
+        return {}, {}, True
+
+    monkeypatch.setattr(cli, "_cache", lambda args: SimpleNamespace(points=None, speed=None, retimed=None))
+    monkeypatch.setattr(cli, "_end_pictures", lambda args: ALIKE)
+    monkeypatch.setattr(cli, "load_v3_results", lambda: [])
+    monkeypatch.setattr(cli, "chromaprint_ffmpeg", lambda path: "ffmpeg")
+    monkeypatch.setattr(cli, "ffprobe_path_for", lambda path: "ffprobe")
+    monkeypatch.setattr(cli, "evidence_dir", lambda: tmp_path)
+    monkeypatch.setattr(cli, "reproduce", reproduce_stub)
+    monkeypatch.setattr(cli, "season_truth", truth_stub)
+    monkeypatch.setattr(cli, "full_report", report_stub)
+    (tmp_path / "truth.json").write_text("{}")
+    return cli, got
+
+
+def test_the_commands_pass_the_library_folders_to_the_engine_as_configs(tmp_path, monkeypatch, capsys):
+    cli, got = _stub_commands(monkeypatch, tmp_path)
+    one, two = tmp_path / "disk1", tmp_path / "disk2"
+    one.mkdir()
+    two.mkdir()
+    folders = ["--library-folder", str(one), "--library-folder", str(two)]
+    truth = ["season-truth", "--truth", str(tmp_path / "truth.json")]
+    assert cli.main(["reproduce", "--full-folder", *folders]) == 0
+    assert cli.main([*truth, *folders]) == 0
+    assert cli.main(["report", "--full-folder", *folders]) == 0
+    for name in ("reproduce", "season-truth", "report"):
+        assert len(got[name]) == 1
+    got.clear()
+    assert cli.main(["reproduce"]) == 0
+    assert cli.main(truth) == 0
+    assert cli.main(["report"]) == 0
+    assert got == {"reproduce": [], "season-truth": [], "report": []}
+
+
+def test_a_library_folder_that_is_not_a_directory_exits(tmp_path, monkeypatch):
+    cli, _ = _stub_commands(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit, match="--library-folder .* is not a directory"):
+        cli.main(["report", "--library-folder", str(tmp_path / "missing")])
+    with pytest.raises(SystemExit, match="is not a directory"):
+        cli.main(["report", "--library-folder", "relative/folder"])
+
+
+def test_reproduce_with_library_folders_but_no_full_folder_exits(tmp_path, monkeypatch):
+    cli, _ = _stub_commands(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit, match="--full-folder"):
+        cli.main(["reproduce", "--library-folder", str(tmp_path)])

@@ -182,3 +182,66 @@ def test_shares_table_added_without_schema_bump(tmp_path):
         assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
     finally:
         store.close()
+
+
+def _schema_4_database_without_share_identity(path: str, *, with_shares: bool = True) -> None:
+    raw = sqlite3.connect(path)
+    for stmt in store_mod._SCHEMA:
+        if "theintrodb_shares" in stmt and not with_shares:
+            continue
+        for column in (
+            "episode_tvdb TEXT",
+            "mapping TEXT",
+            "tidb_tvdb TEXT",
+            "tidb_season INTEGER",
+            "tidb_episode INTEGER",
+        ):
+            stmt = stmt.replace(f",\n        {column}", "")
+        raw.execute(stmt)
+    raw.execute("INSERT INTO meta(key, value) VALUES ('schema_version', '4')")
+    raw.execute(
+        "INSERT INTO files (id, canonical_path, size, mtime_ns, duration_ms, season_key, is_movie, updated_at) "
+        "VALUES (1, '/m/Show/S01E01.mkv', 100, 1, 600000, NULL, 0, '2026-09-01T00:00:00+00:00')"
+    )
+    if with_shares:
+        raw.execute(
+            "INSERT INTO theintrodb_shares (file_id, type, status, kind, tvdb, season, episode, log_title, start_ms, "
+            "end_ms, ready_at, updated_at) VALUES (1, 'intro', 'waiting', 'episode', '5', 1, 1, 'Show', 1000, 30000, "
+            "'2026-09-01T00:00:00+00:00', '2026-09-01T00:00:00+00:00')"
+        )
+    raw.commit()
+    raw.close()
+
+
+def test_a_v4_db_without_share_identity_columns_gains_them_on_open(tmp_path):
+    path = str(tmp_path / "markers.db")
+    _schema_4_database_without_share_identity(path)
+    raw = sqlite3.connect(path)
+    assert "episode_tvdb" not in {r[1] for r in raw.execute("PRAGMA table_info(theintrodb_shares)")}
+    raw.close()
+
+    store = MarkerStore(path)
+    try:
+        columns = {r["name"] for r in store._conn.execute("PRAGMA table_info(theintrodb_shares)")}
+        assert {"episode_tvdb", "mapping", "tidb_tvdb", "tidb_season", "tidb_episode"} <= columns
+        row = store.share_rows(1)[MarkerType.INTRO]
+        assert (row.tvdb, row.start_ms, row.episode_tvdb, row.identity_complete) == ("5", 1000, None, False)
+        indexes = {r["name"] for r in store._conn.execute("PRAGMA index_list(theintrodb_shares)")}
+        assert "idx_theintrodb_shares_tidb" in indexes
+        assert store._conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()["value"] == "4"
+    finally:
+        store.close()
+
+
+def test_a_v4_db_without_the_shares_table_gets_the_full_table(tmp_path):
+    path = str(tmp_path / "markers.db")
+    _schema_4_database_without_share_identity(path, with_shares=False)
+
+    store = MarkerStore(path)
+    try:
+        columns = {r["name"] for r in store._conn.execute("PRAGMA table_info(theintrodb_shares)")}
+        assert {"episode_tvdb", "mapping", "tidb_tvdb", "tidb_season", "tidb_episode"} <= columns
+        indexes = {r["name"] for r in store._conn.execute("PRAGMA index_list(theintrodb_shares)")}
+        assert "idx_theintrodb_shares_tidb" in indexes
+    finally:
+        store.close()

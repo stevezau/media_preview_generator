@@ -135,6 +135,37 @@ def test_season_segments_eval_lists_and_full_folder(tmp_path):
     assert set(full) == set(eval_files)
 
 
+def test_season_segments_with_the_library_folders_includes_the_other_disks_files(tmp_path):
+    from tools.markers_eval.intros import library_configs
+
+    fps = {}
+    for disk, numbers in (("disk1", (1, 2)), ("disk2", (3, 4))):
+        folder = tmp_path / disk / "TV" / "S" / "Season 01"
+        folder.mkdir(parents=True)
+        for e, v in _fps(7, 4).items():
+            if e in numbers:
+                path = folder / f"S - S01E{e:02d}.mkv"
+                path.touch()
+                fps[str(path)] = v
+    files = sorted(fps)
+    eps = [EvalEpisode(str(Path(files[0]).parent), files[0], (0.0, 1.0), None, None, 1320.0)]
+    configs = library_configs([str(tmp_path / "disk1" / "TV"), str(tmp_path / "disk2" / "TV")])
+    asked = []
+
+    def points(f):
+        asked.append(f)
+        return fps[f]
+
+    season_segments(eps, points=points, full_folder=True, end_pictures=ALIKE)
+    assert sorted(set(asked)) == files[:2]
+    asked.clear()
+    season_segments(eps, points=points, full_folder=True, end_pictures=ALIKE, configs=configs)
+    assert sorted(set(asked)) == files
+    asked.clear()
+    season_segments(eps, points=points, full_folder=False, end_pictures=ALIKE, configs=configs)
+    assert sorted(set(asked)) == [files[0]]
+
+
 def test_the_harness_decides_in_the_apps_source_order():
     # decide() breaks ties by source order, so an order the app no longer uses would measure other decisions.
     import copy

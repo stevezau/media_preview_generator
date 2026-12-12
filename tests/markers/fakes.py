@@ -85,8 +85,10 @@ class FakeClient:
         self.result = result
         self.calls = []
 
-    def lookup(self, ids, *, duration_ms, priority, cancel_check=None):
-        self.calls.append({"ids": ids, "duration_ms": duration_ms, "priority": priority, "cancel_check": cancel_check})
+    def lookup(self, ids, *, duration_ms, priority, cancel_check=None, **extra):
+        self.calls.append(
+            {"ids": ids, "duration_ms": duration_ms, "priority": priority, "cancel_check": cancel_check, **extra}
+        )
         return self.result
 
 

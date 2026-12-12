@@ -133,6 +133,20 @@ KEYFRAME_PROBE_WINDOWS = 12
 KEYFRAME_PROBE_WINDOW_FACTOR = 3.0
 KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 
+# Containers whose seek lands on the keyframe at or before each window start,
+# and whose -read_intervals output includes that keyframe.  In those, every
+# window opens on a keyframe, so a window just over one gap_limit long already
+# holds a second keyframe for a compliant file and 1.5x keeps the two-keyframes-per-window
+# guarantee described above with half the read.  The names are MediaInfo's General ``Format``.
+# Others keep the 3x window: MPEG-TS seeks to a timestamp, not a keyframe
+# (checked against real files), and the rest are untested.  WebM shares the
+# Matroska demuxer and QuickTime files report as MPEG-4.
+KEYFRAME_PROBE_ANCHORED_FORMATS = frozenset({"Matroska", "WebM", "MPEG-4", "AVI"})
+KEYFRAME_PROBE_ANCHORED_WINDOW_FACTOR = 1.5
+# Halved windows sample less of the file, so a sparse stretch is a little more
+# likely to slip through; that costs one keyframe pass, because the duplicate
+# check then reruns the file with a full decode.
+
 # Sampling requires the *jumps between* windows to be clearly longer than a
 # window, so _max_gap_within_windows can tell a boundary from a keyframe gap.
 # Windows sit ``duration / (WINDOWS + 1)`` apart, so demanding a runtime of
@@ -143,6 +157,14 @@ KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 # the default 10 s interval reported a 30 s gap and slow-decoded — precisely
 # the #283 symptom this change exists to remove).
 KEYFRAME_PROBE_MIN_SPACING_FACTOR = 2.5
+
+# An anchored window starts on the keyframe before its nominal start, up to one
+# gap_limit early, so the jump to the previous window's last keyframe shrinks by
+# that much.  The split needs ``spacing > 2 * window + gap_limit``, which with
+# the 1.5x window (gap_limit = window / 1.5) is 2.67 windows, so 3 keeps a
+# margin (_keyframe_probe_min_spacing adds a rounded term for ffprobe's whole-second
+# starts and lengths, which matters below about a 1.3 s interval).
+KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR = 3.0
 
 
 class ProcessingResult(Enum):
@@ -1703,17 +1725,59 @@ def _warn_if_frame_count_disagrees_with_duration(
         )
 
 
-def _keyframe_probe_window_length(gap_limit: float) -> float:
+def _keyframe_probe_window_length(gap_limit: float, anchored: bool = False) -> float:
     """Window length, in seconds, for one sample of the keyframe probe.
 
     Sized so a file whose keyframes honour ``gap_limit`` always lands at
     least two keyframes inside a window — that's what lets the parser read
     "this window held one keyframe" as "the gap here is larger than the
-    window", rather than as a measurement artefact.  The result is therefore
-    always ``>= 2 * gap_limit``, which also keeps the sparse verdict
-    reachable (the probe can never report a gap larger than one window).
+    window", rather than as a measurement artefact.  It is always longer than
+    ``gap_limit``, which also keeps the sparse verdict reachable (the probe
+    can never report a gap larger than one window).
+
+    Args:
+        gap_limit: Largest keyframe gap the caller would still accept.
+        anchored: The container's windows open on a keyframe (see
+            :data:`KEYFRAME_PROBE_ANCHORED_FORMATS`), so one gap_limit plus a
+            margin is enough.  Otherwise the window must fit two full gaps.
+
+    Returns:
+        The window length in seconds.
     """
+    if anchored:
+        return gap_limit * KEYFRAME_PROBE_ANCHORED_WINDOW_FACTOR
     return max(KEYFRAME_PROBE_WINDOW_MIN_S, gap_limit * KEYFRAME_PROBE_WINDOW_FACTOR)
+
+
+def _container_format(media_info) -> str | None:
+    """MediaInfo's General ``Format`` for the file (``Matroska``, ``MPEG-4``,
+    ``MPEG-TS``...), or ``None`` when MediaInfo didn't report one."""
+    tracks = getattr(media_info, "general_tracks", None) or []
+    fmt = getattr(tracks[0], "format", None) if tracks else None
+    return fmt if isinstance(fmt, str) else None
+
+
+def _keyframe_probe_min_spacing(window_len: float, gap_limit: float, anchored: bool) -> float:
+    """Shortest distance between window starts that keeps adjacent windows
+    apart, in seconds.
+
+    Args:
+        window_len: The window length from :func:`_keyframe_probe_window_length`.
+        gap_limit: Largest keyframe gap the caller would still accept.
+        anchored: Whether the container's windows open on a keyframe.
+
+    Returns:
+        The minimum spacing; a file whose windows would sit closer is scanned
+        in full instead.
+    """
+    if not anchored:
+        return window_len * KEYFRAME_PROBE_MIN_SPACING_FACTOR
+    # The 3x term is the algebra above.  -read_intervals rounds each start and
+    # each length to whole seconds, which at intervals under about 1.3 s eats
+    # more than that margin, so the rounded term covers both roundings and the
+    # one-gap_limit rewind.
+    rounded = round(window_len) + window_len + gap_limit + 1.0
+    return max(window_len * KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR, rounded)
 
 
 def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: int) -> list[float]:
@@ -1727,27 +1791,36 @@ def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: i
     return [duration_s * i / (count + 1) for i in range(1, count + 1)]
 
 
-def _parse_keyframe_times(stdout: str) -> list[float]:
-    """Extract keyframe presentation timestamps from ``ffprobe`` csv output.
+def _parse_keyframe_times(stdout: str, dts_fallback: bool) -> list[float]:
+    """Extract keyframe timestamps from ``ffprobe`` csv output.
 
-    Input rows are ``pts_time,flags`` (``-of csv=p=0``).  Rows whose flags
-    lack ``K`` are non-key packets; rows with an unparseable timestamp
-    (``N/A`` on a stream carrying only DTS) are skipped rather than fatal.
+    Input rows are ``pts_time,dts_time,flags`` (``-of csv=p=0``); FFprobe
+    prints the fields in that order whatever order they were requested in.
+    Fields are read by position because a row can carry more after the
+    flags: MPEG-TS rows end in a trailing comma (``10.041700,10.008333,K__,``).
+    With ``dts_fallback``, a keyframe whose ``pts_time`` is ``N/A`` uses its
+    ``dts_time``: AVI keyframes of MPEG-4 Part 2 (Xvid, DivX) carry only DTS,
+    and there DTS equals the display time. Any other codec reorders frames, so
+    its DTS runs ahead of the display time; such a keyframe is skipped, which
+    leaves the probe without a verdict. Rows whose flags lack ``K`` are
+    non-key packets; rows with no usable timestamp are skipped.
     """
     kf_times: list[float] = []
     for line in stdout.splitlines():
         parts = line.strip().split(",")
-        if len(parts) < 2:
+        if len(parts) < 3:
             continue
-        flags = parts[-1]
+        pts, dts, flags = parts[0], parts[1], parts[2]
         # FFprobe flags column contains "K" (or "K_", "K__") on keyframe
         # packets and "_" on non-key. Pure "K" substring check is fine.
         if "K" not in flags:
             continue
-        try:
-            kf_times.append(float(parts[0]))
-        except ValueError:
-            continue
+        for value in (pts, dts) if dts_fallback else (pts,):
+            try:
+                kf_times.append(float(value))
+                break
+            except ValueError:
+                continue
     return kf_times
 
 
@@ -1806,6 +1879,8 @@ def _probe_max_keyframe_gap(
     video_file: str,
     duration_s: float | None = None,
     gap_limit: float | None = None,
+    container: str | None = None,
+    dts_keyframes: bool = False,
 ) -> float | None:
     """Return the biggest gap, in seconds, between consecutive keyframes
     on the first video stream — without decoding anything.
@@ -1831,6 +1906,10 @@ def _probe_max_keyframe_gap(
         duration_s: Runtime in seconds, when known.
         gap_limit: Largest keyframe gap the caller would still accept, used
             to size the sample windows.
+        container: MediaInfo's General ``Format``.  A container in
+            :data:`KEYFRAME_PROBE_ANCHORED_FORMATS` gets the shorter window.
+        dts_keyframes: Read a keyframe's DTS when it has no PTS. Only for
+            MPEG-4 Part 2 in AVI, whose DTS is its display time.
 
     Returns:
         Max keyframe gap in seconds, or ``None`` when the probe could
@@ -1843,13 +1922,15 @@ def _probe_max_keyframe_gap(
     read_intervals: str | None = None
 
     if duration_s and gap_limit and duration_s > 0 and gap_limit > 0:
-        candidate = _keyframe_probe_window_length(gap_limit)
+        anchored = container in KEYFRAME_PROBE_ANCHORED_FORMATS
+        candidate = _keyframe_probe_window_length(gap_limit, anchored=anchored)
+        min_spacing = _keyframe_probe_min_spacing(candidate, gap_limit, anchored)
         # Sampling needs the runtime to be long enough that the windows sit
-        # well apart (see KEYFRAME_PROBE_MIN_SPACING_FACTOR) — otherwise
-        # adjacent windows merge and their boundary reads as a keyframe gap.
+        # well apart (see _keyframe_probe_min_spacing). Otherwise adjacent
+        # windows merge and their boundary reads as a keyframe gap.
         # Short files fall back to the full scan, which is cheap on exactly
         # those files and exact besides.
-        if duration_s > candidate * (KEYFRAME_PROBE_WINDOWS + 1) * KEYFRAME_PROBE_MIN_SPACING_FACTOR:
+        if duration_s > (KEYFRAME_PROBE_WINDOWS + 1) * min_spacing:
             window_len = candidate
             starts = _keyframe_probe_window_starts(duration_s, window_len, KEYFRAME_PROBE_WINDOWS)
             read_intervals = ",".join(f"{start:.0f}%+{window_len:.0f}" for start in starts)
@@ -1857,7 +1938,7 @@ def _probe_max_keyframe_gap(
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
     if read_intervals:
         cmd += ["-read_intervals", read_intervals]
-    cmd += ["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", video_file]
+    cmd += ["-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", video_file]
 
     try:
         proc = subprocess.run(
@@ -1885,7 +1966,7 @@ def _probe_max_keyframe_gap(
         )
         return None
 
-    kf_times = _parse_keyframe_times(proc.stdout)
+    kf_times = _parse_keyframe_times(proc.stdout, dts_fallback=dts_keyframes)
 
     if window_len is not None:
         # A file holding less video than its container declares (truncated
@@ -2115,6 +2196,43 @@ def is_greyscale_h264(media_info: MediaInfo) -> bool:
     """
     tracks = media_info.video_tracks
     return bool(tracks) and tracks[0].format == "AVC" and tracks[0].color_space == "Y"
+
+
+_MPEG4_PART2_CODEC_IDS = frozenset({"XVID", "DIVX", "DX50", "FMP4"})
+# MS-MPEG4 (DivX 3 and Microsoft's own v1 to v3) is not MPEG-4 Part 2, though MediaInfo can name it the same.
+_MS_MPEG4_CODEC_IDS = frozenset({"DIV1", "DIV2", "DIV3", "DIV4", "MPG4", "MP41", "MP42", "MP43", "COL0", "COL1"})
+
+
+def _is_avi_container(media_info: MediaInfo) -> bool:
+    """Whether MediaInfo reads the file's container as AVI.
+
+    MediaInfo names an OpenDML (large) AVI ``AVI`` too and lists OpenDML in its format profile, so it matches.
+    A variant this misses only leaves low_delay and the DTS fallback off, which is the behaviour without them.
+    """
+    return any(track.format == "AVI" for track in getattr(media_info, "general_tracks", ()))
+
+
+def is_mpeg4_part2(media_info: MediaInfo) -> bool:
+    """Whether the video is MPEG-4 Part 2 (Xvid, DivX), as MediaInfo reads it.
+
+    MediaInfo names the format ``MPEG-4 Visual`` on most such files but leaves the
+    FourCC (``xvid``) as the format on some, so the codec ID is checked too. MS-MPEG4
+    (DivX 3, ``DIV3`` and ``MP43``) is not MPEG-4 Part 2 and is excluded.
+
+    Args:
+        media_info: The file's ``MediaInfo.parse`` result.
+
+    Returns:
+        True when the first video track is MPEG-4 Part 2.
+    """
+    tracks = media_info.video_tracks
+    if not tracks:
+        return False
+    track = tracks[0]
+    codec_id = str(track.codec_id or "").upper()
+    if codec_id in _MS_MPEG4_CODEC_IDS:
+        return False
+    return track.format == "MPEG-4 Visual" or codec_id in _MPEG4_PART2_CODEC_IDS
 
 
 def generate_images(
@@ -2442,6 +2560,10 @@ def generate_images(
     # _run_ffmpeg had, so the retry cascade below reads identically.
     from .ffmpeg_runner import create_ffmpeg_runner
 
+    # AVI keyframes of MPEG-4 Part 2 have no PTS. The probe then reads their DTS, which is their display time, and
+    # the keyframe pass needs low_delay for FFmpeg to give them that time too. Matroska and MP4 keep a real PTS, so
+    # neither is needed there. The container is known before FFmpeg runs, unlike whether the probe fell back.
+    keyframes_without_pts = is_mpeg4_part2(media_info) and _is_avi_container(media_info)
     last_command: list[str] = []
     run_ffmpeg_once = create_ffmpeg_runner(
         video_file=video_file,
@@ -2462,6 +2584,7 @@ def generate_images(
         hdr10_zscale_chain=hdr10_zscale_chain,
         last_command=last_command,
         turn=shown_turn,
+        keyframes_low_delay=keyframes_without_pts,
     )
 
     def _run_ffmpeg(*args: Any, **kwargs: Any) -> tuple[int, float, str, list[str]]:
@@ -2530,6 +2653,8 @@ def generate_images(
             video_file,
             duration_s=_video_duration_seconds(media_info),
             gap_limit=gap_limit,
+            container=_container_format(media_info),
+            dts_keyframes=keyframes_without_pts,
         )
         if max_gap is None:
             logger.info(

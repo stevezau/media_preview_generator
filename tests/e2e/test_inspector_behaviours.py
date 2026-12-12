@@ -671,8 +671,29 @@ class TestSharingLines:
                 "TheIntroDB: sends with the next Intro & Credits job.",
             ),
             (
-                {"status": "waiting", "at": "2020-01-01T00:00:00+00:00", "detail": "stopped_today"},
-                "TheIntroDB: daily limit reached, sends tomorrow",
+                {"status": "waiting", "at": "2020-01-01T00:00:00+00:00", "detail": "daily_limit", "resets_at": None},
+                "TheIntroDB: daily limit reached, sends after the limit resets",
+            ),
+            (
+                {
+                    "status": "waiting",
+                    "at": "2020-01-01T00:00:00+00:00",
+                    "detail": "daily_limit",
+                    "resets_at": "2026-12-11T14:32:00+00:00",
+                },
+                "TheIntroDB: daily limit reached, sends after ",
+            ),
+            (
+                {"status": "sent", "at": "2026-12-01T10:30:00+00:00", "detail": "changed"},
+                "Sent earlier times to TheIntroDB on ",
+            ),
+            (
+                {"status": "sent", "at": "2026-12-01T10:30:00+00:00", "detail": "changed"},
+                ". The new times aren't sent.",
+            ),
+            (
+                {"status": "already_there", "at": None, "detail": "no_segment"},
+                "Not sent: TheIntroDB has this episode marked as having no intro.",
             ),
             (
                 {"status": "not_sure", "at": None, "detail": ""},
@@ -680,20 +701,40 @@ class TestSharingLines:
             ),
             ({"status": "mine_only", "at": None, "detail": ""}, "Not sent: you chose to send only times you set."),
             (
-                {"status": "episode_mismatch", "at": None, "detail": ""},
-                "Not sent: TheIntroDB's episode title doesn't match your server's",
+                {"status": "episode_mismatch", "at": None, "detail": "different_episode"},
+                "Not sent: TheIntroDB matches these episode numbers to a different episode than your server.",
             ),
             (
                 {"status": "episode_mismatch", "at": None, "detail": "different_title"},
                 "Not sent: TheIntroDB answered for a different title",
             ),
             (
+                {"status": "refused", "at": None, "detail": "own_overlap"},
+                "Not sent: it overlaps times you sent to TheIntroDB before.",
+            ),
+            (
+                {"status": "refused", "at": None, "detail": "episode_not_found"},
+                "Not sent: TheIntroDB can't find this episode with your server's numbers.",
+            ),
+            (
+                {"status": "refused", "at": None, "detail": "media_not_found"},
+                "Not sent: TheIntroDB can't find this title.",
+            ),
+            (
+                {"status": "overlaps", "at": None, "detail": "credits"},
+                "Not sent: it overlaps the credits, and TheIntroDB takes no overlapping sections.",
+            ),
+            (
                 {"status": "out_of_range", "at": None, "detail": "intro"},
                 "Not sent: TheIntroDB takes an intro of 5 s to 5 min.",
             ),
             (
+                {"status": "out_of_range", "at": None, "detail": "start"},
+                "Not sent: TheIntroDB reads intro that start at 0:00 as none.",
+            ),
+            (
                 {"status": "several_spans", "at": None, "detail": ""},
-                "Not sent: TheIntroDB takes one section of each type.",
+                "Not sent: this app sends one section of each type.",
             ),
             ({"status": "copied", "at": None, "detail": "SkipDB"}, "Not sent: these times came from SkipDB"),
         ],

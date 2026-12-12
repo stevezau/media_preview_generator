@@ -81,7 +81,7 @@ def _case(gpu: str | None, device: str | None, kind: str, **changes: object) -> 
     case = dict(
         gpu=gpu, device=device, kind=kind, init_vulkan=False, use_skip=True, no_dv5=False, threads=2,
         log_level="INFO", threads_override=None, gpu_override=None, device_override=None, kind_override=None,
-        vf_override=None,
+        vf_override=None, low_delay=False,
     )  # fmt: skip
     assert changes.keys() <= case.keys(), changes
     case.update(changes)
@@ -166,6 +166,7 @@ def _argv(case: dict) -> dict:
         base_scale="scale=w=320:h=240:force_original_aspect_ratio=decrease",
         fps_filter="fps=fps=0.1:round=up:start_time=0",
         hdr10_zscale_chain="ZSCALE_CHAIN",
+        keyframes_low_delay=case["low_delay"],
     )
     proc = MagicMock(returncode=0, pid=4242)
     proc.poll.return_value = 0
@@ -235,6 +236,30 @@ def test_apple_videotoolbox_dv5_keeps_frames_on_the_gpu_and_opens_no_vulkan() ->
     assert "-skip_frame:v" not in args
     assert args[args.index("-threads:v") + 1] == "1"
     assert golden["vk_driver_files"] is None
+
+
+@pytest.mark.parametrize(("gpu", "device"), DEVICES)
+@pytest.mark.parametrize("use_skip", [True, False])
+def test_low_delay_rides_only_on_keyframe_only_runs(gpu: str | None, device: str | None, use_skip: bool) -> None:
+    """``keyframes_low_delay`` adds ``-flags:v +low_delay`` right after ``-skip_frame:v nokey`` and nowhere else.
+
+    A full decode keeps the decoder's reorder delay, which B-frames need; the rest of the argv is the golden one.
+    """
+    golden = _golden()[f"{gpu}|{device}|sdr|vulkan=False|skip={use_skip}|no_vaapi_dv5=False"]["args"]
+    args = _argv(_case(gpu, device, "sdr", use_skip=use_skip, low_delay=True))["args"]
+    if not use_skip:
+        assert args == golden
+        return
+    at = args.index("-skip_frame:v")
+    assert args[at : at + 4] == ["-skip_frame:v", "nokey", "-flags:v", "+low_delay"]
+    assert at < args.index("-i")
+    assert args[: at + 2] + args[at + 4 :] == golden
+
+
+def test_low_delay_is_left_off_when_no_keyframe_only_run_happens() -> None:
+    """Dolby Vision profile 5 runs never skip frames, so the flag has nothing to ride on."""
+    case = _case("NVIDIA", "cuda:0", DV5_PATH_LIBPLACEBO, init_vulkan=True, use_skip=True, low_delay=True)
+    assert "-flags:v" not in _argv(case)["args"]
 
 
 @pytest.mark.parametrize(

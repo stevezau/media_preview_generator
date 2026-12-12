@@ -60,7 +60,7 @@ from .decide import (
     kept_before_rule_change,
     unusable_server_marker,
 )
-from .external_ids import ids_and_title_from_server_dict, ids_from_path, is_extra, is_season_folder, merge_ids
+from .external_ids import ServerIdentity, ids_from_path, is_extra, is_season_folder, merge_ids, server_identity
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -164,7 +164,7 @@ from .sources import introdb, skipdb, theintrodb
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.introdb import IntroDbClient
 from .sources.online import LookupResult, is_budget_exhausted
-from .sources.ratelimit import PRIORITY_LOW, RESET_TIME_LABEL, capped_waits
+from .sources.ratelimit import PRIORITY_LOW, after_reset, capped_waits, get_limiter
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,
@@ -173,7 +173,7 @@ from .sources.server_markers import (
     read_server_markers,
 )
 from .sources.skipdb import SkipDbClient
-from .sources.theintrodb import TheIntroDbClient, is_key_refusal
+from .sources.theintrodb import TheIntroDbClient, episode_address, is_key_refusal
 from .store import EvidenceRow, FileRecord, ItemPublishStateRow, MarkerStore, PreviousDecision, get_marker_store
 from .titles import NO_TITLE, TITLE_CACHE, title_of
 from .titles import look_up as look_up_title
@@ -789,7 +789,7 @@ class _ItemServers:
         self._server_ids: MediaIds | None = None
         self._title: tuple[str | None, object] = NO_TITLE
         self._original_title: str | None = None
-        self._episode_title: str | None = None
+        self._identity: ServerIdentity | None = None
         self._markers: dict[str, list[Candidate] | None] = {}
         self._parts: dict[str, dict[str, list[int | None] | None]] = {}
         self._stale: dict[str, frozenset[MarkerType] | None] = {}
@@ -828,15 +828,16 @@ class _ItemServers:
                     logger.debug("External ids from {} failed for {}: {}", owner.config.name, self._path, exc)
                     continue
                 if isinstance(raw, dict):
-                    self._server_ids, self._episode_title = ids_and_title_from_server_dict(raw)
+                    self._identity = server_identity(raw)
+                    self._server_ids = self._identity.ids
                     self._title = title_of(raw)
                     self._original_title = different_title(raw.get("original_title"), self._title[0] or "")
                     break
         return self._server_ids
 
-    def answered_episode_title(self) -> str | None:
-        """The server's title for the episode in the external ids answer this run already has; None without one."""
-        return self._episode_title
+    def answered_identity(self) -> ServerIdentity | None:
+        """The ids, episode id and order in the external ids answer this run already has; None without one."""
+        return self._identity
 
     def answered_original_title(self) -> str | None:
         """The film's original-language title in the external ids answer this run already has; None without one."""
@@ -930,18 +931,22 @@ class _PartsKept:
         return self._kept[item_id]
 
 
-def build_clients(settings: GlobalMarkersSettings) -> dict[str, Any]:
+def build_clients(settings: GlobalMarkersSettings, store: MarkerStore | None = None) -> dict[str, Any]:
     """Online clients for the enabled online sources.
 
     Args:
         settings: Global detection settings.
+        store: The marker store. With it TheIntroDB's answers leave out rows that are only this app's own sent spans.
 
     Returns:
         Client per enabled online source id.
     """
     clients: dict[str, Any] = {}
     if settings.source_enabled("theintrodb"):
-        clients["theintrodb"] = TheIntroDbClient(cast(SourceSetting, settings.source("theintrodb")).api_key)
+        clients["theintrodb"] = TheIntroDbClient(
+            cast(SourceSetting, settings.source("theintrodb")).api_key,
+            own_sent=store.sent_share_spans if store is not None else None,
+        )
     if settings.source_enabled("introdb"):
         clients["introdb"] = IntroDbClient()
     if settings.source_enabled("skipdb"):
@@ -1058,18 +1063,19 @@ def build_context(
         A context for one job.
     """
     settings = get_global_settings()
+    store = get_marker_store()
     ffmpeg_path = getattr(config, "ffmpeg_path", None)
     chromaprint, credits_text = run_detector_checks(ffmpeg_path, settings)
     return PipelineContext(
         registry=registry,
         config=config,
         settings=settings,
-        store=get_marker_store(),
+        store=store,
         priority=priority if callable(priority) else (lambda: priority),
         ffprobe=ffprobe_path_for(ffmpeg_path),
         force=force,
         redo_older=redo_older,
-        clients=build_clients(settings),
+        clients=build_clients(settings, store),
         local_detectors=default_local_detectors(settings, config, chromaprint, credits_text),
         recheck_empty_server_markers=recheck_empty_server_markers,
         chromaprint=chromaprint,
@@ -1890,8 +1896,8 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
 
     Returns:
         User-facing warnings (empty when every source answered), e.g. "TheIntroDB's daily lookup limit was reached: 39
-        files were checked without it. It resets at 00:00 UTC; run Find markers again manually or with a schedule
-        after that (or add a TheIntroDB API key for a higher limit)." or "TheIntroDB rejected the API key
+        files were checked without it. Run Find markers again manually or with a schedule after it resets at
+        2026-12-11 14:32 UTC (or add a TheIntroDB API key for a higher limit)." or "TheIntroDB rejected the API key
         (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in Settings → Intro & Credits."
     """
     with ctx._budget_lock:
@@ -1900,12 +1906,11 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
     warnings = []
     for source in sorted(exhausted, key=lambda s: _ONLINE_LABELS[s]):
         label = _ONLINE_LABELS[source]
-        after = "run Find markers again manually or with a schedule after that"
-        if source is Source.THEINTRODB:
-            after += " (or add a TheIntroDB API key for a higher limit)"
+        when = after_reset(get_limiter(source.value).resets_at())
+        key_hint = " (or add a TheIntroDB API key for a higher limit)" if source is Source.THEINTRODB else ""
         warnings.append(
             f"{label}'s daily lookup limit was reached: {_files_were(exhausted[source])} checked without it. "
-            f"It resets at {RESET_TIME_LABEL}; {after}."
+            f"Run Find markers again manually or with a schedule {when}{key_hint}."
         )
     for source in sorted(refused, key=lambda s: _ONLINE_LABELS[s]):
         detail, count = refused[source]
@@ -1926,6 +1931,7 @@ def _lookup(
     cancel_check,
     *,
     max_wait_s: float | None = None,
+    identity: ServerIdentity | None = None,
 ) -> LookupResult | None:
     """Ask one online source and store what it found.
 
@@ -1936,6 +1942,9 @@ def _lookup(
         rec: The file.
         ctx: The job's context.
         cancel_check: True once the job is cancelled.
+        identity: What the file's server said about the episode. TheIntroDB is then asked by the episode's TheTVDB id
+            when there is one, and not asked at all for a non-default episode order without one (its numbers are
+            TheTVDB's aired order).
         max_wait_s: The longest the source's limiter may wait for a request slot (``ratelimit.capped_waits``); None
             leaves the limiter's own wait.
 
@@ -1943,9 +1952,21 @@ def _lookup(
         The source's answer (stored when ``ok`` or ``no_data``), or None when the client raised or answered with
         something that isn't a ``LookupResult``.
     """
+    extra: dict[str, str] = {}
+    if source is Source.THEINTRODB and ids.is_episode and identity is not None:
+        episode_tvdb = identity.usable_episode_tvdb()
+        if episode_tvdb:
+            extra["tvdb_episode_id"] = episode_tvdb
+        elif episode_address(identity.episode_order) != ("tvdb", None):  # also an unreadable order
+            detail = f"{_ONLINE_LABELS[source]} is skipped for this episode order"
+            # An answer saved under the file numbers of another order no longer holds.
+            ctx.store.replace_evidence(rec.id, source, [], detail=detail, version=PARSER_VERSIONS[source])
+            return LookupResult("not_applicable", detail=detail)
     try:
         with capped_waits(max_wait_s):
-            result = client.lookup(ids, duration_ms=rec.duration_ms, priority=ctx.priority(), cancel_check=cancel_check)
+            result = client.lookup(
+                ids, duration_ms=rec.duration_ms, priority=ctx.priority(), cancel_check=cancel_check, **extra
+            )
     except Exception as exc:
         logger.warning("{} lookup failed for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, type(exc).__name__)
         return None
@@ -3197,11 +3218,21 @@ def _queue_shares(
         return
 
     def ref() -> share.ShareRef | None:
-        server_ids = servers.server_ids()
-        return share.share_ref(rec.canonical_path, server_ids, servers.answered_episode_title())
+        servers.server_ids()
+        return share.share_ref(rec.canonical_path, servers.answered_identity())
 
+    answered = servers.answered_identity()
     try:
-        share.queue_file(ctx.store, rec, markers, mode=shared[1], ref=ref, log_title=title, now=ctx.now())
+        share.queue_file(
+            ctx.store,
+            rec,
+            markers,
+            mode=shared[1],
+            ref=ref,
+            log_title=title,
+            now=ctx.now(),
+            ref_is_free=answered is not None and share.identity_is_definite(answered),
+        )
     except Exception as exc:
         logger.warning("Couldn't queue {} for sharing with TheIntroDB: {}", rec.canonical_path, type(exc).__name__)
 
@@ -3444,6 +3475,8 @@ def _attempt(
                     )
                 else:
                     phase(f"Looking up {_ONLINE_LABELS[source]}…")
+                    if source is Source.THEINTRODB and lookup_ids.is_episode:
+                        servers.server_ids()  # one cached request; the order rule needs the server's answer
                     result = _lookup(
                         client,
                         source,
@@ -3452,6 +3485,7 @@ def _attempt(
                         ctx,
                         cancel_check,
                         max_wait_s=WORKER_LOOKUP_WAIT_S if local else None,
+                        identity=servers.answered_identity(),
                     )
                     _note_series_answer(ctx, source, lookup_ids, path, result)
                     refusal = _job_wide_refusal(source, result)

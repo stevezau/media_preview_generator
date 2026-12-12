@@ -27,12 +27,25 @@ def _file(store, path="/m/Show/S02E03.mkv", size=100):
     return store.upsert_file(FileIdentity(path, size, 1), duration_ms=2_400_000, season_key="s", is_movie=False)
 
 
-def _queue(store, rec, mtype=T.INTRO, *, start=1000, end=30_000, locked=False, ready_at=None, ids=EP):
+def _queue(
+    store,
+    rec,
+    mtype=T.INTRO,
+    *,
+    start=1000,
+    end=30_000,
+    locked=False,
+    ready_at=None,
+    ids=EP,
+    episode_tvdb="9001",
+    mapping=None,
+):
     store.queue_share(
         rec.id,
         mtype,
         ids=ids,
-        episode_title="Pilot",
+        episode_tvdb=episode_tvdb,
+        mapping=mapping,
         log_title="Show S02E03",
         start_ms=start,
         end_ms=end,
@@ -47,7 +60,7 @@ def _row(store, rec, mtype=T.INTRO):
 
 
 class TestQueueShare:
-    def test_inserts_a_waiting_row_with_its_ids_and_titles(self, store):
+    def test_inserts_a_waiting_row_with_its_ids_and_identity(self, store):
         rec = _file(store)
         _queue(store, rec)
         row = _row(store, rec)
@@ -60,7 +73,8 @@ class TestQueueShare:
             2,
             3,
         )
-        assert (row.episode_title, row.log_title, row.duration_ms) == ("Pilot", "Show S02E03", 2_400_000)
+        assert (row.episode_tvdb, row.mapping) == ("9001", None)
+        assert (row.log_title, row.duration_ms) == ("Show S02E03", 2_400_000)
         assert row.canonical_path == rec.canonical_path
         assert row.ids == EP
 
@@ -105,6 +119,31 @@ class TestQueueShare:
         _queue(store, rec, locked=True, ready_at=NOW)
         row = _row(store, rec)
         assert (row.locked, row.ready_at) == (True, NOW.isoformat())
+
+    def test_same_times_with_a_new_identity_start_over(self, store):
+        rec = _file(store)
+        _queue(store, rec, ready_at=NOW + timedelta(hours=24))
+        later = NOW + timedelta(hours=40)
+        _queue(store, rec, episode_tvdb="9002", mapping="dvd", ready_at=later)
+        row = _row(store, rec)
+        assert (row.status, row.episode_tvdb, row.mapping, row.ready_at) == (
+            store_mod.SHARE_WAITING,
+            "9002",
+            "dvd",
+            later.isoformat(),
+        )
+
+    def test_a_legacy_episode_row_has_no_share_identity(self, store):
+        rec = _file(store)
+        _queue(store, rec, episode_tvdb=None)
+        row = _row(store, rec)
+        assert row.identity_complete is False
+        assert store.share_identity(rec.id) is None
+
+    def test_a_movie_row_is_complete_without_an_episode_id(self, store):
+        rec = _file(store)
+        _queue(store, rec, ids=MediaIds("movie", tmdb="5"), episode_tvdb=None)
+        assert _row(store, rec).identity_complete is True
 
     def test_a_to_end_span_is_stored_with_no_end(self, store):
         rec = _file(store)
@@ -182,7 +221,30 @@ class TestResultsAndCounts:
         rec = _file(store)
         assert store.share_identity(rec.id) is None
         _queue(store, rec)
-        assert store.share_identity(rec.id) == (EP, "Pilot")
+        assert store.share_identity(rec.id) == (EP, "9001", None)
+
+    def test_share_identity_ignores_sent_rows(self, store):
+        rec = _file(store)
+        _queue(store, rec)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT)
+        assert store.share_identity(rec.id) is None
+
+    def test_share_identity_skips_an_incomplete_row_for_a_complete_one(self, store):
+        rec = _file(store)
+        _queue(store, rec, T.INTRO)
+        _queue(store, rec, T.CREDITS, start=2_000_000, end=None)
+        with store._tx() as conn:
+            conn.execute("UPDATE theintrodb_shares SET episode_tvdb=NULL WHERE type=?", (T.INTRO.value,))
+        assert store.share_identity(rec.id) == (EP, "9001", None)
+
+    def test_a_dvd_order_span_is_matched_by_its_episode_id(self, store):
+        rec = _file(store)
+        _queue(store, rec, T.INTRO)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, rec), tidb=("275274", 1, 1))
+        assert store.sent_share_spans(episode_tvdb="9001") == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(episode_tvdb="9002") == []
+        assert store.sent_share_spans(episode_tvdb="abc") == []
+        assert store.sent_share_spans(episode_tvdb="") == []
 
     def test_counts(self, store, clock):
         rec = _file(store)
@@ -199,7 +261,73 @@ class TestResultsAndCounts:
         assert store.share_counts("2026-12-11") == {"sent_today": 1, "waiting": 2, "already_there": 1}
 
 
+class TestSentIdentity:
+    def test_record_sent_stores_theintrodbs_identity(self, store):
+        rec = _file(store)
+        _queue(store, rec)
+        store.record_share_result(
+            rec.id, T.INTRO, store_mod.SHARE_SENT, "sub1", row=_row(store, rec), tidb=("275274", 2, 3)
+        )
+        raw = store._conn.execute("SELECT tidb_tvdb, tidb_season, tidb_episode FROM theintrodb_shares").fetchone()
+        assert tuple(raw) == ("275274", 2, 3)
+
+    def test_record_sent_after_forget_keeps_the_identity(self, store):
+        rec = _file(store)
+        _queue(store, rec, mapping="dvd")
+        sent = _row(store, rec)
+        store.drop_share(rec.id, T.INTRO)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=sent, tidb=("275274", 2, 3))
+        row = _row(store, rec)
+        assert (row.episode_tvdb, row.mapping) == ("9001", "dvd")
+        raw = store._conn.execute("SELECT tidb_tvdb, tidb_season, tidb_episode FROM theintrodb_shares").fetchone()
+        assert tuple(raw) == ("275274", 2, 3)
+
+    def test_sent_share_spans_match_identity_and_skip_unsent(self, store):
+        rec = _file(store)
+        other = _file(store, "/m/Show/S02E04.mkv")
+        _queue(store, rec, T.INTRO)
+        _queue(store, rec, T.CREDITS, start=2_000_000, end=None)
+        _queue(store, other, T.INTRO)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, rec), tidb=("275274", 2, 3))
+        store.record_share_result(
+            other.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, other), tidb=("275274", 2, 4)
+        )
+        assert store.sent_share_spans(tvdb="275274", season=2, episode=3) == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(tvdb="275274", season=2, episode=4) == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(tvdb="275274", season=2, episode=5) == []
+        assert store.sent_share_spans(tvdb="1", season=2, episode=3) == []
+
+    def test_a_movie_is_matched_by_its_tmdb_or_imdb_id(self, store):
+        rec = _file(store)
+        _queue(store, rec, ids=MediaIds("movie", tmdb="862", imdb="tt0114709"), episode_tvdb=None)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, rec), tidb=("77", None, None))
+        assert store.sent_share_spans(tmdb="862") == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(imdb="tt0114709") == [(T.INTRO, 1000, 30_000)]
+        assert store.sent_share_spans(tmdb="1") == []
+
+    def test_missing_values_never_match(self, store):
+        rec = _file(store)
+        _queue(store, rec, ids=MediaIds("movie", tmdb="862"), episode_tvdb=None)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, rec))
+        assert store.sent_share_spans() == []
+        assert store.sent_share_spans(tvdb="77") == []
+        assert store.sent_share_spans(tvdb="77", season=None, episode=None) == []
+        assert store.sent_share_spans(tvdb=None, season=1, episode=1) == []
+
+
 class TestClearing:
+    @pytest.mark.parametrize("how", ["forget", "replace"])
+    def test_forget_blanks_the_log_title_of_sent_rows(self, store, how):
+        rec = _file(store)
+        _queue(store, rec)
+        store.record_share_result(rec.id, T.INTRO, store_mod.SHARE_SENT, row=_row(store, rec))
+        if how == "forget":
+            store.forget_file(rec.id)
+        else:
+            _file(store, size=200)
+        row = _row(store, rec)
+        assert (row.status, row.log_title) == (store_mod.SHARE_SENT, "")
+
     def test_rows_go_when_the_file_is_replaced(self, store):
         rec = _file(store)
         _queue(store, rec)

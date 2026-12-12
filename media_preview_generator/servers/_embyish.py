@@ -894,9 +894,13 @@ class EmbyApiClient(MediaServer):
         never used as a stand-in for the series', since a wrong id would route another show's
         markers to this file. Movies never report a ``tvdb`` id (different id space to
         tmdb/imdb). Unrecognised item types report no ids at all. A movie also reports its ``title``, ``year`` and
-        ``original_title``.
+        ``original_title``. An episode also reports its own TheTVDB id (``episode_tvdb``), the series' ``DisplayOrder``
+        as ``episode_order`` and whether the file holds several episodes (``multi_episode``); a field the server
+        doesn't give is None.
         """
-        item = self._fetch_item_fields(item_id, "ProviderIds,ParentIndexNumber,IndexNumber,SeriesId,OriginalTitle")
+        item = self._fetch_item_fields(
+            item_id, "ProviderIds,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesId,OriginalTitle"
+        )
         if item is None:
             return None
         item_type = str(item.get("Type") or "")
@@ -916,14 +920,23 @@ class EmbyApiClient(MediaServer):
         if kind == "episode":
             out["season"] = item.get("ParentIndexNumber")
             out["episode"] = item.get("IndexNumber")
-            if item.get("Name"):
-                out["episode_title"] = item.get("Name")
+            episode_providers = {str(k).lower(): str(v) for k, v in (item.get("ProviderIds") or {}).items() if v}
+            out["episode_tvdb"] = episode_providers.get("tvdb")
+            out["episode_order"] = None
+            first, last = item.get("IndexNumber"), item.get("IndexNumberEnd")
+            out["multi_episode"] = isinstance(first, int) and isinstance(last, int) and last > first
+            from ..markers.external_ids import ORDER_UNKNOWN
+
+            # A series that can't be read leaves the order unknown, never the default.
             series_id = item.get("SeriesId")
             if not series_id:
                 return out
-            series = self._fetch_item_fields(str(series_id), "ProviderIds")
+            series = self._fetch_item_fields(str(series_id), "ProviderIds,DisplayOrder")
             if series is None:
+                out["episode_order"] = ORDER_UNKNOWN
                 return out
+            order = series.get("DisplayOrder")
+            out["episode_order"] = str(order).strip() or None if order is not None else None
             providers_source = series
             allowed_schemes = ("tmdb", "imdb", "tvdb")
         else:

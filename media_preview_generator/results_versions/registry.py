@@ -84,7 +84,12 @@ FEATURES: dict[str, Feature] = {
     for feature in (
         Feature("previews", "Previews", "", (1,)),
         Feature("chapter_thumbnails", "Chapter thumbnails", "", (1,)),
-        Feature("intro_credits", "Intro & Credits", "better credits detection", None),
+        Feature(
+            "intro_credits",
+            "Intro & Credits",
+            "finds the whole intro when part of it differs between episodes, and ignores the logos and rating cards that open an episode",
+            None,
+        ),
         Feature("loudness", "Loudness analysis", "", (1,)),
         Feature("voice", "Voice activity", "", (1,)),
     )

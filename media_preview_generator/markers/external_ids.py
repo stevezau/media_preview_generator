@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 from .models import MediaIds
@@ -282,10 +283,58 @@ def ids_from_server_dict(raw: dict | None) -> MediaIds:
     return MediaIds(raw["kind"], _s("tmdb"), _s("imdb"), _s("tvdb"), _int(raw.get("season")), _int(raw.get("episode")))
 
 
-def ids_and_title_from_server_dict(raw: dict | None) -> tuple[MediaIds, str | None]:
-    """The ids of a ``MediaServer.get_external_ids`` result and, for an episode, the server's title for it."""
-    title = raw.get("episode_title") if isinstance(raw, dict) else None
-    return ids_from_server_dict(raw), title or None
+# ``ServerIdentity.episode_order`` when the server has an order but this app couldn't read it (not "the default").
+ORDER_UNKNOWN = "?"
+
+
+@dataclass(frozen=True)
+class ServerIdentity:
+    """What a server says about an episode beyond its ids: TheTVDB's id for it, the order its numbers follow, and
+    whether the file holds more than one episode."""
+
+    ids: MediaIds
+    episode_tvdb: str | None = None
+    episode_order: str | None = None
+    multi_episode: bool = False
+
+    def usable_episode_tvdb(self) -> str | None:
+        """TheTVDB's id for the episode, when TheIntroDB can be asked by it: the server gave one, and it isn't the
+        series' own id (a server that fills the episode slot with the show's id)."""
+        return self.episode_tvdb if self.episode_tvdb and self.episode_tvdb != self.ids.tvdb else None
+
+
+def server_identity(raw: dict | None) -> ServerIdentity:
+    """Normalise a ``MediaServer.get_external_ids`` result with the episode identity fields.
+
+    Any field the server didn't give is None (or False), which callers read as "can't tell".
+    """
+    ids = ids_from_server_dict(raw)
+    if not isinstance(raw, dict):
+        return ServerIdentity(ids)
+    tvdb = str(raw.get("episode_tvdb") or "").strip()
+    order = str(raw.get("episode_order") or "").strip()
+    return ServerIdentity(
+        ids,
+        tvdb if tvdb.isascii() and tvdb.isdigit() and int(tvdb) > 0 else None,
+        order or None,
+        raw.get("multi_episode") is True,
+    )
+
+
+# A second episode token after the first: "S01E01-E02", "S01E01E02", "S01E01 E02", "S01E01+E02", "S01E01xE02",
+# "S01E01 & E02", or a bare "S01E01-02" / "S01E01+02" (a number of up to 3 digits, not followed by a letter, a digit
+# or ".digit" as in "-5.1", and above the first episode). "-720p", "-4K", "-10bit" and "-2024" are not episodes.
+_MULTI_EPISODE_RE = re.compile(
+    r"s\d{1,4}e(\d{1,4})(?:[-_ .&+x]*e\d{1,4}|[-+](\d{1,3})(?![0-9a-z]|\.\d))", re.IGNORECASE
+)
+
+
+def is_multi_episode_file(canonical_path: str) -> bool:
+    """Whether the file name holds more than one episode."""
+    stem = os.path.splitext(os.path.basename(canonical_path))[0]
+    if len(_SXXEYY_RE.findall(stem)) > 1:
+        return True
+    return any(m.group(2) is None or int(m.group(2)) > int(m.group(1)) for m in _MULTI_EPISODE_RE.finditer(stem))
 
 
 def merge_ids(primary: MediaIds, fallback: MediaIds) -> MediaIds:
