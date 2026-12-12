@@ -134,19 +134,16 @@ KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 # Containers whose seek lands on the keyframe at or before each window start,
 # and whose -read_intervals output includes that keyframe.  In those, every
 # window opens on a keyframe, so a window just over one gap_limit long already
-# holds a second keyframe for a compliant file and 1.5x keeps the guarantee
-# above with half the read.  The names are MediaInfo's General ``Format``.
+# holds a second keyframe for a compliant file and 1.5x keeps the two-keyframes-per-window
+# guarantee described above with half the read.  The names are MediaInfo's General ``Format``.
 # Others keep the 3x window: MPEG-TS seeks to a timestamp, not a keyframe
 # (checked against real files), and the rest are untested.  WebM shares the
 # Matroska demuxer and QuickTime files report as MPEG-4.
 KEYFRAME_PROBE_ANCHORED_FORMATS = frozenset({"Matroska", "WebM", "MPEG-4", "AVI"})
 KEYFRAME_PROBE_ANCHORED_WINDOW_FACTOR = 1.5
-#
 # Halved windows sample less of the file, so a sparse stretch is a little more
 # likely to slip through; that costs one keyframe pass, because the duplicate
-# check then reruns the file with a full decode.  Files with no seek index
-# (Matroska without Cues, fragmented MP4, AVI without idx1) were measured and
-# get the same verdict as indexed ones.
+# check then reruns the file with a full decode.
 
 # Sampling requires the *jumps between* windows to be clearly longer than a
 # window, so _max_gap_within_windows can tell a boundary from a keyframe gap.
@@ -161,10 +158,10 @@ KEYFRAME_PROBE_MIN_SPACING_FACTOR = 2.5
 
 # An anchored window starts on the keyframe before its nominal start, up to one
 # gap_limit early, so the jump to the previous window's last keyframe shrinks by
-# that much.  The split needs ``spacing > 2 * window + gap_limit``; with the
-# 1.5x window that is 2.67 windows, so 3 keeps a margin.  ffprobe gets starts
-# and lengths in whole seconds, which at short intervals eats that margin, so
-# _keyframe_probe_min_spacing also checks the condition on the rounded values.
+# that much.  The split needs ``spacing > 2 * window + gap_limit``, which with
+# the 1.5x window (gap_limit = window / 1.5) is 2.67 windows, so 3 keeps a
+# margin that also covers ffprobe's whole-second rounding of starts and lengths
+# (test_anchored_windows_at_minimum_spacing_measure_the_true_gap, every interval).
 KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR = 3.0
 
 
@@ -1745,10 +1742,7 @@ def _container_format(media_info) -> str | None:
     """MediaInfo's General ``Format`` for the file (``Matroska``, ``MPEG-4``,
     ``MPEG-TS``...), or ``None`` when MediaInfo didn't report one."""
     tracks = getattr(media_info, "general_tracks", None) or []
-    try:
-        fmt = getattr(tracks[0], "format", None) if tracks else None
-    except (TypeError, IndexError, KeyError):
-        return None
+    fmt = getattr(tracks[0], "format", None) if tracks else None
     return fmt if isinstance(fmt, str) else None
 
 
@@ -1767,10 +1761,7 @@ def _keyframe_probe_min_spacing(window_len: float, gap_limit: float, anchored: b
     """
     if not anchored:
         return window_len * KEYFRAME_PROBE_MIN_SPACING_FACTOR
-    # The rounded length ffprobe reads, one second of start rounding, and the
-    # one-gap_limit rewind all shorten the jump between windows.
-    rounded = round(window_len) + window_len + gap_limit + 1.0
-    return max(window_len * KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR, rounded)
+    return window_len * KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR
 
 
 def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: int) -> list[float]:

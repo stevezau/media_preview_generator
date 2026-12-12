@@ -44,6 +44,7 @@ from media_preview_generator.processing.generator import (
     _has_duplicate_thumbnails,
     _keyframe_probe_min_spacing,
     _keyframe_probe_window_length,
+    _keyframe_probe_window_starts,
     _max_gap_within_windows,
     _probe_max_keyframe_gap,
     _video_duration_seconds,
@@ -321,36 +322,38 @@ def test_sampled_windows_never_merge_into_each_other(interval):
 
 
 @pytest.mark.parametrize("interval", range(1, 61))
-def test_anchored_window_keeps_its_guarantees_at_every_allowed_interval(interval):
-    """In a container whose windows open on a keyframe, one gap_limit plus a
-    margin fits a second keyframe.  The length ffprobe actually receives is
-    rounded to whole seconds, so that is the value that must stay above the
-    limit, and the window must stay shorter than the unanchored one or the
-    mode buys nothing."""
+def test_anchored_windows_at_minimum_spacing_measure_the_true_gap(interval):
+    """Worst case for anchored windows, through the real clustering.
+
+    Keyframes sit exactly gap_limit apart.  Each window opens one gap_limit
+    before its start (the keyframe the seek lands on) and reads a whole-second
+    length; odd windows end on a keyframe at the very end of the read, so the
+    jump to the next window's first keyframe is as short as it can be.  At the
+    shortest spacing that still samples, the windows must stay apart and the
+    measured gap must be the true one, which needs two keyframes in every window.
+    """
     gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
     window = _keyframe_probe_window_length(gap_limit, anchored=True)
-    assert round(window) > gap_limit, "a compliant file must land a second keyframe in every window"
-    assert window < _keyframe_probe_window_length(gap_limit)
-
-
-@pytest.mark.parametrize("interval", range(1, 61))
-def test_anchored_windows_never_merge_into_each_other(interval):
-    """An anchored window may open up to one gap_limit before its nominal
-    start, and ffprobe gets each start and length rounded to whole seconds.
-    At the shortest duration that still samples, the jump from one window's
-    last keyframe to the next window's first must still exceed the window the
-    clustering splits on, or the boundary reads as a keyframe gap."""
-    gap_limit = interval / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
-    window = _keyframe_probe_window_length(gap_limit, anchored=True)
-    # Sampling needs the runtime strictly above 13 minimum spacings.
+    assert window < _keyframe_probe_window_length(gap_limit), "the anchored window must be the shorter one"
     spacing = _keyframe_probe_min_spacing(window, gap_limit, anchored=True) * 1.001
+    duration = spacing * (KEYFRAME_PROBE_WINDOWS + 1)
 
-    # Worst case: this window starts half a second late and reads a rounded
-    # length past it; the next starts half a second early and a gap_limit
-    # before that.
-    last_of_window = 0.5 + round(window)
-    first_of_next = spacing - 0.5 - gap_limit
-    assert first_of_next - last_of_window > window, f"windows merge at interval={interval}"
+    kf_times: list[float] = []
+    for i, nominal in enumerate(_keyframe_probe_window_starts(duration, window, KEYFRAME_PROBE_WINDOWS)):
+        start, end = float(f"{nominal:.0f}"), float(f"{nominal:.0f}") + round(window)
+        if i % 2:
+            # Last keyframe on the end of the read, then back towards the start.
+            t = end
+            while t >= start - gap_limit:
+                kf_times.append(t)
+                t -= gap_limit
+        else:
+            t = start - gap_limit
+            while t <= end:
+                kf_times.append(t)
+                t += gap_limit
+
+    assert _max_gap_within_windows(kf_times, window) == pytest.approx(gap_limit, abs=0.002)
 
 
 @pytest.mark.parametrize(
@@ -654,9 +657,7 @@ def test_healthy_file_with_a_sparse_tail_still_takes_the_slow_path(tmp_path):
 
 
 # Muxed to a pipe so the container can't seek back to write its index: no Cues, no
-# sidx/mfra, no idx1.  ffprobe then finds each window's keyframe by scanning, and
-# the verdict must match the indexed one (measured on 1330 s files at a 10 s
-# interval: 10.0 s with the 1.5x window and with the 3x one, for all three).
+# sidx/mfra, no idx1.
 _NO_INDEX_MUXERS = {
     "mkv": ("Matroska", ["-f", "matroska"], ["-c:v", "libx264"]),
     "mp4": ("MPEG-4", ["-f", "mp4", "-movflags", "frag_keyframe+empty_moov+skip_trailer"], ["-c:v", "libx264"]),
@@ -668,6 +669,9 @@ _NO_INDEX_MUXERS = {
 @pytest.mark.parametrize(("gop_s", "compliant"), [(10, True), (15, False)])
 @pytest.mark.parametrize("kind", sorted(_NO_INDEX_MUXERS))
 def test_files_without_a_seek_index_keep_the_right_verdict_with_the_short_window(tmp_path, kind, gop_s, compliant):
+    """ffprobe finds each window's keyframe by scanning when there is no index.
+    Measured on 1330 s files at a 10 s interval: the 1.5x and the 3x window
+    both gave 10.0 s for all three containers."""
     container, mux, codec = _NO_INDEX_MUXERS[kind]
     interval, duration = 10, 1330
     path = tmp_path / f"noindex.{kind}"
