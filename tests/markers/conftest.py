@@ -224,6 +224,8 @@ def loguru_caplog(caplog):
 
 @pytest.fixture(autouse=True)
 def _reset_marker_singletons():
+    # Before as well as after: a test outside tests/markers can leave a used-up limiter on this worker.
+    reset_limiters()
     yield
     reset_marker_store()
     reset_limiters()

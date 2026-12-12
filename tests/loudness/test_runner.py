@@ -824,6 +824,21 @@ def test_a_failed_file_is_named_in_the_job_log(run, loguru_caplog):
     assert failed_lines == [f"Loudness of {job.display_name('/m/a.mkv')} failed: "]
 
 
+def test_a_retry_whose_only_files_failed_is_left_for_revival_while_the_app_stops(run, monkeypatch):
+    # The stop kills FFmpeg, so the file fails with nothing to retry: it is unfinished, not a result.
+    ended = []
+    monkeypatch.setattr(audio_runner, "is_shutting_down", lambda: True)
+    monkeypatch.setattr(audio_runner, "_finish_chain", lambda *a, **kw: ended.append("end"))
+    run["jm"].get_job.return_value.config.update(parent_job_id="head-1", is_retry=True, retry_attempt=3)
+    run["outcomes"] = {"/m/a.mkv": job.FAILED}
+
+    job.run_loudness_job("j1")
+
+    run["jm"].leave_for_revive.assert_called_once_with("j1")
+    run["jm"].complete_job.assert_not_called()
+    assert ended == []
+
+
 @pytest.mark.parametrize("attempt", [0, 3], ids=["retry-left", "retries-spent"])
 @pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
 def test_a_success_with_a_server_still_waiting_is_left_for_revival_while_the_app_stops(

@@ -912,6 +912,7 @@ class JobManager:
         # The newest activity the saved jobs show, read before the load below stamps interrupted jobs with the boot
         # time. A stale liveness file can't make the app look stopped earlier than this.
         self._newest_saved_activity: datetime | None = None
+        self._remove_stale_liveness_temps()
         self.write_liveness()
 
         # Load existing jobs from disk
@@ -1439,6 +1440,23 @@ class JobManager:
     def _liveness_path(self) -> str:
         return os.path.join(self.config_dir, LIVENESS_FILE)
 
+    def _remove_stale_liveness_temps(self) -> None:
+        """Delete ``last_alive.*.tmp`` files a crashed write left behind (older than a minute, so a live writer is safe)."""
+        try:
+            names = os.listdir(self.config_dir)
+        except OSError:
+            return
+        cutoff = time.time() - 60
+        for name in names:
+            if not (name.startswith(f"{LIVENESS_FILE}.") and name.endswith(".tmp")):
+                continue
+            path = os.path.join(self.config_dir, name)
+            try:
+                if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                    os.unlink(path)
+            except OSError:
+                pass
+
     def _read_liveness(self) -> datetime | None:
         """When the previous run last wrote its liveness file, or None if it is missing or unreadable."""
         try:
@@ -1466,9 +1484,9 @@ class JobManager:
                 pass
 
     def _note_saved_activity(self, job: Job) -> None:
-        """Remember the newest start, heartbeat or finish a saved job shows."""
+        """Remember the newest creation, start, heartbeat or finish a saved job shows."""
         config = job.config or {}
-        for raw in (job.started_at, config.get(LAST_ACTIVE_AT), job.completed_at):
+        for raw in (job.created_at, job.started_at, config.get(LAST_ACTIVE_AT), job.completed_at):
             when = _parse_utc(raw)
             if when is not None and (self._newest_saved_activity is None or when > self._newest_saved_activity):
                 self._newest_saved_activity = when

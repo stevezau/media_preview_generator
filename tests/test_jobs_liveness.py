@@ -1,5 +1,7 @@
 """Revive age counts the time the app was running, not the time it was stopped."""
 
+import os
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -20,6 +22,9 @@ def _stopped_running_job(config_dir, activity):
     job.started_at = (activity - timedelta(hours=5)).isoformat()
     job.config[jobs.LAST_ACTIVE_AT] = activity.isoformat()
     first._persist_job(job)
+    # created_at is fixed when the job is made; back-date it so the test's fake clock isn't before it.
+    first._storage._conn.execute("UPDATE jobs SET created_at = ? WHERE id = ?", (job.started_at, job.id))
+    first._storage._conn.commit()
     first.close()
     return job.id
 
@@ -149,6 +154,8 @@ def test_stale_liveness_file_does_not_revive_jobs_beyond_max_age(tmp_path, monke
         job.started_at = (activity - timedelta(hours=5)).isoformat()
         job.config[jobs.LAST_ACTIVE_AT] = activity.isoformat()
         first._persist_job(job)
+        first._storage._conn.execute("UPDATE jobs SET created_at = ? WHERE id = ?", (job.started_at, job.id))
+        first._storage._conn.commit()
     first.close()
     old_id, new_id = old.id, new.id
     _write_alive(tmp_path, newest - timedelta(days=28))
@@ -222,3 +229,32 @@ def test_find_live_retry(tmp_path):
         assert manager.find_live_retry("other", 2) is None
     finally:
         manager.close()
+
+
+def test_a_pending_job_created_after_a_stale_liveness_file_moves_the_age_reference(tmp_path, monkeypatch):
+    first = jobs.JobManager(str(tmp_path))
+    pending = first.create_job()
+    first.close()
+    created = jobs._parse_utc(pending.created_at)
+    _write_alive(tmp_path, created - timedelta(days=28))
+    manager = _reopen(tmp_path, monkeypatch, created + timedelta(days=3))
+    try:
+        assert manager.age_reference_now() >= created
+    finally:
+        manager.close()
+
+
+def test_startup_removes_old_liveness_temp_files_only(tmp_path):
+    old_tmp = tmp_path / "last_alive.123.456.tmp"
+    new_tmp = tmp_path / "last_alive.789.1.tmp"
+    other = tmp_path / "other.tmp"
+    for f in (old_tmp, new_tmp, other):
+        f.write_text("x")
+    long_ago = time.time() - 3600
+    os.utime(old_tmp, (long_ago, long_ago))
+    os.utime(other, (long_ago, long_ago))
+    manager = jobs.JobManager(str(tmp_path))
+    manager.close()
+    assert not old_tmp.exists()
+    assert new_tmp.exists()
+    assert other.exists()

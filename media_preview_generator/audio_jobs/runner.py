@@ -450,7 +450,8 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                     _recount_chain(jm, chain_head, cfg, job_id, completion_ledger=completion_ledger)
                 # A stop kills this run's files: no retry is queued and nothing is finished. The attempt stays
                 # RUNNING and the next start revives it and settles the chain.
-                if to_retry and is_shutting_down():
+                # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work.
+                if is_shutting_down() and (to_retry or outcome.get(FAILED, 0)):
                     jm.leave_for_revive(job_id)
                     return None
                 retried = bool(to_retry) and _queue_retry(

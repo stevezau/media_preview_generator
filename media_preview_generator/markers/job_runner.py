@@ -1773,7 +1773,8 @@ def _run_job(
     # file still waiting keeps its item and is listed again by a later run.
     # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
     # head open, and the next start revives it and settles them.
-    if waiting and is_shutting_down():
+    # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work, not a result.
+    if is_shutting_down() and (waiting or outcome.get(FileOutcome.FAILED.value, 0)):
         jm.leave_for_revive(job_id)
         return
     retried = _queue_retry(job, cfg, waiting, sender_paths, ctx.busy_promised()) if waiting else []

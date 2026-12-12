@@ -2487,6 +2487,20 @@ class TestRetryChain:
         chain_env.create.assert_not_called()
         assert [c["outcome"] for c in self._chain_calls(env)] == ["running"]
 
+    def test_a_retry_whose_only_files_failed_is_left_for_revival_while_the_app_stops(self, env, chain_env):
+        # The stop kills FFmpeg, so the file fails with nothing waiting: it is unfinished, not a result.
+        self._as_retry(env)
+        env.tracker.get_result.return_value = {
+            **env.tracker.get_result.return_value,
+            "outcome": {"failed": 1},
+        }
+        with patch.object(job_runner, "is_shutting_down", return_value=True):
+            self._run()
+        env.jm.leave_for_revive.assert_called_once_with("j1")
+        env.jm.complete_job.assert_not_called()
+        chain_env.create.assert_not_called()
+        assert "completed" not in [c["outcome"] for c in self._chain_calls(env)]
+
     @pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
     def test_a_job_with_files_waiting_and_no_error_is_left_for_revival_while_the_app_stops(
         self, env, chain_env, stopping
