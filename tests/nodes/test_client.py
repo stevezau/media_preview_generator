@@ -308,6 +308,9 @@ class TestHeadersSentSlowlyAreGivenUpOn:
     The headers must now all arrive within the read timeout (the artifact's headers wait) from the request on."""
 
     CONNECT_S, READ_S, ARTIFACT_HEADERS_S = 0.4, 0.4, 0.6
+    # The headers drip for 10 s, so without the deadline the call takes 10 s. A busy CI runner has delayed the
+    # watchdog thread by about 1 s, so a wide margin still tells the two apart.
+    SLACK_S = 2.0
 
     @pytest.fixture(autouse=True)
     def short_timeouts(self, monkeypatch):
@@ -338,7 +341,7 @@ class TestHeadersSentSlowlyAreGivenUpOn:
             took = time.monotonic() - started
         assert raised.value.reason == client_mod.UNREACHABLE_TIMEOUT
         assert str(raised.value) == f"{url} didn't answer in time"
-        assert took < deadline_s + 0.5
+        assert took < deadline_s + self.SLACK_S
 
     def test_headers_dripped_over_https_time_out_by_the_deadline(self, tmp_path, monkeypatch):
         cert, key = _self_signed_certificate(tmp_path)
@@ -350,7 +353,7 @@ class TestHeadersSentSlowlyAreGivenUpOn:
             with pytest.raises(NodeTimeoutError):
                 NodeClient(NodeAddress(url, "k" * 24)).info()
             took = time.monotonic() - started
-        assert took < self.CONNECT_S + self.READ_S + 0.5
+        assert took < self.CONNECT_S + self.READ_S + self.SLACK_S
 
     def test_headers_sent_slowly_that_arrive_in_time_are_read(self):
         with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.1, gap_s=0.003) as url:

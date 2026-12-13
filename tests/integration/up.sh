@@ -9,18 +9,14 @@
 #   3. Wait for each server to become healthy.
 #   4. Run setup_servers.py to (re-)capture credentials into servers.env.
 #
-# First-time only: Plex requires a one-time claim token from
-# https://plex.tv/claim. Pass via env var:
+# Plex stays unclaimed and the tests reach it through plex-proxy. For Plex Pass features, claim it once with a
+# token from https://plex.tv/claim (it persists in the plex_config volume):
 #
 #     PLEX_CLAIM=claim-XXXXXXXX ./tests/integration/up.sh
-#
-# Subsequent runs need NO claim — the previous one is persisted in the
-# plex_config volume.
 #
 # Tear-down:
 #   ./tests/integration/down.sh   # stops containers, KEEPS volumes
 #   ./tests/integration/wipe.sh   # stops containers AND wipes volumes
-#                                 # (next ./up.sh will need a fresh PLEX_CLAIM)
 
 set -euo pipefail
 

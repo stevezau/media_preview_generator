@@ -412,9 +412,7 @@ jobs:
     # Otherwise it would add ~5–8 min to every push and routinely break
     # on vendor image updates (Jellyfin schema migrations etc.).
     #
-    # Plex needs PLEX_CLAIM (4-min validity from https://plex.tv/claim)
-    # via the workflow_dispatch input or a long-lived secret. Without
-    # it the Plex tests are skipped; Emby + Jellyfin still run.
+    # Plex runs unclaimed and the tests reach it through plex-proxy (tests/integration/docker-compose.test.yml).
     # 24.04 (noble): the image's base, and the only Ubuntu the noble jellyfin-ffmpeg8 below installs on.
     runs-on: ubuntu-24.04
     needs: [lint, test]
@@ -469,9 +467,8 @@ jobs:
       - name: Bring up vendor stack
         working-directory: tests/integration
         env:
-          # Optional: set repo secret PLEX_CLAIM_TOKEN for Plex tests.
-          # When unset, Plex still boots but stays unclaimed; tests that
-          # need a claimed Plex skip cleanly via the auto-skip in conftest.
+          # Optional: repo secret PLEX_CLAIM_TOKEN. Unset, Plex stays unclaimed and the tests reach it through
+          # plex-proxy (setup_servers.py), which is enough for everything but Plex Pass features.
           PLEX_CLAIM: ${{ secrets.PLEX_CLAIM_TOKEN }}
         run: |
           # PUID/PGID = the runner user so Jellyfin's bind-mounted config
@@ -484,9 +481,10 @@ jobs:
           docker compose -f docker-compose.test.yml up -d
           # Wait for healthchecks (compose has them on each service).
           for i in {1..60}; do
-            healthy=$(docker compose -f docker-compose.test.yml ps --format json | jq -r '.[] | select(.Health == "healthy") | .Name' | wc -l)
-            if [ "$healthy" -ge 2 ]; then
-              echo "At least Emby + Jellyfin healthy (Plex may still be initialising)"
+            # Compose prints one JSON object per line (older versions printed one array); take either.
+            healthy=$(docker compose -f docker-compose.test.yml ps --format json | jq -r 'if type == "array" then .[] else . end | select(.Health == "healthy") | .Name' | wc -l)
+            if [ "$healthy" -ge 3 ]; then
+              echo "Emby, Jellyfin and Plex healthy"
               break
             fi
             echo "Waiting for vendor stack (iteration $i)... ${healthy}/3 healthy"

@@ -134,7 +134,8 @@ class TestLateWebhookFollowsSonarr:
             assert first.status is MultiServerStatus.PUBLISHED, first.message
             plex_bif = next(p for p in first.publishers if p.adapter_name == "plex_bundle").output_paths[0]
             assert _meta_path_for(emby_sidecar).exists(), "Emby BIF .meta should be stamped after publish"
-            assert _meta_path_for(plex_bif).exists(), "Plex BIF .meta should be stamped after publish"
+            # Plex bundles are content-addressed and carry no .meta (output/journal.py).
+            assert not _meta_path_for(plex_bif).exists(), "Plex bundle BIFs carry no .meta"
             assert len(ffmpeg_calls) == 1
 
             # ----- Force the frame cache to "expire" -----

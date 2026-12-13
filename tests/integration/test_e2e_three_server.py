@@ -12,11 +12,11 @@ adding a brand-new file before any container scans it).
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
 
+from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     PublisherStatus,
@@ -105,7 +105,7 @@ class TestThreeServerFanOut:
         """One process_canonical_path call → all three servers' outputs land. ONE FFmpeg pass."""
         canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
         emby_sidecar = Path(canonical).parent / "Test Movie H264 (2024)-320-5.bif"
-        trickplay_dir = Path(canonical).parent / "trickplay"
+        trickplay_dir = JellyfinTrickplayAdapter.trickplay_dir(canonical)
         # Clean up
         if emby_sidecar.exists():
             emby_sidecar.unlink()
@@ -150,8 +150,7 @@ class TestThreeServerFanOut:
 
         plex_publisher = next(p for p in result.publishers if p.adapter_name == "plex_bundle")
         plex_bif = plex_publisher.output_paths[0]
-        manifest = trickplay_dir / "Test Movie H264 (2024)-320.json"
-        sheets_dir = trickplay_dir / "Test Movie H264 (2024)-320"
+        sheets_dir = trickplay_dir / "320 - 10x10"
 
         try:
             # Emby sidecar BIF.
@@ -163,12 +162,7 @@ class TestThreeServerFanOut:
             assert plex_bif.name == "index-sd.bif"
             assert decode_bif_count(plex_bif) >= 4
 
-            # Jellyfin trickplay manifest + sheets.
-            assert manifest.exists()
-            data = json.loads(manifest.read_text())
-            assert "Trickplay" in data
-            (item_id,) = list(data["Trickplay"].keys())
-            assert data["Trickplay"][item_id]["320"]["TileWidth"] == 10
+            # Jellyfin trickplay tile sheets (no manifest: Jellyfin reads the folder layout).
             assert sheets_dir.is_dir()
             assert (sheets_dir / "0.jpg").exists()
 
