@@ -19,7 +19,7 @@ import pytest
 from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.markers import decide, pipeline
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
-from media_preview_generator.markers.credits.detector import CUT_SHORT, cut_short_reason
+from media_preview_generator.markers.credits.detector import cut_short_reason
 from media_preview_generator.markers.decide import (
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
@@ -37,7 +37,7 @@ from media_preview_generator.markers.outcomes import (
     file_outcome,
 )
 from media_preview_generator.markers.pipeline import LocalDetectorSpec, PipelineContext, check_item, process_item
-from media_preview_generator.markers.probe import Chapter, MediaProbe, ProbeError
+from media_preview_generator.markers.probe import IMPLAUSIBLE_LENGTH_MS, Chapter, MediaProbe, ProbeError
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import (
     Capability,
@@ -49,7 +49,7 @@ from media_preview_generator.markers.publishers.base import (
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import EvidenceRow, MarkerStore
+from media_preview_generator.markers.store import DURATION_REMEASURED, EvidenceRow, MarkerStore
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers import pipeline_helpers
@@ -3022,25 +3022,6 @@ class TestRulesVersions:
         assert store.get_markers(rec.id)[T.INTRO][0] == Marker(T.INTRO, 274_700, 363_900, ("chapters",))
         # With the current version stored nothing is probed again.
         _, probe_mock = _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=probe)
-        assert probe_mock.call_count == 0
-
-    def test_a_file_recorded_as_cut_short_has_its_length_measured_again(self, store, media):
-        # #434: older builds took a subtitle track's length (59:39) as the file's (52:30), found the intact file cut
-        # short, and never measured it again. Measuring again is one ffprobe; the detector reads it once more.
-        reg = _registry(media, ServerType.JELLYFIN)
-        jf = ready_publisher("jellyfin_bridge")
-        raw = {"sources": [{"id": "chapters", "enabled": True}], "detect": {"intro": False, "credits": True}}
-        _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=_probe(duration=3_579_000))
-        rec = store.get_file(media)
-        store.set_detector_failure(rec.id, Source.CREDITS_TEXT, f"{CUT_SHORT} (52:30 of 59:39 readable)")
-        _, probe_mock = _run(
-            _ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=_probe(duration=3_150_000)
-        )
-        assert probe_mock.call_count == 1
-        assert store.get_file(media).duration_ms == 3_150_000
-        # Any other failure keeps the stored length unread.
-        store.set_detector_failure(rec.id, Source.CREDITS_TEXT, "frame decode failed")
-        _, probe_mock = _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=_probe(duration=1))
         assert probe_mock.call_count == 0
 
     # An anime episode whose ED chapter is named "Ending", which the rules read as credits from
@@ -6573,11 +6554,11 @@ class TestLogFitted:
     END = 600_000
 
     @staticmethod
-    def _log(monkeypatch, fitted, ctx_memo=None):
+    def _log(monkeypatch, fitted, logged=None):
         lines: list[tuple[str, str]] = []
         monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append((level, text)))
         rec = SimpleNamespace(canonical_path="/m/Show/S01E01.mkv")
-        ctx = SimpleNamespace(run_memo=lambda path: {} if ctx_memo is None else ctx_memo)
+        ctx = SimpleNamespace(_fitted_logged={} if logged is None else logged)
         pipeline._log_fitted(rec, fitted, TestLogFitted.END, ctx)
         return lines
 
@@ -6613,12 +6594,52 @@ class TestLogFitted:
         assert len(first) == 1
         assert second == []
 
+    def test_logged_once_across_decisions_around_a_detector_run(self, monkeypatch, store):
+        # Real sequence: decide, credit text runs (``run_memo(path).clear()``), decide again on another thread's stage.
+        dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
+        fitted = FittedCandidates([], [dropped], [])
+        lines: list = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        ctx = _ctx(store, _registry("/media/Show/S01E01.mkv", ServerType.JELLYFIN))
+        rec = SimpleNamespace(canonical_path="/media/Show/S01E01.mkv")
+        with ctx._running(rec.canonical_path):
+            pipeline._log_fitted(rec, fitted, self.END, ctx)
+            ctx.run_memo(rec.canonical_path).clear()
+            pipeline._log_fitted(rec, fitted, self.END, ctx)
+        pipeline._log_fitted(rec, fitted, self.END, ctx)  # outside a run: the memo is empty
+        other = threading.Thread(target=pipeline._log_fitted, args=(rec, fitted, self.END, ctx))
+        other.start()
+        other.join()
+
+        assert len(lines) == 1
+        pipeline._forget_run(ctx, rec.canonical_path)
+        pipeline._log_fitted(rec, fitted, self.END, ctx)
+        assert len(lines) == 2
+
     def test_nothing_changed_logs_nothing(self, monkeypatch):
         assert self._log(monkeypatch, FittedCandidates([Candidate(T.INTRO, 1, 2, Source.CHAPTERS)], [], [])) == []
 
 
+def _stamp_v1(store, file_id):
+    """The stamp the first remeasure rule left."""
+    with patch("media_preview_generator.markers.store.DURATION_REMEASURE_VERSION", 1):
+        store.mark_duration_remeasured(file_id)
+
+
+def _probed_at(store, file_id, when):
+    with store._tx() as conn:
+        conn.execute("UPDATE evidence SET fetched_at=? WHERE file_id=? AND source='chapters'", (when, file_id))
+
+
+def _unstamp(store, file_id):
+    """A file stored by a build from before the stamp existed (and before the first rule shipped)."""
+    with store._tx() as conn:
+        conn.execute("DELETE FROM evidence_versions WHERE file_id=? AND origin=?", (file_id, DURATION_REMEASURED))
+    _probed_at(store, file_id, "2026-01-01T00:00:00+00:00")
+
+
 class TestLongStoredDuration:
-    """A stored length over 4 h is measured again once per file as it is, whatever the answer."""
+    """A stored length over 12 h is measured again once per file as it is, whatever the answer."""
 
     RAW = {"sources": [{"id": "chapters", "enabled": True}], "detect": {"intro": False, "credits": True}}
 
@@ -6635,6 +6656,7 @@ class TestLongStoredDuration:
         # An older build stored a subtitle track's 49 days as the file's length.
         run = self._runs(store, media)
         run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
         assert store.get_file(media).duration_ms == 4_297_767_936
 
         _, probe_mock = run(probe=_probe(duration=DUR))
@@ -6647,6 +6669,7 @@ class TestLongStoredDuration:
     def test_a_length_that_is_still_long_is_not_measured_a_third_time(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
 
         _, again = run(probe=_probe(duration=4_297_767_936))
         _, third = run(probe=_probe(duration=4_297_767_936))
@@ -6656,6 +6679,7 @@ class TestLongStoredDuration:
     def test_a_stop_before_the_length_is_stored_leaves_it_to_be_measured_again(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
         stop = threading.Event()
 
         def probe_then_stop(*_args, **_kwargs):
@@ -6674,6 +6698,7 @@ class TestLongStoredDuration:
     def test_a_failed_remeasure_keeps_the_stored_length_and_is_not_asked_again(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
 
         out, probe_mock = run(probe_effect=ProbeError("ffprobe timed out"))
         assert probe_mock.call_count == 1
@@ -6690,13 +6715,153 @@ class TestLongStoredDuration:
 
         assert out.outcome_key == FileOutcome.FAILED.value
 
-    def test_a_file_recorded_as_cut_short_is_measured_again_once(self, store, media):
+    def test_a_file_recorded_as_cut_short_is_not_measured_again(self, store, media):
+        # Its container length is real (a truncated film); only a length over 12 h is doubted.
         run = self._runs(store, media)
         run(probe=_probe(duration=DUR))
         rec = store.get_file(media)
         store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short_reason(600.0, DUR))
 
-        _, first = run(probe=_probe(duration=DUR))
-        _, second = run(probe=_probe(duration=DUR))
+        _, again = run(probe=_probe(duration=DUR))
 
-        assert (first.call_count, second.call_count) == (1, 0)
+        assert again.call_count == 0
+
+    def test_a_ten_hour_stored_length_is_not_measured_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=IMPLAUSIBLE_LENGTH_MS))
+
+        _, again = run(probe=_probe(duration=DUR))
+
+        assert again.call_count == 0
+        assert store.get_file(media).duration_ms == IMPLAUSIBLE_LENGTH_MS
+
+    def test_a_length_just_over_12_hours_is_measured_again_once(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=IMPLAUSIBLE_LENGTH_MS + 1))
+        _unstamp(store, store.get_file(media).id)
+
+        _, again = run(probe=_probe(duration=DUR))
+        _, third = run(probe=_probe(duration=DUR))
+
+        assert (again.call_count, third.call_count) == (1, 0)
+
+    def test_a_length_the_old_rule_healed_is_measured_again_and_its_credit_text_answer_dropped(self, store, media):
+        # Iron Man 2: the first rule took the video's end (51:10) for a truncated film's length and stamped it v1.
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        store.set_detector_run(rec.id, Source.CREDITS_TEXT, "look-back")
+        _stamp_v1(store, rec.id)
+        assert not store.duration_remeasured(rec.id)
+
+        _, again = run(probe=_probe(duration=7_497_792))
+        _, third = run(probe=_probe(duration=7_497_792))
+
+        assert (again.call_count, third.call_count) == (1, 0)
+        fixed = store.get_file(media)
+        assert fixed.duration_ms == 7_497_792
+        assert store.duration_remeasured(fixed.id)
+        assert not [r for r in store.evidence_rows(fixed.id) if r.source is Source.CREDITS_TEXT]
+        assert store.evidence_version(fixed.id, Source.CREDITS_TEXT) is None
+        assert store.get_detector_run(fixed.id, Source.CREDITS_TEXT) is None
+
+    def test_a_failed_remeasure_of_a_v1_stamped_file_is_tried_again_next_run(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        _stamp_v1(store, rec.id)
+
+        out, first = run(probe_effect=ProbeError("ffprobe timed out"))
+        _, second = run(probe=_probe(duration=7_497_792))
+        _, third = run(probe=_probe(duration=7_497_792))
+
+        assert out.outcome_key != FileOutcome.FAILED.value
+        assert (first.call_count, second.call_count, third.call_count) == (1, 1, 0)
+        assert store.get_file(media).duration_ms == 7_497_792
+
+    def test_a_long_length_that_stays_keeps_the_credit_text_answer(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 1_000_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _unstamp(store, rec.id)
+
+        _, again = run(probe=_probe(duration=4_297_767_936))
+
+        assert again.call_count == 1
+        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+
+    def test_a_v1_file_whose_length_is_unchanged_keeps_the_credit_text_answer(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 1_000_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _stamp_v1(store, rec.id)
+
+        run(probe=_probe(duration=DUR))
+
+        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+        assert store.duration_remeasured(rec.id)
+
+    def test_a_stop_after_the_answer_is_forgotten_and_before_the_length_is_stored_still_repairs(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _stamp_v1(store, rec.id)
+        with (
+            patch.object(store, "upsert_file", side_effect=RuntimeError("killed")),
+            pytest.raises(RuntimeError),
+        ):
+            run(probe=_probe(duration=7_497_792))
+        assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+        assert store.get_file(media).duration_ms == 3_070_859
+        assert not store.duration_remeasured(rec.id)
+
+        _, again = run(probe=_probe(duration=7_497_792))
+
+        assert again.call_count == 1
+        assert store.get_file(media).duration_ms == 7_497_792
+        assert store.duration_remeasured(rec.id)
+
+    def test_a_file_probed_while_the_old_rule_ran_is_repaired_once(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _unstamp(store, rec.id)
+        _probed_at(store, rec.id, "2026-12-13T01:00:00+00:00")
+
+        _, again = run(probe=_probe(duration=7_497_792))
+        _, third = run(probe=_probe(duration=7_497_792))
+
+        assert (again.call_count, third.call_count) == (1, 0)
+        assert store.get_file(media).duration_ms == 7_497_792
+        assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+
+    def test_a_file_stored_before_the_old_rule_shipped_is_left_alone(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        rec = store.get_file(media)
+        _unstamp(store, rec.id)
+        _probed_at(store, rec.id, "2026-12-12T23:24:37+00:00")
+
+        _, again = run(probe=_probe(duration=1))
+
+        assert again.call_count == 0
+        assert store.get_file(media).duration_ms == DUR
+
+    def test_a_file_probed_by_the_current_rule_is_not_probed_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        assert store.duration_remeasured(store.get_file(media).id)
+
+        _, again = run(probe=_probe(duration=1))
+
+        assert again.call_count == 0

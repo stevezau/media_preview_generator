@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from loguru import logger
@@ -135,7 +135,7 @@ from .outcomes import (
     with_sentence,
 )
 from .ownership import marker_matches, owning_servers
-from .probe import ProbeError, ffprobe_path_for, probe_media
+from .probe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ffprobe_path_for, probe_media
 from .publishers.base import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
@@ -176,7 +176,15 @@ from .sources.server_markers import (
 )
 from .sources.skipdb import SkipDbClient
 from .sources.theintrodb import TheIntroDbClient, episode_address, is_key_refusal
-from .store import EvidenceRow, FileRecord, ItemPublishStateRow, MarkerStore, PreviousDecision, get_marker_store
+from .store import (
+    DURATION_REMEASURE_VERSION,
+    EvidenceRow,
+    FileRecord,
+    ItemPublishStateRow,
+    MarkerStore,
+    PreviousDecision,
+    get_marker_store,
+)
 from .titles import NO_TITLE, TITLE_CACHE, title_of
 from .titles import look_up as look_up_title
 
@@ -200,9 +208,9 @@ EMPTY_SERVER_MARKERS_RETRY = timedelta(days=1)
 RECHECK_AFTER = tuple(timedelta(days=days) for days in (1, 2, 4, 8, 16))
 # A file replaced while it is analysed is detected again from scratch; one that keeps changing is being written.
 MAX_ATTEMPTS = 3
-# A stored length past this is read again once: an older build took a subtitle track's wrong length (49 days) as the
-# file's, and the same file then reads to its picture's end (``probe.probe_media``).
-LONG_FILE_REPROBE_MS = 4 * 3600 * 1000
+# When the first re-measure rule (which took a video's end for a truncated film's length on every probe) reached users
+# (dev merge e25c742d). A file probed from then on and never stamped may hold such a length (``duration_remeasured``).
+OLD_RULE_SHIPPED_AT = datetime(2026, 12, 12, 23, 24, 38, tzinfo=UTC)
 # How long a job reuses what it read of a season (its folders' listing, its files' stored facts) for the season's next
 # episodes: a file added or replaced on disk meanwhile is seen at most this late.
 SEASON_CACHE_TTL_S = 60.0
@@ -505,6 +513,9 @@ class PipelineContext:
     # Per file being run: the thread running it and what that run computes once (``run_memo``).
     _run_memos: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict, repr=False)
     _run_memos_guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Per file of this job, dropped with its outcome: the cut-short warnings already logged for it (``_log_fitted``).
+    # Not in ``run_memo``, which is emptied after a detector ran and is empty on another thread's stage.
+    _fitted_logged: dict[str, set[str]] = field(default_factory=dict, repr=False)
     # Per file handed on before it finished, like ``_pending_skips``: what its earlier stages did with each source, so
     # the stage that finishes it logs a source the checking thread asked as asked by this job.
     _run_notes: dict[str, RunNotes] = field(default_factory=dict, repr=False)
@@ -759,6 +770,14 @@ def _run_by_another_job(item: ProcessableItem, ctx: PipelineContext, *, retried:
     return ItemOutcome(FileOutcome.WAITING.value, message, rows)
 
 
+def _probed_while_old_rule_ran(store: MarkerStore, file_id: int) -> bool:
+    """Whether the file's last probe (when its chapters were stored) was at or after ``OLD_RULE_SHIPPED_AT``."""
+    probed = store.evidence_fetched_at(file_id, Source.CHAPTERS)
+    if probed is None:
+        return False
+    return (probed if probed.tzinfo else probed.replace(tzinfo=UTC)) >= OLD_RULE_SHIPPED_AT
+
+
 def _forget_run(ctx: PipelineContext, path: str) -> None:
     """Drop what the job kept about a file's run between its stages, once the file has its outcome."""
     ctx._refreshed.pop(path, None)
@@ -766,6 +785,7 @@ def _forget_run(ctx: PipelineContext, path: str) -> None:
     ctx._run_notes.pop(path, None)
     ctx._answers_before.pop(path, None)
     ctx._replaced_at_start.pop(path, None)
+    ctx._fitted_logged.pop(path, None)
 
 
 # Versions of one Plex item run on different threads under different path locks. Each publish reads what is ours on
@@ -1297,7 +1317,7 @@ def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
 
 
 def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: PipelineContext) -> None:
-    """Say, once a run, what a cut-short file's end did to its candidates: a warning for a credits marker skipped and
+    """Say, once a file a job, what a cut-short file's end did to its candidates: a warning for a credits marker skipped and
     another for one shortened (both when one of each happened), and a debug line, every time, for a preview marker."""
     credits_dropped = [c for c in fitted.dropped if c.type is MarkerType.CREDITS]
     credits_trimmed = [c for c in fitted.trimmed if c.type is MarkerType.CREDITS]
@@ -1309,7 +1329,7 @@ def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: Pip
         )
     if credits_trimmed:
         texts.append(f"Credits marker shortened to {clock(end_ms)}: the file can only be read that far.")
-    logged = ctx.run_memo(rec.canonical_path).setdefault("readable_end_logged", set())
+    logged = ctx._fitted_logged.setdefault(rec.canonical_path, set())
     for text in texts:
         if text not in logged:
             logged.add(text)
@@ -3342,15 +3362,20 @@ def _attempt(
         ctx._replaced_at_start[path] = existing is not None and not unchanged
     probe = None
     stale_rules = unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
-    # A stored length that looks wrong is measured once per file as it is (one ffprobe, no decode): a file recorded as
-    # cut short (older builds took a subtitle track's length as the file's, and the detector reads it once more when
-    # its length changed), or one over 4 h. Whatever the answer, it isn't asked again.
-    needs_remeasure = unchanged and (
-        (unchanged_rec.duration_ms or 0) > LONG_FILE_REPROBE_MS
-        # Loose on purpose: a reason measured against an older length still triggers a re-measure.
-        or (ctx.store.get_detector_failure(unchanged_rec.id, Source.CREDITS_TEXT) or "").startswith(CUT_SHORT)
+    # A stored length that looks wrong is measured once per file as it is (one ffprobe, no decode): one over 12 h (an
+    # older build took a subtitle track's garbage length as the file's), or one measured again by the first rule, which
+    # replaced a truncated film's real length with its video's end. Whatever the answer, it isn't asked again.
+    remeasure_stamp = ctx.store.duration_remeasure_stamp(unchanged_rec.id) if unchanged else None
+    # Measured by the first rule (a v1 stamp), or probed while it ran and never stamped: its length may be a video's
+    # end under a truncated film's real one, and the credit text answer made against it is wrong. Repaired once, with
+    # the answer forgotten when the length comes back different.
+    repairing = unchanged and (
+        (remeasure_stamp is not None and remeasure_stamp < DURATION_REMEASURE_VERSION)
+        or (remeasure_stamp is None and _probed_while_old_rule_ran(ctx.store, unchanged_rec.id))
     )
-    needs_remeasure = needs_remeasure and not ctx.store.duration_remeasured(unchanged_rec.id)
+    needs_remeasure = unchanged and (
+        repairing or (remeasure_stamp is None and (unchanged_rec.duration_ms or 0) > IMPLAUSIBLE_LENGTH_MS)
+    )
     must_probe = refresh_probe or not unchanged or not unchanged_rec.duration_ms or stale_rules
     if must_probe or needs_remeasure:
         phase("Reading chapters…")
@@ -3362,7 +3387,8 @@ def _attempt(
             if must_probe:
                 return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
             logger.debug("Couldn't measure {} again; its stored length stands: {}", os.path.basename(path), exc)
-            if needs_remeasure:
+            if needs_remeasure and not repairing:
+                # A v1-stamped file keeps its wrong length and answers until a probe works: asked again next run.
                 ctx.store.mark_duration_remeasured(unchanged_rec.id)
     if cancelled():
         return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
@@ -3379,6 +3405,9 @@ def _attempt(
         # live, rather than waiting for the file to finish.
         notes.start_logged = True
         _log_live(lambda: file_start_line(title, types, is_episode=ids.is_episode), notes=notes)
+    if needs_remeasure and probe is not None and probe.duration_ms and probe.duration_ms != unchanged_rec.duration_ms:
+        # Before the new length is stored: a stop between the two leaves the stamp, so the next run forgets again.
+        ctx.store.forget_length_answers(unchanged_rec.id)  # read against the old length: asked again
     rec = ctx.store.upsert_file(
         FileIdentity(path, st.st_size, st.st_mtime_ns),
         duration_ms=probe.duration_ms if probe else None,
@@ -3386,8 +3415,8 @@ def _attempt(
         is_movie=ids.kind == "movie",
         original_title=item.original_title or servers.answered_original_title(),
     )
-    if needs_remeasure and probe is not None:
-        ctx.store.mark_duration_remeasured(rec.id)  # only once the length just measured is stored
+    if probe is not None:
+        ctx.store.mark_duration_remeasured(rec.id)  # last: once the length and its answers are settled
     if confirmed_kind is not None:
         ctx.store.set_server_kind(rec.id, confirmed_kind)
     if probe is not None:

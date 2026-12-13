@@ -24,7 +24,6 @@ from typing import Any
 from loguru import logger
 
 from ..display_rotation import display_matrix, rotation_filter
-from ..media_length import is_cut_short
 
 KILL_WAIT_S = 5.0
 FFPROBE_REAPER = "ffprobe-reaper"
@@ -32,6 +31,12 @@ FFPROBE_REAPER = "ffprobe-reaper"
 NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
 # ffprobes left stuck on their files (after timing out) before no new one is started.
 MAX_STUCK_FFPROBES = 2
+# A container length over this is taken as wrong (a subtitle track left with a garbage length: 23 h, 27 h, 49 days),
+# and the video's own end stands in for it. Real files run to about 10 h, and below this a length is the file's: a
+# truncated film looks exactly like a polluted one except that its container length is still the film's real runtime
+# (Iron Man 2 stops at 51 min of 2 h 5 min), and replacing that would hide the cut.
+IMPLAUSIBLE_LENGTH_S = 12 * 3600
+IMPLAUSIBLE_LENGTH_MS = IMPLAUSIBLE_LENGTH_S * 1000
 # Where the end read starts before the stated length: enough to reach the last keyframe of any sane GOP.
 _END_READ_BACK_S = 10.0
 # The end read stops this many seconds past where it starts: ffprobe has no bound on both seconds and packets at once.
@@ -228,10 +233,12 @@ def _video_end_under_a_stream_length(
     picture, sets the container's). One read of the packets from just before that length, never the whole file.
 
     Returns:
-        The picture's end in ms when it stops ``media_length.CUT_SHORT_MIN_S`` or more before the container's length;
-        None when it doesn't, no stream shares the container's length, or ffprobe has no answer (the container's
-        length stands).
+        The picture's end in ms when the container's length is over ``IMPLAUSIBLE_LENGTH_S`` and the picture ends
+        before half of it; None when not, no stream shares the container's length, or ffprobe has no answer (the
+        container's length stands, so a truncated file is still found cut short).
     """
+    if container_ms <= IMPLAUSIBLE_LENGTH_MS:
+        return None
     other_ms = _non_picture_ms(streams)
     if other_ms is None or other_ms < container_ms - 1000:
         return None
@@ -246,7 +253,7 @@ def _video_end_under_a_stream_length(
     except ProbeError as exc:
         logger.debug("Couldn't read where the video of {} ends: {}", os.path.basename(path), exc)
         return None
-    if end_s is None or not is_cut_short(end_s, container_ms / 1000.0):
+    if end_s is None or end_s >= container_ms / 2000.0:
         return None
     return _ms(end_s)
 
