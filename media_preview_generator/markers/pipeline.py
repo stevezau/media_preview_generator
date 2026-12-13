@@ -153,12 +153,14 @@ from .publishers.base import (
 )
 from .publishers.factory import publisher_for, supported_types_for
 from .publishers.plex_db import (
+    PART_LENGTH_AGENT_VERSION,
     STALE_READ_WAIT_S,
     WAIT_CANCELLED,
     WAIT_SLICE_S,
     WORKER_BUSY_TIMEOUT_S,
     ItemRecord,
 )
+from .publishers.plex_remote import agent_older_than
 from .season_cache import SeasonCache
 from .settings import GlobalMarkersSettings, ServerMarkersSettings, SourceSetting, get_global_settings, load_server
 from .source_counts import DecidedByTally, decided_groups
@@ -510,6 +512,8 @@ class PipelineContext:
     # Sources whose running out this job already logged.
     _budget_warned: set[Source] = field(default_factory=set, repr=False)
     _budget_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Servers whose Plex database node was found older than ``PART_LENGTH_AGENT_VERSION``, said once this job.
+    _old_node_warned: set[str] = field(default_factory=set, repr=False)
     # Per file being run: the thread running it and what that run computes once (``run_memo``).
     _run_memos: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict, repr=False)
     _run_memos_guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -2584,6 +2588,7 @@ def _cached_capability(
         if _still_fresh(ctx, cached):
             return cast(tuple[float, CapabilityReport], cached)[1]
         report = publisher.capability()
+        _note_node_without_part_length(ctx, cfg, report)
         if report.details.get("db_busy") or report.details.get("node_waits") or report.details.get("node_refused"):
             # A database busy just now, or a Plex database node a check or the Nodes page may clear seconds from now,
             # says nothing about the job's next file, which asks again.
@@ -2593,6 +2598,25 @@ def _cached_capability(
         return report
     finally:
         lock.release()
+
+
+def _note_node_without_part_length(ctx: PipelineContext, cfg: ServerConfig, report: CapabilityReport) -> None:
+    """Say once per job per server that its Plex database node is too old to send Plex's part length.
+
+    The publish still succeeds; only the clamp to a cut-short file's playable part is missing. Not an error.
+    """
+    agent = report.details.get("agent")
+    version = agent.get("version") if isinstance(agent, dict) else ""
+    if not (report.ready and version and agent_older_than(version, PART_LENGTH_AGENT_VERSION)):
+        return
+    with ctx._budget_lock:
+        first = cfg.id not in ctx._old_node_warned
+        ctx._old_node_warned.add(cfg.id)
+    if first:
+        logger.info(
+            "Update the Plex database node to {} so markers stay inside the part of a cut-short file that plays.",
+            PART_LENGTH_AGENT_VERSION,
+        )
 
 
 def _acquire_briefly(lock: threading.Lock, wait_s: float) -> bool:

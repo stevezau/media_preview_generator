@@ -181,6 +181,9 @@ _SHM_DMS_BYTE = 128
 # first does; named in the "update the node" message.
 REMOVE_OWN_CAPABILITY = "remove_own_markers"
 REMOVE_OWN_AGENT_VERSION = "1.2.3"
+# The node build that first reads Plex's own part length (``Part.duration_ms``, ``size``) and sends it, so a publish
+# clamps markers to the part of a cut-short file. An older node sends none, so no clamp happens there.
+PART_LENGTH_AGENT_VERSION = "1.3.1"
 _TYPE_TEXT = {MarkerType.INTRO: "intro", MarkerType.CREDITS: "credits"}
 _PART_KEY = {MarkerType.INTRO: "pv:intros", MarkerType.CREDITS: "pv:credits"}
 _WRITTEN_TABLES = ("taggings", "media_parts")
