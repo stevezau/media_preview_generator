@@ -1588,6 +1588,10 @@ class MarkerStore:
                     (duration_ms, season_key, now, file_id),
                 )
             self._write_evidence(conn, file_id, Source.CHAPTERS, chapters, "", "", chapter_version, (), now)
+            conn.execute(  # measured by the current rule (``mark_duration_remeasured``); an older stamp is repaired
+                "INSERT OR IGNORE INTO evidence_versions (file_id, source, origin, version) VALUES (?,?,?,?)",
+                (file_id, Source.CHAPTERS.value, DURATION_REMEASURED, DURATION_REMEASURE_VERSION),
+            )
             self._write_frame_rate(conn, file_id, (identity.size, identity.mtime_ns), frame_rate)
             new_row = conn.execute("SELECT * FROM files WHERE id=?", (file_id,)).fetchone()
         return self._file(new_row)

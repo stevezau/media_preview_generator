@@ -49,7 +49,7 @@ from media_preview_generator.markers.publishers.base import (
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import EvidenceRow, MarkerStore
+from media_preview_generator.markers.store import DURATION_REMEASURED, EvidenceRow, MarkerStore
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers import pipeline_helpers
@@ -6607,6 +6607,9 @@ class TestLogFitted:
             ctx.run_memo(rec.canonical_path).clear()
             pipeline._log_fitted(rec, fitted, self.END, ctx)
         pipeline._log_fitted(rec, fitted, self.END, ctx)  # outside a run: the memo is empty
+        other = threading.Thread(target=pipeline._log_fitted, args=(rec, fitted, self.END, ctx))
+        other.start()
+        other.join()
 
         assert len(lines) == 1
         pipeline._forget_run(ctx, rec.canonical_path)
@@ -6621,6 +6624,18 @@ def _stamp_v1(store, file_id):
     """The stamp the first remeasure rule left."""
     with patch("media_preview_generator.markers.store.DURATION_REMEASURE_VERSION", 1):
         store.mark_duration_remeasured(file_id)
+
+
+def _probed_at(store, file_id, when):
+    with store._tx() as conn:
+        conn.execute("UPDATE evidence SET fetched_at=? WHERE file_id=? AND source='chapters'", (when, file_id))
+
+
+def _unstamp(store, file_id):
+    """A file stored by a build from before the stamp existed (and before the first rule shipped)."""
+    with store._tx() as conn:
+        conn.execute("DELETE FROM evidence_versions WHERE file_id=? AND origin=?", (file_id, DURATION_REMEASURED))
+    _probed_at(store, file_id, "2026-01-01T00:00:00+00:00")
 
 
 class TestLongStoredDuration:
@@ -6641,6 +6656,7 @@ class TestLongStoredDuration:
         # An older build stored a subtitle track's 49 days as the file's length.
         run = self._runs(store, media)
         run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
         assert store.get_file(media).duration_ms == 4_297_767_936
 
         _, probe_mock = run(probe=_probe(duration=DUR))
@@ -6653,6 +6669,7 @@ class TestLongStoredDuration:
     def test_a_length_that_is_still_long_is_not_measured_a_third_time(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
 
         _, again = run(probe=_probe(duration=4_297_767_936))
         _, third = run(probe=_probe(duration=4_297_767_936))
@@ -6662,6 +6679,7 @@ class TestLongStoredDuration:
     def test_a_stop_before_the_length_is_stored_leaves_it_to_be_measured_again(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
         stop = threading.Event()
 
         def probe_then_stop(*_args, **_kwargs):
@@ -6680,6 +6698,7 @@ class TestLongStoredDuration:
     def test_a_failed_remeasure_keeps_the_stored_length_and_is_not_asked_again(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
 
         out, probe_mock = run(probe_effect=ProbeError("ffprobe timed out"))
         assert probe_mock.call_count == 1
@@ -6719,6 +6738,7 @@ class TestLongStoredDuration:
     def test_a_length_just_over_12_hours_is_measured_again_once(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=IMPLAUSIBLE_LENGTH_MS + 1))
+        _unstamp(store, store.get_file(media).id)
 
         _, again = run(probe=_probe(duration=DUR))
         _, third = run(probe=_probe(duration=DUR))
@@ -6747,7 +6767,35 @@ class TestLongStoredDuration:
         assert store.evidence_version(fixed.id, Source.CREDITS_TEXT) is None
         assert store.get_detector_run(fixed.id, Source.CREDITS_TEXT) is None
 
-    def test_a_remeasure_that_keeps_the_length_keeps_the_credit_text_answer(self, store, media):
+    def test_a_failed_remeasure_of_a_v1_stamped_file_is_tried_again_next_run(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        _stamp_v1(store, rec.id)
+
+        out, first = run(probe_effect=ProbeError("ffprobe timed out"))
+        _, second = run(probe=_probe(duration=7_497_792))
+        _, third = run(probe=_probe(duration=7_497_792))
+
+        assert out.outcome_key != FileOutcome.FAILED.value
+        assert (first.call_count, second.call_count, third.call_count) == (1, 1, 0)
+        assert store.get_file(media).duration_ms == 7_497_792
+
+    def test_a_long_length_that_stays_keeps_the_credit_text_answer(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 1_000_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _unstamp(store, rec.id)
+
+        _, again = run(probe=_probe(duration=4_297_767_936))
+
+        assert again.call_count == 1
+        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+
+    def test_a_v1_file_forgets_the_credit_text_answer_even_when_the_length_is_unchanged(self, store, media):
+        # A kill between storing the length and forgetting the answer must not lose the repair.
         run = self._runs(store, media)
         run(probe=_probe(duration=DUR))
         rec = store.get_file(media)
@@ -6757,4 +6805,42 @@ class TestLongStoredDuration:
 
         run(probe=_probe(duration=DUR))
 
-        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+        assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+        assert store.duration_remeasured(rec.id)
+
+    def test_a_file_probed_while_the_old_rule_ran_is_repaired_once(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _unstamp(store, rec.id)
+        _probed_at(store, rec.id, "2026-12-13T01:00:00+00:00")
+
+        _, again = run(probe=_probe(duration=7_497_792))
+        _, third = run(probe=_probe(duration=7_497_792))
+
+        assert (again.call_count, third.call_count) == (1, 0)
+        assert store.get_file(media).duration_ms == 7_497_792
+        assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+
+    def test_a_file_stored_before_the_old_rule_shipped_is_left_alone(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        rec = store.get_file(media)
+        _unstamp(store, rec.id)
+        _probed_at(store, rec.id, "2026-12-12T23:24:37+00:00")
+
+        _, again = run(probe=_probe(duration=1))
+
+        assert again.call_count == 0
+        assert store.get_file(media).duration_ms == DUR
+
+    def test_a_file_probed_by_the_current_rule_is_not_probed_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        assert store.duration_remeasured(store.get_file(media).id)
+
+        _, again = run(probe=_probe(duration=1))
+
+        assert again.call_count == 0

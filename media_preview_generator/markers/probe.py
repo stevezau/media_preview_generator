@@ -31,13 +31,13 @@ FFPROBE_REAPER = "ffprobe-reaper"
 NO_DECODER_HINTS = ("no decoder found for", "not found for input stream")
 # ffprobes left stuck on their files (after timing out) before no new one is started.
 MAX_STUCK_FFPROBES = 2
-# Where the end read starts before the stated length: enough to reach the last keyframe of any sane GOP.
 # A container length over this is taken as wrong (a subtitle track left with a garbage length: 23 h, 27 h, 49 days),
 # and the video's own end stands in for it. Real files run to about 10 h, and below this a length is the file's: a
 # truncated film looks exactly like a polluted one except that its container length is still the film's real runtime
 # (Iron Man 2 stops at 51 min of 2 h 5 min), and replacing that would hide the cut.
 IMPLAUSIBLE_LENGTH_S = 12 * 3600
 IMPLAUSIBLE_LENGTH_MS = IMPLAUSIBLE_LENGTH_S * 1000
+# Where the end read starts before the stated length: enough to reach the last keyframe of any sane GOP.
 _END_READ_BACK_S = 10.0
 # The end read stops this many seconds past where it starts: ffprobe has no bound on both seconds and packets at once.
 _END_READ_SPAN_S = 60.0

@@ -277,8 +277,11 @@ def _sub(duration_s):
 
 def _probe_with(container_s, streams, video_end_s):
     payload = {"format": {"duration": str(container_s)}, "chapters": [], "streams": streams}
-    with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", return_value=video_end_s):
-        return probe_media("/m/a.mkv", ffprobe="ffprobe")
+    with (
+        patch(RUN, return_value=_ok(payload)),
+        patch.object(probe, "last_video_time_s", return_value=video_end_s) as end_read,
+    ):
+        return probe_media("/m/a.mkv", ffprobe="ffprobe"), end_read
 
 
 def test_a_truncated_film_with_subtitle_lengths_keeps_its_real_runtime():
@@ -290,18 +293,22 @@ def test_a_truncated_film_with_subtitle_lengths_keeps_its_real_runtime():
         _sub(7497.792),
         {"codec_type": "video", "disposition": {"attached_pic": 1}, "duration": "7497.792"},
     ]
-    assert _probe_with(7497.792, streams, 3070.859).duration_ms == 7_497_792
+    found, end_read = _probe_with(7497.792, streams, 3070.859)
+    assert found.duration_ms == 7_497_792
+    end_read.assert_not_called()
 
 
 def test_a_garbage_container_length_uses_the_video_end():
     # Mad Men S03E11: 49 days.
     streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(4297767.936), _sub(4297767.936)]
-    assert _probe_with(4297767.936, streams, 2850.6).duration_ms == 2_850_600
+    assert _probe_with(4297767.936, streams, 2850.6)[0].duration_ms == 2_850_600
 
 
 def test_a_ten_hour_film_with_no_stream_lengths_keeps_its_length():
     streams = [{"codec_type": "video"}, {"codec_type": "audio"}]
-    assert _probe_with(36_000.0, streams, 1000.0).duration_ms == 36_000_000
+    found, end_read = _probe_with(36_000.0, streams, 1000.0)
+    assert found.duration_ms == 36_000_000
+    end_read.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -311,12 +318,14 @@ def test_a_ten_hour_film_with_no_stream_lengths_keeps_its_length():
 )
 def test_the_twelve_hour_boundary(container_s, expected_ms):
     streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(container_s)]
-    assert _probe_with(container_s, streams, 1000.0).duration_ms == expected_ms
+    found, end_read = _probe_with(container_s, streams, 1000.0)
+    assert found.duration_ms == expected_ms
+    assert end_read.called is (container_s > IMPLAUSIBLE_LENGTH_MS / 1000.0)
 
 
 def test_an_over_12h_container_keeps_its_length_when_the_video_ends_past_half():
     streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(50_000.0)]
-    assert _probe_with(50_000.0, streams, 30_000.0).duration_ms == 50_000_000
+    assert _probe_with(50_000.0, streams, 30_000.0)[0].duration_ms == 50_000_000
 
 
 @pytest.mark.parametrize("failure", [ProbeError("bad"), ProbeTimeoutError("slow"), ProbeStalledError("stuck"), None])
