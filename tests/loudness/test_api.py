@@ -10,6 +10,9 @@ from tests.markers.conftest import api_headers
 CONFIRMED = {"plex": {"db_write_confirmed_at": "2026-09-29T00:00:00+00:00"}}
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 @pytest.mark.parametrize(
     "counts,expected",
     [

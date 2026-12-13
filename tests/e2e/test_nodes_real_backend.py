@@ -1,6 +1,6 @@
 """E2E against the real backend: the Nodes page talking to a real app process and a real node server.
 
-The app runs as a subprocess (like ``backend_real_app``) with a Plex server whose two libraries are tmp folders of
+The app runs as a subprocess with a Plex server whose two libraries are tmp folders of
 tiny video files. The node is ``create_node_app`` served in-process by werkzeug on 127.0.0.1, with GPU detection
 patched to report one NVIDIA GPU (the only fake: no machine running the suite is assumed to have a GPU). The node
 sees the same files through "NAS" folders of hard links, so size and mtime match exactly as on a real share.
@@ -15,9 +15,8 @@ Screenshots go to ``MPG_UX_EVIDENCE_DIR`` when it is set (else the test's tmp di
 from __future__ import annotations
 
 import os
-import subprocess
 import threading
-from collections.abc import Generator, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -27,13 +26,10 @@ from playwright.sync_api import BrowserContext, Locator, Page, expect
 from werkzeug.serving import make_server
 
 from .conftest import (
-    _build_fake_ffmpeg_path,
     _capture_session_cookie,
-    _seed_settings_complete,
-    _start_app,
     accept_app_confirm,
     expect_modal_shown,
-    get_free_port,
+    reset_shared_backend,
     watch_modal_shown,
 )
 from .test_intro_credits_server_tab import _switch_tab
@@ -75,11 +71,12 @@ def _share(app_file: Path, app_media: Path, nas: Path) -> None:
     os.link(app_file, target)
 
 
-@pytest.fixture
-def media(tmp_path: Path) -> dict[str, Path]:
+@pytest.fixture(scope="module")
+def media(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Path]:
     """Two libraries as the app sees them, and the node's share holding the same files one level up."""
-    app_media = tmp_path / "app" / "media"
-    nas = tmp_path / "nas" / "share"
+    root = tmp_path_factory.mktemp("nodes_media")
+    app_media = root / "app" / "media"
+    nas = root / "nas" / "share"
     files = [
         app_media / "Movies" / "Alpha (2020).mkv",
         app_media / "Movies" / "Beta (2021).mkv",
@@ -117,22 +114,11 @@ def _plex_server(media: dict[str, Path]) -> dict:
 
 
 @pytest.fixture
-def real_app(tmp_path_factory, media: dict[str, Path]) -> Generator[str, None, None]:
-    """The app as a subprocess, set up, with the Plex server above."""
-    config_dir = tmp_path_factory.mktemp("nodes_real_config")
-    _seed_settings_complete(str(config_dir), {"media_servers": [_plex_server(media)]})
-    fake_bin = _build_fake_ffmpeg_path(str(config_dir))
-    env = {"PATH": fake_bin + os.pathsep + os.environ.get("PATH", ""), "CORS_ORIGINS": "*"}
-    port = get_free_port()
-    proc = _start_app(str(config_dir), port, extra_env=env)
-    try:
-        yield f"http://localhost:{port}"
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
+def real_app(_shared_backend_process, media: dict[str, Path]) -> str:
+    """The module's shared app, reset and set up with the Plex server above."""
+    url, _ = _shared_backend_process
+    reset_shared_backend(url, {"media_servers": [_plex_server(media)]})
+    return url
 
 
 @pytest.fixture

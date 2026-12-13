@@ -35,6 +35,9 @@ from tests.markers.pipeline_helpers import (
 T = MarkerType
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 def _marker(*sources: str, mtype: MarkerType = T.CREDITS, locked: bool = False) -> Marker:
     return Marker(mtype, 1_000_000, 1_300_000, tuple(sources), locked)
 

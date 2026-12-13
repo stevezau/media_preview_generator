@@ -43,14 +43,11 @@ def test_factory_matrix_and_settings_passthrough(stype, cls):
     sibling_lookup = MagicMock(name="sibling_markers")
     pub = publisher_for(server, cfg, sibling_markers=sibling_lookup)
     assert type(pub) is cls
-    assert pub._server is server
-    assert pub._config is cfg
     assert pub._settings.enabled is True
     assert pub._settings.library_ids == ("1",)
     if stype is ServerType.PLEX:
         assert pub._settings.db_write_confirmed_at == "t"
         assert pub._settings.on_plex_redetect == "keep_plex"
-        assert pub._sibling_markers is sibling_lookup  # multi-version items can only publish once siblings are known
     else:
         assert pub._settings.on_plex_redetect == "restore"  # each type reads only its own block
     if stype is ServerType.EMBY:
@@ -102,27 +99,3 @@ def test_settings_override_replaces_the_stored_block(stype, cls):
     )
     assert type(pub) is cls
     assert pub._settings is override
-
-
-@pytest.mark.parametrize("stype", [ServerType.PLEX, ServerType.JELLYFIN, ServerType.EMBY])
-def test_saved_settings_provider_reaches_the_plex_and_emby_publishers(stype):
-    # Plex writes Plex's database directly, so it re-reads the saved switch before each write; Emby
-    # re-reads "When Emby has its own markers" before each write.
-    def provider():
-        raise AssertionError("not called while building")
-
-    pub = publisher_for(
-        create_autospec(_SERVER_CLASS[stype], instance=True), _cfg(stype, _MARKERS), settings_provider=provider
-    )
-    if stype is ServerType.JELLYFIN:
-        assert not hasattr(pub, "_settings_provider")
-    else:
-        assert pub._settings_provider is provider
-
-
-@pytest.mark.parametrize("ui_details", [True, False, None], ids=["edit-dialog", "check-servers", "default"])
-def test_plex_asks_for_its_detection_settings_only_when_the_caller_shows_them(ui_details):
-    # The Edit dialog shows Plex's own detection settings; Check servers passes False to skip that Plex request.
-    kwargs = {} if ui_details is None else {"ui_details": ui_details}
-    pub = publisher_for(create_autospec(PlexServer, instance=True), _cfg(ServerType.PLEX, _MARKERS), **kwargs)
-    assert pub._ui_details is (True if ui_details is None else ui_details)

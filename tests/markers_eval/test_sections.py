@@ -8,6 +8,8 @@ import pytest
 
 from tools.markers_eval.sections import SectionsVerdict, judge_sections, load_sections_truth, sections_gate
 
+pytestmark = pytest.mark.tooling
+
 WINTER_SOLDIER = [(7584.7, 7694.7), (7790.7, 8098.7), (8142.7, None)]
 DURATION = 8154.1
 

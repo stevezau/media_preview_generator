@@ -5,7 +5,13 @@ import pytest
 from media_preview_generator.web.settings_manager import get_settings_manager
 from media_preview_generator.worker_groups import validate_worker_groups
 
-from .test_settings_save_keeps_pause import TOKEN, _reset_singletons, app  # noqa: F401
+from .test_settings_save_keeps_pause import (  # noqa: F401
+    MODULE_APP_ENV,
+    SHARED_FLASK_APP,
+    TOKEN,
+    _reset_singletons,
+    app,
+)
 from .test_worker_group_policy import cpu_group
 
 

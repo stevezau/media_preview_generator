@@ -5,6 +5,8 @@ import tempfile
 
 import pytest
 
+pytestmark = pytest.mark.tooling
+
 
 @pytest.fixture
 def config_dir():

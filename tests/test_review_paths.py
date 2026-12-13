@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.tooling
+
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / ".claude" / "hooks"
 PKG = "media_preview_generator"

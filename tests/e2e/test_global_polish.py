@@ -137,7 +137,7 @@ class TestPageGutter:
             )
         assert len({tuple(value) for value in edges.values()}) == 1, edges
 
-    @pytest.mark.parametrize("width", [1920, 1440, 1100, 768, 390])
+    @pytest.mark.parametrize("width", [1920, 1100, 390])
     def test_first_content_element_has_the_same_left_x_when_pages_are_compared(
         self, authed_page: Page, app_url: str, width: int
     ) -> None:

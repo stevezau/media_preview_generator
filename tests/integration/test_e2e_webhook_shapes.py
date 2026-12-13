@@ -1,4 +1,4 @@
-"""Integration tests covering real webhook payload shapes.
+"""Webhook payload shapes through the universal endpoint.
 
 Fires representative payloads from each source through the universal
 ``/api/webhooks/incoming`` endpoint and verifies each one is classified
@@ -22,10 +22,20 @@ import pytest
 
 from tests.integration.conftest import assert_webhook_queued
 
+_EMBY_URL = "http://emby.invalid:8096"
+
 
 @pytest.fixture
-def webhook_app(emby_credentials, media_root, tmp_path, monkeypatch, live_config):
-    """Live Flask app wired to the live Emby container, ready for webhook tests."""
+def media_root(tmp_path):
+    """A local media tree; the webhook only classifies and queues, so the folders stay empty."""
+    root = tmp_path / "media"
+    root.mkdir()
+    return root
+
+
+@pytest.fixture
+def webhook_app(media_root, tmp_path, monkeypatch):
+    """Flask app with one configured Emby server, ready for webhook tests. Nothing contacts the server."""
     from media_preview_generator.web.app import create_app
     from media_preview_generator.web.settings_manager import (
         get_settings_manager,
@@ -51,13 +61,13 @@ def webhook_app(emby_credentials, media_root, tmp_path, monkeypatch, live_config
                 "type": "emby",
                 "name": "Test Emby",
                 "enabled": True,
-                "url": emby_credentials["EMBY_URL"],
+                "url": _EMBY_URL,
                 "auth": {
                     "method": "password",
-                    "access_token": emby_credentials["EMBY_ACCESS_TOKEN"],
-                    "user_id": emby_credentials["EMBY_USER_ID"],
+                    "access_token": "emby-test-token",
+                    "user_id": "emby-test-user",
                 },
-                "server_identity": emby_credentials["EMBY_SERVER_ID"],
+                "server_identity": "emby-test-server",
                 "libraries": [
                     {
                         "id": "movies",
@@ -102,7 +112,6 @@ def _post(app, payload, headers=None, content_type="application/json"):
     )
 
 
-@pytest.mark.integration
 class TestSonarrWebhook:
     def test_sonarr_download_event_dispatches(self, webhook_app, media_root):
         """Sonarr's Download event has episodeFile.path nested in the series envelope."""
@@ -134,7 +143,6 @@ class TestSonarrWebhook:
         assert_webhook_queued(_post(webhook_app, sonarr_payload), "sonarr", canonical)
 
 
-@pytest.mark.integration
 class TestRadarrWebhook:
     def test_radarr_download_event_dispatches(self, webhook_app, media_root):
         canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
@@ -158,7 +166,6 @@ class TestRadarrWebhook:
         assert_webhook_queued(_post(webhook_app, radarr_payload), "radarr", canonical)
 
 
-@pytest.mark.integration
 class TestGenericPathWebhook:
     def test_path_only_payload_dispatches(self, webhook_app, media_root):
         """The simplest custom webhook shape: ``{"path": ...}``."""
@@ -172,7 +179,6 @@ class TestGenericPathWebhook:
         assert response.status_code == 400
 
 
-@pytest.mark.integration
 class TestPlexWebhookMultipart:
     def test_plex_event_for_unconfigured_server_is_ignored(self, webhook_app):
         """A Plex multipart payload is parsed and classified as plex, then ignored.
@@ -200,7 +206,6 @@ class TestPlexWebhookMultipart:
         assert body["kind"] == "plex", body
 
 
-@pytest.mark.integration
 class TestConcurrentWebhookCoalescing:
     def test_five_concurrent_webhooks_queue_one_job(self, webhook_app, media_root):
         """Five simultaneous webhooks for one file create a single Job; the rest are de-duplicated."""

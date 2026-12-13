@@ -17,6 +17,9 @@ URL = "/api/servers/plex-1/plex-voice-activity"
 LIB_URL = "/api/servers/plex-1/plex-voice-library-activity"
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 @pytest.fixture(autouse=True)
 def ready_writer(monkeypatch):
     probe = MagicMock(return_value=CapabilityReport(Capability.READY, "Ready"))

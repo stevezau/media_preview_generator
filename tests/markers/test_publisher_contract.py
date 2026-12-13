@@ -588,6 +588,75 @@ def test_a_version_added_later_but_never_decided_leaves_the_items_markers(plex_i
     assert _outcomes(item.run("1080p")) == ["up_to_date"] and item.commits == 2
 
 
+def test_a_version_with_nothing_to_show_leaves_what_the_first_version_decided(plex_item):
+    item = plex_item(in_item=("1080p",))
+    item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
+    assert _outcomes(item.run("1080p")) == ["published"]
+    item.add_part("2160p")
+    out = item.run("2160p")  # no chapters and no online answers: nothing decided for it
+    assert _outcomes(out) == ["published"] and "reason_code" not in out.publisher_rows[0]  # the new part gets the keys
+    assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS]
+
+
+def test_a_version_decided_without_markers_hands_its_types_to_the_next_that_has_them(plex_item):
+    item = plex_item(in_item=("2160p", "1080p"))  # the 2160p version is first in Plex's order
+    item.chapters[item.paths["1080p"]] = chapters(intro=INTRO_X, credits=CREDITS_AT)
+    assert _outcomes(item.run("2160p")) == ["none"]
+    assert _outcomes(item.run("1080p")) == ["published"]
+    assert item.served() == item.recorded() == [SHOWN_INTRO, SHOWN_CREDITS]
+
+
+def test_an_item_that_comes_back_is_written_again_not_reported_from_an_old_basis(plex_item):
+    item = plex_item(versions=("1080p",))
+    path = item.paths["1080p"]
+    item.chapters[path] = chapters(intro=INTRO_X, credits=CREDITS_AT)
+    assert _outcomes(item.run("1080p")) == ["published"]
+    item.item_ids[path] = None  # the library no longer lists the file
+    assert _outcomes(item.run("1080p")) == ["waiting"]
+    item.item_ids[path] = "7"
+    item._sql(("DELETE FROM taggings WHERE metadata_item_id=7",))  # Plex rebuilt the item without our markers
+    assert _outcomes(item.run("1080p")) == ["published"]
+    assert item.served() == [SHOWN_INTRO, SHOWN_CREDITS] and item.commits == 2
+
+
+def test_a_moved_file_with_nothing_to_show_still_writes_to_take_its_copy_off(plex_item):
+    item = plex_item(versions=("1080p",))
+    path = item.paths["1080p"]
+    item.chapters[path] = chapters(intro=INTRO_X, credits=CREDITS_AT)
+    assert _outcomes(item.run("1080p")) == ["published"]
+    item.move_part("1080p", 8)
+    item.chapters[path] = chapters()
+    item.durations[path] = NEW_CUT  # replaced by a cut without chapters: nothing decided, and item 8 has no row
+    item.touch("1080p", 4)
+    assert _outcomes(item.run("1080p")) == ["published"]
+    assert item.part_types() == {os.path.basename(path): []}
+    assert item.served(8) == []
+
+
+def test_a_move_whose_write_fails_takes_the_old_copy_off_on_the_retry(plex_item):
+    item = plex_item(versions=("1080p",))
+    path = item.paths["1080p"]
+    item.chapters[path] = chapters(intro=INTRO_X, credits=CREDITS_AT)
+    assert _outcomes(item.run("1080p")) == ["published"]
+    item.move_part("1080p", 8)
+    item.chapters[path] = chapters()
+    item.durations[path] = NEW_CUT
+    item.touch("1080p", 4)
+    real_database = plex_db.LocalPlexDb._database
+
+    def busy(publisher, *, read_only, deadline):
+        if not read_only:
+            raise PublishError("Plex is busy", state=Capability.UNREACHABLE)
+        return real_database(publisher, read_only=read_only, deadline=deadline)
+
+    with patch.object(plex_db.LocalPlexDb, "_database", busy):
+        assert _outcomes(item.run("1080p")) == ["failed"]
+    # The part still carries what was published on item 7, so the retry takes it off.
+    assert item.part_types() == {os.path.basename(path): ["pv:credits", "pv:intros"]}
+    assert _outcomes(item.run("1080p")) == ["published"]
+    assert item.part_types() == {os.path.basename(path): []}
+
+
 def _spy(monkeypatch, name: str) -> list[dict]:
     """Record the keyword arguments of every call to one ``PlexMarkerPublisher`` method."""
     calls: list[dict] = []

@@ -10,6 +10,9 @@ SINCE = "2026-12-07T10:00:00+00:00"
 FEATURE_KEYS = ("previews", "chapter_thumbnails", "intro_credits", "loudness")
 
 
+SHARED_FLASK_APP = True
+
+
 def _entry(offer="pending", redone=None, since=SINCE):
     return {"seen": [1], "since": since, "offer": offer, "redone": redone}
 

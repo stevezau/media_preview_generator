@@ -6,6 +6,8 @@ from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.loudness.test_api import _add_plex
 from tests.markers.conftest import api_headers
 
+SHARED_FLASK_APP = "signed_in"
+
 
 def _saved():
     return get_settings_manager().get("media_servers")[0].get("voice")

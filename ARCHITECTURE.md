@@ -100,8 +100,8 @@ Inside `media_preview_generator/`:
   FFmpeg and the filesystem are mocked. Shared fixtures are in `tests/conftest.py`. HTTP behaviour is recorded
   in cassettes (`tests/cassettes/`, `tests/test_servers_*_vcr.py`).
 - **End to end:** Playwright drives the web UI (`tests/e2e/`, `-m e2e`).
-- **CI** (`.github/workflows/ci.yml`): `lint` (ruff, prose check, actionlint), `typecheck` (mypy), sharded `unit`
-  tests feeding the required `test` check, sharded `e2e`, then the Docker image build and publish. The plugins
+- **CI** (`.github/workflows/ci.yml`): `lint` (ruff, prose check, actionlint), `typecheck` (mypy and the tooling tests), `unit` tests feeding the required `test` check and `e2e`, both
+  split into shards by stored durations (`.test_durations`, `.test_durations_e2e`), then the Docker image build and publish. The plugins
   and nodes have their own workflows.
 - **Branches:** `dev` is the working branch and publishes the `:dev` image on every push. `main` moves only at
   release time, and `X.Y.Z` tags publish versioned images. The release steps are in

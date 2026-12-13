@@ -24,6 +24,9 @@ TEXT_CREDITS = Candidate(T.CREDITS, 1_300_000, DUR, Source.CREDITS_TEXT, 1.0, ""
 CREDITS_ONLY = {"detect": {"intro": False, "credits": True}, "sources": [{"id": "chapters", "enabled": False}]}
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 @pytest.fixture
 def episode(tmp_path):
     folder = tmp_path / "media" / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"

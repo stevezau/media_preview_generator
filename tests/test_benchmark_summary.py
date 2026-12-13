@@ -8,7 +8,11 @@ than estimate).
 
 from __future__ import annotations
 
+import pytest
+
 from scripts.benchmark_previews import MIN_RUNS, summarize
+
+pytestmark = pytest.mark.tooling
 
 
 def _rows(tool: str, seconds: list[float], status: str = "timed") -> list[dict[str, str]]:

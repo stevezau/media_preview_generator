@@ -373,7 +373,8 @@ def test_sampled_probe_window_length_scales_with_gap_limit():
     assert length >= 10.64 * 2, "window must fit at least two gap_limit-spaced keyframes"
 
 
-@pytest.mark.parametrize("interval", range(1, 61))
+# The window length is linear in the interval; these include the edges either side of 29 and 57 where an old clamp broke.
+@pytest.mark.parametrize("interval", [1, 2, 10, 28, 29, 30, 56, 57, 58, 60])
 def test_window_length_keeps_its_guarantees_at_every_allowed_interval(interval):
     """The two properties the sparse rule rests on, across the whole range
     the UI allows (config/validation.py caps the interval at 60 s).
@@ -728,6 +729,31 @@ def test_xvid_in_mkv_has_real_pts_and_no_low_delay(tmp_path):
     assert is_mpeg4_part2(info) and not _is_avi_container(info)
 
 
+@pytest.fixture(scope="module")
+def real_clip(tmp_path_factory):
+    """Return ``clip(gop_s, suffix)``: a real clip made once per cell and shared by every test of the module.
+
+    Only the GOP changes the encoded frames, so the mkv is a copy of the mp4's packets rather than a second encode.
+    """
+    folder = tmp_path_factory.mktemp("keyframe-clips")
+    made: dict[tuple[int, str], str] = {}
+
+    def clip(gop_s: int, suffix: str) -> str:
+        if (gop_s, "mp4") not in made:
+            made[(gop_s, "mp4")] = _make_test_video(folder / f"gop{gop_s}.mp4", _REAL_PROBE_DURATION_S, gop_s)
+        if (gop_s, suffix) not in made:
+            target = folder / f"gop{gop_s}.{suffix}"
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-i", made[(gop_s, "mp4")], "-c", "copy", str(target)],
+                check=True,
+                capture_output=True,
+            )
+            made[(gop_s, suffix)] = str(target)
+        return made[(gop_s, suffix)]
+
+    return clip
+
+
 @needs_ffmpeg
 @pytest.mark.parametrize(("suffix", "container"), [("mp4", None), ("mp4", "MPEG-4"), ("mkv", "Matroska")])
 @pytest.mark.parametrize(
@@ -745,11 +771,11 @@ def test_xvid_in_mkv_has_real_pts_and_no_low_delay(tmp_path):
         (100, "slow"),
     ],
 )
-def test_sampled_verdict_matches_full_scan_on_real_files(tmp_path, gop_s, expect, suffix, container):
+def test_sampled_verdict_matches_full_scan_on_real_files(real_clip, gop_s, expect, suffix, container):
     """The property the whole change rests on: sampling reaches the same
     fast/slow decision as reading the entire file — driven through the real
     ffprobe binary, whose output shape the mocked tests cannot reproduce."""
-    video = _make_test_video(tmp_path / f"gop{gop_s}.{suffix}", _REAL_PROBE_DURATION_S, gop_s)
+    video = real_clip(gop_s, suffix)
     gap_limit = _REAL_PROBE_INTERVAL / (1 - KEYFRAME_DUPLICATE_TOLERANCE)
 
     full = _probe_max_keyframe_gap(video)

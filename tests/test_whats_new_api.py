@@ -291,3 +291,99 @@ class TestWhatsNewReadPathPoisonedLastSeen:
         body = resp.get_json()
         assert body["has_new"] is False
         assert body["entries"] == []
+
+
+class TestReleaseNotesBundle:
+    """The What's New popup must read the bundled ``release_notes.json``
+    when present (no network call) and fall back to the live GitHub API
+    only when the bundle is absent or unparseable."""
+
+    def test_bundle_present_returns_bundled_entries_without_network(self, tmp_path, monkeypatch):
+        from media_preview_generator.web.routes import api_system
+
+        bundle = [
+            {
+                "version": "9.9.9",
+                "name": "Test release",
+                "date": "2030-01-01T00:00:00Z",
+                "body": "test body",
+                "url": "https://example.test/v9.9.9",
+            }
+        ]
+        bundle_path = tmp_path / "release_notes.json"
+        bundle_path.write_text(json.dumps(bundle))
+
+        monkeypatch.setattr(api_system, "_RELEASE_NOTES_BUNDLE", bundle_path)
+        monkeypatch.setitem(api_system._RELEASES_CACHE, "result", None)
+        monkeypatch.setitem(api_system._RELEASES_CACHE, "fetched_at", 0.0)
+
+        import requests
+
+        def _no_network(*_args, **_kwargs):
+            raise AssertionError("bundle present — must not call GitHub")
+
+        monkeypatch.setattr(requests, "get", _no_network)
+
+        out = api_system._fetch_github_releases(limit=10)
+        assert out == bundle
+
+    def test_bundle_missing_falls_back_to_github(self, tmp_path, monkeypatch):
+        from media_preview_generator.web.routes import api_system
+
+        missing = tmp_path / "no-such-file.json"
+        monkeypatch.setattr(api_system, "_RELEASE_NOTES_BUNDLE", missing)
+        monkeypatch.setitem(api_system._RELEASES_CACHE, "result", None)
+        monkeypatch.setitem(api_system._RELEASES_CACHE, "fetched_at", 0.0)
+
+        class FakeResp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return [
+                    {
+                        "tag_name": "v8.8.8",
+                        "name": "fallback",
+                        "published_at": "2030-01-01T00:00:00Z",
+                        "body": "from gh",
+                        "html_url": "https://example.test/v8.8.8",
+                        "draft": False,
+                    }
+                ]
+
+        called = {"n": 0}
+
+        def fake_get(url, **_kwargs):
+            called["n"] += 1
+            return FakeResp()
+
+        import requests
+
+        monkeypatch.setattr(requests, "get", fake_get)
+
+        out = api_system._fetch_github_releases(limit=10)
+        assert called["n"] == 1, "GH fallback must run when bundle missing"
+        assert out[0]["version"] == "8.8.8"
+
+    def test_bundle_unparseable_falls_back_to_github(self, tmp_path, monkeypatch):
+        from media_preview_generator.web.routes import api_system
+
+        broken = tmp_path / "release_notes.json"
+        broken.write_text("not json {{{")
+        monkeypatch.setattr(api_system, "_RELEASE_NOTES_BUNDLE", broken)
+        monkeypatch.setitem(api_system._RELEASES_CACHE, "result", None)
+        monkeypatch.setitem(api_system._RELEASES_CACHE, "fetched_at", 0.0)
+
+        class FakeResp:
+            def raise_for_status(self):
+                pass
+
+            def json(self):
+                return []
+
+        import requests
+
+        monkeypatch.setattr(requests, "get", lambda *_a, **_k: FakeResp())
+
+        out = api_system._fetch_github_releases(limit=10)
+        assert out == []

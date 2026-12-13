@@ -25,8 +25,6 @@ import subprocess
 import sys
 import time
 
-import numpy as np
-
 SELFTEST_COUNTS = {
     "ok": {"same_boxes": True, "pictures": 31, "wrong": 0, "blank": 0},
     "selftest-cpu": {"same_boxes": False, "pictures": 31, "wrong": 3, "blank": 0},
@@ -40,8 +38,16 @@ SELFTEST_COUNTS = {
 }
 
 
+# numpy would cost every helper start more than the rest of its startup together, so a plane is plain bytes.
+_BRIGHT = bytes(range(201, 256))
+
+
+def bright_pixels(plane: bytes) -> int:
+    return len(plane) - len(plane.translate(None, _BRIGHT))
+
+
 def boxes_for_plane(plane):
-    return [[n, 2 * n, n + 10, 2 * n + 12] for n in range(min(9, int((plane > 200).sum()) // 100))]
+    return [[n, 2 * n, n + 10, 2 * n + 12] for n in range(min(9, bright_pixels(plane) // 100))]
 
 
 def text_for(plane, backend):
@@ -113,9 +119,9 @@ def main() -> int:
             return 0
         request = json.loads(header)
         size = request["frames"] * request["height"] * request["width"]
-        planes = np.frombuffer(stdin.read(size), np.uint8).reshape(
-            request["frames"], request["height"], request["width"]
-        )
+        data = stdin.read(size)
+        plane_size = request["height"] * request["width"]
+        planes = [data[i * plane_size : (i + 1) * plane_size] for i in range(request["frames"])]
         if args.mode == "crash-on-request":
             os._exit(9)
         if args.mode == "idle-exit-slow-shutdown":

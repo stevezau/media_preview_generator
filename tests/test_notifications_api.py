@@ -20,7 +20,6 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.gpu import VulkanProbeResult
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.notifications import (
     VULKAN_SOFTWARE_FALLBACK_ID,
     build_active_notifications,
@@ -77,23 +76,17 @@ def _mock_healthy_timezone():
         yield
 
 
-@pytest.fixture()
-def app_with_config(tmp_path, monkeypatch):
-    """Create a Flask test app against a temp config directory."""
-    config_dir = str(tmp_path / "config")
-    os.makedirs(config_dir, exist_ok=True)
-    with open(os.path.join(config_dir, "auth.json"), "w") as fh:
-        json.dump({"token": "test-token-12345678"}, fh)
-    with open(os.path.join(config_dir, "settings.json"), "w") as fh:
-        json.dump({"setup_complete": True}, fh)
+SHARED_FLASK_APP = True
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": "test-token-12345678", "WEB_PORT": "8099"}
+MODULE_APP_SETTINGS = {"setup_complete": True}
+MODULE_APP_AUTH_TOKEN = "test-token-12345678"
+MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
 
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    flask_app = create_app(config_dir=config_dir)
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    yield flask_app, config_dir
+
+@pytest.fixture()
+def app_with_config(shared_flask_app, module_flask_app):
+    """The module's app and the folder it keeps its files in."""
+    return shared_flask_app, str(module_flask_app[3])
 
 
 @pytest.fixture()

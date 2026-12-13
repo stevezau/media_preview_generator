@@ -18,11 +18,13 @@ With this endpoint:
   * Reset all four global singletons to None (lazy re-init next call)
   * Delete config_dir state files (jobs.db, scheduler.db, settings.json,
     setup_state.json, auth.json)
+  * Optionally write a posted ``{"settings": {...}}`` body as the new settings.json
   * Return 200 — next request re-initialises everything from scratch
 """
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from typing import Any
@@ -54,13 +56,18 @@ def __test_version_cache():
 
 @api.route("/__test/reset", methods=["POST"])
 def __test_reset() -> Any:
-    """Nuke all in-memory + on-disk state. Test-only."""
+    """Nuke all in-memory + on-disk state, then seed the posted ``settings`` if any. Test-only."""
     # Hard gate: refuse to do anything unless the env var that's
     # required to even REGISTER this endpoint is still set. Double
     # check so a misconfigured prod build that somehow loaded this
     # module still can't execute the reset.
     if not os.environ.get("MPG_TEST_RESET"):
         return jsonify({"error": "test reset is disabled"}), 403
+
+    body = request.get_json(silent=True) or {}
+    seed_settings = body.get("settings")
+    if seed_settings is not None and not isinstance(seed_settings, dict):
+        return jsonify({"error": "settings must be an object"}), 400
 
     cleared: list[str] = []
     errors: list[str] = []
@@ -172,12 +179,67 @@ def __test_reset() -> Any:
     #    a clean schedule jobstore.
     try:
         from .. import scheduler as sched_mod
+        from ..app import run_scheduled_job
 
         sched = sched_mod.get_schedule_manager(config_dir=config_dir)
+        # create_app wires this before start(); without it a "run now" on the new scheduler starts no job.
+        sched.set_run_job_callback(run_scheduled_job)
         sched.start()
         cleared.append("ScheduleManager:restarted")
     except Exception as exc:
         errors.append(f"ScheduleManager.start: {type(exc).__name__}: {exc}")
+
+    # 7. Drop webhook debounce timers, batches and dedup tables so one test's pending webhook can't fire in the next.
+    try:
+        from ..webhooks import _history_lock, _webhook_history, reset_webhook_debounce
+
+        reset_webhook_debounce()
+        with _history_lock:
+            _webhook_history.clear()
+        cleared.append("WebhookState")
+    except Exception as exc:
+        errors.append(f"WebhookState: {type(exc).__name__}: {exc}")
+
+    # Notifications dismissed "for this session" live in process memory, so they outlive the settings file.
+    try:
+        from ..notifications import reset_session
+
+        reset_session()
+        cleared.append("NotificationSession")
+    except Exception as exc:
+        errors.append(f"NotificationSession: {type(exc).__name__}: {exc}")
+
+    # 8. Seed settings last. Anything above that touched the settings manager made it write defaults, so the file
+    #    goes in and the singleton is dropped to re-read it on the next call.
+    if seed_settings is not None:
+        try:
+            from ..settings_manager import reset_settings_manager
+
+            with open(os.path.join(config_dir, "settings.json"), "w", encoding="utf-8") as fh:
+                json.dump(seed_settings, fh)
+            reset_settings_manager()
+            # Same start-up steps as create_app: pending migrations, then the results-versions offers that
+            # depend on the stored settings.
+            from ...results_versions.state import sync_versions
+            from ...upgrade import run_migrations
+            from ..settings_manager import get_settings_manager
+
+            run_migrations(get_settings_manager(config_dir))
+            sync_versions()
+            cleared.append("SettingsManager:seeded")
+        except Exception as exc:
+            errors.append(f"seed settings: {type(exc).__name__}: {exc}")
+
+    # 9. The JobManager is rebuilt with the app's SocketIO, as create_app does; one built lazily without it emits no
+    #    job events to connected clients.
+    try:
+        from ..app import socketio
+        from ..jobs import get_job_manager
+
+        get_job_manager(config_dir=config_dir, socketio=socketio)
+        cleared.append("JobManager:rebuilt")
+    except Exception as exc:
+        errors.append(f"JobManager rebuild: {type(exc).__name__}: {exc}")
 
     logger.debug(
         "__test_reset: cleared={} files_deleted={} errors={}",

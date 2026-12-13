@@ -6,6 +6,8 @@ import pytest
 
 from media_preview_generator.web.settings_manager import get_settings_manager
 
+SHARED_FLASK_APP = True
+
 
 def _seed_media_servers(servers: list[dict]) -> None:
     """Write the given list to settings.json's ``media_servers`` key."""

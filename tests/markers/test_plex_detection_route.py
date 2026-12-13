@@ -21,6 +21,9 @@ LIBRARY_URL = "/api/servers/plex-1/plex-library-markers"
 NEVER_URL = "/api/servers/plex-1/plex-marker-detection"
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 def _plex(library_ids: list[str] | None = None, enabled: bool = True) -> dict:
     return {
         "id": "plex-1",

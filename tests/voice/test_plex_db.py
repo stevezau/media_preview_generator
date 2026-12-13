@@ -478,7 +478,7 @@ def test_a_busy_library_is_worded_as_plex_busy_to_another_task(plex):
 
     def writer():
         try:
-            plex_db.write_part(plex.db, 1, make_blob(), deadline=time.monotonic() + 3, expected=expected)
+            plex_db.write_part(plex.db, 1, make_blob(), deadline=time.monotonic() + 1.5, expected=expected)
         except DatabaseBusyError as exc:
             outcome["writer"] = exc
 
@@ -486,7 +486,7 @@ def test_a_busy_library_is_worded_as_plex_busy_to_another_task(plex):
     thread = threading.Thread(target=writer)
     thread.start()
     try:
-        time.sleep(1.2)
+        time.sleep(0.5)
         with pytest.raises(DatabaseBusyError) as caught:
             with _holding_db_lock(str(plex.lib), time.monotonic() + 0.3):
                 pass

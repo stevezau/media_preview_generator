@@ -11,6 +11,8 @@ from media_preview_generator.servers.jellyfin_auth import (
 )
 from media_preview_generator.web.settings_manager import get_settings_manager
 
+SHARED_FLASK_APP = True
+
 
 class TestEmbyPasswordAuth:
     def test_success_returns_token(self, client, auth_headers, monkeypatch):

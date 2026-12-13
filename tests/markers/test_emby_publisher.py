@@ -7,9 +7,18 @@ from unittest.mock import MagicMock, create_autospec
 import pytest
 import requests
 
+from media_preview_generator.markers.inspect import _expected
 from media_preview_generator.markers.models import Marker, MarkerType
 from media_preview_generator.markers.publishers.base import Capability, ItemNotFoundError, PublishError, Shown
-from media_preview_generator.markers.publishers.emby import CREDITS_BEFORE_END_NOTE, EmbyMarkerPublisher
+from media_preview_generator.markers.publishers.emby import (
+    CREDITS_BEFORE_END_NOTE,
+    ONE_CREDITS_SPAN_NOTE,
+    EmbyMarkerPublisher,
+    _post_body,
+    _shows,
+    credits_note,
+    without_plugin_rows,
+)
 from media_preview_generator.markers.settings import load_server
 from media_preview_generator.servers import EmbyServer
 from media_preview_generator.servers.base import ServerType
@@ -744,3 +753,57 @@ class TestShows:
         emby.server.get_chapter_markers.side_effect = None
         emby.server.get_chapter_markers.return_value = None
         assert emby.publisher.shows("42", [INTRO]) is None
+
+
+class TestNativeCreditsEnd:
+    """The credits end a server with the plugin's native credits support keeps, against the legacy start-only rows."""
+
+    SPAN = Marker(T.CREDITS, 100_000, 120_000, ())
+    SECOND = Marker(T.CREDITS, 500_000, 520_000, ())
+    START = {"marker_type": "CreditsStart", "start_ms": 100_000}
+    END = {"marker_type": "CreditsEnd", "start_ms": 120_000}
+    CHAPTER = {"marker_type": "Chapter", "start_ms": 0}
+
+    def test_the_payload_carries_a_credits_end_only_when_native(self):
+        assert "credits_end_ticks" not in _post_body([self.SPAN], 42)
+        assert _post_body([self.SPAN], 42, native=True)["credits_end_ticks"] == 1_200_000_000
+
+    def test_native_readback_requires_the_real_end(self):
+        assert _shows([self.START], [self.SPAN], T.CREDITS)
+        assert not _shows([self.START], [self.SPAN], T.CREDITS, native=True)
+        assert _shows([self.START, self.END], [self.SPAN], T.CREDITS, native=True)
+        assert not _shows([self.START, dict(self.END, start_ms=90_000)], [self.SPAN], T.CREDITS, native=True)
+        assert not _shows([self.START, dict(self.END, start_ms=125_000)], [self.SPAN], T.CREDITS, native=True)
+        assert not _shows([self.START, self.END, self.END], [self.SPAN], T.CREDITS, native=True)
+
+    def test_the_plugins_rows_are_filtered_only_as_a_complete_pair(self):
+        state = {
+            "intro_start_ticks": None,
+            "intro_end_ticks": None,
+            "credits_start_ticks": 1_000_000_000,
+            "credits_end_ticks": 1_200_000_000,
+        }
+        assert without_plugin_rows([self.CHAPTER, self.START, self.END], state) == [self.CHAPTER]
+        assert without_plugin_rows([self.CHAPTER, self.START], state) == [self.CHAPTER, self.START]
+        no_end = dict(state, credits_end_ticks=None)
+        assert without_plugin_rows([self.CHAPTER, self.START, self.END], no_end) == [self.CHAPTER, self.END]
+
+    def test_several_spans_publish_the_first_start_and_its_end(self):
+        body = _post_body([self.SECOND, self.SPAN], 42, native=True)
+        assert body["credits_start_ticks"] == 1_000_000_000
+        assert body["credits_end_ticks"] == 1_200_000_000
+
+    def test_several_spans_read_back_against_the_first_span(self):
+        spans = [self.SPAN, self.SECOND]
+        assert _shows([self.START, self.END], spans, T.CREDITS, native=True)
+        assert _shows([self.START, self.END], spans[::-1], T.CREDITS, native=True)
+        assert not _shows([self.START, dict(self.END, start_ms=520_000)], spans, T.CREDITS, native=True)
+
+    def test_the_note_says_one_span_when_native_and_names_an_early_end_only_on_legacy(self):
+        assert credits_note([self.SPAN, self.SECOND], 900_000, native=True) == ONE_CREDITS_SPAN_NOTE
+        assert credits_note([self.SPAN], 900_000, native=True) == ""
+        assert credits_note([self.SPAN], 900_000) == CREDITS_BEFORE_END_NOTE
+
+    def test_the_inspector_expects_one_credits_span_on_emby(self):
+        expected = _expected(ServerType.EMBY, [self.SECOND, self.SPAN], (), 900_000)
+        assert [(e["start_ms"], e["end_ms"]) for e in expected if e["type"] == "credits"] == [(100_000, 120_000)]

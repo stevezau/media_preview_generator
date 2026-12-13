@@ -18,6 +18,8 @@ from .test_silent import MEASURED, _needed
 from .test_undecodable import _fixed_identity, _part_hash, _run_with  # noqa: F401 - fixtures
 from .test_undo import BEFORE, _extra, undo
 
+SHARED_FLASK_APP = "signed_in"
+
 
 def _plex_analysed_item(db):  # noqa: F811
     plex_db.write_stream(db, 11, FIELDS, deadline=1e12)

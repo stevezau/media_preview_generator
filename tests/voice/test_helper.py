@@ -233,10 +233,10 @@ def test_a_pause_stops_the_running_helper_then_the_bits_return(tmp_path, monkeyp
 def test_paused_time_does_not_count_toward_the_timeout(tmp_path, monkeypatch):
     monkeypatch.setattr(analyze, "_POLL_S", 0.02)
     marker, ticks = tmp_path / "started", tmp_path / "ticks"
-    # 0.3 s of work inside a 3 s limit, with a 4 s pause after the helper starts: wall time alone would time out.
-    freeze, seen = _pause_once_started(marker, ticks, pause_s=4.0)
+    # 0.3 s of work inside a 2 s limit, with a 3 s pause after the helper starts: wall time alone would time out.
+    freeze, seen = _pause_once_started(marker, ticks, pause_s=3.0)
     body = _ticking_body(marker, ticks, 15)
-    assert _run_fake(monkeypatch, tmp_path, body, pause_check=freeze, timeout_s=3) == [True, False, True]
+    assert _run_fake(monkeypatch, tmp_path, body, pause_check=freeze, timeout_s=2) == [True, False, True]
     assert seen
 
 

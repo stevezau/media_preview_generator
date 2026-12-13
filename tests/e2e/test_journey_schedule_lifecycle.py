@@ -88,18 +88,18 @@ def _list_schedules(app_url: str) -> list[dict]:
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(
-    "backend_real_app",
+    "shared_backend_app",
     [{"media_servers": [_SEEDED_SERVER]}],
     indirect=True,
 )
 class TestScheduleLifecycle:
     def test_create_then_edit_changes_persist(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Create -> PUT (edit name + cron) -> assert GET reflects new values."""
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # Create via real API.
         created = _create_schedule_via_api(app_url, "Original Name", cron="0 2 * * *")
@@ -134,9 +134,91 @@ class TestScheduleLifecycle:
             f"Cron expression didn't persist: trigger_value={target['trigger_value']!r}"
         )
 
+    def test_disable_then_enable_toggle_round_trips(
+        self,
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
+    ) -> None:
+        """Disable -> GET shows enabled=false -> Enable -> GET shows enabled=true."""
+        app_url, _ = shared_backend_app
+
+        created = _create_schedule_via_api(app_url, "Toggle Test")
+        sched_id = created["id"]
+        assert created["enabled"] is True
+
+        disable_resp = requests.post(
+            f"{app_url}/api/schedules/{sched_id}/disable",
+            headers=_AUTH_HEADERS,
+            timeout=_API_TIMEOUT,
+        )
+        assert disable_resp.ok, disable_resp.text
+
+        schedules = _list_schedules(app_url)
+        target = next(s for s in schedules if s["id"] == sched_id)
+        assert target["enabled"] is False, f"Disable did not stick: {target}"
+
+        enable_resp = requests.post(
+            f"{app_url}/api/schedules/{sched_id}/enable",
+            headers=_AUTH_HEADERS,
+            timeout=_API_TIMEOUT,
+        )
+        assert enable_resp.ok, enable_resp.text
+
+        schedules = _list_schedules(app_url)
+        target = next(s for s in schedules if s["id"] == sched_id)
+        assert target["enabled"] is True, f"Enable did not stick: {target}"
+
+    def test_delete_removes_schedule_from_list(
+        self,
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
+    ) -> None:
+        """DELETE -> next GET no longer returns the schedule."""
+        app_url, _ = shared_backend_app
+
+        created = _create_schedule_via_api(app_url, "Delete Me")
+        sched_id = created["id"]
+
+        # Confirm it's there.
+        before = _list_schedules(app_url)
+        assert any(s["id"] == sched_id for s in before)
+
+        delete_resp = requests.delete(
+            f"{app_url}/api/schedules/{sched_id}",
+            headers=_AUTH_HEADERS,
+            timeout=_API_TIMEOUT,
+        )
+        assert delete_resp.ok, f"DELETE failed: {delete_resp.status_code} {delete_resp.text}"
+
+        after = _list_schedules(app_url)
+        assert not any(s["id"] == sched_id for s in after), (
+            f"Schedule {sched_id} still present after DELETE: {[s['id'] for s in after]}"
+        )
+
+        # And a follow-up DELETE on the gone schedule should 404 (NOT 500
+        # — that would mean the manager raised during the lookup).
+        second_delete = requests.delete(
+            f"{app_url}/api/schedules/{sched_id}",
+            headers=_AUTH_HEADERS,
+            timeout=_API_TIMEOUT,
+        )
+        assert second_delete.status_code == 404, (
+            f"Double-delete returned {second_delete.status_code} (expected 404). "
+            "Either the manager forgot to handle the missing-id case, or "
+            "the delete didn't actually delete."
+        )
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(
+    "shared_backend_app",
+    [{"media_servers": [_SEEDED_SERVER]}],
+    indirect=True,
+)
+class TestScheduleRunNow:
     def test_run_now_creates_job_in_active_panel(
         self,
-        backend_real_app: tuple[str, str],
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Click run-now -> a job materialises in the dashboard active panel.
 
@@ -165,7 +247,7 @@ class TestScheduleLifecycle:
         caught here. Worth a follow-up test if that path becomes
         load-bearing for the dashboard UX.
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # Create a schedule first so we have something to run-now.
         created = _create_schedule_via_api(app_url, "Run Now Test")
@@ -209,78 +291,4 @@ class TestScheduleLifecycle:
             f"with parent_schedule_id={sched_id!r}. The schedule fired into the "
             "void — its callback raised silently inside APScheduler, or the "
             "dispatch chain dropped the job."
-        )
-
-    def test_disable_then_enable_toggle_round_trips(
-        self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
-    ) -> None:
-        """Disable -> GET shows enabled=false -> Enable -> GET shows enabled=true."""
-        app_url, _ = backend_real_app
-
-        created = _create_schedule_via_api(app_url, "Toggle Test")
-        sched_id = created["id"]
-        assert created["enabled"] is True
-
-        disable_resp = requests.post(
-            f"{app_url}/api/schedules/{sched_id}/disable",
-            headers=_AUTH_HEADERS,
-            timeout=_API_TIMEOUT,
-        )
-        assert disable_resp.ok, disable_resp.text
-
-        schedules = _list_schedules(app_url)
-        target = next(s for s in schedules if s["id"] == sched_id)
-        assert target["enabled"] is False, f"Disable did not stick: {target}"
-
-        enable_resp = requests.post(
-            f"{app_url}/api/schedules/{sched_id}/enable",
-            headers=_AUTH_HEADERS,
-            timeout=_API_TIMEOUT,
-        )
-        assert enable_resp.ok, enable_resp.text
-
-        schedules = _list_schedules(app_url)
-        target = next(s for s in schedules if s["id"] == sched_id)
-        assert target["enabled"] is True, f"Enable did not stick: {target}"
-
-    def test_delete_removes_schedule_from_list(
-        self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
-    ) -> None:
-        """DELETE -> next GET no longer returns the schedule."""
-        app_url, _ = backend_real_app
-
-        created = _create_schedule_via_api(app_url, "Delete Me")
-        sched_id = created["id"]
-
-        # Confirm it's there.
-        before = _list_schedules(app_url)
-        assert any(s["id"] == sched_id for s in before)
-
-        delete_resp = requests.delete(
-            f"{app_url}/api/schedules/{sched_id}",
-            headers=_AUTH_HEADERS,
-            timeout=_API_TIMEOUT,
-        )
-        assert delete_resp.ok, f"DELETE failed: {delete_resp.status_code} {delete_resp.text}"
-
-        after = _list_schedules(app_url)
-        assert not any(s["id"] == sched_id for s in after), (
-            f"Schedule {sched_id} still present after DELETE: {[s['id'] for s in after]}"
-        )
-
-        # And a follow-up DELETE on the gone schedule should 404 (NOT 500
-        # — that would mean the manager raised during the lookup).
-        second_delete = requests.delete(
-            f"{app_url}/api/schedules/{sched_id}",
-            headers=_AUTH_HEADERS,
-            timeout=_API_TIMEOUT,
-        )
-        assert second_delete.status_code == 404, (
-            f"Double-delete returned {second_delete.status_code} (expected 404). "
-            "Either the manager forgot to handle the missing-id case, or "
-            "the delete didn't actually delete."
         )

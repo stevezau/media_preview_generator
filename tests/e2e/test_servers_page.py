@@ -139,7 +139,7 @@ class TestAddServerModal:
 
         # Inject a mock pair of discovered servers via the existing
         # renderPlexDiscovered hook; the OAuth round-trip itself is
-        # covered by test_oauth_routes.py.
+        # covered by test_routes.py.
         servers_page.evaluate(
             """() => {
                 // The function is IIFE-private; reach in via the same

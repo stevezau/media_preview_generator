@@ -360,9 +360,9 @@ class TestGpuFailures:
         ("mode", "timeouts", "self_tested"),
         [
             ("crash-on-request", {}, True),
-            ("hang-on-request", {"request_timeout_s": 1.0}, True),  # a request that times out
+            ("hang-on-request", {"request_timeout_s": 0.5}, True),  # a request that times out
             ("error-reply", {}, True),
-            ("hang-start", {"start_timeout_s": 2.0}, False),
+            ("hang-start", {"start_timeout_s": 1.0}, False),
             ("bad-ready", {}, False),
             ("session-failed", {}, False),
         ],
@@ -598,13 +598,13 @@ class TestFallback:
     def test_a_helper_whose_pipe_outlives_the_kill_never_blocks_the_worker(self, envs, monkeypatch, tmp_path):
         pid_file = tmp_path / "holder.pid"
         monkeypatch.setenv("FAKE_HOLDER_PID_FILE", str(pid_file))
-        env = envs(modes={"cpu": "hold-stdin"}, request_timeout_s=1.0)
+        env = envs(modes={"cpu": "hold-stdin"}, request_timeout_s=0.5)
         big = np.zeros((20, 180, 320), np.uint8)  # more than a pipe buffer: the write blocks
         started = time.monotonic()
         try:
             with pytest.raises(th.TextDetUnavailableError, match="didn't read a request"):
                 env.pool.detect_boxes(big, gpu=None, gpu_device_path=None)
-            assert time.monotonic() - started < 1.0 + th.KILL_WAIT_S + th.EXIT_CODE_WAIT_S + 3
+            assert time.monotonic() - started < 0.5 + th.KILL_WAIT_S + th.EXIT_CODE_WAIT_S + 3
             assert env.procs[0].poll() is not None
         finally:
             if pid_file.exists():
@@ -616,7 +616,7 @@ class TestFallback:
         pid_file = tmp_path / "child.pid"
         monkeypatch.setenv("FAKE_CHILD_PID_FILE", str(pid_file))
         monkeypatch.setattr(th, "EXIT_CODE_WAIT_S", 0.5)
-        env = envs(modes={"cpu": "hang-with-child"}, request_timeout_s=1.0)
+        env = envs(modes={"cpu": "hang-with-child"}, request_timeout_s=0.5)
         try:
             with pytest.raises(th.TextDetUnavailableError, match="no answer within"):
                 env.pool.detect_boxes(PLANES, gpu=None, gpu_device_path=None)

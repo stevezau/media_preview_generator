@@ -17,6 +17,9 @@ ROUTES = [
 ]
 
 
+SHARED_FLASK_APP = True
+
+
 @pytest.fixture
 def scheduler(tmp_path, monkeypatch):
     manager = ScheduleManager(config_dir=str(tmp_path / "sched"), run_job_callback=None)

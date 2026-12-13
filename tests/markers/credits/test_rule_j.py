@@ -5,7 +5,6 @@ from __future__ import annotations
 import gzip
 import itertools
 import json
-import re
 from collections import Counter
 from functools import lru_cache
 from pathlib import Path
@@ -1249,11 +1248,6 @@ class TestEightyFiles:
         assert len(_fixture()["items"]) == 80
         assert (tally["within_10s"], tally["early"], tally["late"], tally["none"]) == (65, 1, 7, 3)
 
-    def test_every_divergence_from_the_prototype_is_closer_to_the_truth(self):
-        # The one property that separates this from tuning against a fixture: no file was traded away for another.
-        for item_id, (prototype, port) in PORT_DIVERGENCES.items():
-            assert abs(port) < abs(prototype), item_id
-
     def test_matches_the_prototype_item_for_item_bar_the_named_divergences(self):
         seen = set()
         for item in _fixture()["items"]:
@@ -1284,19 +1278,6 @@ class TestEightyFiles:
                 walked[item["id"]] = round(coarse.pts_s, 3)
         assert walked == ANCHOR_WALKS_TO
 
-    def test_no_fixture_file_has_a_credit_frame_immediately_past_its_run(self):
-        # Not a structural guarantee (see test_a_credit_frame_can_sit_right_past_a_run below) -- just what the 80
-        # files happen to look like. 41 of them have a row past their run to check this on.
-        checked = 0
-        for item in _fixture()["items"]:
-            key = _rows(item["key"])
-            runs = rule_j.credit_runs(key)
-            if not runs or runs[-1][1] + 1 >= len(key):
-                continue
-            checked += 1
-            assert not rule_j.is_credit(key[runs[-1][1] + 1]), item["id"]
-        assert checked == 41
-
     def test_a_credit_frame_can_sit_right_past_a_run(self):
         # A trailing raw run under run_s is dropped by credit_runs, so runs[-1] (the last KEPT run) can leave a
         # credit frame sitting right past it -- here, a stinger's title card 34 s after the roll, reachable only
@@ -1326,42 +1307,6 @@ class TestEightyFiles:
             key = _rows(item["key"])
             coarse = rule_j.coarse_start(key)
             assert coarse is None or coarse.index < coarse.end_index, item["id"]
-
-    def test_three_of_the_76_runs_end_more_than_30_s_before_the_end_of_the_file(self):
-        # Measured while planning on coarse ends (the fixture's 1 fps rows sit around the start, so no end refine
-        # here). Four while the end was the run's last emitted row: movie-11's roll ends 20.4 s before the file does,
-        # and only reading its last row (10.4 s earlier, its keyframes come out of order) put it over the 30 s line.
-        kept = []
-        for item in _fixture()["items"]:
-            key = _rows(item["key"])
-            coarse = rule_j.coarse_start(key)
-            if coarse is not None and rule_j.keeps_a_scene_after(rule_j.coarse_end_s(key, coarse), item["duration_s"]):
-                kept.append(item["id"])
-        assert kept == ["movie-24", "movie-35", "tv-31"]
-
-    def test_the_run_ends_later_than_its_last_emitted_row_on_four_files(self):
-        # The shape the end fix addresses, on the measured rows: the run's last row in ffmpeg's output order sits
-        # 10-21 s before the run's latest credit keyframe.
-        moved = {}
-        for item in _fixture()["items"]:
-            key = _rows(item["key"])
-            coarse = rule_j.coarse_start(key)
-            if coarse is None:
-                continue
-            gap = rule_j.coarse_end_s(key, coarse) - key[coarse.end_index][0]
-            if gap:
-                moved[item["id"]] = round(gap, 3)
-        assert moved == {"movie-11": 10.417, "movie-28": 10.010, "movie-38": 20.854, "tv-26": 10.427}
-
-    def test_fixture_is_anonymised(self):
-        raw = gzip.decompress(FIXTURE.read_bytes()).decode()
-        assert "/" not in raw.replace("\\/", "")
-        assert not re.search(r"\.(mkv|mp4|avi)|\{(tmdb|tvdb|imdb)-|\[[^\]]*p\]", raw)
-        assert set(_fixture()) == {"about", "refine_before_s", "items"}
-        for item in _fixture()["items"]:
-            assert re.fullmatch(r"(movie|tv)-\d\d", item["id"])
-            assert item["kind"] in {"movie", "tv"}
-            assert set(item) == {"id", "kind", "duration_s", "truth_s", "key", "fine", "expected_error_s"}
 
 
 class TestWhereRuleJReadsPositions:

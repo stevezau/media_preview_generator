@@ -1641,14 +1641,14 @@ class TestStepsBeforeTheTail:
     def test_time_paused_during_a_step_doesnt_use_up_the_look_backs_time(self, monkeypatch, probes):
         # Everything is paused for longer than the whole look-back's limit while the first step decodes (its ffmpeg is
         # frozen, frames.run_decode): the second step still gets the time the pause didn't use.
-        monkeypatch.setattr(detector, "LOOK_BACK_TIMEOUT_S", 1.0)
+        monkeypatch.setattr(detector, "LOOK_BACK_TIMEOUT_S", 0.4)
         paused = threading.Event()
         decodes = FileDecodes(1990.0)
 
         def pause_during_the_first_step(start_s, freeze):
             if start_s == 2070.0:
                 paused.set()
-                threading.Timer(1.5, paused.clear).start()
+                threading.Timer(0.6, paused.clear).start()
                 freeze.hold()  # what run_decode does while the step's ffmpeg is frozen
 
         decodes.on_decode = pause_during_the_first_step
@@ -1657,10 +1657,10 @@ class TestStepsBeforeTheTail:
         result = detector.find_credits(EPISODE.canonical_path, duration_ms=decodes.duration_s * 1000, is_episode=True,
                                        ffmpeg="/ff", detect_boxes=count, gpu=None, gpu_device_path=None,
                                        earliest_start_s=0.75 * decodes.duration_s, pause_check=paused.is_set)  # fmt: skip
-        assert time.monotonic() - started >= 1.4
+        assert time.monotonic() - started >= 0.55
         assert (result.start_s, result.end_s) == (1990.0, None)
         assert decodes.windows() == [(2190.0, None), (2070.0, 120.0), (1950.0, 120.0), (1970.0, 21.0)]
-        assert 0 < decodes.calls[2]["timeout_s"] <= 1.0
+        assert 0 < decodes.calls[2]["timeout_s"] <= 0.4
 
     def test_a_later_step_that_runs_out_of_time_is_a_timeout(self, monkeypatch, probes):
         decodes = FileDecodes(1990.0, timeouts=(1950.0,))

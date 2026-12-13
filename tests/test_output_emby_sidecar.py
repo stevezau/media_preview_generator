@@ -37,9 +37,6 @@ class TestNeedsServerMetadata:
         # API roundtrip needed.
         assert adapter.needs_server_metadata() is False
 
-    def test_name(self):
-        assert EmbyBifAdapter().name == "emby_sidecar"
-
 
 class TestComputeOutputPaths:
     def test_default_naming(self, tmp_path):

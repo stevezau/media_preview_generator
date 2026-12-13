@@ -3,13 +3,21 @@
 import pytest
 
 from tests import test_routes as route_fixtures
+from tests.test_routes import (  # noqa: F401 - the app these fixtures build
+    MODULE_APP_AUTH_TOKEN,
+    MODULE_APP_CONFIG,
+    MODULE_APP_ENV,
+    MODULE_APP_SETTINGS,
+)
 
-_reset_singletons = route_fixtures._reset_singletons
 app = route_fixtures.app
 client = route_fixtures.client
 authed_client = route_fixtures.authed_client
 
 ENDPOINT = "/api/setup/preview-file-path"
+
+
+SHARED_FLASK_APP = True
 
 
 @pytest.fixture

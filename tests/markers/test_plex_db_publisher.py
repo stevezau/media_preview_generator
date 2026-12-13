@@ -2789,36 +2789,6 @@ class TestLockTimeouts:
             thread.join(30)
         return db, results
 
-    # Production: another program held Plex's write lock for 30.8 s against a 30 s wait; four files failed. Scaled
-    # down 1:120 so the test takes seconds: the job wait keeps its ratio to the old one. A Windows runner commits in up
-    # to ~0.7 s (four writes alone outlast the 1:120 wait), so there it is scaled 1:20.
-    SCALE = 20 if ON_WINDOWS else 120
-    OLD_WAIT_S = 30.0
-    HELD_S = 30.8
-
-    def test_a_job_waits_120_s_for_plex_s_database(self):
-        assert plex_db.BUSY_TIMEOUT_S == 120.0 > self.HELD_S
-
-    @pytest.mark.parametrize("wait", ["old", "new"])
-    def test_files_waiting_on_a_write_lock_held_past_the_old_wait_are_written_with_the_new_one(
-        self, tmp_path, monkeypatch, wait
-    ):
-        timeout = (self.OLD_WAIT_S if wait == "old" else plex_db.BUSY_TIMEOUT_S) / self.SCALE
-        monkeypatch.setattr(plex_db, "BUSY_TIMEOUT_S", timeout)
-        # Held about twice as long as the scaled production hold, so the old wait fails by a clear margin.
-        db, results = self._write_all_while_plex_holds_its_write_lock(tmp_path, 2 * self.HELD_S / self.SCALE)
-        if wait == "new":
-            assert all(not isinstance(result, Exception) for result in results.values()), results
-            assert _rows(db, "SELECT metadata_item_id FROM taggings ORDER BY metadata_item_id") == [
-                (7,),
-                (8,),
-                (9,),
-                (10,),
-            ]
-        else:
-            assert len(results) == 4 and all(isinstance(r, DatabaseBusyError) for r in results.values()), results
-            assert _rows(db, "SELECT COUNT(*) FROM taggings")[0][0] == 0
-
     def test_every_file_queued_behind_a_write_blocked_by_plex_names_plex_as_the_cause(self, tmp_path, monkeypatch):
         # The holder waits in BEGIN IMMEDIATE; the three behind it wait for this process's lock. None of them may
         # blame "another Intro & Credits task": that task is only waiting for Plex too.

@@ -3,6 +3,7 @@
 import os
 import threading
 from datetime import UTC
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -536,7 +537,40 @@ class TestWebhookFollowUp:
         assert len([j for j in jm.get_all_jobs() if j.kind == JOB_KIND_INTRO_CREDITS]) == 1
 
 
-class TestRedetect:
+class _ReuseRules:
+    """What both Inspector triggers (re-detect, season publish) do with a job already there for the same files.
+
+    A subclass gives ``case``: ``submit()`` for the trigger, the config of a preview job for the same files and what
+    a fresh job's config must hold.
+    """
+
+    @pytest.mark.parametrize("state", ["pending", "running", "paused"])
+    def test_a_request_while_one_is_queued_or_running_reuses_it(self, jm, case, state):
+        first = case.submit()
+        if state != "pending":
+            jm.start_job(first)
+        if state == "paused":
+            jm.request_pause(first)
+        assert case.submit() == first
+        assert len(self._ic_jobs(jm)) == 1
+
+    def test_a_preview_job_is_never_reused(self, jm, case):
+        preview = jm.create_job(library_name="x", config=case.preview_config)
+        assert case.submit() != preview.id
+
+    def test_a_job_only_counting_down_to_its_retry_is_not_reused(self, jm, case):
+        # Its run is done; its hidden retry lists only the files still waiting (or forces nothing), so a second
+        # request gets a job of its own.
+        first = case.submit()
+        jm.start_job(first)
+        _schedule_retry(jm, first)
+        second = case.submit()
+        assert second != first
+        config = jm.get_job(second).config
+        assert {key: config[key] for key in case.fresh_config} == case.fresh_config
+
+
+class TestRedetect(_ReuseRules):
     """Inspector re-detect: one forced HIGH job per file while one is queued or running."""
 
     PATH = "/media/tv/Show/S01E01.mkv"
@@ -550,6 +584,14 @@ class TestRedetect:
         with patch.object(triggers, "start_intro_credits_job_async"):
             yield jm
 
+    @pytest.fixture
+    def case(self):
+        return SimpleNamespace(
+            submit=lambda: triggers.submit_redetect(self.PATH),
+            preview_config={"source": "inspector", "file_paths": [self.PATH], "force": True},
+            fresh_config={"force": True, "file_paths": [self.PATH]},
+        )
+
     def _ic_jobs(self, jm):
         return [j for j in jm.get_all_jobs() if j.kind == JOB_KIND_INTRO_CREDITS]
 
@@ -561,16 +603,6 @@ class TestRedetect:
         assert job.library_name == "Intro & Credits: S01E01.mkv"
         assert job.config["file_paths"] == [self.PATH]
         assert job.config["force"] is True and job.config["source"] == "inspector"
-
-    @pytest.mark.parametrize("state", ["pending", "running", "paused"])
-    def test_request_while_one_is_queued_or_running_reuses_it(self, jm, state):
-        first = triggers.submit_redetect(self.PATH)
-        if state != "pending":
-            jm.start_job(first)
-        if state == "paused":
-            jm.request_pause(first)
-        assert triggers.submit_redetect(self.PATH) == first
-        assert len(self._ic_jobs(jm)) == 1
 
     @pytest.mark.parametrize("end", ["complete", "fail", "cancel"])
     def test_request_after_the_last_one_ended_creates_a_new_job(self, jm, end):
@@ -603,21 +635,6 @@ class TestRedetect:
         job_id = triggers.submit_redetect(self.PATH)
         assert job_id != existing.id
         assert jm.get_job(job_id).config["file_paths"] == [self.PATH]
-
-    def test_preview_job_is_never_reused(self, jm):
-        preview = jm.create_job(
-            library_name="x", config={"source": "inspector", "file_paths": [self.PATH], "force": True}
-        )
-        assert triggers.submit_redetect(self.PATH) != preview.id
-
-    def test_a_job_only_counting_down_to_its_retry_is_not_reused(self, jm):
-        # Its forced run is done; its hidden retry forces nothing, so a second Re-detect gets a job of its own.
-        first = triggers.submit_redetect(self.PATH)
-        jm.start_job(first)
-        _schedule_retry(jm, first)
-        second = triggers.submit_redetect(self.PATH)
-        assert second != first
-        assert (jm.get_job(second).config["force"], jm.get_job(second).config["file_paths"]) == (True, [self.PATH])
 
     def test_double_click_creates_one_job(self, jm, monkeypatch):
         real_create_job = jm.create_job
@@ -658,7 +675,7 @@ def _schedule_retry(jm, job_id):
     assert jm.get_job(job_id).status.value == "pending"
 
 
-class TestSeasonPublish:
+class TestSeasonPublish(_ReuseRules):
     """Season view "Publish": one NORMAL-priority, not forced job over the season group's episodes while one is queued
     or running."""
 
@@ -683,8 +700,21 @@ class TestSeasonPublish:
         folder = tmp_path / "tv" / "Show" / "Season 01"
         return self._files(folder, "Show - S01E01.mkv", "Show - S01E02.mkv", "Show - S01E03.mkv")
 
+    @pytest.fixture
+    def case(self, season):
+        return SimpleNamespace(
+            submit=lambda: triggers.submit_season_publish(season[0]),
+            preview_config={"source": "inspector_season", "file_paths": season},
+            fresh_config={"file_paths": season},
+        )
+
     def _ic_jobs(self, jm):
         return [j for j in jm.get_all_jobs() if j.kind == JOB_KIND_INTRO_CREDITS]
+
+    def test_any_other_episode_of_the_season_clicked_again_returns_the_queued_job(self, jm, season):
+        first = triggers.submit_season_publish(season[0])
+        assert triggers.submit_season_publish(season[2]) == first
+        assert len(self._ic_jobs(jm)) == 1
 
     def test_creates_a_normal_priority_job_for_the_seasons_episodes(self, jm, season):
         job_id = triggers.submit_season_publish(season[1])
@@ -724,18 +754,6 @@ class TestSeasonPublish:
         show = tmp_path / "tv" / "Show"
         (episode,) = self._files(show / folder if folder else show, name)
         assert jm.get_job(triggers.submit_season_publish(episode)).library_name == expected
-
-    @pytest.mark.parametrize("state", ["pending", "running", "paused"])
-    def test_any_episode_of_the_season_clicked_again_while_queued_or_running_returns_the_same_job(
-        self, jm, season, state
-    ):
-        first = triggers.submit_season_publish(season[0])
-        if state != "pending":
-            jm.start_job(first)
-        if state == "paused":
-            jm.request_pause(first)
-        assert triggers.submit_season_publish(season[2]) == first
-        assert len(self._ic_jobs(jm)) == 1
 
     def test_a_finished_job_is_not_reused(self, jm, season):
         first = triggers.submit_season_publish(season[0])
@@ -777,16 +795,3 @@ class TestSeasonPublish:
         config = {"kind": JOB_KIND_INTRO_CREDITS, "source": source, "file_paths": file_paths, "force": force}
         existing = jm.create_job(library_name="x", kind=JOB_KIND_INTRO_CREDITS, config=config)
         assert triggers.submit_season_publish(season[0]) != existing.id
-
-    def test_a_preview_job_is_never_reused(self, jm, season):
-        preview = jm.create_job(library_name="x", config={"source": "inspector_season", "file_paths": season})
-        assert triggers.submit_season_publish(season[0]) != preview.id
-
-    def test_a_job_only_counting_down_to_its_retry_is_not_reused(self, jm, season):
-        # It has published; its hidden retry lists only the files still waiting.
-        first = triggers.submit_season_publish(season[0])
-        jm.start_job(first)
-        _schedule_retry(jm, first)
-        second = triggers.submit_season_publish(season[0])
-        assert second != first
-        assert jm.get_job(second).config["file_paths"] == season

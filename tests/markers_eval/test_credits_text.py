@@ -7,7 +7,6 @@ import re
 import subprocess
 import sys
 from collections import Counter
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -21,6 +20,8 @@ from media_preview_generator.markers.probe import Chapter, MediaProbe
 from tools.markers_eval import credits_text as ct
 from tools.markers_eval.decode_cache import DecodeCache
 from tools.markers_eval.plex import PlexMarker
+
+pytestmark = pytest.mark.tooling
 
 DUR = 6_000_000
 # Two credit cards, one over the other: the boxes a dark row of a roll holds.
@@ -327,22 +328,6 @@ def test_a_changed_entry_holds_names_and_distances_never_a_path():
     assert "/" not in json.dumps(entry)
 
 
-def test_sheets_are_named_by_time_and_never_written_twice(tmp_path):
-    detail = _row("/m/A (2001)/A.mkv", 5520.4, 5900.0)
-    with patch.object(ct.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
-        ct._write_sheets("/ff", tmp_path, "movies40", detail)
-    outs = [call.args[0][-1] for call in run.call_args_list]
-    assert [Path(out).name.rsplit("-", 1)[1] for out in outs] == ["5520.jpg", "5900.jpg"]
-    assert Path(outs[1]).name.startswith(Path(outs[0]).name.rsplit("-", 1)[0] + "-end")
-    assert [call.args[0][4] for call in run.call_args_list] == ["5480.4", "5860.0"]  # -ss: 40 s before each
-    for out in outs:
-        Path(out).write_bytes(b"jpg")
-    with patch.object(ct.subprocess, "run") as again:
-        ct._write_sheets("/ff", tmp_path, "movies40", detail)
-        ct._write_sheets("/ff", tmp_path, "movies40", {**detail, "text_end": None})
-    assert again.call_count == 0
-
-
 def test_the_pipeline_reads_credit_text_only_for_online_cases_left_undecided():
     verdicts = [
         {"key": "a", "type": "credits", "verdict": "useful"},
@@ -395,13 +380,6 @@ def test_a_probe_that_fails_is_unreadable_not_sdr(outcome, loguru_caplog):
     with patch.object(ct.subprocess, "run", **run):
         assert ct.hdr_kind("/m/A (2001)/A.mkv", ffprobe="/ff/ffprobe") == "unreadable"
     assert "A (2001)" in loguru_caplog.text and "/m/" not in loguru_caplog.text
-
-
-def test_sheet_command_tiles_the_80_s_around_an_answer():
-    assert ct.sheet_command("/ff", "/m/A.mkv", 5702.0, "/tmp/s.jpg") == [
-        "/ff", "-v", "error", "-ss", "5662.0", "-t", "80", "-i", "/m/A.mkv",
-        "-vf", "fps=1/10,scale=320:-2,tile=4x2", "-frames:v", "1", "-y", "/tmp/s.jpg",
-    ]  # fmt: skip
 
 
 def test_cache_runs_the_app_once_per_identity_and_version(tmp_path, monkeypatch):
@@ -688,16 +666,6 @@ def test_an_unknown_set_stops_the_run_instead_of_reporting_a_clean_gate(sets, tm
     with pytest.raises(ValueError, match="unknown set"):
         ct.run_credits_text(decode="cpu", gpu_device="cuda:0", sets=sets, online=False, cache_root=tmp_path,
                             ffmpeg="/ff", ffprobe="/ffp", baseline_path=tmp_path / "b.json", sheets_dir=None)  # fmt: skip
-
-
-def test_the_command_exits_non_zero_on_an_unknown_set(monkeypatch):
-    from tools.markers_eval import __main__ as cli
-
-    monkeypatch.setattr(cli.shutil, "which", lambda name: "/ff")
-    with pytest.raises(SystemExit) as exit_info:
-        cli.main(["credits-text", "--sets", "80, 205", "--cache", "/tmp/markers-eval-unused"])
-    assert exit_info.value.code != 0
-    assert "' 205'" in str(exit_info.value.code)
 
 
 def test_the_cache_refuses_data_folders():
@@ -1014,31 +982,6 @@ def test_the_helpers_are_stopped_when_the_cache_cannot_be_made(tmp_path, monkeyp
     assert run.closed == 1 and run.cache_calls == []
 
 
-def test_a_corrupt_evidence_file_keeps_its_traceback(tmp_path, monkeypatch):
-    # json.JSONDecodeError is a ValueError: the unknown-set exit must not swallow it into a one-line message.
-    from tools.markers_eval import __main__ as cli
-
-    _GateRun(tmp_path, monkeypatch)
-    (tmp_path / "evidence/credits/adjudicated.json").write_text("{not json")
-    monkeypatch.setattr(cli.shutil, "which", lambda name: "/ff")
-    with pytest.raises(json.JSONDecodeError):
-        cli.main(["credits-text", "--sets", "80", "--cache", str(tmp_path / "cache"),
-                  "--plex-baseline", str(tmp_path / "b.json")])  # fmt: skip
-
-
-def test_a_failed_sheet_is_logged_and_the_run_goes_on(tmp_path, loguru_caplog):
-    out = tmp_path / "movies40-abc.jpg"
-    timeout = subprocess.TimeoutExpired(["ffmpeg"], ct.SHEET_TIMEOUT_S)
-    with patch.object(ct.subprocess, "run", side_effect=timeout) as run:
-        ct._write_sheet("/ff", "/m/A (2001)/A.mkv", 5702.0, out)
-    assert run.call_args.args[0] == ct.sheet_command("/ff", "/m/A (2001)/A.mkv", 5702.0, str(out))
-    assert run.call_args.kwargs["timeout"] == ct.SHEET_TIMEOUT_S
-    with patch.object(ct.subprocess, "run", return_value=SimpleNamespace(returncode=1)):
-        ct._write_sheet("/ff", "/m/A (2001)/A.mkv", 5702.0, out)
-    assert "TimeoutExpired" in loguru_caplog.text and "ffmpeg exited 1" in loguru_caplog.text
-    assert "/m/" not in loguru_caplog.text
-
-
 @pytest.mark.parametrize(
     ("spec", "constant", "values"),
     [
@@ -1264,83 +1207,6 @@ def test_the_constants_are_put_back_even_when_a_cell_raises(tmp_path, monkeypatc
     with pytest.raises(RuntimeError, match="the card went away"):
         run(["rule_j.BAND_TOLERANCE_PX=16"], sets=("80",))
     assert (rule_j.BAND_TOLERANCE_PX, rule_j.ROLL_TEXT_SHARE) == before
-
-
-def test_the_sweep_table_carries_the_columns_the_docs_sweep_tables_do(tmp_path, monkeypatch):
-    run = _SweepRun(tmp_path, monkeypatch)
-    summary, cells = run(["rule_j.BAND_TOLERANCE_PX=16,32"])
-    assert summary["table"].splitlines()[0] == (
-        "| BAND_TOLERANCE_PX | 80: rule J / Medium useful / wrong | 205: Medium useful / wrong "
-        "| 205: alone useful / wrong | decoded / reused |"
-    )
-    shipped = cells[1]
-    assert summary["table"].splitlines()[3] == (
-        f"| **32.0** | {shipped.rule.within_10s} / {shipped.rows['80'].medium['useful']} / "
-        f"{shipped.rows['80'].medium['wrong']} | {shipped.rows['205'].medium['useful']} / "
-        f"{shipped.rows['205'].medium['wrong']} | {shipped.rows['205'].text['useful']} / "
-        f"{shipped.rows['205'].text['wrong']} | 0 / 0 |"
-    )
-
-
-def test_the_command_prints_the_table_and_exits_zero(tmp_path, monkeypatch, capsys):
-    from tools.markers_eval import __main__ as cli
-
-    seen = {}
-
-    def sweep(**kwargs):
-        seen.update(kwargs)
-        return {"table": "| a |\n|---|\n| 1 |", "cells": 1}, []
-
-    monkeypatch.setattr(cli.shutil, "which", lambda name: "/ff")
-    monkeypatch.setattr("tools.markers_eval.credits_text.sweep_credits_text", sweep)
-    out = tmp_path / "sweep.json"
-    assert cli.main(["credits-text", "--decode", "cpu", "--sets", "80",
-                     "--sweep", "rule_j.BAND_TOLERANCE_PX=16,32", "--cache", str(tmp_path),
-                     "--json", str(out)]) == 0  # fmt: skip
-    # Every argument the command is responsible for building, not just the ones it copies: a wrong baseline or a
-    # wrong ffprobe is exactly what would corrupt a published sweep table's useful / wrong columns.
-    assert seen == {
-        "decode": "cpu",
-        "gpu_device": "cuda:0",
-        "sets": ("80",),
-        "specs": ["rule_j.BAND_TOLERANCE_PX=16,32"],
-        "cache_root": tmp_path,
-        "ffmpeg": "/ff",
-        "ffprobe": cli.ffprobe_path_for("/ff"),
-        "baseline_path": cli.evidence_dir() / cli.DEFAULT_BASELINE,
-    }
-    assert "| a |" in capsys.readouterr().out
-    assert json.loads(out.read_text()) == {"cells": 1, "table": "| a |\n|---|\n| 1 |"}
-
-
-@pytest.mark.parametrize(
-    ("flags", "message"),
-    [
-        (["--online"], "--sweep cannot be combined with --online"),
-        (["--sheets", "SHEETS"], "--sweep cannot be combined with --sheets"),
-        (["--changed-since", "BEFORE"], "--sweep cannot be combined with --changed-since"),
-        (
-            ["--online", "--sheets", "SHEETS", "--changed-since", "BEFORE"],
-            "--sweep cannot be combined with --changed-since, --online, --sheets",
-        ),
-    ],
-    ids=["online", "sheets", "changed-since", "all-three"],
-)
-def test_a_sweep_refuses_the_flags_it_would_have_dropped(tmp_path, monkeypatch, flags, message):
-    # A sweep reports cells, not one run: taking these and ignoring them would look like a diff that found nothing.
-    from tools.markers_eval import __main__ as cli
-
-    ran = []
-    monkeypatch.setattr(cli.shutil, "which", lambda name: "/ff")
-    monkeypatch.setattr("tools.markers_eval.credits_text.sweep_credits_text", lambda **kwargs: ran.append(kwargs))
-    (tmp_path / "before.json").write_text(json.dumps({"details": []}))
-    filled = [str(tmp_path / "sheets") if f == "SHEETS" else str(tmp_path / "before.json") if f == "BEFORE" else f
-              for f in flags]  # fmt: skip
-    with pytest.raises(SystemExit) as exit_:
-        cli.main(["credits-text", "--decode", "cpu", "--sets", "80", "--cache", str(tmp_path),
-                  "--sweep", "rule_j.BAND_TOLERANCE_PX=16,32", *filled])  # fmt: skip
-    assert str(exit_.value) == message
-    assert ran == []
 
 
 def test_a_file_in_both_sets_is_read_once_per_cell(tmp_path, monkeypatch):

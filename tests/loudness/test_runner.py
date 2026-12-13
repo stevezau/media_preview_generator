@@ -696,9 +696,17 @@ def test_follow_up_runs_at_normal_and_skips_paths_already_queued_for_the_preview
     assert len(created) == 2
 
 
-@pytest.mark.parametrize("existing_pin", [None, "plex-1", "plex-2"])
-@pytest.mark.parametrize("incoming_pin", [None, "plex-1", "plex-2"])
-@pytest.mark.parametrize("state", ["pending", "revived", "running"])
+# Every pin and every state appears at least twice; the answer doesn't depend on how they pair up.
+@pytest.mark.parametrize(
+    ("existing_pin", "incoming_pin", "state"),
+    [
+        (None, None, "pending"),
+        ("plex-1", "plex-1", "running"),
+        ("plex-1", "plex-2", "revived"),
+        ("plex-2", None, "pending"),
+        (None, "plex-2", "running"),
+    ],
+)
 def test_different_preview_always_gets_its_own_follow_up(follow_up, monkeypatch, existing_pin, incoming_pin, state):
     triggers, created = follow_up
     configs = [_follow_up_plex(sid) for sid in ("plex-1", "plex-2")]
@@ -767,9 +775,18 @@ def test_marker_follow_up_cannot_cover_loudness(follow_up, monkeypatch):
     assert created[0]["follows_job_id"] == "p1"
 
 
-@pytest.mark.parametrize("pin", [None, "plex-2"])
-@pytest.mark.parametrize("attempt", [0, 3 - 1, 3])
-@pytest.mark.parametrize("pending", [job.WAITING, job.NOT_IN_LIBRARY, "retryable_failure"])
+# Every pin, attempt (the last one ends the retries) and pending kind appears at least twice.
+@pytest.mark.parametrize(
+    ("pin", "attempt", "pending"),
+    [
+        (None, 0, job.WAITING),
+        ("plex-2", 3 - 1, job.NOT_IN_LIBRARY),
+        (None, 3, "retryable_failure"),
+        ("plex-2", 3, job.WAITING),
+        ("plex-2", 0, "retryable_failure"),
+        (None, 3 - 1, job.NOT_IN_LIBRARY),
+    ],
+)
 def test_failed_file_keeps_pending_publisher_retries_scoped_and_bounded(run, pin, attempt, pending):
     config = run["jm"].get_job.return_value.config
     config.update(server_id=pin, retry_attempt=attempt, source="plex")

@@ -5,7 +5,7 @@ description: Use when you need to know which tests to run for a change, before r
 
 # Run the tests that cover a change
 
-The full suite (about 19,000 tests) runs on GitHub, never locally. Locally you run only what covers your change,
+The full suite (about 27,000 tests) runs on GitHub, never locally. Locally you run only what covers your change,
 which takes seconds.
 
 ## Pick the files
@@ -22,12 +22,17 @@ which takes seconds.
    `rg -l "media_preview_generator\.<area>\.<name>|from \.<name> import" tests/`.
 4. User-facing text (README, `docs/`, templates, UI strings): `python scripts/check_prose.py`. After editing
    `docs/`, also `python scripts/generate_llms_full.py --check`.
-5. If nothing covers the change, say so; write the test.
+5. Tooling sources have tests too: `.claude/hooks/*.py` -> `tests/test_claude_hooks.py` (`review_paths.py` also
+   `tests/test_review_paths.py`), `scripts/<name>.py` -> `tests/test_<name>.py`, `tools/markers_eval/` ->
+   `tests/markers_eval/`, `tests/conftest.py` -> `tests/test_collection_order.py` and
+   `tests/test_suite_config_isolation.py`, `docs/` -> `tests/test_docs_*.py`. Run them with `-m tooling`.
+6. If nothing covers the change, say so; write the test.
 
 ## Run them
 
-- `pytest --no-cov <files> -q`, or `-k <name>` while iterating on one test. `--no-cov` because the coverage floor
-  can't pass on a scoped run.
+- `pytest --no-cov <files> -q`, or `-k <name>` while iterating on one test. A file marked `tooling` (hooks,
+  workflows, docs site, scripts, markers_eval) is deselected by default: add `-m tooling`. `--no-cov` because the
+  coverage floor can't pass on a scoped run.
 - One pytest at a time on a shared host, at most 8 workers (`PYTEST_XDIST_AUTO_NUM_WORKERS=8`). A hook denies a
   second run; wait and retry.
 - Never `-m e2e` unless the change is in a page or flow e2e covers, and then `-n 8` at most, never `-n auto`.

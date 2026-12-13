@@ -80,7 +80,7 @@ class TestLoggingConfig:
     @patch("media_preview_generator.logging_config.os.makedirs")
     @patch("media_preview_generator.logging_config.logger")
     def test_setup_logging_level_reaches_the_stderr_handler(self, mock_logger, mock_makedirs, level):
-        """The level goes to the stderr handler; the app.log handler keeps rotation/retention at any level."""
+        """The level goes to the stderr handler."""
         setup_logging(level)
 
         mock_logger.remove.assert_called_once()
@@ -88,9 +88,6 @@ class TestLoggingConfig:
         assert mock_logger.add.call_count == 2
         stderr_call = mock_logger.add.call_args_list[0]
         assert stderr_call.kwargs.get("level") == level
-        app_log_call = mock_logger.add.call_args_list[1]
-        assert app_log_call.kwargs.get("rotation") == "10 MB"
-        assert app_log_call.kwargs.get("retention") == 5
 
     @patch("media_preview_generator.logging_config.os.makedirs")
     @patch("media_preview_generator.logging_config.logger")
@@ -148,22 +145,24 @@ class TestLoggingConfig:
 
         app_log_call = mock_logger.add.call_args_list[1]
         assert app_log_call.kwargs.get("level") == "INFO"
-        assert app_log_call.kwargs.get("rotation") == "10 MB"
-        assert app_log_call.kwargs.get("retention") == 5
         # A callable format: a string one makes loguru append its own (unmasked) exception text.
         assert app_log_call.kwargs.get("format")({}) == "{extra[_jsonl]}\n{extra[_traceback]}"
 
+    @pytest.mark.parametrize(
+        ("kwargs", "rotation", "retention"),
+        [({}, "10 MB", 5), ({"rotation": "5 MB", "retention": 4}, "5 MB", 4)],
+        ids=["defaults", "custom"],
+    )
     @patch("media_preview_generator.logging_config.os.makedirs")
     @patch("media_preview_generator.logging_config.logger")
-    def test_setup_logging_custom_rotation_retention(self, mock_logger, mock_makedirs):
-        """Test setup_logging with custom rotation and retention values."""
-        setup_logging(rotation="5 MB", retention=4)
-
-        assert mock_logger.add.call_count == 2
+    def test_app_log_handler_takes_rotation_and_retention(
+        self, mock_logger, mock_makedirs, kwargs, rotation, retention
+    ):
+        setup_logging(**kwargs)
 
         app_log_call = mock_logger.add.call_args_list[1]
-        assert app_log_call.kwargs.get("rotation") == "5 MB"
-        assert app_log_call.kwargs.get("retention") == 4
+        assert app_log_call.kwargs.get("rotation") == rotation
+        assert app_log_call.kwargs.get("retention") == retention
 
     @patch("media_preview_generator.logging_config.os.makedirs", side_effect=PermissionError)
     @patch("media_preview_generator.logging_config.logger")
@@ -589,42 +588,26 @@ class TestStdlibLogging:
 class TestJSONLogging:
     """Test LOG_FORMAT=json structured logging output."""
 
+    @pytest.mark.parametrize(
+        ("kwargs", "env", "uses_json"),
+        [
+            ({"log_format": "json"}, {}, True),
+            ({}, {"LOG_FORMAT": "json"}, True),
+            ({"log_format": "pretty"}, {}, False),
+            ({"log_format": "json", "console": MagicMock()}, {}, True),
+        ],
+        ids=["explicit", "env_var", "pretty_ignores_json", "console_ignored_when_json"],
+    )
     @patch("media_preview_generator.logging_config.os.makedirs")
     @patch("media_preview_generator.logging_config.logger")
-    def test_json_format_adds_json_sink(self, mock_logger, mock_makedirs):
-        """When log_format='json', _json_sink should be registered."""
-        setup_logging(log_format="json")
+    def test_first_handler_is_the_json_sink_only_for_json_format(
+        self, mock_logger, mock_makedirs, kwargs, env, uses_json
+    ):
+        with patch.dict(os.environ, env):
+            setup_logging(**kwargs)
         mock_logger.remove.assert_called_once()
-
-        # First add call should use _json_sink
         first_add = mock_logger.add.call_args_list[0]
-        assert first_add.args[0] is _json_sink
-
-    @patch("media_preview_generator.logging_config.os.makedirs")
-    @patch("media_preview_generator.logging_config.logger")
-    def test_json_format_via_env_var(self, mock_logger, mock_makedirs):
-        """LOG_FORMAT env var should be respected when log_format is None."""
-        with patch.dict(os.environ, {"LOG_FORMAT": "json"}):
-            setup_logging()
-        first_add = mock_logger.add.call_args_list[0]
-        assert first_add.args[0] is _json_sink
-
-    @patch("media_preview_generator.logging_config.os.makedirs")
-    @patch("media_preview_generator.logging_config.logger")
-    def test_pretty_format_ignores_json_sink(self, mock_logger, mock_makedirs):
-        """Explicit log_format='pretty' should NOT use _json_sink."""
-        setup_logging(log_format="pretty")
-        first_add = mock_logger.add.call_args_list[0]
-        assert first_add.args[0] is not _json_sink
-
-    @patch("media_preview_generator.logging_config.os.makedirs")
-    @patch("media_preview_generator.logging_config.logger")
-    def test_console_ignored_when_json(self, mock_logger, mock_makedirs):
-        """Providing a console alongside json format should still use JSON."""
-        mock_console = MagicMock()
-        setup_logging(log_format="json", console=mock_console)
-        first_add = mock_logger.add.call_args_list[0]
-        assert first_add.args[0] is _json_sink
+        assert (first_add.args[0] is _json_sink) is uses_json
 
     def test_json_sink_produces_valid_json(self, tmp_path):
         """_json_sink should write valid JSON lines to stderr."""

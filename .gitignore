@@ -100,3 +100,6 @@ docs/benchmark/
 
 # AI review working files (written by .github/workflows/ai-review.yml)
 .ai-review/
+
+# pytest-split unit durations: too big to commit (CI splits unit by count)
+.test_durations

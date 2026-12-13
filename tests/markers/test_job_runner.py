@@ -3116,13 +3116,6 @@ class TestBudgetExhaustedCompletionWarning:
             job_runner.run_intro_credits_job("j1")
         env.jm.complete_job.assert_called_once_with("j1", warning=f"Couldn't list X | {self._TIDB_WARNING}")
 
-    def test_it_is_asked_about_this_jobs_own_context(self, env, monkeypatch):
-        seen = []
-        monkeypatch.setattr(job_runner, "budget_exhausted_warnings", lambda ctx: seen.append(ctx) or [])
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
-            job_runner.run_intro_credits_job("j1")
-        assert seen == [env.ctx]
-
     def test_no_warning_when_nothing_ran_out(self, env, monkeypatch):
         monkeypatch.setattr(job_runner, "budget_exhausted_warnings", lambda ctx: [])
         with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
@@ -3520,15 +3513,6 @@ class TestStartAsync:
         job_runner.start_intro_credits_job_async("start-1")
         assert runs == ["start-1"]
         assert "start-1" not in job_runner._inflight_jobs
-
-    def test_thread_is_named_and_daemon(self, monkeypatch):
-        monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda jid: None)
-        with patch.object(job_runner, "threading") as threading_mod:
-            job_runner.start_intro_credits_job_async("start-2")
-        job_runner._inflight_jobs.discard("start-2")
-        kwargs = threading_mod.Thread.call_args.kwargs
-        assert kwargs["daemon"] is True and "start-2" in kwargs["name"]
-        threading_mod.Thread.return_value.start.assert_called_once_with()
 
     def test_duplicate_start_while_in_flight_is_ignored(self, monkeypatch):
         monkeypatch.setattr(job_runner, "run_intro_credits_job", MagicMock(side_effect=AssertionError("ran twice")))

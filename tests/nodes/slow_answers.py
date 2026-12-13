@@ -5,9 +5,45 @@ from __future__ import annotations
 import socket
 import ssl
 import threading
-import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+
+
+@contextmanager
+def _listening(handle: Callable[[socket.socket, threading.Event], None], *, scheme: str = "http") -> Iterator[str]:
+    """Run ``handle(conn, stop)`` on a thread per connection to a loopback listener; yield its URL.
+
+    ``stop`` is set when the block ends, so a handler mid-wait ends then. Leaving the block closes the listener and joins
+    every thread, so no socket outlives the test that opened it.
+    """
+    server = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+    handlers: list[threading.Thread] = []
+
+    def serve() -> None:
+        while True:
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                return
+            thread = threading.Thread(target=handle, args=(conn, stop), daemon=True)
+            handlers.append(thread)
+            thread.start()
+
+    acceptor = threading.Thread(target=serve, daemon=True)
+    acceptor.start()
+    try:
+        yield f"{scheme}://127.0.0.1:{server.getsockname()[1]}"
+    finally:
+        stop.set()
+        try:
+            server.shutdown(socket.SHUT_RDWR)  # wakes the accept() waiting in serve()
+        except OSError:
+            pass
+        server.close()
+        acceptor.join(timeout=5)
+        for thread in list(handlers):
+            thread.join(timeout=5)
 
 
 @contextmanager
@@ -23,10 +59,9 @@ def dripping_server(body: bytes, *, drip_s: float, gap_s: float, sent_at_once: i
     Yields:
         The listener's URL.
     """
-    server = socket.create_server(("127.0.0.1", 0))
     answered = [0]
 
-    def handle(conn: socket.socket) -> None:
+    def handle(conn: socket.socket, stop: threading.Event) -> None:
         with conn:
             received = b""
             try:
@@ -43,36 +78,25 @@ def dripping_server(body: bytes, *, drip_s: float, gap_s: float, sent_at_once: i
                 )
                 for _ in range(spaces):
                     conn.sendall(b" ")
-                    time.sleep(gap_s)
+                    if stop.wait(gap_s):
+                        return
                 conn.sendall(body)
             except OSError:
                 return  # the app hung up
 
-    def serve() -> None:
-        while True:
-            try:
-                conn, _ = server.accept()
-            except OSError:
-                return
-            threading.Thread(target=handle, args=(conn,), daemon=True).start()
-
-    threading.Thread(target=serve, daemon=True).start()
-    try:
-        yield f"http://127.0.0.1:{server.getsockname()[1]}"
-    finally:
-        try:
-            server.shutdown(socket.SHUT_RDWR)  # wakes the accept() waiting in serve()
-        except OSError:
-            pass
-        server.close()
+    with _listening(handle) as url:
+        yield url
 
 
-def answering_late(*, wait_s: float, pieces: list[bytes], gap_s: float = 0.0) -> str:
-    """A listener that answers one GET only after ``wait_s`` (a busy node), then sends ``pieces`` ``gap_s`` apart."""
-    server = socket.create_server(("127.0.0.1", 0))
+@contextmanager
+def answering_late(*, wait_s: float, pieces: list[bytes], gap_s: float = 0.0) -> Iterator[str]:
+    """A listener that answers one GET only after ``wait_s`` (a busy node), then sends ``pieces`` ``gap_s`` apart.
 
-    def serve() -> None:
-        conn, _ = server.accept()
+    Yields:
+        The listener's URL.
+    """
+
+    def handle(conn: socket.socket, stop: threading.Event) -> None:
         with conn:
             received = b""
             while b"\r\n\r\n" not in received:
@@ -80,20 +104,21 @@ def answering_late(*, wait_s: float, pieces: list[bytes], gap_s: float = 0.0) ->
                 if not chunk:
                     return
                 received += chunk
-            time.sleep(wait_s)
+            if stop.wait(wait_s):
+                return
             length = sum(len(piece) for piece in pieces)
             head = f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n"
             try:
                 conn.sendall(head.encode())
                 for piece in pieces:
                     conn.sendall(piece)
-                    time.sleep(gap_s)
+                    if stop.wait(gap_s):
+                        return
             except OSError:
                 pass  # the app gave up
-        server.close()
 
-    threading.Thread(target=serve, daemon=True).start()
-    return f"http://127.0.0.1:{server.getsockname()[1]}"
+    with _listening(handle) as url:
+        yield url
 
 
 @contextmanager
@@ -112,10 +137,9 @@ def headers_dripping_server(
     Yields:
         The listener's URL.
     """
-    server = socket.create_server(("127.0.0.1", 0))
     answered = [0]
 
-    def handle(conn: socket.socket) -> None:
+    def handle(conn: socket.socket, stop: threading.Event) -> None:
         try:
             if tls is not None:
                 conn = tls.wrap_socket(conn, server_side=True)
@@ -133,27 +157,13 @@ def headers_dripping_server(
                 if drips:
                     for byte in head:
                         conn.sendall(bytes([byte]))
-                        time.sleep(gap_s)
+                        if stop.wait(gap_s):
+                            return
                 else:
                     conn.sendall(head)
                 conn.sendall(f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
         except OSError:
             return  # the app hung up
 
-    def serve() -> None:
-        while True:
-            try:
-                conn, _ = server.accept()
-            except OSError:
-                return
-            threading.Thread(target=handle, args=(conn,), daemon=True).start()
-
-    threading.Thread(target=serve, daemon=True).start()
-    try:
-        yield f"{'https' if tls is not None else 'http'}://127.0.0.1:{server.getsockname()[1]}"
-    finally:
-        try:
-            server.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        server.close()
+    with _listening(handle, scheme="https" if tls is not None else "http") as url:
+        yield url

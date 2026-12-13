@@ -1,8 +1,12 @@
 from collections import Counter
 
+import pytest
+
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from tools.markers_eval.online import case_file, case_key, judge_online, plex_online, run_online, skipdb_segments
 from tools.markers_eval.plex import PlexMarker
+
+pytestmark = pytest.mark.tooling
 
 CASE = {
     "show": "Show",

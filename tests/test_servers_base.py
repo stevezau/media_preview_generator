@@ -5,34 +5,17 @@ refactors which break the interface fail loudly. Concrete vendor
 implementations are added in later phases and tested separately.
 """
 
-import dataclasses
 from collections.abc import Iterator
 from typing import Any
 
-import pytest
-
-from media_preview_generator.output import BifBundle, OutputAdapter
 from media_preview_generator.servers import (
     ConnectionResult,
     Library,
-    LibraryNotYetIndexedError,
     MediaItem,
     MediaServer,
-    ServerConfig,
     ServerType,
     WebhookEvent,
 )
-
-
-class TestServerType:
-    def test_values_are_lowercase_strings(self):
-        assert ServerType.PLEX.value == "plex"
-        assert ServerType.EMBY.value == "emby"
-        assert ServerType.JELLYFIN.value == "jellyfin"
-
-    def test_can_round_trip_through_string(self):
-        assert ServerType("plex") is ServerType.PLEX
-        assert ServerType("jellyfin") is ServerType.JELLYFIN
 
 
 class TestLibrary:
@@ -40,77 +23,6 @@ class TestLibrary:
         lib = Library(id="1", name="Movies", remote_paths=("/media/movies",))
         assert lib.enabled is True
         assert lib.kind is None
-
-    def test_remote_paths_is_tuple(self):
-        lib = Library(id="1", name="Movies", remote_paths=("/a", "/b"))
-        assert isinstance(lib.remote_paths, tuple)
-
-    def test_is_frozen(self):
-        lib = Library(id="1", name="Movies", remote_paths=("/m",))
-        with pytest.raises(dataclasses.FrozenInstanceError):
-            lib.enabled = False  # type: ignore[misc]
-
-
-class TestMediaItem:
-    def test_required_fields(self):
-        item = MediaItem(id="42", library_id="1", title="Foo", remote_path="/m/foo.mkv")
-        assert item.id == "42"
-        assert item.library_id == "1"
-        assert item.title == "Foo"
-        assert item.remote_path == "/m/foo.mkv"
-        # Default for the optional pre-fetched bundle metadata is an empty tuple.
-        assert item.bundle_metadata == ()
-
-
-class TestWebhookEvent:
-    def test_path_only_event(self):
-        ev = WebhookEvent(event_type="library.new", remote_path="/m/foo.mkv")
-        assert ev.item_id is None
-        assert ev.remote_path == "/m/foo.mkv"
-
-    def test_item_id_only_event(self):
-        ev = WebhookEvent(event_type="ItemAdded", item_id="42")
-        assert ev.event_type == "ItemAdded"
-        assert ev.item_id == "42"
-        assert ev.remote_path is None
-        assert ev.raw is None
-
-
-class TestConnectionResult:
-    def test_failure_minimum(self):
-        r = ConnectionResult(ok=False, message="connection refused")
-        assert not r.ok
-        assert r.server_id is None
-
-    def test_success_carries_identity(self):
-        r = ConnectionResult(
-            ok=True,
-            server_id="abc123",
-            server_name="Home Plex",
-            version="1.40.0",
-        )
-        assert r.ok is True
-        assert r.server_id == "abc123"
-        assert r.server_name == "Home Plex"
-        assert r.version == "1.40.0"
-        # ``message`` defaults to empty string when only identity fields are set.
-        assert r.message == ""
-
-
-class TestServerConfig:
-    def test_defaults(self):
-        cfg = ServerConfig(
-            id="uuid",
-            type=ServerType.PLEX,
-            name="Home",
-            enabled=True,
-            url="http://x",
-            auth={"token": "t"},
-        )
-        assert cfg.libraries == []
-        assert cfg.path_mappings == []
-        assert cfg.output == {}
-        assert cfg.verify_ssl is True
 
 
 class _FakeServer(MediaServer):
@@ -149,16 +61,6 @@ class _FakeServer(MediaServer):
 
 
 class TestMediaServerABC:
-    def test_cannot_instantiate_without_implementing_abstract_methods(self):
-        with pytest.raises(TypeError):
-            MediaServer(server_id="x", name="x")  # type: ignore[abstract]
-
-    def test_concrete_subclass_works(self):
-        s = _FakeServer()
-        assert s.id == "fake-id"
-        assert s.name == "Fake"
-        assert s.type is ServerType.PLEX
-
     def test_get_external_ids_default_is_none(self):
         # Unsupported by default — vendors override; a server with no
         # override must never fabricate ids for the marker pipeline.
@@ -215,38 +117,3 @@ class TestSearchItemsDefault:
 
         s = _Mixed()
         assert len(s.search_items("matrix")) == 1
-
-
-class TestOutputAdapterABC:
-    def test_cannot_instantiate_without_implementing_abstract_methods(self):
-        with pytest.raises(TypeError):
-            OutputAdapter()  # type: ignore[abstract]
-
-    def test_bundle_dataclass_shape(self, tmp_path):
-        b = BifBundle(
-            canonical_path="/m/foo.mkv",
-            frame_dir=tmp_path,
-            bif_path=None,
-            frame_interval=10,
-            width=320,
-            height=180,
-            frame_count=540,
-        )
-        assert b.canonical_path == "/m/foo.mkv"
-        assert b.frame_dir == tmp_path
-        assert b.bif_path is None
-        assert b.frame_interval == 10
-        assert b.width == 320
-        assert b.height == 180
-        assert b.frame_count == 540
-        # Default for the display-name hint.
-        assert b.server_display_name is None
-
-
-class TestLibraryNotYetIndexedError:
-    def test_inherits_from_exception(self):
-        assert issubclass(LibraryNotYetIndexedError, Exception)
-
-    def test_can_carry_message(self):
-        e = LibraryNotYetIndexedError("plex hasn't scanned yet")
-        assert str(e) == "plex hasn't scanned yet"

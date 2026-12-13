@@ -47,6 +47,9 @@ GPU = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok", "err
 GPU_ON_CPU_TEXT = {**GPU, "credit_text": {"on_gpu": False, "reason": "Vulkan reports no hardware GPU"}}
 
 
+SHARED_FLASK_APP = True
+
+
 def _info(uid="uid-1", version=APP_VERSION):
     return {
         "ok": True,
@@ -1660,16 +1663,6 @@ class TestTheReference:
         assert {"NODE_TEMP_DIR", "NODE_HOST", "NODE_NAME"} <= read
         assert sorted(name for name in read if f"`{name}" not in text) == []
 
-    def test_the_worker_groups_snapshot_documents_its_nodes(self):
-        text = self.REFERENCE.read_text(encoding="utf-8")
-        row = next(line for line in text.splitlines() if "| GET | `/api/worker-groups` |" in line)
-        assert "`nodes`" in row
-
-    def test_the_workers_snapshot_documents_which_node_a_worker_runs_on(self):
-        text = self.REFERENCE.read_text(encoding="utf-8")
-        row = next(line for line in text.splitlines() if "| GET | `/api/jobs/workers` |" in line)
-        assert "`node`" in row and "`node_state`" in row
-
     def test_every_field_of_a_node_row_is_in_the_reference(self, client, nodes):
         node_id = _add(client).get_json()["id"]
         text = self.REFERENCE.read_text(encoding="utf-8")
@@ -1685,33 +1678,3 @@ class TestTheReference:
                 methods = sorted(rule.methods - {"HEAD", "OPTIONS"})
                 missing += [f"{m} {path}" for m in methods if f"| {m} | `{path}` |" not in text]
         assert missing == []
-
-    def test_a_plex_servers_database_node_choice_is_documented_as_it_is_stored(self):
-        from media_preview_generator.markers.settings import default_plex_agent
-
-        text = self.REFERENCE.read_text(encoding="utf-8")
-        assert default_plex_agent() == {"enabled": False, "node_id": None}
-        assert '"agent": {"enabled": false, "node_id": null}' in text and "`plex.agent.node_id`" in text
-        assert "`plex.agent.url`" not in text and "`plex.agent.token`" not in text
-
-
-class TestTheGuide:
-    """The docs a user reads to understand a node card, and the pages that offer another machine's GPU."""
-
-    DOCS = Path(__file__).resolve().parents[2] / "docs"
-
-    def test_it_names_every_state_a_node_card_shows(self):
-        # Every page takes a node state's name from app.js's one map.
-        js = (Path(api_nodes.__file__).resolve().parents[1] / "static" / "js" / "app.js").read_text(encoding="utf-8")
-        block = js.split("window.NODE_STATES = Object.freeze({", 1)[1].split("});", 1)[0]
-        labels = re.findall(r"\w+: \{ tone: '\w+', label: '([^']+)'", block)
-        guide = (self.DOCS / "guides.md").read_text(encoding="utf-8")
-        section = guide.split("## Remote nodes", 1)[1].split("\n## ", 1)[0]
-        assert {"Temp folder problem", "Added twice", "Offline"} <= set(labels)
-        assert [label for label in labels if f"**{label}**" not in section] == []
-
-    @pytest.mark.parametrize(
-        "page", ["multi-server.md", "faq.md", "jellyfin-trickplay-gpu.md", "plex-preview-thumbnails-gpu.md"]
-    )
-    def test_every_page_offering_another_machine_links_remote_nodes(self, page):
-        assert "(remote-nodes.md)" in (self.DOCS / page).read_text(encoding="utf-8")

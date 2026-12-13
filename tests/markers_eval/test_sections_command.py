@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import pytest
+
 from media_preview_generator.markers.probe import MediaProbe
 from tools.markers_eval import sections_command as sc
 from tools.markers_eval.plex import PlexMarker, credits_sections
 from tools.markers_eval.sections import SectionsTruth
+
+pytestmark = pytest.mark.tooling
 
 DUR = 6_000_000
 FILM = "/m/Film (2014)/Film.mkv"

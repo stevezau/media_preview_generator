@@ -7,6 +7,8 @@ import pytest
 from media_preview_generator.library_health.models import CheckProgress, Feature, ServerResult, TodoFile
 from media_preview_generator.library_health.runner import RereadRefusal
 
+SHARED_FLASK_APP = True
+
 
 def _server(server_id: str, name: str, type_: str) -> ServerResult:
     return ServerResult(

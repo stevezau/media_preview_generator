@@ -65,13 +65,22 @@ def every_file_logged(monkeypatch):
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
-    """Same app fixture as tests/test_routes.py (setup complete, fixed API token)."""
+def app(request):
+    """Same app fixture as tests/test_routes.py (setup complete, fixed API token).
+
+    A module that sets ``SHARED_FLASK_APP = "signed_in"`` gets the app built once for the module instead
+    (``tests/module_app.py``).
+    """
+    if getattr(request.module, "SHARED_FLASK_APP", False):
+        yield request.getfixturevalue("shared_flask_app")
+        return
     import json
 
     from media_preview_generator.web import settings_manager as sm_mod
     from media_preview_generator.web.app import create_app
 
+    tmp_path = request.getfixturevalue("tmp_path")
+    monkeypatch = request.getfixturevalue("monkeypatch")
     sm_mod.reset_settings_manager()
     (tmp_path / "settings.json").write_text(json.dumps({"setup_complete": True}))
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
