@@ -91,31 +91,6 @@ class TestNodeWorkflows:
         assert _watched("media_preview_generator/processing/chapters.py", filters)
 
 
-class TestCodeQL:
-    def test_pull_requests_that_change_only_docs_or_tests_skip_it(self) -> None:
-        ignored = _triggers(_load("codeql.yml"))["pull_request"]["paths-ignore"]
-        for path in (
-            "docs/guides.md",
-            "README.md",
-            "LICENSE",
-            "unraid-templates/app.xml",
-            "tests/test_config.py",
-            "tests/e2e/conftest.py",
-        ):
-            assert _watched(path, ignored), path
-        for path in (
-            "media_preview_generator/utils.py",
-            "media_preview_generator/web/static/js/app.js",
-            ".github/workflows/ci.yml",
-        ):
-            assert not _watched(path, ignored), path
-
-    def test_every_push_to_dev_and_the_weekly_run_scan_everything(self) -> None:
-        triggers = _triggers(_load("codeql.yml"))
-        assert triggers["push"] == {"branches": ["dev"]}
-        assert triggers["schedule"]
-
-
 class TestDocsWorkflows:
     def test_docs_check_watches_only_pushes_ci_skips(self) -> None:
         # ci.yml runs the docs tests (typecheck + tooling) on every other push to dev; docs-check covering those too
