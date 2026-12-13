@@ -1225,13 +1225,18 @@ class TestTheAgentBlock:
 
         # The app names these versions in "update the helper" messages, so each must be a build that exists: the
         # build that first shipped the feature, never newer than this one.
-        from media_preview_generator.markers.publishers.plex_db import NODE_FOR_PMS, REMOVE_OWN_AGENT_VERSION
+        from media_preview_generator.markers.publishers.plex_db import (
+            NODE_FOR_PMS,
+            PART_LENGTH_AGENT_VERSION,
+            REMOVE_OWN_AGENT_VERSION,
+        )
         from media_preview_generator.voice.guard import VOICE_AGENT_VERSION
 
         named = [
             LOUDNESS_AGENT_VERSION,
             LIBRARY_HEALTH_AGENT_VERSION,
             REMOVE_OWN_AGENT_VERSION,
+            PART_LENGTH_AGENT_VERSION,
             VOICE_AGENT_VERSION,
             *NODE_FOR_PMS.values(),
         ]

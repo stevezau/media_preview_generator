@@ -3720,6 +3720,39 @@ class TestPublishFanOut:
         assert plex.capability.call_count == 1
         assert len(reports) == 16 and all(r.ready for r in reports)
 
+    @staticmethod
+    def _ready_through_node(version):
+        report = CapabilityReport(Capability.READY, "ok", {"agent": {"version": version}})
+        plex = ready_publisher()
+        plex.capability.return_value = report
+        return plex
+
+    def test_a_node_older_than_the_part_length_build_gets_one_line_per_job_and_still_publishes(
+        self, store, media, loguru_caplog
+    ):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(store, reg)
+        cfg = reg.get_config("plex-1")
+        plex = self._ready_through_node("1.3.0")
+        reports = [pipeline.cached_capability(ctx, cfg, plex)]
+        ctx._capabilities.clear()  # the cache expires mid-job: the line is not said again
+        reports.append(pipeline.cached_capability(ctx, cfg, plex))
+        assert all(r.ready for r in reports)
+        lines = [r for r in loguru_caplog.records if "so markers stay inside the part" in r.getMessage()]
+        assert len(lines) == 1
+        assert lines[0].getMessage() == (
+            "Update the Plex database node to 1.3.1 so markers stay inside the part of a cut-short file that plays."
+        )
+        assert lines[0].levelname == "INFO"
+
+    @pytest.mark.parametrize("version", ["1.3.1", "1.4.0", ""])
+    def test_a_node_with_the_part_length_build_or_no_node_gets_no_line(self, store, media, loguru_caplog, version):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(store, reg)
+        plex = self._ready_through_node(version)
+        pipeline.cached_capability(ctx, reg.get_config("plex-1"), plex)
+        assert not [r for r in loguru_caplog.records if "so markers stay inside the part" in r.getMessage()]
+
     def test_publisher_gets_a_sibling_lookup_backed_by_the_store(self, store, media):
         # Without this lookup Plex can never see that the versions of an item agree, so nothing is shown on them.
         reg = _registry(media, ServerType.PLEX)
