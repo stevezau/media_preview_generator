@@ -8,13 +8,8 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
 
-
-@pytest.fixture
-def flask_app(shared_flask_app):  # noqa: F811
-    """conftest's ``client`` is built on this name: serve it the module's shared app."""
-    return shared_flask_app
+SHARED_FLASK_APP = True
 
 
 @pytest.fixture
@@ -113,273 +108,110 @@ class TestSonarrWebhook:
         assert proc.call_args.kwargs["source"] == "radarr"
 
 
-class TestJellyfinWebhook:
-    def test_itemadded_with_servers_id_match(self, client, auth_headers, monkeypatch):
-        _seed_servers(
-            [
-                {
-                    "id": "jelly-1",
-                    "type": "jellyfin",
-                    "name": "Jellyfin",
-                    "enabled": True,
-                    "url": "http://jellyfin:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-                }
-            ]
-        )
+def _server(server_id, vendor, name, host, remote_path, **extra):
+    """A media_servers entry with one library rooted at ``remote_path``."""
+    return {
+        "id": server_id,
+        "type": vendor,
+        "name": name,
+        "enabled": True,
+        "url": f"http://{host}:8096",
+        "auth": {"method": "api_key", "api_key": "k"},
+        "libraries": [{"id": "1", "name": "Library", "remote_paths": [remote_path], "enabled": True}],
+        **extra,
+    }
 
-        # Stub Jellyfin's path resolution.
-        from media_preview_generator.servers.jellyfin import JellyfinServer
 
-        monkeypatch.setattr(
-            JellyfinServer,
-            "resolve_item_to_remote_path",
-            lambda self, item_id: "/data/tv/Show/S01E01.mkv",
-        )
-
-        with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
-            return_value="job-fake-12345678",
-        ) as proc:
-            response = client.post(
-                "/api/webhooks/incoming",
-                headers={**auth_headers, "Content-Type": "application/json"},
-                data=json.dumps(
-                    {
-                        "NotificationType": "ItemAdded",
-                        "ItemId": "jf-42",
-                        "ItemType": "Episode",
-                        "ServerId": "jelly-1",
-                    }
-                ),
+_ITEM_ID_WEBHOOKS = {
+    "jellyfin-server-id-match": {
+        "servers": [_server("jelly-1", "jellyfin", "Jellyfin", "jellyfin", "/data/tv")],
+        "class": "media_preview_generator.servers.jellyfin.JellyfinServer",
+        "resolved": "/data/tv/Show/S01E01.mkv",
+        "payload": {"NotificationType": "ItemAdded", "ItemId": "jf-42", "ItemType": "Episode", "ServerId": "jelly-1"},
+        "expect": {"kind": "jellyfin", "item_id_by_server": {"jelly-1": "jf-42"}},
+    },
+    # A webhook carries an item-id hint, and the hint is authoritative over the registry's library-prefix matcher,
+    # so a path outside every library root still creates a job (the dispatcher decides NO_OWNERS inside the job).
+    "jellyfin-path-outside-libraries": {
+        "servers": [_server("jelly-1", "jellyfin", "Jellyfin", "jellyfin", "/data/tv")],
+        "class": "media_preview_generator.servers.jellyfin.JellyfinServer",
+        "resolved": "/somewhere/else/foo.mkv",
+        "payload": {"NotificationType": "ItemAdded", "ItemId": "jf-99", "ItemType": "Movie", "ServerId": "jelly-1"},
+        "expect": {"status": "queued"},
+    },
+    "jellyfin-path-mapping": {
+        "servers": [
+            _server(
+                "jelly-1",
+                "jellyfin",
+                "Jellyfin",
+                "jellyfin",
+                "/jf/data/tv",
+                path_mappings=[{"remote_prefix": "/jf/data", "local_prefix": "/local/data"}],
             )
-
-        assert response.status_code == 202
-        body = response.get_json()
-        assert body["kind"] == "jellyfin"
-        proc.assert_called_once()
-        assert proc.call_args.kwargs["item_id_by_server"] == {"jelly-1": "jf-42"}
-
-    def test_path_outside_configured_libraries_still_dispatches_via_hint(self, client, auth_headers, monkeypatch):
-        """Vendor hint is authoritative even when the path's outside library roots.
-
-        Background: a Jellyfin webhook always arrives with an item-id hint
-        ({server_id: item_id}). We trust that hint over the registry's
-        library-prefix matcher — Jellyfin clearly believes the item lives on
-        that server, and the legacy ``_resolve_publishers`` already accepts
-        hints as authoritative (see processing/multi_server.py lines 201-207).
-
-        So a webhook with a hint always creates a Job; if the dispatcher
-        decides there are no real owners after hitting the server, that's
-        the Job's outcome — not something the pre-flight check rejects.
-        Skipping at the pre-flight stage would silently drop legitimate
-        webhooks for paths outside the registry's known roots.
-        """
-        _seed_servers(
-            [
-                {
-                    "id": "jelly-1",
-                    "type": "jellyfin",
-                    "name": "Jellyfin",
-                    "enabled": True,
-                    "url": "http://jellyfin:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-                }
-            ]
-        )
-
-        from media_preview_generator.servers.jellyfin import JellyfinServer
-
-        monkeypatch.setattr(
-            JellyfinServer,
-            "resolve_item_to_remote_path",
-            lambda self, item_id: "/somewhere/else/foo.mkv",
-        )
-
-        with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
-            return_value="job-fake-no-owners",
-        ) as proc:
-            response = client.post(
-                "/api/webhooks/incoming",
-                headers={**auth_headers, "Content-Type": "application/json"},
-                data=json.dumps(
-                    {
-                        "NotificationType": "ItemAdded",
-                        "ItemId": "jf-99",
-                        "ItemType": "Movie",
-                        "ServerId": "jelly-1",
-                    }
-                ),
+        ],
+        "class": "media_preview_generator.servers.jellyfin.JellyfinServer",
+        "resolved": "/jf/data/tv/Foo/S01E01.mkv",
+        "payload": {"NotificationType": "ItemAdded", "ItemId": "jf-1", "ItemType": "Episode", "ServerId": "jelly-1"},
+        "expect": {"canonical_path": "/local/data/tv/Foo/S01E01.mkv"},
+    },
+    "emby-library-new-path-mapping": {
+        "servers": [
+            _server(
+                "emby-1",
+                "emby",
+                "Emby",
+                "emby",
+                "/em/movies",
+                path_mappings=[{"remote_prefix": "/em", "local_prefix": "/data"}],
             )
+        ],
+        "class": "media_preview_generator.servers.emby.EmbyServer",
+        "resolved": "/em/movies/Foo.mkv",
+        "payload": {"Event": "library.new", "Item": {"Id": "em-42"}, "Server": {"Id": "emby-1"}},
+        "expect": {"kind": "emby", "canonical_path": "/data/movies/Foo.mkv"},
+    },
+    # Two Emby servers: the payload's Server.Id picks the right one, and the hint carries only its local id.
+    "emby-two-servers-route-by-server-id": {
+        "servers": [
+            _server("uuid-emby-A", "emby", "Emby A", "a", "/data/movies", server_identity="emby-id-A"),
+            _server("uuid-emby-B", "emby", "Emby B", "b", "/data/movies", server_identity="emby-id-B"),
+        ],
+        "class": "media_preview_generator.servers.emby.EmbyServer",
+        "resolved": "/data/movies/Foo.mkv",
+        "payload": {"Event": "library.new", "Item": {"Id": "em-42"}, "Server": {"Id": "emby-id-B"}},
+        "expect": {"item_id_by_server": {"uuid-emby-B": "em-42"}},
+    },
+}
 
-        assert response.status_code == 202
-        body = response.get_json()
-        assert body["status"] == "queued"
-        # Hint is authoritative — webhook does create a job; the dispatcher
-        # inside the job is responsible for the NO_OWNERS verdict if the
-        # path turns out to be unpublishable on every owning server.
-        proc.assert_called_once()
 
-    def test_path_mapping_applied_to_jellyfin_payload(self, client, auth_headers, monkeypatch):
-        """The configured ``path_mappings`` translate Jellyfin remote path → local."""
-        _seed_servers(
-            [
-                {
-                    "id": "jelly-1",
-                    "type": "jellyfin",
-                    "name": "Jellyfin",
-                    "enabled": True,
-                    "url": "http://jellyfin:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [
-                        {
-                            "id": "1",
-                            "name": "TV",
-                            "remote_paths": ["/jf/data/tv"],
-                            "enabled": True,
-                        }
-                    ],
-                    "path_mappings": [{"remote_prefix": "/jf/data", "local_prefix": "/local/data"}],
-                }
-            ]
+@pytest.mark.parametrize("case", _ITEM_ID_WEBHOOKS.values(), ids=_ITEM_ID_WEBHOOKS.keys())
+def test_a_jellyfin_or_emby_item_id_webhook_dispatches_the_resolved_path(client, auth_headers, monkeypatch, case):
+    _seed_servers(case["servers"])
+    monkeypatch.setattr(f"{case['class']}.resolve_item_to_remote_path", lambda self, item_id: case["resolved"])
+
+    with patch(
+        "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
+        return_value="job-fake-12345678",
+    ) as proc:
+        response = client.post(
+            "/api/webhooks/incoming",
+            headers={**auth_headers, "Content-Type": "application/json"},
+            data=json.dumps(case["payload"]),
         )
 
-        from media_preview_generator.servers.jellyfin import JellyfinServer
-
-        monkeypatch.setattr(
-            JellyfinServer,
-            "resolve_item_to_remote_path",
-            lambda self, item_id: "/jf/data/tv/Foo/S01E01.mkv",
-        )
-
-        with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
-            return_value="job-fake-12345678",
-        ) as proc:
-            response = client.post(
-                "/api/webhooks/incoming",
-                headers={**auth_headers, "Content-Type": "application/json"},
-                data=json.dumps(
-                    {
-                        "NotificationType": "ItemAdded",
-                        "ItemId": "jf-1",
-                        "ItemType": "Episode",
-                        "ServerId": "jelly-1",
-                    }
-                ),
-            )
-
-        assert response.status_code == 202
-        proc.assert_called_once()
-        assert proc.call_args.kwargs["canonical_path"] == "/local/data/tv/Foo/S01E01.mkv"
-
-
-class TestEmbyWebhook:
-    def test_library_new_event(self, client, auth_headers, monkeypatch):
-        _seed_servers(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/em/movies"], "enabled": True}],
-                    "path_mappings": [{"remote_prefix": "/em", "local_prefix": "/data"}],
-                }
-            ]
-        )
-
-        from media_preview_generator.servers.emby import EmbyServer
-
-        monkeypatch.setattr(
-            EmbyServer,
-            "resolve_item_to_remote_path",
-            lambda self, item_id: "/em/movies/Foo.mkv",
-        )
-
-        with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
-            return_value="job-fake-12345678",
-        ) as proc:
-            response = client.post(
-                "/api/webhooks/incoming",
-                headers={**auth_headers, "Content-Type": "application/json"},
-                data=json.dumps(
-                    {
-                        "Event": "library.new",
-                        "Item": {"Id": "em-42"},
-                        "Server": {"Id": "emby-1"},
-                    }
-                ),
-            )
-
-        assert response.status_code == 202
-        body = response.get_json()
-        assert body["kind"] == "emby"
-        proc.assert_called_once()
-        # Path mapping translated /em/movies/Foo.mkv -> /data/movies/Foo.mkv.
-        assert proc.call_args.kwargs["canonical_path"] == "/data/movies/Foo.mkv"
-
-    def test_two_emby_servers_route_by_server_id(self, client, auth_headers, monkeypatch):
-        """Two Emby servers configured — payload's ``Server.Id`` picks the right one."""
-        _seed_servers(
-            [
-                {
-                    "id": "uuid-emby-A",
-                    "type": "emby",
-                    "name": "Emby A",
-                    "enabled": True,
-                    "url": "http://a:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "server_identity": "emby-id-A",
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
-                },
-                {
-                    "id": "uuid-emby-B",
-                    "type": "emby",
-                    "name": "Emby B",
-                    "enabled": True,
-                    "url": "http://b:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                    "server_identity": "emby-id-B",
-                    "libraries": [{"id": "1", "name": "Movies", "remote_paths": ["/data/movies"], "enabled": True}],
-                },
-            ]
-        )
-
-        from media_preview_generator.servers.emby import EmbyServer
-
-        monkeypatch.setattr(
-            EmbyServer,
-            "resolve_item_to_remote_path",
-            lambda self, item_id: "/data/movies/Foo.mkv",
-        )
-
-        with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
-            return_value="job-fake-12345678",
-        ) as proc:
-            response = client.post(
-                "/api/webhooks/incoming",
-                headers={**auth_headers, "Content-Type": "application/json"},
-                data=json.dumps(
-                    {
-                        "Event": "library.new",
-                        "Item": {"Id": "em-42"},
-                        "Server": {"Id": "emby-id-B"},
-                    }
-                ),
-            )
-
-        assert response.status_code == 202
-        proc.assert_called_once()
-        # Hint dict only carries the matched server's local id.
-        assert proc.call_args.kwargs["item_id_by_server"] == {"uuid-emby-B": "em-42"}
+    assert response.status_code == 202
+    proc.assert_called_once()
+    body = response.get_json()
+    expect = case["expect"]
+    if "kind" in expect:
+        assert body["kind"] == expect["kind"]
+    if "status" in expect:
+        assert body["status"] == expect["status"]
+    if "item_id_by_server" in expect:
+        assert proc.call_args.kwargs["item_id_by_server"] == expect["item_id_by_server"]
+    if "canonical_path" in expect:
+        assert proc.call_args.kwargs["canonical_path"] == expect["canonical_path"]
 
 
 _NO_DISPATCH_VENDORS = {
@@ -1348,11 +1180,16 @@ class TestDisabledServerWebhooks:
     tailing logs / API responses can tell *why* nothing happened.
     """
 
+    @pytest.mark.parametrize("per_server_url", [False, True], ids=["universal-url", "per-server-url"])
     @_DISABLED_CASES
-    def test_the_universal_url_ignores_a_disabled_server(
-        self, client, auth_headers, vendor, server_id, seed, payload_body, is_multipart
+    def test_a_disabled_server_gets_no_webhook_job(
+        self, client, auth_headers, vendor, server_id, seed, payload_body, is_multipart, per_server_url
     ):
+        """The per-server URL must honour the disable switch for every vendor: Plex, Emby and Jellyfin share the
+        ``webhook_per_server`` route, but a per-vendor special case could regress one alone. It answers 202, not 404:
+        the server exists, it is only paused, and the reason says so."""
         _seed_servers([seed])
+        url = f"/api/webhooks/server/{server_id}" if per_server_url else "/api/webhooks/incoming"
 
         with patch(
             "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
@@ -1360,14 +1197,14 @@ class TestDisabledServerWebhooks:
         ) as proc:
             if is_multipart:
                 response = client.post(
-                    "/api/webhooks/incoming",
+                    url,
                     headers=auth_headers,
                     data={"payload": json.dumps(payload_body)},
                     content_type="multipart/form-data",
                 )
             else:
                 response = client.post(
-                    "/api/webhooks/incoming",
+                    url,
                     headers={**auth_headers, "Content-Type": "application/json"},
                     data=json.dumps(payload_body),
                 )
@@ -1375,52 +1212,12 @@ class TestDisabledServerWebhooks:
         assert response.status_code == 202, response.get_data(as_text=True)
         body = response.get_json() or {}
         assert body.get("status") == "ignored", body
-        # The reason tells "no enabled server matches" (mis-config) apart from "playback event" (expected).
-        assert f"match {vendor}" in (body.get("reason") or ""), body
+        if per_server_url:
+            assert body.get("reason") == "server is disabled", body
+        else:
+            # The reason tells "no enabled server matches" (mis-config) apart from "playback event" (expected).
+            assert f"match {vendor}" in (body.get("reason") or ""), body
         assert proc.call_count == 0, f"A disabled {vendor} server must not receive a webhook job"
-
-    @_DISABLED_CASES
-    def test_per_server_url_rejects_disabled_server(
-        self, client, auth_headers, vendor, server_id, seed, payload_body, is_multipart
-    ):
-        """Per-server fallback URL must honour the disable switch
-        for every vendor — Plex / Emby / Jellyfin all share the same
-        ``webhook_per_server`` route, so the gating must hold uniformly.
-
-        Pre-fix this matrix had only the Emby cell. A future per-vendor
-        special-case in ``webhook_per_server`` could regress only Plex
-        or Jellyfin and the single-cell test wouldn't catch it — the
-        D34-shape regression the testing rules call out.
-
-        202 (not 404) — the server exists, it's just paused. 404 would
-        imply the user mistyped the URL; 202 with reason='server is
-        disabled' tells them exactly what to do.
-        """
-        _seed_servers([seed])
-
-        with patch(
-            "media_preview_generator.web.webhook_router.create_vendor_webhook_job",
-            return_value="job-should-not-be-created",
-        ) as proc:
-            if is_multipart:
-                response = client.post(
-                    f"/api/webhooks/server/{server_id}",
-                    headers=auth_headers,
-                    data={"payload": json.dumps(payload_body)},
-                    content_type="multipart/form-data",
-                )
-            else:
-                response = client.post(
-                    f"/api/webhooks/server/{server_id}",
-                    headers={**auth_headers, "Content-Type": "application/json"},
-                    data=json.dumps(payload_body),
-                )
-
-        assert response.status_code == 202, response.get_data(as_text=True)
-        body = response.get_json() or {}
-        assert body.get("status") == "ignored", body
-        assert body.get("reason") == "server is disabled", body
-        assert proc.call_count == 0, f"Per-server URL must not bypass the disable switch for {vendor}"
 
 
 class TestMasterSwitchGatesRouter:

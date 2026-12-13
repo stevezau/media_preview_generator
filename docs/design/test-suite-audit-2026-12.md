@@ -21,9 +21,9 @@ audit's; "Left for later" lists what the PR deliberately did not do.
 - Unit shard ~5 min, tracks test count: ~23k to ~27.5k tests (+20%) for ~+15% time. Not on the critical path.
 - The slow runs people notice: 12% of runs take ~11 min, caused by queue waits (median 188 s vs 5 s) on busy PR days.
   Each push starts 7 test jobs plus docker, CodeQL, docs-check.
-- docs-check ran the same Jekyll build a unit shard already ran (now only the `tooling` job builds it on a PR).
+- docs-check ran the same Jekyll build a unit shard already ran (now only the `typecheck + tooling` job builds it on a PR).
 - Setup ~45-50 s per unit job, ~40 s per e2e job; caches all hit. 12-02 commit 8c982ff9 added ~10 s apt to e2e.
-- Shards balance by count; time gap ~54-71 s but which shard is slowest is random (noise).
+- Shards balanced by count before this PR; time gap ~54-71 s but which shard is slowest is random (noise).
 
 ## Speed fixes, ranked (as found; see "Done" and "Left for later" at the end)
 
@@ -68,7 +68,7 @@ Estimated removable ~18k of 317k lines (~6%), plus ~8k lines of tooling tests to
 
 ## Done in the cleanup PR
 
-- `tooling` marker: repo-tooling tests leave the unit shards and run in a CI `tooling` job on every PR.
+- `tooling` marker: repo-tooling tests leave the unit shards and run in the CI `typecheck + tooling` job on every PR (no extra runner).
 - conftest: autouse fixtures merged, darwin-only fixtures only on darwin, network guard at import, Vulkan patch per session,
   dead helpers removed, VCR scrubbers moved to tests/helpers/vcr_scrub.py (tested in tests/test_vcr_scrub.py).
 - Coverage reading 0% locally: `omit = ["*/tests/*"]` matched every file when the checkout folder is named `tests`.
@@ -79,10 +79,15 @@ Estimated removable ~18k of 317k lines (~6%), plus ~8k lines of tooling tests to
   longer spawns a real seek-index subprocess per publish.
 - Decision matrix and reference checks in markers/test_decide.py cut to one cell per behaviour group and one seed.
 
+- Round 2: every e2e test shares one backend per module (`/api/__test/reset` takes a settings body and resets the job
+  manager, scheduler callback, webhook debounce, notifications); 48 test files share one Flask app per module
+  (`SHARED_FLASK_APP = True`, tests/module_app.py); e2e shards split by stored durations with pytest-split
+  (`.test_durations_e2e`; unit splits by count); the dispatcher's progress throttle is `PROGRESS_EMIT_INTERVAL_S`;
+  server, webhook router, DV5 and journey tests consolidated; integration connection tests run per vendor from one file.
+- Local after round 2: unit 1m53s (was 2m53s), e2e 3m38s at `-n 8` (was 4m53s).
+
 ## Left for later
 
-- Sharing one app per module more widely needs a reset helper the conftest autouse fixtures agree with; tests/module_app.py
-  is the start.
-- Integration vendor files (emby/jellyfin/plex, multi/three server) could be parametrized, but need a live stack to prove.
-- The dispatcher's 3 s progress throttle (`emit_progress(min_interval=3.0)`) holds two tests at ~3 s each.
-- `/api/__test/reset` taking a settings body would let the remaining SocketIO e2e tests share a backend.
+- Integration emby_visible/plex_visible and the multi/three-server files still repeat each other; proving a merge needs
+  the real-vendor job.
+- Runner queueing on busy PR days is unchanged: each push still starts the unit and e2e shards.

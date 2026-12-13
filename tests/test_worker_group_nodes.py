@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.job_kinds import ItemOutcome, KindHandlers
+from media_preview_generator.jobs import dispatcher as dispatcher_module
 from media_preview_generator.jobs import parking
 from media_preview_generator.jobs.dispatcher import JobDispatcher, JobTracker, reset_dispatcher
 from media_preview_generator.jobs.group_runtime import capacity_wait_message, refresh_worker_groups
@@ -548,7 +549,8 @@ class TestWaitingForAnAwayNode:
         }
         return tracker
 
-    def test_the_banner_names_the_offline_node_the_job_waits_for_then_runs_the_file_there(self, registry):
+    def test_the_banner_names_the_offline_node_the_job_waits_for_then_runs_the_file_there(self, registry, monkeypatch):
+        monkeypatch.setattr(dispatcher_module, "PROGRESS_EMIT_INTERVAL_S", 0.2)
         registry.put("storage")
         registry.put("nuc", state=STATE_OFFLINE, reason="node offline")
         groups = _two_node_groups()

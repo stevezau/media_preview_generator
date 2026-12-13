@@ -53,13 +53,14 @@ def _make_app(config_dir, settings: dict, extra_env: dict | None = None):
     return flask_app
 
 
-@pytest.fixture
-def app(tmp_path, monkeypatch):
-    from media_preview_generator.web import settings_manager as sm_mod
+SHARED_FLASK_APP = True
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": API_TOKEN}
+MODULE_APP_SETTINGS = {"setup_complete": True, "webhook_secret": WEBHOOK_SECRET}
 
-    monkeypatch.setenv("WEB_AUTH_TOKEN", API_TOKEN)
-    yield _make_app(tmp_path, {"setup_complete": True, "webhook_secret": WEBHOOK_SECRET})
-    sm_mod.reset_settings_manager()
+
+@pytest.fixture
+def app(shared_flask_app):
+    return shared_flask_app
 
 
 @pytest.fixture

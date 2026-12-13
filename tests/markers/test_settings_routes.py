@@ -4,6 +4,8 @@ import pytest
 
 from media_preview_generator.markers.settings import SECRET_MASK
 
+SHARED_FLASK_APP = "signed_in"
+
 
 def test_settings_get_masks_theintrodb_key(client):
     from media_preview_generator.web.settings_manager import get_settings_manager

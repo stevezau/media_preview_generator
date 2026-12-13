@@ -416,14 +416,8 @@ def browser_context_args(browser_context_args):
 # they care about — the whole point is to drive the real backend.
 
 
-def _seed_settings_complete(
-    config_dir: str, settings_overrides: dict | None = None, filename: str = "settings.json"
-) -> None:
-    """Pre-write a settings.json that marks setup complete.
-    Saves the subprocess from having to walk the wizard before each test.
-    """
-    from pathlib import Path
-
+def _complete_settings(settings_overrides: dict | None = None) -> dict:
+    """Settings that mark setup complete, so the dashboard loads without a wizard walk."""
     settings = {
         "setup_complete": True,
         "cpu_threads": 0,
@@ -445,8 +439,13 @@ def _seed_settings_complete(
     }
     if settings_overrides:
         settings.update(settings_overrides)
+    return settings
+
+
+def _seed_settings_complete(config_dir: str, settings_overrides: dict | None = None) -> None:
+    """Pre-write a settings.json that marks setup complete before the subprocess boots."""
     Path(config_dir).mkdir(parents=True, exist_ok=True)
-    (Path(config_dir) / filename).write_text(json.dumps(settings))
+    (Path(config_dir) / "settings.json").write_text(json.dumps(_complete_settings(settings_overrides)))
 
 
 def _build_fake_ffmpeg_path(tmp_dir: str) -> str:
@@ -456,8 +455,6 @@ def _build_fake_ffmpeg_path(tmp_dir: str) -> str:
     FFmpeg progress parser doesn't choke. Tests that hit code paths
     actually invoking FFmpeg should override the script per-test.
     """
-    from pathlib import Path
-
     bin_dir = Path(tmp_dir) / "fake_bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     for name in ("ffmpeg", "ffprobe"):
@@ -467,60 +464,19 @@ def _build_fake_ffmpeg_path(tmp_dir: str) -> str:
     return str(bin_dir)
 
 
-@pytest.fixture
-def backend_real_app(tmp_path_factory, request) -> Generator[tuple[str, str], None, None]:
-    """Function-scoped Flask subprocess with NO ``page.route()`` defaults.
-
-    Yields ``(app_url, config_dir)``. The subprocess runs against a
-    pre-seeded settings.json so the dashboard loads in setup-complete
-    mode without any wizard walk. PATH is rewritten to point at a fake
-    FFmpeg/ffprobe shim — the real subprocess.run calls succeed
-    instantly without doing any video work.
-
-    Function-scoped because these tests exercise REAL backend wiring
-    (scheduler, JobManager, webhook debounce timers). The reset
-    endpoint used by the wizard fixture doesn't fully restore these
-    (in-flight Timer threads, APScheduler state, etc.), so sharing
-    subprocesses introduced flaky failures. Boot cost is ~3s; for
-    the ~30 backend-real tests that's ~90s total — acceptable.
-
-    Tests can pass ``request.param`` as a dict of settings overrides
-    via parametrize; default seeds an empty media_servers list. A
-    reserved ``_extra_env`` key (popped before seeding) is merged into
-    the subprocess environment — used by tests that need to spoof env
-    vars the app reads at boot (e.g. ``DOCKER_IMAGE_NAME``).
-    """
-    config_dir = tmp_path_factory.mktemp("backend_real_config")
-    raw_overrides = dict(getattr(request, "param", None) or {})
-    extra_env_overrides = raw_overrides.pop("_extra_env", {}) or {}
-    _seed_settings_complete(str(config_dir), raw_overrides)
-
-    fake_bin = _build_fake_ffmpeg_path(str(config_dir))
-    extra_env = {
-        "PATH": fake_bin + os.pathsep + os.environ.get("PATH", ""),
-        "CORS_ORIGINS": "*",
-        **extra_env_overrides,
-    }
-    port = get_free_port()
-    proc = _start_app(str(config_dir), port, extra_env=extra_env)
-    try:
-        yield (f"http://localhost:{port}", str(config_dir))
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-
-
 @pytest.fixture(scope="module")
-def _shared_backend_process(tmp_path_factory) -> Generator[tuple[str, str], None, None]:
-    """One Flask subprocess per test module, seeded like ``backend_real_app`` (no env overrides)."""
+def _shared_backend_process(tmp_path_factory, request) -> Generator[tuple[str, str], None, None]:
+    """One Flask subprocess per test module, seeded as a setup-complete app with a fake FFmpeg on PATH.
+
+    A module that needs boot-time environment variables (read once at start) sets ``SHARED_BACKEND_ENV`` to a dict of
+    them, which is still one boot per module.
+    """
     config_dir = tmp_path_factory.mktemp("backend_real_shared_config")
     _seed_settings_complete(str(config_dir))
     extra_env = {
         "PATH": _build_fake_ffmpeg_path(str(config_dir)) + os.pathsep + os.environ.get("PATH", ""),
         "CORS_ORIGINS": "*",
+        **getattr(request.module, "SHARED_BACKEND_ENV", {}),
     }
     port = get_free_port()
     proc = _start_app(str(config_dir), port, extra_env=extra_env)
@@ -534,31 +490,28 @@ def _shared_backend_process(tmp_path_factory) -> Generator[tuple[str, str], None
             proc.kill()
 
 
+def reset_shared_backend(url: str, settings_overrides: dict | None = None) -> None:
+    """Reset the module's shared backend to a clean state holding the seeded settings, in one call."""
+    reset = urllib.request.Request(
+        f"{url}/api/__test/reset",
+        data=json.dumps({"settings": _complete_settings(settings_overrides)}).encode(),
+        method="POST",
+        headers={"X-Auth-Token": "e2e-test-token", "Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(reset, timeout=30) as resp:  # noqa: S310 (test-only localhost)
+        errors = json.load(resp).get("errors")
+    assert not errors, f"backend reset reported errors: {errors}"
+
+
 @pytest.fixture
 def shared_backend_app(_shared_backend_process, request) -> tuple[str, str]:
-    """``backend_real_app`` without the per-test boot: the module's subprocess, reset and re-seeded for each test.
+    """The module's subprocess, reset and re-seeded for each test.
 
-    Yields ``(app_url, config_dir)``. ``request.param`` (indirect parametrize) is a dict of settings overrides, as for
-    ``backend_real_app``. The reset endpoint restarts the scheduler and the job manager and clears the on-disk state,
-    which is all the tests that use this fixture touch. A test that needs boot-time environment variables, webhook
-    debounce timers or a file the reset keeps (``auth.json``) uses ``backend_real_app`` instead.
+    Yields ``(app_url, config_dir)``. ``request.param`` (indirect parametrize) is a dict of settings overrides. The reset endpoint restarts the scheduler and the job manager (wired to SocketIO), drops the
+    webhook debounce state and the on-disk state, and writes the settings in the same call.
     """
     url, config_dir = _shared_backend_process
-    overrides = dict(getattr(request, "param", None) or {})
-    headers = {"X-Auth-Token": "e2e-test-token"}
-    reset = urllib.request.Request(f"{url}/api/__test/reset", method="POST", headers=headers)
-    urllib.request.urlopen(reset, timeout=30).close()  # noqa: S310 (test-only localhost)
-    # The reset leaves the app holding default settings, and the app only reads settings.json at start. The
-    # "restore a backup" endpoint is the app's own way to swap in a file and make everything re-read it, so the seed
-    # goes in as the settings backup and is restored.
-    _seed_settings_complete(config_dir, overrides, filename="settings.json.bak")
-    restore = urllib.request.Request(
-        f"{url}/api/settings/backups/restore",
-        data=json.dumps({"file": "settings.json"}).encode(),
-        method="POST",
-        headers={**headers, "Content-Type": "application/json"},
-    )
-    urllib.request.urlopen(restore, timeout=30).close()  # noqa: S310 (test-only localhost)
+    reset_shared_backend(url, dict(getattr(request, "param", None) or {}))
     return (url, config_dir)
 
 
@@ -571,22 +524,4 @@ def _shared_backend_cookie(_shared_backend_process) -> dict:
 def shared_backend_page(page: Page, context: BrowserContext, shared_backend_app, _shared_backend_cookie) -> Page:
     """Authenticated page for ``shared_backend_app``, no API mocks installed."""
     context.add_cookies([_shared_backend_cookie])
-    return page
-
-
-@pytest.fixture
-def backend_real_session_cookie(backend_real_app: tuple[str, str]) -> dict:
-    """Captured Flask session cookie for the backend-real app subprocess."""
-    return _capture_session_cookie(backend_real_app[0])
-
-
-@pytest.fixture
-def backend_real_page(
-    page: Page,
-    context: BrowserContext,
-    backend_real_app: tuple[str, str],
-    backend_real_session_cookie: dict,
-) -> Page:
-    """Authenticated page for the backend-real app, no API mocks installed."""
-    context.add_cookies([backend_real_session_cookie])
     return page

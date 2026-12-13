@@ -15,11 +15,9 @@ import pytest
 
 from media_preview_generator.jobs.dispatcher import get_dispatcher, reset_dispatcher
 from media_preview_generator.jobs.worker import WorkerPool
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import (
     SettingsManager,
     get_settings_manager,
-    reset_settings_manager,
 )
 
 TOKEN = "test-token-12345678"
@@ -27,26 +25,20 @@ GPU_DEVICE = "cuda:0"
 GPU_INFO = {"name": "Fake GPU", "workers": 1, "ffmpeg_threads": 2}
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_settings_manager()
-    reset_dispatcher()
-    import media_preview_generator.web.jobs as jobs_mod
+SHARED_FLASK_APP = True
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": TOKEN}
 
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
+
+@pytest.fixture(autouse=True)
+def _reset_dispatcher():
+    reset_dispatcher()
     yield
     reset_dispatcher()
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    monkeypatch.setenv("WEB_AUTH_TOKEN", TOKEN)
-    return create_app(config_dir=str(tmp_path))
+def app(shared_flask_app):
+    return shared_flask_app
 
 
 def _cpu_workers(pool: WorkerPool) -> list:

@@ -195,13 +195,32 @@ class TestDocsOnlyChangesAreTested:
 
     def test_ci_runs_every_tooling_test_on_every_pull_request(self) -> None:
         # The unit shards skip tooling tests (pyproject's -m), and docs-check.yml only watches docs paths, so the
-        # `tooling` job is what runs them for a pull request, and `test` (a required check) waits for it.
+        # `typecheck` job (mypy plus the tooling tests) is what runs them for a pull request, and `test` (a required
+        # check) waits for it, so a tooling failure still fails a required check.
         ci = _load("ci.yml")
         assert "paths" not in _triggers(ci)["pull_request"] and "paths-ignore" not in _triggers(ci)["pull_request"]
         assert "pull_request" not in _triggers(_load("docs-check.yml"))
-        steps = ci["jobs"]["tooling"]["steps"]
-        assert any("pytest -m tooling" in step.get("run", "") for step in steps)
-        assert "tooling" in ci["jobs"]["test"]["needs"]
+        assert "tooling" not in ci["jobs"]
+        steps = ci["jobs"]["typecheck"]["steps"]
+        tooling = [step for step in steps if "pytest -m tooling" in step.get("run", "")]
+        assert len(tooling) == 1
+        assert tooling[0]["env"]["MPG_REQUIRE_DOCS_BUILD"] == "1"
+        assert "typecheck" in ci["jobs"]["test"]["needs"]
+        assert "lint" not in ci["jobs"]["typecheck"].get("needs", [])
+
+    def test_ci_splits_unit_and_e2e_by_stored_durations(self) -> None:
+        # A stale or missing durations file only costs balance (unknown tests get the average, no file splits by
+        # count), but a --splits/--group that disagrees with the matrix would silently skip tests.
+        jobs = _load("ci.yml")["jobs"]
+        for name, count, durations in (("unit", 3, None), ("e2e", 4, ".test_durations_e2e")):
+            shards = jobs[name]["strategy"]["matrix"]["shard"]
+            assert shards == list(range(1, count + 1))
+            run = next(s["run"] for s in jobs[name]["steps"] if s.get("run", "").lstrip().startswith("pytest"))
+            run = " ".join(run.split())
+            assert f"--splits {count} --group ${{{{ matrix.shard }}}}" in run
+            assert "--shard-id" not in run
+            if durations:
+                assert f"--durations-path={durations}" in run
 
     @pytest.mark.timeout(180)
     def test_docs_check_selects_every_docs_test(self) -> None:

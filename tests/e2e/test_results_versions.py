@@ -272,7 +272,7 @@ _SERVER = {
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(
-    "backend_real_app",
+    "shared_backend_app",
     [
         {
             "media_servers": [_SERVER],
@@ -284,9 +284,9 @@ _SERVER = {
     ],
     indirect=True,
 )
-def test_real_backend_redo_starts_a_job_and_card_goes_away(backend_real_page: Page, backend_real_app) -> None:
-    app_url, _ = backend_real_app
-    page = backend_real_page
+def test_real_backend_redo_starts_a_job_and_card_goes_away(shared_backend_page: Page, shared_backend_app) -> None:
+    app_url, _ = shared_backend_app
+    page = shared_backend_page
     entry = page.locator('.notification-entry[data-notification-id="results_versions"]')
 
     page.goto(f"{app_url}/")

@@ -13,7 +13,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from media_preview_generator.web.settings_manager import reset_settings_manager
-from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -71,6 +70,7 @@ def _reset_singletons():
 _BASE_SETTINGS = {"setup_complete": True, "webhook_enabled": True}
 
 
+SHARED_FLASK_APP = True
 MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": "test-token-12345678", "WEB_PORT": "8099"}
 MODULE_APP_SETTINGS = _BASE_SETTINGS
 MODULE_APP_AUTH_TOKEN = "test-token-12345678"
@@ -78,7 +78,7 @@ MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
 
 
 @pytest.fixture()
-def app(shared_flask_app):  # noqa: F811
+def app(shared_flask_app):
     """The module's app with its settings as the module started them."""
     # The job manager starts its own timers on first use; make it now so a test that patches ``Timer`` sees only its own.
     from media_preview_generator.web.jobs import get_job_manager

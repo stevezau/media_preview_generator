@@ -73,16 +73,11 @@ test = [
     "pytest-xdist>=3.0.0",
     "pytest-timeout>=2.3.0",
     "pytest-playwright>=0.4.0",
-    # Shard the e2e suite across multiple GH Actions jobs. Each
-    # shard runs an independent ubuntu-latest runner = fresh
-    # Chromium, fresh memory budget, so no cross-test state
-    # accumulation can trigger the known Playwright-on-small-CI
-    # Chromium crash pattern (playwright#34075). 4-shard split
-    # gives ~100-107 tests/shard (411 ÷ 4, measured 103/107/100/101);
-    # the suite has outgrown the empirical ~30-test threshold the
-    # split was sized for, so the fresh runner per shard — not the
-    # shard size — is what bounds memory accumulation now.
-    "pytest-shard>=0.1.2",
+    # Splits the unit and e2e suites across GH Actions jobs by stored test durations
+    # (.test_durations, .test_durations_e2e). Each e2e shard also gets a fresh runner =
+    # fresh Chromium, so no cross-test state accumulates toward the known
+    # Playwright-on-small-CI Chromium crash pattern (playwright#34075).
+    "pytest-split>=0.10.0",
     "playwright>=1.40.0",
     # vcrpy + pytest-recording for vendor-API contract cassettes.
     # Records real HTTP request/response shapes against live Plex / Emby /
@@ -152,7 +147,7 @@ markers = [
     "slow: marks tests as slow running",
     "ci: marks tests that work in CI environments",
     "e2e: marks tests as end-to-end browser tests",
-    "tooling: repo tooling and docs checks (CI workflows, .claude hooks, docs site, dev scripts); not run in the unit shards, run by the CI tooling job with -m tooling",
+    "tooling: repo tooling and docs checks (CI workflows, .claude hooks, docs site, dev scripts); not run in the unit shards, run by the CI `typecheck + tooling` job with -m tooling",
     "real_job_async: opt out of the autouse _start_job_async no-op in conftest",
     "journey: cross-module integration journey tests (light unit-of-the-seam style)",
     "vcr: vendor-API contract tests that replay recorded HTTP cassettes (no live server needed)",

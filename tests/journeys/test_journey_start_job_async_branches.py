@@ -28,7 +28,7 @@ D34 dispatcher → ``process_canonical_path`` regression for months.
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -49,6 +49,27 @@ def _retry_children_of(all_jobs, parent_id: str) -> list:
         for j in all_jobs
         if (j.config or {}).get("is_retry") is True and (j.config or {}).get("parent_job_id") == parent_id
     ]
+
+
+@contextmanager
+def _chain_env(app, fake_run_processing, *, scan=True, backoff=True):
+    """App context with ``run_processing`` replaced by ``fake_run_processing``.
+
+    ``scan`` stubs the Plex partial scan (it would hit the network); ``backoff`` shrinks the retry backoff to 1 s
+    entries so a retry's countdown ends at once.
+    """
+    with ExitStack() as stack:
+        stack.enter_context(app.app_context())
+        stack.enter_context(
+            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing)
+        )
+        if scan:
+            stack.enter_context(patch("media_preview_generator.plex_client.trigger_plex_partial_scan", return_value=[]))
+        if backoff:
+            stack.enter_context(
+                patch("media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE", [1, 1, 1, 1, 1])
+            )
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -188,13 +209,7 @@ class TestStartJobAsyncHappyPath:
             captured["kwargs"] = dict(kwargs)
             return {"outcome": {"generated": 0}}
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(job.id, config_overrides=None)
 
@@ -268,13 +283,7 @@ class TestStartJobAsyncHappyPath:
                 status_snapshots.append(jm._jobs[jid].status.value)
             return {"outcome": {"generated": 0}}
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(job.id, config_overrides=None)
 
@@ -458,24 +467,7 @@ class TestStartJobAsyncRetryBranch:
         # waiting for the retry job's countdown timer to elapse. The
         # production code clamps webhook_retry_delay to >= 10s and uses
         # BACKOFF_SCHEDULE for the actual wait.
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            # Suppress the partial-scan call (would hit the network).
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ),
-            # Replace the slow backoff schedule with 1s entries so the
-            # retry's countdown loop completes near-instantly.
-            patch(
-                "media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE",
-                [1, 1, 1, 1, 1],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing):
             job = get_job_manager().create_job(
                 library_name="The Show",
                 config={"source": "sonarr"},
@@ -550,11 +542,7 @@ class TestStartJobAsyncRetryBranch:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-            patch("media_preview_generator.plex_client.trigger_plex_partial_scan", return_value=[]),
-        ):
+        with _chain_env(app, fake_run_processing, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="The Show", config={"source": "sonarr"})
             twin = jm.create_job(
@@ -605,14 +593,11 @@ class TestStartJobAsyncRetryBranch:
             }
 
         with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
+            _chain_env(app, fake_run_processing),
             patch(
                 "media_preview_generator.processing.multi_server.process_canonical_path",
                 side_effect=[not_found, published],
             ),
-            patch("media_preview_generator.plex_client.trigger_plex_partial_scan", return_value=[]),
-            patch("media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE", [1, 1, 1, 1, 1]),
         ):
             job = get_job_manager().create_job(library_name="The Show", config={"source": "sonarr"})
             _start_job_async(
@@ -736,21 +721,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ),
-            patch(
-                "media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE",
-                [1, 1, 1, 1, 1],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing):
             job = get_job_manager().create_job(
                 library_name="The Show",
                 config={"source": "sonarr"},
@@ -816,12 +787,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-            patch("media_preview_generator.plex_client.trigger_plex_partial_scan", return_value=[]),
-            patch("media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE", [1, 1, 1, 1, 1]),
-        ):
+        with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
             job = jm.create_job(library_name="Signs Of A Psychopath S11E11", config={"source": "sonarr"})
             with patch.object(jm, "upsert_retry_chain_job", wraps=jm.upsert_retry_chain_job) as chain:
@@ -927,21 +893,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ),
-            patch(
-                "media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE",
-                [1, 1, 1, 1, 1],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
             job = jm.create_job(library_name="The Show", config={"source": "sonarr"})
             _start_job_async(
@@ -1092,21 +1044,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ),
-            patch(
-                "media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE",
-                [1, 1, 1, 1, 1],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
             # Simulate the shape of a Plex media.added webhook: the
             # webhook-creation path sets the TOP-LEVEL server_id to
@@ -1225,21 +1163,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ),
-            patch(
-                "media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE",
-                [1, 1, 1, 1, 1],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
             # Parent carries an EXPLICIT config.server_id pin — e.g. a
             # manual reprocess scoped to EmbyTest. The retry MUST keep
@@ -1305,12 +1229,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-            patch("media_preview_generator.plex_client.trigger_plex_partial_scan", return_value=[]),
-            patch("media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE", [1, 1, 1, 1, 1]),
-        ):
+        with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
             job = jm.create_job(library_name="Picks", config={"source": "manual", "libraries": pairs})
             _start_job_async(
@@ -1392,21 +1311,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ),
-            patch(
-                "media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE",
-                [1, 1, 1, 1, 1],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing):
             # Mimic a scheduled-scan-style job: webhook_paths but NO
             # webhook_retry_count / webhook_retry_delay in config or
             # overrides. The global setting default (3) must drive
@@ -1458,17 +1363,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, backoff=False):
             job = get_job_manager().create_job(
                 library_name="The Show",
                 config={"source": "sonarr"},
@@ -1565,13 +1460,7 @@ class TestStartJobAsyncRegeneratePropagation:
             captured["regenerate_thumbnails"] = bool(config.regenerate_thumbnails)
             return {"outcome": {"generated": 0}}
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(job.id, config_overrides={"force_generate": True})
 
@@ -1602,13 +1491,7 @@ class TestStartJobAsyncWebhookHintsPropagation:
             captured["hints"] = getattr(config, "webhook_item_id_hints", None)
             return {"outcome": {"generated": 0}}
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             job = get_job_manager().create_job(library_name="Show", config={})
             _start_job_async(
                 job.id,
@@ -1650,13 +1533,7 @@ class TestStartJobAsyncServerIdPin:
             captured["plex_url"] = config.plex_url
             return {"outcome": {"generated": 0}}
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(
                 job.id,
@@ -1687,13 +1564,7 @@ class TestStartJobAsyncServerIdPin:
             captured["plex_token"] = config.plex_token
             return {"outcome": {"generated": 0}}
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(
                 job.id,
@@ -1760,20 +1631,7 @@ class TestStartJobAsyncSimplifiedPayload:
                 },
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            # Shrink retry backoff so the spawned retry job's countdown
-            # doesn't pin the test for 30s; the assertion below only
-            # cares about the parent job's file_result row.
-            patch(
-                "media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE",
-                [1, 1, 1, 1, 1],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(
                 job.id,
@@ -1834,11 +1692,7 @@ class TestStartJobAsyncSimplifiedPayload:
                 },
             }
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-            patch("media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE", [1, 1, 1, 1, 1]),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV", config={"source": "sonarr"})
             _start_job_async(job.id, config_overrides={"webhook_paths": [path], "webhook_retry_count": 1})
@@ -1881,13 +1735,7 @@ class TestStartJobAsyncSimplifiedPayload:
                 },
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             _start_job_async(
                 job.id,
@@ -1935,13 +1783,7 @@ class TestStartJobAsyncSimplifiedPayload:
                 },
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             job = get_job_manager().create_job(library_name="Movies", config={})
             # Must not raise.
             _start_job_async(
@@ -2059,21 +1901,7 @@ class TestRetryReasonPersistedOnSpawn:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ),
-            patch(
-                "media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE",
-                [1, 1, 1, 1, 1],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing):
             jm = get_job_manager()
             job = jm.create_job(library_name="The Show", config={"source": "sonarr"})
             _start_job_async(
@@ -2147,21 +1975,7 @@ class TestRetryReasonPersistedOnSpawn:
                 "webhook_resolution": _all_resolved(1),
             }
 
-        with (
-            app.app_context(),
-            patch(
-                "media_preview_generator.jobs.orchestrator.run_processing",
-                side_effect=fake_run_processing,
-            ),
-            patch(
-                "media_preview_generator.plex_client.trigger_plex_partial_scan",
-                return_value=[],
-            ),
-            patch(
-                "media_preview_generator.processing.retry_queue.BACKOFF_SCHEDULE",
-                [1, 1, 1, 1, 1],
-            ),
-        ):
+        with _chain_env(app, fake_run_processing):
             job = get_job_manager().create_job(library_name="The Show", config={"source": "sonarr"})
             _start_job_async(
                 job.id,
@@ -2265,10 +2079,7 @@ class TestFilesNotFoundBesideSuccesses:
             )
             return {"outcome": {"skipped_bif_exists": 115831, "skipped_file_not_found": 6, "failed": 2}}
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})
             _start_job_async(job.id, config_overrides=None)
@@ -2292,10 +2103,7 @@ class TestFilesNotFoundBesideSuccesses:
         def fake_run_processing(config, selected_gpus, **kwargs):
             return {"outcome": {"skipped_file_not_found": 6}}
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})
             _start_job_async(job.id, config_overrides=None)
@@ -2552,10 +2360,7 @@ class TestRetryRunsOnlyTheUnresolvedFiles:
             jm.record_file_result(head_id, canonical["missing"], "generated", "", "[GPU 0]")
             return {"outcome": {"generated": 1}, "webhook_resolution": resolution(["missing"])}
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="2 files", config={"source": "sonarr"})
             with _chain_ends(jm) as ends:
@@ -2615,10 +2420,7 @@ class TestRetryRunsOnlyTheUnresolvedFiles:
             )
             return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})
             with _chain_ends(jm) as ends:
@@ -2671,10 +2473,7 @@ class TestExhaustedChainEnd:
                 outcome[result] = outcome.get(result, 0) + 1
             return {"outcome": outcome, "webhook_resolution": _all_resolved(len(rows))}
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name=f"{len(first_rows)} files", config={"source": "sonarr"})
             with _chain_ends(jm) as ends:
@@ -2788,8 +2587,7 @@ class TestRetryRowPastTheFileResultsCap:
             return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
 
         with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
+            _chain_env(app, fake_run_processing, scan=False, backoff=False),
             patch.object(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2),
         ):
             jm = get_job_manager()
@@ -2847,8 +2645,7 @@ class TestRetryRowPastTheFileResultsCap:
             return {"outcome": {"skipped_bif_exists": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
 
         with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
+            _chain_env(app, fake_run_processing, scan=False, backoff=False),
             patch.object(JobManager, "_FILE_RESULTS_PER_OUTCOME_CAP", 2),
         ):
             jm = get_job_manager()
@@ -2868,10 +2665,7 @@ class TestJobStartedLoggedOnce:
             kwargs["on_dispatch_start"]()
             return {"outcome": {"generated": 1}}
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             jm = get_job_manager()
             job = jm.create_job(library_name="Movies", config={})
             _start_job_async(job.id, config_overrides=None)
@@ -2902,10 +2696,7 @@ class TestJobCreationIsLoggedForTheAppNotTheJob:
         app_log: list[tuple[str, str]] = []
         sink = logger.add(lambda m: app_log.append((m.record["level"].name, m.record["message"])), level="INFO")
         try:
-            with (
-                app.app_context(),
-                patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-            ):
+            with _chain_env(app, fake_run_processing, scan=False, backoff=False):
                 jm = get_job_manager()
                 job = jm.create_job(library_name="TV Shows", server_name="Plex", config={})
                 _start_job_async(job.id, config_overrides=None)
@@ -2945,10 +2736,7 @@ class TestDefaultRetryCount:
             )
             return {"outcome": {"skipped_not_indexed": 1}, "webhook_resolution": _all_resolved(1, {late: late})}
 
-        with (
-            app.app_context(),
-            patch("media_preview_generator.jobs.orchestrator.run_processing", side_effect=fake_run_processing),
-        ):
+        with _chain_env(app, fake_run_processing, scan=False, backoff=False):
             get_settings_manager().delete("webhook_retry_count")
             jm = get_job_manager()
             job = jm.create_job(library_name="TV Shows", config={})

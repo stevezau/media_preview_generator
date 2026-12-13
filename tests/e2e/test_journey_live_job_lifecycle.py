@@ -42,7 +42,7 @@ class TestLiveJobLifecycle:
 
     def test_job_lifecycle_emits_progress_then_complete_via_real_socketio(
         self,
-        backend_real_app: tuple[str, str],
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """SocketIO events fire for the full job lifecycle.
 
@@ -57,7 +57,7 @@ class TestLiveJobLifecycle:
 
         from .conftest import _capture_session_cookie
 
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # Subscribe BEFORE POSTing the job so we don't miss early events.
         # The /jobs namespace's `connect` handler calls is_authenticated()

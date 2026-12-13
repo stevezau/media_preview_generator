@@ -14,13 +14,8 @@ from unittest.mock import patch
 import pytest
 
 from media_preview_generator.web.settings_manager import get_settings_manager
-from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
 
-
-@pytest.fixture
-def flask_app(shared_flask_app):  # noqa: F811
-    """conftest's ``client`` is built on this name: serve it the module's shared app."""
-    return shared_flask_app
+SHARED_FLASK_APP = True
 
 
 @pytest.fixture(autouse=True)

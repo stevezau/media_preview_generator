@@ -51,73 +51,18 @@ def _save_test_worker_group(resource="cpu", count=1):
     return group
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    """Reset web singletons between tests to avoid cross-contamination."""
-    reset_settings_manager()
-    # Also reset the jobs singleton
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    # Reset schedule singleton
-    import media_preview_generator.web.scheduler as sched_mod
-
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    # Clear GPU detection and library caches
-    from media_preview_generator.web.routes import clear_gpu_cache, clear_library_cache
-
-    clear_gpu_cache()
-    clear_library_cache()
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
-    clear_gpu_cache()
-    clear_library_cache()
+SHARED_FLASK_APP = True
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": "test-token-12345678", "WEB_PORT": "8099"}
+MODULE_APP_SETTINGS = {"setup_complete": True}
+MODULE_APP_AUTH_TOKEN = "test-token-12345678"
+# The api blueprint is exempt from CSRF; tests of the forms turn it on themselves.
+MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    """Create a Flask test app with a temporary config directory."""
-    config_dir = str(tmp_path / "config")
-    os.makedirs(config_dir, exist_ok=True)
-
-    # Write a known auth token so tests can authenticate
-    auth_file = os.path.join(config_dir, "auth.json")
-    with open(auth_file, "w") as f:
-        json.dump({"token": "test-token-12345678"}, f)
-
-    # auth.AUTH_FILE is computed once at module-import time from
-    # CONFIG_DIR. By the time this fixture runs the module is already
-    # imported, so the env var alone doesn't redirect writes — we have
-    # to patch the constants directly. Without
-    # this, save_auth_config tries to write to /config/auth.json and
-    # CI fails with PermissionError.
-    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", auth_file)
-    monkeypatch.setattr("media_preview_generator.web.auth.CONFIG_DIR", config_dir)
-
-    # Mark setup as complete so before_request doesn't redirect to /setup
-    settings_file = os.path.join(config_dir, "settings.json")
-    with open(settings_file, "w") as f:
-        json.dump({"setup_complete": True}, f)
-
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    flask_app = create_app(config_dir=config_dir)
-    flask_app.config["TESTING"] = True
-    # Disable CSRF for test convenience (routes already exempt the api blueprint)
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    yield flask_app
+def app(shared_flask_app):
+    """The module's Flask app with a known access token and setup complete."""
+    return shared_flask_app
 
 
 @pytest.fixture()

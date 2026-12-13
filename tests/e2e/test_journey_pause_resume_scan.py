@@ -157,7 +157,7 @@ class TestPauseResumeScan:
 
     def test_pause_resume_emits_socketio_state_change(
         self,
-        backend_real_app: tuple[str, str],
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Pause/resume must emit `processing_paused_changed` over SocketIO.
 
@@ -175,7 +175,7 @@ class TestPauseResumeScan:
 
         from .conftest import _capture_session_cookie
 
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # The /jobs namespace requires Flask-session auth on connect —
         # capture a session cookie via a real /login POST.

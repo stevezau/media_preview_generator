@@ -47,6 +47,9 @@ GPU = {"type": "NVIDIA", "device": "cuda:0", "name": "RTX", "status": "ok", "err
 GPU_ON_CPU_TEXT = {**GPU, "credit_text": {"on_gpu": False, "reason": "Vulkan reports no hardware GPU"}}
 
 
+SHARED_FLASK_APP = True
+
+
 def _info(uid="uid-1", version=APP_VERSION):
     return {
         "ok": True,

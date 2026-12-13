@@ -16,7 +16,6 @@ Strategy:
 
 from __future__ import annotations
 
-import os
 import re
 import struct
 from pathlib import Path
@@ -82,7 +81,7 @@ def _build_real_bif(bif_path: Path, frame_count: int = 5, interval_ms: int = 100
             f.write(_TINY_JPEG)
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def real_bif_setup(tmp_path_factory):
     """Seed a config_dir with a real BIF file under plex_config_folder.
 
@@ -98,38 +97,14 @@ def real_bif_setup(tmp_path_factory):
 
 
 @pytest.fixture
-def backend_real_app_with_bif(tmp_path_factory, real_bif_setup):
-    """Variant of backend_real_app that seeds settings to point at our BIF."""
-    import subprocess as sp
+def backend_real_app_with_bif(_shared_backend_process, real_bif_setup):
+    """The module's shared backend, reset and seeded so its Plex config folder holds our BIF."""
+    from .conftest import reset_shared_backend
 
     overrides, bif_path = real_bif_setup
-
-    # Build config_dir + seed settings.json.
-    config_dir = tmp_path_factory.mktemp("backend_real_with_bif")
-    from .conftest import (
-        _build_fake_ffmpeg_path,
-        _seed_settings_complete,
-        _start_app,
-        get_free_port,
-    )
-
-    _seed_settings_complete(str(config_dir), overrides)
-
-    fake_bin = _build_fake_ffmpeg_path(str(config_dir))
-    port = get_free_port()
-    proc = _start_app(
-        str(config_dir),
-        port,
-        extra_env={"PATH": fake_bin + os.pathsep + os.environ.get("PATH", "")},
-    )
-    try:
-        yield (f"http://localhost:{port}", str(config_dir), bif_path)
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except sp.TimeoutExpired:
-            proc.kill()
+    url, config_dir = _shared_backend_process
+    reset_shared_backend(url, overrides)
+    return (url, config_dir, bif_path)
 
 
 @pytest.mark.e2e

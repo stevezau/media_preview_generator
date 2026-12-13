@@ -1418,26 +1418,47 @@ class TestPlexPreviewsReadiness:
             raise_for_status=MagicMock(),
         )
 
-    def test_library_name_is_html_escaped_in_confirm_bodies(self, plex_wrapper, tmp_path):
-        """The frontend renders confirm.body with innerHTML, so a hostile library name must not pass through raw."""
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
-        evil = "<img src=x onerror=alert(1)>"
+    _NO_EXTRACTION = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
+    _FSEVENTS_ON = {
+        "FSEventLibraryUpdatesEnabled": True,
+        "FSEventLibraryPartialScanEnabled": True,
+        "ScheduledLibraryUpdatesEnabled": True,
+    }
 
+    def _readiness(self, plex_wrapper, *, prefs=None, extraction=None, connection=None):
+        """Run ``previews_readiness`` with the connection, the server prefs and the vendor-extraction probe stubbed.
+
+        ``extraction`` is the probe's answer; an exception is raised instead.
+        """
         with (
             patch.object(PlexServer, "test_connection") as tc,
             patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
             patch.object(PlexServer, "get_vendor_extraction_status") as vs,
         ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            prefs_get.return_value = self._prefs_response(FSEventLibraryUpdatesEnabled=True)
-            vs.return_value = {
+            tc.return_value = connection or ConnectionResult(ok=True, message="Connected")
+            prefs_get.return_value = self._prefs_response(**(prefs or {}))
+            if isinstance(extraction, Exception):
+                vs.side_effect = extraction
+            else:
+                vs.return_value = self._NO_EXTRACTION if extraction is None else extraction
+            return plex_wrapper.previews_readiness()
+
+    def test_library_name_is_html_escaped_in_confirm_bodies(self, plex_wrapper, tmp_path):
+        """The frontend renders confirm.body with innerHTML, so a hostile library name must not pass through raw."""
+        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        evil = "<img src=x onerror=alert(1)>"
+
+        payload = self._readiness(
+            plex_wrapper,
+            prefs={"FSEventLibraryUpdatesEnabled": True},
+            extraction={
                 "extracting_count": 1,
                 "stopped_count": 0,
                 "skipped_count": 0,
                 "total": 1,
                 "libraries": [{"key": "1", "name": evil, "state": "extracting"}],
-            }
-            payload = plex_wrapper.previews_readiness()
+            },
+        )
 
         vendor = next(s for s in payload["sections"] if s["id"] == "vendor_extraction")
         check = vendor["checks"][0]
@@ -1454,22 +1475,14 @@ class TestPlexPreviewsReadiness:
         # returns ok.
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(
+        payload = self._readiness(
+            plex_wrapper,
+            prefs=self._FSEVENTS_ON,
+            extraction={"extracting_count": 0, "stopped_count": 2, "skipped_count": 0, "total": 2},
+            connection=ConnectionResult(
                 ok=True, server_id="m", server_name="Plex", version="1.40.0.0", message="Connected"
-            )
-            prefs_get.return_value = self._prefs_response(
-                FSEventLibraryUpdatesEnabled=True,
-                FSEventLibraryPartialScanEnabled=True,
-                ScheduledLibraryUpdatesEnabled=True,
-            )
-            vs.return_value = {"extracting_count": 0, "stopped_count": 2, "skipped_count": 0, "total": 2}
-
-            payload = plex_wrapper.previews_readiness()
+            ),
+        )
 
         assert payload["vendor"] == "plex"
         section_ids = [s["id"] for s in payload["sections"]]
@@ -1536,16 +1549,7 @@ class TestPlexPreviewsReadiness:
         """Folder that doesn't exist → ok=False + a clear reason."""
         plex_wrapper._config.plex_config_folder = "/nonexistent/path/that/is/not/there"
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            prefs_get.return_value = self._prefs_response()
-            vs.return_value = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-
-            payload = plex_wrapper.previews_readiness()
+        payload = self._readiness(plex_wrapper)
 
         folder_section = next(s for s in payload["sections"] if s["id"] == "plex_config_folder")
         assert folder_section["ok"] is False
@@ -1562,21 +1566,8 @@ class TestPlexPreviewsReadiness:
         library_ids key (Plex prefs are server-wide, not per-library)."""
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            # FSEventLibraryUpdatesEnabled mis-set — should surface as a row with an enable action.
-            prefs_get.return_value = self._prefs_response(
-                FSEventLibraryUpdatesEnabled=False,
-                FSEventLibraryPartialScanEnabled=True,
-                ScheduledLibraryUpdatesEnabled=True,
-            )
-            vs.return_value = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-
-            payload = plex_wrapper.previews_readiness()
+        # FSEventLibraryUpdatesEnabled mis-set: should surface as a row with an enable action.
+        payload = self._readiness(plex_wrapper, prefs={**self._FSEVENTS_ON, "FSEventLibraryUpdatesEnabled": False})
 
         library_section = next(s for s in payload["sections"] if s["id"] == "library_settings")
         assert library_section["ok"] is False
@@ -1612,18 +1603,10 @@ class TestPlexPreviewsReadiness:
         """
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            prefs_get.return_value = self._prefs_response(
-                FSEventLibraryUpdatesEnabled=True,
-                FSEventLibraryPartialScanEnabled=True,
-                ScheduledLibraryUpdatesEnabled=True,
-            )
-            vs.return_value = {
+        payload = self._readiness(
+            plex_wrapper,
+            prefs=self._FSEVENTS_ON,
+            extraction={
                 "extracting_count": 1,
                 "stopped_count": 1,
                 "skipped_count": 1,
@@ -1633,9 +1616,8 @@ class TestPlexPreviewsReadiness:
                     {"key": "2", "name": "TV", "state": "stopped"},
                     {"key": "3", "name": "Custom Agent Movies", "state": "skipped"},
                 ],
-            }
-
-            payload = plex_wrapper.previews_readiness()
+            },
+        )
 
         vendor = next(s for s in payload["sections"] if s["id"] == "vendor_extraction")
         # Section flips ok=False because at least one library is still
@@ -1699,20 +1681,7 @@ class TestPlexPreviewsReadiness:
         so the user knows we couldn't read."""
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            prefs_get.return_value = self._prefs_response(
-                FSEventLibraryUpdatesEnabled=True,
-                FSEventLibraryPartialScanEnabled=True,
-                ScheduledLibraryUpdatesEnabled=True,
-            )
-            vs.side_effect = RuntimeError("boom")
-
-            payload = plex_wrapper.previews_readiness()
+        payload = self._readiness(plex_wrapper, prefs=self._FSEVENTS_ON, extraction=RuntimeError("boom"))
 
         vendor = next(s for s in payload["sections"] if s["id"] == "vendor_extraction")
         assert vendor["ok"] is False

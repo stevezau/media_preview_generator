@@ -1,7 +1,6 @@
 """Tests for BIF reader module and BIF viewer API endpoints."""
 
 import array
-import json
 import os
 import struct
 from pathlib import Path
@@ -14,8 +13,6 @@ from media_preview_generator.bif_reader import (
     read_bif_metadata,
     unpack_bif_to_jpegs,
 )
-from media_preview_generator.web.app import create_app
-from media_preview_generator.web.settings_manager import reset_settings_manager
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -221,52 +218,17 @@ class TestUnpackBifToJpegs:
 # ---------------------------------------------------------------------------
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_settings_manager()
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    import media_preview_generator.web.scheduler as sched_mod
-
-    with sched_mod._schedule_lock:
-        sched_mod._schedule_manager = None
-    from media_preview_generator.web.routes import clear_gpu_cache
-
-    clear_gpu_cache()
-    yield
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
-    with sched_mod._schedule_lock:
-        if sched_mod._schedule_manager is not None:
-            try:
-                sched_mod._schedule_manager.stop()
-            except Exception:
-                pass
-            sched_mod._schedule_manager = None
-    clear_gpu_cache()
+SHARED_FLASK_APP = "api_token"
+MODULE_APP_SETTINGS = {"setup_complete": True}
+MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    config_dir = str(tmp_path / "config")
-    os.makedirs(config_dir, exist_ok=True)
-    auth_file = os.path.join(config_dir, "auth.json")
-    with open(auth_file, "w") as f:
-        json.dump({"token": "test-token-12345678"}, f)
-    settings_file = os.path.join(config_dir, "settings.json")
-    with open(settings_file, "w") as f:
-        json.dump({"setup_complete": True, "plex_config_folder": str(tmp_path / "plex")}, f)
+def app(shared_flask_app, tmp_path):
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    flask_app = create_app(config_dir=config_dir)
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    yield flask_app
+    get_settings_manager().set("plex_config_folder", str(tmp_path / "plex"))
+    return shared_flask_app
 
 
 @pytest.fixture()

@@ -20,6 +20,9 @@ KINDS = [
 LIBRARY = {"server_id": "plex-1", "library_id": "4"}
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 @pytest.fixture(params=KINDS)
 def route(request, monkeypatch):
     url, create_path, title = request.param

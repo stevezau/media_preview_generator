@@ -12,6 +12,7 @@ import requests
 from media_preview_generator.servers import (
     ConnectionResult,
     EmbyServer,
+    JellyfinServer,
     Library,
     MediaItem,
     ServerConfig,
@@ -71,9 +72,42 @@ def make_server():
     return _make
 
 
+@pytest.fixture(params=["emby", "jellyfin"])
+def family(request):
+    """Build an Emby or a Jellyfin server; the two share ``EmbyApiClient``, so the behaviour they inherit is
+    checked on both.
+
+    Call it with ``auth=...``, ``url=...`` or ``user_id=...`` (which sets a ``token``/``user_id`` auth shape).
+    ``family.cls`` is the server class.
+    """
+    server_cls, server_type = (
+        (EmbyServer, ServerType.EMBY) if request.param == "emby" else (JellyfinServer, ServerType.JELLYFIN)
+    )
+
+    def build(*, auth=_SENTINEL, url="http://media:8096", user_id=_SENTINEL):
+        if user_id is not _SENTINEL:
+            auth = {"token": "t", "user_id": user_id}
+        elif auth is _SENTINEL:
+            auth = dict(_DEFAULT_AUTH)
+        return server_cls(
+            ServerConfig(
+                id=f"{request.param}-1",
+                type=server_type,
+                name=f"Test {request.param}",
+                enabled=True,
+                url=url,
+                auth=auth,
+                libraries=[],
+            )
+        )
+
+    build.cls = server_cls
+    return build
+
+
 class TestTokenExtraction:
-    def test_api_key(self):
-        s = EmbyServer(_emby_config(auth={"method": "api_key", "api_key": "abc"}))
+    def test_api_key(self, family):
+        s = family(auth={"method": "api_key", "api_key": "abc"})
         assert s._token() == "abc"
 
     def test_access_token_from_password_flow(self):
@@ -85,8 +119,8 @@ class TestTokenExtraction:
         s = EmbyServer(_emby_config(auth={"token": "legacy"}))
         assert s._token() == "legacy"
 
-    def test_no_auth_returns_empty_string(self):
-        s = EmbyServer(_emby_config(auth={}))
+    def test_no_auth_returns_empty_string(self, family):
+        s = family(auth={})
         assert s._token() == ""
 
 
@@ -224,29 +258,29 @@ class TestRequestUrlConstruction:
 
 
 class TestTestConnection:
-    def test_success(self, emby):
-        with patch.object(EmbyServer, "_request") as req:
+    def test_success(self, family):
+        with patch.object(family.cls, "_request") as req:
             response = MagicMock()
-            response.json.return_value = {"Id": "abc123", "ServerName": "Office Emby", "Version": "4.9.0"}
+            response.json.return_value = {"Id": "abc123", "ServerName": "Office Server", "Version": "4.9.0"}
             response.raise_for_status.return_value = None
             req.return_value = response
 
-            result = emby.test_connection()
+            result = family().test_connection()
 
         assert isinstance(result, ConnectionResult)
         assert result.ok is True
         assert result.server_id == "abc123"
-        assert result.server_name == "Office Emby"
+        assert result.server_name == "Office Server"
         assert result.version == "4.9.0"
 
-    def test_missing_url(self):
-        s = EmbyServer(_emby_config(url=""))
+    def test_missing_url(self, family):
+        s = family(url="")
         # Patch _request so we can prove the short-circuit didn't pay
         # for a network call before bailing.
-        with patch.object(EmbyServer, "_request") as req:
+        with patch.object(family.cls, "_request") as req:
             result = s.test_connection()
 
-        # Production format: "Emby URL is required".
+        # Production format: "<Vendor> URL is required".
         assert not result.ok
         req.assert_not_called()
         assert re.search(r"\bURL\b", result.message), (
@@ -254,12 +288,12 @@ class TestTestConnection:
         )
         assert "required" in result.message.lower()
 
-    def test_missing_token(self):
-        s = EmbyServer(_emby_config(auth={}))
-        with patch.object(EmbyServer, "_request") as req:
+    def test_missing_token(self, family):
+        s = family(auth={})
+        with patch.object(family.cls, "_request") as req:
             result = s.test_connection()
 
-        # Production format: "Emby access token / API key is required".
+        # Production format: "<Vendor> access token / API key is required".
         assert not result.ok
         req.assert_not_called()
         assert re.search(r"\b(token|API key)\b", result.message, re.IGNORECASE), (
@@ -267,27 +301,27 @@ class TestTestConnection:
         )
         assert "required" in result.message.lower()
 
-    def test_unauthorized(self, emby):
-        with patch.object(EmbyServer, "_request") as req:
+    def test_unauthorized(self, family):
+        with patch.object(family.cls, "_request") as req:
             err_response = MagicMock(status_code=401)
             err = requests.exceptions.HTTPError(response=err_response)
             response = MagicMock()
             response.raise_for_status.side_effect = err
             req.return_value = response
 
-            result = emby.test_connection()
+            result = family().test_connection()
 
-        # Production format: "Emby rejected the access token (401)".
+        # Production format: "<Vendor> rejected the access token (401)".
         assert not result.ok
         assert req.call_count == 1, "401 path must hit _request once"
         assert re.search(r"\b401\b", result.message), f"expected '401' as a standalone token in {result.message!r}"
         assert "rejected" in result.message.lower(), f"401 must say the token was rejected, got {result.message!r}"
 
-    def test_timeout(self, emby):
-        with patch.object(EmbyServer, "_request") as req:
+    def test_timeout(self, family):
+        with patch.object(family.cls, "_request") as req:
             req.side_effect = requests.exceptions.Timeout()
 
-            result = emby.test_connection()
+            result = family().test_connection()
 
         # Production format: "Connection to <url> timed out".
         assert not result.ok
@@ -352,9 +386,9 @@ class TestListLibraries:
         # New library defaults to enabled.
         assert by_id["2"].enabled is True
 
-    def test_empty_on_failure(self, emby):
-        with patch.object(EmbyServer, "_request", side_effect=RuntimeError("boom")):
-            assert emby.list_libraries() == []
+    def test_empty_on_failure(self, family):
+        with patch.object(family.cls, "_request", side_effect=RuntimeError("boom")):
+            assert family().list_libraries() == []
 
     def test_empty_on_unexpected_shape(self, emby):
         with patch.object(EmbyServer, "_request") as req:
@@ -570,9 +604,9 @@ class TestResolveItemToRemotePath:
 
             assert emby.resolve_item_to_remote_path("42") == "/top.mkv"
 
-    def test_returns_none_on_failure(self, emby):
-        with patch.object(EmbyServer, "_request", side_effect=RuntimeError("404")):
-            assert emby.resolve_item_to_remote_path("42") is None
+    def test_returns_none_on_failure(self, family):
+        with patch.object(family.cls, "_request", side_effect=RuntimeError("404")):
+            assert family().resolve_item_to_remote_path("42") is None
 
     def test_returns_none_when_no_path_anywhere(self, emby):
         with patch.object(EmbyServer, "_request") as req:
@@ -1330,8 +1364,8 @@ class TestParseWebhook:
         assert ev is not None
         assert ev.item_id == "7"
 
-    def test_invalid_json_returns_none(self, emby):
-        assert emby.parse_webhook(b"not-json{", headers={}) is None
+    def test_invalid_json_returns_none(self, family):
+        assert family().parse_webhook(b"not-json{", headers={}) is None
 
     def test_missing_item_id_yields_none_item_id(self, emby):
         ev = emby.parse_webhook({"Event": "library.new", "Item": {}}, headers={})
@@ -1428,8 +1462,8 @@ class TestEmbyApplyFlagValues:
         post_call = next(c for c in req.call_args_list if c.args[0] == "POST")
         assert post_call.kwargs["json_body"]["LibraryOptions"]["EnableRealtimeMonitor"] is False
 
-    def test_empty_targets_returns_empty(self, emby):
-        assert emby.apply_flag_values([]) == {}
+    def test_empty_targets_returns_empty(self, family):
+        assert family().apply_flag_values([]) == {}
 
 
 class TestEmbyPreviewsReadiness:
@@ -1878,10 +1912,10 @@ def test_fetch_item_fields_endpoint_by_auth_shape(make_server, user_id, expected
 
 
 class TestGetExternalIdsEdgeCases:
-    """Cover every branch cell: movie / episode / unknown kind, and failure paths."""
+    """Cover every branch cell: movie / episode / unknown kind, and failure paths, on Emby and on Jellyfin."""
 
-    def test_movie_uses_own_provider_ids_with_single_fetch(self, make_server):
-        server = make_server()
+    def test_movie_uses_own_provider_ids_with_single_fetch(self, family):
+        server = family()
         movie = {
             "Type": "Movie",
             "Name": "Toy Story",
@@ -1906,52 +1940,52 @@ class TestGetExternalIdsEdgeCases:
             "m-1", "ProviderIds,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesId,OriginalTitle"
         )
 
-    def test_movie_never_reports_season_episode_even_if_fields_present(self, make_server):
-        server = make_server()
+    def test_movie_never_reports_season_episode_even_if_fields_present(self, family):
+        server = family()
         movie = {"Type": "Movie", "ParentIndexNumber": 1, "IndexNumber": 2, "ProviderIds": {"Tmdb": "1"}}
         server._fetch_item_fields = MagicMock(return_value=movie)
         result = server.get_external_ids("m")
         assert result["season"] is None
         assert result["episode"] is None
 
-    def test_movie_never_reports_tvdb_even_if_present(self, make_server):
+    def test_movie_never_reports_tvdb_even_if_present(self, family):
         # RULING (fix round 1, LOW): movies never report a tvdb id — different id space.
-        server = make_server()
+        server = family()
         movie = {"Type": "Movie", "ProviderIds": {"Tmdb": "862", "Tvdb": "999"}}
         server._fetch_item_fields = MagicMock(return_value=movie)
         result = server.get_external_ids("m")
         assert result["tvdb"] is None
         assert result["tmdb"] == "862"
 
-    def test_unknown_type_maps_to_unknown_kind_with_no_ids(self, make_server):
+    def test_unknown_type_maps_to_unknown_kind_with_no_ids(self, family):
         # RULING (fix round 1, MED-3): an unrecognised kind reports NO ids at
         # all, not just kind="unknown" with the item's own ProviderIds leaking through.
-        server = make_server()
+        server = family()
         item = {"Type": "MusicVideo", "ProviderIds": {"Tmdb": "1"}}
         server._fetch_item_fields = MagicMock(return_value=item)
         result = server.get_external_ids("x")
         assert result == {"kind": "unknown", "tmdb": None, "imdb": None, "tvdb": None, "season": None, "episode": None}
         server._fetch_item_fields.assert_called_once()  # no series re-fetch for an unrecognised kind
 
-    def test_trailer_item_type_not_treated_as_movie(self, make_server):
+    def test_trailer_item_type_not_treated_as_movie(self, family):
         # A server-reported "Trailer" item type must fall to the unknown-kind
         # default, not be silently added to the Movie/Episode mapping.
-        server = make_server()
+        server = family()
         item = {"Type": "Trailer", "ProviderIds": {"Tmdb": "1"}}
         server._fetch_item_fields = MagicMock(return_value=item)
         result = server.get_external_ids("x")
         assert result["kind"] == "unknown"
         assert result["tmdb"] is None
 
-    def test_returns_none_when_item_fetch_fails(self, make_server):
-        server = make_server()
+    def test_returns_none_when_item_fetch_fails(self, family):
+        server = family()
         server._fetch_item_fields = MagicMock(return_value=None)
         assert server.get_external_ids("x") is None
 
-    def test_series_id_missing_keeps_season_episode_no_ids(self, make_server):
+    def test_series_id_missing_keeps_season_episode_no_ids(self, family):
         # RULING (fix round 1, HIGH-1): no SeriesId at all must not fall back
         # to the episode's own ProviderIds, and must not attempt a series re-fetch.
-        server = make_server()
+        server = family()
         episode = {
             "Type": "Episode",
             "ParentIndexNumber": 1,
@@ -1973,12 +2007,12 @@ class TestGetExternalIdsEdgeCases:
         }
         server._fetch_item_fields.assert_called_once()
 
-    def test_series_fetch_failure_keeps_season_episode_no_ids(self, make_server):
+    def test_series_fetch_failure_keeps_season_episode_no_ids(self, family):
         # RULING (fix round 1, HIGH-1, lab-verified on Jellyfin): a failed/empty
         # series re-fetch must NEVER fall back to the episode's own (wrong,
         # per-episode) ProviderIds — that leaks an episode id into the series-id
         # slot. kind/season/episode are still reported; ids stay None.
-        server = make_server()
+        server = family()
         episode = {
             "Type": "Episode",
             "ParentIndexNumber": 1,
@@ -2000,10 +2034,10 @@ class TestGetExternalIdsEdgeCases:
             "multi_episode": False,
         }
 
-    def test_season_episode_always_read_from_the_episode_item_not_the_series(self, make_server):
+    def test_season_episode_always_read_from_the_episode_item_not_the_series(self, family):
         # Season/episode numbers must come from the episode's own fields even
         # if the series dict happens to define same-named fields too.
-        server = make_server()
+        server = family()
         episode = {"Type": "Episode", "ParentIndexNumber": 1, "IndexNumber": 2, "SeriesId": "s1", "ProviderIds": {}}
         series = {"Type": "Series", "ParentIndexNumber": 99, "IndexNumber": 99, "ProviderIds": {"Tmdb": "1"}}
         server._fetch_item_fields = MagicMock(side_effect=[episode, series])
@@ -2011,8 +2045,8 @@ class TestGetExternalIdsEdgeCases:
         assert result["season"] == 1
         assert result["episode"] == 2
 
-    def test_empty_provider_value_treated_as_missing(self, make_server):
-        server = make_server()
+    def test_empty_provider_value_treated_as_missing(self, family):
+        server = family()
         movie = {"Type": "Movie", "ProviderIds": {"Tmdb": "", "Imdb": "tt1"}}
         server._fetch_item_fields = MagicMock(return_value=movie)
         result = server.get_external_ids("m")
@@ -2022,11 +2056,11 @@ class TestGetExternalIdsEdgeCases:
 
 class TestFetchItemFieldsEdgeCases:
     @pytest.mark.parametrize("user_id", [None, "u1"])
-    def test_returns_none_on_http_error(self, make_server, user_id):
+    def test_returns_none_on_http_error(self, family, user_id):
         # Parametrised over both auth shapes: raise_for_status is called
         # separately on each branch's response, so a mutant that drops it
         # from only one branch must still be caught.
-        server = make_server(user_id=user_id)
+        server = family(user_id=user_id)
         resp = MagicMock()
         resp.raise_for_status.side_effect = requests.HTTPError("404")
         # A truthy, dict-shaped body proves the None comes from raise_for_status
@@ -2047,11 +2081,9 @@ class TestFetchItemFieldsEdgeCases:
         ],
         ids=["timeout", "refused", "http-error", "not-json"],
     )
-    def test_raise_no_answer_raises_only_when_the_server_gave_no_http_answer(
-        self, make_server, user_id, failure, raises
-    ):
+    def test_raise_no_answer_raises_only_when_the_server_gave_no_http_answer(self, family, user_id, failure, raises):
         # A caller that would ask the same server again (the read-back's "is the item gone?") skips that on no answer.
-        server = make_server(user_id=user_id)
+        server = family(user_id=user_id)
         if raises:
             server._request = MagicMock(side_effect=failure)
         else:
@@ -2066,15 +2098,15 @@ class TestFetchItemFieldsEdgeCases:
         else:
             assert server._fetch_item_fields("x", "Chapters", raise_no_answer=True) is None
 
-    def test_empty_items_list_returns_none(self, make_server):
-        server = make_server(user_id=None)
+    def test_empty_items_list_returns_none(self, family):
+        server = family(user_id=None)
         resp = MagicMock(status_code=200)
         resp.json.return_value = {"Items": []}
         server._request = MagicMock(return_value=resp)
         assert server._fetch_item_fields("x", "ProviderIds") is None
 
-    def test_non_dict_response_returns_none(self, make_server):
-        server = make_server(user_id="u1")
+    def test_non_dict_response_returns_none(self, family):
+        server = family(user_id="u1")
         resp = MagicMock(status_code=200)
         resp.json.return_value = ["not", "a", "dict"]
         server._request = MagicMock(return_value=resp)

@@ -211,15 +211,14 @@ class TestScheduleLifecycle:
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(
-    "backend_real_app",
+    "shared_backend_app",
     [{"media_servers": [_SEEDED_SERVER]}],
     indirect=True,
 )
 class TestScheduleRunNow:
-    # Needs the app as booted: a reset replaces the scheduler without the job-run hook the app wires at start.
     def test_run_now_creates_job_in_active_panel(
         self,
-        backend_real_app: tuple[str, str],
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Click run-now -> a job materialises in the dashboard active panel.
 
@@ -248,7 +247,7 @@ class TestScheduleRunNow:
         caught here. Worth a follow-up test if that path becomes
         load-bearing for the dashboard UX.
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # Create a schedule first so we have something to run-now.
         created = _create_schedule_via_api(app_url, "Run Now Test")

@@ -63,6 +63,8 @@ NODE_START_RETRY_MAX_S = 30.0
 EXCLUDED_SCAN_LIMIT = 64
 # How often the dispatch loop works out why a job's queued files all wait for workers that are away.
 NODE_WAIT_CHECK_S = 1.0
+# Shortest gap between two progress updates the dispatch loop sends for one job.
+PROGRESS_EMIT_INTERVAL_S = 3.0
 # How long a job whose queued files all wait for a busy GPU skips its sweep while its queue and which workers are busy
 # stay the same: what else frees one of those files (that GPU removed, out of hours or frozen) is noticed within this.
 GPU_WAIT_RECHECK_S = 0.25
@@ -2185,7 +2187,7 @@ class JobDispatcher:
                     with logging_for_job(tracker.job_id):
                         files = "1 file is" if count == 1 else f"{count} files are"
                         logger.debug("{} waiting for a GPU worker ({})", files, ", ".join(reasons))
-            tracker.emit_progress(min_interval=3.0)
+            tracker.emit_progress(min_interval=PROGRESS_EMIT_INTERVAL_S)
 
     def _frozen_jobs(self) -> frozenset[str]:
         """The jobs whose running files are frozen (their schedule's window closed): their workers stay busy for hours.

@@ -15,7 +15,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests import module_app
 from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
+from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # tmp_path and pytest's own base temp dir default to /tmp. On this host /tmp is
@@ -392,10 +394,17 @@ def mock_auth_config(tmp_path, monkeypatch):
 
 
 @pytest.fixture
-def flask_app(tmp_path, mock_auth_config):
-    """Flask app (setup not complete) rooted at ``tmp_path``."""
+def flask_app(request):
+    """Flask app (setup not complete) rooted at ``tmp_path``.
+
+    A module that sets ``SHARED_FLASK_APP`` gets the app built once for the module instead (``tests/module_app.py``).
+    """
+    if getattr(request.module, "SHARED_FLASK_APP", False):
+        return request.getfixturevalue("shared_flask_app")
     from media_preview_generator.web.app import create_app
 
+    tmp_path = request.getfixturevalue("tmp_path")
+    request.getfixturevalue("mock_auth_config")
     app = create_app(config_dir=str(tmp_path))
     app.config["TESTING"] = True
     return app
@@ -643,7 +652,8 @@ def _close_job_managers(monkeypatch):
 
     def recording_init(self, *args, **kwargs):
         real_init(self, *args, **kwargs)
-        created.append(self)
+        if not module_app.building_shared_app:
+            created.append(self)
 
     monkeypatch.setattr(jobs_mod.JobManager, "__init__", recording_init)
     yield

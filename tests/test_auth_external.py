@@ -12,6 +12,8 @@ from media_preview_generator.web.auth import (
 )
 from media_preview_generator.web.settings_manager import get_settings_manager
 
+SHARED_FLASK_APP = True
+
 
 class TestGetAuthMethod:
     """Tests for get_auth_method() env var parsing."""

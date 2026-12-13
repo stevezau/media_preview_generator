@@ -16,28 +16,26 @@ These tests pin the contract:
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web.settings_manager import reset_settings_manager
-
 SCAN = "media_preview_generator.jobs.orchestrator._run_recently_added_multi_server"
 EPISODE = "/data/tv/Show/Season 01/Show - S01E01.mkv"
+
+
+SHARED_FLASK_APP = "api_token"
+MODULE_APP_SETTINGS = {"setup_complete": True, "webhook_retry_count": 3, "webhook_retry_delay": 30}
+MODULE_APP_AUTH_TOKEN = "test-token-12345678"
 
 
 @pytest.fixture(autouse=True)
 def _reset_singletons():
     import media_preview_generator.web.job_gate as gate_mod
-    import media_preview_generator.web.jobs as jobs_mod
     import media_preview_generator.web.routes.job_runner as jr_mod
 
     def reset():
-        reset_settings_manager()
-        with jobs_mod._job_lock:
-            jobs_mod._job_manager = None
         gate_mod.reset_job_gate()
         with jr_mod._inflight_lock:
             jr_mod._inflight_jobs.clear()
@@ -48,53 +46,40 @@ def _reset_singletons():
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
+def app(shared_flask_app, module_flask_app, tmp_path, monkeypatch):
     # The synchronous thread shim nests retries before their parent releases its slot.
     # These tests cover retry results; real worker admission has separate threaded coverage.
     monkeypatch.setattr("media_preview_generator.jobs.group_runtime.admission_capacity", lambda kind: None)
-    from media_preview_generator.web.app import create_app
+    from media_preview_generator.web.settings_manager import get_settings_manager
 
-    config_dir = tmp_path / "config"
-    config_dir.mkdir()
     plex_cfg = tmp_path / "plex_cfg"
     (plex_cfg / "Media" / "localhost").mkdir(parents=True)
-    (config_dir / "settings.json").write_text(
-        json.dumps(
+    get_settings_manager().set(
+        "media_servers",
+        [
             {
-                "setup_complete": True,
-                "webhook_retry_count": 3,
-                "webhook_retry_delay": 30,
-                "media_servers": [
-                    {
-                        "id": "plex-1",
-                        "type": "plex",
-                        "name": "Plex",
-                        "enabled": True,
-                        "url": "http://plex:32400",
-                        "auth": {"token": "tok"},
-                        "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-                        "output": {"adapter": "plex_bundle", "plex_config_folder": str(plex_cfg)},
-                    },
-                    {
-                        "id": "jf-1",
-                        "type": "jellyfin",
-                        "name": "Jellyfin",
-                        "enabled": True,
-                        "url": "http://jf:8096",
-                        "auth": {"method": "api_key", "api_key": "k"},
-                        "libraries": [{"id": "2", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
-                    },
-                ],
-            }
-        )
+                "id": "plex-1",
+                "type": "plex",
+                "name": "Plex",
+                "enabled": True,
+                "url": "http://plex:32400",
+                "auth": {"token": "tok"},
+                "libraries": [{"id": "1", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
+                "output": {"adapter": "plex_bundle", "plex_config_folder": str(plex_cfg)},
+            },
+            {
+                "id": "jf-1",
+                "type": "jellyfin",
+                "name": "Jellyfin",
+                "enabled": True,
+                "url": "http://jf:8096",
+                "auth": {"method": "api_key", "api_key": "k"},
+                "libraries": [{"id": "2", "name": "TV", "remote_paths": ["/data/tv"], "enabled": True}],
+            },
+        ],
     )
-    (config_dir / "auth.json").write_text(json.dumps({"token": "test-token-12345678"}))
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
-    reset_settings_manager()
-    flask_app = create_app(config_dir=str(config_dir))
-    flask_app.config_dir = str(config_dir)
-    return flask_app
+    shared_flask_app.config_dir = str(module_flask_app[3])
+    return shared_flask_app
 
 
 def _start(**kwargs):

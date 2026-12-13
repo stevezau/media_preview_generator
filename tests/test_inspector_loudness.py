@@ -17,6 +17,8 @@ from media_preview_generator.servers.plex import PlexServer
 from media_preview_generator.web.settings_manager import get_settings_manager
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only
 from tests.test_api_inspector import (  # noqa: F401 - shared route fixtures
+    MODULE_APP_AUTH_TOKEN,
+    MODULE_APP_SETTINGS,
     _emby_entry,
     _reset_singletons,
     app,
@@ -25,6 +27,8 @@ from tests.test_api_inspector import (  # noqa: F401 - shared route fixtures
     film,
     media,
 )
+
+SHARED_FLASK_APP = "api_token"
 
 
 @pytest.fixture
