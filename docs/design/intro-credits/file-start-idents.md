@@ -1,8 +1,5 @@
 # File-start idents: a stretch at 0 s must be 20 s long
 
-Start here after a context reset. Evidence (local only, holds library paths): the `split-openings` folder of the
-markers eval cache, `FINDINGS.md` "Round 2".
-
 ## The problem
 
 Season audio took a studio or network ident for the intro when it opens every episode of a season. On the labelled sets
