@@ -12,7 +12,9 @@ from unittest.mock import MagicMock
 import numpy as np
 import pytest
 
+from media_preview_generator.markers import probe as probe_module
 from media_preview_generator.markers.freeze import Freeze
+from media_preview_generator.markers.probe import MediaProbe, ProbeError, ProbeStalledError, ProbeTimeoutError
 from media_preview_generator.voice import analyze, detector, helper
 
 
@@ -91,6 +93,99 @@ def test_truncated_audio_is_an_ffmpeg_failure(tmp_path, monkeypatch, capsys, aud
     if expected_code:
         assert out.out == ""
         assert "only" in out.err and "100" in out.err
+
+
+@pytest.fixture(autouse=True)
+def _no_real_ffprobe(monkeypatch):
+    """No test reaches a real ffprobe: the default probe fails, so the length Plex lists decides."""
+
+    def fail(path, *, ffprobe, timeout_s=60.0):
+        raise ProbeError("no ffprobe in tests")
+
+    monkeypatch.setattr(probe_module, "probe_media", fail)
+
+
+def _stub_probe(monkeypatch, duration_ms):
+    calls = []
+
+    def fake(path, *, ffprobe, timeout_s=60.0):
+        calls.append({"path": path, "ffprobe": ffprobe, "timeout_s": timeout_s})
+        return MediaProbe(duration_ms=duration_ms, chapters=())
+
+    monkeypatch.setattr(probe_module, "probe_media", fake)
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("plex_s", "probe_s", "audio_s", "expected_code"),
+    [
+        (1848, 1435, 1434.9, 0),  # a subtitle track makes the container longer than the picture and sound
+        (2952, 2650, 2649, 0),
+        (9337 * 2 + 957, 9337, 9336, 0),  # a stacked item lists its parts' sum
+        (1363, 1363, 0.9, helper.EXIT_FFMPEG),  # really truncated
+        (1363, 1363, 0, helper.EXIT_FFMPEG),
+        (1400, 1400, 1200, helper.EXIT_FFMPEG),  # no stream lengths: the probe returns the container
+        (1400, None, 1200, helper.EXIT_FFMPEG),  # no probe duration: Plex's length decides
+        (1400, 0, 1200, helper.EXIT_FFMPEG),
+    ],
+)
+def test_short_audio_is_judged_against_what_the_file_runs(
+    tmp_path, monkeypatch, capsys, plex_s, probe_s, audio_s, expected_code
+):
+    _stub_probe(monkeypatch, None if probe_s is None else int(probe_s * 1000))
+    ffmpeg = _fake_ffmpeg(tmp_path, f"sys.stdout.buffer.write({_pcm(audio_s, 0)!r})")
+    code, out = _run(monkeypatch, capsys, ffmpeg, plex_s, FakeSession(lambda w: 0.0))
+    assert code == expected_code
+    if expected_code == 0:
+        assert len(json.loads(out.out)["bits"]) == plex_s
+    else:
+        assert out.out == ""
+
+
+def test_the_probe_gets_the_file_and_the_ffprobe_next_to_ffmpeg(tmp_path, monkeypatch, capsys):
+    calls = _stub_probe(monkeypatch, 50_000)
+    ffmpeg = _fake_ffmpeg(tmp_path, f"sys.stdout.buffer.write({_pcm(10, 0)!r})")
+    _run(monkeypatch, capsys, ffmpeg, 100, FakeSession(lambda w: 0.0))
+    assert len(calls) == 1
+    assert calls[0]["path"] == "/m/x.mkv"
+    assert calls[0]["ffprobe"] == probe_module.ffprobe_path_for(ffmpeg)
+    assert 0 < calls[0]["timeout_s"] <= 30
+
+
+@pytest.mark.parametrize("error", [ProbeError("x"), ProbeTimeoutError("x"), ProbeStalledError("x")])
+@pytest.mark.parametrize(("audio_s", "expected_code"), [(50, helper.EXIT_FFMPEG), (100, 0)])
+def test_a_failed_probe_leaves_plexs_length_to_decide(tmp_path, monkeypatch, capsys, error, audio_s, expected_code):
+    def fail(path, *, ffprobe, timeout_s=60.0):
+        raise error
+
+    monkeypatch.setattr(probe_module, "probe_media", fail)
+    ffmpeg = _fake_ffmpeg(tmp_path, f"sys.stdout.buffer.write({_pcm(audio_s, 0)!r})")
+    code, out = _run(monkeypatch, capsys, ffmpeg, 100, FakeSession(lambda w: 0.0))
+    assert code == expected_code
+    if expected_code:
+        assert (
+            "the audio has only 50.0 s of the 100 s the file should run; "
+            "the file may be truncated, so replace it if it stops early"
+        ) in out.err
+
+
+def test_audio_that_covers_plexs_length_never_probes(tmp_path, monkeypatch, capsys):
+    calls = _stub_probe(monkeypatch, 1000)
+    ffmpeg = _fake_ffmpeg(tmp_path, f"sys.stdout.buffer.write({_pcm(100, 0)!r})")
+    code, _ = _run(monkeypatch, capsys, ffmpeg, 100, FakeSession(lambda w: 0.0))
+    assert code == 0
+    assert calls == []
+
+
+def test_a_truncated_file_says_how_long_the_file_runs(tmp_path, monkeypatch, capsys):
+    _stub_probe(monkeypatch, 1363_000)
+    ffmpeg = _fake_ffmpeg(tmp_path, f"sys.stdout.buffer.write({_pcm(0.9, 0)!r})")
+    code, out = _run(monkeypatch, capsys, ffmpeg, 1848, FakeSession(lambda w: 0.0))
+    assert code == helper.EXIT_FFMPEG
+    assert (
+        "the audio has only 0.9 s of the 1363 s the file should run; the file may be truncated, so replace it if it stops early"
+        in out.err
+    )
 
 
 def test_truncated_audio_fails_analyze_with_the_message(tmp_path, monkeypatch):
