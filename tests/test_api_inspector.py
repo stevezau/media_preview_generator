@@ -28,8 +28,14 @@ def _headers() -> dict:
 # --------------------------------------------------------------------------- fixtures
 
 
+SHARED_FLASK_APP = "api_token"
+MODULE_APP_SETTINGS = {"setup_complete": True}
+MODULE_APP_AUTH_TOKEN = TOKEN
+
+
 @pytest.fixture(autouse=True)
-def _reset_singletons():
+def _reset_singletons(request):
+    """Start and end each test with no singletons. The e2e suite imports this fixture and builds an app per test."""
     import media_preview_generator.web.jobs as jobs_mod
     import media_preview_generator.web.scheduler as sched_mod
     from media_preview_generator.markers.store import reset_marker_store
@@ -51,13 +57,26 @@ def _reset_singletons():
         with api_inspector._known_lock:
             api_inspector._known_paths.clear()
 
+    if getattr(request.module, "SHARED_FLASK_APP", False):
+        # The shared app owns the other singletons and puts them back itself.
+        with api_inspector._known_lock:
+            api_inspector._known_paths.clear()
+        yield
+        with api_inspector._known_lock:
+            api_inspector._known_paths.clear()
+        return
     reset()
     yield
     reset()
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
+def app(request, tmp_path, monkeypatch):
+    if getattr(request.module, "SHARED_FLASK_APP", False):
+        shared = request.getfixturevalue("shared_flask_app")
+        get_settings_manager().set("plex_config_folder", str(tmp_path / "plex"))
+        yield shared
+        return
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "auth.json").write_text(json.dumps({"token": TOKEN}))

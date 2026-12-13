@@ -30,11 +30,17 @@ def test_migration_preserves_every_legacy_weekly_minute(start, end, days):
     assert migrate_quiet_hours(migrated) == migrated
     mask = quiet_hours_weekly_mask(migrated)
     names = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-    for minute in range(10080):
-        time = f"{minute % 1440 // 60:02d}:{minute % 60:02d}"
-        clock = start <= time < end if start < end else (time >= start or time < end) if start > end else False
-        expected = names[minute // 1440] in days and clock
-        assert bool(mask & (1 << minute)) == expected, (days, start, end, minute)
+    clock_by_minute = []
+    for minute in range(1440):
+        time = f"{minute // 60:02d}:{minute % 60:02d}"
+        clock_by_minute.append(
+            start <= time < end if start < end else (time >= start or time < end) if start > end else False
+        )
+    for day, name in enumerate(names):
+        for minute_of_day, clock in enumerate(clock_by_minute):
+            minute = day * 1440 + minute_of_day
+            expected = name in days and clock
+            assert bool(mask & (1 << minute)) == expected, (days, start, end, minute)
 
 
 def test_new_overnight_days_mean_start_day():

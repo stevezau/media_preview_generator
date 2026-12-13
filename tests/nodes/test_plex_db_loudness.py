@@ -714,6 +714,15 @@ class TestTheUndoRecordSurvivesAnUpdate:
 class TestAWriteWaitsForPlexInSlices:
     """The node can't see the job's cancel or the source file, so the app sends short waits and checks between them."""
 
+    @pytest.fixture(autouse=True)
+    def short_slices(self, monkeypatch):
+        # The slices are what the tests wait out; their length isn't what they prove.
+        from media_preview_generator.loudness import guard
+
+        monkeypatch.setattr(plex_db, "WAIT_SLICE_S", 0.25)
+        monkeypatch.setattr(guard, "WAIT_SLICE_S", 0.25)
+        monkeypatch.setattr(guard, "BUSY_SLICE_PAUSE_S", 0.1)
+
     @staticmethod
     def _plex_holds_the_write_lock(folder: Path) -> sqlite3.Connection:
         conn = sqlite3.connect(plex_db.plex_db_path(str(folder)), isolation_level=None)
@@ -786,14 +795,14 @@ class TestAWriteWaitsForPlexInSlices:
         plex = self._plex_holds_the_write_lock(folder)
         try:
             with pytest.raises(plex_db.DatabaseBusyError) as caught:
-                loudness_db.mark_item(db, 1, deadline=time.monotonic() + 2.5)
+                loudness_db.mark_item(db, 1, deadline=time.monotonic() + 1.0)
         finally:
             plex.rollback()
             plex.close()
         assert session.paths.count("/v1/loudness/mark") >= 2
         assert session.bodies["/v1/loudness/mark"]["deadline_s"] <= plex_db.WAIT_SLICE_S
         # The message counts the whole wait, not the last slice.
-        assert "for 2 s" in str(caught.value) or "for 3 s" in str(caught.value)
+        assert "for 1 s" in str(caught.value)
         assert _extra(folder, "metadata_items", 1) is None
 
     def test_a_write_waits_out_another_writer_holding_the_nodes_lock(self, node, folder, monkeypatch):

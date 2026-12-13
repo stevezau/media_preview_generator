@@ -99,6 +99,31 @@ class TestParseVersion:
             parse_version("2.0.0.1")
 
 
+def _http_error(status: int) -> requests.exceptions.HTTPError:
+    response = MagicMock()
+    response.status_code = status
+    return requests.exceptions.HTTPError(response=response)
+
+
+def _failure_cases(empty_body: dict) -> list:
+    """What GitHub, the network or a bad answer can do to a lookup; each one makes it answer None."""
+    bad_status = MagicMock()
+    bad_status.raise_for_status.side_effect = _http_error(429)
+    empty = MagicMock()
+    empty.json.return_value = empty_body
+    broken_json = MagicMock()
+    broken_json.json.side_effect = KeyError("missing")
+    return [
+        pytest.param({"side_effect": requests.exceptions.Timeout("Timeout")}, id="timeout"),
+        pytest.param({"side_effect": requests.exceptions.ConnectionError("No connection")}, id="connection-error"),
+        pytest.param({"side_effect": requests.exceptions.RequestException("fail")}, id="request-exception"),
+        pytest.param({"side_effect": RuntimeError("unexpected")}, id="unexpected-exception"),
+        pytest.param({"return_value": bad_status}, id="rate-limited"),
+        pytest.param({"return_value": empty}, id="empty-value"),
+        pytest.param({"return_value": broken_json}, id="unreadable-body"),
+    ]
+
+
 class TestGetLatestGitHubRelease:
     """Test GitHub API interaction."""
 
@@ -113,54 +138,18 @@ class TestGetLatestGitHubRelease:
         version = get_latest_github_release()
         assert version == "v2.1.0"
 
-    @patch("requests.get")
-    def test_get_latest_github_release_timeout(self, mock_get):
-        """Test timeout handling."""
-        mock_get.side_effect = requests.exceptions.Timeout("Timeout")
+    @pytest.mark.parametrize("answer", _failure_cases({"tag_name": ""}))
+    def test_answers_none_when_the_lookup_fails(self, answer):
+        with patch("requests.get", **answer):
+            assert get_latest_github_release() is None
 
-        version = get_latest_github_release()
-        assert version is None
-
-    @patch("requests.get")
-    def test_get_latest_github_release_connection_error(self, mock_get):
-        """Test connection error handling."""
-        mock_get.side_effect = requests.exceptions.ConnectionError("No connection")
-
-        version = get_latest_github_release()
-        assert version is None
-
-    @patch("requests.get")
-    def test_get_latest_github_release_rate_limit(self, mock_get):
-        """Test rate limit handling."""
-        mock_response = MagicMock()
-        mock_response.status_code = 429
-        mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=mock_response)
-        mock_get.return_value = mock_response
-
-        version = get_latest_github_release()
-        assert version is None
-
-    @patch("requests.get")
-    def test_get_latest_github_release_404(self, mock_get):
-        """Test 404 error handling."""
-        mock_response = MagicMock()
-        mock_response.status_code = 404
-        mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=mock_response)
-        mock_get.return_value = mock_response
-
-        version = get_latest_github_release()
-        assert version is None
-
-    @patch("requests.get")
-    def test_get_latest_github_release_empty_tag(self, mock_get):
-        """Test handling of empty tag_name."""
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"tag_name": ""}
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-
-        version = get_latest_github_release()
-        assert version is None
+    @pytest.mark.parametrize("status", [404, 500])
+    def test_answers_none_on_an_http_error_status(self, status):
+        response = MagicMock()
+        response.status_code = status
+        response.raise_for_status.side_effect = _http_error(status)
+        with patch("requests.get", return_value=response):
+            assert get_latest_github_release() is None
 
 
 class TestGetBranchHeadSha:
@@ -178,80 +167,15 @@ class TestGetBranchHeadSha:
         sha = get_branch_head_sha("dev")
         assert sha == "abc1234567890abcdef1234567890abcdef123456"
 
-    @patch("requests.get")
-    def test_returns_none_on_timeout(self, mock_get):
+    @pytest.mark.parametrize("answer", _failure_cases({"commit": {"sha": ""}}))
+    def test_returns_none_when_the_lookup_fails(self, answer):
         from media_preview_generator.version_check import get_branch_head_sha
 
-        mock_get.side_effect = requests.exceptions.Timeout("Timeout")
-        assert get_branch_head_sha("dev") is None
+        with patch("requests.get", **answer):
+            assert get_branch_head_sha("dev") is None
 
-    @patch("requests.get")
-    def test_returns_none_on_connection_error(self, mock_get):
+    def test_returns_none_on_an_http_error_raised_by_the_call(self):
         from media_preview_generator.version_check import get_branch_head_sha
 
-        mock_get.side_effect = requests.exceptions.ConnectionError("fail")
-        assert get_branch_head_sha("dev") is None
-
-    @patch("requests.get")
-    def test_returns_none_on_http_error(self, mock_get):
-        from media_preview_generator.version_check import get_branch_head_sha
-
-        mock_response = MagicMock()
-        mock_response.status_code = 404
-        mock_get.side_effect = requests.exceptions.HTTPError(response=mock_response)
-        assert get_branch_head_sha("dev") is None
-
-    @patch("requests.get")
-    def test_returns_none_on_empty_sha(self, mock_get):
-        from media_preview_generator.version_check import get_branch_head_sha
-
-        mock_response = MagicMock()
-        mock_response.json.return_value = {"commit": {"sha": ""}}
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-        assert get_branch_head_sha("dev") is None
-
-    @patch("requests.get")
-    def test_returns_none_on_request_exception(self, mock_get):
-        from media_preview_generator.version_check import get_branch_head_sha
-
-        mock_get.side_effect = requests.exceptions.RequestException("fail")
-        assert get_branch_head_sha("dev") is None
-
-    @patch("requests.get")
-    def test_returns_none_on_unexpected_error(self, mock_get):
-        from media_preview_generator.version_check import get_branch_head_sha
-
-        mock_get.side_effect = RuntimeError("unexpected")
-        assert get_branch_head_sha("dev") is None
-
-
-class TestGetLatestGitHubReleaseExtra:
-    """Additional edge cases for get_latest_github_release."""
-
-    @patch("requests.get")
-    def test_handles_generic_http_error(self, mock_get):
-        """Test handling of generic HTTP error (not 404/429)."""
-        mock_response = MagicMock()
-        mock_response.status_code = 500
-        mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError(response=mock_response)
-        mock_get.return_value = mock_response
-        assert get_latest_github_release() is None
-
-    @patch("requests.get")
-    def test_handles_generic_request_exception(self, mock_get):
-        mock_get.side_effect = requests.exceptions.RequestException("fail")
-        assert get_latest_github_release() is None
-
-    @patch("requests.get")
-    def test_handles_key_error(self, mock_get):
-        mock_response = MagicMock()
-        mock_response.json.side_effect = KeyError("missing")
-        mock_response.raise_for_status = MagicMock()
-        mock_get.return_value = mock_response
-        assert get_latest_github_release() is None
-
-    @patch("requests.get")
-    def test_handles_unexpected_exception(self, mock_get):
-        mock_get.side_effect = RuntimeError("unexpected")
-        assert get_latest_github_release() is None
+        with patch("requests.get", side_effect=_http_error(404)):
+            assert get_branch_head_sha("dev") is None

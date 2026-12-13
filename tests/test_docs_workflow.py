@@ -19,6 +19,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+pytestmark = pytest.mark.tooling
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 ACTIONLINT_IMAGE = "rhysd/actionlint:1.7.7"
@@ -36,7 +38,12 @@ DOCS_TEST_FILES = [
     "tests/test_site_urls.py",
     "tests/test_thumbnail_quality_copy.py",
 ]
-COLLECT_ONLY = [sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov", "-n", "0", "-p", "no:cacheprovider"]
+# The -m of docs-check.yml: the default selection plus the tooling tests.
+DOCS_SELECTION = "not gpu and not e2e and not integration"
+COLLECT_ONLY = [
+    sys.executable, "-m", "pytest", "--collect-only", "-q", "--no-cov", "-n", "0", "-p", "no:cacheprovider",
+    "-m", DOCS_SELECTION,
+]  # fmt: skip
 MANIFEST_STEP = "Build Jellyfin plugin manifest from releases"
 PAGES_WORKFLOWS = [
     ".github/workflows/docs.yml",
@@ -177,14 +184,43 @@ class TestPluginReleaseShipsTheSite:
 
 
 class TestDocsOnlyChangesAreTested:
-    def test_docs_check_runs_the_docs_tests_on_docs_only_changes(self) -> None:
-        # ci.yml's paths-ignore skips docs/** and *.md: exactly the changes that break these tests.
+    def test_docs_check_runs_the_docs_tests_on_docs_only_pushes(self) -> None:
+        # ci.yml's paths-ignore skips docs/** and *.md on a push to dev: exactly the changes that break these tests.
         workflow = _load("docs-check.yml")
-        for event in ("pull_request", "push"):
-            assert {"docs/**", "*.md"} <= set(_triggers(workflow)[event]["paths"]), event
+        assert {"docs/**", "*.md"} <= set(_triggers(workflow)["push"]["paths"])
         step = workflow["jobs"]["docs-tests"]["steps"][-1]
         assert step["env"]["MPG_REQUIRE_DOCS_BUILD"] == "1"
         assert "docs or llms" in step["run"]
+        assert f'-m "{DOCS_SELECTION}"' in step["run"]
+
+    def test_ci_runs_every_tooling_test_on_every_pull_request(self) -> None:
+        # The unit shards skip tooling tests (pyproject's -m), and docs-check.yml only watches docs paths, so the
+        # `typecheck` job (mypy plus the tooling tests) is what runs them for a pull request, and `test` (a required
+        # check) waits for it, so a tooling failure still fails a required check.
+        ci = _load("ci.yml")
+        assert "paths" not in _triggers(ci)["pull_request"] and "paths-ignore" not in _triggers(ci)["pull_request"]
+        assert "pull_request" not in _triggers(_load("docs-check.yml"))
+        assert "tooling" not in ci["jobs"]
+        steps = ci["jobs"]["typecheck"]["steps"]
+        tooling = [step for step in steps if "pytest -m tooling" in step.get("run", "")]
+        assert len(tooling) == 1
+        assert tooling[0]["env"]["MPG_REQUIRE_DOCS_BUILD"] == "1"
+        assert "typecheck" in ci["jobs"]["test"]["needs"]
+        assert "lint" not in ci["jobs"]["typecheck"].get("needs", [])
+
+    def test_ci_splits_unit_and_e2e_by_stored_durations(self) -> None:
+        # A stale or missing durations file only costs balance (unknown tests get the average, no file splits by
+        # count), but a --splits/--group that disagrees with the matrix would silently skip tests.
+        jobs = _load("ci.yml")["jobs"]
+        for name, count, durations in (("unit", 3, None), ("e2e", 4, ".test_durations_e2e")):
+            shards = jobs[name]["strategy"]["matrix"]["shard"]
+            assert shards == list(range(1, count + 1))
+            run = next(s["run"] for s in jobs[name]["steps"] if s.get("run", "").lstrip().startswith("pytest"))
+            run = " ".join(run.split())
+            assert f"--splits {count} --group ${{{{ matrix.shard }}}}" in run
+            assert "--shard-id" not in run
+            if durations:
+                assert f"--durations-path={durations}" in run
 
     @pytest.mark.timeout(180)
     def test_docs_check_selects_every_docs_test(self) -> None:

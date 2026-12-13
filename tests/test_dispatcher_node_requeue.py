@@ -281,7 +281,7 @@ class TestNodeDrops:
             if node == "a" and item.canonical_path == "/m/x.mkv":
                 raise NodeUnavailableError("a", "A", "A stopped answering")
             if item.canonical_path == "/m/long.mkv":
-                time.sleep(1.0)
+                time.sleep(0.3)
             return ItemOutcome("markers_published", "ok")
 
         tracker, rows = _run(_pool((other, other_name), ("a", "A")), process, "/m/long.mkv", "/m/x.mkv")
@@ -399,7 +399,8 @@ class TestNodeDrops:
         assert tries == ["a", "a", None]
         assert (job.successful, job.failed) == (1, 0)
 
-    def test_a_dropped_file_waiting_for_its_node_to_check_ready_says_so(self, registry):
+    def test_a_dropped_file_waiting_for_its_node_to_check_ready_says_so(self, registry, monkeypatch):
+        monkeypatch.setattr(dispatcher_mod, "PROGRESS_EMIT_INTERVAL_S", 0.2)
         registry.fresh = False
         tries: list[str | None] = []
         messages: list[str] = []

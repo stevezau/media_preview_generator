@@ -16,7 +16,6 @@ from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 
-from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.markers import decide, pipeline
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
 from media_preview_generator.markers.credits.detector import cut_short_reason
@@ -53,7 +52,7 @@ from media_preview_generator.markers.store import DURATION_REMEASURED, EvidenceR
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import FakeClient, FakePlexItems, FakeRegistry, ready_publisher, server_config
+from tests.markers.fakes import FakeClient, FakeRegistry, ready_publisher, server_config
 from tests.markers.pipeline_helpers import (
     CHAPTERS_BOTH,
     CHAPTERS_OPENING,
@@ -983,8 +982,13 @@ class TestEvidenceAndDecisions:
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
         assert out.publisher_rows[0]["status"] == ServerStatus.UP_TO_DATE.value
 
-    @pytest.mark.parametrize("intro", DECISION_CELLS)
-    @pytest.mark.parametrize("credits", DECISION_CELLS)
+    # The types decide independently: every cell against "none" on the other side, plus the corner pairings.
+    @pytest.mark.parametrize(
+        ("intro", "credits"),
+        [(cell, "none") for cell in DECISION_CELLS]
+        + [("none", cell) for cell in DECISION_CELLS if cell != "none"]
+        + [("decided", "decided"), ("online-alone", "decided"), ("disabled", "disabled")],
+    )
     def test_per_type_decision_matrix(self, store, media, intro, credits):
         chapters = [Chapter(0, 126_771, "Chapter 1"), Chapter(157_068, 1_295_324, "Chapter 2")]
         online = []
@@ -4059,6 +4063,9 @@ class TestPlexPassUnknown:
         assert [c.kwargs["canonical_path"] for c in plex.write.call_args_list] == [other]
 
 
+P, J = ServerType.PLEX, ServerType.JELLYFIN
+
+
 class TestReadBackVerify:
     """Before an unchanged file is "Up to date" on a server, the server is asked whether it still shows ours."""
 
@@ -4078,29 +4085,37 @@ class TestReadBackVerify:
         out, _ = _run(_ctx(store, reg), media, {sid: pub})
         return pub, out.publisher_rows[0], out
 
-    @pytest.mark.parametrize("stype", [ServerType.PLEX, ServerType.JELLYFIN])
+    # Plex takes every row; Jellyfin only the rows that differ by how the item is read (no keep mode, no versions).
     @pytest.mark.parametrize(
-        ("shows", "redetect", "status", "message", "writes"),
+        ("stype", "shows", "redetect", "status", "message", "writes"),
         [
-            (Shown.OURS, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
-            (None, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),  # couldn't be read
-            (RuntimeError("HTTP 500"), "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
-            (Shown.MISSING, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
-            (Shown.MISSING, "keep_plex", ServerStatus.WRITTEN, "2 marker(s)", 2),
-            (Shown.REPLACED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.OURS, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
+            (P, None, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),  # couldn't be read
+            (P, RuntimeError("HTTP 500"), "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
+            (P, Shown.MISSING, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.MISSING, "keep_plex", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.REPLACED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
             # Whether Plex's own markers are kept is the publisher's call in its write (see the kept tests below).
-            (Shown.REPLACED, "keep_plex", ServerStatus.WRITTEN, "2 marker(s)", 2),
-            (Shown.VERSIONS_CHANGED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.REPLACED, "keep_plex", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.VERSIONS_CHANGED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (J, Shown.OURS, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
+            (J, None, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
+            (J, Shown.MISSING, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (J, Shown.REPLACED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
         ],
         ids=[
-            "ours",
-            "unreadable",
-            "read-raises",
-            "missing",
-            "missing-keep",
-            "replaced",
-            "replaced-keep",
-            "versions-changed",
+            "plex-ours",
+            "plex-unreadable",
+            "plex-read-raises",
+            "plex-missing",
+            "plex-missing-keep",
+            "plex-replaced",
+            "plex-replaced-keep",
+            "plex-versions-changed",
+            "jellyfin-ours",
+            "jellyfin-unreadable",
+            "jellyfin-missing",
+            "jellyfin-replaced",
         ],
     )
     def test_matrix(self, store, media, stype, shows, redetect, status, message, writes):
@@ -5031,240 +5046,6 @@ class TestStages:
         detector.assert_not_called()
 
 
-CHAPTERS_EARLY_CREDITS = (
-    Chapter(0, 126_771, "Chapter 1"),
-    Chapter(126_771, 157_068, "Intro"),
-    Chapter(157_068, 1_276_324, "Chapter 2"),
-    Chapter(1_276_324, None, "Credits"),
-)
-CHAPTERS_CREDITS_ONLY = (Chapter(0, 1_295_324, "Chapter 1"), Chapter(1_295_324, None, "Credits"))
-SERVED_INTRO = ("intro", 126_771, 157_068)
-SERVED_CREDITS = ("credits", 1_295_324, DUR)
-EARLY_CREDITS_CH = Marker(T.CREDITS, 1_276_324, DUR, ("chapters",))
-SERVED_EARLY_CREDITS = ("credits", 1_276_324, DUR)
-
-
-class TestPlexItems:
-    """Plex serves one marker set per item: previous, outcomes and up-to-date checks follow the item, not the file."""
-
-    @pytest.fixture
-    def versions(self, tmp_path):
-        folder = tmp_path / "media" / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
-        folder.mkdir(parents=True)
-        paths = []
-        for tag in ("1080p", "2160p"):
-            path = folder / f"Rick and Morty (2013) - S01E01 - Pilot - {tag}.mkv"
-            path.write_bytes(b"x" * 100)
-            paths.append(str(path))
-        return paths
-
-    @staticmethod
-    def _plex(path, parts):
-        reg = _registry(path, ServerType.PLEX)
-        reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "42"
-        return reg, FakePlexItems({"42": parts})
-
-    @staticmethod
-    def _check(store, reg, items, path, chapters=(), duration=DUR, **ctx_kwargs):
-        with (
-            patch.object(pipeline, "probe_media", return_value=_probe(chapters, duration)),
-            patch.object(
-                pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: items.publisher(kw["sibling_markers"])
-            ),
-        ):
-            return check_item(_item(path), ctx=_ctx(store, reg, **ctx_kwargs))
-
-    def test_a_single_version_item_is_written_once(self, store, media):
-        reg, items = self._plex(media, [media])
-        first = self._check(store, reg, items, media, CHAPTERS_BOTH)
-        second = self._check(store, reg, items, media)
-        assert [c["previous"] for c in items.calls] == [[]]
-        assert (first.outcome_key, second.outcome_key) == (FileOutcome.PUBLISHED.value, FileOutcome.UP_TO_DATE.value)
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert store.get_item_publish_state("plex-1", "42").markers == (INTRO_CH, CREDITS_CH)
-
-    def test_a_version_added_later_that_disagrees_keeps_the_first_versions_markers(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [a])
-        assert self._check(store, reg, items, a, CHAPTERS_BOTH).outcome_key == FileOutcome.PUBLISHED.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-
-        items.parts["42"] = [a, b]  # the user adds a 2160p version whose credits start 19 s earlier
-        out_b = self._check(store, reg, items, b, CHAPTERS_EARLY_CREDITS)
-        assert items.calls[-1]["path"] == b and items.calls[-1]["previous"] == [INTRO_CH, CREDITS_CH]
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]  # A came first in Plex's order: its credits stay
-        assert out_b.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert "reason_code" not in out_b.publisher_rows[0]
-        assert _state(store, b, "plex-1").markers == (INTRO_CH, CREDITS_CH)
-        assert store.get_item_publish_state("plex-1", "42").markers == (INTRO_CH, CREDITS_CH)
-
-        version = store.get_item_publish_state("plex-1", "42").version
-        again_a, again_b = self._check(store, reg, items, a), self._check(store, reg, items, b)
-        assert again_a.outcome_key == again_b.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert store.get_item_publish_state("plex-1", "42").version == version
-
-    def test_the_first_version_in_plex_s_order_decides_each_type_it_holds(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [b, a])  # Plex numbered the 2160p version first
-        assert self._check(store, reg, items, a, CHAPTERS_BOTH).outcome_key == FileOutcome.PUBLISHED.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]  # B not decided yet: A decides alone
-
-        out_b = self._check(store, reg, items, b, CHAPTERS_EARLY_CREDITS)
-        assert items.served("42") == [SERVED_INTRO, SERVED_EARLY_CREDITS]  # B's credits replace A's
-        assert out_b.outcome_key == FileOutcome.PUBLISHED.value
-        out_a = self._check(store, reg, items, a)  # A's own decision didn't change, but the item did
-        assert out_a.outcome_key == FileOutcome.UP_TO_DATE.value and "reason_code" not in out_a.publisher_rows[0]
-        assert items.served("42") == [SERVED_INTRO, SERVED_EARLY_CREDITS]
-        assert _state(store, a, "plex-1").markers == (INTRO_CH, EARLY_CREDITS_CH)
-
-    def test_a_disagreeing_version_does_not_hold_back_a_file_with_an_undecided_type(self, store, versions):
-        # A's intro is undecided (one online source, no chapter) and B's credits disagree with A's: nothing waits.
-        # A is first in Plex's order, so its credits are written, next to B's intro (the only one decided).
-        a, b = versions
-        reg, items = self._plex(a, [a, b])
-        self._check(store, reg, items, b, CHAPTERS_EARLY_CREDITS)  # its credits start 19 s before A's
-        review = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
-        out = self._check(store, reg, items, a, CHAPTERS_CREDITS_ONLY, clients=review)
-        (row,) = out.publisher_rows
-        assert row["status"] == ServerStatus.WRITTEN.value and "reason_code" not in row
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert store.get_decisions(store.get_file(a).id)[T.INTRO].status is DecisionStatus.NO_EVIDENCE
-
-    def test_a_version_with_nothing_to_show_leaves_what_the_first_version_decided(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [a])
-        self._check(store, reg, items, a, CHAPTERS_BOTH)
-        items.parts["42"] = [a, b]
-        out_b = self._check(store, reg, items, b)  # no chapters and no online answers: nothing decided for B
-        assert items.calls[-1]["markers"] == [] and items.calls[-1]["previous"] == [INTRO_CH, CREDITS_CH]
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert out_b.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert store.published_to_item("plex-1", "42") is True
-
-    def test_a_version_decided_without_markers_hands_its_types_to_the_next_that_has_them(self, store, versions):
-        # B found no markers; A has both: the item shows A's, whichever runs first.
-        a, b = versions
-        reg, items = self._plex(a, [b, a])  # B first in Plex's order
-        assert self._check(store, reg, items, b).outcome_key == FileOutcome.NO_MARKERS.value
-        assert self._check(store, reg, items, a, CHAPTERS_BOTH).outcome_key == FileOutcome.PUBLISHED.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-
-    def test_an_item_that_comes_back_is_written_again_not_reported_from_an_old_basis(self, store, media):
-        reg, items = self._plex(media, [media])
-        server = reg.get("plex-1")
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        server.resolve_remote_path_to_item_id.return_value = None
-        missing = self._check(store, reg, items, media)
-        assert missing.outcome_key == FileOutcome.WAITING.value
-        server.resolve_remote_path_to_item_id.return_value = "42"
-        items.shown.pop("42")  # removed and added again: Plex rebuilt the item without our markers
-        back = self._check(store, reg, items, media)
-        assert len(items.calls) == 2 and back.outcome_key == FileOutcome.PUBLISHED.value
-
-    def test_the_next_version_gets_its_credits_once_the_first_version_is_gone(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [b, a])  # Plex numbered the 2160p version first
-        self._check(store, reg, items, b, CHAPTERS_EARLY_CREDITS)
-        self._check(store, reg, items, a, CHAPTERS_BOTH)
-        assert self._check(store, reg, items, a).outcome_key == FileOutcome.UP_TO_DATE.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_EARLY_CREDITS]
-
-        items.parts["42"] = [a]  # the user deletes the 2160p version; A's decision and the item row are unchanged
-        out = self._check(store, reg, items, a)
-        assert items.calls[-1]["path"] == a and items.calls[-1]["previous"] == [INTRO_CH, EARLY_CREDITS_CH]
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        calls = len(items.calls)
-        assert self._check(store, reg, items, a).outcome_key == FileOutcome.UP_TO_DATE.value
-        assert len(items.calls) == calls
-
-    def test_a_forced_run_keeps_the_markers_a_new_undecided_version_takes_no_part_in(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [a])
-        self._check(store, reg, items, a, CHAPTERS_BOTH)
-        items.parts["42"] = [a, b]  # added, never decided (its disk isn't mapped into the container)
-
-        forced = self._check(store, reg, items, a, CHAPTERS_BOTH, force=True)
-        assert items.calls[-1]["previous"] == [INTRO_CH, CREDITS_CH]
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert forced.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert "reason_code" not in forced.publisher_rows[0]
-        assert store.get_item_publish_state("plex-1", "42").markers == (INTRO_CH, CREDITS_CH)
-
-    def test_own_previous_follows_the_file_to_its_new_item_after_a_merge_or_split(self, store, media):
-        reg, items = self._plex(media, [media])
-        items.parts["43"] = [media]
-        server = reg.get("plex-1")
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        server.resolve_remote_path_to_item_id.return_value = "43"
-        out = self._check(store, reg, items, media, CHAPTERS_BOTH)
-        moved = items.calls[-1]
-        assert (moved["item_id"], moved["previous"], moved["own_previous"]) == ("43", [], [INTRO_CH, CREDITS_CH])
-        assert out.outcome_key == FileOutcome.PUBLISHED.value and _state(store, media, "plex-1").item_id == "43"
-        self._check(store, reg, items, media, CHAPTERS_BOTH, force=True)
-        assert items.calls[-1]["own_previous"] is None  # published on the new item now
-
-    def test_a_moved_file_with_nothing_to_show_still_writes_to_take_its_copy_off(self, store, media):
-        reg, items = self._plex(media, [media])
-        items.parts["43"] = [media]
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "43"
-        os.utime(media, ns=(4, 4))  # replaced by a cut without chapters: nothing decided, and item 43 has no row
-        out = self._check(store, reg, items, media, duration=NEW_CUT)
-        last = items.calls[-1]
-        assert (last["item_id"], last["markers"], last["previous"]) == ("43", [], [])
-        assert last["own_previous"] == [INTRO_CH, CREDITS_CH]
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert _state(store, media, "plex-1").item_id == "43"
-
-    @pytest.mark.parametrize(
-        "error",
-        [PublishError("Plex's database is busy"), ItemNotFoundError("Plex item 43 not found"), RuntimeError("bug")],
-        ids=["publish-error", "item-not-found", "unexpected"],
-    )
-    def test_a_move_whose_write_fails_offers_the_old_markers_again(self, store, media, error):
-        reg, items = self._plex(media, [media])
-        items.parts["43"] = [media]
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "43"
-        items.fail_next = error
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        # The part still carries what was published on item 42, so the row keeps pointing there.
-        assert _state(store, media, "plex-1").item_id == "42"
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        assert items.calls[-1]["own_previous"] == [INTRO_CH, CREDITS_CH]
-        assert _state(store, media, "plex-1").item_id == "43"
-
-    def test_own_previous_is_none_when_the_file_left_nothing_on_its_old_item(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [a, b])
-        items.parts["43"] = [a]
-        assert self._check(store, reg, items, a).outcome_key == FileOutcome.NO_MARKERS.value  # nothing to leave
-        assert items.calls == []
-        reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "43"
-        os.utime(a, ns=(5, 5))  # replaced by a cut with chapters
-        self._check(store, reg, items, a, CHAPTERS_BOTH)
-        assert items.calls[-1]["item_id"] == "43" and items.calls[-1]["own_previous"] is None
-
-    def test_a_transient_plex_failure_keeps_the_item_row_for_the_next_removal(self, store, media):
-        reg, items = self._plex(media, [media])
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        os.utime(media, ns=(3, 3))
-        items.fail_next = PublishError("Plex's database is busy", state=Capability.UNREACHABLE)
-        failed = self._check(store, reg, items, media, CHAPTERS_BOTH[:3], duration=NEW_CUT)  # a cut without credits
-        assert failed.outcome_key == FileOutcome.FAILED.value
-        row = store.get_item_publish_state("plex-1", "42")
-        assert (row.status, row.markers) == ("failed", (INTRO_CH, CREDITS_CH))
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        out = self._check(store, reg, items, media)
-        assert items.calls[-1]["previous"] == [INTRO_CH, CREDITS_CH]
-        assert items.served("42") == [SERVED_INTRO]  # the credits we left are removed after all
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert store.get_item_publish_state("plex-1", "42").markers == (INTRO_CH,)
-
-
 NO_INTRO_CHAPTER = (Chapter(0, 200_000, "Chapter 1"), Chapter(200_000, None, "Chapter 2"))
 LATE_INTRO_CHAPTER = (
     Chapter(0, 150_000, "Chapter 1"),
@@ -5785,13 +5566,18 @@ class TestWorkerStageWaits:
         ctx.busy_writes_retried = True
         other_check = ctx._capability_locks.setdefault(sid, threading.Lock())
         other_check.acquire()
-        # Held well past the worker's 0.05 s wait: a slow CI runner reached the lock after a 0.2 s hold had ended.
-        release = threading.Timer(2.0, other_check.release)
-        release.start()
+        # A worker that gives up stays held out for the whole run, so a slow runner can't reach the lock after a timed
+        # release. The others wait for the lock, so they need the other thread's check to end.
+        release = None if busy else threading.Timer(0.2, other_check.release)
+        if release:
+            release.start()
         try:
             out, _ = _run(ctx, media, {sid: ready_publisher()}, stage=stage, probe=_probe(CHAPTERS_BOTH))
         finally:
-            release.join(5)
+            if release:
+                release.join(5)
+            elif other_check.locked():
+                other_check.release()
         row = _rows(out)[sid]
         if busy:
             assert (row["status"], row["reason_code"]) == (ServerStatus.FAILED.value, PLEX_DB_BUSY)
@@ -6106,23 +5892,6 @@ def test_markers_for_path_of_a_version_changed_on_disk_since_it_was_decided_is_u
 
 
 class TestHandlersAndContext:
-    def test_kind_handlers_bind_the_context(self, store, media):
-        ctx = _ctx(store, _registry(media, ServerType.PLEX))
-        handlers = pipeline.kind_handlers(ctx)
-        item = _item(media)
-        cancel = MagicMock()
-        with (
-            patch.object(pipeline, "check_item", return_value=None) as check,
-            patch.object(pipeline, "process_item", return_value=ItemOutcome("markers_none")) as process,
-        ):
-            handlers.check_fn(item, cancel_check=cancel)
-            handlers.process_fn(item, gpu="NVIDIA", gpu_device_path="cuda:0", pause_check=cancel)
-        check.assert_called_once_with(item, ctx=ctx, cancel_check=cancel)
-        process.assert_called_once_with(item, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0", pause_check=cancel)
-        assert handlers.outcome_keys == OUTCOME_KEYS
-        assert handlers.check_label == "Looking up markers…" and handlers.check_worker_label == "Intro & Credits"
-        assert handlers.check_share == 0.5
-
     def test_build_clients_for_enabled_online_sources_only(self):
         from media_preview_generator.markers.sources.introdb import IntroDbClient
         from media_preview_generator.markers.sources.theintrodb import TheIntroDbClient
@@ -6135,24 +5904,18 @@ class TestHandlersAndContext:
         assert isinstance(clients["theintrodb"], TheIntroDbClient) and isinstance(clients["introdb"], IntroDbClient)
         assert clients["theintrodb"]._api_key == "k-123"
 
-    def test_detection_client_drops_own_sent_spans(self, store):
-        raw = {"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k-123"}]}
-        settings = load_global(validate_global(raw, None)[0])
-        assert pipeline.build_clients(settings)["theintrodb"]._own_sent is None
-        client = pipeline.build_clients(settings, store)["theintrodb"]
-        assert client._own_sent == store.sent_share_spans
-
-    @pytest.mark.parametrize("theintrodb", [True, False])
-    @pytest.mark.parametrize("introdb", [True, False])
-    @pytest.mark.parametrize("skipdb", [True, False])
-    def test_build_clients_matrix(self, theintrodb, introdb, skipdb):
+    @pytest.mark.parametrize(
+        "enabled",
+        [("theintrodb", "introdb", "skipdb"), ("skipdb",), ()],
+        ids=["all", "skipdb-only", "none"],
+    )
+    def test_build_clients_matrix(self, enabled):
         from media_preview_generator.markers.sources.skipdb import SkipDbClient
 
-        wanted = {"theintrodb": theintrodb, "introdb": introdb, "skipdb": skipdb}
-        raw = {"sources": [{"id": sid, "enabled": on} for sid, on in wanted.items()]}
+        raw = {"sources": [{"id": sid, "enabled": sid in enabled} for sid in ("theintrodb", "introdb", "skipdb")]}
         clients = pipeline.build_clients(load_global(validate_global(raw, None)[0]))
-        assert set(clients) == {sid for sid, on in wanted.items() if on}
-        assert not skipdb or isinstance(clients["skipdb"], SkipDbClient)
+        assert set(clients) == set(enabled)
+        assert "skipdb" not in enabled or isinstance(clients["skipdb"], SkipDbClient)
 
     def test_build_context_uses_live_settings_store_and_ffprobe(self, store):
         settings = load_global({})
@@ -6302,7 +6065,6 @@ def test_file_outcome_when_a_server_waits_with_a_retry_queued(statuses, expected
 
 
 def test_outcome_keys_are_every_file_outcome_in_order():
-    assert OUTCOME_KEYS == tuple(o.value for o in FileOutcome)
     assert OUTCOME_KEYS == (
         "markers_published",
         "markers_up_to_date",

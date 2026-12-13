@@ -2,29 +2,22 @@
 
 from __future__ import annotations
 
-import os
 from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.jobs import JobManager, JobStatus, get_job_manager
 from media_preview_generator.web.routes.api_jobs import _BULK_CANCEL_MAX
 
 URL = "/api/jobs/cancel-bulk"
 
 
+SHARED_FLASK_APP = "api_token"
+
+
 @pytest.fixture()
-def client(tmp_path, monkeypatch):
-    config_dir = str(tmp_path / "cfg")
-    os.makedirs(config_dir, exist_ok=True)
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    flask_app = create_app(config_dir=config_dir)
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    yield flask_app.test_client()
+def client(shared_flask_app):
+    return shared_flask_app.test_client()
 
 
 def _headers():

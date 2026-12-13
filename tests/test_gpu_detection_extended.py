@@ -22,6 +22,7 @@ from media_preview_generator.gpu import (
     _test_acceleration_method,
     _test_hwaccel_functionality,
     detect_all_gpus,
+    format_gpu_info,
     get_gpu_name,
 )
 
@@ -650,94 +651,85 @@ class TestAppleGPU:
 class TestLspciGPUDetection:
     """Test lspci GPU detection."""
 
+    @pytest.mark.parametrize(
+        ("run", "expected"),
+        [
+            (
+                {
+                    "return_value": MagicMock(
+                        returncode=0,
+                        stdout="00:02.0 VGA compatible controller: Advanced Micro Devices [AMD/ATI] Radeon RX 6800 XT",
+                    )
+                },
+                "AMD",
+            ),
+            (
+                {
+                    "return_value": MagicMock(
+                        returncode=0, stdout="00:02.0 Display controller: Intel Corporation UHD Graphics 630"
+                    )
+                },
+                "INTEL",
+            ),
+            (
+                {
+                    "return_value": MagicMock(
+                        returncode=0, stdout="01:00.0 VGA compatible controller: NVIDIA Corporation GeForce RTX 3080"
+                    )
+                },
+                "NVIDIA",
+            ),
+            ({"return_value": MagicMock(returncode=0, stdout="00:02.0 Display controller: ARM Mali GPU")}, "ARM"),
+            ({"return_value": MagicMock(returncode=1)}, "UNKNOWN"),
+            ({"return_value": MagicMock(returncode=0, stdout="")}, "UNKNOWN"),
+            (
+                {"return_value": MagicMock(returncode=1, stderr="pcilib: Cannot open /proc/bus/pci", stdout="")},
+                "UNKNOWN",
+            ),
+            ({"return_value": MagicMock(returncode=0, stdout="00:1f.3 Audio device: Intel Corporation")}, "UNKNOWN"),
+            (
+                {
+                    "return_value": MagicMock(
+                        returncode=0, stdout="00:1f.3 Audio device: Sound Corp\n00:00.0 Host bridge: Foo\n"
+                    )
+                },
+                "UNKNOWN",
+            ),
+            (
+                {
+                    "return_value": MagicMock(
+                        returncode=0, stdout="00:02.0 VGA compatible controller: Matrox Corporation"
+                    )
+                },
+                "UNKNOWN",
+            ),
+            ({"side_effect": FileNotFoundError()}, "UNKNOWN"),
+            ({"side_effect": subprocess.TimeoutExpired("lspci", 5)}, "UNKNOWN"),
+            ({"side_effect": Exception("Unexpected error")}, "UNKNOWN"),
+        ],
+        ids=[
+            "amd",
+            "intel",
+            "nvidia",
+            "arm",
+            "command_failure",
+            "empty_output",
+            "failure_with_stderr",
+            "audio_device_only",
+            "no_vga_devices",
+            "unrecognized_vendor",
+            "lspci_not_installed",
+            "timeout",
+            "unexpected_exception",
+        ],
+    )
     @patch("subprocess.run")
-    def test_detect_gpu_type_from_lspci_failure(self, mock_run):
-        """Test lspci GPU detection with command failure."""
+    def test_detect_gpu_type_from_lspci(self, mock_run, run, expected):
         from media_preview_generator.gpu import _detect_gpu_type_from_lspci
 
-        mock_run.return_value = MagicMock(returncode=1)
+        mock_run.configure_mock(**run)
 
-        result = _detect_gpu_type_from_lspci()
-        assert result == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_detect_gpu_type_from_lspci_amd(self, mock_run):
-        """Test lspci detecting AMD GPU."""
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout="00:02.0 VGA compatible controller: Advanced Micro Devices [AMD/ATI] Radeon RX 6800 XT",
-        )
-
-        result = _detect_gpu_type_from_lspci()
-        assert result == "AMD"
-
-    @patch("subprocess.run")
-    def test_detect_gpu_type_from_lspci_intel(self, mock_run):
-        """Test lspci detecting Intel GPU."""
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout="00:02.0 Display controller: Intel Corporation UHD Graphics 630",
-        )
-
-        result = _detect_gpu_type_from_lspci()
-        assert result == "INTEL"
-
-    @patch("subprocess.run")
-    def test_detect_gpu_type_from_lspci_nvidia(self, mock_run):
-        """Test lspci detecting NVIDIA GPU."""
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout="01:00.0 VGA compatible controller: NVIDIA Corporation GeForce RTX 3080",
-        )
-
-        result = _detect_gpu_type_from_lspci()
-        assert result == "NVIDIA"
-
-    @patch("subprocess.run")
-    def test_detect_gpu_type_from_lspci_arm(self, mock_run):
-        """Test lspci detecting ARM GPU."""
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.return_value = MagicMock(returncode=0, stdout="00:02.0 Display controller: ARM Mali GPU")
-
-        result = _detect_gpu_type_from_lspci()
-        assert result == "ARM"
-
-    @patch("subprocess.run")
-    def test_detect_gpu_type_from_lspci_not_found(self, mock_run):
-        """Test lspci when lspci is not installed."""
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.side_effect = FileNotFoundError()
-
-        result = _detect_gpu_type_from_lspci()
-        assert result == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_detect_gpu_type_from_lspci_exception(self, mock_run):
-        """Test lspci with exception."""
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.side_effect = Exception("Unexpected error")
-
-        result = _detect_gpu_type_from_lspci()
-        assert result == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_detect_gpu_type_from_lspci_no_match(self, mock_run):
-        """Test lspci with no GPU match."""
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.return_value = MagicMock(returncode=0, stdout="00:1f.3 Audio device: Intel Corporation")
-
-        result = _detect_gpu_type_from_lspci()
-        assert result == "UNKNOWN"
+        assert _detect_gpu_type_from_lspci() == expected
 
 
 class TestLogSystemInfo:
@@ -933,52 +925,24 @@ class TestAccelerationMethodTesting:
 class TestNvidiaSmiDetection:
     """Test nvidia-smi fallback detection."""
 
+    @pytest.mark.parametrize(
+        ("run", "expected"),
+        [
+            ({"return_value": MagicMock(returncode=0, stdout="0, NVIDIA GeForce RTX 3080, GPU-abcdef\n")}, "NVIDIA"),
+            ({"side_effect": FileNotFoundError()}, "UNKNOWN"),
+            ({"return_value": MagicMock(returncode=1, stderr="error")}, "UNKNOWN"),
+            ({"return_value": MagicMock(returncode=0, stdout="")}, "UNKNOWN"),
+            ({"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)}, "UNKNOWN"),
+            ({"side_effect": RuntimeError("unexpected")}, "UNKNOWN"),
+        ],
+        ids=["success", "not_installed", "failure", "empty_output", "timeout", "exception"],
+    )
     @patch("subprocess.run")
-    def test_detect_nvidia_via_nvidia_smi_success(self, mock_run):
+    def test_detect_nvidia_via_nvidia_smi(self, mock_run, run, expected):
         from media_preview_generator.gpu import _detect_nvidia_via_nvidia_smi
 
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout="0, NVIDIA GeForce RTX 3080, GPU-abcdef\n",
-        )
-        assert _detect_nvidia_via_nvidia_smi() == "NVIDIA"
-
-    @patch("subprocess.run")
-    def test_detect_nvidia_via_nvidia_smi_not_installed(self, mock_run):
-        from media_preview_generator.gpu import _detect_nvidia_via_nvidia_smi
-
-        mock_run.side_effect = FileNotFoundError()
-        assert _detect_nvidia_via_nvidia_smi() == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_detect_nvidia_via_nvidia_smi_failure(self, mock_run):
-        from media_preview_generator.gpu import _detect_nvidia_via_nvidia_smi
-
-        mock_run.return_value = MagicMock(returncode=1, stderr="error")
-        assert _detect_nvidia_via_nvidia_smi() == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_detect_nvidia_via_nvidia_smi_empty_output(self, mock_run):
-        from media_preview_generator.gpu import _detect_nvidia_via_nvidia_smi
-
-        mock_run.return_value = MagicMock(returncode=0, stdout="")
-        assert _detect_nvidia_via_nvidia_smi() == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_detect_nvidia_via_nvidia_smi_timeout(self, mock_run):
-        from subprocess import TimeoutExpired
-
-        from media_preview_generator.gpu import _detect_nvidia_via_nvidia_smi
-
-        mock_run.side_effect = TimeoutExpired("nvidia-smi", 5)
-        assert _detect_nvidia_via_nvidia_smi() == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_detect_nvidia_via_nvidia_smi_exception(self, mock_run):
-        from media_preview_generator.gpu import _detect_nvidia_via_nvidia_smi
-
-        mock_run.side_effect = RuntimeError("unexpected")
-        assert _detect_nvidia_via_nvidia_smi() == "UNKNOWN"
+        mock_run.configure_mock(**run)
+        assert _detect_nvidia_via_nvidia_smi() == expected
 
 
 class TestGPUVendorFromDriver:
@@ -1079,50 +1043,6 @@ class TestBuildGpuErrorDetail:
         )
         assert "not found" in error.lower()
         assert "--device" in detail
-
-
-class TestLspciEdgeCases:
-    """Additional lspci edge cases."""
-
-    @patch("subprocess.run")
-    def test_lspci_empty_output(self, mock_run):
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.return_value = MagicMock(returncode=0, stdout="")
-        assert _detect_gpu_type_from_lspci() == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_lspci_timeout(self, mock_run):
-        from subprocess import TimeoutExpired
-
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.side_effect = TimeoutExpired("lspci", 5)
-        assert _detect_gpu_type_from_lspci() == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_lspci_no_vga_devices(self, mock_run):
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.return_value = MagicMock(
-            returncode=0,
-            stdout="00:1f.3 Audio device: Sound Corp\n00:00.0 Host bridge: Foo\n",
-        )
-        assert _detect_gpu_type_from_lspci() == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_lspci_unrecognized_gpu_vendor(self, mock_run):
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.return_value = MagicMock(returncode=0, stdout="00:02.0 VGA compatible controller: Matrox Corporation")
-        assert _detect_gpu_type_from_lspci() == "UNKNOWN"
-
-    @patch("subprocess.run")
-    def test_lspci_with_stderr(self, mock_run):
-        from media_preview_generator.gpu import _detect_gpu_type_from_lspci
-
-        mock_run.return_value = MagicMock(returncode=1, stderr="pcilib: Cannot open /proc/bus/pci", stdout="")
-        assert _detect_gpu_type_from_lspci() == "UNKNOWN"
 
 
 class TestCheckFFmpegVersion:
@@ -3134,25 +3054,24 @@ class TestDiagnoseVulkanEnvironment:
 
         return _diagnose_vulkan_environment()
 
-    def test_graphics_capability_detected_when_all(self, monkeypatch):
-        monkeypatch.setenv("NVIDIA_DRIVER_CAPABILITIES", "all")
-        assert self._diag()["nvidia_capabilities_has_graphics"] is True
-
-    def test_graphics_capability_detected_when_explicit(self, monkeypatch):
-        monkeypatch.setenv("NVIDIA_DRIVER_CAPABILITIES", "compute,video,utility,graphics")
-        assert self._diag()["nvidia_capabilities_has_graphics"] is True
-
-    def test_graphics_capability_missing_with_common_default(self, monkeypatch):
-        monkeypatch.setenv("NVIDIA_DRIVER_CAPABILITIES", "compute,video,utility")
+    @pytest.mark.parametrize(
+        ("capabilities", "has_graphics"),
+        [
+            ("all", True),
+            ("compute,video,utility,graphics", True),
+            ("compute,video,utility", False),
+            (None, False),
+        ],
+        ids=["all", "explicit", "common_default_without_graphics", "env_unset"],
+    )
+    def test_graphics_capability_follows_the_env_var(self, monkeypatch, capabilities, has_graphics):
+        if capabilities is None:
+            monkeypatch.delenv("NVIDIA_DRIVER_CAPABILITIES", raising=False)
+        else:
+            monkeypatch.setenv("NVIDIA_DRIVER_CAPABILITIES", capabilities)
         diag = self._diag()
-        assert diag["nvidia_capabilities_has_graphics"] is False
-        assert diag["nvidia_capabilities"] == "compute,video,utility"
-
-    def test_graphics_capability_missing_when_env_unset(self, monkeypatch):
-        monkeypatch.delenv("NVIDIA_DRIVER_CAPABILITIES", raising=False)
-        diag = self._diag()
-        assert diag["nvidia_capabilities_has_graphics"] is False
-        assert diag["nvidia_capabilities"] is None
+        assert diag["nvidia_capabilities_has_graphics"] is has_graphics
+        assert diag["nvidia_capabilities"] == capabilities
 
     @patch("media_preview_generator.gpu.vulkan_check.os.path.exists")
     def test_nvidia_icd_json_found_at_etc_path(self, mock_exists, monkeypatch):
@@ -3458,39 +3377,22 @@ class TestEnumerateNvidiaGpusViaSmi:
         assert len(gpus) == 1
         assert gpus[0]["uuid"] == ""
 
+    @pytest.mark.parametrize(
+        "run",
+        [
+            {"return_value": MagicMock(returncode=0, stdout="")},
+            {"return_value": MagicMock(returncode=1, stderr="error", stdout="")},
+            {"side_effect": FileNotFoundError()},
+            {"side_effect": subprocess.TimeoutExpired("nvidia-smi", 5)},
+            {"side_effect": RuntimeError("boom")},
+        ],
+        ids=["empty_output", "nonzero_return_code", "not_installed", "timeout", "unexpected_exception"],
+    )
     @patch("subprocess.run")
-    def test_empty_output(self, mock_run):
+    def test_no_gpus_when_smi_gives_nothing_usable(self, mock_run, run):
         from media_preview_generator.gpu import _enumerate_nvidia_gpus_via_smi
 
-        mock_run.return_value = MagicMock(returncode=0, stdout="")
-        assert _enumerate_nvidia_gpus_via_smi() == []
-
-    @patch("subprocess.run")
-    def test_nonzero_return_code(self, mock_run):
-        from media_preview_generator.gpu import _enumerate_nvidia_gpus_via_smi
-
-        mock_run.return_value = MagicMock(returncode=1, stderr="error", stdout="")
-        assert _enumerate_nvidia_gpus_via_smi() == []
-
-    @patch("subprocess.run")
-    def test_not_installed(self, mock_run):
-        from media_preview_generator.gpu import _enumerate_nvidia_gpus_via_smi
-
-        mock_run.side_effect = FileNotFoundError()
-        assert _enumerate_nvidia_gpus_via_smi() == []
-
-    @patch("subprocess.run")
-    def test_timeout(self, mock_run):
-        from media_preview_generator.gpu import _enumerate_nvidia_gpus_via_smi
-
-        mock_run.side_effect = subprocess.TimeoutExpired("nvidia-smi", 5)
-        assert _enumerate_nvidia_gpus_via_smi() == []
-
-    @patch("subprocess.run")
-    def test_unexpected_exception(self, mock_run):
-        from media_preview_generator.gpu import _enumerate_nvidia_gpus_via_smi
-
-        mock_run.side_effect = RuntimeError("boom")
+        mock_run.configure_mock(**run)
         assert _enumerate_nvidia_gpus_via_smi() == []
 
     @patch("subprocess.run")
@@ -3730,3 +3632,24 @@ class TestVulkanProbeConcurrentFirstCalls:
 
         vulkan_probe._reset_vulkan_device_cache()
         assert len(runs) == 1
+
+
+class TestFormatGpuInfo:
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [
+            (("NVIDIA", "0", "NVIDIA GeForce RTX 3080"), "NVIDIA GeForce RTX 3080 (CUDA)"),
+            (("NVIDIA", "cuda", "NVIDIA GeForce RTX 3080", "CUDA"), "NVIDIA GeForce RTX 3080 (CUDA)"),
+            (
+                ("AMD", "/dev/dri/renderD128", "AMD Radeon RX 6800 XT", "VAAPI"),
+                "AMD Radeon RX 6800 XT (VAAPI - /dev/dri/renderD128)",
+            ),
+            (
+                ("INTEL", "/dev/dri/renderD128", "Intel UHD Graphics 770", "VAAPI"),
+                "Intel UHD Graphics 770 (VAAPI - /dev/dri/renderD128)",
+            ),
+        ],
+        ids=["nvidia_without_acceleration_defaults_to_cuda", "nvidia_cuda", "amd_vaapi", "intel_vaapi"],
+    )
+    def test_format_gpu_info_names_the_acceleration_and_device(self, args, expected):
+        assert format_gpu_info(*args) == expected

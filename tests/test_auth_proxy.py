@@ -45,12 +45,19 @@ def proxy_env(monkeypatch):
     return env
 
 
-@pytest.fixture
-def proxy_app(tmp_path, proxy_env):
-    from media_preview_generator.web import settings_manager as sm_mod
+SHARED_FLASK_APP = True
+MODULE_APP_ENV = {
+    "CONFIG_DIR": "{config_dir}",
+    "WEB_AUTH_TOKEN": API_TOKEN,
+    "AUTH_METHOD": "proxy",
+    "AUTH_PROXY_SECRET": SECRET,
+}
+MODULE_APP_SETTINGS = {"setup_complete": True}
 
-    yield _make_app(tmp_path, proxy_env)
-    sm_mod.reset_settings_manager()
+
+@pytest.fixture
+def proxy_app(shared_flask_app, proxy_env):
+    return shared_flask_app
 
 
 def _page_token(client, headers: dict) -> str:

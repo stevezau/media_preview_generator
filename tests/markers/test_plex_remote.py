@@ -664,9 +664,9 @@ class TestFailuresLookLikeTodays:
     def test_library_health_rows_are_refused_once_past_the_memory_they_may_take(self, monkeypatch, row):
         # Read whole and then parsed, a 24 MB answer of tiny rows took ~550 MB (JSON of "[]," parses into ~25x its
         # size), so one under the 512 MB cap could take ~12 GB. Rows are now parsed as they arrive and counted.
-        budget = 8 * 1024 * 1024
+        budget = 2 * 1024 * 1024
         monkeypatch.setattr(plex_remote, "MAX_ROWS_MEMORY_BYTES", budget)
-        count = 24 * 1024 * 1024 // (len(row) + 1)
+        count = 6 * 1024 * 1024 // (len(row) + 1)
         remote = _answering(FakeResponse(200, {}, body=self.ROWS_HEAD + b",".join([row] * count) + self.ROWS_TAIL))
         tracemalloc.start()
         try:
@@ -685,8 +685,9 @@ class TestFailuresLookLikeTodays:
         with pytest.raises(AgentError, match="too large"):
             _library_health_rows(_answering(FakeResponse(200, {}, body=body)))
 
-    def test_everything_but_library_health_rows_is_held_to_1_mb(self):
-        filler = b'"filler":[' + b",".join([b"[]"] * (400 * 1024)) + b"],"
+    def test_everything_but_library_health_rows_is_held_to_1_mb(self, monkeypatch):
+        monkeypatch.setattr(plex_remote, "MAX_SMALL_ANSWER_BYTES", 64 * 1024)
+        filler = b'"filler":[' + b",".join([b"[]"] * (40 * 1024)) + b"],"
         body = self.ROWS_HEAD.replace(b'"result"', filler + b'"result"') + b"[1,2]" + self.ROWS_TAIL
         with pytest.raises(AgentError, match="too large"):
             _library_health_rows(_answering(FakeResponse(200, {}, body=body)))
@@ -763,16 +764,17 @@ class TestFailuresLookLikeTodays:
 
     def test_a_slow_start_leaves_the_body_its_whole_time(self, monkeypatch):
         # The default deadline counted from the request, so an answer whose headers took 0.9 s had 0.6 s for its body.
+        # Here the body ends about 0.9 s after 0.9 s of headers: past a 1.5 s deadline counted from the request.
         monkeypatch.setattr(plex_remote, "CONNECT_TIMEOUT_S", 0.5)
         agent = {"version": "1.2.0", "protocols": [1], "capabilities": _CAPABILITIES}
         body = json.dumps({"ok": True, "agent": agent, "result": {"machine_identifier": "m1"}}).encode()
         pieces = [b" ", b" ", b" ", body]
         session = requests.Session()
         session.trust_env = False
-        url = answering_late(wait_s=0.9, pieces=pieces, gap_s=0.3)
-        remote = RemotePlexDb(url, TOKEN, session=session)
-        remote._client.capabilities = list(_CAPABILITIES)
-        assert remote.node_machine_identifier(timeout=1.0) == "m1"
+        with answering_late(wait_s=0.9, pieces=pieces, gap_s=0.3) as url:
+            remote = RemotePlexDb(url, TOKEN, session=session)
+            remote._client.capabilities = list(_CAPABILITIES)
+            assert remote.node_machine_identifier(timeout=1.5) == "m1"
 
     def test_a_connection_cut_mid_answer_is_unreachable(self):
         class _Cut(FakeResponse):

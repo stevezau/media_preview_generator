@@ -449,7 +449,8 @@ def test_toasts_shown_back_to_back_raise_no_error(authed_page: Page, app_url: st
     page.evaluate("() => { showToast('One', 'first', 'success'); showToast('Two', 'second', 'info'); }")
     expect(page.locator("#toastTitle")).to_have_text("Two")
     expect(page.locator("#toastNotification")).to_be_visible()
-    page.wait_for_timeout(600)
+    # Let the fade-ins finish: a late error from the first toast would surface here.
+    page.evaluate("() => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => null)))")
     assert errors == []
 
 
@@ -467,5 +468,6 @@ def test_the_bell_stays_quiet_when_the_api_answers_with_the_setup_page(authed_pa
     )
     with page.expect_response("**/api/system/notifications"):
         page.goto(f"{app_url}/")
-    page.wait_for_timeout(300)
+    # The response handler has run once the page has painted twice.
+    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
     assert not [e for e in errors if "loadNotifications" in e], errors

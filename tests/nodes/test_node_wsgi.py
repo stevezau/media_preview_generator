@@ -15,6 +15,8 @@ import urllib.request
 import pytest
 
 KEY = "wsgi-test-key-0123456789"
+# Long enough for a server on the loopback to read what a test just sent it.
+SERVER_READS_S = 0.5
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -211,7 +213,7 @@ def test_half_sent_requests_dont_stop_health_answering(node):
             conn = socket.create_connection(("127.0.0.1", port))
             conn.sendall(b"GET /v1/health HTTP/1.1\r\nHost: x\r\n")
             held.append(conn)
-        time.sleep(0.5)
+        time.sleep(SERVER_READS_S)
 
         start = time.monotonic()
         assert _health(port, 5) == 200
@@ -413,7 +415,7 @@ def test_one_address_cant_hold_every_connection_the_node_takes(served):
     # 127.0.0.2 is another address on the loopback: the flood comes from it, the app's check from 127.0.0.1.
     held = [_half_sent(port, "127.0.0.2") for _ in range(25)]
     try:
-        time.sleep(0.5)
+        time.sleep(SERVER_READS_S)
         start = time.monotonic()
         assert b" 200 " in _health_from(port, "127.0.0.1")
         assert time.monotonic() - start < 2
@@ -433,10 +435,10 @@ def test_each_address_in_an_ipv6_64_has_its_own_limit_and_the_64_a_looser_one(se
     port = served(CONNECTION_LIMIT=40, CONNECTIONS_PER_ADDRESS=5, CONNECTIONS_PER_NETWORK=8)
     held = [_half_sent(port, "127.0.0.2") for _ in range(5)]
     try:
-        time.sleep(0.5)
+        time.sleep(SERVER_READS_S)
         assert b" 200 " in _answer_from(port, "127.0.0.3")
         held += [_half_sent(port, "127.0.0.4") for _ in range(3)]
-        time.sleep(0.5)
+        time.sleep(SERVER_READS_S)
         assert _answer_from(port, "127.0.0.5") == b""
         assert b" 200 " in _answer_from(port, "127.0.0.1")
     finally:
@@ -456,7 +458,7 @@ def test_request_bodies_the_node_holds_before_any_key_check_have_a_budget(served
     port = served(REQUEST_BYTES_FREE=10_000, REQUEST_BYTES_BUDGET=200_000)
     first = _half_sent_body(port, "127.0.0.2", 120_000)
     try:
-        time.sleep(0.5)
+        time.sleep(SERVER_READS_S)
         second = _half_sent_body(port, "127.0.0.3", 120_000)
         try:
             assert _closed_by_the_node(second)
@@ -465,7 +467,7 @@ def test_request_bodies_the_node_holds_before_any_key_check_have_a_budget(served
         assert b" 200 " in _answer_from(port, "127.0.0.1"), "a request within its free bytes is still read"
     finally:
         first.close()
-    time.sleep(0.5)
+    time.sleep(SERVER_READS_S)
     third = _half_sent_body(port, "127.0.0.3", 120_000)
     try:
         assert not _closed_by_the_node(third), "the budget comes back once the first connection is gone"
@@ -480,7 +482,7 @@ def test_one_address_cant_hold_the_whole_request_budget(served):
     first = _half_sent_body(port, "127.0.0.2", 70_000)
     held = [first]
     try:
-        time.sleep(0.5)
+        time.sleep(SERVER_READS_S)
         second = _half_sent_body(port, "127.0.0.2", 70_000)
         held.append(second)
         assert _closed_by_the_node(second), "its second body takes it past its share"
@@ -488,7 +490,7 @@ def test_one_address_cant_hold_the_whole_request_budget(served):
         held.append(other)
         assert not _closed_by_the_node(other), "another address still has the rest of the budget"
         first.close()
-        time.sleep(0.5)
+        time.sleep(SERVER_READS_S)
         again = _half_sent_body(port, "127.0.0.2", 70_000)
         held.append(again)
         assert not _closed_by_the_node(again), "its share comes back once its first connection is gone"
@@ -505,7 +507,7 @@ def test_a_machine_with_an_address_per_connection_in_its_ipv6_64_has_one_share_o
     port = served(REQUEST_BYTES_FREE=10_000, REQUEST_BYTES_BUDGET=400_000, REQUEST_BYTES_PER_CALLER=100_000)
     held = [_half_sent_body(port, "127.0.0.2", 70_000)]
     try:
-        time.sleep(0.5)
+        time.sleep(SERVER_READS_S)
         held.append(_half_sent_body(port, "127.0.0.3", 70_000))
         assert _closed_by_the_node(held[-1])
         held.append(_half_sent_body(port, "127.0.0.4", 70_000))
@@ -559,7 +561,7 @@ def test_an_address_whose_every_connection_is_busy_is_still_refused(served):
     port = served(CONNECTIONS_PER_ADDRESS=5)
     held = [_half_sent(port, "127.0.0.2") for _ in range(5)]
     try:
-        time.sleep(0.5)
+        time.sleep(SERVER_READS_S)
         assert _answer_from(port, "127.0.0.2") == b""
         assert not any(_closed_by_the_node(conn) for conn in held)
     finally:

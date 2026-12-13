@@ -13,9 +13,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 ACTIVE = re.compile(r"(^|\s)active(\s|$)")
 DESKTOP = {"width": 1440, "height": 900}
@@ -164,12 +166,36 @@ def _expect_closed(page: Page, name: str) -> None:
     expect(page.locator(HOVER_MENUS[name]["toggle"])).to_have_attribute("aria-expanded", "false")
 
 
+def _freeze_clock(page: Page) -> None:
+    """Stop the page's fake clock, which ``clock.install()`` leaves running in real time.
+
+    A test that counts the menu's open and close delays with ``clock.run_for`` needs the delays to pass only when it
+    says so; on a busy machine the real time between two steps would otherwise fire a delay early.
+    """
+    page.clock.pause_at(datetime.now(UTC) + timedelta(seconds=10))
+
+
+def _expect_pointer_over(page: Page, name: str, part: str | None) -> None:
+    """Wait until the browser has registered the pointer over the menu's ``toggle`` or ``list`` (None: over neither).
+
+    The tests that drive the page's timers by hand advance the clock right after a move, and the browser sorts out
+    which element the pointer is over on its own schedule: on a busy machine the leave or enter can land after the
+    clock has moved on, which counts the close delay from the wrong moment.
+    """
+    for candidate in ("toggle", "list"):
+        hovered = page.locator(f"{HOVER_MENUS[name][candidate]}:hover")
+        expect(hovered).to_have_count(1 if candidate == part else 0)
+
+
 def _expect_landed(page: Page, anchor: str) -> None:
     page.wait_for_function(_LANDED, arg=anchor, timeout=10_000)
     nav = _box(page, "nav.navbar")
     assert _box(page, f"#{anchor}")["y"] >= nav["y"] + nav["height"]
     # And stays there while the page fills in from its API calls (which once pushed Settings sections off screen).
-    page.wait_for_timeout(1000)
+    try:
+        page.wait_for_load_state("networkidle", timeout=2000)
+    except PlaywrightTimeoutError:
+        pass  # A page that keeps polling is never idle; the API calls it makes at load have long finished.
     assert page.evaluate(_LANDED, anchor)
 
 
@@ -227,18 +253,22 @@ class TestDesktopHover:
     ) -> None:
         nav_page.clock.install()
         _open(nav_page, app_url)
+        _freeze_clock(nav_page)
         word = _box(nav_page, HOVER_MENUS[name]["toggle"])
         x, y = word["x"] + word["width"] / 2, word["y"] + word["height"] / 2
         is_open = nav_page.locator(HOVER_MENUS[name]["list"]).is_visible
 
         # Passing over the word on the way somewhere else.
         nav_page.mouse.move(x, y)
+        _expect_pointer_over(nav_page, name, "toggle")
         nav_page.clock.run_for(60)
         nav_page.mouse.move(x, 1)
+        _expect_pointer_over(nav_page, name, None)
         nav_page.clock.run_for(1000)
         assert not is_open()
 
         nav_page.mouse.move(x, y)
+        _expect_pointer_over(nav_page, name, "toggle")
         nav_page.clock.run_for(80)
         assert not is_open()
         nav_page.clock.run_for(40)
@@ -248,8 +278,10 @@ class TestDesktopHover:
     def test_a_short_trip_off_the_list_does_not_close_it(self, nav_page: Page, app_url: str, name: str) -> None:
         nav_page.clock.install()
         _open(nav_page, app_url)
+        _freeze_clock(nav_page)
         word = _box(nav_page, HOVER_MENUS[name]["toggle"])
         nav_page.mouse.move(word["x"] + word["width"] / 2, word["y"] + word["height"] / 2)
+        _expect_pointer_over(nav_page, name, "toggle")
         nav_page.clock.run_for(150)
         is_open = nav_page.locator(HOVER_MENUS[name]["list"]).is_visible
         assert is_open()
@@ -259,13 +291,16 @@ class TestDesktopHover:
 
         # A sloppy diagonal: off the list's right edge for a moment, then back onto its last item.
         nav_page.mouse.move(*off_the_list)
+        _expect_pointer_over(nav_page, name, None)
         nav_page.clock.run_for(200)
         assert is_open()
         nav_page.mouse.move(last["x"] + 20, last["y"] + last["height"] / 2)
+        _expect_pointer_over(nav_page, name, "list")
         nav_page.clock.run_for(1000)
         assert is_open()
 
         nav_page.mouse.move(*off_the_list)
+        _expect_pointer_over(nav_page, name, None)
         nav_page.clock.run_for(200)
         assert is_open()
         nav_page.clock.run_for(100)

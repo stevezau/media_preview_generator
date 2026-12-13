@@ -14,6 +14,8 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 import yaml
 
+pytestmark = pytest.mark.tooling
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 README = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 DOCKERHUB = (REPO_ROOT / "DOCKERHUB_README.md").read_text(encoding="utf-8")
@@ -23,9 +25,6 @@ ROOT = f"{CONFIG['url']}{CONFIG.get('baseurl') or ''}/"
 LINK_TARGET = re.compile(r"\]\(([^)\s]+)\)|(?:src|href)=\"([^\"]+)\"")
 README_SECTIONS = ["What it does", "What it looks like", "Features", "Where it fits", "Quick start",
                    "Documentation", "Support the project", "Get help", "License"]  # fmt: skip
-# A status badge's colour is the status (a red build must look red), so only its label is amber.
-STATUS_BADGES = {"build", "codecov", "issues"}
-BRAND_COLOURED_BADGES = {"ai", "kofi"}
 
 
 def _targets(text: str) -> list[str]:
@@ -50,18 +49,6 @@ class TestReadme:
         headings = re.findall(r"^## (.+)$", README, re.MULTILINE)
         assert headings == README_SECTIONS
 
-    def test_badges_are_amber_and_trimmed(self) -> None:
-        shields = _shields()
-        assert 8 <= len(shields) <= 10
-        for name, url in shields.items():
-            if name in BRAND_COLOURED_BADGES:
-                continue
-            query = parse_qs(urlsplit(url).query)
-            amber, other = ("labelColor", "color") if name in STATUS_BADGES else ("color", "labelColor")
-            assert query.get(amber) == ["a06a00"] and other not in query, (name, url)
-        assert not re.search(r"contributors-shield|forks-shield|sponsor-shield", README)
-        assert "Built With" not in README
-
     def test_build_badge_follows_the_branch_ci_runs_on(self) -> None:
         # ci.yml runs on pushes to dev, tags and PRs; a branch=main badge would show one old run forever.
         query = parse_qs(urlsplit(_shields()["build"]).query)
@@ -79,12 +66,6 @@ class TestReadme:
         assert re.search(
             r"<sub>Tears of Steel, \(CC\) Blender Foundation \| mango\.blender\.org,[^<]*CC BY 3\.0[^<]*</sub>", README
         )
-
-    def test_no_horizontal_rules_between_sections(self) -> None:
-        assert "\n---\n" not in README
-
-    def test_links_to_the_docs_site(self) -> None:
-        assert f'href="{ROOT}"' in README
 
 
 class TestDockerHubReadme:

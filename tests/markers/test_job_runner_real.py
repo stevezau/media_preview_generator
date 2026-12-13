@@ -28,7 +28,7 @@ from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config, wait_for
-from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
+from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 DURATION = 1_321_472
 CHAPTERS = (

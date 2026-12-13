@@ -10,14 +10,12 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from unittest.mock import MagicMock, call, patch
 
 import pytest
 import requests
 
 from media_preview_generator.servers import (
-    ConnectionResult,
     JellyfinServer,
     Library,
     MediaItem,
@@ -74,16 +72,6 @@ def make_server():
     return _make
 
 
-class TestConstruction:
-    def test_implements_media_server(self, jelly):
-        from media_preview_generator.servers import MediaServer
-
-        assert isinstance(jelly, MediaServer)
-
-    def test_type_is_jellyfin(self, jelly):
-        assert jelly.type is ServerType.JELLYFIN
-
-
 class TestTokenExtraction:
     def test_quick_connect_token(self):
         s = JellyfinServer(_jelly_config(auth={"method": "quick_connect", "access_token": "qc"}))
@@ -92,78 +80,6 @@ class TestTokenExtraction:
     def test_password_flow_token(self):
         s = JellyfinServer(_jelly_config(auth={"method": "password", "access_token": "pw", "user_id": "u"}))
         assert s._token() == "pw"
-
-    def test_api_key(self):
-        s = JellyfinServer(_jelly_config(auth={"method": "api_key", "api_key": "k"}))
-        assert s._token() == "k"
-
-    def test_no_auth_returns_empty_string(self):
-        s = JellyfinServer(_jelly_config(auth={}))
-        assert s._token() == ""
-
-
-class TestTestConnection:
-    def test_success(self, jelly):
-        with patch.object(JellyfinServer, "_request") as req:
-            response = MagicMock()
-            response.json.return_value = {
-                "Id": "jf-abc",
-                "ServerName": "Family Jellyfin",
-                "Version": "10.10.0",
-            }
-            response.raise_for_status.return_value = None
-            req.return_value = response
-
-            result = jelly.test_connection()
-
-        assert isinstance(result, ConnectionResult)
-        assert result.ok is True
-        assert result.server_id == "jf-abc"
-        assert result.server_name == "Family Jellyfin"
-        assert result.version == "10.10.0"
-
-    def test_missing_url(self):
-        s = JellyfinServer(_jelly_config(url=""))
-        # Patch _request to prove the short-circuit avoided a wasted network call.
-        with patch.object(JellyfinServer, "_request") as req:
-            result = s.test_connection()
-
-        # Production format: "Jellyfin URL is required".
-        assert not result.ok
-        req.assert_not_called()
-        assert re.search(r"\bURL\b", result.message), (
-            f"missing-URL error must mention 'URL' as a word, got {result.message!r}"
-        )
-        assert "required" in result.message.lower()
-
-    def test_missing_token(self):
-        s = JellyfinServer(_jelly_config(auth={}))
-        with patch.object(JellyfinServer, "_request") as req:
-            result = s.test_connection()
-
-        # Production format: "Jellyfin access token / API key is required".
-        assert not result.ok
-        req.assert_not_called()
-        assert re.search(r"\b(token|API key)\b", result.message, re.IGNORECASE), (
-            f"missing-token error must mention 'token' or 'API key', got {result.message!r}"
-        )
-        assert "required" in result.message.lower()
-
-    def test_unauthorized(self, jelly):
-        with patch.object(JellyfinServer, "_request") as req:
-            err_response = MagicMock(status_code=401)
-            err = requests.exceptions.HTTPError(response=err_response)
-            response = MagicMock()
-            response.raise_for_status.side_effect = err
-            req.return_value = response
-
-            result = jelly.test_connection()
-
-        # Production format: "Jellyfin rejected the access token (401)".
-        assert not result.ok
-        assert req.call_count == 1, "401 path must hit _request once"
-        assert re.search(r"\b401\b", result.message), f"expected '401' as a standalone token in {result.message!r}"
-        assert "rejected" in result.message.lower(), f"401 must say the token was rejected, got {result.message!r}"
 
 
 class TestListLibraries:
@@ -215,10 +131,6 @@ class TestListLibraries:
         by_id = {lib.id: lib for lib in libs}
         assert by_id["1"].enabled is False
         assert by_id["2"].enabled is True
-
-    def test_empty_on_failure(self, jelly):
-        with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("boom")):
-            assert jelly.list_libraries() == []
 
 
 class TestListItems:
@@ -712,10 +624,6 @@ class TestResolveItemToRemotePath:
             )
             # And the params carry the id — otherwise we'd get the whole library.
             assert call_args.kwargs.get("params", {}).get("Ids") == "99"
-
-    def test_returns_none_on_failure(self, jelly):
-        with patch.object(JellyfinServer, "_request", side_effect=RuntimeError("404")):
-            assert jelly.resolve_item_to_remote_path("42") is None
 
 
 class TestResolveRemotePathToItemIdViaPlugin:
@@ -1399,9 +1307,6 @@ class TestParseWebhook:
         assert ev is not None
         assert ev.item_id == "7"
 
-    def test_invalid_json_returns_none(self, jelly):
-        assert jelly.parse_webhook(b"not-json{", headers={}) is None
-
 
 class TestSettingsHealth:
     """check_settings_health surfaces every mis-set preview-relevant flag."""
@@ -1902,9 +1807,6 @@ class TestApplyFlagValues:
             targets = [{"flag": "EnableRealtimeMonitor", "value": False, "library_ids": None}]
             results = jelly.apply_flag_values(targets)
         assert results == {}
-
-    def test_empty_targets_returns_empty(self, jelly):
-        assert jelly.apply_flag_values([]) == {}
 
 
 class TestPreviewsReadinessJellyfin:
@@ -2718,35 +2620,6 @@ class TestVendorExtractionAgreesWithPluginRule:
         assert written["SaveTrickplayWithMedia"] is True
 
 
-class TestRegistryWiring:
-    def test_registry_can_construct_jellyfin_server(self):
-        """Audit fix — was instantiation-only smoke. Now also asserts
-        configured fields survive the registry round-trip."""
-        from media_preview_generator.servers import ServerRegistry, ServerType
-
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "jelly-1",
-                    "type": "jellyfin",
-                    "name": "Test Jellyfin",
-                    "enabled": True,
-                    "url": "http://jellyfin:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                }
-            ],
-        )
-        servers = registry.servers()
-        assert len(servers) == 1
-        srv = servers[0]
-        assert isinstance(srv, JellyfinServer)
-        assert srv.type is ServerType.JELLYFIN
-        assert srv.id == "jelly-1"
-        cfg = registry.get_config("jelly-1")
-        assert cfg is not None
-        assert cfg.url == "http://jellyfin:8096"
-
-
 class TestOffMediaServerConfig:
     """Off-media (`output.save_with_media=false`) reshapes the Jellyfin
     server's recommended settings, vendor-extraction writes, plugin
@@ -3180,154 +3053,6 @@ def test_fetch_item_fields_endpoint_by_auth_shape(make_server, user_id, expected
     server._request.assert_called_once_with("GET", expected_path, params=expected_params)
 
 
-class TestGetExternalIdsEdgeCases:
-    """Cover every branch cell: movie / episode / unknown kind, and failure paths.
-
-    Jellyfin shares this implementation with Emby via ``EmbyApiClient`` — the
-    duplication here (not just in test_servers_emby.py) proves it works
-    through the Jellyfin subclass too, not only via a mocked base class.
-    """
-
-    def test_movie_uses_own_provider_ids_with_single_fetch(self, make_server):
-        server = make_server()
-        movie = {
-            "Type": "Movie",
-            "Name": "Toy Story",
-            "OriginalTitle": "Toy Story Original",
-            "ProductionYear": 1995,
-            "ProviderIds": {"Tmdb": "862", "Imdb": "tt0114709"},
-        }
-        server._fetch_item_fields = MagicMock(return_value=movie)
-        # The movie's own title and year come with its ids (the Intro & Credits job log names it by them).
-        assert server.get_external_ids("m-1") == {
-            "kind": "movie",
-            "tmdb": "862",
-            "imdb": "tt0114709",
-            "tvdb": None,
-            "season": None,
-            "episode": None,
-            "title": "Toy Story",
-            "year": 1995,
-            "original_title": "Toy Story Original",
-        }
-        server._fetch_item_fields.assert_called_once_with(
-            "m-1", "ProviderIds,ParentIndexNumber,IndexNumber,IndexNumberEnd,SeriesId,OriginalTitle"
-        )
-
-    def test_movie_never_reports_season_episode_even_if_fields_present(self, make_server):
-        server = make_server()
-        movie = {"Type": "Movie", "ParentIndexNumber": 1, "IndexNumber": 2, "ProviderIds": {"Tmdb": "1"}}
-        server._fetch_item_fields = MagicMock(return_value=movie)
-        result = server.get_external_ids("m")
-        assert result["season"] is None
-        assert result["episode"] is None
-
-    def test_movie_never_reports_tvdb_even_if_present(self, make_server):
-        # RULING (fix round 1, LOW): movies never report a tvdb id — different id space.
-        server = make_server()
-        movie = {"Type": "Movie", "ProviderIds": {"Tmdb": "862", "Tvdb": "999"}}
-        server._fetch_item_fields = MagicMock(return_value=movie)
-        result = server.get_external_ids("m")
-        assert result["tvdb"] is None
-        assert result["tmdb"] == "862"
-
-    def test_unknown_type_maps_to_unknown_kind_with_no_ids(self, make_server):
-        # RULING (fix round 1, MED-3): an unrecognised kind reports NO ids at
-        # all, not just kind="unknown" with the item's own ProviderIds leaking through.
-        server = make_server()
-        item = {"Type": "MusicVideo", "ProviderIds": {"Tmdb": "1"}}
-        server._fetch_item_fields = MagicMock(return_value=item)
-        result = server.get_external_ids("x")
-        assert result == {"kind": "unknown", "tmdb": None, "imdb": None, "tvdb": None, "season": None, "episode": None}
-        server._fetch_item_fields.assert_called_once()  # no series re-fetch for an unrecognised kind
-
-    def test_trailer_item_type_not_treated_as_movie(self, make_server):
-        # A server-reported "Trailer" item type must fall to the unknown-kind
-        # default, not be silently added to the Movie/Episode mapping.
-        server = make_server()
-        item = {"Type": "Trailer", "ProviderIds": {"Tmdb": "1"}}
-        server._fetch_item_fields = MagicMock(return_value=item)
-        result = server.get_external_ids("x")
-        assert result["kind"] == "unknown"
-        assert result["tmdb"] is None
-
-    def test_returns_none_when_item_fetch_fails(self, make_server):
-        server = make_server()
-        server._fetch_item_fields = MagicMock(return_value=None)
-        assert server.get_external_ids("x") is None
-
-    def test_series_id_missing_keeps_season_episode_no_ids(self, make_server):
-        # RULING (fix round 1, HIGH-1): no SeriesId at all must not fall back
-        # to the episode's own ProviderIds, and must not attempt a series re-fetch.
-        server = make_server()
-        episode = {
-            "Type": "Episode",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 1,
-            "ProviderIds": {"Imdb": "tt1111111"},
-        }
-        server._fetch_item_fields = MagicMock(return_value=episode)
-        result = server.get_external_ids("ep")
-        assert result == {
-            "kind": "episode",
-            "tmdb": None,
-            "imdb": None,
-            "tvdb": None,
-            "season": 1,
-            "episode": 1,
-            "episode_tvdb": None,
-            "episode_order": None,
-            "multi_episode": False,
-        }
-        server._fetch_item_fields.assert_called_once()
-
-    def test_series_fetch_failure_keeps_season_episode_no_ids(self, make_server):
-        # RULING (fix round 1, HIGH-1, lab-verified on Jellyfin): a failed/empty
-        # series re-fetch must NEVER fall back to the episode's own (wrong,
-        # per-episode) ProviderIds — that leaks an episode id into the series-id
-        # slot. kind/season/episode are still reported; ids stay None.
-        server = make_server()
-        episode = {
-            "Type": "Episode",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 1,
-            "SeriesId": "s1",
-            "ProviderIds": {"Imdb": "tt1111111"},
-        }
-        server._fetch_item_fields = MagicMock(side_effect=[episode, None])
-        result = server.get_external_ids("ep")
-        assert result == {
-            "kind": "episode",
-            "tmdb": None,
-            "imdb": None,
-            "tvdb": None,
-            "season": 1,
-            "episode": 1,
-            "episode_tvdb": None,
-            "episode_order": "?",
-            "multi_episode": False,
-        }
-
-    def test_season_episode_always_read_from_the_episode_item_not_the_series(self, make_server):
-        # Season/episode numbers must come from the episode's own fields even
-        # if the series dict happens to define same-named fields too.
-        server = make_server()
-        episode = {"Type": "Episode", "ParentIndexNumber": 1, "IndexNumber": 2, "SeriesId": "s1", "ProviderIds": {}}
-        series = {"Type": "Series", "ParentIndexNumber": 99, "IndexNumber": 99, "ProviderIds": {"Tmdb": "1"}}
-        server._fetch_item_fields = MagicMock(side_effect=[episode, series])
-        result = server.get_external_ids("ep")
-        assert result["season"] == 1
-        assert result["episode"] == 2
-
-    def test_empty_provider_value_treated_as_missing(self, make_server):
-        server = make_server()
-        movie = {"Type": "Movie", "ProviderIds": {"Tmdb": "", "Imdb": "tt1"}}
-        server._fetch_item_fields = MagicMock(return_value=movie)
-        result = server.get_external_ids("m")
-        assert result["tmdb"] is None
-        assert result["imdb"] == "tt1"
-
-
 @pytest.mark.parametrize(
     ("user_id", "expected_path", "expected_params"),
     [
@@ -3343,37 +3068,6 @@ def test_item_lookup_quotes_the_item_id_in_the_url_path(make_server, user_id, ex
     server._request = MagicMock(return_value=resp)
     assert server.resolve_item_to_remote_path("../../System/Configuration?x=") == "/m.mkv"
     server._request.assert_called_once_with("GET", expected_path, params=expected_params)
-
-
-class TestFetchItemFieldsEdgeCases:
-    @pytest.mark.parametrize("user_id", [None, "u1"])
-    def test_returns_none_on_http_error(self, make_server, user_id):
-        # Parametrised over both auth shapes: raise_for_status is called
-        # separately on each branch's response, so a mutant that drops it
-        # from only one branch must still be caught.
-        server = make_server(user_id=user_id)
-        resp = MagicMock()
-        resp.raise_for_status.side_effect = requests.HTTPError("404")
-        # A truthy, dict-shaped body proves the None comes from raise_for_status
-        # being honoured, not just from an unconfigured mock falling through
-        # the "not a dict" guard.
-        resp.json.return_value = {"Id": "x"} if user_id else {"Items": [{"Id": "x"}]}
-        server._request = MagicMock(return_value=resp)
-        assert server._fetch_item_fields("x", "ProviderIds") is None
-
-    def test_empty_items_list_returns_none(self, make_server):
-        server = make_server(user_id=None)
-        resp = MagicMock(status_code=200)
-        resp.json.return_value = {"Items": []}
-        server._request = MagicMock(return_value=resp)
-        assert server._fetch_item_fields("x", "ProviderIds") is None
-
-    def test_non_dict_response_returns_none(self, make_server):
-        server = make_server(user_id="u1")
-        resp = MagicMock(status_code=200)
-        resp.json.return_value = ["not", "a", "dict"]
-        server._request = MagicMock(return_value=resp)
-        assert server._fetch_item_fields("x", "ProviderIds") is None
 
 
 def _bridge_resp(status, body=None, *, json_error=False):

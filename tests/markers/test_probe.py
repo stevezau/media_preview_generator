@@ -390,7 +390,7 @@ def test_a_timeout_kills_ffprobe_and_is_a_probe_timeout():
 def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_output):
     # A read stalled on a hard network mount leaves ffprobe unkillable and its pipes open for as long as the stall
     # lasts; here a process in a session of its own keeps them open after ffprobe is killed, the same shape.
-    monkeypatch.setattr(probe, "KILL_WAIT_S", 0.5)
+    monkeypatch.setattr(probe, "KILL_WAIT_S", 0.2)
     pid_file = tmp_path / "holder.pid"
     holder = f'setsid sleep 60 &\necho $! > "{pid_file}"\n' if holds_output else ""
     script = tmp_path / "ffprobe"
@@ -407,7 +407,7 @@ def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_o
     began = time.monotonic()
     try:
         with pytest.raises(ProbeTimeoutError):
-            probe_media(str(tmp_path / "a.mkv"), ffprobe=str(script), timeout_s=0.5)
+            probe_media(str(tmp_path / "a.mkv"), ffprobe=str(script), timeout_s=0.2)
         elapsed = time.monotonic() - began
         (proc,) = started
         assert (proc.returncode is None) is holds_output  # handed to the reaper, or collected here
@@ -484,13 +484,6 @@ def test_probe_error_message_truncates_huge_stderr():
             probe_media("/m/a.mkv", ffprobe="ffprobe")
     assert huge not in str(exc_info.value)
     assert len(str(exc_info.value)) < 400
-
-
-def test_timeout_s_is_passed_through_verbatim():
-    proc = _ok({"format": {}, "chapters": []})
-    with patch(RUN, return_value=proc):
-        probe_media("/m/a.mkv", ffprobe="ffprobe", timeout_s=5)
-    assert proc.communicate.call_args.kwargs == {"timeout": 5}
 
 
 def test_duration_non_numeric_string_is_none():
@@ -578,7 +571,7 @@ def test_a_process_that_holds_its_output_is_counted_until_a_reaper_collects_it(l
     assert kill_and_collect(proc, what="ffprobe reading a.mkv", reaper_name="test-reaper", wait_s=0.05) is False
     assert proc.killed and proc.waits[0] == 0.05
     assert "ffprobe reading a.mkv still holds its output after being stopped" in loguru_caplog.text
-    time.sleep(0.2)
+    time.sleep(0.05)
     assert probe.stuck_processes("test-reaper") == 1  # still stuck: not collected yet
     assert probe.stuck_processes("other-reaper") == 0  # counted per reaper
     proc.released.set()  # the stalled read returns

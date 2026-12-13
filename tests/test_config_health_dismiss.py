@@ -15,50 +15,21 @@ Two things are pinned here:
 
 from __future__ import annotations
 
-import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.config_health import (
     filter_dismissed_warnings,
     probe_config_health,
 )
 
+SHARED_FLASK_APP = "api_token"
+
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    """Flask app on a throwaway config dir.
-
-    Two bits of isolation, both load-bearing under xdist:
-
-    * ``create_app`` calls ``schedule_manager.start()``, spinning up APScheduler
-      background threads and a SQLite jobstore. Nothing here touches scheduling,
-      and an un-stopped scheduler per test leaks threads into whatever else runs
-      on this worker — which is exactly how ``test_processing`` starts flaking.
-    * These tests *write* settings (dismissals persist) and the settings manager
-      is a process-wide singleton, so it's reset on the way in and out.
-    """
-    from media_preview_generator.web.settings_manager import reset_settings_manager
-
-    config_dir = str(tmp_path / "cfg")
-    os.makedirs(config_dir, exist_ok=True)
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    with (
-        patch("media_preview_generator.web.app.get_schedule_manager") as mock_sched,
-    ):
-        mock_sched.return_value = MagicMock()
-        reset_settings_manager()
-        flask_app = create_app(config_dir=config_dir)
-        flask_app.config["TESTING"] = True
-        flask_app.config["WTF_CSRF_ENABLED"] = False
-        try:
-            yield flask_app
-        finally:
-            reset_settings_manager()
+def app(shared_flask_app):
+    return shared_flask_app
 
 
 @pytest.fixture()

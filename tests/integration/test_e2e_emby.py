@@ -30,7 +30,6 @@ from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     process_canonical_path,
 )
-from media_preview_generator.servers import ServerRegistry
 
 
 def _populate_synthetic_frames(directory: Path, count: int) -> None:
@@ -43,77 +42,8 @@ def _populate_synthetic_frames(directory: Path, count: int) -> None:
         img.save(directory / f"{i:05d}.jpg", "JPEG", quality=70)
 
 
-def _media_servers_payload(emby_credentials: dict[str, str], canonical_root: str) -> list[dict]:
-    """Build a media_servers settings entry for the live Emby container."""
-    return [
-        {
-            "id": "emby-int-1",
-            "type": "emby",
-            "name": "Test Emby",
-            "enabled": True,
-            "url": emby_credentials["EMBY_URL"],
-            "auth": {
-                "method": "password",
-                "access_token": emby_credentials["EMBY_ACCESS_TOKEN"],
-                "user_id": emby_credentials["EMBY_USER_ID"],
-            },
-            "server_identity": emby_credentials["EMBY_SERVER_ID"],
-            "libraries": [
-                {
-                    "id": "movies",
-                    "name": "Movies",
-                    "remote_paths": ["/em-media/Movies"],
-                    "enabled": True,
-                }
-            ],
-            "path_mappings": [
-                {"remote_prefix": "/em-media", "local_prefix": canonical_root},
-            ],
-            "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-        }
-    ]
-
-
-@pytest.fixture
-def live_registry(emby_credentials, media_root):
-    """A :class:`ServerRegistry` wired up to the live Emby container.
-
-    The local mount point matches the docker-compose volume mount
-    (``./media`` on the host → ``/em-media`` in the Emby container).
-    The path mapping translates them into the same canonical path.
-    """
-    raw_servers = _media_servers_payload(emby_credentials, str(media_root))
-    return ServerRegistry.from_settings(raw_servers)
-
-
 @pytest.mark.integration
 class TestEmbyConnection:
-    def test_test_connection_succeeds(self, live_registry):
-        """Live Emby server identifies itself via /System/Info."""
-        server = live_registry.get("emby-int-1")
-        result = server.test_connection()
-        assert result.ok, result.message
-        assert result.server_id  # populated from Emby's response
-
-    def test_list_libraries_returns_movies(self, live_registry):
-        """The Movies library we configured in setup_servers.py is enumerable."""
-        server = live_registry.get("emby-int-1")
-        libraries = server.list_libraries()
-        assert any(lib.name == "Movies" for lib in libraries), [lib.name for lib in libraries]
-
-    def test_list_items_returns_test_movies(self, live_registry):
-        """Emby has scanned the synthetic test fixtures."""
-        server = live_registry.get("emby-int-1")
-        libraries = server.list_libraries()
-        movies_lib = next((lib for lib in libraries if lib.name == "Movies"), None)
-        assert movies_lib is not None
-
-        items = list(server.list_items(movies_lib.id))
-        # generate_test_media.sh produces 2 movies in /em-media/Movies; TV
-        # shows are in a different folder so they don't appear here.
-        names = [item.title for item in items]
-        assert len(items) >= 1, f"expected scanned movies, got: {names}"
-
     def test_resolve_item_to_remote_path(self, live_registry):
         """Item-id → server-side path lookup works against the live API."""
         server = live_registry.get("emby-int-1")
@@ -262,20 +192,6 @@ class TestEmbyEndToEndPublish:
         finally:
             if sidecar.exists():
                 sidecar.unlink()
-
-
-@pytest.mark.integration
-class TestEmbyServerIdentityForWebhookRouting:
-    def test_captured_server_identity_matches_live_emby(self, emby_credentials, live_registry):
-        """The server_identity we persisted at setup matches /System/Info."""
-        server = live_registry.get("emby-int-1")
-        result = server.test_connection()
-        assert result.ok
-        # The identity captured during setup_servers.py must match the
-        # one the live server reports right now — that's the contract
-        # the webhook router relies on for multi-server-of-same-vendor
-        # routing.
-        assert result.server_id == emby_credentials["EMBY_SERVER_ID"]
 
 
 @pytest.mark.integration

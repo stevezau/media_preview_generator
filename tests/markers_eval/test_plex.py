@@ -1,5 +1,9 @@
+import pytest
+
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
 from tools.markers_eval.plex import PlexMarker, export_sql, parse_export, parse_scale_dump, server_candidates
+
+pytestmark = pytest.mark.tooling
 
 
 def test_parse_export_keeps_markers_and_files_without_any():

@@ -11,6 +11,8 @@ from tools.markers_eval.decisions import DecisionRows, compare_with_plex, g3_dif
 from tools.markers_eval.plex import PlexMarker
 from tools.markers_eval.score import Tally
 
+pytestmark = pytest.mark.tooling
+
 
 def _ep(name, truth=(60.0, 90.0)):
     return EvalEpisode(season="/tv/S/Season 01", file=f"/tv/S/Season 01/S - S01E0{name[-1]}.mkv", truth_intro=truth,

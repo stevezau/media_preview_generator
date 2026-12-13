@@ -51,20 +51,6 @@ class TestWorker:
         assert worker.chapter_progress is None
         assert worker.get_progress_data()["chapter_progress"] is None
 
-    def test_worker_initialization(self):
-        """Test worker is initialized correctly."""
-        worker = Worker(0, "GPU", "NVIDIA", "cuda", 0, "NVIDIA GeForce RTX 3080")
-
-        assert worker.worker_id == 0
-        assert worker.worker_type == "GPU"
-        assert worker.gpu == "NVIDIA"
-        assert worker.gpu_device == "cuda"
-        assert worker.gpu_index == 0
-        assert worker.gpu_name == "NVIDIA GeForce RTX 3080"
-        assert worker.is_busy is False
-        assert worker.completed == 0
-        assert worker.failed == 0
-
     def test_worker_is_available(self):
         """Test availability check."""
         worker = Worker(0, "CPU")

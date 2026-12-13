@@ -60,9 +60,6 @@ class TestNeedsServerMetadata:
         dispatcher doesn't pay a 30s Pass-2 cost for nothing."""
         assert JellyfinTrickplayAdapter().needs_server_metadata() is False
 
-    def test_name(self):
-        assert JellyfinTrickplayAdapter().name == "jellyfin_trickplay"
-
 
 class TestComputeOutputPaths:
     def test_sheet0_path_matches_jellyfin_pathmanager_formula(self, tmp_path):

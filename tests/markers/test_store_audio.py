@@ -249,19 +249,6 @@ class TestEndPictureFailures:
 
     NOW = datetime(2026, 9, 24, tzinfo=UTC)
 
-    def test_a_failure_counts_only_for_the_identity_it_was_recorded_with(self, store):
-        store.record_end_picture_failure(FileIdentity("/m/a.mkv", 1, 1), self.NOW, forget_before=self.NOW)
-        assert store.end_picture_failed_at(FileIdentity("/m/a.mkv", 1, 1)) == self.NOW
-        assert store.end_picture_failed_at(FileIdentity("/m/a.mkv", 2, 1)) is None
-        assert store.end_picture_failed_at(FileIdentity("/m/b.mkv", 1, 1)) is None
-
-    def test_recording_one_forgets_entries_that_stopped_counting(self, store):
-        store.record_end_picture_failure(FileIdentity("/m/a.mkv", 1, 1), self.NOW, forget_before=self.NOW)
-        later = self.NOW + timedelta(days=2)
-        store.record_end_picture_failure(FileIdentity("/m/b.mkv", 1, 1), later, forget_before=later - timedelta(days=1))
-        assert store.end_picture_failed_at(FileIdentity("/m/a.mkv", 1, 1)) is None
-        assert store.end_picture_failed_at(FileIdentity("/m/b.mkv", 1, 1)) == later
-
     def test_the_fingerprint_sweep_forgets_a_gone_files_failure(self, store):
         a = _file(store, "/m/a.mkv")
         _fp(store, a)
@@ -420,46 +407,49 @@ class TestRecordMember:
         assert store.get_frame_rate(newer.id) == (False, None)
 
 
-class TestMemberProbeFailures:
-    AT = datetime(2026, 9, 13, 12, 0, tzinfo=UTC)
+IDENTITY_FAILURES = [
+    ("record_end_picture_failure", "end_picture_failed_at", "end_picture_failures", "member_probe_failed_at"),
+    ("record_member_probe_failure", "member_probe_failed_at", "member_probe_failures", "member_fingerprint_failed_at"),
+    (
+        "record_member_fingerprint_failure",
+        "member_fingerprint_failed_at",
+        "member_fingerprint_failures",
+        "member_probe_failed_at",
+    ),
+    (
+        "record_credits_text_timeout",
+        "credits_text_timed_out_at",
+        "credits_text_timeouts",
+        "member_fingerprint_failed_at",
+    ),
+]
+IDENTITY_FAILURE_IDS = ["end-picture", "member-probe", "member-fingerprint", "credits-text-timeout"]
+FAILED_AT = datetime(2026, 9, 13, 12, 0, tzinfo=UTC)
 
-    def test_recording_a_failure_forgets_entries_that_stopped_counting_for_any_path(self, store):
-        gone = FileIdentity("/m/gone/S01E02.mkv", 100, 1)  # deleted since: never probed or recorded again
-        recent = FileIdentity("/m/S01E03.mkv", 100, 1)
-        store.record_member_probe_failure(gone, self.AT, forget_before=self.AT - timedelta(days=1))
-        store.record_member_probe_failure(recent, self.AT + timedelta(hours=12), forget_before=self.AT)
 
-        later = self.AT + timedelta(days=1, hours=6)
-        store.record_member_probe_failure(
-            FileIdentity("/m/S01E04.mkv", 100, 1), later, forget_before=later - timedelta(days=1)
-        )
-
-        assert store.member_probe_failed_at(gone) is None
-        assert store.member_probe_failed_at(recent) == self.AT + timedelta(hours=12)
-        assert store._count("member_probe_failures") == 2
+@pytest.mark.parametrize(("record", "read", "table", "other_read"), IDENTITY_FAILURES, ids=IDENTITY_FAILURE_IDS)
+def test_a_failure_counts_only_for_the_identity_it_was_recorded_with(store, record, read, table, other_read):
+    getattr(store, record)(FileIdentity("/m/S01E02.mkv", 100, 1), FAILED_AT, forget_before=FAILED_AT)
+    assert getattr(store, read)(FileIdentity("/m/S01E02.mkv", 100, 1)) == FAILED_AT
+    assert getattr(store, read)(FileIdentity("/m/S01E02.mkv", 200, 1)) is None
+    assert getattr(store, read)(FileIdentity("/m/S01E02.mkv", 100, 2)) is None
+    assert getattr(store, read)(FileIdentity("/m/Other.mkv", 100, 1)) is None
+    assert getattr(store, other_read)(FileIdentity("/m/S01E02.mkv", 100, 1)) is None  # each kind keeps its own
 
 
-class TestMemberFingerprintFailures:
-    AT = datetime(2026, 9, 13, 12, 0, tzinfo=UTC)
+@pytest.mark.parametrize(("record", "read", "table", "other_read"), IDENTITY_FAILURES, ids=IDENTITY_FAILURE_IDS)
+def test_recording_a_failure_forgets_entries_that_stopped_counting_for_any_path(store, record, read, table, other_read):
+    gone = FileIdentity("/m/gone/S01E02.mkv", 100, 1)  # deleted since: never recorded again
+    recent = FileIdentity("/m/S01E03.mkv", 100, 1)
+    getattr(store, record)(gone, FAILED_AT, forget_before=FAILED_AT - timedelta(days=1))
+    getattr(store, record)(recent, FAILED_AT + timedelta(hours=12), forget_before=FAILED_AT)
 
-    def test_a_failure_counts_only_for_the_identity_it_was_recorded_with(self, store):
-        store.record_member_fingerprint_failure(FileIdentity("/m/S01E02.mkv", 100, 1), self.AT, forget_before=self.AT)
-        assert store.member_fingerprint_failed_at(FileIdentity("/m/S01E02.mkv", 100, 1)) == self.AT
-        assert store.member_fingerprint_failed_at(FileIdentity("/m/S01E02.mkv", 200, 2)) is None
-        assert store.member_probe_failed_at(FileIdentity("/m/S01E02.mkv", 100, 1)) is None
+    later = FAILED_AT + timedelta(days=1, hours=6)
+    getattr(store, record)(FileIdentity("/m/S01E04.mkv", 100, 1), later, forget_before=later - timedelta(days=1))
 
-    def test_recording_a_failure_forgets_entries_that_stopped_counting_for_any_path(self, store):
-        gone = FileIdentity("/m/gone/S01E02.mkv", 100, 1)
-        recent = FileIdentity("/m/S01E03.mkv", 100, 1)
-        store.record_member_fingerprint_failure(gone, self.AT, forget_before=self.AT - timedelta(days=1))
-        store.record_member_fingerprint_failure(recent, self.AT + timedelta(hours=12), forget_before=self.AT)
-        later = self.AT + timedelta(days=1, hours=6)
-        store.record_member_fingerprint_failure(
-            FileIdentity("/m/S01E04.mkv", 100, 1), later, forget_before=later - timedelta(days=1)
-        )
-        assert store.member_fingerprint_failed_at(gone) is None
-        assert store.member_fingerprint_failed_at(recent) == self.AT + timedelta(hours=12)
-        assert store._count("member_fingerprint_failures") == 2
+    assert getattr(store, read)(gone) is None
+    assert getattr(store, read)(recent) == FAILED_AT + timedelta(hours=12)
+    assert store._count(table) == 2
 
 
 class TestFingerprintChecks:
@@ -619,3 +609,72 @@ class TestDetectorRuns:
         store.set_detector_run(rec.id, Source.SEASON_AUDIO, "two")
         assert store.get_detector_run(rec.id, Source.SEASON_AUDIO) == "two"
         assert store.get_detector_run(rec.id, Source.CREDITS_TEXT) is None
+
+
+def test_a_newer_timeout_replaces_the_paths_entry(store):
+    store.record_credits_text_timeout(
+        FileIdentity("/m/Movie.mkv", 100, 1), FAILED_AT, forget_before=FAILED_AT - timedelta(days=1)
+    )
+    later = FAILED_AT + timedelta(hours=2)
+    store.record_credits_text_timeout(
+        FileIdentity("/m/Movie.mkv", 300, 3), later, forget_before=later - timedelta(days=1)
+    )
+    assert store.credits_text_timed_out_at(FileIdentity("/m/Movie.mkv", 100, 1)) is None
+    assert store.credits_text_timed_out_at(FileIdentity("/m/Movie.mkv", 300, 3)) == later
+    assert store._count("credits_text_timeouts") == 1
+
+
+@pytest.mark.parametrize(
+    ("answers", "forgotten"),
+    [
+        ({Source.CREDITS_TEXT: [Candidate(MarkerType.CREDITS, 5_000_000, None, Source.CREDITS_TEXT)]}, True),
+        ({Source.CREDITS_TEXT: []}, True),  # "looked, no credit roll" is an answer too: the decode finished
+        ({Source.SEASON_AUDIO: []}, False),  # another detector's answer says nothing about this decode
+    ],
+    ids=["credits-found", "no-credits", "other-detector"],
+)
+def test_a_stored_credit_text_answer_forgets_the_files_timeout(store, answers, forgotten):
+    # A file that timed out and then decoded fine (a forced run) must not be held back for the
+    # rest of the day when it is asked again (a detector version bump).
+    identity = FileIdentity("/m/Movie.mkv", 100, 1)
+    other = FileIdentity("/m/Other.mkv", 100, 1)
+    rec = store.upsert_file(identity, duration_ms=6_000_000, season_key=None, is_movie=True)
+    store.record_credits_text_timeout(identity, FAILED_AT, forget_before=FAILED_AT - timedelta(days=1))
+    store.record_credits_text_timeout(other, FAILED_AT, forget_before=FAILED_AT - timedelta(days=1))
+    store.replace_detector_answer(rec.id, answers, version=1)
+    assert (store.credits_text_timed_out_at(identity) is None) is forgotten
+    assert store.credits_text_timed_out_at(other) == FAILED_AT
+
+
+@pytest.mark.parametrize(
+    ("answers", "forgotten"),
+    [
+        ({Source.CREDITS_TEXT: [Candidate(MarkerType.CREDITS, 5_000_000, None, Source.CREDITS_TEXT)]}, True),
+        ({Source.CREDITS_TEXT: []}, True),
+        ({Source.SEASON_AUDIO: []}, False),
+    ],
+    ids=["credits-found", "no-credits", "other-detector"],
+)
+def test_a_stored_credit_text_answer_forgets_the_files_recorded_failure(store, answers, forgotten):
+    # A file recorded cut short that a forced re-detect then read: kept, the record would make every later run give up
+    # on it (``detector._gives_up``) and rule 3 stop waiting for an answer it has. Season audio's own record stays.
+    rec = store.upsert_file(FileIdentity("/m/Movie.mkv", 100, 1), duration_ms=6_000_000, season_key=None, is_movie=True)
+    cut_short = "the file ends before its stated length (27:10 of 1:40:00 readable)"
+    store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short)
+    store.set_detector_failure(rec.id, Source.SEASON_AUDIO, "season-signature")
+    store.replace_detector_answer(rec.id, answers, version=1)
+    assert store.get_detector_failure(rec.id, Source.CREDITS_TEXT) == (None if forgotten else cut_short)
+    assert store.get_detector_failure(rec.id, Source.SEASON_AUDIO) == "season-signature"
+
+
+def test_the_roll_flag_survives_the_evidence_round_trip(store):
+    rec = store.upsert_file(FileIdentity("/m/Movie.mkv", 100, 1), duration_ms=6_000_000, season_key=None, is_movie=True)
+    sections = [
+        Candidate(MarkerType.CREDITS, 4_000_000, 4_100_000, Source.CREDITS_TEXT, origin="Cast"),
+        Candidate(MarkerType.CREDITS, 5_000_000, None, Source.CREDITS_TEXT, origin="", credit_roll=True),
+    ]
+    store.replace_evidence(rec.id, Source.CREDITS_TEXT, sections)
+
+    stored = sorted(store.get_evidence(rec.id), key=lambda c: c.start_ms)
+
+    assert [(c.origin, c.credit_roll) for c in stored] == [("Cast", False), ("", True)]

@@ -16,6 +16,7 @@ from media_preview_generator.markers.external_ids import (
     show_key,
 )
 from media_preview_generator.markers.models import MediaIds
+from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 
 @pytest.mark.parametrize(
@@ -282,31 +283,6 @@ class TestIdFormatValidation:
         assert ids_from_path("/m/Movies/X {tmdb-00}/X.mkv") == MediaIds()  # padded zero also rejected
         path = "/m/TV/Show {tvdb-0}/Season 01/Show - S01E01.mkv"
         assert ids_from_path(path) == MediaIds("episode", season=1, episode=1)
-
-
-EXTRA_SUFFIXES = (
-    "trailer",
-    "featurette",
-    "behindthescenes",
-    "deleted",
-    "interview",
-    "scene",
-    "short",
-    "other",
-    "sample",
-)
-EXTRAS_FOLDERS = (
-    "Trailers",
-    "Featurettes",
-    "Extras",
-    "Behind The Scenes",
-    "Deleted Scenes",
-    "Interviews",
-    "Scenes",
-    "Shorts",
-    "Other",
-    "Samples",
-)
 
 
 class TestExtrasExcluded:

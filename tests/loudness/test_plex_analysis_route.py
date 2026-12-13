@@ -17,6 +17,9 @@ URL = "/api/servers/plex-1/plex-loudness-analysis"
 _REAL_CAPABILITY = guard.loudness_capability
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 @pytest.fixture(autouse=True)
 def ready_writer(monkeypatch):
     probe = MagicMock(return_value=CapabilityReport(Capability.READY, "Ready"))

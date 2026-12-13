@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
     PublisherStatus,
@@ -134,7 +135,7 @@ class TestGpuMultiPublisher:
 
         canonical = str(media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv")
         emby_sidecar = Path(canonical).parent / "Test Movie H264 (2024)-320-5.bif"
-        trickplay_dir = Path(canonical).parent / "trickplay"
+        trickplay_dir = JellyfinTrickplayAdapter.trickplay_dir(canonical)
 
         # Clean prior outputs so we know this run produced them.
         if emby_sidecar.exists():
@@ -202,7 +203,7 @@ class TestGpuMultiPublisher:
             assert emby_sidecar.read_bytes()[:8] == BIF_MAGIC
             assert plex_bif.exists()
             assert plex_bif.read_bytes()[:8] == BIF_MAGIC
-            assert (trickplay_dir / "Test Movie H264 (2024)-320.json").exists()
+            assert (trickplay_dir / "320 - 10x10" / "0.jpg").exists()
 
             # Frame count agrees across Emby + Plex BIFs (both fed from
             # the same FFmpeg pass).

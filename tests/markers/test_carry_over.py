@@ -736,7 +736,7 @@ class TestCantTell:
         assert missing.gone_now(rec, configs) is True
         assert missing.gone_now(rec, []) is None  # under no library: its disk can't tell
         with (
-            patch.object(missing, "_missing", side_effect=lambda *a: time.sleep(0.5) or True),
+            patch.object(missing, "_missing", side_effect=lambda *a: time.sleep(0.2) or True),
             patch.object(missing, "CHECK_TIMEOUT_S", 0.05),
         ):
             assert missing.gone_now(rec, configs) is None  # no answer in time

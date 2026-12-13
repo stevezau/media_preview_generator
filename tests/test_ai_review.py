@@ -14,6 +14,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+pytestmark = pytest.mark.tooling
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "ai_review.py"
 SPEC = importlib.util.spec_from_file_location("ai_review", SCRIPT)
 ai_review = importlib.util.module_from_spec(SPEC)

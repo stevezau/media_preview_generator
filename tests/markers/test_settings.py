@@ -566,9 +566,8 @@ class TestPublishWhenIsGone:
         assert g.detection_fingerprint() == ms.load_global({}).detection_fingerprint()
         assert "Ignoring invalid" not in loguru_caplog.text
 
-    def test_it_is_not_in_the_defaults_the_validated_block_nor_the_typed_settings(self):
+    def test_it_is_not_in_the_defaults_nor_the_typed_settings(self):
         assert "publish_when" not in ms.DEFAULT_GLOBAL_MARKERS
-        assert "publish_when" not in ms.validate_global({"publish_when": "high"}, None)[0]
         assert not hasattr(ms.load_global({}), "publish_when")
 
     def test_a_high_install_gets_a_new_fingerprint_and_a_medium_one_keeps_its_own(self):

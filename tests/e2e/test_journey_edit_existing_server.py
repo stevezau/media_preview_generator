@@ -53,15 +53,15 @@ def _seeded_server() -> dict:
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(
-    "backend_real_app",
+    "shared_backend_app",
     [{"media_servers": [_seeded_server()]}],
     indirect=True,
 )
 class TestEditExistingServer:
     def test_edit_modal_prepopulates_from_saved_server(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Open Edit and verify name, URL and enabled state reflect saved state.
 
@@ -69,26 +69,26 @@ class TestEditExistingServer:
         with stale defaults / with another server's data" — three distinct
         bug classes that all look the same to the user.
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
-        backend_real_page.goto(f"{app_url}/servers")
-        backend_real_page.wait_for_load_state("domcontentloaded")
+        shared_backend_page.goto(f"{app_url}/servers")
+        shared_backend_page.wait_for_load_state("domcontentloaded")
 
         # Wait for the edit button — server cards render after /api/servers loads.
-        edit_btn = backend_real_page.locator(".edit-server-btn[data-id='plex-edit-test']")
+        edit_btn = shared_backend_page.locator(".edit-server-btn[data-id='plex-edit-test']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
 
         # Modal opens — assert pre-populated values match the seeded server.
-        expect(backend_real_page.locator("#editServerModal")).to_be_visible(timeout=5000)
-        expect(backend_real_page.locator("#editServerDisplayName")).to_have_value("Original Plex", timeout=5000)
-        expect(backend_real_page.locator("#editServerUrl")).to_have_value("http://plex.invalid:32400")
-        expect(backend_real_page.locator("#editServerEnabled")).to_be_checked()
+        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect(shared_backend_page.locator("#editServerDisplayName")).to_have_value("Original Plex", timeout=5000)
+        expect(shared_backend_page.locator("#editServerUrl")).to_have_value("http://plex.invalid:32400")
+        expect(shared_backend_page.locator("#editServerEnabled")).to_be_checked()
 
     def test_edit_save_persists_name_and_library_toggle_through_reload(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Change the name; save; re-read via the API; assert persistence.
 
@@ -97,23 +97,23 @@ class TestEditExistingServer:
         bug class (D34-style) hides in the gap between "modal closed
         cheerfully" and "next page load shows the change".
         """
-        app_url, config_dir = backend_real_app
+        app_url, config_dir = shared_backend_app
 
-        backend_real_page.goto(f"{app_url}/servers")
-        backend_real_page.wait_for_load_state("domcontentloaded")
+        shared_backend_page.goto(f"{app_url}/servers")
+        shared_backend_page.wait_for_load_state("domcontentloaded")
 
-        edit_btn = backend_real_page.locator(".edit-server-btn[data-id='plex-edit-test']")
+        edit_btn = shared_backend_page.locator(".edit-server-btn[data-id='plex-edit-test']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(backend_real_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
 
         # Wait for libraries to render in the modal — the element is
         # rendered even when collapsed; use attached state instead of
         # visible (it may be inside a closed accordion section).
-        backend_real_page.locator("#editLibraryList").wait_for(state="attached", timeout=5000)
+        shared_backend_page.locator("#editLibraryList").wait_for(state="attached", timeout=5000)
 
         # Change name.
-        backend_real_page.locator("#editServerDisplayName").fill("Renamed Plex")
+        shared_backend_page.locator("#editServerDisplayName").fill("Renamed Plex")
 
         # Drive the PUT directly via the app's saveEditedServer(). The
         # button's text is locale-flexible, so we hit the function. This
@@ -121,14 +121,14 @@ class TestEditExistingServer:
         # a label string.
         # Click the actual Save button — saveEditedServer is in an IIFE
         # so it's not on window; click() the click-bound element instead.
-        backend_real_page.locator("#editServerSave").click()
+        shared_backend_page.locator("#editServerSave").click()
 
         # Wait for either: modal hides (success) OR error alert appears.
         # If the PUT hangs we can surface the error message.
         try:
-            expect(backend_real_page.locator("#editServerModal")).to_be_hidden(timeout=10000)
+            expect(shared_backend_page.locator("#editServerModal")).to_be_hidden(timeout=10000)
         except AssertionError:
-            err_text = backend_real_page.locator("#editServerResult").inner_text()
+            err_text = shared_backend_page.locator("#editServerResult").inner_text()
             raise AssertionError(
                 f"Save modal did not close after click. Error result element says: {err_text!r}. "
                 "The PUT likely returned a validation error."
@@ -166,8 +166,8 @@ class TestEditExistingServer:
 
     def test_edit_save_does_not_corrupt_vendor_type(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """A name-only edit must not flip the vendor type.
 
@@ -176,22 +176,22 @@ class TestEditExistingServer:
         re-render. Result: server silently changes from Plex to Emby on
         next load and refuses to dispatch.
         """
-        app_url, config_dir = backend_real_app
+        app_url, config_dir = shared_backend_app
 
-        backend_real_page.goto(f"{app_url}/servers")
-        backend_real_page.wait_for_load_state("domcontentloaded")
+        shared_backend_page.goto(f"{app_url}/servers")
+        shared_backend_page.wait_for_load_state("domcontentloaded")
 
-        edit_btn = backend_real_page.locator(".edit-server-btn[data-id='plex-edit-test']")
+        edit_btn = shared_backend_page.locator(".edit-server-btn[data-id='plex-edit-test']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(backend_real_page.locator("#editServerModal")).to_be_visible(timeout=5000)
-        backend_real_page.locator("#editLibraryList").wait_for(state="attached", timeout=5000)
+        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        shared_backend_page.locator("#editLibraryList").wait_for(state="attached", timeout=5000)
 
-        backend_real_page.locator("#editServerDisplayName").fill("Still Plex")
+        shared_backend_page.locator("#editServerDisplayName").fill("Still Plex")
         # Click the actual Save button — saveEditedServer is in an IIFE
         # so it's not on window; click() the click-bound element instead.
-        backend_real_page.locator("#editServerSave").click()
-        expect(backend_real_page.locator("#editServerModal")).to_be_hidden(timeout=10000)
+        shared_backend_page.locator("#editServerSave").click()
+        expect(shared_backend_page.locator("#editServerModal")).to_be_hidden(timeout=10000)
 
         with open(f"{config_dir}/settings.json") as f:
             on_disk = json.load(f)
@@ -215,7 +215,7 @@ def _seeded_server_with_mapping_row(row: dict) -> dict:
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(
-    "backend_real_app",
+    "shared_backend_app",
     [
         pytest.param(
             {"media_servers": [_seeded_server_with_mapping_row({"remote_prefix": "/media/current"})]},
@@ -239,33 +239,33 @@ def _seeded_server_with_mapping_row(row: dict) -> dict:
 class TestEditPathMappingPrefixKeys:
     def test_edit_form_shows_remote_prefix_and_saves_edit_to_both_keys(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """The form shows the value the backend maps with (``remote_prefix``, else legacy ``plex_prefix``).
 
         Saving writes the edit to both keys. Showing ``plex_prefix`` and saving only
         ``plex_prefix`` left a stale ``remote_prefix`` in charge, so the edit had no effect.
         """
-        app_url, config_dir = backend_real_app
+        app_url, config_dir = shared_backend_app
 
-        backend_real_page.goto(f"{app_url}/servers")
-        backend_real_page.wait_for_load_state("domcontentloaded")
-        edit_btn = backend_real_page.locator(".edit-server-btn[data-id='plex-edit-test']")
+        shared_backend_page.goto(f"{app_url}/servers")
+        shared_backend_page.wait_for_load_state("domcontentloaded")
+        edit_btn = shared_backend_page.locator(".edit-server-btn[data-id='plex-edit-test']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(backend_real_page.locator("#editServerModal")).to_be_visible(timeout=5000)
-        backend_real_page.locator("button[data-bs-target='#edit-tab-paths']").click()
+        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        shared_backend_page.locator("button[data-bs-target='#edit-tab-paths']").click()
 
-        remote_input = backend_real_page.locator("#editPathMappingsTable tbody tr .pm-remote").first
+        remote_input = shared_backend_page.locator("#editPathMappingsTable tbody tr .pm-remote").first
         expect(remote_input).to_have_value("/media/current", timeout=5000)
 
         remote_input.fill("/media/edited")
-        with backend_real_page.expect_request(
+        with shared_backend_page.expect_request(
             lambda req: req.method == "PUT" and req.url.endswith("/api/servers/plex-edit-test"), timeout=10000
         ) as put_info:
-            backend_real_page.locator("#editServerSave").click()
-        expect(backend_real_page.locator("#editServerModal")).to_be_hidden(timeout=10000)
+            shared_backend_page.locator("#editServerSave").click()
+        expect(shared_backend_page.locator("#editServerModal")).to_be_hidden(timeout=10000)
 
         sent_rows = put_info.value.post_data_json["path_mappings"]
         assert sent_rows == [

@@ -34,6 +34,9 @@ _row = publish_row
 _save = save_markers
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 @pytest.fixture
 def only_plex_and_emby(servers):
     """The two servers that can't show a recap or a preview, so those types have no owner that shows them."""

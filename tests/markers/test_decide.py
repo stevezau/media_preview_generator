@@ -30,7 +30,7 @@ from media_preview_generator.markers.decide import (
     unusable_server_marker,
 )
 from media_preview_generator.markers.models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
-from tests.markers.fakes import SOURCE_ORDER
+from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType
 S = Source
@@ -2838,6 +2838,10 @@ def _draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor):
     return cands, x, locked
 
 
+# One seed of dense random files reaches every reason (the reference test asserts it); more seeds repeat the branches.
+FILES = 1000
+
+
 class TestMatchesReference:
     """decide() against the independent reference above, over dense random files.
 
@@ -2847,11 +2851,11 @@ class TestMatchesReference:
     server markers. Every result must equal the reference exactly and survive shuffling the input.
     """
 
-    @pytest.mark.parametrize("seed", [20260913, 7, 1234])
+    @pytest.mark.parametrize("seed", [20260913])
     def test_decide_matches_reference_and_ignores_input_order(self, seed):
         rng = random.Random(seed)
         seen = set()
-        for _ in range(1000):
+        for _ in range(FILES):
             cands, x, locked = _random_file(rng)
             got = decide(cands, x, locked)
             assert got == _ref_decide(cands, x, locked), (cands, x, locked)
@@ -2884,8 +2888,8 @@ class TestProperties:
     database, locks, both levels). The rest pin the season-audio and server-marker rules and rules 6-7 as properties
     rather than cells."""
 
-    SEEDS = (20260913, 7, 1234)
-    FILES = 1000
+    SEEDS = (20260913,)
+    FILES = FILES
 
     @staticmethod
     @functools.cache
@@ -3498,6 +3502,34 @@ _MATRIX_FAR = {T.INTRO: (150_000, 200_000), T.RECAP: (100_000, 140_000), T.CREDI
                T.PREVIEW: (1_000_000, 1_020_000)}  # fmt: skip
 _MATRIX_ONLY_AGREE = {S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS, S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED}
 
+# Pairs use one kind per behaviour group (see _plain_group), so no two cells hit the same branch; every kind still runs
+# alone above. The pairs inside one group (two crowd sources, an importer's copy of a database, this season's audio and
+# the previous season's) are the extra cells where a group has more than one source.
+_MATRIX_PAIR_KINDS = (
+    (S.CHAPTERS, ""),
+    (S.THEINTRODB, ""),
+    (S.SKIPDB, ""),
+    (S.SEASON_AUDIO, ""),
+    (S.CREDITS_TEXT, ""),
+    (S.SERVER_MARKERS, ""),
+    (S.SERVER_MARKERS_IMPORTED, "introdb"),
+)
+_MATRIX_SAME_GROUP_PAIRS = (
+    ((S.THEINTRODB, ""), (S.INTRODB, "")),
+    ((S.INTRODB, ""), (S.SERVER_MARKERS_IMPORTED, "introdb")),
+    ((S.SKIPDB, ""), (S.SERVER_MARKERS_IMPORTED, "skipdb")),
+    ((S.SEASON_AUDIO, ""), (S.SEASON_AUDIO_PREVIOUS, "")),
+)
+_MATRIX_AGREEING_PAIRS = [
+    *itertools.combinations_with_replacement(_MATRIX_PAIR_KINDS, 2),
+    *_MATRIX_SAME_GROUP_PAIRS,
+]
+_MATRIX_DISAGREEING_PAIRS = [
+    *itertools.product(_MATRIX_PAIR_KINDS, repeat=2),
+    *_MATRIX_SAME_GROUP_PAIRS,
+    *(pair[::-1] for pair in _MATRIX_SAME_GROUP_PAIRS),
+]
+
 
 def _kind_id(kind):
     source, copied_from = kind
@@ -3629,7 +3661,7 @@ class TestDecisionMatrix:
     @pytest.mark.parametrize("mtype", list(T), ids=lambda t: t.value)
     @pytest.mark.parametrize(
         "kinds",
-        list(itertools.combinations_with_replacement(_MATRIX_KINDS, 2)),
+        _MATRIX_AGREEING_PAIRS,
         ids=lambda ks: "+".join(_kind_id(k) for k in ks),
     )
     def test_agreeing_pair(self, kinds, mtype, level):
@@ -3642,7 +3674,7 @@ class TestDecisionMatrix:
     @pytest.mark.parametrize("mtype", list(T), ids=lambda t: t.value)
     @pytest.mark.parametrize(
         "kinds",
-        list(itertools.product(_MATRIX_KINDS, repeat=2)),
+        _MATRIX_DISAGREEING_PAIRS,
         ids=lambda ks: "near-" + _kind_id(ks[0]) + "+far-" + _kind_id(ks[1]),
     )
     def test_disagreeing_pair(self, kinds, mtype, level):

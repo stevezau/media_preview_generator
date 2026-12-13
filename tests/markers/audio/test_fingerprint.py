@@ -589,17 +589,17 @@ class TestPause:
         return thread, out
 
     def test_a_pause_stops_the_group_and_the_resume_goes_on_with_the_deadline_moved_out(self, tmp_path, group_signals):
-        ffmpeg = _fake_ffmpeg(tmp_path)  # about 1 s of work
+        ffmpeg = _fake_ffmpeg(tmp_path, steps=10)  # about 0.5 s of work
         progress = tmp_path / "progress"
         paused = threading.Event()
-        thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=2.5)
+        thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=2.0)
         try:
             assert _wait_for(lambda: _progress(progress) >= 3)
             paused.set()
             pid = int((tmp_path / "ffmpeg.pid").read_text())
             assert _wait_for(lambda: _state(pid) == "T")
             frozen_at = _progress(progress)
-            time.sleep(3.0)  # past the 2.5 s limit
+            time.sleep(2.3)  # past the 2 s limit
             assert _state(pid) == "T" and _progress(progress) == frozen_at
             assert thread.is_alive()
         finally:
@@ -629,8 +629,8 @@ class TestPause:
         ffmpeg = _fake_ffmpeg(tmp_path, steps=1)
         paused = threading.Event()
         paused.set()
-        thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=1.0)
-        time.sleep(1.5)  # past the time limit: it counts from the start of ffmpeg
+        thread, out = self._in_background(ffmpeg=str(ffmpeg), pause_check=paused.is_set, timeout_s=0.4)
+        time.sleep(0.6)  # past the time limit: it counts from the start of ffmpeg
         assert not (tmp_path / "ffmpeg.pid").exists() and thread.is_alive()
         paused.clear()
         thread.join(10)
@@ -885,8 +885,8 @@ class TestAFileAnotherRunHolds:
         rec, release = held
         paused = threading.Event()
         paused.set()
-        threading.Timer(0.8, release.set).start()
-        threading.Timer(1.0, paused.clear).start()
+        threading.Timer(0.4, release.set).start()
+        threading.Timer(0.6, paused.clear).start()
         with patch.object(fpmod, "compute_fingerprint", return_value=np.array([4], dtype="<u4")) as compute:
             assert fpmod.ensure_fingerprint(store, rec, ffmpeg="ffmpeg", skip=lambda: False,
                                             pause_check=paused.is_set).tolist() == [4]  # fmt: skip
@@ -1243,8 +1243,21 @@ class TestProgress:
         assert second[1] == pytest.approx(40.0 * scale)
 
     @staticmethod
-    def _open_fds() -> int:
-        return len(os.listdir("/proc/self/fd"))
+    def _open_pipes() -> list[str]:
+        """The pipes this process holds open, by inode: what the code under test opens (``os.pipe``, ffmpeg's stdio).
+
+        Sockets and eventfds are left out: pytest-xdist's own connection to the controller opens and closes them at
+        moments the test doesn't control, which made a count of every descriptor fail on a loaded worker.
+        """
+        pipes = []
+        for fd in os.listdir("/proc/self/fd"):
+            try:
+                target = os.readlink(f"/proc/self/fd/{fd}")
+            except OSError:
+                continue  # the directory's own descriptor, or one closed meanwhile
+            if target.startswith("pipe:"):
+                pipes.append(target)
+        return sorted(pipes)
 
     @staticmethod
     def _progress_script(tmp_path, *, then: str) -> pathlib.Path:
@@ -1276,7 +1289,7 @@ class TestProgress:
             real_start(thread)
 
         monkeypatch.setattr(threading.Thread, "start", start)
-        before = self._open_fds()
+        before = self._open_pipes()
         points = fpmod.compute_fingerprint(
             "/m/a.mkv",
             400_000,
@@ -1284,12 +1297,12 @@ class TestProgress:
             progress=lambda total_s, clock: fpmod.StepProgress(MagicMock(), total_s=total_s, clock=clock),
         )
         assert points.tolist() == [1]
-        assert self._open_fds() == before
+        assert self._open_pipes() == before
 
     def test_a_cancel_after_progress_started_leaves_no_descriptor_and_ends_the_reader(self, tmp_path):
         script = self._progress_script(tmp_path, then="time.sleep(60)")
         callback = MagicMock()
-        before = self._open_fds()
+        before = self._open_pipes()
         with pytest.raises(fpmod.FingerprintError, match="cancelled"):
             fpmod.compute_fingerprint(
                 "/m/a.mkv",
@@ -1299,4 +1312,4 @@ class TestProgress:
                 progress=lambda total_s, clock: fpmod.StepProgress(callback, total_s=total_s, clock=clock),
             )
         _wait_for(lambda: not [t for t in threading.enumerate() if t.name == "fingerprint-progress"], within_s=5)
-        assert self._open_fds() == before
+        assert self._open_pipes() == before

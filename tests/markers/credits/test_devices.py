@@ -102,7 +102,7 @@ class TestWorkerPci:
             ]
             for thread in threads:
                 thread.start()
-            time.sleep(0.2)  # every thread is inside the read, or waiting for it
+            time.sleep(0.1)  # every thread is inside the read, or waiting for it
             answered.set()
             for thread in threads:
                 thread.join(5)
@@ -126,7 +126,7 @@ class TestWorkerPci:
             ]
             for thread in threads:
                 thread.start()
-            time.sleep(0.2)  # one thread is inside the read, the others wait for it
+            time.sleep(0.1)  # one thread is inside the read, the others wait for it
             answered.set()
             for thread in threads:
                 thread.join(5)

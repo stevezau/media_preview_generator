@@ -2,6 +2,8 @@ import pytest
 
 from tools.markers_eval.score import Tally, judge_intro
 
+pytestmark = pytest.mark.tooling
+
 
 @pytest.mark.parametrize(
     ("segment", "verdict"),

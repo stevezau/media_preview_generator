@@ -1460,18 +1460,6 @@ class TestGenerateImages:
         assert "tonemap" not in vf_value
 
 
-class TestMediaInfoImport:
-    """Test MediaInfo import and validation."""
-
-    def test_mediainfo_can_parse(self):
-        """Test that MediaInfo is available and functional."""
-        from pymediainfo import MediaInfo
-
-        # This should not raise an exception in the test environment
-        result = MediaInfo.can_parse()
-        assert result is True or result is False  # Just check it doesn't crash
-
-
 class TestDetailsMediaInfoCantRead:
     """A tag MediaInfo writes into its XML as it is (U+FFFF in a title) makes pymediainfo raise ``ParseError``; FFmpeg
     reads the file fine, so it gets its thumbnails without the details rather than failing."""
@@ -1799,16 +1787,6 @@ class TestProactiveDVSkip:
         self,
         hdr_format_str,
         video_filename,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
         gpu=None,
@@ -1831,22 +1809,14 @@ class TestProactiveDVSkip:
         ``/dev/dri/renderD*`` path) and the software-fallback DV5 path
         (pass ``None``).
         """
-        mock_run.return_value = MagicMock(returncode=0)
-
         mock_info = MagicMock()
         mock_info.video_tracks = [
             MagicMock(hdr_format=hdr_format_str, transfer_characteristics=transfer_characteristics)
         ]
-        mock_mediainfo.parse.return_value = mock_info
 
         mock_proc = MagicMock()
         mock_proc.poll.side_effect = [None, 0]
         mock_proc.returncode = 0
-        mock_popen.return_value = mock_proc
-
-        mock_exists.return_value = True
-        mock_file.return_value.readlines.return_value = []
-        mock_detect.return_value = False
 
         img1 = f"{temp_dir}/img-000001.jpg"
         ts1 = f"{temp_dir}/0000000000.jpg"
@@ -1857,8 +1827,6 @@ class TestProactiveDVSkip:
             if pattern.endswith("*.jpg"):
                 return [ts1]
             return []
-
-        mock_glob.side_effect = glob_side_effect
 
         # Accept either a dict (legacy test shape) or a VulkanProbeResult,
         # normalising to VulkanProbeResult for the production contract.
@@ -1872,10 +1840,20 @@ class TestProactiveDVSkip:
                 is_software=vulkan_device_info.get("is_software", False),
             )
 
-        with patch(
-            "media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info",
-            return_value=default_vulkan,
+        with (
+            patch("media_preview_generator.processing.generator.MediaInfo") as mock_mediainfo,
+            patch("subprocess.Popen", return_value=mock_proc) as mock_popen,
+            patch("subprocess.run", return_value=MagicMock(returncode=0)),
+            patch("media_preview_generator.processing.generator.os.rename"),
+            patch("media_preview_generator.processing.generator.os.remove"),
+            patch("os.path.exists", return_value=True),
+            patch("builtins.open", new_callable=mock_open),
+            patch("time.sleep"),
+            patch("media_preview_generator.processing.generator.glob.glob", side_effect=glob_side_effect),
+            patch("media_preview_generator.processing.generator._detect_codec_error", return_value=False),
+            patch("media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info", return_value=default_vulkan),
         ):
+            mock_mediainfo.parse.return_value = mock_info
             success, image_count, hw_used, seconds, speed, *_ = generate_images(
                 video_filename, temp_dir, gpu, gpu_device_path, mock_config
             )
@@ -1886,28 +1864,8 @@ class TestProactiveDVSkip:
 
         return mock_popen.call_args_list[0][0][0]
 
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
     def test_generate_images_dv_profile5_uses_libplacebo(
         self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
     ):
@@ -1924,16 +1882,6 @@ class TestProactiveDVSkip:
         args = self._run_generate(
             "Dolby Vision",
             "/test/dv_profile5.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
             temp_dir,
             mock_config,
             gpu="INTEL",
@@ -1987,28 +1935,8 @@ class TestProactiveDVSkip:
             "fps filter must run BEFORE hwmap so we drop frames at the VAAPI surface and don't waste tonemap cycles"
         )
 
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
     def test_generate_images_dv_profile5_amd_uses_vaapi_hwaccel(
         self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
     ):
@@ -2022,16 +1950,6 @@ class TestProactiveDVSkip:
         args = self._run_generate(
             "Dolby Vision",
             "/test/dv_profile5.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
             temp_dir,
             mock_config,
             gpu="AMD",
@@ -2052,28 +1970,8 @@ class TestProactiveDVSkip:
         assert "libplacebo" in vf
         assert "hwupload" not in vf
 
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
     def test_generate_images_dv_profile5_non_dri_falls_back_to_sw_decode(
         self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
     ):
@@ -2085,16 +1983,6 @@ class TestProactiveDVSkip:
         args = self._run_generate(
             "Dolby Vision",
             "/test/dv_profile5.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
             temp_dir,
             mock_config,
             gpu="INTEL",
@@ -2117,28 +2005,8 @@ class TestProactiveDVSkip:
         assert "hwmap=derive_device=vulkan" not in vf
         assert "libplacebo" in vf
 
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
     def test_generate_images_dv_profile5_software_vulkan_uses_dv_safe_filter(
         self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
     ):
@@ -2156,16 +2024,6 @@ class TestProactiveDVSkip:
         args = self._run_generate(
             "Dolby Vision",
             "/test/dv_profile5_sw_vulkan.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
             temp_dir,
             mock_config,
             gpu="NVIDIA",
@@ -2207,28 +2065,8 @@ class TestProactiveDVSkip:
             pytest.param(False, "all", "See Notifications (the bell)", "NVIDIA_DRIVER_CAPABILITIES", id="app-caps-all"),
         ],
     )
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
     def test_a_dv5_file_without_vulkan_names_the_fix_its_container_still_needs(
         self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
         monkeypatch,
@@ -2255,16 +2093,6 @@ class TestProactiveDVSkip:
             self._run_generate(
                 "Dolby Vision",
                 "/test/dv_profile5_sw_vulkan.mkv",
-                mock_detect,
-                mock_glob,
-                mock_sleep,
-                mock_file,
-                mock_exists,
-                mock_remove,
-                mock_rename,
-                mock_run,
-                mock_popen,
-                mock_mediainfo,
                 temp_dir,
                 mock_config,
                 gpu="NVIDIA",
@@ -2278,28 +2106,8 @@ class TestProactiveDVSkip:
         assert says in hits[0]
         assert doesnt_say not in hits[0]
 
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
     def test_generate_images_dv_profile5_no_vulkan_device_uses_dv_safe_filter(
         self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
     ):
@@ -2312,16 +2120,6 @@ class TestProactiveDVSkip:
         args = self._run_generate(
             "Dolby Vision",
             "/test/dv_profile5_no_vulkan.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
             temp_dir,
             mock_config,
             gpu="INTEL",
@@ -2335,28 +2133,8 @@ class TestProactiveDVSkip:
         assert "zscale" not in vf
         assert vf.startswith("fps=fps=")
 
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
     def test_generate_images_dv_profile5_nvidia_uses_nvdec(
         self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
     ):
@@ -2372,16 +2150,6 @@ class TestProactiveDVSkip:
         args = self._run_generate(
             "Dolby Vision",
             "/test/dv_profile5_nvidia.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
             temp_dir,
             mock_config,
             gpu="NVIDIA",
@@ -2413,28 +2181,8 @@ class TestProactiveDVSkip:
         assert "hwupload" in vf
         assert "zscale" not in vf
 
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
     def test_generate_images_dv_profile5_cpu_skips_hwaccel(
         self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
     ):
@@ -2442,16 +2190,6 @@ class TestProactiveDVSkip:
         args = self._run_generate(
             "Dolby Vision",
             "/test/dv_profile5_cpu.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
             temp_dir,
             mock_config,
             gpu=None,
@@ -2464,129 +2202,27 @@ class TestProactiveDVSkip:
         vf = args[args.index("-vf") + 1]
         assert "libplacebo" in vf
 
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
-    def test_generate_images_dv_profile8_hdr10_uses_zscale(
-        self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
-        temp_dir,
-        mock_config,
-    ):
-        """DV Profile 8 with HDR10 fallback uses zscale/tonemap on the HDR10 base layer."""
-        args = self._run_generate(
-            "Dolby Vision / SMPTE ST 2086",
-            "/test/dv_profile8_hdr10.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
-            temp_dir,
-            mock_config,
-            transfer_characteristics="PQ",
-        )
+    @pytest.mark.parametrize(
+        ("hdr_format", "filename"),
+        [
+            pytest.param("Dolby Vision / SMPTE ST 2086", "/test/dv_profile8_hdr10.mkv", id="profile8_hdr10"),
+            # The Severance scenario from #178.
+            pytest.param("Dolby Vision / SMPTE ST 2094 App 4", "/test/dv_hdr10plus.mkv", id="hdr10plus"),
+        ],
+    )
+    def test_generate_images_dv_with_hdr10_base_layer_uses_zscale(self, temp_dir, mock_config, hdr_format, filename):
+        """DV Profile 8 (HDR10 fallback) and DV + HDR10+ use zscale/tonemap on the HDR10 base layer."""
+        args = self._run_generate(hdr_format, filename, temp_dir, mock_config, transfer_characteristics="PQ")
 
-        # Profile 7/8 uses the HDR10 base layer — no libplacebo needed
+        # Profile 7/8 uses the HDR10 base layer, so no libplacebo is needed.
         assert "-init_hw_device" not in args
         vf = args[args.index("-vf") + 1]
         assert "zscale" in vf
         assert "tonemap" in vf
         assert "libplacebo" not in vf
 
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
-    def test_generate_images_dv_hdr10plus_uses_zscale(
-        self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
-        temp_dir,
-        mock_config,
-    ):
-        """DV + HDR10+ (the Severance scenario from #178) uses zscale via HDR10 base layer."""
-        args = self._run_generate(
-            "Dolby Vision / SMPTE ST 2094 App 4",
-            "/test/dv_hdr10plus.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
-            temp_dir,
-            mock_config,
-            transfer_characteristics="PQ",
-        )
-
-        assert "-init_hw_device" not in args
-        vf = args[args.index("-vf") + 1]
-        assert "zscale" in vf
-        assert "tonemap" in vf
-        assert "libplacebo" not in vf
-
-    @patch("media_preview_generator.processing.generator.MediaInfo")
-    @patch("subprocess.Popen")
-    @patch("subprocess.run")
-    @patch("media_preview_generator.processing.generator.os.rename")
-    @patch("media_preview_generator.processing.generator.os.remove")
-    @patch("os.path.exists")
-    @patch("builtins.open", new_callable=mock_open)
-    @patch("time.sleep")
-    @patch("media_preview_generator.processing.generator.glob.glob")
-    @patch("media_preview_generator.processing.generator._detect_codec_error")
     def test_dv_profile8_with_gpu_uses_cuda_and_zscale(
         self,
-        mock_detect,
-        mock_glob,
-        mock_sleep,
-        mock_file,
-        mock_exists,
-        mock_remove,
-        mock_rename,
-        mock_run,
-        mock_popen,
-        mock_mediainfo,
         temp_dir,
         mock_config,
     ):
@@ -2594,16 +2230,6 @@ class TestProactiveDVSkip:
         args = self._run_generate(
             "Dolby Vision / SMPTE ST 2086",
             "/test/dv_gpu.mkv",
-            mock_detect,
-            mock_glob,
-            mock_sleep,
-            mock_file,
-            mock_exists,
-            mock_remove,
-            mock_rename,
-            mock_run,
-            mock_popen,
-            mock_mediainfo,
             temp_dir,
             mock_config,
             gpu="NVIDIA",
@@ -5291,69 +4917,59 @@ class TestBuildDV5Vf:
 
     _BASE_SCALE = "scale=w=320:h=240:force_original_aspect_ratio=decrease"
 
-    def test_intel_opencl_chain_is_byte_identical(self):
+    @pytest.mark.parametrize(
+        ("path_kind", "expected"),
+        [
+            pytest.param(
+                DV5_PATH_INTEL_OPENCL,
+                "fps=fps=0.5:round=up:start_time=0,"
+                "setparams=color_primaries=bt2020:"
+                "color_trc=smpte2084:colorspace=bt2020nc,"
+                "hwmap=derive_device=opencl:mode=read,"
+                "tonemap_opencl=format=nv12:p=bt709:t=bt709:"
+                "m=bt709:tonemap=reinhard"
+                ":desat=0:tradeoff=0,"
+                f"hwdownload,format=nv12,format=yuv420p,{_BASE_SCALE}",
+                id="intel_opencl",
+            ),
+            pytest.param(
+                DV5_PATH_VAAPI_VULKAN,
+                "fps=fps=0.5:round=up:start_time=0,"
+                "hwmap=derive_device=vulkan,"
+                "libplacebo=tonemapping=reinhard"
+                ":format=yuv420p"
+                ":contrast=1.3:saturation=1.3,"
+                f"hwdownload,format=yuv420p,{_BASE_SCALE}",
+                id="vaapi_vulkan",
+            ),
+            pytest.param(
+                DV5_PATH_LIBPLACEBO,
+                "fps=fps=0.5:round=up:start_time=0,"
+                "hwupload,"
+                "libplacebo=tonemapping=reinhard"
+                ":format=yuv420p"
+                ":contrast=1.3:saturation=1.3,"
+                f"hwdownload,format=yuv420p,{_BASE_SCALE}",
+                id="libplacebo_hwupload",
+            ),
+            pytest.param(
+                DV5_PATH_NVIDIA_CUDA,
+                "fps=fps=0.5:round=up:start_time=0,"
+                "tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=reinhard"
+                ":desat=0:tradeoff=0:apply_dovi=1,"
+                f"hwdownload,format=nv12,format=yuv420p,{_BASE_SCALE}",
+                id="nvidia_cuda",
+            ),
+        ],
+    )
+    def test_chain_is_byte_identical(self, path_kind, expected):
         got = build_dv5_vf(
-            path_kind=DV5_PATH_INTEL_OPENCL,
+            path_kind=path_kind,
             tonemap_algorithm="reinhard",
             fps_value=0.5,
             base_scale=self._BASE_SCALE,
         )
-        assert got == (
-            "fps=fps=0.5:round=up:start_time=0,"
-            "setparams=color_primaries=bt2020:"
-            "color_trc=smpte2084:colorspace=bt2020nc,"
-            "hwmap=derive_device=opencl:mode=read,"
-            "tonemap_opencl=format=nv12:p=bt709:t=bt709:"
-            "m=bt709:tonemap=reinhard"
-            ":desat=0:tradeoff=0,"
-            f"hwdownload,format=nv12,format=yuv420p,{self._BASE_SCALE}"
-        )
-
-    def test_vaapi_vulkan_chain_is_byte_identical(self):
-        got = build_dv5_vf(
-            path_kind=DV5_PATH_VAAPI_VULKAN,
-            tonemap_algorithm="reinhard",
-            fps_value=0.5,
-            base_scale=self._BASE_SCALE,
-        )
-        assert got == (
-            "fps=fps=0.5:round=up:start_time=0,"
-            "hwmap=derive_device=vulkan,"
-            "libplacebo=tonemapping=reinhard"
-            ":format=yuv420p"
-            ":contrast=1.3:saturation=1.3,"
-            f"hwdownload,format=yuv420p,{self._BASE_SCALE}"
-        )
-
-    def test_libplacebo_hwupload_chain_is_byte_identical(self):
-        got = build_dv5_vf(
-            path_kind=DV5_PATH_LIBPLACEBO,
-            tonemap_algorithm="reinhard",
-            fps_value=0.5,
-            base_scale=self._BASE_SCALE,
-        )
-        assert got == (
-            "fps=fps=0.5:round=up:start_time=0,"
-            "hwupload,"
-            "libplacebo=tonemapping=reinhard"
-            ":format=yuv420p"
-            ":contrast=1.3:saturation=1.3,"
-            f"hwdownload,format=yuv420p,{self._BASE_SCALE}"
-        )
-
-    def test_nvidia_cuda_chain_tone_maps_on_the_gpu_without_vulkan(self):
-        got = build_dv5_vf(
-            path_kind=DV5_PATH_NVIDIA_CUDA,
-            tonemap_algorithm="reinhard",
-            fps_value=0.5,
-            base_scale=self._BASE_SCALE,
-        )
-        assert got == (
-            "fps=fps=0.5:round=up:start_time=0,"
-            "tonemap_cuda=format=nv12:p=bt709:t=bt709:m=bt709:tonemap=reinhard"
-            ":desat=0:tradeoff=0:apply_dovi=1,"
-            f"hwdownload,format=nv12,format=yuv420p,{self._BASE_SCALE}"
-        )
+        assert got == expected
 
     def test_nvidia_cuda_chain_turns_after_download_when_turn_given(self):
         # The caller puts the turn at the front of base_scale; it must land after hwdownload (CPU frames).

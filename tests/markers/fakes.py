@@ -7,7 +7,7 @@ import time
 from dataclasses import dataclass, field
 from unittest.mock import MagicMock
 
-from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, Shown, compare_shown
+from media_preview_generator.markers.publishers.base import Capability, CapabilityReport, Shown
 from media_preview_generator.markers.sources.online import LookupResult
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 from media_preview_generator.servers.emby import NOTHING_STORED
@@ -141,103 +141,6 @@ def ready_publisher(name="plex_db", types=("intro", "credits"), *, atomic_writes
 
 def _served(marker):
     return marker.type, marker.start_ms, marker.end_ms
-
-
-class FakePlexItems:
-    """Plex-like server state: one marker set per item across all its versions (plex-item-publishing.md).
-
-    ``parts`` maps an item id to the local paths of its versions, in Plex's order. Per type, the first version in that
-    order with a decided marker of it decides it (a version never decided takes no part; the 2 s keep-what-is-shown
-    tolerance of the real publisher is left out). Rows of a type that isn't written are removed only when they are
-    exactly what ``previous`` says we left there; ``previous=None`` removes nothing.
-    """
-
-    def __init__(self, parts: dict[str, list[str]]):
-        self.parts = parts
-        self.shown: dict[str, list] = {}
-        self.fail_next: Exception | None = None
-        self.calls: list[dict] = []
-
-    def publisher(self, sibling_markers, name="plex_db"):
-        pub = ready_publisher(name, atomic_writes=True)
-
-        def write(
-            item_id,
-            markers,
-            *,
-            previous,
-            duration_ms,
-            canonical_path,
-            own_previous=None,
-            kept_types=frozenset(),
-            limits=None,
-        ):
-            self.calls.append(
-                {
-                    "item_id": item_id,
-                    "path": canonical_path,
-                    "markers": markers,
-                    "previous": previous,
-                    "own_previous": own_previous,
-                }
-            )
-            if self.fail_next is not None:
-                error, self.fail_next = self.fail_next, None
-                raise error
-            pub.last_item_files = tuple(sorted(self.parts[item_id]))
-            desired: list = []
-            for path in self.parts[item_id]:
-                decided = (
-                    {t: tuple(m for m in markers if m.type is t) for t in {m.type for m in markers}}
-                    if path == canonical_path
-                    else sibling_markers(path)
-                )
-                if decided is None:  # that version was never decided: it takes no part
-                    continue
-                taken = {m.type for m in desired}
-                desired += [
-                    m for m in pub.project(m for spans in decided.values() for m in spans) if m.type not in taken
-                ]
-            desired_types = {m.type for m in desired}
-            ours_before = {_served(m) for m in (previous or [])}
-            kept = [
-                m for m in self.shown.get(item_id, []) if m.type not in desired_types and _served(m) not in ours_before
-            ]
-            before = self.served(item_id)
-            self.shown[item_id] = sorted(kept + desired, key=lambda m: (m.start_ms, m.type.value))
-            # own_previous: the real publisher takes the moved part's own copy of those markers off.
-            pub.last_write_changed = self.served(item_id) != before or bool(own_previous)
-            return sorted(desired, key=lambda m: (m.start_ms, m.type.value))
-
-        def shows(item_id, ours, *, kept_types=frozenset(), item_files=None):
-            if item_files is not None and tuple(sorted(self.parts[item_id])) != tuple(item_files):
-                return Shown.VERSIONS_CHANGED
-            served: dict = {}
-            for mtype, start, end in self.served(item_id):
-                served.setdefault(mtype, []).append((start, end))
-            return compare_shown(ours, served, others_alongside=False)
-
-        pub.succeed = write
-        pub.write.side_effect = write
-        pub.shows.side_effect = shows
-        return pub
-
-    def served(self, item_id):
-        return [_served(m) for m in self.shown.get(item_id, [])]
-
-
-# Every source in the order the decision rules are tested with (chapters first, a server's own markers last).
-SOURCE_ORDER = (
-    "chapters",
-    "theintrodb",
-    "introdb",
-    "skipdb",
-    "season_audio",
-    "season_audio_previous",
-    "credits_text",
-    "server_markers",
-    "server_markers_imported",
-)
 
 
 def warnings_in(caplog) -> list[str]:

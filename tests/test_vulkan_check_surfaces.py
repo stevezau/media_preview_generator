@@ -55,6 +55,9 @@ DIAG = {
 }
 
 
+SHARED_FLASK_APP = True
+
+
 @pytest.fixture(autouse=True)
 def _software_vulkan():
     from media_preview_generator.web.routes import api_vulkan

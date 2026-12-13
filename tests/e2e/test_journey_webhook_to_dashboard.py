@@ -66,15 +66,15 @@ class TestWebhookToDashboard:
     # 1s on a loaded runner), turning the assertion into a Heisenbug.
     # The test calls fire-now to skip the wait anyway, so 30s is harmless.
     @pytest.mark.parametrize(
-        "backend_real_app",
+        "shared_backend_app",
         [{"webhook_delay": 30, "media_servers": _SERVERS, "cpu_threads": 1}],  # a worker to run the job
         indirect=True,
     )
     def test_sonarr_webhook_creates_pending_batch_then_fire_now_dispatches(
         self,
-        backend_real_app: tuple[str, str],
+        shared_backend_app: tuple[str, str],
     ) -> None:
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # Observe job creation via /api/jobs polling instead of browser-side
         # SocketIO subscription. Each page.evaluate() roundtrip uses the
@@ -187,17 +187,17 @@ class TestWebhookToDashboard:
             f"Job {job_id} created from webhook neither reached a terminal state nor was armed as a retry chain."
         )
 
-    @pytest.mark.parametrize("backend_real_app", [{"media_servers": _SERVERS}], indirect=True)
+    @pytest.mark.parametrize("shared_backend_app", [{"media_servers": _SERVERS}], indirect=True)
     def test_natural_debounce_fires_without_explicit_fire_now(
         self,
-        backend_real_app: tuple[str, str],
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Without clicking fire-now, the 1s debounce timer must still fire.
 
         Catches the bug class where the threading.Timer is created but never
         triggers (callback raises silently inside the timer thread).
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # POST the webhook and DO NOT call fire-now. Observe via /api/jobs
         # polling — no browser SocketIO subscription (would crash xdist

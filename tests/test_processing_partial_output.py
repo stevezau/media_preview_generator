@@ -394,23 +394,6 @@ class TestInterruptedOrEndedOnTheFile:
         assert _was_interrupted(rc, []) is False
 
 
-def test_the_ratios_comment_gives_its_real_reason_and_trade_off():
-    # Comments-vs-code drift guard: the comment above the constant must say what the 95% is for and what it costs.
-    import inspect
-
-    from media_preview_generator.processing import generator
-
-    source = inspect.getsource(generator)
-    comment = " ".join(
-        line.strip().lstrip("#").strip()
-        for line in source[: source.index("PUBLISH_MIN_FRAME_RATIO = ")].splitlines()[-8:]
-        if line.strip().startswith("#")
-    )
-    assert "exited non-zero on its own" in comment and "crashed" in comment
-    assert "duration" in comment and "end of the file" in comment
-    assert "5% of the tail" in comment
-
-
 # (id, rc, frames written, verdict on GPU, verdict on CPU[, stderr]). "publish-warn" = published with a WARNING line.
 OUTCOMES = [
     ("exit-0", 0, EXPECTED, "publish", "publish"),

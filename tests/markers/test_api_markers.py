@@ -15,6 +15,9 @@ TIDB_KEY = "tidb-key-SECRET-9012"
 AGENT_KEY = "agent-key-SECRET-3456"
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 @pytest.fixture
 def media(tmp_path):
     root = tmp_path.resolve() / "media"

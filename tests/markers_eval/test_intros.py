@@ -14,6 +14,8 @@ from tools.markers_eval import fp3_reference
 from tools.markers_eval.data import EvalEpisode
 from tools.markers_eval.intros import reproduce
 
+pytestmark = pytest.mark.tooling
+
 
 class _EndPictures:
     """A fake end-picture check: every cluster's pictures match unless its episode is in ``differ``."""
