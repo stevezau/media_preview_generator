@@ -270,6 +270,7 @@ class TestShareRef:
         from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
 
         assert share.share_ref(EP_PATH, _identity(ORDER_UNKNOWN)) is None
+        assert share.episode_address(ORDER_UNKNOWN) is None
 
     def test_tmdb_order_without_a_series_tmdb_means_no_ref(self):
         server = _identity("tmdbAiring", ids=MediaIds("episode", tvdb="275274", season=2, episode=3))
@@ -1592,10 +1593,6 @@ class TestRound2:
     def test_a_junk_episode_id_has_no_ref(self):
         junk = server_identity({"kind": "episode", "tvdb": "275274", "season": 2, "episode": 3, "episode_tvdb": "abc"})
         assert share.share_ref(EP_PATH, junk) is None
-
-    def test_an_unreadable_order_has_no_address(self):
-        assert share.episode_address(share.ORDER_UNKNOWN) is None
-        assert share.share_ref(EP_PATH, _identity(share.ORDER_UNKNOWN)) is None
 
     def test_a_junk_row_does_not_stop_the_next_row(self, store, net):
         first, second = _two_rows(store)

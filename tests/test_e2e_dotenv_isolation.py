@@ -17,7 +17,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from tests.e2e.conftest import app_boot_payload
+
+pytestmark = pytest.mark.tooling
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

@@ -74,16 +74,6 @@ def make_server():
     return _make
 
 
-class TestConstruction:
-    def test_implements_media_server(self, jelly):
-        from media_preview_generator.servers import MediaServer
-
-        assert isinstance(jelly, MediaServer)
-
-    def test_type_is_jellyfin(self, jelly):
-        assert jelly.type is ServerType.JELLYFIN
-
-
 class TestTokenExtraction:
     def test_quick_connect_token(self):
         s = JellyfinServer(_jelly_config(auth={"method": "quick_connect", "access_token": "qc"}))
@@ -2716,35 +2706,6 @@ class TestVendorExtractionAgreesWithPluginRule:
         assert written["ExtractTrickplayImagesDuringLibraryScan"] is library_row["recommended"]
         assert written["EnableTrickplayImageExtraction"] is True
         assert written["SaveTrickplayWithMedia"] is True
-
-
-class TestRegistryWiring:
-    def test_registry_can_construct_jellyfin_server(self):
-        """Audit fix — was instantiation-only smoke. Now also asserts
-        configured fields survive the registry round-trip."""
-        from media_preview_generator.servers import ServerRegistry, ServerType
-
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "jelly-1",
-                    "type": "jellyfin",
-                    "name": "Test Jellyfin",
-                    "enabled": True,
-                    "url": "http://jellyfin:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                }
-            ],
-        )
-        servers = registry.servers()
-        assert len(servers) == 1
-        srv = servers[0]
-        assert isinstance(srv, JellyfinServer)
-        assert srv.type is ServerType.JELLYFIN
-        assert srv.id == "jelly-1"
-        cfg = registry.get_config("jelly-1")
-        assert cfg is not None
-        assert cfg.url == "http://jellyfin:8096"
 
 
 class TestOffMediaServerConfig:

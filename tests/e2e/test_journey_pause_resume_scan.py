@@ -26,8 +26,8 @@ _API_TIMEOUT = 60
 class TestPauseResumeScan:
     def test_pause_endpoint_flips_state_endpoint_returns_paused_true(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """POST /api/processing/pause -> GET /api/processing/state shows paused.
 
@@ -35,7 +35,7 @@ class TestPauseResumeScan:
         flag flipped on the server side. Without this the UI button can
         flip its label while the worker pool keeps draining.
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # Initial state: not paused.
         state_resp = requests.get(
@@ -70,11 +70,11 @@ class TestPauseResumeScan:
 
     def test_resume_endpoint_clears_paused_state(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Pause then Resume: state must end at paused=False."""
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         requests.post(
             f"{app_url}/api/processing/pause",
@@ -102,8 +102,8 @@ class TestPauseResumeScan:
 
     def test_paused_state_blocks_new_jobs_from_starting(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """When paused, a newly-POSTed job should NOT immediately go to RUNNING.
 
@@ -111,7 +111,7 @@ class TestPauseResumeScan:
         worker pool keeps picking up new items. We POST a job while paused and
         watch it for a few seconds: it must stay "pending" throughout.
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # Pause first.
         requests.post(

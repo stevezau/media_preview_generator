@@ -8,7 +8,6 @@ without branching.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import FrozenInstanceError
 
 import pytest
 
@@ -17,7 +16,7 @@ from media_preview_generator.processing.registry import (
     register_processor,
     registered_types,
 )
-from media_preview_generator.processing.types import ProcessableItem, ScanOutcome
+from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library, ServerConfig, ServerType
 
 
@@ -94,46 +93,3 @@ class TestRegistryRoundTrip:
         register_processor(ServerType.PLEX, _StubProcessor())
         register_processor(ServerType.EMBY, _StubProcessor())
         assert sorted(t.value for t in registered_types()) == ["emby", "plex"]
-
-
-class TestProcessableItemShape:
-    def test_minimal_construction(self):
-        item = ProcessableItem(canonical_path="/data/movies/Foo.mkv", server_id="srv-1")
-        assert item.canonical_path == "/data/movies/Foo.mkv"
-        assert item.server_id == "srv-1"
-        assert item.item_id_by_server == {}
-        assert item.title == ""
-        assert item.library_id is None
-
-    def test_full_construction(self):
-        item = ProcessableItem(
-            canonical_path="/data/tv/Show/S01E01.mkv",
-            server_id="srv-2",
-            item_id_by_server={"srv-2": "12345"},
-            title="Show - S01E01",
-            library_id="2",
-        )
-        assert item.item_id_by_server == {"srv-2": "12345"}
-        assert item.title == "Show - S01E01"
-        assert item.library_id == "2"
-
-    def test_is_frozen(self):
-        item = ProcessableItem(canonical_path="/x", server_id="s")
-        with pytest.raises(FrozenInstanceError):
-            item.canonical_path = "/y"  # type: ignore[misc]
-
-
-class TestScanOutcomeShape:
-    def test_default_zeroes(self):
-        outcome = ScanOutcome()
-        assert outcome.items_yielded == 0
-        assert outcome.libraries_walked == 0
-        assert outcome.skipped_reason is None
-
-    def test_mutability(self):
-        outcome = ScanOutcome()
-        outcome.items_yielded = 5
-        outcome.libraries_walked = 1
-        outcome.skipped_reason = "library list was empty"
-        assert outcome.items_yielded == 5
-        assert outcome.skipped_reason == "library list was empty"

@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -68,27 +68,23 @@ def _reset_singletons():
         wh._import_file_events.clear()
 
 
+_BASE_SETTINGS = {"setup_complete": True, "webhook_enabled": True}
+
+
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": "test-token-12345678", "WEB_PORT": "8099"}
+MODULE_APP_SETTINGS = _BASE_SETTINGS
+MODULE_APP_AUTH_TOKEN = "test-token-12345678"
+MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
+
+
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    """Create a Flask test app with a temporary config directory."""
-    config_dir = str(tmp_path / "config")
-    os.makedirs(config_dir, exist_ok=True)
+def app(shared_flask_app):  # noqa: F811
+    """The module's app with its settings as the module started them."""
+    # The job manager starts its own timers on first use; make it now so a test that patches ``Timer`` sees only its own.
+    from media_preview_generator.web.jobs import get_job_manager
 
-    auth_file = os.path.join(config_dir, "auth.json")
-    with open(auth_file, "w") as f:
-        json.dump({"token": "test-token-12345678"}, f)
-
-    settings_file = os.path.join(config_dir, "settings.json")
-    with open(settings_file, "w") as f:
-        json.dump({"setup_complete": True, "webhook_enabled": True}, f)
-
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    flask_app = create_app(config_dir=config_dir)
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    yield flask_app
+    get_job_manager()
+    return shared_flask_app
 
 
 @pytest.fixture()

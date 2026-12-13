@@ -139,27 +139,27 @@ class TestAnAnswerThatStartsLate:
     def test_an_artifact_queued_behind_other_requests_is_still_fetched(self, monkeypatch):
         """The headers shared the 30 s between-bytes wait, so a queued request's answer was given up on and the
         finished frames were thrown away."""
-        monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.3)
+        monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.2)
         monkeypatch.setattr(client_mod, "ARTIFACT_HEADERS_TIMEOUT_S", 3.0)
-        url = answering_late(wait_s=0.8, pieces=[b"tar bytes"])
-        assert bytes(_plain_client(url).fetch_artifact("t1")) == b"tar bytes"
+        with answering_late(wait_s=0.4, pieces=[b"tar bytes"]) as url:
+            assert bytes(_plain_client(url).fetch_artifact("t1")) == b"tar bytes"
 
     def test_an_artifact_stalled_after_its_headers_is_still_given_up_on_at_the_between_bytes_wait(self, monkeypatch):
-        monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.3)
+        monkeypatch.setattr(client_mod, "ARTIFACT_TIMEOUT_S", 0.2)
         monkeypatch.setattr(client_mod, "ARTIFACT_HEADERS_TIMEOUT_S", 5.0)
-        url = answering_late(wait_s=0.0, pieces=[b"a", b"b"], gap_s=2.0)
-        started = time.monotonic()
-        with pytest.raises(NodeTimeoutError):
-            _plain_client(url).fetch_artifact("t1")
-        assert time.monotonic() - started < 1.5
+        with answering_late(wait_s=0.0, pieces=[b"a", b"b"], gap_s=1.0) as url:
+            started = time.monotonic()
+            with pytest.raises(NodeTimeoutError):
+                _plain_client(url).fetch_artifact("t1")
+            assert time.monotonic() - started < 0.9
 
     def test_a_slow_start_leaves_the_body_its_whole_time(self, monkeypatch):
-        """The body's deadline counted from the request, so an answer that took 0.9 s to start had 0.6 s left."""
-        monkeypatch.setattr(client_mod, "CONNECT_TIMEOUT_S", 0.5)
-        monkeypatch.setattr(client_mod, "INFO_TIMEOUT_S", 1.0)
+        """The body's deadline counted from the request, so an answer that took 0.45 s to start had 0.3 s left."""
+        monkeypatch.setattr(client_mod, "CONNECT_TIMEOUT_S", 0.25)
+        monkeypatch.setattr(client_mod, "INFO_TIMEOUT_S", 0.5)
         body = json.dumps(NODE_INFO).encode()
-        url = answering_late(wait_s=0.9, pieces=[b" ", b" ", body[:5], body[5:]], gap_s=0.3)
-        assert _plain_client(url).info()["node"]["id"] == "uid-1"
+        with answering_late(wait_s=0.45, pieces=[b" ", b" ", body[:5], body[5:]], gap_s=0.15) as url:
+            assert _plain_client(url).info()["node"]["id"] == "uid-1"
 
 
 class TestAFramesDownloadThatStopsPartway:
@@ -220,7 +220,7 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
     job's cancel, Add node's Connect or the Log tab holding a web server thread. Each answer must now arrive whole
     within the connect and read timeouts together, counted from the request on."""
 
-    CONNECT_S, READ_S, ARTIFACT_S = 0.5, 1.0, 2.0
+    CONNECT_S, READ_S, ARTIFACT_S = 0.2, 0.4, 0.8
 
     @pytest.fixture(autouse=True)
     def short_timeouts(self, monkeypatch):
@@ -251,7 +251,7 @@ class TestAnAnswerSentSlowlyIsGivenUpOn:
         assert deadline_s <= took < deadline_s + 1.0
 
     def test_an_answer_sent_slowly_that_arrives_whole_in_time_is_read(self):
-        with dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.5, gap_s=0.05) as url:
+        with dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.2, gap_s=0.05) as url:
             assert _plain_client(url).info()["node"]["id"] == "uid-1"
 
     def test_a_ready_node_whose_answers_start_to_drip_reads_offline_as_stuck(self):
@@ -307,7 +307,7 @@ class TestHeadersSentSlowlyAreGivenUpOn:
     headers sent a byte at a time, each just inside it, held the app's thread for as long as whatever answered liked.
     The headers must now all arrive within the read timeout (the artifact's headers wait) from the request on."""
 
-    CONNECT_S, READ_S, ARTIFACT_HEADERS_S = 0.5, 1.0, 1.5
+    CONNECT_S, READ_S, ARTIFACT_HEADERS_S = 0.4, 0.4, 0.6
 
     @pytest.fixture(autouse=True)
     def short_timeouts(self, monkeypatch):
@@ -353,7 +353,7 @@ class TestHeadersSentSlowlyAreGivenUpOn:
         assert took < self.CONNECT_S + self.READ_S + 0.5
 
     def test_headers_sent_slowly_that_arrive_in_time_are_read(self):
-        with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.5, gap_s=0.01) as url:
+        with headers_dripping_server(json.dumps(NODE_INFO).encode(), drip_s=0.1, gap_s=0.003) as url:
             assert NodeClient(NodeAddress(url, "k" * 24)).info()["node"]["id"] == "uid-1"
 
     def test_a_request_after_one_given_up_on_is_answered(self):

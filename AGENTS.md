@@ -19,14 +19,16 @@ pip install -e ".[dev]"
 gunicorn media_preview_generator.web.wsgi:app --bind 0.0.0.0:8080 --worker-class gthread --workers 1  # web UI
 
 pytest --no-cov tests/test_config.py      # one file while editing (see Testing)
-pytest                                    # full suite: parallel (xdist, worksteal), skips gpu + e2e + integration
+pytest                                    # full suite: parallel (xdist, worksteal), skips gpu + e2e + integration + tooling
+pytest -m tooling --no-cov                # repo tooling: CI workflows, .claude hooks, docs site, dev scripts, markers_eval (CI `tooling` job)
+pytest -m tooling --no-cov tests/test_claude_hooks.py   # one tooling file: it is deselected without -m tooling
 pytest -m e2e -n 8 --no-cov               # browser tests: never -n auto (see below)
 ruff check . --fix && ruff format .
 mypy                                      # CI fails on any error
 
 python scripts/check_prose.py             # user-facing words (dashes, padding words); CI runs it
 python scripts/generate_llms_full.py      # after editing docs/ (pages, _data/*.yml, nav); --check is the CI form
-pytest --no-cov -n 0 tests/test_docs_site.py   # builds the docs site
+pytest -m tooling --no-cov -n 0 tests/test_docs_site.py   # builds the docs site
 
 docker build -t media-preview-generator:dev .
 ```
@@ -55,6 +57,9 @@ publisher in `output/` writes the preview.
 ## Testing
 
 - Write the test first, then run only that file or `-k <name>`.
+- Tests of what the app image doesn't ship (CI workflows, `.claude/`, the docs site, `scripts/`, `tools/`, the
+  suite's own setup) carry `pytestmark = pytest.mark.tooling`. The unit shards skip them and the CI `tooling` job runs
+  them; a named file needs `-m tooling`, as e2e needs `-m e2e`. The stop gate sets `-m` itself, so it runs them.
 - The full suite takes minutes and runs on GitHub (CI shards it). Locally run the scoped files plus
   `ruff check . && ruff format --check .`. `.agents/skills/scoped-tests/SKILL.md` says which files.
 - On a shared host keep `PYTEST_XDIST_AUTO_NUM_WORKERS` at 8 (`.claude/settings.json` sets it) and run one pytest

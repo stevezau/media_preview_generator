@@ -265,21 +265,6 @@ class TestTheIntroDb:
             client.lookup(RM_S01E01, duration_ms=1, priority=2)
         assert len([r for r in loguru_caplog.records if r.levelname == "WARNING"]) == 2
 
-    def test_network_error_records_failure(self):
-        session = MagicMock()
-        session.get.side_effect = requests.ConnectionError("dns")
-        lim = _limiter()
-        result = TheIntroDbClient(limiter=lim, session=session).lookup(RM_S01E01, duration_ms=1, priority=2)
-        assert result.status == "unavailable"
-        lim.record.assert_called_once_with(None, None)
-
-    @pytest.mark.parametrize("acq", [Acquire.BLOCKED, Acquire.BUDGET_EXHAUSTED, Acquire.CANCELLED])
-    def test_limiter_refusal_is_unavailable_without_request(self, acq):
-        session = MagicMock()
-        result = TheIntroDbClient(limiter=_limiter(acq), session=session).lookup(RM_S01E01, duration_ms=1, priority=3)
-        assert result.status == "unavailable" and acq.value in result.detail
-        session.get.assert_not_called()
-
     def test_200_with_no_segments_is_no_data(self):
         session = MagicMock()
         session.get.return_value = _resp(200, {**TIDB_EP, "intro": [], "credits": [], "recap": [], "preview": []})

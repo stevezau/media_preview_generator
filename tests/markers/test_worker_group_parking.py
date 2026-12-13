@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import threading
-import time
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -21,7 +20,7 @@ from media_preview_generator.servers.base import ServerType
 from media_preview_generator.web import jobs
 from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager, JobStatus
-from tests.markers.fakes import FakeRegistry, server_config
+from tests.markers.fakes import FakeRegistry, poll_until, server_config
 from tests.markers.pipeline_helpers import _ctx
 
 
@@ -100,16 +99,21 @@ def test_forced_marker_job_parks_then_keeps_counts_and_verify_obligations(tmp_pa
     monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
     verify = MagicMock()
     monkeypatch.setattr(job_runner, "_queue_verify", verify)
+    slot_released = threading.Event()
+    release_slot = gate.release
+
+    def release_and_signal():
+        release_slot()
+        slot_released.set()
+
+    monkeypatch.setattr(gate, "release", release_and_signal)
     parent = manager.create_job(kind="intro_credits", config={"force": True, "file_paths": paths, "source": "sonarr"})
     runner = threading.Thread(target=job_runner.run_intro_credits_job, args=(parent.id,))
     runner.start()
     try:
-        # park_job commits the checkpoint first and only then releases the tracker and gate slot, so wait for both.
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline and not (
-            parent.config.get("parked_checkpoint") and gate.snapshot()[0] == 0 and parent.id not in dispatcher._trackers
-        ):
-            time.sleep(0.02)
+        # park_job commits the checkpoint first and only then releases the tracker and gate slot.
+        assert slot_released.wait(8)
+        assert poll_until(lambda: parent.id not in dispatcher._trackers, within_s=2)
         assert parent.status is JobStatus.PENDING and parent.config.get("parked_checkpoint"), parent.error
         assert gate.snapshot()[0] == 0 and parent.id not in dispatcher._trackers
         assert parent.progress.processed_items == 1

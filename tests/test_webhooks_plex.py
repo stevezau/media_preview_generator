@@ -7,13 +7,12 @@ fallback via Plex API), and the synthetic test.ping event.
 
 import io
 import json
-import os
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
+from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
 
 
 @pytest.fixture(autouse=True)
@@ -61,32 +60,15 @@ def _reset_singletons():
         wh._recent_dispatches.clear()
 
 
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": "test-token-12345678", "WEB_PORT": "8099"}
+MODULE_APP_SETTINGS = {"setup_complete": True, "webhook_enabled": True}
+MODULE_APP_AUTH_TOKEN = "test-token-12345678"
+MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
+
+
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    config_dir = str(tmp_path / "config")
-    os.makedirs(config_dir, exist_ok=True)
-
-    auth_file = os.path.join(config_dir, "auth.json")
-    with open(auth_file, "w") as f:
-        json.dump({"token": "test-token-12345678"}, f)
-
-    settings_file = os.path.join(config_dir, "settings.json")
-    with open(settings_file, "w") as f:
-        json.dump(
-            {
-                "setup_complete": True,
-                "webhook_enabled": True,
-            },
-            f,
-        )
-
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    flask_app = create_app(config_dir=config_dir)
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    yield flask_app
+def app(shared_flask_app):  # noqa: F811
+    return shared_flask_app
 
 
 @pytest.fixture()

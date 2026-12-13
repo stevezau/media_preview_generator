@@ -1556,9 +1556,7 @@ class PlexServer(MediaServer):
     def list_items(self, library_id: str, *, sort_by: str | None = None) -> Iterator[MediaItem]:
         """Yield :class:`MediaItem` objects for a single library by id.
 
-        Wraps the per-library scan logic from
-        ``plex_client.get_library_sections`` but for a *single* section so the
-        publisher-list dispatcher can request items per server.
+        Scans one section, so the publisher-list dispatcher can request items per server.
         """
         from ..plex_client import (
             _build_episode_title,

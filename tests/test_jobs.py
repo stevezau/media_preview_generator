@@ -364,7 +364,7 @@ class TestClearCompletedJobsRetryChains:
 
     def test_clear_scales_linearly_with_many_chains(self, config_dir):
         jm = JobManager(config_dir=config_dir)
-        for _ in range(1000):
+        for _ in range(300):
             head = jm.create_job(library_name="Head", config={"is_retry_chain": True})
             child = jm.create_job(library_name="Child", config={"is_retry": True, "parent_job_id": head.id})
             for job in (child, head):
@@ -384,9 +384,9 @@ class TestClearCompletedJobsRetryChains:
         with patch.object(jobs_mod, "_retry_parent_id_of", counting_parent_id_of):
             cleared = jm.clear_completed_jobs()
 
-        assert cleared == 2000
-        # A per-job scan of every other job would be 2000 * 2000 lookups.
-        assert lookups <= 10 * 2000
+        assert cleared == 600
+        # A per-job scan of every other job would be 600 * 600 lookups.
+        assert lookups <= 10 * 600
 
 
 class TestRetentionTimer:

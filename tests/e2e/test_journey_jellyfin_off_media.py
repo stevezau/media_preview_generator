@@ -55,47 +55,47 @@ def _jellyfin_server(*, off_media: bool) -> dict:
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(
-    "backend_real_app",
+    "shared_backend_app",
     [{"media_servers": [_jellyfin_server(off_media=False)]}],
     indirect=True,
 )
 class TestJellyfinOffMediaToggleSaves:
     def test_toggle_reveals_config_field_and_save_persists(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Media-adjacent Jellyfin -> toggle off-media -> field reveals ->
         save -> save_with_media=false + jellyfin_config_folder persist to disk."""
-        app_url, config_dir = backend_real_app
+        app_url, config_dir = shared_backend_app
 
-        backend_real_page.goto(f"{app_url}/servers")
-        backend_real_page.wait_for_load_state("domcontentloaded")
+        shared_backend_page.goto(f"{app_url}/servers")
+        shared_backend_page.wait_for_load_state("domcontentloaded")
 
-        edit_btn = backend_real_page.locator(".edit-server-btn[data-id='jelly-edit-test']")
+        edit_btn = shared_backend_page.locator(".edit-server-btn[data-id='jelly-edit-test']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(backend_real_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
 
         # The off-media controls are Jellyfin-only — the group must be shown.
-        off_group = backend_real_page.locator("#editJellyfinOffMediaGroup")
+        off_group = shared_backend_page.locator("#editJellyfinOffMediaGroup")
         expect(off_group).to_be_visible(timeout=5000)
-        toggle = backend_real_page.locator("#editJellyfinSaveOffMedia")
+        toggle = shared_backend_page.locator("#editJellyfinSaveOffMedia")
         expect(toggle).not_to_be_checked()
 
         # Config-folder field starts hidden; toggling reveals it (JS change handler).
-        config_group = backend_real_page.locator("#editJellyfinConfigFolderGroup")
+        config_group = shared_backend_page.locator("#editJellyfinConfigFolderGroup")
         expect(config_group).to_be_hidden()
         toggle.check()
         expect(config_group).to_be_visible(timeout=5000)
 
-        backend_real_page.locator("#editJellyfinConfigFolder").fill("/tmp")
-        backend_real_page.locator("#editServerSave").click()
+        shared_backend_page.locator("#editJellyfinConfigFolder").fill("/tmp")
+        shared_backend_page.locator("#editServerSave").click()
 
         try:
-            expect(backend_real_page.locator("#editServerModal")).to_be_hidden(timeout=10000)
+            expect(shared_backend_page.locator("#editServerModal")).to_be_hidden(timeout=10000)
         except AssertionError:
-            err_text = backend_real_page.locator("#editServerResult").inner_text()
+            err_text = shared_backend_page.locator("#editServerResult").inner_text()
             raise AssertionError(f"Save modal did not close. Error element says: {err_text!r}.") from None
 
         # API round-trip.
@@ -124,28 +124,28 @@ class TestJellyfinOffMediaToggleSaves:
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(
-    "backend_real_app",
+    "shared_backend_app",
     [{"media_servers": [_jellyfin_server(off_media=True)]}],
     indirect=True,
 )
 class TestJellyfinOffMediaPrepopulates:
     def test_saved_off_media_server_prepopulates_modal(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """A server already saved off-media re-opens with the toggle checked,
         the config-folder field revealed, and the saved path filled in."""
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
-        backend_real_page.goto(f"{app_url}/servers")
-        backend_real_page.wait_for_load_state("domcontentloaded")
+        shared_backend_page.goto(f"{app_url}/servers")
+        shared_backend_page.wait_for_load_state("domcontentloaded")
 
-        edit_btn = backend_real_page.locator(".edit-server-btn[data-id='jelly-edit-test']")
+        edit_btn = shared_backend_page.locator(".edit-server-btn[data-id='jelly-edit-test']")
         edit_btn.wait_for(state="visible", timeout=10000)
         edit_btn.click()
-        expect(backend_real_page.locator("#editServerModal")).to_be_visible(timeout=5000)
+        expect(shared_backend_page.locator("#editServerModal")).to_be_visible(timeout=5000)
 
-        expect(backend_real_page.locator("#editJellyfinSaveOffMedia")).to_be_checked(timeout=5000)
-        expect(backend_real_page.locator("#editJellyfinConfigFolderGroup")).to_be_visible()
-        expect(backend_real_page.locator("#editJellyfinConfigFolder")).to_have_value("/tmp")
+        expect(shared_backend_page.locator("#editJellyfinSaveOffMedia")).to_be_checked(timeout=5000)
+        expect(shared_backend_page.locator("#editJellyfinConfigFolderGroup")).to_be_visible()
+        expect(shared_backend_page.locator("#editJellyfinConfigFolder")).to_have_value("/tmp")

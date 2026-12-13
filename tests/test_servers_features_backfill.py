@@ -13,10 +13,14 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.settings_manager import (
-    get_settings_manager,
-    reset_settings_manager,
-)
+from media_preview_generator.web.settings_manager import get_settings_manager
+from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
+
+
+@pytest.fixture
+def flask_app(shared_flask_app):  # noqa: F811
+    """conftest's ``client`` is built on this name: serve it the module's shared app."""
+    return shared_flask_app
 
 
 @pytest.fixture(autouse=True)
@@ -42,38 +46,6 @@ def _stub_jellyfin_plugin_probe(monkeypatch):
         "check_plugin_installed",
         lambda self: {"installed": True, "version": "10.11.0.3", "error": ""},
     )
-
-
-@pytest.fixture
-def mock_auth_config(tmp_path, monkeypatch):
-    auth_file = str(tmp_path / "auth.json")
-    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", auth_file)
-    reset_settings_manager()
-    from media_preview_generator.web.routes import clear_gpu_cache
-
-    clear_gpu_cache()
-    return str(tmp_path)
-
-
-@pytest.fixture
-def flask_app(tmp_path, mock_auth_config):
-    from media_preview_generator.web.app import create_app
-
-    app = create_app(config_dir=str(tmp_path))
-    app.config["TESTING"] = True
-    return app
-
-
-@pytest.fixture
-def client(flask_app):
-    return flask_app.test_client()
-
-
-@pytest.fixture
-def auth_headers():
-    from media_preview_generator.web.auth import get_auth_token
-
-    return {"X-Auth-Token": get_auth_token()}
 
 
 def _seed_jellyfin_server(server_id: str = "jelly-1") -> None:

@@ -172,67 +172,6 @@ class TestEmbyVersionsContract:
             assert chapters  # each version's own chapter rows (the synth files carry some)
 
 
-class TestUserIdScrub:
-    """The recording user's id is recorded as FAKE_USER_ID; any other id is left as sent, so it can't match on replay."""
-
-    @staticmethod
-    def _scrubbed(uri):
-        from vcr.request import Request
-
-        from tests.conftest import _scrub_request_uri
-
-        return _scrub_request_uri(Request("GET", uri, None, {})).uri
-
-    def test_the_recording_users_id_becomes_fake(self, monkeypatch):
-        monkeypatch.setenv("EMBY_USER_ID", "0123456789abcdef0123456789abcdef")
-        assert (
-            self._scrubbed("http://127.0.0.1:18096/Users/0123456789abcdef0123456789abcdef/Items/51?Fields=Chapters")
-            == "http://fake-server/Users/FAKE_USER_ID/Items/51?Fields=Chapters"
-        )
-
-    def test_another_id_is_left_as_sent(self, monkeypatch):
-        monkeypatch.delenv("EMBY_USER_ID", raising=False)
-        monkeypatch.delenv("JELLYFIN_USER_ID", raising=False)
-        assert (
-            self._scrubbed("http://127.0.0.1:18096/Users/fedcba9876543210fedcba9876543210/Items/51")
-            == "http://fake-server/Users/fedcba9876543210fedcba9876543210/Items/51"
-        )
-
-
-class TestItemsWithoutPathScrub:
-    """An ``Items`` answer asked for other fields than ``Path`` is kept only when every version's file is synthetic."""
-
-    @staticmethod
-    def _kept_items(sources):
-        import json
-
-        from vcr.request import Request
-
-        from tests.conftest import _scrub_request_uri, _scrub_response_body
-
-        # _scrub_response_body reads the request path/query off module-level state that
-        # _scrub_request_uri sets — vcrpy calls the two hooks back-to-back for the same
-        # interaction. Calling _scrub_request_uri here (with the real /Items?Ids=&Fields=
-        # shape _fetch_media_sources sends) pins that state instead of inheriting whatever
-        # an unrelated test left behind, which made this test order-dependent under xdist.
-        _scrub_request_uri(Request("GET", "http://fake-server/Items?Ids=53&Fields=Path,MediaSources", None, {}))
-        body = json.dumps({"Items": [{"Id": "53", "MediaSources": sources}], "TotalRecordCount": 1})
-        scrubbed = _scrub_response_body({"headers": {}, "body": {"string": body}})
-        return json.loads(scrubbed["body"]["string"])["Items"]
-
-    def test_synthetic_versions_are_kept(self):
-        sources = [{"ItemId": "55", "Path": SYNTH_E01_EXTENDED}, {"ItemId": "53", "Path": SYNTH_E01}]
-        assert self._kept_items(sources) == [{"Id": "53", "MediaSources": sources}]
-
-    @pytest.mark.parametrize(
-        "sources",
-        [[{"ItemId": "53", "Path": SYNTH_E01}, {"ItemId": "9", "Path": "/data/tv/Real Show - S01E01.mkv"}], [], None],
-        ids=["one-real-file", "no-sources", "no-sources-field"],
-    )
-    def test_anything_else_is_dropped(self, sources):
-        assert self._kept_items(sources) == []
-
-
 def _emby_without_bridge() -> EmbyServer:
     """The lab's Emby 4.9 with the Bridge plugin's DLL moved aside (see tests/cassettes/README.md)."""
     return EmbyServer(

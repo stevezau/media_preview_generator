@@ -21,6 +21,7 @@ replays it into Playwright contexts via the ``session_cookie`` /
 from __future__ import annotations
 
 import http.cookiejar
+import json
 import os
 import re
 import socket
@@ -415,11 +416,12 @@ def browser_context_args(browser_context_args):
 # they care about — the whole point is to drive the real backend.
 
 
-def _seed_settings_complete(config_dir: str, settings_overrides: dict | None = None) -> None:
+def _seed_settings_complete(
+    config_dir: str, settings_overrides: dict | None = None, filename: str = "settings.json"
+) -> None:
     """Pre-write a settings.json that marks setup complete.
     Saves the subprocess from having to walk the wizard before each test.
     """
-    import json
     from pathlib import Path
 
     settings = {
@@ -444,7 +446,7 @@ def _seed_settings_complete(config_dir: str, settings_overrides: dict | None = N
     if settings_overrides:
         settings.update(settings_overrides)
     Path(config_dir).mkdir(parents=True, exist_ok=True)
-    (Path(config_dir) / "settings.json").write_text(json.dumps(settings))
+    (Path(config_dir) / filename).write_text(json.dumps(settings))
 
 
 def _build_fake_ffmpeg_path(tmp_dir: str) -> str:
@@ -509,6 +511,67 @@ def backend_real_app(tmp_path_factory, request) -> Generator[tuple[str, str], No
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+@pytest.fixture(scope="module")
+def _shared_backend_process(tmp_path_factory) -> Generator[tuple[str, str], None, None]:
+    """One Flask subprocess per test module, seeded like ``backend_real_app`` (no env overrides)."""
+    config_dir = tmp_path_factory.mktemp("backend_real_shared_config")
+    _seed_settings_complete(str(config_dir))
+    extra_env = {
+        "PATH": _build_fake_ffmpeg_path(str(config_dir)) + os.pathsep + os.environ.get("PATH", ""),
+        "CORS_ORIGINS": "*",
+    }
+    port = get_free_port()
+    proc = _start_app(str(config_dir), port, extra_env=extra_env)
+    try:
+        yield (f"http://localhost:{port}", str(config_dir))
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+@pytest.fixture
+def shared_backend_app(_shared_backend_process, request) -> tuple[str, str]:
+    """``backend_real_app`` without the per-test boot: the module's subprocess, reset and re-seeded for each test.
+
+    Yields ``(app_url, config_dir)``. ``request.param`` (indirect parametrize) is a dict of settings overrides, as for
+    ``backend_real_app``. The reset endpoint restarts the scheduler and the job manager and clears the on-disk state,
+    which is all the tests that use this fixture touch. A test that needs boot-time environment variables, webhook
+    debounce timers or a file the reset keeps (``auth.json``) uses ``backend_real_app`` instead.
+    """
+    url, config_dir = _shared_backend_process
+    overrides = dict(getattr(request, "param", None) or {})
+    headers = {"X-Auth-Token": "e2e-test-token"}
+    reset = urllib.request.Request(f"{url}/api/__test/reset", method="POST", headers=headers)
+    urllib.request.urlopen(reset, timeout=30).close()  # noqa: S310 (test-only localhost)
+    # The reset leaves the app holding default settings, and the app only reads settings.json at start. The
+    # "restore a backup" endpoint is the app's own way to swap in a file and make everything re-read it, so the seed
+    # goes in as the settings backup and is restored.
+    _seed_settings_complete(config_dir, overrides, filename="settings.json.bak")
+    restore = urllib.request.Request(
+        f"{url}/api/settings/backups/restore",
+        data=json.dumps({"file": "settings.json"}).encode(),
+        method="POST",
+        headers={**headers, "Content-Type": "application/json"},
+    )
+    urllib.request.urlopen(restore, timeout=30).close()  # noqa: S310 (test-only localhost)
+    return (url, config_dir)
+
+
+@pytest.fixture(scope="module")
+def _shared_backend_cookie(_shared_backend_process) -> dict:
+    return _capture_session_cookie(_shared_backend_process[0])
+
+
+@pytest.fixture
+def shared_backend_page(page: Page, context: BrowserContext, shared_backend_app, _shared_backend_cookie) -> Page:
+    """Authenticated page for ``shared_backend_app``, no API mocks installed."""
+    context.add_cookies([_shared_backend_cookie])
+    return page
 
 
 @pytest.fixture

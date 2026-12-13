@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.tooling
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "check_prose.py"
 spec = importlib.util.spec_from_file_location("check_prose", SCRIPT)
 assert spec is not None and spec.loader is not None

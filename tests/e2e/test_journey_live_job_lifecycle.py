@@ -8,7 +8,7 @@ to the mocked tests; this file makes sure SocketIO + DOM updates wire
 together end-to-end through the real backend.
 
 What's mocked:
-    * FFmpeg subprocess (PATH override -> no-op shim) — see backend_real_app.
+    * FFmpeg subprocess (PATH override -> no-op shim) — see shared_backend_app.
 
 What is NOT mocked:
     * Flask routes
@@ -149,14 +149,14 @@ class TestLiveJobLifecycle:
 
     def test_dashboard_active_jobs_panel_clears_after_completion(
         self,
-        backend_real_page: Page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page: Page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """After job_completed, the active-jobs container should NOT keep showing the job."""
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
-        backend_real_page.goto(f"{app_url}/")
-        backend_real_page.wait_for_load_state("domcontentloaded")
+        shared_backend_page.goto(f"{app_url}/")
+        shared_backend_page.wait_for_load_state("domcontentloaded")
 
         post_resp = requests.post(
             f"{app_url}/api/jobs/manual",
@@ -195,10 +195,10 @@ class TestLiveJobLifecycle:
         # to "No active jobs" when the panel is empty.
         # Allow a few SocketIO ticks for the DOM update to propagate.
         try:
-            expect(backend_real_page.locator(f"#active-job-{job_id}")).to_have_count(0, timeout=5000)
+            expect(shared_backend_page.locator(f"#active-job-{job_id}")).to_have_count(0, timeout=5000)
         except AssertionError:
             # Surface the captured DOM state so we can diagnose.
-            html = backend_real_page.locator("#activeJobsContainer").inner_html()
+            html = shared_backend_page.locator("#activeJobsContainer").inner_html()
             raise AssertionError(
                 f"Dashboard #activeJobsContainer still renders job {job_id} after backend "
                 f"reported terminal status {final_status!r}. Container HTML: {html[:500]}"

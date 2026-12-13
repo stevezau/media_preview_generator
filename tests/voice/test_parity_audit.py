@@ -13,6 +13,8 @@ from media_preview_generator.voice import blob as voice_blob
 from scripts import voice_parity_audit as audit
 from tests.voice.conftest import FILE, SECONDS, execute, make_blob
 
+pytestmark = pytest.mark.tooling
+
 PLEX_BITS = [s in (2, 3, 4) for s in range(SECONDS)]
 
 

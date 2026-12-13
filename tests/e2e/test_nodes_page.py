@@ -2227,6 +2227,57 @@ class TestPlexDatabaseSelector:
         expect(authed_page.locator("#markersPlexDatabase")).to_be_in_viewport()
 
 
+# "Use this" on a Test access suggestion edits the first row whose node path equals the suggestion's ``from``, not the
+# row covering the library, when two rows share one node folder (both libraries pointed at the node's media root).
+@pytest.mark.e2e
+def test_use_this_edits_the_row_of_the_library_it_was_suggested_for(authed_page: Page, app_url: str) -> None:
+    page = authed_page
+    node = _node(
+        "n-storage",
+        "storage",
+        path_mappings=[
+            {"app_prefix": "/data/TV", "node_prefix": "/mnt/media"},
+            {"app_prefix": "/data/Movies", "node_prefix": "/mnt/media"},
+        ],
+    )
+    api = _open_nodes(page, app_url, [node])
+    _open_node(page, "n-storage")
+    pane = _node_tab(page, "media")
+    api.test_answers = [
+        {
+            "libraries": [
+                _library(
+                    "TV",
+                    "/data/TV",
+                    False,
+                    "/mnt/media",
+                    nearby={"/mnt/media": ["Movies", "TV"]},
+                    suggestion={"from": "/mnt/media", "to": "/mnt/media/TV"},
+                ),
+                _library(
+                    "Movies",
+                    "/data/Movies",
+                    False,
+                    "/mnt/media",
+                    nearby={"/mnt/media": ["Movies", "TV"]},
+                    suggestion={"from": "/mnt/media", "to": "/mnt/media/Movies"},
+                ),
+            ]
+        },
+        {"libraries": []},
+    ]
+    pane.locator(".nd-test").click()
+    card = pane.locator('.nd-fail[data-library="Movies"]')
+    expect(card).to_be_visible()
+
+    with page.expect_response(lambda r: r.url.endswith("/test-access")):
+        card.locator(".nd-use").click()
+
+    nodes = pane.locator(".nd-node")
+    expect(nodes.nth(1)).to_have_value("/mnt/media/Movies")  # the Movies row
+    expect(nodes.nth(0)).to_have_value("/mnt/media")  # the TV row is left alone
+
+
 @pytest.mark.e2e
 def test_nodes_page_screenshot(authed_page: Page, app_url: str, tmp_path: Path) -> None:
     authed_page.set_viewport_size({"width": 1440, "height": 900})

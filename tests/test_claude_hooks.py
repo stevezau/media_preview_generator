@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -11,6 +13,8 @@ import sys
 from pathlib import Path
 
 import pytest
+
+pytestmark = pytest.mark.tooling
 
 REPO = Path(__file__).resolve().parents[1]
 HOOKS = REPO / ".claude" / "hooks"
@@ -37,6 +41,37 @@ def run_hook(name: str, payload: dict, project: Path, tmp: Path, **env_extra: st
         cwd=project,
         timeout=120,
     )
+
+
+def _load_guard():
+    """no_merge_guard imported once, so its many cases run in this process instead of one interpreter each."""
+    spec = importlib.util.spec_from_file_location("no_merge_guard_under_test", HOOKS / "no_merge_guard.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, str(HOOKS))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(HOOKS))
+    return module
+
+
+@pytest.fixture(scope="module")
+def guard_module():
+    return _load_guard()
+
+
+@pytest.fixture
+def run_guard(guard_module, monkeypatch):
+    """Call the guard's main() with a hook payload on stdin; returns an object with returncode and stderr."""
+
+    def run(payload: dict):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code = guard_module.main()
+        return subprocess.CompletedProcess([], code, "", stderr.getvalue())
+
+    return run
 
 
 @pytest.fixture
@@ -334,6 +369,22 @@ class TestStopGate:
 
         assert result.returncode == 0, result.stderr
 
+    @pytest.mark.parametrize("edited", ["tests/test_claude_hooks.py", ".claude/hooks/stop_gate.py"])
+    def test_an_edited_tooling_test_or_the_hook_it_covers_is_run_although_the_default_selection_skips_it(
+        self, repo, tmp_path, edited
+    ):
+        (repo / "pyproject.toml").write_text("[tool.pytest.ini_options]\naddopts = \"-m 'not tooling'\"\n")
+        (repo / ".claude" / "hooks").mkdir(parents=True)
+        (repo / ".claude" / "hooks" / "stop_gate.py").write_text("")
+        (repo / "tests" / "test_claude_hooks.py").write_text(
+            "import pytest\n\npytestmark = pytest.mark.tooling\n\n\ndef test_hook():\n    assert False\n"
+        )
+
+        result = self.stop(repo, tmp_path, repo / edited)
+
+        assert result.returncode == 2
+        assert "test_hook" in result.stderr
+
     def test_an_edited_e2e_test_is_not_run(self, repo, tmp_path):
         (repo / "tests" / "e2e").mkdir()
         e2e = repo / "tests" / "e2e" / "test_page.py"
@@ -367,9 +418,13 @@ class TestStopGate:
 class TestNoMergeGuard:
     """no_merge_guard denies a merge or a protected-branch push; it is a speed bump, so it matches on strings."""
 
+    @pytest.fixture(autouse=True)
+    def _guard(self, run_guard):
+        self.run_guard = run_guard
+
     def guard(self, command: str, cwd: Path, tmp_path: Path, **payload) -> subprocess.CompletedProcess[str]:
         data = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(cwd), **payload}
-        return run_hook("no_merge_guard", data, cwd, tmp_path)
+        return self.run_guard(data)
 
     def repo_on(self, project: Path, branch: str) -> Path:
         for args in (
@@ -669,7 +724,7 @@ class TestNoMergeGuard:
         ],
     )
     def test_a_github_mcp_call_applying_the_override_label_is_denied(self, project, tmp_path, tool, tool_input):
-        result = run_hook("no_merge_guard", {"tool_name": tool, "tool_input": tool_input}, project, tmp_path)
+        result = self.run_guard({"tool_name": tool, "tool_input": tool_input})
 
         assert result.returncode == 2
         assert "ai-review-override label" in result.stderr
@@ -677,7 +732,7 @@ class TestNoMergeGuard:
     def test_a_github_mcp_call_without_the_override_label_is_allowed(self, project, tmp_path):
         payload = {"tool_name": "mcp__github__issue_write", "tool_input": {"labels": ["bug"], "title": "x"}}
 
-        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+        assert self.run_guard(payload).returncode == 0
 
     @pytest.mark.parametrize(
         "tool_input",
@@ -689,17 +744,17 @@ class TestNoMergeGuard:
     def test_a_github_mcp_call_that_only_mentions_the_override_label_is_allowed(self, project, tmp_path, tool_input):
         payload = {"tool_name": "mcp__github__update_pull_request", "tool_input": tool_input}
 
-        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+        assert self.run_guard(payload).returncode == 0
 
     def test_a_github_merge_tool_under_another_server_prefix_is_denied(self, project, tmp_path):
         payload = {"tool_name": "mcp__plugin_github_github__merge_pull_request", "tool_input": {"pullNumber": 5}}
 
-        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 2
+        assert self.run_guard(payload).returncode == 2
 
     def test_a_github_tool_that_is_not_a_write_the_owner_reserves_is_allowed(self, project, tmp_path):
         payload = {"tool_name": "mcp__github__create_pull_request", "tool_input": {"title": "x"}}
 
-        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+        assert self.run_guard(payload).returncode == 0
 
     @pytest.mark.parametrize(
         ("tool", "tool_input", "code"),
@@ -722,7 +777,7 @@ class TestNoMergeGuard:
     ):
         payload = {"tool_name": tool, "tool_input": tool_input}
 
-        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == code
+        assert self.run_guard(payload).returncode == code
 
     def test_settings_route_every_mcp_tool_to_the_guard(self):
         settings = json.loads((REPO / ".claude" / "settings.json").read_text())
@@ -746,7 +801,7 @@ class TestNoMergeGuard:
 
     @pytest.mark.parametrize("payload", [{}, {"tool_input": None}, {"tool_input": {"command": 5}}, {"tool_input": {}}])
     def test_a_missing_or_odd_payload_fails_open(self, project, tmp_path, payload):
-        assert run_hook("no_merge_guard", payload, project, tmp_path).returncode == 0
+        assert self.run_guard(payload).returncode == 0
 
     def test_settings_wire_the_guard_and_deny_the_merge_commands(self):
         settings = json.loads((REPO / ".claude" / "settings.json").read_text())

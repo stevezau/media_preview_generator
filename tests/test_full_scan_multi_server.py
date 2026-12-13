@@ -2467,6 +2467,17 @@ class TestEnumerationFailurePropagatesAsWarning:
         )
 
 
+def _emit_worker_snapshot_now() -> None:
+    """Send the workers' state to the callbacks at once, skipping the dispatcher's one-second throttle."""
+    from media_preview_generator.jobs.dispatcher import get_dispatcher
+
+    dispatcher = get_dispatcher()
+    with dispatcher._trackers_lock:
+        for tracker in dispatcher._trackers.values():
+            tracker._last_worker_update = 0
+    dispatcher._emit_worker_updates()
+
+
 class TestWorkerFFmpegStartedFlag:
     """Job 2395774d regression: the dashboard Workers panel rendered
     "Working…" for every multi-server worker instead of the real
@@ -2498,7 +2509,6 @@ class TestWorkerFFmpegStartedFlag:
           ``ffmpeg_started=True`` so the UI swaps in the live
           progress/speed/ETA — the fix this test exists to enforce.
         """
-        import time as _time
 
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
         from media_preview_generator.processing.multi_server import MultiServerStatus
@@ -2516,17 +2526,15 @@ class TestWorkerFFmpegStartedFlag:
             # below (where the ffmpeg_started flag transitions are exercised).
             if kwargs.get("check_only"):
                 return MagicMock(status=MultiServerStatus.NEEDS_GENERATION, publishers=[])
-            # Phase 1 — pre-FFmpeg setup (no progress yet). The poller
-            # heartbeat fires every 1.5 s, so 1.7 s here guarantees at
-            # least one snapshot lands with ffmpeg_started=False.
-            _time.sleep(1.7)
+            # Phase 1 — pre-FFmpeg setup (no progress yet): publish a snapshot now rather than wait for
+            # the dispatcher's throttled tick.
+            _emit_worker_snapshot_now()
             # Phase 2 — FFmpeg progress starts flowing; positional
             # signature mirrors what ``ffmpeg_runner`` actually sends.
             if progress_callback:
                 progress_callback(42.0, 100.0, 200.0, "5.2x", 50.0)
-            # Phase 3 — FFmpeg keeps running long enough for a second
-            # poller tick to capture the post-flip state.
-            _time.sleep(1.7)
+            # Phase 3 — capture the post-flip state.
+            _emit_worker_snapshot_now()
             return SimpleNamespace(
                 publishers=[],
                 canonical_path=canonical_path,
@@ -2584,7 +2592,6 @@ class TestWorkerFFmpegStartedFlag:
           a future refactor could drop the reset line and no other
           test would notice.
         """
-        import time as _time
 
         from media_preview_generator.jobs.orchestrator import _dispatch_processable_items
         from media_preview_generator.processing.multi_server import MultiServerStatus
@@ -2612,9 +2619,8 @@ class TestWorkerFFmpegStartedFlag:
                 # Item 1 — real FFmpeg pass; flips the flag True.
                 if progress_callback:
                     progress_callback(80.0, 160.0, 200.0, "7.1x", 20.0)
-            # Both items hold the slot open long enough for the poller to
-            # capture an in-flight snapshot; item 2's must show the reset state.
-            _time.sleep(1.7)
+            # Capture an in-flight snapshot while the slot is held; item 2's must show the reset state.
+            _emit_worker_snapshot_now()
             return SimpleNamespace(
                 publishers=[],
                 canonical_path=canonical_path,

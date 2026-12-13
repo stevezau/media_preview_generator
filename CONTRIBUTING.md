@@ -102,6 +102,7 @@ pytest                                          # All tests
 pytest --cov=media_preview_generator             # With coverage
 pytest tests/test_config.py -v                  # Specific file
 pytest -m "not gpu"                             # Skip GPU tests
+pytest -m tooling --no-cov                      # Repo tooling and docs tests (skipped by default)
 pytest tests/ --ignore=tests/e2e -x             # Quick tests only
 ```
 
@@ -257,7 +258,7 @@ Check detected GPUs in the web UI under **Settings** → **Processing options** 
 Open pull requests against `dev`.
 
 1. Before submitting:
-   - All tests pass: `pytest`
+   - All tests pass: `pytest` and `pytest -m tooling`
    - Code formatted: `ruff format .`
    - No lint errors: `ruff check .`
    - No type errors: `mypy`

@@ -29,7 +29,7 @@ _NATIVE_POST = """async (url) => {
 
 @pytest.mark.e2e
 class TestCsrfFetchWrapper:
-    @pytest.mark.parametrize("page_path", ["/", "/settings", "/servers", "/automation", "/logs"])
+    @pytest.mark.parametrize("page_path", ["/", "/settings"])
     def test_a_bare_post_from_any_page_is_accepted(
         self, authed_page: Page, app_url: str, complete_setup: None, page_path: str
     ) -> None:

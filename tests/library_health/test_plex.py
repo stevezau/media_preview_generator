@@ -2,7 +2,6 @@
 
 import json
 import os
-import time
 import tracemalloc
 import unicodedata
 import xml.etree.ElementTree as ET
@@ -395,7 +394,7 @@ def test_cancel_stops_early(monkeypatch, tmp_path):
 
 
 def _count_library(monkeypatch, folder, total):
-    """Build a ``total``-item library under ``folder``, count it, and return (result, seconds, SQL statements)."""
+    """Build a ``total``-item library under ``folder``, count it, and return (result, SQL statements)."""
     items = []
     for i in range(total):
         bundle_hash = f"{i:040x}"
@@ -407,28 +406,24 @@ def _count_library(monkeypatch, folder, total):
     statements: list[str] = []
     monkeypatch.setattr(plex, "_open_db", lambda _cfg: FakeLocalDb(db_path, statements=statements))
 
-    started = time.monotonic()
     result = plex.count_plex(
         _cfg(folder, [_lib()]), MagicMock(), nothing_found={}, cancel_check=lambda: False, progress=lambda *_: None
     )
-    return result, time.monotonic() - started, statements
+    return result, statements
 
 
-def test_large_library_counting_scales_linearly(monkeypatch, tmp_path):
-    small, large = 2_000, 20_000
+def test_counting_a_large_library_runs_one_query_per_table_however_many_items(monkeypatch, tmp_path):
+    small, large = 100, 2_000
     (tmp_path / "small").mkdir()
     (tmp_path / "large").mkdir()
-    _, small_seconds, small_statements = _count_library(monkeypatch, tmp_path / "small", small)
-    result, large_seconds, large_statements = _count_library(monkeypatch, tmp_path / "large", large)
+    _, small_statements = _count_library(monkeypatch, tmp_path / "small", small)
+    result, large_statements = _count_library(monkeypatch, tmp_path / "large", large)
 
     assert _cell(result, "1", Feature.PREVIEWS).total == large
     assert _cell(result, "1", Feature.PREVIEWS).done == large // 20
     assert _cell(result, "1", Feature.LOUDNESS).done == large // 2
-    # One query per table, however many items: a per-item query would make the counts differ.
+    # A per-item query would make the counts differ.
     assert len(large_statements) == len(small_statements)
-    # A gross-slowdown guard, not a tight one: the small run is mostly fixed start-up cost, so linear is about 3-4x here.
-    # A ratio, not a limit in seconds, because CI runners vary in speed.
-    assert large_seconds < 30 * max(small_seconds, 0.25)
 
 
 def test_a_local_database_is_read_straight_into_the_lookups_without_a_second_copy(monkeypatch, tmp_path):

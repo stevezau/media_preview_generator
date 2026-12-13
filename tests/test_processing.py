@@ -930,7 +930,7 @@ class TestLibraryScanFlow:
         MockPool.return_value.dispatch_items.assert_not_called()
 
     def test_no_libraries_returns_empty_outcome(self, tmp_path):
-        """When get_library_sections yields nothing, result is still returned."""
+        """With no libraries, a result is still returned."""
         config = _make_config(tmp_path)
 
         with (

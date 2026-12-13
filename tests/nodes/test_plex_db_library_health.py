@@ -606,9 +606,14 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
         app.sendall(head.encode() + b"\r\n\r\n" + body)
         return app
 
-    def test_an_app_that_stopped_reading_a_big_answer_over_http_leaves_the_database_free(self, tmp_path):
-        # Bigger than waitress's 16 MB of unsent answer plus the sockets' buffers, so its sending thread stops.
-        server = self._served(tmp_path, 8000, 4000)
+    def test_an_app_that_stopped_reading_a_big_answer_over_http_leaves_the_database_free(self, tmp_path, monkeypatch):
+        from media_preview_generator.nodes.server import wsgi
+
+        # Bigger than waitress's unsent answer limit (cut to 1 MB here) plus the sockets' buffers, so its sending
+        # thread stops.
+        monkeypatch.setattr(wsgi, "OUTBUF_HIGH_WATERMARK_BYTES", 1024 * 1024)
+        monkeypatch.setattr(wsgi, "OUTBUF_OVERFLOW_BYTES", 2 * 1024 * 1024)
+        server = self._served(tmp_path, 3000, 4000)
         port = server.effective_port
         stalled = self._asked_over_http(port)
         try:
@@ -627,7 +632,7 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
 
         assert report.state is Capability.READY, report.message
         # And the answer that waited is whole once the app reads again: the capability comes last.
-        assert len(received) > 32_000_000
+        assert len(received) > 10_000_000
         assert f'"capability":"{plex_rows.LIBRARY_HEALTH_CAPABILITY}"}}}}'.encode() in received[-200:]
 
     def test_an_app_reading_slowly_gets_the_whole_answer_from_a_node_without_a_writable_temp_folder(
@@ -647,7 +652,8 @@ class TestAnAnswerTheAppIsSlowToReadHoldsNothingOfTheNodes:
             with contextlib.suppress(TimeoutError):
                 while piece := app.recv(64 * 1024):
                     received += piece
-                    time.sleep(0.02)  # an app on another machine reads slower than the node sends
+                    if len(received) < 1024 * 1024:
+                        time.sleep(0.02)  # an app on another machine reads slower than the node sends
         finally:
             app.close()
             server.close()

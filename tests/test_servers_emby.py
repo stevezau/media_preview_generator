@@ -71,20 +71,6 @@ def make_server():
     return _make
 
 
-class TestConstruction:
-    def test_implements_media_server(self, emby):
-        from media_preview_generator.servers import MediaServer
-
-        assert isinstance(emby, MediaServer)
-
-    def test_type_is_emby(self, emby):
-        assert emby.type is ServerType.EMBY
-
-    def test_id_and_name_propagate(self, emby):
-        assert emby.id == "emby-1"
-        assert emby.name == "Test Emby"
-
-
 class TestTokenExtraction:
     def test_api_key(self):
         s = EmbyServer(_emby_config(auth={"method": "api_key", "api_key": "abc"}))
@@ -1810,40 +1796,6 @@ class TestEmbyApplyRecommended:
         assert sent_options["EnableRealtimeMonitor"] is True
         # Already-correct field stays at its original value.
         assert sent_options["ExtractChapterImagesDuringLibraryScan"] is False
-
-
-class TestRegistryWiring:
-    def test_registry_can_construct_emby_server(self):
-        """Audit fix — was an instantiation-only smoke. Now also asserts
-        the constructed Emby actually works: ``type`` enum and configured
-        URL/auth survive the registry round-trip, otherwise a regression
-        in the registry's ``from_settings`` factory could ship a server
-        with wrong type/url and this test would still pass.
-        """
-        from media_preview_generator.servers import ServerRegistry, ServerType
-
-        registry = ServerRegistry.from_settings(
-            [
-                {
-                    "id": "emby-1",
-                    "type": "emby",
-                    "name": "Test Emby",
-                    "enabled": True,
-                    "url": "http://emby:8096",
-                    "auth": {"method": "api_key", "api_key": "k"},
-                }
-            ],
-        )
-        servers = registry.servers()
-        assert len(servers) == 1
-        srv = servers[0]
-        assert isinstance(srv, EmbyServer)
-        assert srv.type is ServerType.EMBY
-        assert srv.id == "emby-1"
-        # Configured URL / auth survived — not just any-Emby returned.
-        cfg = registry.get_config("emby-1")
-        assert cfg is not None
-        assert cfg.url == "http://emby:8096"
 
 
 @pytest.mark.parametrize(

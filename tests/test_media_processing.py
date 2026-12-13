@@ -1460,18 +1460,6 @@ class TestGenerateImages:
         assert "tonemap" not in vf_value
 
 
-class TestMediaInfoImport:
-    """Test MediaInfo import and validation."""
-
-    def test_mediainfo_can_parse(self):
-        """Test that MediaInfo is available and functional."""
-        from pymediainfo import MediaInfo
-
-        # This should not raise an exception in the test environment
-        result = MediaInfo.can_parse()
-        assert result is True or result is False  # Just check it doesn't crash
-
-
 class TestDetailsMediaInfoCantRead:
     """A tag MediaInfo writes into its XML as it is (U+FFFF in a title) makes pymediainfo raise ``ParseError``; FFmpeg
     reads the file fine, so it gets its thumbnails without the details rather than failing."""

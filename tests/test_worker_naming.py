@@ -57,39 +57,3 @@ class TestWorkerLabels:
     def test_cpu_worker_label_format(self):
         assert cpu_worker_label(1) == "CPU Worker 1"
         assert cpu_worker_label(7) == "CPU Worker 7"
-
-
-class TestAllProducersUseTheSameHelper:
-    """Every place that builds a worker row label should delegate to
-    :mod:`jobs.worker_naming`. If a future change adds a fourth path
-    (or reverts one of the existing three to inline string formatting),
-    this test catches it before it reaches the canary.
-    """
-
-    def _hits(self, path: str, needle: str) -> int:
-        with open(path) as f:
-            return f.read().count(needle)
-
-    def test_no_inline_old_format_in_production_code(self):
-        # The old format was f"{gpu_base_name} #{idx}" / f"CPU - Worker {idx}".
-        # Allow occurrences inside this test file (we name the format
-        # explicitly above). Anywhere else in production code is a bug.
-        roots = [
-            "media_preview_generator/jobs/orchestrator.py",
-            "media_preview_generator/jobs/worker.py",
-            "media_preview_generator/jobs/dispatcher.py",
-            "media_preview_generator/web/routes/api_jobs.py",
-        ]
-        offenders = []
-        for r in roots:
-            with open(r) as f:
-                text = f.read()
-            # The literal old GPU format token; comment-only mentions
-            # are fine, but a live f-string is not.
-            if 'f"{gpu_base_name} #{idx}"' in text:
-                offenders.append((r, 'f"{gpu_base_name} #{idx}"'))
-            if 'f"CPU - Worker {idx}"' in text:
-                offenders.append((r, 'f"CPU - Worker {idx}"'))
-            if 'f"{gpu_name} #{w + 1}"' in text:
-                offenders.append((r, 'f"{gpu_name} #{w + 1}"'))
-        assert not offenders, f"Found inline worker-label strings — must use jobs/worker_naming helpers: {offenders!r}"

@@ -47,18 +47,6 @@ def plex_server_under_test(mock_config):
 
 
 class TestConstruction:
-    def test_implements_media_server(self, plex_wrapper):
-        from media_preview_generator.servers import MediaServer
-
-        assert isinstance(plex_wrapper, MediaServer)
-
-    def test_type_is_plex(self, plex_wrapper):
-        assert plex_wrapper.type is ServerType.PLEX
-
-    def test_id_and_name_propagate(self, plex_wrapper):
-        assert plex_wrapper.id == "plex-test"
-        assert plex_wrapper.name == "Test Plex"
-
     def test_construction_does_not_connect(self, mock_config):
         # Constructing a wrapper should be cheap; no plexapi import call yet.
         with patch("media_preview_generator.plex_client.plex_server") as connect:

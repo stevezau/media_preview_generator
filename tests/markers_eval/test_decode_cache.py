@@ -16,6 +16,8 @@ from tools.markers_eval import credits_text as ct
 from tools.markers_eval import decode_cache
 from tools.markers_eval.decode_cache import DecodeCache
 
+pytestmark = pytest.mark.tooling
+
 DUR = 6_000_000
 # Two credit cards, one over the other: what a dark row of the roll holds.
 CARDS = ((40, 24, 128, 44), (41, 55, 130, 75))

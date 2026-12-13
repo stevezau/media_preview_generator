@@ -6,7 +6,7 @@ and they expect their configuration to come back identically. This
 test exercises the persistence path end-to-end:
 
 1. Start a Flask app pointed at ``CONFIG_DIR=tmp_path``.
-2. Configure 3 servers (Plex + Emby + Jellyfin) via the live API.
+2. Configure 3 servers (Plex + Emby + Jellyfin) via the settings manager.
 3. Tear down the app instance + reset the SettingsManager singleton.
 4. Re-instantiate a fresh app against the same ``CONFIG_DIR``.
 5. List servers — assert all 3 + their auth + libraries + path
@@ -46,7 +46,6 @@ def _build_app(config_dir: Path):
     return app, settings
 
 
-@pytest.mark.integration
 class TestSettingsPersistsAcrossRestart:
     def test_three_servers_survive_restart(self, fresh_config_dir, monkeypatch):
         """Configure 3 servers, restart, verify all 3 reload."""

@@ -54,7 +54,7 @@ def screenshot(page: Page, name: str) -> None:
     Path(SCREENSHOT_DIR).mkdir(parents=True, exist_ok=True)
     # The design's canvas width; the page lays the strip out again for it before the picture is taken.
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.wait_for_timeout(500)
+    page.evaluate("() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))")
     page.screenshot(path=str(Path(SCREENSHOT_DIR) / f"{name}.png"), full_page=True)
 
 

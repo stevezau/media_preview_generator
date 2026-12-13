@@ -15,6 +15,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
+
 # ---------------------------------------------------------------------------
 # tmp_path and pytest's own base temp dir default to /tmp. On this host /tmp is
 # ext4 on a loop device (~11.7ms per fsync), and the suite's sqlite-heavy
@@ -75,39 +77,67 @@ def _share_werkzeug_url_builders() -> None:
 _share_werkzeug_url_builders()
 
 
-@pytest.fixture(autouse=True)
-def _plex_folders_are_linux_plex(monkeypatch):
-    """The fixtures build Linux Plex folders, Preferences.xml beside the database. On a Mac, read them as that rather
-    than as a Linux Plex shared into macOS, which the publisher refuses (``plex_db._linux_plex_on_a_mac``).
-    tests/nodes/test_plex_db_macos.py switches it back on where it tests the Mac's own Plex."""
-    if sys.platform == "darwin":
+if sys.platform == "darwin":
+    # Defined only on a Mac, so no other platform pays for them in every test.
+
+    @pytest.fixture(autouse=True)
+    def _plex_folders_are_linux_plex(monkeypatch):
+        """The fixtures build Linux Plex folders, Preferences.xml beside the database. On a Mac, read them as that
+        rather than as a Linux Plex shared into macOS, which the publisher refuses (``plex_db._linux_plex_on_a_mac``).
+        tests/nodes/test_plex_db_macos.py switches it back on where it tests the Mac's own Plex."""
         from media_preview_generator.markers.publishers import plex_db
 
         monkeypatch.setattr(plex_db, "_PLEX_PREFS_IN_PLIST", False)
 
-
-@pytest.fixture(autouse=True)
-def _profile_5_off_a_mac(monkeypatch):
-    """Run the Profile 5 and Vulkan-probe tests as on Linux, also when the suite runs on a Mac. The tests of the Mac
-    branches set ``utils.is_macos`` back to True themselves."""
-    if sys.platform == "darwin":
+    @pytest.fixture(autouse=True)
+    def _profile_5_off_a_mac(monkeypatch):
+        """Run the Profile 5 and Vulkan-probe tests as on Linux, also when the suite runs on a Mac. The tests of the
+        Mac branches set ``utils.is_macos`` back to True themselves."""
         from media_preview_generator import utils
 
         monkeypatch.setattr(utils, "is_macos", lambda: False)
 
 
 @pytest.fixture(autouse=True)
-def _reset_gpu_fallback_history():
-    """Keep process-wide GPU failure streaks inside the test that produces them.
+def _reset_process_state():
+    """Forget the process-wide state a test can leave behind, before and after every test.
 
-    Worker tests feed the real tracker. Without a shared reset, five unrelated
-    fallback cases can create a notification in a later API test on that worker.
+    - GPU failure streaks: worker tests feed the real tracker, and five unrelated fallback cases could otherwise
+      create a notification in a later API test on that worker.
+    - The shutdown flag, the frame-cache singleton (its ``base_dir`` lock trips the "already initialised with a
+      different base_dir" guard), the Plex and Jellyfin refresh throttles (tests reuse the same folders and URL) and
+      the trusted Plex database file and schema checks.
+    - The text-detection pool's CPU limit source: a node's credits op sizes the pool by its own tasks, the app's tests
+      by the settings. Looked up, not imported: most tests never load text detection.
     """
+    from media_preview_generator import plex_client, shutdown
     from media_preview_generator.jobs.gpu_fallback import get_gpu_fallback_tracker
+    from media_preview_generator.markers.publishers import plex_db
+    from media_preview_generator.servers import jellyfin
 
-    get_gpu_fallback_tracker().reset()
+    try:
+        from media_preview_generator.processing.frame_cache import reset_frame_cache
+    except Exception:  # noqa: BLE001 - a broken import must not stop every test
+        reset_frame_cache = None
+
+    def reset() -> None:
+        get_gpu_fallback_tracker().reset()
+        shutdown._shutting_down = False
+        if reset_frame_cache is not None:
+            reset_frame_cache()
+        plex_client._partial_scan_sent_at.clear()
+        jellyfin._full_refresh_sent_at.clear()
+        plex_db._ready_file_checks.clear()
+        plex_db._schema_read_ok_at.clear()
+
+    reset()
     yield
-    get_gpu_fallback_tracker().reset()
+    reset()
+    set_limit_source = getattr(
+        sys.modules.get("media_preview_generator.markers.credits.textdet_helper"), "set_cpu_limit_source", None
+    )
+    if callable(set_limit_source):
+        set_limit_source(None)
 
 
 def _grouped_by_folder(args: list[str], invocation_dir: Path) -> list[str]:
@@ -167,32 +197,16 @@ except ImportError:  # pragma: no cover
     pass
 
 
-@pytest.fixture(autouse=True)
-def _clear_shutdown_flag():
-    """The process-wide shutdown flag must never leak from a test that set it into the next one."""
-    from media_preview_generator import shutdown
-
-    shutdown._shutting_down = False
-    yield
-    shutdown._shutting_down = False
-
-
-@pytest.fixture(autouse=True)
-def _fail_unmocked_network_fast(monkeypatch):
+def _fail_unmocked_network_fast() -> None:
     """Make an unmocked outbound connection fail instantly instead of stalling.
 
-    Several tests reach vendor code paths (``check_plugin_installed``,
-    ``test_connection``, ``trigger_refresh``) that were never stubbed. They
-    still PASS — the app is tolerant of an unreachable server — but each one
-    spends ~5s in DNS/connect before giving up. That made a handful of unit
-    tests 25-50x slower than the rest of the suite and, more importantly,
-    put them first in line to blow the 30s per-test timeout whenever the
-    machine was busy, turning them into intermittent CI failures that pass
-    on every rerun.
+    Several tests reach vendor code paths (``check_plugin_installed``, ``test_connection``, ``trigger_refresh``) that
+    were never stubbed. They still pass, because the app is tolerant of an unreachable server, but each spends ~5 s
+    in DNS and connect before giving up, which made them the first to blow the per-test timeout on a busy machine.
 
-    Resolving anything but loopback now raises immediately, so the same code
-    paths take the same branch at the same speed every time. Tests that WANT
-    a network call must mock it, which is the rule this project already has.
+    Resolving anything but loopback raises at once, so the same code takes the same branch at the same speed every
+    time. Installed once at import, so no test pays for it; a test that patches ``socket.getaddrinfo`` itself gets
+    its patch undone back to this guard. Tests that WANT a network call must mock it.
     """
     import socket
 
@@ -204,7 +218,10 @@ def _fail_unmocked_network_fast(monkeypatch):
             return real_getaddrinfo(host, port, *args, **kwargs)
         raise socket.gaierror(socket.EAI_NONAME, f"[test sandbox] refusing to resolve {host!r}")
 
-    monkeypatch.setattr(socket, "getaddrinfo", guarded_getaddrinfo)
+    socket.getaddrinfo = guarded_getaddrinfo
+
+
+_fail_unmocked_network_fast()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -242,41 +259,8 @@ def _isolate_dotenv_from_tests():
                 os.environ[k] = v
 
 
-@pytest.fixture(autouse=True)
-def _reset_frame_cache_between_tests():
-    """Drop the frame-cache singleton before AND after every test.
-
-    The cache is a module-level singleton with a ``base_dir`` lock —
-    tests that construct it with different ``base_dir`` values (often
-    via MagicMock-derived paths) would otherwise trip the
-    "already initialised with a different base_dir" guard. Resetting
-    keeps tests independent without each one needing to remember to
-    do this in setup.
-    """
-    try:
-        from media_preview_generator.processing.frame_cache import reset_frame_cache
-    except Exception:
-        yield
-        return
-    reset_frame_cache()
-    yield
-    reset_frame_cache()
-
-
-@pytest.fixture(autouse=True)
-def _reset_textdet_cpu_limit_source():
-    """A node's credits op sizes the process text-detection pool by its own tasks; the app's tests size it by the
-    settings. Looked up, not imported: most tests never load text detection (and some put a stand-in there)."""
-    yield
-    reset = getattr(
-        sys.modules.get("media_preview_generator.markers.credits.textdet_helper"), "set_cpu_limit_source", None
-    )
-    if callable(reset):
-        reset(None)
-
-
-@pytest.fixture(autouse=True)
-def _no_real_vulkan_check(monkeypatch):
+@pytest.fixture(scope="session", autouse=True)
+def _no_real_vulkan_check():
     """The per-GPU Vulkan check runs the Vulkan probe (FFmpeg) and reads /dev/dri; no test wants the host's answer.
     Tests of the check itself call ``check_gpus`` or import ``get_vulkan_checks`` before this patch applies."""
     from media_preview_generator.gpu import vulkan_check
@@ -285,42 +269,10 @@ def _no_real_vulkan_check(monkeypatch):
     def no_checks(gpus, nvidia_diag=None):
         return [None] * len(gpus)
 
-    monkeypatch.setattr(vulkan_check, "get_vulkan_checks", no_checks)
-    monkeypatch.setattr(api_vulkan, "get_vulkan_checks", no_checks)
-    yield
-
-
-@pytest.fixture(autouse=True)
-def _no_real_tonemap_cuda_probe(monkeypatch):
-    """The ``tonemap_cuda`` and ``tonemap_videotoolbox`` probes run FFmpeg; no test wants the host's answer. Every test
-    starts with both answered "not available", so NVIDIA Dolby Vision Profile 5 takes the libplacebo path unless the
-    test patches ``ffmpeg_has_tonemap_cuda_dovi``, Apple's fails unless it patches
-    ``ffmpeg_has_tonemap_videotoolbox_dovi``, and the once-only INFO line about the NVIDIA path counts as logged. Tests of the
-    probe itself call ``_reset_tonemap_cuda_dovi_cache`` first."""
-    from media_preview_generator.gpu import ffmpeg_capabilities
-
-    monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", False)
-    monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_VIDEOTOOLBOX_DOVI", False)
-    monkeypatch.setattr(ffmpeg_capabilities, "_NVIDIA_DV5_PATH_LOGGED", True)
-    yield
-
-
-@pytest.fixture(autouse=True)
-def _reset_plex_partial_scan_throttle():
-    """Forget which Plex folders were just scanned: the throttle is process-wide and tests reuse the same folders."""
-    from media_preview_generator import plex_client
-
-    plex_client._partial_scan_sent_at.clear()
-    yield
-
-
-@pytest.fixture(autouse=True)
-def _reset_jellyfin_full_refresh_throttle():
-    """Forget which Jellyfin servers were just refreshed: the throttle is process-wide and tests reuse one URL."""
-    from media_preview_generator.servers import jellyfin
-
-    jellyfin._full_refresh_sent_at.clear()
-    yield
+    with pytest.MonkeyPatch.context() as session_patch:
+        session_patch.setattr(vulkan_check, "get_vulkan_checks", no_checks)
+        session_patch.setattr(api_vulkan, "get_vulkan_checks", no_checks)
+        yield
 
 
 @pytest.fixture
@@ -508,7 +460,7 @@ def mock_config():
     config.routing_rules = {"dolby_vision": False, "hdr": False}  # tests that route files switch rules on
     config.log_level = "INFO"
     config.worker_pool_timeout = 30
-    # None so get_library_sections filters by plex_libraries (titles), not by ID
+    # None so libraries are filtered by plex_libraries (titles), not by ID
     config.plex_library_ids = None
     return config
 
@@ -614,150 +566,32 @@ def reference_bif(fixtures_dir):
     return str(fixtures_dir / "reference.bif")
 
 
-@pytest.fixture
-def plex_xml_movie_tree(fixtures_dir):
-    """Load movie tree XML fixture."""
-    xml_path = fixtures_dir / "plex_responses" / "movie_tree.xml"
-    with open(xml_path, encoding="utf-8") as f:
-        return f.read()
-
-
-def create_mock_ffmpeg_process(returncode=0, duration=60.0, create_images=True, output_dir=None):
-    """
-    Helper function to create a mock FFmpeg process for testing.
-
-    Args:
-        returncode: Exit code for the process (0 = success)
-        duration: Video duration in seconds for progress simulation
-        create_images: Whether to create actual image files in output_dir
-        output_dir: Directory to create test images in
-
-    Returns:
-        MagicMock: Mocked subprocess.Popen object
-    """
-    mock_proc = MagicMock()
-    mock_proc.returncode = returncode
-
-    # Simulate progress by returning None (running) then returncode (done)
-    poll_count = [0]
-
-    def mock_poll():
-        poll_count[0] += 1
-        if poll_count[0] > 2:  # Return done after 2 polls
-            return returncode
-        return None
-
-    mock_proc.poll = mock_poll
-
-    # If requested, create test images
-    if create_images and output_dir and returncode == 0:
-        os.makedirs(output_dir, exist_ok=True)
-        # Create some test images
-        for i in range(1, 4):
-            img_path = os.path.join(output_dir, f"img-{i:06d}.jpg")
-            with open(img_path, "wb") as f:
-                f.write(b"\xff\xd8\xff")  # Minimal JPEG
-
-    return mock_proc
-
-
-def create_mock_mediainfo(has_hdr=False, hdr_format_override=None, duration=60.0, transfer_characteristics=None):
-    """
-    Helper function to create a mock MediaInfo object.
-
-    Args:
-        has_hdr: Whether video has HDR format (sets ``"HDR10"`` if True)
-        hdr_format_override: Explicit ``hdr_format`` string.  When provided,
-            this value is used verbatim and *has_hdr* is ignored.  Useful for
-            testing Dolby Vision variants, e.g. ``"Dolby Vision"`` or
-            ``"Dolby Vision / SMPTE ST 2086"``.
-        duration: Video duration in seconds
-        transfer_characteristics: Declared transfer curve, e.g. ``"PQ"``.
-            Dolby Vision without a PQ or HLG transfer takes the Profile 5 path.
-
-    Returns:
-        MagicMock: Mocked MediaInfo object
-    """
-    mock_info = MagicMock()
-
-    # Video track
-    video_track = MagicMock()
-    if hdr_format_override is not None:
-        video_track.hdr_format = hdr_format_override
-    else:
-        video_track.hdr_format = "HDR10" if has_hdr else None
-    video_track.transfer_characteristics = transfer_characteristics
-    video_track.maximum_content_light_level = None  # MaxCLL — override in tests as needed
-    video_track.duration = duration * 1000  # milliseconds
-    video_track.width = 1920
-    video_track.height = 1080
-    video_track.frame_rate = 24.0
-
-    mock_info.video_tracks = [video_track]
-    mock_info.audio_tracks = []
-    mock_info.general_tracks = []
-
-    return mock_info
-
-
 @pytest.fixture(autouse=True)
-def _neutralize_prewarm_caches(request, monkeypatch):
-    """Replace ``_prewarm_caches`` with a no-op for every test by default.
+def _neutralize_create_app(monkeypatch):
+    """Keep ``create_app()`` from starting what outlives a test, and drop the node registry singleton after each one.
 
-    The real function spawns two daemon threads on every ``create_app()``
-    call — benign in production, but a major slowdown in the Flask test
-    suites that re-create the app per test. Opt back into the real
-    implementation by marking a test ``@pytest.mark.real_prewarm``.
-    """
-    if request.node.get_closest_marker("real_prewarm"):
-        return
-    try:
-        import media_preview_generator.web.app as app_mod
-    except ImportError:
-        return
-    monkeypatch.setattr(app_mod, "_prewarm_caches", lambda: None)
-
-
-@pytest.fixture(autouse=True)
-def _neutralize_node_registry(monkeypatch):
-    """Keep ``create_app()`` from starting the nodes' health loop, and drop the registry singleton after each test.
-
-    The loop is a daemon thread that would outlive the test and read whichever settings manager the next test
-    builds. Tests of the registry build their own ``NodeRegistry`` and start it themselves.
+    - ``_prewarm_caches`` spawns two daemon threads on every call, a major slowdown in the Flask suites that
+      re-create the app per test.
+    - ``setup_logging`` adds three loguru handlers (each ``enqueue=True`` with its own writer thread); re-creating the
+      app per test piled up ~800 add/removes whose flushes raced pytest's stdout capture.
+    - ``_start_node_registry`` starts the nodes' health loop, a daemon thread that would read whichever settings
+      manager the next test builds. Tests of the registry build their own ``NodeRegistry`` and start it themselves.
     """
     try:
+        import media_preview_generator.logging_config as lc_mod
         import media_preview_generator.web.app as app_mod
         from media_preview_generator.nodes import registry as registry_mod
     except ImportError:
         yield
         return
-    monkeypatch.setattr(app_mod, "_start_node_registry", lambda: None)
+    noop = lambda *a, **kw: None  # noqa: E731
+    monkeypatch.setattr(app_mod, "_prewarm_caches", noop)
+    monkeypatch.setattr(app_mod, "_start_node_registry", noop)
+    monkeypatch.setattr(lc_mod, "setup_logging", noop)
+    monkeypatch.setattr(app_mod, "setup_logging", noop, raising=False)
     registry_mod.set_registry(None)
     yield
     registry_mod.set_registry(None)
-
-
-@pytest.fixture(autouse=True)
-def _neutralize_setup_logging(request, monkeypatch):
-    """Replace ``setup_logging`` with a no-op for every test by default.
-
-    Every ``create_app()`` call runs ``setup_logging()`` which adds three
-    loguru handlers (each with ``enqueue=True``, each spawning a background
-    writer thread). In a Flask suite that re-creates the app per test
-    this accumulates ~800 handler add/removes and flushes at teardown
-    racing with pytest's stdout capture. Tests that specifically verify
-    logging behaviour can opt back in with ``@pytest.mark.real_logging``.
-    """
-    if request.node.get_closest_marker("real_logging"):
-        return
-    try:
-        import media_preview_generator.logging_config as lc_mod
-        import media_preview_generator.web.app as app_mod
-    except ImportError:
-        return
-    noop = lambda *a, **kw: None  # noqa: E731
-    monkeypatch.setattr(lc_mod, "setup_logging", noop)
-    monkeypatch.setattr(app_mod, "setup_logging", noop, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -834,11 +668,21 @@ def _neutralize_real_world_calls(request, monkeypatch):
     default ``requests`` timeout until ``pytest-timeout`` killed the
     worker — taking the worker's coverage data with it.
 
-    Tests that want the real call (GPU detection integration, for
-    example) can opt out by marking themselves ``real_gpu_detection`` or
-    ``real_plex_server`` — neither marker is wired up yet because no
-    existing test needs it.
+    Tests that want the real call (the vendor-API cassette tests and the
+    integration suite) opt out by marking themselves ``real_plex_server`` or
+    ``real_gpu_detection``.
     """
+    from media_preview_generator.gpu import ffmpeg_capabilities
+
+    # The ``tonemap_cuda`` and ``tonemap_videotoolbox`` probes run FFmpeg; no test wants the host's answer. Every test
+    # starts with both "not available", so NVIDIA Dolby Vision Profile 5 takes the libplacebo path unless the test
+    # patches ``ffmpeg_has_tonemap_cuda_dovi``, Apple's fails unless it patches ``ffmpeg_has_tonemap_videotoolbox_dovi``,
+    # and the once-only INFO line about the NVIDIA path counts as logged. Tests of the probe itself call
+    # ``_reset_tonemap_cuda_dovi_cache`` first.
+    monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_CUDA_DOVI", False)
+    monkeypatch.setattr(ffmpeg_capabilities, "_TONEMAP_VIDEOTOOLBOX_DOVI", False)
+    monkeypatch.setattr(ffmpeg_capabilities, "_NVIDIA_DV5_PATH_LOGGED", True)
+
     if request.node.get_closest_marker("real_plex_server") is None:
         try:
             import media_preview_generator.plex_client as pc_mod
@@ -1038,8 +882,6 @@ __all__ = [
     "_pi",
     "_pi_list",
     "_pi_list_or_passthrough",
-    "create_mock_ffmpeg_process",
-    "create_mock_mediainfo",
 ]
 
 
@@ -1060,382 +902,6 @@ __all__ = [
 # real response shape, status codes, and parameter requirements — so any
 # future change that strays from the recorded shape fails fast.
 # ---------------------------------------------------------------------------
-
-
-# vcrpy calls ``before_record_request(request)`` and ``before_record_response(response)``
-# as two separate hooks — ``Cassette.append`` invokes them back-to-back for the same
-# interaction, but ``before_record_response`` only ever receives the response, never the
-# request it answers. ``_scrub_response_body`` needs the request PATH to scope certain
-# carve-outs (e.g. only treat an ``Items`` array as MediaSegments-shaped when it actually
-# came from a ``/MediaSegments`` request, not any Emby/Jellyfin endpoint that happens to
-# return sparse dicts). Recording is synchronous and single-interaction-at-a-time within a
-# process, so stashing the path here and reading it in ``_scrub_response_body`` right after
-# is safe — by the time the next request is scrubbed, this response has already been handled.
-_last_recorded_request_path = ""
-_last_recorded_request_query = ""
-
-
-def _scrub_request_uri(request):
-    """Replace the recorded URI's host/port/scheme with a fake one.
-
-    Cassettes commit to the repo, so the URI MUST NOT leak:
-    - LAN IPs (``172.16.10.210``)
-    - Plex direct cert hostnames (``172-16-10-240.262280e6da5f4e50adbc3bffffa82415.plex.direct``)
-      — these encode the user's Plex ``machineIdentifier``.
-    - Custom port numbers that hint at network topology.
-    - The recording user's Emby/Jellyfin id in per-user paths (``/Users/<id>/Items/...``,
-      from ``EMBY_USER_ID`` / ``JELLYFIN_USER_ID`` while recording): replaced with
-      ``FAKE_USER_ID``, so a test replays them with ``user_id="FAKE_USER_ID"``. vcrpy
-      also runs this hook on replay, where those variables aren't set: a test sending
-      any other id doesn't match.
-
-    Replaces every recorded request URI with a generic ``http://fake-server``
-    prefix, keeping the path + query (which IS the API contract we
-    want to pin) intact. vcrpy's ``match_on`` is configured to match
-    on path + query only, so the scrubbed URI still replays correctly.
-    """
-    from urllib.parse import urlparse, urlunparse
-
-    global _last_recorded_request_path, _last_recorded_request_query
-    parsed = urlparse(request.uri)
-    _last_recorded_request_path = parsed.path
-    _last_recorded_request_query = parsed.query
-    path = parsed.path
-    for variable in ("EMBY_USER_ID", "JELLYFIN_USER_ID"):
-        user_id = os.environ.get(variable)
-        if user_id and user_id != "FAKE_USER_ID":
-            path = path.replace(f"/Users/{user_id}/", "/Users/FAKE_USER_ID/")
-    fake = parsed._replace(scheme="http", netloc="fake-server", path=path)
-    request.uri = urlunparse(fake)
-    return request
-
-
-def _scrub_response_body(response):
-    """Scrub identifying data out of vendor API response bodies.
-
-    Cassettes commit to the repo, so the response body MUST NOT leak:
-    - Plex ``machineIdentifier`` (server fingerprint)
-    - Plex ``friendlyName`` (server name)
-    - Plex ``myPlexUsername`` (the recording account's real plex.tv email)
-    - Emby/Jellyfin ``ServerId`` / ``ServerName``
-    - Library titles / item titles / file paths from the user's actual
-      library
-
-    Replaces all of the above with FAKE_* placeholders. The scrub is
-    aggressive — it preserves request/response SHAPE but not the
-    user's data — exactly what the cassette is for (contract pinning,
-    not data fixture).
-
-    Called by vcrpy's ``before_record_response`` hook at record time.
-    Replay reads the already-scrubbed body from disk, so this never
-    runs in CI.
-    """
-    import re
-
-    # Response-header scrub. vcrpy's ``filter_headers`` config applies
-    # to REQUEST headers only; we do response headers ourselves.
-    # ``Private-Network-Access-Id`` is the Emby ServerId, and
-    # ``Private-Network-Access-Name`` is the container hostname.
-    headers = response.get("headers") or {}
-    for hdr_name, replacement in (
-        ("Private-Network-Access-Id", ["FAKE_PNA_ID"]),
-        ("Private-Network-Access-Name", ["FAKE_PNA_NAME"]),
-    ):
-        if hdr_name in headers:
-            headers[hdr_name] = replacement
-
-    body = response.get("body", {})
-    raw = body.get("string")
-    if not raw:
-        return response
-    if isinstance(raw, bytes):
-        try:
-            text = raw.decode("utf-8", errors="replace")
-        except Exception:
-            return response
-    else:
-        text = str(raw)
-
-    # JSON: Plex `/library/sections` returns
-    # ``{"MediaContainer": {"machineIdentifier": "...", "friendlyName": "...", "Directory": [...]}}``;
-    # Emby/Jellyfin return ``{"Items": [{"Path": "...", "Name": "..."}]}``.
-    substitutions = [
-        # Plex
-        (r'"machineIdentifier"\s*:\s*"[^"]+"', '"machineIdentifier":"FAKE_PLEX_MID"'),
-        (r'"friendlyName"\s*:\s*"[^"]+"', '"friendlyName":"FAKE_PLEX_NAME"'),
-        (r'machineIdentifier="[^"]+"', 'machineIdentifier="FAKE_PLEX_MID"'),
-        (r'friendlyName="[^"]+"', 'friendlyName="FAKE_PLEX_NAME"'),
-        # Plex's ``GET /`` root identity response (every ``plex.query``/``_connect()``
-        # call triggers this) carries the recording account's plex.tv email in
-        # ``myPlexUsername`` — real PII, not a server fingerprint. XML and JSON forms.
-        (r'"myPlexUsername"\s*:\s*"[^"]*"', '"myPlexUsername":"plex-user@example.invalid"'),
-        (r'myPlexUsername="[^"]*"', 'myPlexUsername="plex-user@example.invalid"'),
-        # Emby / Jellyfin
-        (r'"ServerId"\s*:\s*"[^"]+"', '"ServerId":"FAKE_SERVER_ID"'),
-        (r'"ServerName"\s*:\s*"[^"]+"', '"ServerName":"FAKE_SERVER_NAME"'),
-        # Emby/Jellyfin's ``/System/Info`` response embeds real network
-        # topology: the host's WAN IP (``WanAddress``/``RemoteAddresses``),
-        # LAN IP (``LocalAddress``/``LocalAddresses``), and — via
-        # ``WakeOnLanInfo`` — the NIC's real MAC address. All of these
-        # identify the real recording server, same trust level as
-        # ``machineIdentifier``/``friendlyName`` above.
-        (r'"WanAddress"\s*:\s*"[^"]*"', '"WanAddress":"http://FAKE_WAN_IP:0"'),
-        (r'"RemoteAddresses"\s*:\s*\[[^\]]*\]', '"RemoteAddresses":["http://FAKE_WAN_IP:0"]'),
-        (r'"LocalAddress"\s*:\s*"[^"]*"', '"LocalAddress":"http://FAKE_LAN_IP:0"'),
-        (r'"LocalAddresses"\s*:\s*\[[^\]]*\]', '"LocalAddresses":["http://FAKE_LAN_IP:0"]'),
-        (r'"MacAddress"\s*:\s*"[^"]*"', '"MacAddress":"FAKE_MAC_ADDRESS"'),
-    ]
-    scrubbed = text
-    for pattern, replacement in substitutions:
-        scrubbed = re.sub(pattern, replacement, scrubbed)
-
-    # JSON Items / Directory array handling — two paths:
-    #
-    # 1. **Synthetic test-stack data** (every item's Path starts with
-    #    ``/em-media/``, ``/jf-media/``, or ``/media/Movies/Test ``).
-    #    These are the deterministic fixtures generated by
-    #    ``tests/integration/generate_test_media.sh``; they're safe to
-    #    commit verbatim. We strip per-item identifying fields
-    #    (``ServerId``, ``Etag``) but keep ``Id`` / ``Name`` / ``Path``
-    #    intact so HIT cassettes can actually return items the SUT
-    #    will match against.
-    #
-    # 2. **Anything else** (defensive fallback for "developer
-    #    accidentally pointed PLEX_URL at their live server"). Collapse
-    #    the array entirely — we can't know if the items leak PII
-    #    without inspecting every field. Loses HIT recall, but losing
-    #    a cassette is much cheaper than leaking a library listing.
-    #
-    # The recording workflow (``tests/integration/up.sh``) ensures
-    # path 1 is the normal case; path 2 is the safety net.
-    #
-    # ``/media/synth-chapters/`` is the Intro & Credits lab's synthetic show —
-    # generated fixtures, same trust level as the other prefixes.
-    _SYNTHETIC_PREFIXES = ("/em-media/", "/jf-media/", "/media/Movies/Test ", "/media/synth-chapters/")
-
-    # Jellyfin's core ``/MediaSegments`` items (``ItemId``/``Type``/``StartTicks``/
-    # ``EndTicks``, optionally ``Id``) carry no path, title, or other
-    # user-identifying field at all — the schema itself has nothing to
-    # leak, so these are safe to keep regardless of ``Path``. Without this,
-    # every MediaSegments response fails the ``Path``-prefix check above
-    # (it has no ``Path`` key) and gets collapsed to ``[]``, destroying the
-    # marker cassettes' test data even though nothing PII-bearing was ever
-    # in the body.
-    #
-    # Scoped two ways so this can't widen to cover a real, unrelated Items
-    # response: (1) gated on the request actually being ``/MediaSegments``
-    # (via ``_last_recorded_request_path`` — vcrpy hands this hook the
-    # response only, never the request, see the comment above
-    # ``_scrub_request_uri``), and (2) the item must carry every required
-    # key, not merely a subset — a sparse real item like ``{"Id":
-    # ..., "Type": ...}`` from some other endpoint has the right key
-    # NAMES but is missing ``ItemId``/``StartTicks``/``EndTicks`` and so
-    # fails this check and falls through to the defensive collapse.
-    _REQUIRED_MEDIA_SEGMENT_KEYS = {"ItemId", "Type", "StartTicks", "EndTicks"}
-    _ALLOWED_MEDIA_SEGMENT_KEYS = _REQUIRED_MEDIA_SEGMENT_KEYS | {"Id"}
-
-    def _all_media_segments(items):
-        if not _last_recorded_request_path.startswith("/MediaSegments"):
-            return False
-        return all(
-            isinstance(it, dict) and _REQUIRED_MEDIA_SEGMENT_KEYS <= it.keys() <= _ALLOWED_MEDIA_SEGMENT_KEYS
-            for it in items
-        )
-
-    # An ``/Items?Ids=<id>`` lookup (``item_missing`` with an API key) only pins whether the server lists the id.
-    # Jellyfin answers it without ``Path``/``MediaSources``, so the synthetic check above can't vouch for the item;
-    # rather than collapse the list (which turns "the server has it" into "it's gone" on replay), each item is cut to
-    # its opaque ``Id`` and ``Type``, which identify nothing. Scoped to exactly that request: path ``/Items`` and a
-    # query of ``Ids`` alone.
-    def _id_lookup_items(items):
-        from urllib.parse import parse_qs
-
-        if _last_recorded_request_path != "/Items" or set(parse_qs(_last_recorded_request_query)) != {"Ids"}:
-            return None
-        if not all(isinstance(it, dict) and "Id" in it for it in items):
-            return None
-        return [{key: it[key] for key in ("Id", "Type") if key in it} for it in items]
-
-    def _synthetic_item(item):
-        if not isinstance(item, dict):
-            return False
-        if item.get("Path"):
-            return str(item["Path"]).startswith(_SYNTHETIC_PREFIXES)
-        # An Emby item asked for other fields (``Chapters,MediaSources``) comes without its ``Path``: it is known by
-        # the files of its versions instead.
-        sources = item.get("MediaSources")
-        return bool(sources) and all(
-            isinstance(src, dict) and str(src.get("Path") or "").startswith(_SYNTHETIC_PREFIXES) for src in sources
-        )
-
-    def _all_synthetic(items):
-        return all(_synthetic_item(it) for it in items) or _all_media_segments(items)
-
-    def _strip_item_identifiers(items):
-        for it in items:
-            if not isinstance(it, dict):
-                continue
-            if "ServerId" in it:
-                it["ServerId"] = "FAKE_SERVER_ID"
-            if "Etag" in it:
-                it["Etag"] = "FAKE_ETAG"
-
-    try:
-        import json
-
-        parsed = json.loads(scrubbed)
-    except (ValueError, TypeError):
-        parsed = None
-    if isinstance(parsed, dict):
-        # Emby/Jellyfin envelope.
-        items = parsed.get("Items")
-        if isinstance(items, list) and items:
-            if _all_synthetic(items):
-                _strip_item_identifiers(items)
-            elif (id_only := _id_lookup_items(items)) is not None:
-                parsed["Items"] = id_only
-            else:
-                parsed["Items"] = []
-                parsed["TotalRecordCount"] = 0
-            scrubbed = json.dumps(parsed)
-        # Plex JSON envelope: ``{"MediaContainer": {"size": N, "Metadata": [...]}}``.
-        mc = parsed.get("MediaContainer") if isinstance(parsed, dict) else None
-        if isinstance(mc, dict):
-            metadata = mc.get("Metadata")
-            if isinstance(metadata, list) and metadata:
-                if _all_synthetic(metadata):
-                    _strip_item_identifiers(metadata)
-                else:
-                    mc["Metadata"] = []
-                    mc["size"] = 0
-                scrubbed = json.dumps(parsed)
-            # Directory array (e.g. /library/sections lists library
-            # names + their on-disk locations — strong PII even on
-            # the test stack since location strings are ``/media``,
-            # which is fine, but tightening up to be explicit).
-            directory = mc.get("Directory")
-            if isinstance(directory, list) and directory:
-                # Always collapse Directory — never has Path-based
-                # content that can be identified as synthetic.
-                mc["Directory"] = []
-                mc["size"] = 0
-                scrubbed = json.dumps(parsed)
-
-    # Plex XML responses (plexapi's session uses XML by default for
-    # ``plex.query`` / ``plex.fetchItems`` — different from raw
-    # requests with Accept: application/json). Scrub user-identifying
-    # attributes:
-    # - <Directory ...> entries inside <MediaContainer> list each
-    #   library by title + uuid + locations. Strip everything except
-    #   the structural envelope.
-    # - <Location path="/data_16tb/Movies" /> embeds the user's actual
-    #   mount paths.
-    # - <Video>/<Episode>/<Movie> Metadata children embed every
-    #   identifying field (title, summary, file path, IMDB tag).
-    #
-    # **Synthetic-data carve-out**: when the response references the
-    # test-stack's synthetic media (paths starting with
-    # ``/em-media/``, ``/jf-media/``, or ``/media/Movies/Test ``), we
-    # KEEP the structural attributes that HIT cassettes need
-    # (``ratingKey``, ``key``, the ``<Media>``/``<Part>`` children
-    # carrying the bundle hash + file path). Otherwise we strip the
-    # whole element to the structural envelope. Same defensive shape
-    # as the JSON ``_all_synthetic`` carve-out for ``Items`` arrays.
-    # Detect synthetic test-stack data by Location/file/path attributes.
-    # The integration containers mount media at:
-    #   Plex: /media/Movies, /media/TV
-    #   Emby: /em-media/Movies, /em-media/TV
-    #   Jellyfin: /jf-media/Movies, /jf-media/TV
-    # The /library/sections response has only ``<Location path="/media/Movies"/>``
-    # (no file= attribute), while item-detail responses have ``<Part file="…">``.
-    # Match either to keep the synthetic carve-out applied across all
-    # request types in the cassette.
-    xml_synthetic = bool(
-        re.search(
-            r'(?:file|path)="(?:/em-media/|/jf-media/|/media/Movies(?:/|")|/media/TV(?:/|")'
-            r'|/media/synth-chapters(?:/|")) ?',
-            scrubbed,
-        )
-    )
-
-    # NOTE: synthetic detection MUST run before any of the scrubs
-    # below, because the always-on ``<Location path>`` scrub destroys
-    # the very attribute the detector inspects.
-
-    # Always-on scrubs (PII regardless of synthetic context):
-    always_on = [
-        (r'machineIdentifier="[^"]*"', 'machineIdentifier="FAKE_PLEX_MID"'),
-        (r'friendlyName="[^"]*"', 'friendlyName="FAKE_PLEX_NAME"'),
-        (r'myPlexUsername="[^"]*"', 'myPlexUsername="plex-user@example.invalid"'),
-    ]
-    for pattern, replacement in always_on:
-        scrubbed = re.sub(pattern, replacement, scrubbed, flags=re.DOTALL)
-    # ``<Location>`` scrub: defensive collapse on non-synthetic
-    # responses; on synthetic responses keep the structural attribute
-    # since paths like ``/media/Movies`` aren't PII.
-    if not xml_synthetic:
-        scrubbed = re.sub(r"<Location\b[^/]*path=\"[^\"]*\"[^/]*/>", '<Location path="/FAKE" />', scrubbed)
-
-    # Directory scrubbing: structural attrs (``key``, ``type``,
-    # ``size``) are needed for plexapi to enumerate sections — so HIT
-    # cassettes can call ``plex.library.sections()``. PII attrs
-    # (``title``, ``uuid``, ``agent``, ``scanner``, ``language``) get
-    # surgical scrubs. Inner ``<Location>`` elements are scrubbed by
-    # the always_on rule above.
-    #
-    # On non-synthetic responses (defensive fallback when someone
-    # records against a live server), strip Directory wholesale —
-    # title + uuid + scanner combinations can fingerprint a server.
-    if xml_synthetic:
-        # Only strip ``uuid`` (server-fingerprint) — keep ``title``,
-        # ``agent``, ``scanner``, ``language`` because plexapi's
-        # MovieSection parser dereferences those (``.lower()`` on
-        # ``agent``/``scanner``) and a missing attr blows up
-        # ``plex.library.sections()`` with NoneType errors. The
-        # test-stack library titles are generic ("Movies", "TV Shows")
-        # so they aren't PII; agent/scanner are vendor metadata
-        # category strings.
-        scrubbed = re.sub(r'(<Directory\b[^>]*?)\s+uuid="[^"]*"', r"\1", scrubbed, flags=re.DOTALL)
-    else:
-        defensive_dir = [
-            (r"<Directory\b[^>]*>.*?</Directory>", '<Directory title="FAKE" />'),
-            (r"<Directory\b[^/]*/>", '<Directory title="FAKE" />'),
-        ]
-        for pattern, replacement in defensive_dir:
-            scrubbed = re.sub(pattern, replacement, scrubbed, flags=re.DOTALL)
-
-    if not xml_synthetic:
-        # Defensive fallback: response references real (non-test-stack)
-        # paths. Strip <Video>/<Episode>/<Movie> child elements
-        # wholesale — keep the structural envelope, drop everything
-        # else (titles, summaries, file paths, IMDB tags, etc.).
-        defensive = [
-            (r"<Video\b[^>]*>.*?</Video>", '<Video title="FAKE" />'),
-            (r"<Video\b[^/]*/>", '<Video title="FAKE" />'),
-            (r"<Episode\b[^>]*>.*?</Episode>", '<Episode title="FAKE" />'),
-            (r"<Movie\b[^>]*>.*?</Movie>", '<Movie title="FAKE" />'),
-        ]
-        for pattern, replacement in defensive:
-            scrubbed = re.sub(pattern, replacement, scrubbed, flags=re.DOTALL)
-    # Synthetic-path scrub: even when the body is "safe", remove a
-    # handful of attributes that aren't relevant to the test-stack
-    # contract but accumulate noise (last-viewed timestamps, view
-    # counts, audience ratings). Field-level so it doesn't touch
-    # ratingKey / key / Media / Part / file.
-    else:
-        synthetic_attr_scrub = [
-            r'\s+lastViewedAt="[^"]*"',
-            r'\s+viewCount="[^"]*"',
-            r'\s+addedAt="[^"]*"',
-            r'\s+updatedAt="[^"]*"',
-            r'\s+audienceRating="[^"]*"',
-            r'\s+userRating="[^"]*"',
-        ]
-        for pattern in synthetic_attr_scrub:
-            scrubbed = re.sub(pattern, "", scrubbed, flags=re.DOTALL)
-
-    response["body"]["string"] = scrubbed.encode("utf-8") if isinstance(raw, bytes) else scrubbed
-    return response
 
 
 @pytest.fixture(scope="module")
@@ -1520,18 +986,6 @@ def make_gate(monkeypatch):
         return job_gate.JobGate(kind_capacity_provider)
 
     return build
-
-
-@pytest.fixture(autouse=True)
-def _fresh_plex_db_trust():
-    """Each test starts with no trusted Plex database file or schema check (they are kept per process)."""
-    from media_preview_generator.markers.publishers import plex_db
-
-    plex_db._ready_file_checks.clear()
-    plex_db._schema_read_ok_at.clear()
-    yield
-    plex_db._ready_file_checks.clear()
-    plex_db._schema_read_ok_at.clear()
 
 
 def tls_error(handshake_message: str, *, verify_message: str | None = None):

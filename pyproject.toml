@@ -127,14 +127,13 @@ include = ["media_preview_generator*"]
 testpaths = ["tests"]
 addopts = [
     "--cov=media_preview_generator",
-    "--cov-report=term-missing",
     "--cov-fail-under=70",
     "--tb=short",
     "--strict-markers",
     "--disable-warnings",
     "-n", "auto",
     "--dist", "worksteal",
-    "-m", "not gpu and not e2e and not integration",
+    "-m", "not gpu and not e2e and not integration and not tooling",
     "--timeout=30",
     "--timeout-method=thread",
 ]
@@ -153,8 +152,7 @@ markers = [
     "slow: marks tests as slow running",
     "ci: marks tests that work in CI environments",
     "e2e: marks tests as end-to-end browser tests",
-    "real_prewarm: opt out of the autouse _prewarm_caches no-op in conftest",
-    "real_logging: opt out of the autouse setup_logging no-op in conftest",
+    "tooling: repo tooling and docs checks (CI workflows, .claude hooks, docs site, dev scripts); not run in the unit shards, run by the CI tooling job with -m tooling",
     "real_job_async: opt out of the autouse _start_job_async no-op in conftest",
     "journey: cross-module integration journey tests (light unit-of-the-seam style)",
     "vcr: vendor-API contract tests that replay recorded HTTP cassettes (no live server needed)",
@@ -163,8 +161,10 @@ markers = [
 
 [tool.coverage.run]
 source = ["media_preview_generator"]
+# "tests/*" is relative to the repo root. A "*/tests/*" pattern matches any checkout whose folder is named tests
+# (a git worktree is), omits every file of the package, and reports 0.00% coverage.
 omit = [
-    "*/tests/*",
+    "tests/*",
     "*/__pycache__/*",
     "*/venv/*",
     "*/test_env/*",

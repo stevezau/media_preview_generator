@@ -1,5 +1,7 @@
 """Chapter artifact lifecycles, separate from an already completed BIF."""
 
+import functools
+import io
 import json
 import os
 import shutil
@@ -23,6 +25,12 @@ from media_preview_generator.processing.multi_server import MultiServerStatus, P
 from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterError, ChapterTarget
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
+
+
+@pytest.fixture(autouse=True)
+def _no_seek_index_subprocess(monkeypatch):
+    """The inspection spawns a Python process per publish; ``tests/test_chapter_recovery.py`` covers the real one."""
+    monkeypatch.setattr(chapters, "inspect_seek_index", lambda *args, **kwargs: None)
 
 
 @pytest.fixture
@@ -58,8 +66,15 @@ def plan(tmp_path, config):
     )
 
 
+@functools.cache
+def _jpeg_bytes(color: str) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (1280, 720), color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
 def _image(path, color="red"):
-    Image.new("RGB", (1280, 720), color).save(path, "JPEG")
+    Path(path).write_bytes(_jpeg_bytes(color))
 
 
 @pytest.fixture

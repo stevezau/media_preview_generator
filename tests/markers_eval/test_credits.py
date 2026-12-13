@@ -1,8 +1,12 @@
 from collections import Counter
 
+import pytest
+
 from media_preview_generator.markers.probe import Chapter, MediaProbe
 from tools.markers_eval.credits import chapter_rules, compare_credits_with_plex, judge_credits, title_coverage
 from tools.markers_eval.plex import PlexMarker
+
+pytestmark = pytest.mark.tooling
 
 PROBES = {
     "/m/A (2001)/A.mkv": MediaProbe(6_000_000, (Chapter(0, 5_700_000, "Film"), Chapter(5_700_000, None, "End Credits"))),

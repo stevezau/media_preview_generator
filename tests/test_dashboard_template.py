@@ -9,23 +9,38 @@ import pytest
 from media_preview_generator.web.settings_manager import get_settings_manager
 
 
-@pytest.fixture
-def dashboard_html(tmp_path, monkeypatch) -> str:
-    monkeypatch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(tmp_path / "auth.json"))
-    monkeypatch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(tmp_path))
+@pytest.fixture(scope="module")
+def dashboard_html(tmp_path_factory) -> str:
+    """Render the dashboard once: every test reads the same page."""
+    config_dir = tmp_path_factory.mktemp("dashboard")
+    patch = pytest.MonkeyPatch()
+    patch.setattr("media_preview_generator.web.auth.AUTH_FILE", str(config_dir / "auth.json"))
+    patch.setattr("media_preview_generator.web.auth.get_config_dir", lambda: str(config_dir))
+    from media_preview_generator.web import app as app_mod
+    from media_preview_generator.web import jobs as jobs_mod
     from media_preview_generator.web.settings_manager import reset_settings_manager
 
+    patch.setattr(app_mod, "_prewarm_caches", lambda: None)
+    patch.setattr(app_mod, "_start_node_registry", lambda: None)
+    patch.setattr(app_mod, "setup_logging", lambda *a, **kw: None, raising=False)
     reset_settings_manager()
-    from media_preview_generator.web.app import create_app
-    from media_preview_generator.web.auth import get_auth_token
+    try:
+        from media_preview_generator.web.auth import get_auth_token
 
-    app = create_app(config_dir=str(tmp_path))
-    app.config["TESTING"] = True
-    app.config["WTF_CSRF_ENABLED"] = False
-    get_settings_manager().set("setup_complete", True)
-    client = app.test_client()
-    client.post("/login", data={"token": get_auth_token()}, follow_redirects=False)
-    return client.get("/").get_data(as_text=True)
+        app = app_mod.create_app(config_dir=str(config_dir))
+        app.config["TESTING"] = True
+        app.config["WTF_CSRF_ENABLED"] = False
+        get_settings_manager().set("setup_complete", True)
+        client = app.test_client()
+        client.post("/login", data={"token": get_auth_token()}, follow_redirects=False)
+        return client.get("/").get_data(as_text=True)
+    finally:
+        with jobs_mod._job_lock:
+            if jobs_mod._job_manager is not None:
+                jobs_mod._job_manager.close()
+                jobs_mod._job_manager = None
+        reset_settings_manager()
+        patch.undo()
 
 
 def _section(html: str, start_id: str, end_id: str) -> str:

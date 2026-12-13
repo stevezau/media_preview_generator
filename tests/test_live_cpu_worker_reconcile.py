@@ -416,7 +416,7 @@ class TestJobStartReconcilesCpuWorkers:
             value = real_get(self, key, default)
             if key == "worker_groups" and threading.get_ident() == job_start.get("thread"):
                 job_start_read.set()
-                save_done.wait(timeout=1.0)
+                save_done.wait(timeout=0.3)
             return value
 
         def start_job() -> None:
@@ -455,7 +455,7 @@ class TestJobStartReconcilesCpuWorkers:
                     and not job_start_read.is_set()
                 ):
                     job_start_read.set()
-                    save_done.wait(timeout=1.0)
+                    save_done.wait(timeout=0.3)
                 return value
 
             def start_job() -> None:
@@ -731,7 +731,7 @@ class TestWorkersApiConcurrency:
             value = real_get(self, key, default)
             if key == "worker_groups" and threading.get_ident() in request_threads:
                 try:
-                    both_read.wait(timeout=1.0)
+                    both_read.wait(timeout=0.3)
                 except threading.BrokenBarrierError:
                     pass
             return value
@@ -773,7 +773,7 @@ class TestConcurrentSettingsSaves:
                 and threading.get_ident() == first_save.get("thread")
             ):
                 first_read_its_count.set()
-                second_save_done.wait(timeout=1.0)
+                second_save_done.wait(timeout=0.3)
             return value
 
         def save_three() -> None:
@@ -810,7 +810,7 @@ class TestConcurrentSettingsSaves:
                 and not first_read_its_config.is_set()
             ):
                 first_read_its_config.set()
-                second_save_done.wait(timeout=1.0)
+                second_save_done.wait(timeout=0.3)
             return value
 
         def save_three() -> None:
@@ -904,7 +904,7 @@ class TestGpuDetection:
             # and it gives up after 1 s.
             calls.append(threading.get_ident())
             if len(calls) == 1:
-                second_detection_started.wait(timeout=1.0)
+                second_detection_started.wait(timeout=0.3)
             else:
                 second_detection_started.set()
             return [("nvidia", GPU_DEVICE, {"name": "Fake GPU"})]

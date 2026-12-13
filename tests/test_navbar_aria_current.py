@@ -47,21 +47,23 @@ def _current_links(html: str) -> list[tuple[str, str]]:
     return parser.current
 
 
-class TestNavbarAriaCurrent:
-    @pytest.mark.parametrize(
-        ("path", "expected"),
-        [
-            ("/", [("", "/")]),
-            ("/servers", [("", "/servers")]),
-            ("/automation", [("navAutomationDropdown", "/automation")]),
-            ("/settings", [("navSettingsDropdown", "/settings")]),
-            ("/logs", [("navToolsDropdown", "/inspector"), ("", "/logs")]),
-            ("/webhook-activity", [("navToolsDropdown", "/inspector"), ("", "/webhook-activity")]),
-            ("/inspector", [("navToolsDropdown", "/inspector"), ("", "/inspector")]),
-            ("/library-health", [("navToolsDropdown", "/inspector"), ("", "/library-health")]),
-        ],
-    )
-    def test_marks_only_current_page_when_page_is_visited(self, authenticated_client, path, expected):
-        html = authenticated_client.get(path).get_data(as_text=True)
+_EXPECTED_CURRENT = {
+    "/": [("", "/")],
+    "/servers": [("", "/servers")],
+    "/automation": [("navAutomationDropdown", "/automation")],
+    "/settings": [("navSettingsDropdown", "/settings")],
+    "/logs": [("navToolsDropdown", "/inspector"), ("", "/logs")],
+    "/webhook-activity": [("navToolsDropdown", "/inspector"), ("", "/webhook-activity")],
+    "/inspector": [("navToolsDropdown", "/inspector"), ("", "/inspector")],
+    "/library-health": [("navToolsDropdown", "/inspector"), ("", "/library-health")],
+}
 
-        assert _current_links(html) == expected
+
+class TestNavbarAriaCurrent:
+    def test_marks_only_current_page_when_page_is_visited(self, authenticated_client):
+        """One app serves every page: building it per page would cost eight app builds for the same check."""
+        actual = {
+            path: _current_links(authenticated_client.get(path).get_data(as_text=True)) for path in _EXPECTED_CURRENT
+        }
+
+        assert actual == _EXPECTED_CURRENT
