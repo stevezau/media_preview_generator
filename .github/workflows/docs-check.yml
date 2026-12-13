@@ -9,15 +9,12 @@ on:
   push:
     branches: [dev]
     paths:
+      # Only what ci.yml's paths-ignore skips: any other push runs these tests in ci.yml's typecheck + tooling job.
       - "docs/**"
       - "*.md"
       - "unraid-templates/**"
-      - "scripts/generate_llms_full.py"
-      - "scripts/benchmark_previews.py"
-      - "tests/docs_toolchain.py"
-      - "tests/test_*.py"
-      - ".github/workflows/docs*.yml"
-      - ".github/workflows/jellyfin-plugin.yml"
+      - "docker-compose.example.yml"  # tests/test_docs_site.py reads it
+      - ".github/workflows/docs-check.yml"
   workflow_dispatch:
 
 permissions:

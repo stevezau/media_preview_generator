@@ -21,6 +21,10 @@ on:
     branches: [dev]
     paths:
       - "docs/**"
+      # Folders docs/_config.yml leaves out of the site; a change there doesn't change the site.
+      - "!docs/design/**"
+      - "!docs/benchmark/**"
+      - "!docs/superpowers/**"
       - ".github/workflows/docs.yml"
       # A builder change deploys at once, so it's exercised on its own push. The template needn't
       # trigger: the builder reads it at the newest plugin-v* tag, so dev edits wait for a release.

@@ -5,6 +5,14 @@ on:
     branches: [dev]
   pull_request:
     branches: [dev]
+    # Nothing to scan in a pull request that changes only docs or tests. Every push to dev and the weekly run scan
+    # the whole repo, so a skipped pull request is still scanned once it merges.
+    paths-ignore:
+      - "docs/**"
+      - "*.md"
+      - "tests/**"
+      - "LICENSE"
+      - "unraid-templates/**"
   schedule:
     - cron: "17 3 * * 1"
 
