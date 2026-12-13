@@ -6794,8 +6794,7 @@ class TestLongStoredDuration:
         assert again.call_count == 1
         assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
 
-    def test_a_v1_file_forgets_the_credit_text_answer_even_when_the_length_is_unchanged(self, store, media):
-        # A kill between storing the length and forgetting the answer must not lose the repair.
+    def test_a_v1_file_whose_length_is_unchanged_keeps_the_credit_text_answer(self, store, media):
         run = self._runs(store, media)
         run(probe=_probe(duration=DUR))
         rec = store.get_file(media)
@@ -6805,7 +6804,29 @@ class TestLongStoredDuration:
 
         run(probe=_probe(duration=DUR))
 
+        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+        assert store.duration_remeasured(rec.id)
+
+    def test_a_stop_after_the_answer_is_forgotten_and_before_the_length_is_stored_still_repairs(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _stamp_v1(store, rec.id)
+        with (
+            patch.object(store, "upsert_file", side_effect=RuntimeError("killed")),
+            pytest.raises(RuntimeError),
+        ):
+            run(probe=_probe(duration=7_497_792))
         assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+        assert store.get_file(media).duration_ms == 3_070_859
+        assert not store.duration_remeasured(rec.id)
+
+        _, again = run(probe=_probe(duration=7_497_792))
+
+        assert again.call_count == 1
+        assert store.get_file(media).duration_ms == 7_497_792
         assert store.duration_remeasured(rec.id)
 
     def test_a_file_probed_while_the_old_rule_ran_is_repaired_once(self, store, media):

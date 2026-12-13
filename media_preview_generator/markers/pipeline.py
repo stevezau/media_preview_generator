@@ -3368,7 +3368,7 @@ def _attempt(
     remeasure_stamp = ctx.store.duration_remeasure_stamp(unchanged_rec.id) if unchanged else None
     # Measured by the first rule (a v1 stamp), or probed while it ran and never stamped: its length may be a video's
     # end under a truncated film's real one, and the credit text answer made against it is wrong. Repaired once, with
-    # the answer forgotten even when the length comes back the same (a kill after the length is stored retries).
+    # the answer forgotten when the length comes back different.
     repairing = unchanged and (
         (remeasure_stamp is not None and remeasure_stamp < DURATION_REMEASURE_VERSION)
         or (remeasure_stamp is None and _probed_while_old_rule_ran(ctx.store, unchanged_rec.id))
@@ -3405,6 +3405,9 @@ def _attempt(
         # live, rather than waiting for the file to finish.
         notes.start_logged = True
         _log_live(lambda: file_start_line(title, types, is_episode=ids.is_episode), notes=notes)
+    if needs_remeasure and probe is not None and probe.duration_ms and probe.duration_ms != unchanged_rec.duration_ms:
+        # Before the new length is stored: a stop between the two leaves the stamp, so the next run forgets again.
+        ctx.store.forget_length_answers(unchanged_rec.id)  # read against the old length: asked again
     rec = ctx.store.upsert_file(
         FileIdentity(path, st.st_size, st.st_mtime_ns),
         duration_ms=probe.duration_ms if probe else None,
@@ -3413,8 +3416,6 @@ def _attempt(
         original_title=item.original_title or servers.answered_original_title(),
     )
     if probe is not None:
-        if repairing or (needs_remeasure and probe.duration_ms and probe.duration_ms != unchanged_rec.duration_ms):
-            ctx.store.forget_length_answers(rec.id)  # read against the old length: asked again, decided without it
         ctx.store.mark_duration_remeasured(rec.id)  # last: once the length and its answers are settled
     if confirmed_kind is not None:
         ctx.store.set_server_kind(rec.id, confirmed_kind)

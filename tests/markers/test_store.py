@@ -2064,6 +2064,17 @@ class TestDurationRemeasured:
         assert store.duration_remeasured(rec.id) is True
         assert store.duration_remeasure_stamp(rec.id) == 2
 
+    def test_the_season_step_stamps_a_new_file_and_leaves_a_stored_one_to_the_repair(self, store):
+        member = {"duration_ms": 5, "season_key": "/m", "chapters": [], "chapter_version": 1, "frame_rate": None}
+        fresh = _ident()
+        store.record_member(fresh, **member)
+        assert store.duration_remeasure_stamp(store.get_file(fresh.canonical_path).id) == 2
+
+        other = _ident(path="/m/b.mkv")
+        stored = store.upsert_file(other, duration_ms=1, season_key=None, is_movie=False)
+        store.record_member(other, **member)
+        assert store.duration_remeasure_stamp(stored.id) is None
+
     def test_a_replaced_file_is_not_marked(self, store):
         rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
         store.mark_duration_remeasured(rec.id)
