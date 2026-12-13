@@ -81,6 +81,8 @@ def _expected_audio_s(args: argparse.Namespace) -> float:
 
     Plex lists the container's length, which a subtitle track or muxer slack can stretch far past the picture and sound
     (and a stacked item lists its parts' sum). Probing is only for audio already short of ``--seconds``.
+    Known limit: a cut-short file with no full-length stamp (container header or stream DURATION tags, e.g. MPEG-TS)
+    reports its short real end, so it is judged against that end.
 
     Args:
         args: The parsed helper arguments (``ffmpeg``, ``path``, ``seconds``).
@@ -140,8 +142,8 @@ def main(argv: list[str] | None = None) -> int:
         expected_s = _expected_audio_s(args)
         if audio_s < expected_s * MIN_AUDIO_SHARE - MIN_AUDIO_SLACK_S:
             print(
-                f"the audio has only {audio_s:.1f} s of the {expected_s:.0f} s the file's video and audio run; "
-                "the file may be truncated",
+                f"the audio has only {audio_s:.1f} s of the {expected_s:.0f} s the file should run; "
+                "the file may be truncated, so replace it if it stops early",
                 file=sys.stderr,
                 flush=True,
             )

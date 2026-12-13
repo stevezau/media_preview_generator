@@ -165,8 +165,9 @@ update this section.
 
 `voice/analyze.py` runs `voice/helper.py` as its own process (`python -m ...voice.helper`) so ONNX Runtime never
 loads in the web app. The helper starts FFmpeg, feeds 8 kHz audio to the model and prints one JSON line of bits.
-Exit 2 is an FFmpeg failure or audio much shorter than the file's listed length (a truncated file); exit 3 is a
-model problem. Timeout is three times the file's length, between 10 min and 4 h; paused time doesn't count.
+Exit 2 is an FFmpeg failure or audio much shorter than the length it is judged against (a truncated file); exit 3 is a
+model problem. That length is the shorter of Plex's length and where the file's video and audio end, probed only when
+the audio is short. Timeout is three times the file's length, between 10 min and 4 h; paused time doesn't count.
 
 - Pause (#533): `analyze._run_helper` holds new starts during a pause and, for a running one, stops the helper's
   session with SIGSTOP through `markers/freeze.py` (`Freeze.hold`), then continues it on resume. Cancel and timeout

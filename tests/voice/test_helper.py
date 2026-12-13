@@ -160,8 +160,13 @@ def test_a_failed_probe_leaves_plexs_length_to_decide(tmp_path, monkeypatch, cap
 
     monkeypatch.setattr(probe_module, "probe_media", fail)
     ffmpeg = _fake_ffmpeg(tmp_path, f"sys.stdout.buffer.write({_pcm(audio_s, 0)!r})")
-    code, _ = _run(monkeypatch, capsys, ffmpeg, 100, FakeSession(lambda w: 0.0))
+    code, out = _run(monkeypatch, capsys, ffmpeg, 100, FakeSession(lambda w: 0.0))
     assert code == expected_code
+    if expected_code:
+        assert (
+            "the audio has only 50.0 s of the 100 s the file should run; "
+            "the file may be truncated, so replace it if it stops early"
+        ) in out.err
 
 
 def test_audio_that_covers_plexs_length_never_probes(tmp_path, monkeypatch, capsys):
@@ -177,7 +182,10 @@ def test_a_truncated_file_says_how_long_the_file_runs(tmp_path, monkeypatch, cap
     ffmpeg = _fake_ffmpeg(tmp_path, f"sys.stdout.buffer.write({_pcm(0.9, 0)!r})")
     code, out = _run(monkeypatch, capsys, ffmpeg, 1848, FakeSession(lambda w: 0.0))
     assert code == helper.EXIT_FFMPEG
-    assert "the audio has only 0.9 s of the 1363 s the file's video and audio run; the file may be truncated" in out.err
+    assert (
+        "the audio has only 0.9 s of the 1363 s the file should run; the file may be truncated, so replace it if it stops early"
+        in out.err
+    )
 
 
 def test_truncated_audio_fails_analyze_with_the_message(tmp_path, monkeypatch):
