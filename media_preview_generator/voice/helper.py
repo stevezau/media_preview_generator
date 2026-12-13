@@ -5,7 +5,7 @@
 
 A process of its own so ONNX Runtime never loads into the web app and a kill (cancel, timeout) takes ffmpeg with it.
 It writes ``progress <audio seconds>`` lines to stderr and, last, one JSON line to stdout:
-``{"bits": "0101...", "audio_s": 123.4}``. Exit 0 on success, 2 when ffmpeg failed or the audio is much shorter than ``--seconds``, 3 when the model can't be used.
+``{"bits": "0101...", "audio_s": 123.4}``. Exit 0 on success, 2 when ffmpeg failed or the audio is much shorter than the file's video and audio run, 3 when the model can't be used.
 """
 
 from __future__ import annotations
@@ -25,9 +25,11 @@ EXIT_FFMPEG = 2
 EXIT_MODEL = 3
 CHUNK_BYTES = 3 * 64 * 1024
 PROGRESS_EVERY_S = 10.0
-# The audio must cover this share of the length Plex lists, less a few seconds for containers that list a longer one.
+# The audio must cover this share of the length the file's video and audio run, less a few seconds of slack.
 MIN_AUDIO_SHARE = 0.95
 MIN_AUDIO_SLACK_S = 2.0
+# A stalled mount must not hold the helper long: a probe that fails leaves Plex's listed length to decide.
+PROBE_TIMEOUT_S = 30.0
 
 
 def _stream(args: argparse.Namespace, windows: detector.WindowProbabilities) -> tuple[float, int | None]:
@@ -74,6 +76,29 @@ def _stream(args: argparse.Namespace, windows: detector.WindowProbabilities) -> 
     return samples / detector.SAMPLE_RATE, None
 
 
+def _expected_audio_s(args: argparse.Namespace) -> float:
+    """Seconds the file's video and audio run: ``--seconds``, or less when ffprobe finds the file shorter.
+
+    Plex lists the container's length, which a subtitle track or muxer slack can stretch far past the picture and sound
+    (and a stacked item lists its parts' sum). Probing is only for audio already short of ``--seconds``.
+
+    Args:
+        args: The parsed helper arguments (``ffmpeg``, ``path``, ``seconds``).
+
+    Returns:
+        The probed length when it is positive and below ``--seconds``; otherwise ``--seconds`` (also when ffprobe fails).
+    """
+    from ..markers.probe import ProbeError, ffprobe_path_for, probe_media
+
+    try:
+        found = probe_media(args.path, ffprobe=ffprobe_path_for(args.ffmpeg), timeout_s=PROBE_TIMEOUT_S)
+    except ProbeError:
+        return float(args.seconds)
+    if found.duration_ms is None or found.duration_ms <= 0:
+        return float(args.seconds)
+    return min(float(args.seconds), found.duration_ms / 1000)
+
+
 def check() -> int:
     """Load the model and run it on one second of silence; 0 when it finds no speech."""
     try:
@@ -112,12 +137,15 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_FFMPEG
     # ffmpeg can decode a truncated file to its end with exit 0: a map of mostly silence would be written as done.
     if audio_s < args.seconds * MIN_AUDIO_SHARE - MIN_AUDIO_SLACK_S:
-        print(
-            f"the audio has only {audio_s:.1f} s of the {args.seconds} s Plex lists; the file may be truncated",
-            file=sys.stderr,
-            flush=True,
-        )
-        return EXIT_FFMPEG
+        expected_s = _expected_audio_s(args)
+        if audio_s < expected_s * MIN_AUDIO_SHARE - MIN_AUDIO_SLACK_S:
+            print(
+                f"the audio has only {audio_s:.1f} s of the {expected_s:.0f} s the file's video and audio run; "
+                "the file may be truncated",
+                file=sys.stderr,
+                flush=True,
+            )
+            return EXIT_FFMPEG
     bits = detector.speech_seconds(detector.speech_segments(windows.probs().tolist()), args.seconds)
     print(json.dumps({"bits": "".join("1" if b else "0" for b in bits), "audio_s": audio_s}), flush=True)
     return 0
