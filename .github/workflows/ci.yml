@@ -362,6 +362,8 @@ jobs:
         # APScheduler thread drain in 20c42cf) — sharding mitigates only
         # the residual environmental flakes, not real regressions.
         #
+        # Two xdist workers per shard (a runner has 4 vCPUs and 16 GB; local runs use 8 workers). A module's shared
+        # backend may boot once per worker; worksteal still balanced better than --dist loadfile.
         # --group is 1-indexed, like the matrix and the GH status check
         # display ("e2e (shard 3/4)").
         #
@@ -374,7 +376,7 @@ jobs:
         # so a real regression fails immediately instead of after
         # three slow attempts.
         run: >-
-          pytest -m e2e -n 0 --no-cov --tb=short --timeout=120
+          pytest -m e2e -n 2 --no-cov --tb=short --timeout=120
           --splits 4 --group ${{ matrix.shard }} --splitting-algorithm least_duration
           --durations-path=.test_durations_e2e
         # 10 minutes was sized for a ~38-test shard. The largest shard is now
