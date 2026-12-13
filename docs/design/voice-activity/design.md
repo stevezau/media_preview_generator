@@ -1,7 +1,7 @@
 # Voice activity for Plex subtitle auto-sync (#435)
 
 Approved by the owner on 2026-12-08 ("do it ensure it works tho prove it live. make sure its as good or better than
-plex this is mandatory"). Start here after a `/clear`; `plan.md` beside this file is the build plan.
+plex this is mandatory").
 
 ## Why
 
