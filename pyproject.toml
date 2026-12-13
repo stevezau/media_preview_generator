@@ -165,6 +165,8 @@ omit = [
     "*/test_env/*",
     # Written by setuptools_scm at install time, so CI's coverage-combine job (no install) has no source for it.
     "*/_version.py",
+    # Test-only routes, registered only when MPG_TEST_RESET is set (the e2e harness); unit runs never load them.
+    "media_preview_generator/web/routes/api_test.py",
 ]
 
 [tool.coverage.report]

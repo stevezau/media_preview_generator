@@ -764,6 +764,7 @@ class TestFailuresLookLikeTodays:
 
     def test_a_slow_start_leaves_the_body_its_whole_time(self, monkeypatch):
         # The default deadline counted from the request, so an answer whose headers took 0.9 s had 0.6 s for its body.
+        # Here the body ends about 0.9 s after 0.9 s of headers: past a 1.5 s deadline counted from the request.
         monkeypatch.setattr(plex_remote, "CONNECT_TIMEOUT_S", 0.5)
         agent = {"version": "1.2.0", "protocols": [1], "capabilities": _CAPABILITIES}
         body = json.dumps({"ok": True, "agent": agent, "result": {"machine_identifier": "m1"}}).encode()
@@ -773,7 +774,7 @@ class TestFailuresLookLikeTodays:
         with answering_late(wait_s=0.9, pieces=pieces, gap_s=0.3) as url:
             remote = RemotePlexDb(url, TOKEN, session=session)
             remote._client.capabilities = list(_CAPABILITIES)
-            assert remote.node_machine_identifier(timeout=1.0) == "m1"
+            assert remote.node_machine_identifier(timeout=1.5) == "m1"
 
     def test_a_connection_cut_mid_answer_is_unreachable(self):
         class _Cut(FakeResponse):
