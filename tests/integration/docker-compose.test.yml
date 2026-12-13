@@ -2,12 +2,12 @@
 #
 # Brings up Emby, Jellyfin, and Plex against a shared synthetic media
 # library so the dispatcher's path-centric fan-out can be exercised
-# end-to-end. Plex requires a one-time PLEX_CLAIM token from
-# https://plex.tv/claim — Emby and Jellyfin are configured fully via API.
+# end-to-end. Plex runs unclaimed (tests reach it through plex-proxy) unless PLEX_CLAIM, a one-time token from
+# https://plex.tv/claim, is set; Emby and Jellyfin are configured fully via API.
 #
 # Usage (from repo root):
 #   ./tests/integration/generate_test_media.sh           # creates synthetic mkv files
-#   PLEX_CLAIM=claim-XXXXXXXX docker compose -f tests/integration/docker-compose.test.yml up -d
+#   docker compose -f tests/integration/docker-compose.test.yml up -d
 #   python tests/integration/setup_servers.py            # API-configures users + libraries
 #   pytest -m integration --no-cov tests/integration/    # runs the e2e scenarios
 #   docker compose -f tests/integration/docker-compose.test.yml down -v
@@ -32,7 +32,8 @@ services:
       - ./media:/em-media:ro
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "curl -fs http://localhost:8096/System/Info/Public >/dev/null || exit 1"]
+      # The Emby image has busybox wget, no curl.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:8096/System/Info/Public || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 30
@@ -76,6 +77,7 @@ services:
       ADVERTISE_IP: "http://127.0.0.1:32401"
     ports:
       - "127.0.0.1:32401:32400"      # host port shifted so the user's prod Plex (32400) is untouched
+      - "127.0.0.1:32402:32499"      # plex-proxy, which shares this container's network
     volumes:
       - plex_config:/config
       - plex_transcode:/transcode
@@ -86,6 +88,18 @@ services:
       interval: 5s
       timeout: 3s
       retries: 60   # Plex first-run takes longer than Emby/Jellyfin
+
+  # An unclaimed Plex answers only requests from its own network namespace, and returns 401 to any that carry a
+  # token. nginx in that namespace makes the tests' requests local and drops the token the app always sends.
+  plex-proxy:
+    image: nginx:1.31-alpine
+    container_name: previews-test-plex-proxy
+    network_mode: "service:plex"
+    volumes:
+      - ./plex-proxy.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - plex
+    restart: unless-stopped
 
 volumes:
   emby_config:

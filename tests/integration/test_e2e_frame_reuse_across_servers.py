@@ -15,7 +15,6 @@ Also covers the related controls landed in the same PR:
 
 from __future__ import annotations
 
-import json
 import shutil
 import time
 from pathlib import Path
@@ -23,6 +22,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
 from media_preview_generator.processing import multi_server as ms_module
 from media_preview_generator.processing.frame_cache import (
     get_frame_cache,
@@ -34,6 +34,7 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import ServerRegistry
+from tests.integration.conftest import cleanup_outputs
 
 
 def _legacy_config(plex_credentials, tmp_path) -> MagicMock:
@@ -126,20 +127,8 @@ def _plex_only_registry(plex_credentials, legacy_config, media_root):
 
 
 def _cleanup_outputs(canonical: str, plex_config_folder: str | None) -> None:
-    """Remove BIFs/trickplay artifacts produced by a previous run."""
-    parent = Path(canonical).parent
-    base = Path(canonical).stem
-    sidecar = parent / f"{base}-320-5.bif"
-    if sidecar.exists():
-        sidecar.unlink()
-    trickplay = parent / "trickplay"
-    if trickplay.exists():
-        shutil.rmtree(trickplay)
-    # Plex bundle outputs live under the plex_config_folder/Media/...
-    if plex_config_folder and Path(plex_config_folder).exists():
-        media_dir = Path(plex_config_folder) / "Metadata"
-        if media_dir.exists():
-            shutil.rmtree(media_dir)
+    """Remove every output a previous run left (shared helper in conftest)."""
+    cleanup_outputs(Path(canonical).parents[2], plex_config_folder)
 
 
 @pytest.fixture(autouse=True)
@@ -251,12 +240,7 @@ class TestCrossServerFrameReuse:
             assert jelly.frame_source == "cache_hit"
 
             # Trickplay artifacts on disk.
-            trickplay_dir = Path(canonical).parent / "trickplay"
-            manifest = trickplay_dir / "Test Movie H264 (2024)-320.json"
-            sheets_dir = trickplay_dir / "Test Movie H264 (2024)-320"
-            assert manifest.exists()
-            data = json.loads(manifest.read_text())
-            assert "Trickplay" in data
+            sheets_dir = JellyfinTrickplayAdapter.trickplay_dir(canonical) / "320 - 10x10"
             assert sheets_dir.is_dir()
             assert (sheets_dir / "0.jpg").exists()
         finally:
@@ -308,9 +292,8 @@ class TestCrossServerFrameReuse:
         # Drop the Plex BIF so its skip_if_exists doesn't short-circuit.
         # We're testing that the *cache* expires; if the publisher's
         # output is still there, we never reach the cache lookup.
-        if ffmpeg_calls:
-            for p in Path(canonical).parent.glob("*.bif"):
-                p.unlink()
+        # The Plex bundle lives in the Plex config folder, not next to the video.
+        shutil.rmtree(Path(legacy_config.plex_config_folder) / "Media", ignore_errors=True)
 
         # Round 2 with Jellyfin added — cache must miss (TTL expired) →
         # FFmpeg must run again to serve both publishers.

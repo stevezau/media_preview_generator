@@ -3,7 +3,7 @@
 Covers:
 * Server unreachable mid-publish (kill Emby; verify graceful failure).
 * Path-mapping edge cases (multi-disk overlap, prefix collision).
-* LibraryNotYetIndexedError → SKIPPED_NOT_INDEXED publisher status.
+* A Plex item id the server doesn't know falls back to the file's own hash.
 * Disabled library → permanent skip.
 * server_identity disambiguation with two Emby endpoints.
 """
@@ -23,7 +23,7 @@ from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     process_canonical_path,
 )
-from media_preview_generator.servers import LibraryNotYetIndexedError, ServerRegistry
+from media_preview_generator.servers import ServerRegistry
 
 
 @pytest.fixture
@@ -240,15 +240,12 @@ class TestDisabledLibrary:
 
 
 @pytest.mark.integration
-@pytest.mark.real_plex_server
-class TestLibraryNotYetIndexed:
-    """Plex bundle adapter should raise LibraryNotYetIndexedError when /tree returns no MediaParts."""
+class TestPlexItemItDoesntKnow:
+    """A Plex item id the live server doesn't know: the bundle path comes from hashing the file itself."""
 
-    def test_unindexed_item_id_routes_to_skipped_not_indexed(self, plex_credentials, media_root, tmp_path):
-        """Use a fake item id Plex doesn't know about → /tree returns
-        empty → adapter raises LibraryNotYetIndexedError → publisher
-        status is SKIPPED_NOT_INDEXED rather than FAILED."""
+    def test_an_unknown_item_id_falls_back_to_the_files_own_hash(self, plex_credentials, media_root, tmp_path):
         from media_preview_generator.output import BifBundle, PlexBundleAdapter
+        from media_preview_generator.output.plex_hash import calculate_plex_hash
         from media_preview_generator.servers.plex import PlexServer
 
         config = MagicMock()
@@ -261,18 +258,20 @@ class TestLibraryNotYetIndexed:
 
         server = PlexServer(config, server_id="plex-int-1", name="Test Plex")
         adapter = PlexBundleAdapter(plex_config_folder=str(tmp_path), frame_interval=5)
+        source = media_root / "Movies" / "Test Movie H264 (2024)" / "Test Movie H264 (2024).mkv"
         bundle = BifBundle(
-            canonical_path=str(media_root / "fake.mkv"),
+            canonical_path=str(source),
             frame_dir=Path("."),
             bif_path=None,
             frame_interval=5,
             width=320,
             height=180,
             frame_count=0,
+            trust_server_hash=True,
         )
         # 999999 = a Plex ratingKey that doesn't exist in this library.
-        with pytest.raises(LibraryNotYetIndexedError):
-            adapter.compute_output_paths(bundle, server, item_id="999999")
+        [path] = adapter.compute_output_paths(bundle, server, item_id="999999")
+        assert path == adapter.bundle_bif_path(str(tmp_path), calculate_plex_hash(str(source)))
 
 
 @pytest.mark.integration

@@ -20,9 +20,11 @@ Two server types are fully automated:
   library at ``/jf-media``. ``--jellyfin-token``/``--jellyfin-user-id`` still
   accept a manually-captured token to skip the injection.
 
-Plex needs a one-time ``PLEX_CLAIM`` token from <https://plex.tv/claim>
-(4-minute validity) set before the container starts. Once Plex has consumed
-it, ``setup_plex()`` reads the persisted admin token out of the container.
+Plex runs unclaimed unless ``PLEX_CLAIM`` (a 4-minute token from <https://plex.tv/claim>) is set before the
+container starts. An unclaimed Plex answers only requests from its own network namespace, so the tests reach it
+through ``plex-proxy`` (nginx in that namespace, which drops ``X-Plex-Token``) with a placeholder token. A claimed Plex
+is reached directly with the admin token read out of the container. Either way ``setup_plex()`` creates the Movies
+library and waits until Plex has indexed it.
 
 The output ``servers.env`` is consumed by the integration tests (which
 import it via :mod:`os.environ` to address the live containers).
@@ -46,6 +48,10 @@ SERVERS_ENV = HERE / "servers.env"
 EMBY_URL = "http://127.0.0.1:8096"
 JELLYFIN_URL = "http://127.0.0.1:8097"
 PLEX_URL = "http://127.0.0.1:32401"
+# plex-proxy in docker-compose.test.yml: an unclaimed Plex treats its requests as local.
+PLEX_PROXY_URL = "http://127.0.0.1:32402"
+# The app sends a token with every Plex request; the proxy drops it.
+PLEX_UNCLAIMED_TOKEN = "unclaimed"
 
 _AUTH_HEADER = (
     'MediaBrowser Client="PlexGeneratePreviewsIntegration", '
@@ -158,13 +164,11 @@ def setup_emby(*, base_url: str = EMBY_URL) -> ServerCredentials:
     )
 
 
-def setup_plex(*, base_url: str = PLEX_URL) -> ServerCredentials:
-    """Capture Plex's admin token from the running container.
+def setup_plex(*, base_url: str = PLEX_URL, proxy_url: str = PLEX_PROXY_URL) -> ServerCredentials:
+    """Address the Plex container and give it an indexed Movies library.
 
-    Assumes the container was started with a valid PLEX_CLAIM env
-    var (the claim token from https://plex.tv/claim, 4-min validity).
-    On first start Plex consumes the claim and persists an admin
-    token in Preferences.xml; we read it via ``docker exec``.
+    A claimed Plex (``PLEX_CLAIM`` set on first start) persists an admin token in Preferences.xml, read here through
+    ``docker exec`` and used directly. An unclaimed one has no token: it is reached through ``proxy_url``.
     """
     import re
     import subprocess
@@ -185,23 +189,63 @@ def setup_plex(*, base_url: str = PLEX_URL) -> ServerCredentials:
         text=True,
         check=False,
     )
-    if proc.returncode != 0 or not proc.stdout.strip():
-        raise RuntimeError(f"Could not extract Plex admin token: {proc.stderr.strip()}")
-    token = proc.stdout.strip()
+    token = proc.stdout.strip() if proc.returncode == 0 else ""
+    if token:
+        url = base_url
+    else:
+        print("[setup] plex is unclaimed; using plex-proxy", flush=True)
+        url, token = proxy_url, PLEX_UNCLAIMED_TOKEN
+        _wait_for_http(f"{url}/identity")
 
-    resp = requests.get(f"{base_url}/identity", timeout=10)
+    resp = requests.get(f"{url}/identity", timeout=10)
     resp.raise_for_status()
     machine_id_match = re.search(r'machineIdentifier="([^"]+)"', resp.text)
     machine_id = machine_id_match.group(1) if machine_id_match else ""
+
+    _ensure_plex_movies_library(url, token)
 
     return ServerCredentials(
         name="plex",
         server_id=machine_id,
         access_token=token,
         user_id="",
-        base_url=base_url,
+        base_url=url,
         library_remote_path="/media/Movies",
     )
+
+
+def _ensure_plex_movies_library(url: str, token: str, *, timeout: int = 180) -> None:
+    """Create the Movies library at /media/Movies unless it exists, then wait until Plex lists its films."""
+    headers = {"X-Plex-Token": token, "Accept": "application/json"}
+    sections = requests.get(f"{url}/library/sections", headers=headers, timeout=30)
+    sections.raise_for_status()
+    key = next(
+        (d["key"] for d in sections.json()["MediaContainer"].get("Directory", []) if d.get("title") == "Movies"),
+        None,
+    )
+    if key is None:
+        created = requests.post(
+            f"{url}/library/sections",
+            headers=headers,
+            params={
+                "name": "Movies",
+                "type": "movie",
+                "agent": "tv.plex.agents.none",
+                "scanner": "Plex Movie",
+                "language": "xn",
+                "location": "/media/Movies",
+            },
+            timeout=30,
+        )
+        created.raise_for_status()
+        key = created.json()["MediaContainer"]["Directory"][0]["key"]
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        items = requests.get(f"{url}/library/sections/{key}/all", headers=headers, timeout=30)
+        if items.ok and items.json()["MediaContainer"].get("size", 0) > 0:
+            return
+        time.sleep(2)
+    raise TimeoutError(f"Plex hadn't indexed /media/Movies after {timeout}s")
 
 
 # Jellyfin (linuxserver image) bind-mount layout, all relative to HERE:
@@ -372,12 +416,18 @@ def setup_jellyfin_via_api_key_injection(*, base_url: str = JELLYFIN_URL) -> Ser
 
     _wait_for_http(f"{base_url}/System/Info/Public")
 
-    # Verify the token works + capture identity.
-    info = requests.get(
-        f"{base_url}/System/Info",
-        headers={"X-Emby-Token": token, "Accept": "application/json"},
-        timeout=30,
-    )
+    # Verify the token works + capture identity. After a restart the public endpoint answers while Jellyfin still
+    # returns 503 to signed-in requests, so wait for this one too.
+    deadline = time.time() + 180
+    while True:
+        info = requests.get(
+            f"{base_url}/System/Info",
+            headers={"X-Emby-Token": token, "Accept": "application/json"},
+            timeout=30,
+        )
+        if info.status_code != 503 or time.time() > deadline:
+            break
+        time.sleep(2)
     info.raise_for_status()
     server_id = str(info.json().get("Id") or "")
     if not server_id:

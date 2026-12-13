@@ -42,6 +42,7 @@ documents the ``integration`` marker explicitly.
 
 from __future__ import annotations
 
+import shutil
 import struct
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -170,6 +171,32 @@ def media_root() -> Path:
     if not media_dir.exists():
         pytest.skip(f"{media_dir} missing — run ./tests/integration/generate_test_media.sh")
     return media_dir
+
+
+def cleanup_outputs(media_root: Path, plex_config_folder: str | None = None) -> None:
+    """Remove every preview output the app writes, so one test never sees another's files.
+
+    Emby sidecars (``<name>-320-5.bif`` and its ``.bif.meta``), Jellyfin ``<name>.trickplay`` folders and,
+    when given, Plex's ``Media/localhost`` bundle tree under the Plex config folder.
+    """
+    for path in media_root.rglob("*-320-5.bif*"):
+        path.unlink(missing_ok=True)
+    for path in media_root.rglob("*.trickplay"):
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+    if plex_config_folder:
+        shutil.rmtree(Path(plex_config_folder) / "Media", ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _clean_outputs():
+    """Clean the fixture media's outputs before and after every test in this directory."""
+    media_dir = HERE / "media"
+    if media_dir.exists():
+        cleanup_outputs(media_dir)
+    yield
+    if media_dir.exists():
+        cleanup_outputs(media_dir)
 
 
 @pytest.fixture(autouse=True)
