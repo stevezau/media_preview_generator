@@ -1,7 +1,7 @@
 """Plex Media Server client and API interactions.
 
 Handles Plex server connection, XML parsing monkey patch for debugging,
-library querying, and duplicate location filtering.
+and library querying.
 """
 
 import os

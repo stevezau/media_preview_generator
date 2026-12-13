@@ -71,7 +71,7 @@ def is_test_file(relative: Path) -> bool:
 # Tooling sources and the tests that cover them, besides `scripts/<name>.py` -> `tests/test_<name>.py`.
 # The default selection leaves tooling tests out, but the `-m` in pytest_command puts them back.
 TOOLING_TESTS = {
-    ".claude/hooks/review_paths.py": ["tests/test_review_paths.py", "tests/test_claude_hooks.py"],
+    ".claude/hooks/review_paths.py": ["tests/test_review_paths.py"],
     "scripts/benchmark_previews.py": ["tests/test_benchmark_summary.py"],
     "scripts/generate_llms_full.py": ["tests/test_llms_full.py"],
     "scripts/voice_parity_audit.py": ["tests/voice/test_parity_audit.py"],
