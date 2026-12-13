@@ -215,6 +215,34 @@ class TestSanitizePath:
         assert sanitize_path("/data/movies/../movies/test.mkv") == "/data/movies/test.mkv"
 
     @patch("os.name", "nt")
+    def test_sanitize_path_unc_keeps_its_double_backslash_when_on_windows(self):
+        assert sanitize_path("//server/share/videos/movie.mkv") == "\\\\server\\share\\videos\\movie.mkv"
+
+    @patch("os.name", "nt")
+    def test_sanitize_path_collapses_dot_segments_with_ntpath_rules_when_on_windows(self):
+        import ntpath
+
+        with patch("media_preview_generator.utils.os.path", ntpath):
+            assert sanitize_path("C:/Users/Test/../Videos/./movie.mkv") == "C:\\Users\\Videos\\movie.mkv"
+
+    @patch("os.name", "nt")
+    @pytest.mark.parametrize(
+        ("server_path", "local_path", "expected"),
+        [
+            ("D:/PlexMedia/Movies/movie.mkv", "C:/Media/Movies/movie.mkv", "C:\\Media\\Movies\\movie.mkv"),
+            ("//server/media/Movies/movie.mkv", "C:/Media/Movies/movie.mkv", "C:\\Media\\Movies\\movie.mkv"),
+        ],
+    )
+    def test_a_path_mapping_with_windows_prefixes_resolves_then_sanitizes(self, server_path, local_path, expected):
+        from media_preview_generator.config import path_to_canonical_local
+
+        prefix = server_path.rsplit("/Movies", 1)[0]
+        mappings = [{"plex_prefix": prefix, "local_prefix": "C:/Media", "webhook_prefixes": []}]
+        canonical = path_to_canonical_local(server_path, mappings)
+        assert canonical == local_path
+        assert sanitize_path(canonical) == expected
+
+    @patch("os.name", "nt")
     def test_sanitize_path_windows_mixed(self):
         """Test Windows handles mixed slashes."""
         path = "/data\\movies/test.mkv"

@@ -371,6 +371,20 @@ class TestSections:
         assert 858.0 <= result.sections[1].start_s <= 860.0
         assert (result.start_s, result.end_s) == (700.0, 760.0)
 
+    @pytest.mark.parametrize("short", [True, False])
+    def test_split_with_every_section_dropped_returns_no_credits(
+        self, monkeypatch: pytest.MonkeyPatch, short: bool
+    ) -> None:
+        video = video_of((760, 1000, (3, 10.0)))
+        words = spoken((760, 1000, ["Cast"]))
+        monkeypatch.setattr(detector.rule_j, "short_end_run_only", lambda rows: short)
+        monkeypatch.setattr(detector, "_kept", lambda sections: [])
+
+        result, _ = run(monkeypatch, video, words, roll_s=760.0)
+
+        assert result.start_s is None and result.end_s is None
+        assert result.sections == ()
+
     def test_story_stretch_without_credit_words_is_dropped(self, monkeypatch: pytest.MonkeyPatch) -> None:
         video = video_of((500, 530, (1, 120.0)), (760, 1000, (3, 10.0)))
         words = spoken((500, 530, ["Wednesday", "UNIDENTIFIED AERIAL PHENOMENA (UAP)"]), (760, 1000, ["Cast"]))

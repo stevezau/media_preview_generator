@@ -21,7 +21,7 @@ and runs unmodified.
 
 This is intentionally lower-cost than adding vitest/jsdom + an npm
 install + a CI step. Node is already on the dev machine and on the
-GitHub Actions runner; the harness is one ``subprocess.run`` per test.
+GitHub Actions runner; one node process serves the whole module.
 
 Coverage matrix (every cell is a separate test):
   * Each weekday Mon-Sun (round-trip through saveSchedule -> cron ->
@@ -34,6 +34,7 @@ Coverage matrix (every cell is a separate test):
 
 from __future__ import annotations
 
+import atexit
 import json
 import shutil
 import subprocess
@@ -56,6 +57,55 @@ NODE = shutil.which("node")
 pytestmark = pytest.mark.skipif(NODE is None, reason="node not available — JS unit tests skipped")
 
 
+# One node process serves every snippet of the module: a snippet gets its own scope and a fake ``console`` and
+# ``process``, and the reply is its first ``console.log`` line, or its stderr when it threw or called ``process.exit``.
+_WORKER_JS = r"""
+const readline = require('readline');
+process.on('unhandledRejection', () => {});
+const reply = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+readline.createInterface({ input: process.stdin }).on('line', async (line) => {
+    const out = [];
+    const err = [];
+    let failed = false;
+    let finish;
+    const finished = new Promise((resolve) => { finish = resolve; });
+    const fakeConsole = {
+        log: (...args) => { out.push(args.join(' ')); finish(); },
+        error: (...args) => { err.push(args.join(' ')); },
+    };
+    const fakeProcess = { exit: (code) => { failed = code !== 0; finish(); throw new Error('process.exit(' + code + ')'); } };
+    try {
+        new Function('require', 'console', 'process', JSON.parse(line))(require, fakeConsole, fakeProcess);
+    } catch (e) {
+        failed = true;
+        err.push(e.stack || e.message);
+        finish();
+    }
+    await Promise.race([finished, new Promise((resolve) => setTimeout(resolve, 10000))]);
+    reply({ failed: failed || out.length === 0, stdout: out.join('\n'), stderr: err.join('\n') });
+});
+"""
+
+_worker: subprocess.Popen | None = None
+
+
+def _stop_worker() -> None:
+    global _worker
+    if _worker is not None:
+        _worker.kill()
+        _worker.wait()
+        _worker = None
+
+
+atexit.register(_stop_worker)
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _node_worker():
+    yield
+    _stop_worker()
+
+
 def _run_node(snippet: str) -> str:
     """Execute a snippet of JS in node and return stdout (stripped).
 
@@ -63,17 +113,20 @@ def _run_node(snippet: str) -> str:
     stdout. Stderr is captured into the assertion message on failure
     so JS exceptions surface clearly.
     """
-    result = subprocess.run(
-        [NODE, "-e", snippet],
-        capture_output=True,
-        text=True,
-        timeout=10,
-        cwd=str(REPO_ROOT),
-    )
-    assert result.returncode == 0, (
-        f"node exited {result.returncode}\n--- stdout ---\n{result.stdout}\n--- stderr ---\n{result.stderr}"
-    )
-    return result.stdout.strip()
+    global _worker
+    if _worker is None or _worker.poll() is not None:
+        _worker = subprocess.Popen(
+            [NODE, "-e", _WORKER_JS],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+            cwd=str(REPO_ROOT),
+        )
+    _worker.stdin.write(json.dumps(snippet) + "\n")
+    _worker.stdin.flush()
+    answer = json.loads(_worker.stdout.readline())
+    assert not answer["failed"], f"node failed\n--- stdout ---\n{answer['stdout']}\n--- stderr ---\n{answer['stderr']}"
+    return answer["stdout"].strip()
 
 
 # ---------------------------------------------------------------------------

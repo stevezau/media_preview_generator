@@ -20,11 +20,12 @@ from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     process_canonical_path,
 )
-from media_preview_generator.servers import Library, ServerRegistry, ServerType
 from media_preview_generator.web.jobs import JobManager, JobStorage
 from tests.conftest import _ms, _pi
+from tests.helpers.multi_server import emby_registry as _registry
+from tests.helpers.multi_server import populate_frames as _populate_frames
+from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
 from tests.test_processing_keyframe_probe import _make_integration_config, _wire_integration_mocks
-from tests.test_processing_multi_server import _populate_frames, _seed_canonical_file, _server_config
 
 GENERATOR = "media_preview_generator.processing.generator"
 
@@ -80,7 +81,7 @@ def _generate(
 
 class TestGeneratorReportsTheSlowPath:
     def test_reports_when_the_upfront_check_finds_keyframes_too_far_apart(self, tmp_path):
-        assert _generate(tmp_path, probe_stdout="0.000000,K_\n10.000000,K_\n", interval=6) == [6]
+        assert _generate(tmp_path, probe_stdout="0.000000,0.000000,K_\n10.000000,10.000000,K_\n", interval=6) == [6]
 
     def test_is_silent_when_the_frame_layout_cannot_be_read(self, tmp_path):
         """That file is fully decoded too, but a longer interval wouldn't help it, so the note mustn't count it."""
@@ -88,7 +89,10 @@ class TestGeneratorReportsTheSlowPath:
 
     def test_reports_when_the_fast_pass_left_duplicate_thumbnails(self, tmp_path):
         reports = _generate(
-            tmp_path, probe_stdout="0.000000,K_\n1.000000,K_\n2.000000,K_\n", interval=2, has_duplicates=True
+            tmp_path,
+            probe_stdout="0.000000,0.000000,K_\n1.000000,1.000000,K_\n2.000000,2.000000,K_\n",
+            interval=2,
+            has_duplicates=True,
         )
         assert reports == [2]
 
@@ -98,7 +102,7 @@ class TestGeneratorReportsTheSlowPath:
         alone, so a longer interval wouldn't help it and the note mustn't count it, duplicates or not."""
         reports = _generate(
             tmp_path,
-            probe_stdout="0.000000,K_\n1.000000,K_\n2.000000,K_\n",
+            probe_stdout="0.000000,0.000000,K_\n1.000000,1.000000,K_\n2.000000,2.000000,K_\n",
             interval=2,
             has_duplicates=has_duplicates,
             duration_ms=600_000,
@@ -107,10 +111,15 @@ class TestGeneratorReportsTheSlowPath:
         assert reports == []
 
     def test_is_silent_when_the_fast_path_holds(self, tmp_path):
-        assert _generate(tmp_path, probe_stdout="0.000000,K_\n1.000000,K_\n2.000000,K_\n", interval=2) == []
+        assert (
+            _generate(
+                tmp_path, probe_stdout="0.000000,0.000000,K_\n1.000000,1.000000,K_\n2.000000,2.000000,K_\n", interval=2
+            )
+            == []
+        )
 
     def test_is_silent_inside_the_keyframe_tolerance(self, tmp_path):
-        assert _generate(tmp_path, probe_stdout="0.000000,K_\n10.400000,K_\n", interval=10) == []
+        assert _generate(tmp_path, probe_stdout="0.000000,0.000000,K_\n10.400000,10.400000,K_\n", interval=10) == []
 
 
 @pytest.fixture
@@ -118,29 +127,6 @@ def config(mock_config, tmp_path):
     mock_config.working_tmp_folder = str(tmp_path / "tmp")
     mock_config.plex_bif_frame_interval = 6
     return mock_config
-
-
-def _registry(tmp_path, *, with_plex: bool = False) -> ServerRegistry:
-    movies = str(tmp_path / "data" / "movies")
-    libraries = [Library(id="1", name="Movies", remote_paths=(movies,), enabled=True)]
-    configs = [
-        _server_config(
-            server_id="emby-1",
-            server_type=ServerType.EMBY,
-            libraries=libraries,
-            output={"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
-        )
-    ]
-    if with_plex:
-        configs.append(
-            _server_config(
-                server_id="plex-1",
-                server_type=ServerType.PLEX,
-                libraries=libraries,
-                output={"adapter": "plex_bundle", "plex_config_folder": str(tmp_path / "plex")},
-            )
-        )
-    return ServerRegistry.from_settings(configs)
 
 
 class TestResultCarriesTheInterval:

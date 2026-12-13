@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, cast
 import numpy as np
 from loguru import logger
 
+from ...media_length import is_cut_short
 from ...shutdown import is_shutting_down
 from ..decide import (
     CREDITS_START_TOLERANCE_MS,
@@ -36,7 +37,7 @@ from ..decide import (
 )
 from ..freeze import Freeze
 from ..job_log import clock
-from ..models import SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
+from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
 from . import cards, credit_words, frames, rule_j
@@ -88,9 +89,6 @@ CREDITS_TEXT_VERSION = 14
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
 # answer is asked again.
 _WINDOW_VERSION_STEP = 1000
-# The online sources whose credits start an episode with no roll in its tail is read again at
-# (:func:`online_credits_starts_ms`).
-_ONLINE_SOURCES = frozenset({Source.INTRODB, Source.THEINTRODB, Source.SKIPDB})
 # Stored with every answer as what it was based on (``detector_runs``). An answer without it was read when the look-back
 # stopped after one step (:func:`credits_text_due`).
 LOOK_BACK_BASIS = "steps back to the earliest kept start"
@@ -200,8 +198,6 @@ _GIVES_UP = "credits_text_gives_up"
 # (a download or copy cut short: 105 MB of a 42-minute remux). Kept as the file's detector
 # failure: it isn't read again until it changes (a new download) or a forced re-detect (:func:`_gives_up`).
 CUT_SHORT = "the file ends before its stated length"
-# ... when its video stops at least this long before its stated length; less is the container's own slack.
-CUT_SHORT_MIN_S = 30.0
 # The failure kept for a file others decided when the read that only checks it timed out or stalled, followed by the
 # version it was read at: not asked again until the version changes or the file does (``credits_text_failed_here``).
 CHECK_GAVE_UP = "reading it to check the decided credits ran out of time; read at version "
@@ -1492,6 +1488,8 @@ def _sections(
     elif not holds_roll:
         sections.append(Section(roll_start, found.end_s))
     sections = _bridged(_kept(sections), read, name)
+    if not sections:
+        return dataclasses.replace(found, start_s=None, end_s=None, sections=())
     roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
     if roll is None and not holds_roll and short:
         roll = sections[-1]
@@ -1868,23 +1866,45 @@ def _cut_short_before(rec: FileRecord, ctx: PipelineContext) -> str | None:
     if ctx.force:
         return None
     failure = ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT)
-    if failure is None or not failure.startswith(CUT_SHORT):
+    return failure if readable_end_from_reason(failure, cast(int, rec.duration_ms)) is not None else None
+
+
+def cut_short_reason(readable_s: float, duration_ms: int) -> str:
+    """The failure kept for a file cut short: ``CUT_SHORT`` with how much of it can be read."""
+    return f"{CUT_SHORT} ({clock(int(readable_s * 1000))} of {clock(duration_ms)} readable)"
+
+
+def readable_end_from_reason(reason: str | None, duration_ms: int) -> int | None:
+    """Where the file's video ends, in ms to the second, from a kept ``CUT_SHORT`` reason; None for any other reason
+    (or none), and for one measured against another length than ``duration_ms`` (it doesn't hold for the file now).
+
+    This parses the text ``cut_short_reason`` writes; the round-trip tests guard the two staying in step.
+    """
+    prefix = f"{CUT_SHORT} ("
+    suffix = f" of {clock(duration_ms)} readable)"
+    if not reason or not reason.startswith(prefix) or not reason.endswith(suffix):
         return None
-    return failure if failure.endswith(f" of {clock(cast(int, rec.duration_ms))} readable)") else None
+    parts = reason[len(prefix) : -len(suffix)].split(":")
+    if not 2 <= len(parts) <= 3 or not all(part.isdigit() for part in parts):
+        return None
+    seconds = 0
+    for part in parts:
+        seconds = seconds * 60 + int(part)
+    return seconds * 1000
 
 
 def _cut_short(
     rec: FileRecord, ctx: PipelineContext, ffmpeg: str, cancel_check: Callable[[], bool] | None
 ) -> str | None:
     """Why a file whose tail gave no frame on the CPU has none there: ``CUT_SHORT`` with how much of it can be read,
-    when its video stops ``CUT_SHORT_MIN_S`` or more before its stated length; None when it doesn't, or that can't be
+    when its video stops ``media_length.CUT_SHORT_MIN_S`` or more before its stated length; None when it doesn't, or that can't be
     told (its tail is then "nothing found", as a VP9 tail whose container flags no keyframe always was)."""
     duration_ms = cast(int, rec.duration_ms)
     tail_start = frames.tail_start_s(duration_ms, tail_s=_tail_s(rec, ctx))
     readable_s = frames.readable_video_s(rec.canonical_path, ffmpeg, from_s=tail_start, cancel_check=cancel_check)
-    if readable_s is None or readable_s > duration_ms / 1000.0 - CUT_SHORT_MIN_S:
+    if readable_s is None or not is_cut_short(readable_s, duration_ms / 1000.0):
         return None
-    return f"{CUT_SHORT} ({clock(int(readable_s * 1000))} of {clock(duration_ms)} readable)"
+    return cut_short_reason(readable_s, duration_ms)
 
 
 def _gpu_missed(name: str, fallback_callback: Callable[[str], None] | None) -> None:
@@ -2012,7 +2032,8 @@ def detect_credits_text(
 
     reason = _gives_up(rec, ctx)
     if reason is not None:
-        raise DetectorUnavailableError(reason, this_file=True)
+        # A file cut short was counted failed on the run that found it; a redo only repeats the stored reason.
+        raise DetectorUnavailableError(reason, this_file=not reason.startswith(CUT_SHORT))
     # The process's one pool: never closed here, since closing it ends it for every later file.
     pool = get_textdet_pool()
     name = os.path.basename(rec.canonical_path)
@@ -2286,7 +2307,7 @@ def online_credits_starts_ms(rec: FileRecord, ctx: PipelineContext) -> tuple[int
         c
         for c in ctx.store.get_evidence(rec.id)
         if c.type is MarkerType.CREDITS
-        and c.source in _ONLINE_SOURCES
+        and c.source in ONLINE_SOURCES
         and ctx.settings.source_enabled(c.source.value)
         and 0 < c.start_ms
         and (c.start_ms < rec.duration_ms or (scale is not None and timed_on_any_release(c)))

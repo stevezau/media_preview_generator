@@ -42,6 +42,9 @@ from media_preview_generator.servers import (
     ServerType,
 )
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
+from tests.helpers.multi_server import populate_frames as _populate_frames
+from tests.helpers.multi_server import seed_canonical_file as _seed_canonical_file
+from tests.helpers.multi_server import server_config as _server_config
 
 
 @pytest.fixture(autouse=True)
@@ -53,74 +56,6 @@ def _reset_frame_cache_singleton():
     reset_frame_cache()
     yield
     reset_frame_cache()
-
-
-def _populate_frames(directory: str | Path, count: int, *, real_images: bool = True) -> None:
-    """Create ``count`` JPGs under ``directory``.
-
-    When ``real_images`` is True (default) we write valid Pillow-encoded
-    JPGs — the Jellyfin trickplay adapter passes them through Pillow,
-    so its tests need decodable inputs. When False we write minimal
-    JPEG-magic byte sequences which is enough for the BIF packer that
-    only reads file lengths.
-    """
-    Path(directory).mkdir(parents=True, exist_ok=True)
-    if real_images:
-        from PIL import Image
-
-        img = Image.new("RGB", (320, 180), (10, 20, 30))
-        for i in range(count):
-            img.save(Path(directory) / f"{i:05d}.jpg", "JPEG", quality=70)
-    else:
-        for i in range(count):
-            (Path(directory) / f"{i:05d}.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 100)
-
-
-def _seed_canonical_file(media_dir: Path, *, name: str = "Test (2024).mkv") -> Path:
-    """Create a fake media file so ``os.path.isfile`` passes."""
-    media_dir.mkdir(parents=True, exist_ok=True)
-    media_file = media_dir / name
-    media_file.write_bytes(b"placeholder")
-    return media_file
-
-
-def _server_config(
-    *,
-    server_id: str,
-    server_type: ServerType,
-    libraries: list[Library],
-    output: dict | None = None,
-    exclude_paths: list[dict] | None = None,
-) -> dict:
-    return {
-        "id": server_id,
-        "type": server_type.value,
-        "name": server_id,
-        "enabled": True,
-        "url": "http://x",
-        "auth": {"token": "t", "method": "api_key", "api_key": "k"},
-        "libraries": [
-            {
-                "id": lib.id,
-                "name": lib.name,
-                "remote_paths": list(lib.remote_paths),
-                "enabled": lib.enabled,
-            }
-            for lib in libraries
-        ],
-        "exclude_paths": exclude_paths or [],
-        "output": output
-        or {
-            "adapter": {
-                ServerType.PLEX: "plex_bundle",
-                ServerType.EMBY: "emby_sidecar",
-                ServerType.JELLYFIN: "jellyfin_trickplay",
-            }[server_type],
-            "plex_config_folder": "/cfg",
-            "width": 320,
-            "frame_interval": 10,
-        },
-    }
 
 
 @pytest.fixture
@@ -564,14 +499,6 @@ class TestSourceGoneFromDisk:
             f"Skipped: replaced by a newer file (Dateline NBC (1992) - {date} - Heartless [PCOK][WEBDL-1080p]-RAWR.mkv)"
         )
 
-    def test_two_events_on_the_same_date_are_not_a_replacement(self, mock_config_for_processing, tmp_path):
-        root = self._tv_root(tmp_path)
-        season = root / "NBA" / "Season 2026"
-        _video(season / "NBA - 2026-10-09 - Knicks vs Heat.mkv")
-        stale = season / "NBA - 2026-10-09 - Lakers vs Celtics.mkv"
-
-        self._assert_retries(self._run(stale, _emby_registry(root), mock_config_for_processing), stale)
-
     def test_untitled_date_named_episode_replaced_by_the_one_video_of_that_date(
         self, mock_config_for_processing, tmp_path
     ):
@@ -585,25 +512,6 @@ class TestSourceGoneFromDisk:
 
         assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
         assert result.message == "Skipped: replaced by a newer file (Daily Show - 2026-10-09 [WEBDL-1080p]-RAWR.mkv)"
-
-    def test_untitled_date_named_episode_with_two_videos_of_that_date_still_retries(
-        self, mock_config_for_processing, tmp_path
-    ):
-        root = self._tv_root(tmp_path)
-        season = root / "Daily Show" / "Season 2026"
-        _video(season / "Daily Show - 2026-10-09 [WEBDL-1080p]-RAWR.mkv")
-        _video(season / "Daily Show - 2026-10-09 [HDTV-720p]-GRP.mkv")
-        stale = season / "Daily Show - 2026-10-09-EDITH.mkv"
-
-        self._assert_retries(self._run(stale, _emby_registry(root), mock_config_for_processing), stale)
-
-    def test_date_named_episode_with_only_a_shared_year_still_retries(self, mock_config_for_processing, tmp_path):
-        root = self._tv_root(tmp_path)
-        season = root / "Dateline NBC (1992)" / "Season 2026"
-        _video(season / "Dateline NBC (1992) - 2026-10-08 - Other-GRP.mkv")
-        stale = season / "Dateline NBC (1992) - 2026-10-09 - Heartless-EDITH.mkv"
-
-        self._assert_retries(self._run(stale, _emby_registry(root), mock_config_for_processing), stale)
 
     @pytest.mark.parametrize("kind", ["movies", "movie"], ids=["emby-movies", "plex-movie"])
     def test_movie_replaced_by_the_one_other_video_in_its_folder_is_source_gone(
@@ -631,45 +539,6 @@ class TestSourceGoneFromDisk:
 
         self._assert_retries(self._run(stale, _emby_registry(root, kind=kind), mock_config_for_processing), stale)
 
-    def test_movie_folder_with_two_other_videos_still_retries(self, mock_config_for_processing, tmp_path):
-        root = self._movies_root(tmp_path)
-        folder = root / "Film (2021)"
-        _video(folder / "Film (2021) - 2160p.mkv")
-        _video(folder / "Film (2021) - 720p.mkv")
-        stale = folder / "Film (2021) - 1080p.mkv"
-
-        self._assert_retries(self._run(stale, _emby_registry(root, kind="movies"), mock_config_for_processing), stale)
-
-    def test_movie_folder_with_only_an_extra_left_still_retries(self, mock_config_for_processing, tmp_path):
-        """A trailer isn't a replacement for the feature: the feature may still be copying in."""
-        root = self._movies_root(tmp_path)
-        folder = root / "Film (2021)"
-        _video(folder / "Film (2021)-trailer.mkv")
-        missing = folder / "Film (2021).mkv"
-
-        self._assert_retries(
-            self._run(missing, _emby_registry(root, kind="movies"), mock_config_for_processing), missing
-        )
-
-    def test_anime_absolute_episode_next_to_another_still_retries(self, mock_config_for_processing, tmp_path):
-        """No SxxEyy in a TV library: ``- 001`` isn't a replacement for ``- 002``."""
-        root = self._tv_root(tmp_path)
-        folder = root / "Anime Show (2019)"
-        _video(folder / "Anime Show - 001.mkv")
-        missing = folder / "Anime Show - 002.mkv"
-
-        self._assert_retries(
-            self._run(missing, _emby_registry(root, kind="tvshows"), mock_config_for_processing), missing
-        )
-
-    def test_dated_daily_episode_next_to_the_previous_day_still_retries(self, mock_config_for_processing, tmp_path):
-        root = self._tv_root(tmp_path)
-        folder = root / "Daily Show"
-        _video(folder / "Daily Show - 2026-09-23.mkv")
-        missing = folder / "Daily Show - 2026-09-24.mkv"
-
-        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
-
     @pytest.mark.parametrize(
         ("on_disk", "in_webhook"),
         [
@@ -691,6 +560,103 @@ class TestSourceGoneFromDisk:
             self._run(missing, _emby_registry(root, kind="movies"), mock_config_for_processing), missing
         )
 
+    @pytest.mark.parametrize(
+        ("library", "kind", "on_disk", "missing"),
+        [
+            (
+                "tv",
+                None,
+                ["NBA/Season 2026/NBA - 2026-10-09 - Knicks vs Heat.mkv"],
+                "NBA/Season 2026/NBA - 2026-10-09 - Lakers vs Celtics.mkv",
+            ),
+            (
+                "tv",
+                None,
+                [
+                    "Daily Show/Season 2026/Daily Show - 2026-10-09 [WEBDL-1080p]-RAWR.mkv",
+                    "Daily Show/Season 2026/Daily Show - 2026-10-09 [HDTV-720p]-GRP.mkv",
+                ],
+                "Daily Show/Season 2026/Daily Show - 2026-10-09-EDITH.mkv",
+            ),
+            (
+                "tv",
+                None,
+                ["Dateline NBC (1992)/Season 2026/Dateline NBC (1992) - 2026-10-08 - Other-GRP.mkv"],
+                "Dateline NBC (1992)/Season 2026/Dateline NBC (1992) - 2026-10-09 - Heartless-EDITH.mkv",
+            ),
+            (
+                "movies",
+                "movies",
+                ["Film (2021)/Film (2021) - 2160p.mkv", "Film (2021)/Film (2021) - 720p.mkv"],
+                "Film (2021)/Film (2021) - 1080p.mkv",
+            ),
+            (
+                "movies",
+                "movies",
+                ["Film (2021)/Film (2021)-trailer.mkv"],  # the feature may still be copying in
+                "Film (2021)/Film (2021).mkv",
+            ),
+            (
+                "tv",
+                "tvshows",
+                ["Anime Show (2019)/Anime Show - 001.mkv"],  # no SxxEyy: 001 does not replace 002
+                "Anime Show (2019)/Anime Show - 002.mkv",
+            ),
+            (
+                "tv",
+                None,
+                ["Daily Show/Daily Show - 2026-09-23.mkv"],
+                "Daily Show/Daily Show - 2026-09-24.mkv",
+            ),
+            (
+                "tv",  # a union filesystem that lost a disk looks like a deleted series
+                None,
+                [],
+                "Super Duper Bunny League (2022)/Season 01/Super Duper Bunny League - S01E03.mkv",
+            ),
+            ("movies", "movies", [], "Gone Movie (2020)/Gone Movie (2020) - 1080p.mkv"),
+            (
+                "tv",
+                None,
+                ["Slow Horses (2022)/Season 05/Slow Horses (2022) - S05E01.mkv"],
+                "Slow Horses (2022)/Season 06/Slow Horses (2022) - S06E01.mkv",
+            ),
+            (
+                "tv",  # no replacement in a folder that is still there: the file may be mid-copy
+                None,
+                [
+                    "Slow Horses (2022)/Season 06/Slow Horses (2022) - S06E01 - Last Stop.mkv",
+                    "Slow Horses (2022)/Season 06/Slow Horses (2022) - S06E03.mkv",
+                ],
+                "Slow Horses (2022)/Season 06/Slow Horses (2022) - S06E02 - Old Scores.mkv",
+            ),
+        ],
+        ids=[
+            "two-events-on-one-date",
+            "untitled-date-with-two-videos",
+            "date-with-only-a-shared-year",
+            "movie-folder-with-two-other-videos",
+            "movie-folder-with-only-an-extra",
+            "anime-absolute-episode",
+            "previous-day-of-a-daily-show",
+            "series-folder-missing",
+            "movie-folder-missing",
+            "season-folder-missing",
+            "folder-without-a-same-episode-file",
+        ],
+    )
+    def test_without_positive_evidence_of_a_replacement_the_file_still_retries(
+        self, mock_config_for_processing, tmp_path, library, kind, on_disk, missing
+    ):
+        root = self._tv_root(tmp_path) if library == "tv" else self._movies_root(tmp_path)
+        for relative in on_disk:
+            _video(root / relative)
+        missing_path = root / missing
+
+        result = self._run(missing_path, _emby_registry(root, kind=kind), mock_config_for_processing)
+
+        self._assert_retries(result, missing_path)
+
     def test_path_with_dot_dot_still_retries(self, mock_config_for_processing, tmp_path):
         root = self._tv_root(tmp_path)
         season = root / "Slow Horses (2022)" / "Season 06"
@@ -698,38 +664,6 @@ class TestSourceGoneFromDisk:
         stale = f"{season}/../Season 06/Slow Horses (2022) - S06E02 - Old Scores-CAKES.mkv"
 
         self._assert_retries(self._run(stale, _emby_registry(root), mock_config_for_processing), stale)
-
-    def test_series_folder_missing_still_retries(self, mock_config_for_processing, tmp_path):
-        """A union filesystem that lost the disk holding one series looks exactly like that series being deleted."""
-        root = self._tv_root(tmp_path)
-        missing = root / "Super Duper Bunny League (2022)" / "Season 01" / "Super Duper Bunny League - S01E03.mkv"
-
-        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
-
-    def test_movie_folder_missing_still_retries(self, mock_config_for_processing, tmp_path):
-        root = self._movies_root(tmp_path)
-        missing = root / "Gone Movie (2020)" / "Gone Movie (2020) - 1080p.mkv"
-
-        self._assert_retries(
-            self._run(missing, _emby_registry(root, kind="movies"), mock_config_for_processing), missing
-        )
-
-    def test_season_folder_missing_under_a_present_series_still_retries(self, mock_config_for_processing, tmp_path):
-        root = self._tv_root(tmp_path)
-        _video(root / "Slow Horses (2022)" / "Season 05" / "Slow Horses (2022) - S05E01.mkv")
-        missing = root / "Slow Horses (2022)" / "Season 06" / "Slow Horses (2022) - S06E01.mkv"
-
-        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
-
-    def test_folder_present_without_a_same_episode_file_still_retries(self, mock_config_for_processing, tmp_path):
-        """No replacement in a folder that's still there: the file may be mid-copy, so the retry stays."""
-        root = self._tv_root(tmp_path)
-        season = root / "Slow Horses (2022)" / "Season 06"
-        _video(season / "Slow Horses (2022) - S06E01 - Last Stop.mkv")
-        _video(season / "Slow Horses (2022) - S06E03.mkv")
-        missing = season / "Slow Horses (2022) - S06E02 - Old Scores.mkv"
-
-        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
 
     def test_file_directly_in_the_library_folder_still_retries(self, mock_config_for_processing, tmp_path):
         root = tmp_path / "movies"
@@ -816,6 +750,187 @@ def _spanning_registry(disks: list[Path], *, folder: str = "TV Shows", kind: str
     if mapped:
         cfg["path_mappings"] = [{"remote_prefix": str(d), "local_prefix": str(d)} for d in disks]
     return ServerRegistry.from_settings([cfg])
+
+
+class TestReplacementInNeighbouringFolders:
+    """An import can land in the series folder instead of the season folder, or the reverse: one level is searched.
+
+    Only reads: the search never goes above a library folder (the next folders there hold other shows).
+    """
+
+    _run = staticmethod(TestSourceGoneFromDisk._run)
+    _assert_retries = staticmethod(TestSourceGoneFromDisk._assert_retries)
+
+    @staticmethod
+    def _tv_root(tmp_path: Path) -> Path:
+        return TestSourceGoneFromDisk._tv_root(tmp_path)
+
+    def test_replacement_in_a_season_subfolder_when_the_missing_file_was_in_the_series_root(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / "Season 01" / "Show (2020) - S01E05 - New.mkv")
+
+        found = _replacement_video(
+            str(show / "Show (2020) - S01E05 - Old.mkv"), movie_library=False, library_roots=[str(root)]
+        )
+
+        assert found == "Show (2020) - S01E05 - New.mkv"
+
+    def test_replacement_in_the_series_root_when_the_missing_file_was_in_a_season_folder(
+        self, mock_config_for_processing, tmp_path
+    ):
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / "Season 01" / "Show (2020) - S01E01 - Other.mkv")
+        _video(show / "Show (2020) - S01E05 - New.mkv")
+        missing = show / "Season 01" / "Show (2020) - S01E05 - Old.mkv"
+
+        result = self._run(missing, _emby_registry(root), mock_config_for_processing)
+
+        assert result.status is MultiServerStatus.SKIPPED_SOURCE_GONE
+        assert result.message == "Skipped: replaced by a newer file (Show (2020) - S01E05 - New.mkv)"
+
+    def test_never_searches_above_a_library_folder(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _episode_search_folders, _replacement_video
+
+        root = self._tv_root(tmp_path)
+        # The season folder sits directly in the library folder: its parent is the library folder itself.
+        _video(root / "Season 01" / "Show - S01E01 - Other.mkv")
+        _video(root / "Show - S01E05 - Stranger.mkv")
+        missing = root / "Season 01" / "Show - S01E05 - Old.mkv"
+
+        assert _episode_search_folders(str(missing.parent), [str(root)]) == [str(missing.parent)]
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+        # And a file directly in the library folder looks nowhere else, season folders below it included.
+        assert _episode_search_folders(str(root), [str(root)]) == [str(root)]
+
+    def test_an_extra_in_another_folder_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / "Show (2020) - S01E05 - Old-sample.mkv")
+        missing = show / "Season 01" / "Show (2020) - S01E05 - Old.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_a_dated_extra_in_another_folder_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Daily"
+        _video(show / "Daily 2024-05-01-sample.mkv")
+        missing = show / "Season 1" / "Daily 2024-05-01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_another_show_s_dated_episode_in_the_series_folder_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Anime"
+        _video(show / "Other Daily 2024-05-01.mkv")
+        missing = show / "Season 1" / "Daily 2024-05-01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_the_same_show_s_dated_episode_in_the_series_folder_is_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Daily"
+        _video(show / "Daily - 2024-05-01.mkv")
+        missing = show / "Season 1" / "Daily 2024.05.01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        found = _replacement_video(str(missing), movie_library=False, library_roots=[str(root)])
+
+        assert found == "Daily - 2024-05-01.mkv"
+
+    def test_a_season_folder_that_is_a_symlink_is_not_searched(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _episode_search_folders
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        show.mkdir(parents=True)
+        (show / "Season 01").symlink_to(elsewhere, target_is_directory=True)
+        (show / "Season 02").mkdir()
+
+        assert _episode_search_folders(str(show), [str(root)]) == [str(show), str(show / "Season 02")]
+
+    def test_another_show_s_episode_in_the_series_folder_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        anime = root / "Anime"
+        _video(anime / "B S01E01.mkv")
+        missing = anime / "Season 1" / "A S01E01.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) is None
+
+    def test_the_same_show_under_another_spelling_of_its_title_is_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show Name"
+        _video(show / "Show.Name.S01E05.1080p.mkv")
+        missing = show / "Season 1" / "Show Name - S01E05 - Old.mkv"
+        missing.parent.mkdir(parents=True)
+
+        assert _replacement_video(str(missing), movie_library=False, library_roots=[str(root)]) == (
+            "Show.Name.S01E05.1080p.mkv"
+        )
+
+    def test_a_different_episode_is_not_a_replacement(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _replacement_video
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        _video(show / "Season 01" / "Show (2020) - S01E06 - Next.mkv")
+        _video(show / "Show (2020) - S02E05 - Wrong Season.mkv")
+
+        assert (
+            _replacement_video(
+                str(show / "Show (2020) - S01E05 - Old.mkv"), movie_library=False, library_roots=[str(root)]
+            )
+            is None
+        )
+
+    def test_a_file_directly_in_a_library_folder_never_reads_as_replaced(self, mock_config_for_processing, tmp_path):
+        # A stale mount can show the library folder with only a leftover: nothing seen there proves a deletion.
+        root = self._tv_root(tmp_path)
+        _video(root / "Season 01" / "Show - S01E05 - New.mkv")
+        missing = root / "Show - S01E05 - Old.mkv"
+
+        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
+
+    def test_an_unmounted_library_folder_never_reads_as_replaced(self, mock_config_for_processing, tmp_path):
+        root = tmp_path / "not-mounted"
+        missing = root / "Show (2020)" / "Show (2020) - S01E05 - Old.mkv"
+
+        self._assert_retries(self._run(missing, _emby_registry(root), mock_config_for_processing), missing)
+
+    def test_at_most_fifty_season_subfolders_are_searched(self, tmp_path):
+        from media_preview_generator.processing.multi_server import _MAX_SEASON_SUBFOLDERS, _episode_search_folders
+
+        root = self._tv_root(tmp_path)
+        show = root / "Show (2020)"
+        for number in range(1, _MAX_SEASON_SUBFOLDERS + 11):
+            (show / f"Season {number:03d}").mkdir(parents=True)
+
+        folders = _episode_search_folders(str(show), [str(root)])
+
+        assert _MAX_SEASON_SUBFOLDERS == 50
+        assert folders[0] == str(show)
+        assert len(folders) == 1 + 50
 
 
 class TestSourceReplacedOnAnotherDisk:

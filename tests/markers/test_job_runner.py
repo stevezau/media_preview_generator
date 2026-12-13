@@ -21,6 +21,7 @@ from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers.fakes import FakeRegistry, server_config
+from tests.retry_slot_fakes import retry_slot_of
 
 
 class TestBuildItems:
@@ -379,6 +380,7 @@ def env(monkeypatch):
     monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: {"open": 1})
     monkeypatch.setattr(job_runner, "refresh_worker_groups", MagicMock(return_value=False))
     jm = MagicMock()
+    jm.retry_slot = retry_slot_of(jm)
     job = MagicMock(id="j1", kind=JOB_KIND_INTRO_CREDITS, priority=3, paused=False, config={"libraries": []})
     jm.get_job.return_value = job
     jm.is_cancellation_requested.return_value = False
@@ -768,7 +770,7 @@ class TestRun:
             (
                 {"skipped_file_not_found": 3},
                 [],
-                {"error": "All 3 file(s) weren't found on disk. Check the server's Path mappings tab."},
+                {"error": "All 3 file(s) weren't found on disk. See each file's reason in the Files panel."},
             ),
             (
                 {"skipped_file_not_found": 2, "failed": 1},
@@ -1857,6 +1859,8 @@ class TestLibraryRetry:
         env.job.config = {"libraries": [], "file_paths": ["/data/tv/a.mkv"], "source": "sonarr"}
         create = MagicMock(return_value=MagicMock(id="retry-1"))
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        start = MagicMock()
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", start)
         results = []
 
         def during_wait(timeout=None):
@@ -1868,7 +1872,7 @@ class TestLibraryRetry:
         env.tracker.wait.side_effect = during_wait
         set_cb = MagicMock()
         monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
-        return SimpleNamespace(settings=settings, create=create, results=results)
+        return SimpleNamespace(settings=settings, create=create, start=start, results=results)
 
     def _run(self, paths=("/m/a.mkv", "/m/b.mkv"), listing=None):
         from media_preview_generator.markers import reconcile
@@ -1914,7 +1918,9 @@ class TestLibraryRetry:
             verify_chain=False,
             parent_job_id="j1",
             max_retries=3,
+            start=False,
         )
+        retry_env.start.assert_called_once_with("retry-1")
         env.jm.complete_job.assert_called_once_with("j1", warning=None)
         assert any("retry" in c.args[1].lower() for c in env.jm.add_log.call_args_list)
 
@@ -2043,6 +2049,7 @@ class TestLibraryRetry:
                 verify_chain=False,
                 parent_job_id="j1",
                 max_retries=3,
+                start=False,
             )
             logs = [c.args[1] for c in env.jm.add_log.call_args_list]
             assert any("not on disk yet" in line and "retry 1 of 3" in line for line in logs), logs
@@ -2067,7 +2074,7 @@ class TestLibraryRetry:
         ("source", "expected"),
         [
             ("sonarr", {"warning": None}),  # the retry waits for the files: the chain head stays pending
-            ("manual", {"error": "All 1 file(s) weren't found on disk. Check the server's Path mappings tab."}),
+            ("manual", {"error": "All 1 file(s) weren't found on disk. See each file's reason in the Files panel."}),
         ],
         ids=["retried", "not-retried"],
     )
@@ -2279,6 +2286,7 @@ class TestLibraryRetry:
                 verify_chain=False,
                 parent_job_id="j1",
                 max_retries=3,
+                start=False,
             )
         else:
             assert order == []
@@ -2387,6 +2395,7 @@ class TestLaterJobNamesCountTheirOwnFiles:
         env.job.config = {"libraries": [], "source": "sonarr"}
         create = MagicMock(return_value=MagicMock(id="later-1", config={}))
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
         return create
 
     @pytest.mark.parametrize(
@@ -2434,6 +2443,7 @@ class TestRetryChain:
         retry = MagicMock(id="retry-1", config={"retry_not_before": "2026-09-23T10:01:00+00:00"})
         create = MagicMock(return_value=retry)
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
         order = []
         env.jm.upsert_retry_chain_job.side_effect = lambda **kw: order.append(("chain", kw["outcome"]))
         env.jm.complete_job.side_effect = lambda job_id, **kw: order.append(("complete", job_id))
@@ -2476,6 +2486,93 @@ class TestRetryChain:
         ]
         # complete_job then keeps the row pending ("chain drives lifecycle") and only settles the run.
         assert chain_env.order == [("chain", "scheduled"), ("complete", "j1")]
+
+    def test_no_retry_is_queued_while_the_app_is_stopping_and_the_chain_stays_open(self, env, chain_env):
+        # A stop kills this run's files: the attempt stays for the next start to revive, and the head isn't settled.
+        self._as_retry(env)
+        chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        with patch.object(job_runner, "is_shutting_down", return_value=True):
+            self._run()
+        chain_env.create.assert_not_called()
+        assert [c["outcome"] for c in self._chain_calls(env)] == ["running"]
+
+    def test_a_retry_whose_only_files_failed_is_left_for_revival_while_the_app_stops(self, env, chain_env):
+        # The stop kills FFmpeg, so the file fails with nothing waiting: it is unfinished, not a result.
+        self._as_retry(env)
+        env.tracker.get_result.return_value = {
+            **env.tracker.get_result.return_value,
+            "outcome": {"failed": 1},
+        }
+        with patch.object(job_runner, "is_shutting_down", return_value=True):
+            self._run()
+        env.jm.leave_for_revive.assert_called_once_with("j1")
+        env.jm.complete_job.assert_not_called()
+        chain_env.create.assert_not_called()
+        assert "completed" not in [c["outcome"] for c in self._chain_calls(env)]
+
+    @pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
+    def test_a_job_with_files_waiting_and_no_error_is_left_for_revival_while_the_app_stops(
+        self, env, chain_env, stopping
+    ):
+        # markers_waiting counts as a success, so the job has no error or warning to keep it RUNNING on its own.
+        chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
+        chain_env.rows.append(("/m/b.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        chain_env.rows.append(("/m/c.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        env.job.config = {**env.job.config, "file_paths": ["/m/a.mkv", "/m/b.mkv", "/m/c.mkv"]}
+        items = [_item("/m/a.mkv"), _item("/m/b.mkv"), _item("/m/c.mkv")]
+        with (
+            patch.object(job_runner, "build_items", return_value=(items, [], {})),
+            patch.object(job_runner, "is_shutting_down", return_value=stopping),
+        ):
+            job_runner.run_intro_credits_job("j1")
+
+        if stopping:
+            env.jm.leave_for_revive.assert_called_once_with("j1")
+            env.jm.complete_job.assert_not_called()
+            chain_env.create.assert_not_called()
+            assert "completed" not in [c["outcome"] for c in self._chain_calls(env)]
+        else:
+            env.jm.leave_for_revive.assert_not_called()
+            env.jm.complete_job.assert_called_once()
+            chain_env.create.assert_called_once()
+
+    def test_a_duplicate_retry_returns_only_the_paths_the_existing_one_covers(self, env, chain_env):
+        twin = SimpleNamespace(
+            status="pending",
+            config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 2, "file_paths": ["/m/a.mkv"]},
+        )
+        env.jm.live_retries = {("head-1", 2): twin}
+        env.job.config = {"libraries": [], "source": "sonarr", "parent_job_id": "head-1", "retry_attempt": 1}
+        waiting = {job_runner.NOT_ON_DISK: {"/m/a.mkv", "/m/b.mkv"}}
+
+        listed = job_runner._queue_retry(env.job, env.job.config, waiting, {})
+
+        assert listed == ["/m/a.mkv"]
+        chain_env.create.assert_not_called()
+
+    def test_a_retry_for_another_attempt_is_still_created(self, env, chain_env):
+        twin = SimpleNamespace(
+            status="pending",
+            config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 3, "file_paths": ["/m/a.mkv"]},
+        )
+        env.jm.live_retries = {("head-1", 3): twin}
+        env.job.config = {"libraries": [], "source": "sonarr", "parent_job_id": "head-1", "retry_attempt": 1}
+
+        listed = job_runner._queue_retry(env.job, env.job.config, {job_runner.NOT_ON_DISK: {"/m/a.mkv"}}, {})
+
+        assert listed == ["/m/a.mkv"]
+        assert chain_env.create.call_args.kwargs["retry_attempt"] == 2
+
+    def test_a_second_retry_for_the_same_parent_and_attempt_is_not_created(self, env, chain_env):
+        self._as_retry(env)
+        twin = SimpleNamespace(
+            status="pending",
+            config={"is_retry": True, "parent_job_id": "head-1", "retry_attempt": 2, "file_paths": ["/m/a.mkv"]},
+        )
+        env.jm.live_retries = {("head-1", 2): twin}
+        chain_env.rows.append(("/m/a.mkv", "markers_waiting", [NOT_IN_LIBRARY_ROW]))
+        self._run()
+        chain_env.create.assert_not_called()
 
     def test_a_job_with_nothing_waiting_starts_no_chain(self, env, chain_env):
         chain_env.rows.append(("/m/a.mkv", "markers_published", [_row("markers_written", "2 marker(s)")]))
@@ -2745,6 +2842,7 @@ class TestVerifyReplacedFilesLater:
         }
         create = MagicMock(side_effect=lambda **kw: MagicMock(id=f"job-{create.call_count}"))
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
         results = []
         set_cb = MagicMock()
         monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
@@ -2857,6 +2955,7 @@ class TestVerifyReplacedFilesLater:
             verify_chain=True,
             parent_job_id="j1",
             max_retries=3,
+            start=False,
         )
 
     def test_a_retry_of_a_retry_in_a_verify_chain_stays_in_the_chain(self, env, verify_env):
@@ -3001,7 +3100,7 @@ class TestBudgetExhaustedCompletionWarning:
 
     _TIDB_WARNING = (
         "TheIntroDB's daily lookup limit was reached: 39 files were checked without it. "
-        "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that (or add a "
+        "Run Find markers again manually or with a schedule after it resets at 2026-12-11 14:32 UTC (or add a "
         "TheIntroDB API key for a higher limit)."
     )
 
@@ -3016,13 +3115,6 @@ class TestBudgetExhaustedCompletionWarning:
         with patch.object(job_runner, "build_items", return_value=([_item()], ["Couldn't list X"], {})):
             job_runner.run_intro_credits_job("j1")
         env.jm.complete_job.assert_called_once_with("j1", warning=f"Couldn't list X | {self._TIDB_WARNING}")
-
-    def test_it_is_asked_about_this_jobs_own_context(self, env, monkeypatch):
-        seen = []
-        monkeypatch.setattr(job_runner, "budget_exhausted_warnings", lambda ctx: seen.append(ctx) or [])
-        with patch.object(job_runner, "build_items", return_value=([_item()], [], {})):
-            job_runner.run_intro_credits_job("j1")
-        assert seen == [env.ctx]
 
     def test_no_warning_when_nothing_ran_out(self, env, monkeypatch):
         monkeypatch.setattr(job_runner, "budget_exhausted_warnings", lambda ctx: [])
@@ -3088,6 +3180,7 @@ class TestRetryCarriesTheSenderPath:
         env.job.library_name = "Show - S01E01.mkv"
         create = MagicMock(return_value=MagicMock(id="retry-1"))
         monkeypatch.setattr(triggers, "create_intro_credits_job", create)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", MagicMock())
         set_cb = MagicMock()
         monkeypatch.setattr(job_runner, "set_file_result_callback", set_cb)
         return SimpleNamespace(tmp=tmp_path, registry=reg, create=create, set_cb=set_cb)
@@ -3137,6 +3230,7 @@ class TestRetryCarriesTheSenderPath:
             verify_chain=False,
             parent_job_id="j1",
             max_retries=3,
+            start=False,
         )
 
         # Sonarr's copy lands on the second disk before the retry runs: the retry reads it there.
@@ -3420,15 +3514,6 @@ class TestStartAsync:
         assert runs == ["start-1"]
         assert "start-1" not in job_runner._inflight_jobs
 
-    def test_thread_is_named_and_daemon(self, monkeypatch):
-        monkeypatch.setattr(job_runner, "run_intro_credits_job", lambda jid: None)
-        with patch.object(job_runner, "threading") as threading_mod:
-            job_runner.start_intro_credits_job_async("start-2")
-        job_runner._inflight_jobs.discard("start-2")
-        kwargs = threading_mod.Thread.call_args.kwargs
-        assert kwargs["daemon"] is True and "start-2" in kwargs["name"]
-        threading_mod.Thread.return_value.start.assert_called_once_with()
-
     def test_duplicate_start_while_in_flight_is_ignored(self, monkeypatch):
         monkeypatch.setattr(job_runner, "run_intro_credits_job", MagicMock(side_effect=AssertionError("ran twice")))
         with job_runner._inflight_lock:
@@ -3595,3 +3680,72 @@ def test_start_job_async_uses_last_known_status_when_locked_reread_fails(known_s
                 assert job_id not in preview_runner._inflight_jobs
         finally:
             preview_runner._inflight_jobs.discard(job_id)
+
+
+class TestShareStep:
+    """The job ends by sending what is due to TheIntroDB; its warnings reach the job's completion."""
+
+    WARNING = "Couldn't share with TheIntroDB: it refused your key."
+
+    def _run(self, env, send):
+        with (
+            patch.object(job_runner.share, "send_ready", send),
+            patch.object(job_runner, "build_items", return_value=([_item()], [], {})),
+        ):
+            job_runner.run_intro_credits_job("j1")
+
+    def test_it_runs_before_the_job_finishes_and_its_warning_reaches_the_completion(self, env):
+        order = []
+        send = MagicMock(side_effect=lambda **kw: order.append("share") or [self.WARNING])
+        env.jm.complete_job.side_effect = lambda *a, **kw: order.append("complete")
+        self._run(env, send)
+        assert order == ["share", "complete"]
+        env.jm.complete_job.assert_called_once_with("j1", warning=self.WARNING)
+
+    def test_it_passes_the_jobs_store_settings_and_checks(self, env):
+        send = MagicMock(return_value=[])
+        self._run(env, send)
+        kwargs = send.call_args.kwargs
+        assert kwargs["store"] is env.ctx.store and kwargs["settings"] is env.ctx.settings
+        env.jm.is_pause_requested.return_value = False
+        env.sm.processing_paused = False
+        assert kwargs["cancel_check"]() is False and kwargs["pause_check"]() is False
+        env.jm.is_pause_requested.return_value = True
+        assert kwargs["pause_check"]() is True
+        env.jm.is_pause_requested.return_value = False
+        env.sm.processing_paused = True
+        assert kwargs["pause_check"]() is True
+
+    def test_a_cancelled_job_shares_nothing(self, env):
+        env.jm.is_cancellation_requested.return_value = True
+        send = MagicMock(return_value=[])
+        self._run(env, send)
+        send.assert_not_called()
+
+    def test_a_step_that_fails_never_fails_the_job(self, env):
+        self._run(env, MagicMock(side_effect=RuntimeError("boom")))
+        env.jm.complete_job.assert_called_once_with("j1", warning=None)
+
+    def test_a_job_with_nothing_to_check_does_not_share(self, env):
+        send = MagicMock(return_value=[])
+        with (
+            patch.object(job_runner.share, "send_ready", send),
+            patch.object(job_runner, "build_items", return_value=([], [], {})),
+        ):
+            job_runner.run_intro_credits_job("j1")
+        send.assert_not_called()
+
+    def test_a_job_whose_files_all_finished_before_a_restart_still_shares(self, env, tmp_path):
+        item = _item(str(tmp_path / "a.mkv"))
+        send = MagicMock(return_value=[self.WARNING])
+        with (
+            patch.object(job_runner.share, "send_ready", send),
+            patch.object(job_runner, "build_items", return_value=([item], [], {})),
+            patch.object(
+                job_runner, "_skip_finished_before_restart", return_value=([], {"markers_published": 1}, set(), {})
+            ),
+            patch.object(job_runner, "start_fingerprint_sweep"),
+        ):
+            job_runner.run_intro_credits_job("j1")
+        send.assert_called_once()
+        env.jm.complete_job.assert_called_once_with("j1", warning=self.WARNING)

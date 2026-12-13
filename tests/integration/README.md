@@ -19,35 +19,33 @@ volumes, synthetic media generated locally.
 
 `up.sh` is safe to re-run any time. It generates media if missing,
 brings up containers, waits for health, and captures credentials into
-`servers.env`. Plex's claim token is consumed once on first start and
-persisted in the `plex_config` volume — subsequent `./up.sh` runs need
-no claim.
+`servers.env`.
 
 ## First-time setup
 
-1. Get a Plex claim token from <https://plex.tv/claim> (4-min validity).
-
-2. Bring the stack up:
+1. Bring the stack up:
 
    ```bash
-   PLEX_CLAIM=claim-XXXXXXXX ./tests/integration/up.sh
+   ./tests/integration/up.sh
    ```
 
-   This runs `generate_test_media.sh`, brings up the three containers,
+   This runs `generate_test_media.sh`, brings up the containers,
    waits for health, then runs `setup_servers.py` to capture
-   credentials. Output: `tests/integration/servers.env`.
+   credentials and create the Movies libraries. Output: `tests/integration/servers.env`.
 
-3. The stack is now ready for cassette recording or live integration tests.
+   Plex stays unclaimed and the tests reach it through `plex-proxy` (port 32402), which is enough for every test
+   here. For Plex Pass features, start it once with `PLEX_CLAIM=claim-XXXXXXXX` (a 4-minute token from
+   <https://plex.tv/claim>); the claim persists in the `plex_config` volume.
 
-## Subsequent runs (no claim needed)
+2. The stack is now ready for cassette recording or live integration tests.
+
+## Subsequent runs
 
 ```bash
 ./tests/integration/up.sh
 ```
 
-The persisted `plex_config` volume keeps the admin token across
-restarts. Same for Emby's auto-seeded admin and Jellyfin's injected API
-key.
+The persisted volumes keep Plex's library, Emby's auto-seeded admin and Jellyfin's injected API key across restarts.
 
 ## Recording cassettes
 
@@ -84,7 +82,7 @@ selected.
 
 ```bash
 ./tests/integration/down.sh   # stops containers, KEEPS volumes (next ./up.sh is fast)
-./tests/integration/wipe.sh   # stops containers AND wipes volumes (next ./up.sh needs PLEX_CLAIM)
+./tests/integration/wipe.sh   # stops containers AND wipes volumes
 ```
 
 Use `wipe.sh` only when you want a clean slate (testing the bootstrap

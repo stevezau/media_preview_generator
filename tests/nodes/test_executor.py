@@ -877,6 +877,7 @@ class TestFreeingTheTask:
         """A node that freezes right after it sent the result (or a link that drops after a 1 GB artifact): each DELETE
         waits out its read timeout, while the file's publish and its worker slot wait for none of them."""
         monkeypatch.setattr(executor, "DELETE_RETRY_DELAYS_S", (0.0,))
+        monkeypatch.setattr(executor, "GONE_DELETE_TIMEOUT_S", 0.6)  # two of them outlast the 1 s the file may take
         waits: list[float] = []
 
         class HangsAfterResult(ScriptedClient):

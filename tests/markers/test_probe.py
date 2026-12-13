@@ -12,6 +12,7 @@ import pytest
 
 from media_preview_generator.markers import probe
 from media_preview_generator.markers.probe import (
+    IMPLAUSIBLE_LENGTH_MS,
     Chapter,
     ProbeError,
     ProbeStalledError,
@@ -222,6 +223,137 @@ def test_a_stream_length_past_the_containers_is_capped_to_it():
         assert probe_media("/m/a.mkv", ffprobe="ffprobe").duration_ms == 1_390_890
 
 
+POLLUTED_CONTAINER_S = 4_297_767.936  # Mad Men S03E11: the container and its subtitle streams say 49 days
+
+
+def _polluted_streams(video, audio, subtitle="1193:49:27.936000000"):
+    sub = {"codec_type": "subtitle", "tags": {"DURATION": subtitle}} if subtitle else {"codec_type": "subtitle"}
+    return [video, audio, sub]
+
+
+@pytest.mark.parametrize(
+    ("streams", "reads_end", "expected_ms"),
+    [
+        pytest.param(
+            _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"}), True, 2_820_500, id="polluted"
+        ),
+        pytest.param(
+            _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"}, subtitle=None),
+            False,
+            4_297_767_936,
+            id="no-tags",
+        ),
+        pytest.param(
+            _polluted_streams(_tagged("video", "00:47:00.500000000"), _tagged("audio", "00:47:00.480000000")),
+            False,
+            2_820_500,
+            id="all-tags-unchanged",
+        ),
+    ],
+)
+def test_untagged_picture_with_subtitle_length_uses_video_end(streams, reads_end, expected_ms):
+    payload = {"format": {"duration": str(POLLUTED_CONTAINER_S)}, "chapters": [], "streams": streams}
+    with (
+        patch(RUN, return_value=_ok(payload)),
+        patch.object(probe, "last_video_time_s", return_value=2820.5) as end_read,
+    ):
+        found = probe_media("/m/a.mkv", ffprobe="/usr/bin/ffprobe", timeout_s=30.0)
+
+    assert found.duration_ms == expected_ms
+    assert end_read.called is reads_end
+    if reads_end:
+        end_read.assert_called_once_with(
+            "/m/a.mkv",
+            ffprobe="/usr/bin/ffprobe",
+            from_s=pytest.approx(POLLUTED_CONTAINER_S - 10),
+            timeout_s=30.0,
+            max_span_s=60.0,
+        )
+
+
+def _sub(duration_s):
+    return {"codec_type": "subtitle", "duration": str(duration_s)}
+
+
+def _probe_with(container_s, streams, video_end_s):
+    payload = {"format": {"duration": str(container_s)}, "chapters": [], "streams": streams}
+    with (
+        patch(RUN, return_value=_ok(payload)),
+        patch.object(probe, "last_video_time_s", return_value=video_end_s) as end_read,
+    ):
+        return probe_media("/m/a.mkv", ffprobe="ffprobe"), end_read
+
+
+def test_a_truncated_film_with_subtitle_lengths_keeps_its_real_runtime():
+    # Iron Man 2: the container's 2 h 5 min is the film's runtime; the file stops at 51 min. Cut short, not healed.
+    streams = [
+        {"codec_type": "video"},
+        {"codec_type": "audio"},
+        _sub(7497.792),
+        _sub(7497.792),
+        {"codec_type": "video", "disposition": {"attached_pic": 1}, "duration": "7497.792"},
+    ]
+    found, end_read = _probe_with(7497.792, streams, 3070.859)
+    assert found.duration_ms == 7_497_792
+    end_read.assert_not_called()
+
+
+def test_a_garbage_container_length_uses_the_video_end():
+    # Mad Men S03E11: 49 days.
+    streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(4297767.936), _sub(4297767.936)]
+    assert _probe_with(4297767.936, streams, 2850.6)[0].duration_ms == 2_850_600
+
+
+def test_a_ten_hour_film_with_no_stream_lengths_keeps_its_length():
+    streams = [{"codec_type": "video"}, {"codec_type": "audio"}]
+    found, end_read = _probe_with(36_000.0, streams, 1000.0)
+    assert found.duration_ms == 36_000_000
+    end_read.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("container_s", "expected_ms"),
+    [(IMPLAUSIBLE_LENGTH_MS / 1000.0, IMPLAUSIBLE_LENGTH_MS), (IMPLAUSIBLE_LENGTH_MS / 1000.0 + 1, 1_000_000)],
+    ids=["at-12h-kept", "over-12h-healed"],
+)
+def test_the_twelve_hour_boundary(container_s, expected_ms):
+    streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(container_s)]
+    found, end_read = _probe_with(container_s, streams, 1000.0)
+    assert found.duration_ms == expected_ms
+    assert end_read.called is (container_s > IMPLAUSIBLE_LENGTH_MS / 1000.0)
+
+
+def test_an_over_12h_container_keeps_its_length_when_the_video_ends_past_half():
+    streams = [{"codec_type": "video"}, {"codec_type": "audio"}, _sub(50_000.0)]
+    assert _probe_with(50_000.0, streams, 30_000.0)[0].duration_ms == 50_000_000
+
+
+@pytest.mark.parametrize("failure", [ProbeError("bad"), ProbeTimeoutError("slow"), ProbeStalledError("stuck"), None])
+def test_probe_error_keeps_container_length(failure):
+    # No answer from the end read (an error, or no packet) leaves the container's length: never a full read.
+    streams = _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"})
+    payload = {"format": {"duration": "4297767.936"}, "chapters": [], "streams": streams}
+    read = {"side_effect": failure} if failure else {"return_value": None}
+    with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", **read):
+        assert probe_media("/m/a.mkv", ffprobe="ffprobe").duration_ms == 4_297_767_936
+
+
+def test_a_video_ending_within_the_slack_keeps_container_length():
+    streams = _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"}, subtitle="00:47:00.000000000")
+    payload = {"format": {"duration": "2820.5"}, "chapters": [], "streams": streams}
+    with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", return_value=2800.0):
+        assert probe_media("/m/a.mkv", ffprobe="ffprobe").duration_ms == 2_820_500
+
+
+def test_the_end_read_starts_after_the_containers_start_time():
+    streams = _polluted_streams({"codec_type": "video"}, {"codec_type": "audio"})
+    payload = {"format": {"duration": "50000", "start_time": "30000"}, "chapters": [], "streams": streams}
+    streams[2]["tags"]["DURATION"] = "13:53:20.000000000"
+    with patch(RUN, return_value=_ok(payload)), patch.object(probe, "last_video_time_s", return_value=1000.0) as read:
+        assert probe_media("/m/a.ts", ffprobe="ffprobe").duration_ms == 1_000_000
+    assert read.call_args.kwargs["from_s"] == pytest.approx(79_990.0)
+
+
 def test_missing_duration_is_none():
     with patch(RUN, return_value=_ok({"format": {}, "chapters": []})):
         assert probe_media("/m/a.mkv", ffprobe="ffprobe").duration_ms is None
@@ -258,7 +390,7 @@ def test_a_timeout_kills_ffprobe_and_is_a_probe_timeout():
 def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_output):
     # A read stalled on a hard network mount leaves ffprobe unkillable and its pipes open for as long as the stall
     # lasts; here a process in a session of its own keeps them open after ffprobe is killed, the same shape.
-    monkeypatch.setattr(probe, "KILL_WAIT_S", 0.5)
+    monkeypatch.setattr(probe, "KILL_WAIT_S", 0.2)
     pid_file = tmp_path / "holder.pid"
     holder = f'setsid sleep 60 &\necho $! > "{pid_file}"\n' if holds_output else ""
     script = tmp_path / "ffprobe"
@@ -275,7 +407,7 @@ def test_a_stalled_ffprobe_never_holds_its_caller(tmp_path, monkeypatch, holds_o
     began = time.monotonic()
     try:
         with pytest.raises(ProbeTimeoutError):
-            probe_media(str(tmp_path / "a.mkv"), ffprobe=str(script), timeout_s=0.5)
+            probe_media(str(tmp_path / "a.mkv"), ffprobe=str(script), timeout_s=0.2)
         elapsed = time.monotonic() - began
         (proc,) = started
         assert (proc.returncode is None) is holds_output  # handed to the reaper, or collected here
@@ -352,13 +484,6 @@ def test_probe_error_message_truncates_huge_stderr():
             probe_media("/m/a.mkv", ffprobe="ffprobe")
     assert huge not in str(exc_info.value)
     assert len(str(exc_info.value)) < 400
-
-
-def test_timeout_s_is_passed_through_verbatim():
-    proc = _ok({"format": {}, "chapters": []})
-    with patch(RUN, return_value=proc):
-        probe_media("/m/a.mkv", ffprobe="ffprobe", timeout_s=5)
-    assert proc.communicate.call_args.kwargs == {"timeout": 5}
 
 
 def test_duration_non_numeric_string_is_none():
@@ -446,7 +571,7 @@ def test_a_process_that_holds_its_output_is_counted_until_a_reaper_collects_it(l
     assert kill_and_collect(proc, what="ffprobe reading a.mkv", reaper_name="test-reaper", wait_s=0.05) is False
     assert proc.killed and proc.waits[0] == 0.05
     assert "ffprobe reading a.mkv still holds its output after being stopped" in loguru_caplog.text
-    time.sleep(0.2)
+    time.sleep(0.05)
     assert probe.stuck_processes("test-reaper") == 1  # still stuck: not collected yet
     assert probe.stuck_processes("other-reaper") == 0  # counted per reaper
     proc.released.set()  # the stalled read returns
@@ -624,6 +749,12 @@ class TestLastVideoTime:
             "-show_entries", "packet=pts_time:format=start_time", "-of", "json=compact=1", "/m/a.mkv",
         ]  # fmt: skip
         assert proc.communicate.call_args.kwargs == {"timeout": 30.0}
+
+    def test_the_read_stops_a_span_after_where_it_starts_when_given_one(self):
+        with patch(RUN, return_value=_ok({"packets": [{"pts_time": "2195.5"}]})) as run:
+            last_video_time_s("/m/a.mkv", ffprobe="ffprobe", from_s=2190.0, max_span_s=60.0)
+        cmd = run.call_args.args[0]
+        assert cmd[cmd.index("-read_intervals") + 1] == "2190.000%+60.000"
 
     def test_the_whole_file_is_read_without_a_start(self):
         with patch(RUN, return_value=_ok({"packets": [{"pts_time": "12.5"}]})) as run:

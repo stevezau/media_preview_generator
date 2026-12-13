@@ -12,10 +12,11 @@ from pathlib import Path
 from media_preview_generator.markers.audio import end_picture
 from media_preview_generator.markers.audio.fingerprint import chromaprint_ffmpeg
 from media_preview_generator.markers.probe import ffprobe_path_for
+from media_preview_generator.servers.base import ServerConfig
 
 from .cache import FingerprintCache
 from .data import evidence_dir, load_v3_results
-from .intros import SPEC_SEASON_STEP, SPEC_V3, DecodedEndPictures, reproduce, season_truth
+from .intros import SPEC_SEASON_STEP, SPEC_V3, DecodedEndPictures, library_configs, reproduce, season_truth
 from .plex import export_sql
 from .report import DEFAULT_BASELINE, full_report
 from .sections_sample import (
@@ -44,7 +45,26 @@ def _end_pictures(args: argparse.Namespace) -> DecodedEndPictures:
     return DecodedEndPictures(reader)
 
 
+def _library_configs(args: argparse.Namespace) -> list[ServerConfig]:
+    """The ``--library-folder`` folders as the configs the app's season lookup reads (none: each file's own folder)."""
+    for folder in args.library_folder:
+        if not os.path.isabs(folder) or not os.path.isdir(folder):
+            sys.exit(f"--library-folder {folder} is not a directory")
+    return library_configs(args.library_folder)
+
+
+def _library_folder_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--library-folder", action="append", default=[],
+        help="a library folder; give every folder of the library so a season on several disks is grouped as the app "
+        "does (default: each file's own folder)",
+    )  # fmt: skip
+
+
 def cmd_reproduce(args: argparse.Namespace) -> int:
+    if args.library_folder and not args.full_folder:
+        sys.exit("--library-folder needs --full-folder (the eval lists are matched as they are)")
+    configs = _library_configs(args)
     cache = _cache(args)
     report = reproduce(
         load_v3_results(),
@@ -54,6 +74,7 @@ def cmd_reproduce(args: argparse.Namespace) -> int:
         full_folder=args.full_folder,
         speed=cache.speed,
         retimed=cache.retimed,
+        configs=configs,
     )
     summary = {
         "mode": "full folder" if args.full_folder else "eval lists",
@@ -83,10 +104,12 @@ def cmd_reproduce(args: argparse.Namespace) -> int:
 def cmd_season_truth(args: argparse.Namespace) -> int:
     raw = json.loads(Path(args.truth).read_text())
     truth = {path: (float(value[0]), float(value[1])) if value else None for path, value in raw.items()}
+    configs = _library_configs(args)
     cache = _cache(args)
     report = season_truth(
-        truth, points=cache.points, end_pictures=_end_pictures(args), speed=cache.speed, retimed=cache.retimed
-    )
+        truth, points=cache.points, end_pictures=_end_pictures(args), speed=cache.speed, retimed=cache.retimed,
+        configs=configs,
+    )  # fmt: skip
     summary = {"files": len(truth), "tally": report.tally.as_dict(), "none_ok": report.none_ok}
     passed = True
     if args.expect:
@@ -115,11 +138,12 @@ def cmd_plex_sql(args: argparse.Namespace) -> int:
 
 
 def cmd_report(args: argparse.Namespace) -> int:
+    configs = _library_configs(args)
     fingerprints = _cache(args)
     baseline = Path(args.plex_baseline) if args.plex_baseline else evidence_dir() / DEFAULT_BASELINE
     summary, details, passed = full_report(
         fingerprints, ffprobe=ffprobe_path_for(chromaprint_ffmpeg(args.ffmpeg)), baseline_path=baseline,
-        full_folder=args.full_folder, end_pictures=_end_pictures(args),
+        full_folder=args.full_folder, end_pictures=_end_pictures(args), configs=configs,
     )  # fmt: skip
     print(json.dumps(summary, indent=2))
     if args.json:
@@ -202,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument(
         "--full-folder", action="store_true", help="match each whole season folder (the app) instead of the eval lists"
     )
+    _library_folder_argument(rep)
     _decode_arguments(rep)
     rep.set_defaults(func=cmd_reproduce)
     truth = sub.add_parser("season-truth", help="the app's season step on an intro truth file (e.g. the Accused set)")
@@ -210,6 +235,7 @@ def main(argv: list[str] | None = None) -> int:
     truth.add_argument("--ffmpeg")
     truth.add_argument("--cache")
     truth.add_argument("--json", help="write details (local-only: holds file paths)")
+    _library_folder_argument(truth)
     _decode_arguments(truth)
     truth.set_defaults(func=cmd_season_truth)
     sql = sub.add_parser("plex-sql", help="read-only SQL exporting prod Plex's markers for the eval files")
@@ -222,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
     full.add_argument(
         "--full-folder", action="store_true", help="match each whole season folder (the app) instead of the eval lists"
     )
+    _library_folder_argument(full)
     _decode_arguments(full)
     full.set_defaults(func=cmd_report)
     text = sub.add_parser("credits-text", help="credit text (rule J) on the 80- and 205-file credits sets vs Plex")

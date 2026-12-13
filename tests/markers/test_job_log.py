@@ -506,7 +506,7 @@ class TestFileBlocks:
         ctx = _job(store, media, _plex(media), theintrodb=BUDGET)
         out, _ = _run(ctx, media, {"plex-1": ready_publisher()}, probe=_probe())
 
-        assert f"{EPISODE} · Checking TheIntroDB… skipped (daily limit reached, resets 00:00 UTC)" in _messages(job_log)
+        assert f"{EPISODE} · Checking TheIntroDB… skipped (daily limit reached)" in _messages(job_log)
         assert out.outcome_key == FileOutcome.PUBLISHED.value
         assert ctx.summary_lines({FileOutcome.PUBLISHED.value: 1}) == [
             "Done: 1 file · 1 sent to Plex · 0 nothing found · TheIntroDB skipped for 1 file"
@@ -1313,7 +1313,7 @@ class TestSourceLines:
     def test_a_source_skipped_for_the_whole_job_says_why(self):
         skipped = {Source.THEINTRODB: "TheIntroDB budget_exhausted", Source.SKIPDB: "SkipDB rejected the API key"}
         assert _lines_for(["theintrodb", "skipdb"], [], RunNotes(), skipped=skipped) == [
-            "Checking TheIntroDB… skipped (daily limit reached, resets 00:00 UTC)",
+            "Checking TheIntroDB… skipped (daily limit reached)",
             "Checking SkipDB… skipped (rejected the API key)",
         ]
 

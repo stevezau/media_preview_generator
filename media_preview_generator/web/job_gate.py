@@ -299,6 +299,7 @@ class JobGate:
         Returns:
             True once admitted; False if ``cancel_check`` fired first.
         """
+        # cancel_check runs under the condition lock, so it must never take the JobManager lock.
         with self._cond:
             request = self._requests.get(request_id) if request_id is not None else None
             token = request.token if request is not None else object()

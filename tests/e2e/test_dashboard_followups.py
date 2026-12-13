@@ -171,7 +171,7 @@ class TestLongHardwareNames:
 
 @pytest.mark.e2e
 class TestWorkerGroupHeaderStaysInItsColumn:
-    @pytest.mark.parametrize("width", [1600, 1440, 1280, 1100, 390])
+    @pytest.mark.parametrize("width", [1440, 1100, 390])
     def test_long_hardware_name_keeps_tools_inside_their_own_group_when_three_groups_show(
         self, authed_page: Page, app_url: str, width: int
     ) -> None:

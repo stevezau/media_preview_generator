@@ -7,6 +7,8 @@ import pytest
 from media_preview_generator.voice import job
 from tests.markers.conftest import api_headers
 
+SHARED_FLASK_APP = "signed_in"
+
 
 @pytest.fixture
 def created(monkeypatch):

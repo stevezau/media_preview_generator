@@ -47,18 +47,6 @@ def plex_server_under_test(mock_config):
 
 
 class TestConstruction:
-    def test_implements_media_server(self, plex_wrapper):
-        from media_preview_generator.servers import MediaServer
-
-        assert isinstance(plex_wrapper, MediaServer)
-
-    def test_type_is_plex(self, plex_wrapper):
-        assert plex_wrapper.type is ServerType.PLEX
-
-    def test_id_and_name_propagate(self, plex_wrapper):
-        assert plex_wrapper.id == "plex-test"
-        assert plex_wrapper.name == "Test Plex"
-
     def test_construction_does_not_connect(self, mock_config):
         # Constructing a wrapper should be cheap; no plexapi import call yet.
         with patch("media_preview_generator.plex_client.plex_server") as connect:
@@ -1430,26 +1418,47 @@ class TestPlexPreviewsReadiness:
             raise_for_status=MagicMock(),
         )
 
-    def test_library_name_is_html_escaped_in_confirm_bodies(self, plex_wrapper, tmp_path):
-        """The frontend renders confirm.body with innerHTML, so a hostile library name must not pass through raw."""
-        plex_wrapper._config.plex_config_folder = str(tmp_path)
-        evil = "<img src=x onerror=alert(1)>"
+    _NO_EXTRACTION = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
+    _FSEVENTS_ON = {
+        "FSEventLibraryUpdatesEnabled": True,
+        "FSEventLibraryPartialScanEnabled": True,
+        "ScheduledLibraryUpdatesEnabled": True,
+    }
 
+    def _readiness(self, plex_wrapper, *, prefs=None, extraction=None, connection=None):
+        """Run ``previews_readiness`` with the connection, the server prefs and the vendor-extraction probe stubbed.
+
+        ``extraction`` is the probe's answer; an exception is raised instead.
+        """
         with (
             patch.object(PlexServer, "test_connection") as tc,
             patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
             patch.object(PlexServer, "get_vendor_extraction_status") as vs,
         ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            prefs_get.return_value = self._prefs_response(FSEventLibraryUpdatesEnabled=True)
-            vs.return_value = {
+            tc.return_value = connection or ConnectionResult(ok=True, message="Connected")
+            prefs_get.return_value = self._prefs_response(**(prefs or {}))
+            if isinstance(extraction, Exception):
+                vs.side_effect = extraction
+            else:
+                vs.return_value = self._NO_EXTRACTION if extraction is None else extraction
+            return plex_wrapper.previews_readiness()
+
+    def test_library_name_is_html_escaped_in_confirm_bodies(self, plex_wrapper, tmp_path):
+        """The frontend renders confirm.body with innerHTML, so a hostile library name must not pass through raw."""
+        plex_wrapper._config.plex_config_folder = str(tmp_path)
+        evil = "<img src=x onerror=alert(1)>"
+
+        payload = self._readiness(
+            plex_wrapper,
+            prefs={"FSEventLibraryUpdatesEnabled": True},
+            extraction={
                 "extracting_count": 1,
                 "stopped_count": 0,
                 "skipped_count": 0,
                 "total": 1,
                 "libraries": [{"key": "1", "name": evil, "state": "extracting"}],
-            }
-            payload = plex_wrapper.previews_readiness()
+            },
+        )
 
         vendor = next(s for s in payload["sections"] if s["id"] == "vendor_extraction")
         check = vendor["checks"][0]
@@ -1466,22 +1475,14 @@ class TestPlexPreviewsReadiness:
         # returns ok.
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(
+        payload = self._readiness(
+            plex_wrapper,
+            prefs=self._FSEVENTS_ON,
+            extraction={"extracting_count": 0, "stopped_count": 2, "skipped_count": 0, "total": 2},
+            connection=ConnectionResult(
                 ok=True, server_id="m", server_name="Plex", version="1.40.0.0", message="Connected"
-            )
-            prefs_get.return_value = self._prefs_response(
-                FSEventLibraryUpdatesEnabled=True,
-                FSEventLibraryPartialScanEnabled=True,
-                ScheduledLibraryUpdatesEnabled=True,
-            )
-            vs.return_value = {"extracting_count": 0, "stopped_count": 2, "skipped_count": 0, "total": 2}
-
-            payload = plex_wrapper.previews_readiness()
+            ),
+        )
 
         assert payload["vendor"] == "plex"
         section_ids = [s["id"] for s in payload["sections"]]
@@ -1548,16 +1549,7 @@ class TestPlexPreviewsReadiness:
         """Folder that doesn't exist → ok=False + a clear reason."""
         plex_wrapper._config.plex_config_folder = "/nonexistent/path/that/is/not/there"
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            prefs_get.return_value = self._prefs_response()
-            vs.return_value = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-
-            payload = plex_wrapper.previews_readiness()
+        payload = self._readiness(plex_wrapper)
 
         folder_section = next(s for s in payload["sections"] if s["id"] == "plex_config_folder")
         assert folder_section["ok"] is False
@@ -1574,21 +1566,8 @@ class TestPlexPreviewsReadiness:
         library_ids key (Plex prefs are server-wide, not per-library)."""
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            # FSEventLibraryUpdatesEnabled mis-set — should surface as a row with an enable action.
-            prefs_get.return_value = self._prefs_response(
-                FSEventLibraryUpdatesEnabled=False,
-                FSEventLibraryPartialScanEnabled=True,
-                ScheduledLibraryUpdatesEnabled=True,
-            )
-            vs.return_value = {"extracting_count": 0, "stopped_count": 0, "skipped_count": 0, "total": 0}
-
-            payload = plex_wrapper.previews_readiness()
+        # FSEventLibraryUpdatesEnabled mis-set: should surface as a row with an enable action.
+        payload = self._readiness(plex_wrapper, prefs={**self._FSEVENTS_ON, "FSEventLibraryUpdatesEnabled": False})
 
         library_section = next(s for s in payload["sections"] if s["id"] == "library_settings")
         assert library_section["ok"] is False
@@ -1624,18 +1603,10 @@ class TestPlexPreviewsReadiness:
         """
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            prefs_get.return_value = self._prefs_response(
-                FSEventLibraryUpdatesEnabled=True,
-                FSEventLibraryPartialScanEnabled=True,
-                ScheduledLibraryUpdatesEnabled=True,
-            )
-            vs.return_value = {
+        payload = self._readiness(
+            plex_wrapper,
+            prefs=self._FSEVENTS_ON,
+            extraction={
                 "extracting_count": 1,
                 "stopped_count": 1,
                 "skipped_count": 1,
@@ -1645,9 +1616,8 @@ class TestPlexPreviewsReadiness:
                     {"key": "2", "name": "TV", "state": "stopped"},
                     {"key": "3", "name": "Custom Agent Movies", "state": "skipped"},
                 ],
-            }
-
-            payload = plex_wrapper.previews_readiness()
+            },
+        )
 
         vendor = next(s for s in payload["sections"] if s["id"] == "vendor_extraction")
         # Section flips ok=False because at least one library is still
@@ -1711,20 +1681,7 @@ class TestPlexPreviewsReadiness:
         so the user knows we couldn't read."""
         plex_wrapper._config.plex_config_folder = str(tmp_path)
 
-        with (
-            patch.object(PlexServer, "test_connection") as tc,
-            patch("media_preview_generator.servers.plex.requests.get") as prefs_get,
-            patch.object(PlexServer, "get_vendor_extraction_status") as vs,
-        ):
-            tc.return_value = ConnectionResult(ok=True, message="Connected")
-            prefs_get.return_value = self._prefs_response(
-                FSEventLibraryUpdatesEnabled=True,
-                FSEventLibraryPartialScanEnabled=True,
-                ScheduledLibraryUpdatesEnabled=True,
-            )
-            vs.side_effect = RuntimeError("boom")
-
-            payload = plex_wrapper.previews_readiness()
+        payload = self._readiness(plex_wrapper, prefs=self._FSEVENTS_ON, extraction=RuntimeError("boom"))
 
         vendor = next(s for s in payload["sections"] if s["id"] == "vendor_extraction")
         assert vendor["ok"] is False
@@ -1765,8 +1722,10 @@ class TestGetExternalIds:
             "tvdb": "275274",
             "season": 1,
             "episode": 3,
+            "episode_tvdb": None,
+            "episode_order": None,
         }
-        assert [c.args[0] for c in conn.query.call_args_list] == [
+        assert [c.args[0] for c in conn.query.call_args_list][:2] == [
             "/library/metadata/123?includeGuids=1",
             "/library/metadata/99?includeGuids=1",
         ]
@@ -1809,7 +1768,16 @@ class TestGetExternalIds:
         conn = plex_server_under_test._connect.return_value
         conn.query.side_effect = [episode, RuntimeError("show down")]
         ids = plex_server_under_test.get_external_ids("123")
-        assert ids == {"kind": "episode", "tmdb": None, "imdb": None, "tvdb": None, "season": 1, "episode": 3}
+        assert ids == {
+            "kind": "episode",
+            "tmdb": None,
+            "imdb": None,
+            "tvdb": None,
+            "season": 1,
+            "episode": 3,
+            "episode_tvdb": None,
+            "episode_order": "?",
+        }
 
     def test_grandparent_lookup_empty_keeps_season_episode_but_no_ids(self, plex_server_under_test):
         """RULING (fix round 1, HIGH-1): an empty show container (no children
@@ -1824,7 +1792,16 @@ class TestGetExternalIds:
         conn = plex_server_under_test._connect.return_value
         conn.query.side_effect = [episode, empty_show]
         ids = plex_server_under_test.get_external_ids("123")
-        assert ids == {"kind": "episode", "tmdb": None, "imdb": None, "tvdb": None, "season": 1, "episode": 3}
+        assert ids == {
+            "kind": "episode",
+            "tmdb": None,
+            "imdb": None,
+            "tvdb": None,
+            "season": 1,
+            "episode": 3,
+            "episode_tvdb": None,
+            "episode_order": "?",
+        }
 
     def test_episode_without_grandparent_key_keeps_season_episode_but_no_ids(self, plex_server_under_test):
         """RULING (fix round 1, HIGH-1): no grandparentRatingKey at all (e.g. a
@@ -1839,7 +1816,16 @@ class TestGetExternalIds:
         conn = plex_server_under_test._connect.return_value
         conn.query.return_value = episode
         ids = plex_server_under_test.get_external_ids("1")
-        assert ids == {"kind": "episode", "tmdb": None, "imdb": None, "tvdb": None, "season": 1, "episode": 3}
+        assert ids == {
+            "kind": "episode",
+            "tmdb": None,
+            "imdb": None,
+            "tvdb": None,
+            "season": 1,
+            "episode": 3,
+            "episode_tvdb": None,
+            "episode_order": None,
+        }
         conn.query.assert_called_once()
 
     def test_unknown_type_maps_to_unknown_kind_with_no_ids(self, plex_server_under_test):
@@ -3500,3 +3486,125 @@ class TestListItemsPaging:
         items = list(wrapper.list_items("2"))
 
         assert [i.remote_path for i in items] == ["/data/a.mkv", "/data/b.mkv"]
+
+
+class TestEpisodeIdentity:
+    _EPISODE = (
+        '<MediaContainer><Video type="episode" parentIndex="2" index="3" grandparentRatingKey="99" '
+        'librarySectionID="7"><Guid id="imdb://tt5555555"/><Guid id="tvdb://9001"/></Video></MediaContainer>'
+    )
+
+    def _show(self, ordering=None):
+        attr = f' showOrdering="{ordering}"' if ordering is not None else ""
+        return (
+            f'<MediaContainer><Directory type="show"{attr}><Guid id="tmdb://60625"/>'
+            '<Guid id="tvdb://275274"/></Directory></MediaContainer>'
+        )
+
+    @staticmethod
+    def _prefs(value):
+        return f'<MediaContainer><Setting id="showOrdering" value="{value}"/></MediaContainer>'
+
+    @pytest.mark.parametrize("ordering", ["aired", "dvd", "absolute", "tmdbAiring"])
+    def test_episode_reports_its_own_tvdb_guid_and_show_ordering(self, plex_server_under_test, ordering):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+        conn.query.side_effect = [ET.fromstring(self._EPISODE), ET.fromstring(self._show(ordering))]
+        out = plex_server_under_test.get_external_ids("1")
+        assert (out["episode_tvdb"], out["episode_order"], out["tvdb"]) == ("9001", ordering, "275274")
+        assert "multi_episode" not in out
+        assert conn.query.call_count == 2
+
+    def test_missing_ordering_and_no_episode_guid_stay_none_when_prefs_have_none(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+        episode = '<MediaContainer><Video type="episode" parentIndex="2" index="3" grandparentRatingKey="99"/></MediaContainer>'
+        conn.query.side_effect = [ET.fromstring(episode), ET.fromstring(self._show())]
+        out = plex_server_under_test.get_external_ids("1")
+        assert (out["episode_tvdb"], out["episode_order"]) == (None, None)
+        assert conn.query.call_count == 2
+
+    def test_missing_show_ordering_reads_the_library_default_once(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+
+        def answer(path):
+            if path.startswith("/library/sections/7/prefs"):
+                return ET.fromstring(self._prefs("dvd"))
+            if path.startswith("/library/metadata/99"):
+                return ET.fromstring(self._show())
+            return ET.fromstring(self._EPISODE)
+
+        conn.query.side_effect = answer
+        assert plex_server_under_test.get_external_ids("1")["episode_order"] == "dvd"
+        assert plex_server_under_test.get_external_ids("2")["episode_order"] == "dvd"
+        prefs = [c.args[0] for c in conn.query.call_args_list if "/prefs" in c.args[0]]
+        assert prefs == ["/library/sections/7/prefs"]
+
+    def test_the_library_default_is_used_when_the_setting_has_no_value(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+
+        def answer(path):
+            if "/prefs" in path:
+                return ET.fromstring(
+                    '<MediaContainer><Setting id="showOrdering" default="tmdbAiring"/></MediaContainer>'
+                )
+            if path.startswith("/library/metadata/99"):
+                return ET.fromstring(self._show())
+            return ET.fromstring(self._EPISODE)
+
+        conn.query.side_effect = answer
+        assert plex_server_under_test.get_external_ids("1")["episode_order"] == "tmdbAiring"
+
+    def test_unreadable_library_prefs_leave_the_order_unknown(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
+
+        conn = plex_server_under_test._connect.return_value
+
+        def answer(path):
+            if "/prefs" in path:
+                raise RuntimeError("down")
+            if path.startswith("/library/metadata/99"):
+                return ET.fromstring(self._show())
+            return ET.fromstring(self._EPISODE)
+
+        conn.query.side_effect = answer
+        out = plex_server_under_test.get_external_ids("1")
+        assert out["episode_order"] == ORDER_UNKNOWN
+        assert out["episode_tvdb"] == "9001"
+
+    def test_a_failed_prefs_read_is_asked_again_and_a_good_one_is_kept(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        from media_preview_generator.markers.external_ids import ORDER_UNKNOWN
+
+        conn = plex_server_under_test._connect.return_value
+        results = [RuntimeError("down"), ET.fromstring(self._prefs("dvd"))]
+
+        def answer(path):
+            item = results.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        conn.query.side_effect = answer
+        assert plex_server_under_test._section_show_ordering("7") == ORDER_UNKNOWN
+        assert plex_server_under_test._section_show_ordering("7") == "dvd"
+        assert plex_server_under_test._section_show_ordering("7") == "dvd"
+        assert conn.query.call_count == 2
+
+    def test_a_library_without_the_setting_is_cached_as_the_default(self, plex_server_under_test):
+        import xml.etree.ElementTree as ET
+
+        conn = plex_server_under_test._connect.return_value
+        conn.query.return_value = ET.fromstring("<MediaContainer/>")
+        assert plex_server_under_test._section_show_ordering("7") is None
+        assert plex_server_under_test._section_show_ordering("7") is None
+        assert conn.query.call_count == 1

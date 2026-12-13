@@ -65,13 +65,22 @@ def every_file_logged(monkeypatch):
 
 
 @pytest.fixture
-def app(tmp_path, monkeypatch):
-    """Same app fixture as tests/test_routes.py (setup complete, fixed API token)."""
+def app(request):
+    """Same app fixture as tests/test_routes.py (setup complete, fixed API token).
+
+    A module that sets ``SHARED_FLASK_APP = "signed_in"`` gets the app built once for the module instead
+    (``tests/module_app.py``).
+    """
+    if getattr(request.module, "SHARED_FLASK_APP", False):
+        yield request.getfixturevalue("shared_flask_app")
+        return
     import json
 
     from media_preview_generator.web import settings_manager as sm_mod
     from media_preview_generator.web.app import create_app
 
+    tmp_path = request.getfixturevalue("tmp_path")
+    monkeypatch = request.getfixturevalue("monkeypatch")
     sm_mod.reset_settings_manager()
     (tmp_path / "settings.json").write_text(json.dumps({"setup_complete": True}))
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
@@ -222,10 +231,27 @@ def loguru_caplog(caplog):
         logger.remove(handler_id)
 
 
+def _forget_session_marker_db() -> None:
+    """Delete the worker-wide markers.db that tests without their own CONFIG_DIR share.
+
+    A limiter persists a source's daily usage there, so one test's used-up TheIntroDB budget would otherwise seed the
+    next test's limiter. Only the session folder made by tests/conftest.py is touched.
+    """
+    base = os.environ.get("CONFIG_DIR", "")
+    if not os.path.basename(base).startswith("mpg-test-config-"):
+        return
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            os.unlink(os.path.join(base, "markers.db" + suffix))
+        except FileNotFoundError:
+            pass
+
+
 @pytest.fixture(autouse=True)
 def _reset_marker_singletons():
     yield
     reset_marker_store()
+    _forget_session_marker_db()
     reset_limiters()
     clear_capability_cache()
 

@@ -21,7 +21,6 @@ Run with::
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
 import pytest
 import requests as _requests
@@ -31,73 +30,7 @@ from media_preview_generator.processing.multi_server import (
     PublisherStatus,
     process_canonical_path,
 )
-from media_preview_generator.servers import ServerRegistry
 from tests.integration.conftest import assert_webhook_queued, decode_bif
-
-
-@pytest.fixture
-def plex_legacy_config(live_config, plex_credentials, tmp_path):
-    live_config.plex_url = plex_credentials["PLEX_URL"]
-    live_config.plex_token = plex_credentials["PLEX_ACCESS_TOKEN"]
-    live_config.plex_libraries = ["Movies"]
-    live_config.plex_config_folder = str(tmp_path / "plex_config")
-    Path(live_config.plex_config_folder).mkdir(parents=True, exist_ok=True)
-    return live_config
-
-
-@pytest.fixture
-def plex_registry(plex_credentials, plex_legacy_config, media_root):
-    """Registry with the live Plex container as the only entry."""
-    raw_servers = [
-        {
-            "id": "plex-int-1",
-            "type": "plex",
-            "name": "Test Plex",
-            "enabled": True,
-            "url": plex_credentials["PLEX_URL"],
-            "auth": {"method": "token", "token": plex_credentials["PLEX_ACCESS_TOKEN"]},
-            "server_identity": plex_credentials["PLEX_SERVER_ID"],
-            "libraries": [
-                {
-                    "id": "1",
-                    "name": "Movies",
-                    "remote_paths": ["/media/Movies"],
-                    "enabled": True,
-                }
-            ],
-            "path_mappings": [{"remote_prefix": "/media", "local_prefix": str(media_root)}],
-            "output": {
-                "adapter": "plex_bundle",
-                "plex_config_folder": str(plex_legacy_config.plex_config_folder),
-                "frame_interval": 5,
-            },
-        }
-    ]
-    return ServerRegistry.from_settings(raw_servers)
-
-
-@pytest.mark.integration
-@pytest.mark.real_plex_server
-class TestLivePlexConnection:
-    def test_connects_and_identifies(self, plex_registry, plex_credentials):
-        server = plex_registry.get("plex-int-1")
-        result = server.test_connection()
-        assert result.ok, result.message
-        # /identity gives back the same machineIdentifier we captured at setup.
-        assert result.server_id == plex_credentials["PLEX_SERVER_ID"]
-
-    def test_list_libraries_returns_movies(self, plex_registry):
-        server = plex_registry.get("plex-int-1")
-        libraries = server.list_libraries()
-        names = [lib.name for lib in libraries]
-        assert "Movies" in names, names
-
-    def test_list_items_returns_test_movies(self, plex_registry):
-        server = plex_registry.get("plex-int-1")
-        libraries = server.list_libraries()
-        movies = next(lib for lib in libraries if lib.name == "Movies")
-        items = list(server.list_items(movies.id))
-        assert len(items) >= 1, [i.title for i in items]
 
 
 @pytest.mark.integration

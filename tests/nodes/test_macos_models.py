@@ -58,4 +58,4 @@ def test_the_installer_refuses_an_older_app():
     text = INSTALLER.read_text(encoding="utf-8")
     guard = r'version_at_least "\$version" "\$min_version" \\\n\s+\|\| fail "This installer supports app version \$min_version'
     assert re.search(guard, text)
-    assert 'readonly min_version="5.4.0"' in text
+    assert 'readonly min_version="5.5.1"' in text

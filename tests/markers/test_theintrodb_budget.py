@@ -59,7 +59,8 @@ class TestSeriesKey:
     @pytest.mark.parametrize(
         ("ids", "expected"),
         [
-            (MediaIds("episode", tmdb="1433", tvdb="275274", imdb="tt2861424", season=1, episode=1), "tmdb:1433"),
+            (MediaIds("episode", tmdb="1433", tvdb="275274", imdb="tt2861424", season=1, episode=1), "tvdb:275274"),
+            (MediaIds("episode", tmdb="1433", imdb="tt2861424", season=1, episode=1), "tmdb:1433"),
             (MediaIds("episode", tvdb="275274", imdb="tt2861424", season=1, episode=1), "tvdb:275274"),
             (MediaIds("episode", imdb="tt2861424", season=1, episode=1), "imdb:tt2861424"),
             (MediaIds("episode", imdb="tt123", season=1, episode=1), None),  # too short for TheIntroDB
@@ -67,7 +68,7 @@ class TestSeriesKey:
             (MediaIds("movie", tmdb="603", imdb="tt0133093"), None),
             (MediaIds("unknown", tvdb="275274"), None),
         ],
-        ids=["tmdb-first", "tvdb", "imdb", "short-imdb", "no-id", "movie", "unknown-kind"],
+        ids=["tvdb-first", "tmdb", "tvdb", "imdb", "short-imdb", "no-id", "movie", "unknown-kind"],
     )
     def test_the_key_is_the_id_the_lookup_is_sent_with(self, ids, expected):
         assert series_key(ids) == expected

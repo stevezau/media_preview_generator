@@ -21,6 +21,7 @@ from flask import Blueprint, g, jsonify, request
 from loguru import logger
 
 from ..processing.retry_queue import retry_policy
+from ..shutdown import is_shutting_down
 from .auth import api_token_required, tokens_match, validate_token
 from .jobs import Job, JobStatus, get_job_manager, incoming_job_priority
 from .settings_manager import get_settings_manager
@@ -1418,7 +1419,12 @@ def _kick_early_scan(path: str, server_id_filter: str | None, job_id: str) -> No
 
 
 def _execute_webhook_job(debounce_key: str, token: object | None = None) -> None:
-    """Claim the matching batch once; cancelled timer callbacks cannot claim its replacement."""
+    """Claim the matching batch once; cancelled timer callbacks cannot claim its replacement.
+
+    While the app is stopping nothing is dispatched: the job stays PENDING and the next start revives it.
+    """
+    if is_shutting_down():
+        return
     with _pending_lock:
         batch = _pending_batches.get(debounce_key)
         if batch is None or (token is not None and batch.get("timer_token") is not token):

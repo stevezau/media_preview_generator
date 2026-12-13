@@ -626,6 +626,127 @@ class TestBackToAutomatic:
 
 
 @pytest.mark.e2e
+class TestSharingLines:
+    """What sharing did or will do with each type, one line per type."""
+
+    def _open_with(
+        self, page: Page, app_url: str, sharing: object, *, edit: Callable[[dict], None] | None = None
+    ) -> None:
+        file, item = fx.checked_episode()
+        item = copy.deepcopy(item)
+        item["sharing"] = sharing
+        if edit:
+            edit(item)
+        fx.install(page, _api_with(file, item))
+        _open(page, app_url, fx.EPISODE)
+
+    def test_sharing_off_shows_no_lines(self, authed_page: Page, app_url: str) -> None:
+        self._open_with(authed_page, app_url, None)
+        expect(authed_page.locator("#inspSharing")).to_have_count(0)
+
+    def test_each_status_says_what_happened(self, authed_page: Page, app_url: str) -> None:
+        self._open_with(
+            authed_page,
+            app_url,
+            {
+                "intro": {"status": "sent", "at": "2026-12-01T10:30:00+00:00", "detail": ""},
+                "credits": {"status": "already_there", "at": "2026-12-01T10:30:00+00:00", "detail": ""},
+                "recap": {"status": "from_source", "at": None, "detail": "TheIntroDB"},
+                "preview": {"status": "refused", "at": None, "detail": "bad times"},
+            },
+        )
+        lines = authed_page.locator("#inspSharing .insp-share-line")
+        expect(lines).to_have_count(4)
+        expect(lines.nth(0)).to_contain_text("Sent to TheIntroDB ")
+        expect(lines.nth(1)).to_contain_text("Not sent: TheIntroDB already has a credits for this episode")
+        expect(lines.nth(2)).to_contain_text("Not sent: these times came from TheIntroDB")
+        expect(lines.nth(3)).to_contain_text("Not sent: TheIntroDB turned it down (bad times)")
+
+    @pytest.mark.parametrize(
+        ("share", "text"),
+        [
+            ({"status": "waiting", "at": "2099-01-01T00:00:00+00:00", "detail": ""}, "TheIntroDB: sends "),
+            (
+                {"status": "waiting", "at": "2020-01-01T00:00:00+00:00", "detail": ""},
+                "TheIntroDB: sends with the next Intro & Credits job.",
+            ),
+            (
+                {"status": "waiting", "at": "2020-01-01T00:00:00+00:00", "detail": "daily_limit", "resets_at": None},
+                "TheIntroDB: daily limit reached, sends after the limit resets",
+            ),
+            (
+                {
+                    "status": "waiting",
+                    "at": "2020-01-01T00:00:00+00:00",
+                    "detail": "daily_limit",
+                    "resets_at": "2026-12-11T14:32:00+00:00",
+                },
+                "TheIntroDB: daily limit reached, sends after ",
+            ),
+            (
+                {"status": "sent", "at": "2026-12-01T10:30:00+00:00", "detail": "changed"},
+                "Sent earlier times to TheIntroDB on ",
+            ),
+            (
+                {"status": "sent", "at": "2026-12-01T10:30:00+00:00", "detail": "changed"},
+                ". The new times aren't sent.",
+            ),
+            (
+                {"status": "already_there", "at": None, "detail": "no_segment"},
+                "Not sent: TheIntroDB has this episode marked as having no intro.",
+            ),
+            (
+                {"status": "not_sure", "at": None, "detail": ""},
+                "Not sent: no chapter in the file marks it. Set the times yourself to send them.",
+            ),
+            ({"status": "mine_only", "at": None, "detail": ""}, "Not sent: you chose to send only times you set."),
+            (
+                {"status": "episode_mismatch", "at": None, "detail": "different_episode"},
+                "Not sent: TheIntroDB matches these episode numbers to a different episode than your server.",
+            ),
+            (
+                {"status": "episode_mismatch", "at": None, "detail": "different_title"},
+                "Not sent: TheIntroDB answered for a different title",
+            ),
+            (
+                {"status": "refused", "at": None, "detail": "own_overlap"},
+                "Not sent: it overlaps times you sent to TheIntroDB before.",
+            ),
+            (
+                {"status": "refused", "at": None, "detail": "episode_not_found"},
+                "Not sent: TheIntroDB can't find this episode with your server's numbers.",
+            ),
+            (
+                {"status": "refused", "at": None, "detail": "media_not_found"},
+                "Not sent: TheIntroDB can't find this title.",
+            ),
+            (
+                {"status": "overlaps", "at": None, "detail": "credits"},
+                "Not sent: it overlaps the credits, and TheIntroDB takes no overlapping sections.",
+            ),
+            (
+                {"status": "out_of_range", "at": None, "detail": "intro"},
+                "Not sent: TheIntroDB takes an intro of 5 s to 5 min.",
+            ),
+            (
+                {"status": "out_of_range", "at": None, "detail": "start"},
+                "Not sent: TheIntroDB reads intro that start at 0:00 as none.",
+            ),
+            (
+                {"status": "several_spans", "at": None, "detail": ""},
+                "Not sent: this app sends one section of each type.",
+            ),
+            ({"status": "copied", "at": None, "detail": "SkipDB"}, "Not sent: these times came from SkipDB"),
+        ],
+    )
+    def test_the_intro_line_for_each_status(self, authed_page: Page, app_url: str, share: dict, text: str) -> None:
+        self._open_with(authed_page, app_url, {"intro": share})
+        line = authed_page.locator("#inspSharing .insp-share-line[data-type='intro']")
+        expect(line).to_contain_text(text)
+        expect(authed_page.locator("#inspSharing .insp-share-line")).to_have_count(1)
+
+
+@pytest.mark.e2e
 class TestHeaderActions:
     """Item 14: Regenerate and Re-detect failing, and both held back while one is on its way."""
 

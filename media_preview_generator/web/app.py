@@ -339,6 +339,8 @@ def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
             return
 
         now = datetime.now(UTC)
+        # Time the app was stopped doesn't age a chain.
+        age_now = job_manager.age_reference_now()
         max_chain_age = _MAX_CHAIN_AGE_FOR_RESUME
         revived = 0
         orphaned = 0
@@ -372,7 +374,7 @@ def _resume_interrupted_retry_chains_on_startup(config_dir: str) -> None:
                         started = started.replace(tzinfo=UTC)
                 except (ValueError, AttributeError):
                     started = now
-                if now - started > max_chain_age and not durable_wait:
+                if age_now - started > max_chain_age and not durable_wait:
                     chain.status = JobStatus.FAILED
                     chain.error = (
                         "Chain resume: skipped: chain has been pending for >24h. "
@@ -858,7 +860,8 @@ def create_app(config_dir: str | None = None) -> Flask:
     logging.getLogger("engineio.server").addFilter(lambda record: not record.getMessage().startswith("Invalid session"))
 
     # Initialize job manager with SocketIO
-    get_job_manager(config_dir=config_dir, socketio=socketio)
+    job_manager = get_job_manager(config_dir=config_dir, socketio=socketio)
+    on_shutdown(job_manager.write_liveness, name="job manager liveness")
 
     # Initialize schedule manager
     schedule_manager = get_schedule_manager(config_dir=config_dir)

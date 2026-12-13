@@ -32,8 +32,9 @@ from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 from loguru import logger
 
+from ...media_length import is_cut_short
 from ...nodes.protocol import relayed_text
-from ..decide import FileLimits, unusable_server_marker
+from ..decide import FileLimits, fit_markers_to_end, unusable_server_marker
 from ..fs import filesystem_type, is_local_filesystem, is_network_filesystem
 from ..models import Candidate, Marker, MarkerType, Source
 from .base import (
@@ -180,6 +181,9 @@ _SHM_DMS_BYTE = 128
 # first does; named in the "update the node" message.
 REMOVE_OWN_CAPABILITY = "remove_own_markers"
 REMOVE_OWN_AGENT_VERSION = "1.2.3"
+# The node build that first reads Plex's own part length (``Part.duration_ms``, ``size``) and sends it, so a publish
+# clamps markers to the part of a cut-short file. An older node sends none, so no clamp happens there.
+PART_LENGTH_AGENT_VERSION = "1.3.1"
 _TYPE_TEXT = {MarkerType.INTRO: "intro", MarkerType.CREDITS: "credits"}
 _PART_KEY = {MarkerType.INTRO: "pv:intros", MarkerType.CREDITS: "pv:credits"}
 _WRITTEN_TABLES = ("taggings", "media_parts")
@@ -197,8 +201,8 @@ _REQUIRED_COLUMNS = {
         "created_at",
         "extra_data",
     },
-    "media_parts": {"id", "media_item_id", "file", "extra_data", "deleted_at", "updated_at"},
-    "media_items": {"id", "metadata_item_id", "deleted_at", "proxy_type"},
+    "media_parts": {"id", "media_item_id", "file", "extra_data", "deleted_at", "updated_at", "size"},
+    "media_items": {"id", "metadata_item_id", "deleted_at", "proxy_type", "duration"},
     "metadata_items": {"id", "library_section_id", "metadata_type", "deleted_at"},
 }
 # SQLite primary result codes (sqlite3.h): BUSY, LOCKED, PROTOCOL (a transient WAL race) / PERM, IOERR,
@@ -1073,6 +1077,33 @@ class Part(NamedTuple):
     proxy_type: int | None
     # When the part last changed, in seconds since the epoch: the file's mtime (Plex leaves ``created_at`` empty).
     updated_at: int | None = None
+    # How long Plex measured the part's file to be, in ms (``media_items.duration``); None or 0 when it has no length.
+    duration_ms: int | None = None
+    # The size of the file Plex measured, in bytes (``media_parts.size``); None or 0 when unknown.
+    size: int | None = None
+
+
+def _fit_to_server_length(
+    wanted: list[Marker],
+    parts: list[Part],
+    calling_part_ids: set[int],
+    file_duration_ms: int | None,
+    file_size: int | None,
+) -> list[Marker]:
+    """The markers Plex can show for an item whose file it measured much shorter than the length the file states (a
+    cut-short download): credits and preview markers past Plex's end are left out, and those running past it end there.
+    Plex's end is the longest length among the parts being published, and only where that part's size is the file's
+    size now (Plex's length of a file since replaced is stale). Nothing changes when Plex has no length, can't say
+    which file it measured, or agrees.
+    """
+    if not file_size:
+        return wanted
+    server_ms = max((p.duration_ms or 0 for p in parts if p.id in calling_part_ids and p.size == file_size), default=0)
+    if not server_ms or not is_cut_short(server_ms / 1000.0, (file_duration_ms or 0) / 1000.0):
+        return wanted
+    ends_at_server = {MarkerType.CREDITS, MarkerType.PREVIEW}
+    fitted = fit_markers_to_end([m for m in wanted if m.type in ends_at_server], server_ms)
+    return [m for m in wanted if m.type not in ends_at_server] + fitted
 
 
 def _same_extra_data(a: str | None, b: str | None) -> bool:
@@ -1098,11 +1129,13 @@ def _version_files(parts: list[Part]) -> tuple[str, ...]:
 
 
 def _same_files(a: list[Part], b: list[Part]) -> bool:
-    """The same parts, files and versions (extra_data and the time a part changed aside: an app older than this
-    code sends no time)."""
-    return [p._replace(extra_data=None, updated_at=None) for p in a] == [
-        p._replace(extra_data=None, updated_at=None) for p in b
-    ]
+    """The same parts, files and versions (extra_data, the time a part changed, and the length and size Plex measured
+    aside: an app older than this code sends none of them)."""
+
+    def blanked(parts: list[Part]) -> list[Part]:
+        return [p._replace(extra_data=None, updated_at=None, duration_ms=None, size=None) for p in parts]
+
+    return blanked(a) == blanked(b)
 
 
 class _TaggingRow(NamedTuple):
@@ -1614,7 +1647,8 @@ class LocalPlexDb(PlexDatabase):
     @staticmethod
     def _item_parts(conn: sqlite3.Connection, rating_key: int) -> list[Part]:
         rows = conn.execute(
-            "SELECT mp.id, mp.media_item_id, mp.file, mp.extra_data, mi.proxy_type, mp.updated_at FROM media_parts mp "
+            "SELECT mp.id, mp.media_item_id, mp.file, mp.extra_data, mi.proxy_type, mp.updated_at, mi.duration, mp.size "
+            "FROM media_parts mp "
             "JOIN media_items mi ON mi.id = mp.media_item_id "
             "WHERE mi.metadata_item_id=? AND mp.deleted_at IS NULL AND mi.deleted_at IS NULL ORDER BY mp.id",
             (rating_key,),
@@ -2152,6 +2186,7 @@ class LocalPlexDb(PlexDatabase):
         *,
         limits: FileLimits | None = None,
     ) -> _Plan:
+        wanted = _fit_to_server_length(wanted, parts, calling_part_ids, duration_ms, limits.size if limits else None)
         rows = self._item_rows(conn, rating_key, tag_id)
         # A marker the user adjusted or locked wins over "Keep Plex's", so a locked
         # type is written even where the setting would have left Plex's own rows in place.

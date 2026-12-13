@@ -48,6 +48,7 @@ from ..utils import (
     working_folder_hint,
 )
 from .filter_chain import (
+    DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
@@ -159,6 +160,7 @@ def create_ffmpeg_runner(
     active_timeout_s: float | None = None,
     last_command: list[str] | None = None,
     turn: str | None = None,
+    keyframes_low_delay: bool = False,
 ) -> Callable[..., tuple[int, float, str, list[str]]]:
     """Factory: return a configured ffmpeg-runner closure for one media item.
 
@@ -176,6 +178,12 @@ def create_ffmpeg_runner(
     ``turn`` is the filters that show the stream as FFmpeg shows it (:func:`generator.display_turn`). FFmpeg turns
     and mirrors frames in memory by itself but not frames that stay on the GPU, so the GPU scale paths turn them after
     download.
+
+    ``keyframes_low_delay`` adds ``-flags:v +low_delay`` to keyframe-only runs. The MPEG-4 Part 2 decoder holds each
+    picture back one frame in case a B-frame comes first; with ``-skip_frame nokey`` the next frame it sees is the
+    next keyframe, and in an AVI without PTS the held picture takes that keyframe's timestamp, so every thumbnail is
+    one keyframe late. Keyframe-only decode has no B-frames to reorder, so releasing each picture at once is safe; a
+    full decode with this flag would output B-frames out of order.
     """
     # Import at factory-call time to avoid a circular dependency at module
     # load (orchestrator imports create_ffmpeg_runner from here). Runs
@@ -255,7 +263,7 @@ def create_ffmpeg_runner(
         means the zscale tonemap chain processes 320x240 frames rather
         than source-resolution frames.
 
-        DV Profile 5 libplacebo / OpenCL / CUDA chains are pre-assembled
+        DV Profile 5 libplacebo / OpenCL / CUDA / VideoToolbox chains are pre-assembled
         and returned as-is — they already contain fps, their
         hwupload/hwmap/hwdownload and (for the paths that keep frames on
         the GPU) the turn, and are not touched by the GPU-scale
@@ -271,6 +279,7 @@ def create_ffmpeg_runner(
             DV5_PATH_VAAPI_VULKAN,
             DV5_PATH_INTEL_OPENCL,
             DV5_PATH_NVIDIA_CUDA,
+            DV5_PATH_APPLE_VIDEOTOOLBOX,
         }:
             assert libplacebo_vf is not None
             return libplacebo_vf
@@ -352,9 +361,8 @@ def create_ffmpeg_runner(
         # Radeon) we now use zero-copy VAAPI→Vulkan DMA-BUF interop.
         # NVIDIA keeps CUDA decode on both its DV5 paths: libplacebo
         # downloads the frames and uploads them to Vulkan, tonemap_cuda
-        # keeps them as CUDA surfaces.  Apple VideoToolbox decodes to
-        # system memory too, so hwupload works there the same way and
-        # the Dolby Vision RPU stays on the frames.
+        # keeps them as CUDA surfaces.  Apple keeps VideoToolbox frames on
+        # the GPU for tonemap_videotoolbox.
         effective_gpu_device_path = (
             gpu_device_path_override if gpu_device_path_override is not None else gpu_device_path
         )
@@ -380,6 +388,11 @@ def create_ffmpeg_runner(
         # retry that overrides the kind (DV-safe "sdr", or libplacebo after tonemap_cuda failed) builds its own args.
         effective_kind = path_kind_override or path_kind
         use_nvidia_cuda_dv5 = init_vulkan and effective_gpu == "NVIDIA" and effective_kind == DV5_PATH_NVIDIA_CUDA
+        # Apple's tonemap_videotoolbox run, the same way: VideoToolbox frames stay on the GPU for the filter.
+        use_apple_videotoolbox_dv5 = (
+            init_vulkan and effective_gpu == "APPLE" and effective_kind == DV5_PATH_APPLE_VIDEOTOOLBOX
+        )
+        dv5_without_vulkan = use_nvidia_cuda_dv5 or use_apple_videotoolbox_dv5
 
         # Device init for the DV5 tone-mapping context.  Intel and non-Intel
         # VAAPI GPUs take different paths because Intel's VAAPI→Vulkan DMA-BUF
@@ -391,7 +404,7 @@ def create_ffmpeg_runner(
         # vulkan=vk@dr), which is Jellyfin's proven pattern for discrete AMD.
         # NVIDIA's libplacebo path and software fallback use plain
         # vulkan=vk; NVIDIA's tonemap_cuda path needs no device here.
-        if init_vulkan and not use_nvidia_cuda_dv5:
+        if init_vulkan and not dv5_without_vulkan:
             if use_intel_opencl_dv5:
                 args += [
                     "-init_hw_device",
@@ -431,7 +444,10 @@ def create_ffmpeg_runner(
                     video_file,
                     effective_gpu,
                 )
-        elif use_gpu and effective_gpu in ("NVIDIA", "APPLE"):
+        elif use_apple_videotoolbox_dv5:
+            args += ["-hwaccel", "videotoolbox", "-hwaccel_output_format", "videotoolbox_vld"]
+            hw_decode_active = True
+        elif use_gpu and effective_gpu == "NVIDIA":
             decode = hwaccel_decode_args(effective_gpu, effective_gpu_device_path, keep_on_gpu=keep_on_gpu)
             args += list(decode.args)
             hw_decode_active = decode.active
@@ -464,8 +480,7 @@ def create_ffmpeg_runner(
         # hardware accelerator: the CPU thread is just an orchestrator, and
         # the cap prevents thread oversubscription across parallel GPU
         # workers.  A DV Profile 5 decoder that may run in software (the
-        # software retry, Quick Sync, or Apple's first run, where
-        # VideoToolbox can drop to software inside the run without failing)
+        # software retry or Quick Sync)
         # must not inherit the global "-threads N" / "-filter_threads N"
         # above: FFmpeg applies "-threads N" to every codec pool including
         # the video decoder, so a 4K 10-bit HEVC decode would run on only N
@@ -474,7 +489,7 @@ def create_ffmpeg_runner(
         # threads bounded.  Fixes issue #212 (DV P5 pinned to one core at
         # ~0.8x).  Pure CPU workers have no such override and keep the
         # default.
-        if hw_decode_active and not (init_vulkan and effective_gpu == "APPLE"):
+        if hw_decode_active:
             args += ["-threads:v", "1"]
         elif init_vulkan and use_gpu:
             args += ["-threads:v", "0"]
@@ -484,6 +499,8 @@ def create_ffmpeg_runner(
         # inter-frame dependencies that break with keyframe-only decode.
         if use_skip and not init_vulkan:
             args += ["-skip_frame:v", "nokey"]
+            if keyframes_low_delay:
+                args += ["-flags:v", "+low_delay"]
 
         # Assemble the vf chain now that effective_gpu / hw_decode_active
         # are known.  Explicit vf_override (software libplacebo retry)
@@ -536,7 +553,7 @@ def create_ffmpeg_runner(
         # other path the override dict is empty and we pass env=None so
         # the child process inherits the parent environment unchanged.
         ffmpeg_env: dict | None = None
-        if init_vulkan and not use_nvidia_cuda_dv5:
+        if init_vulkan and not dv5_without_vulkan:
             from ..gpu.vulkan_probe import get_vulkan_env_overrides
 
             vulkan_overrides = get_vulkan_env_overrides()

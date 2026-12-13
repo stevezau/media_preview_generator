@@ -50,8 +50,10 @@ from typing import Any, Protocol
 
 from loguru import logger
 
+from .. import utils
 from ..config import Config
 from ..display_rotation import display_matrix, rotation_filter
+from ..media_length import is_cut_short
 from ..shutdown import is_shutting_down
 from ..utils import (
     JOB_CONTINUES,
@@ -68,6 +70,7 @@ from .ffmpeg_runner import (
     STALL_WATCHDOG_LINE,
 )
 from .filter_chain import (
+    DV5_PATH_APPLE_VIDEOTOOLBOX,
     DV5_PATH_INTEL_OPENCL,
     DV5_PATH_LIBPLACEBO,
     DV5_PATH_NVIDIA_CUDA,
@@ -131,6 +134,20 @@ KEYFRAME_PROBE_WINDOWS = 12
 KEYFRAME_PROBE_WINDOW_FACTOR = 3.0
 KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 
+# Containers whose seek lands on the keyframe at or before each window start,
+# and whose -read_intervals output includes that keyframe.  In those, every
+# window opens on a keyframe, so a window just over one gap_limit long already
+# holds a second keyframe for a compliant file and 1.5x keeps the two-keyframes-per-window
+# guarantee described above with half the read.  The names are MediaInfo's General ``Format``.
+# Others keep the 3x window: MPEG-TS seeks to a timestamp, not a keyframe
+# (checked against real files), and the rest are untested.  WebM shares the
+# Matroska demuxer and QuickTime files report as MPEG-4.
+KEYFRAME_PROBE_ANCHORED_FORMATS = frozenset({"Matroska", "WebM", "MPEG-4", "AVI"})
+KEYFRAME_PROBE_ANCHORED_WINDOW_FACTOR = 1.5
+# Halved windows sample less of the file, so a sparse stretch is a little more
+# likely to slip through; that costs one keyframe pass, because the duplicate
+# check then reruns the file with a full decode.
+
 # Sampling requires the *jumps between* windows to be clearly longer than a
 # window, so _max_gap_within_windows can tell a boundary from a keyframe gap.
 # Windows sit ``duration / (WINDOWS + 1)`` apart, so demanding a runtime of
@@ -141,6 +158,14 @@ KEYFRAME_PROBE_WINDOW_MIN_S = 15.0
 # the default 10 s interval reported a 30 s gap and slow-decoded — precisely
 # the #283 symptom this change exists to remove).
 KEYFRAME_PROBE_MIN_SPACING_FACTOR = 2.5
+
+# An anchored window starts on the keyframe before its nominal start, up to one
+# gap_limit early, so the jump to the previous window's last keyframe shrinks by
+# that much.  The split needs ``spacing > 2 * window + gap_limit``, which with
+# the 1.5x window (gap_limit = window / 1.5) is 2.67 windows, so 3 keeps a
+# margin (_keyframe_probe_min_spacing adds a rounded term for ffprobe's whole-second
+# starts and lengths, which matters below about a 1.3 s interval).
+KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR = 3.0
 
 
 class ProcessingResult(Enum):
@@ -574,6 +599,15 @@ except Exception:
     )
 
 
+def _refuse_profile_5_on_a_mac(
+    video_file: str, reason: str, worker_type: str
+) -> tuple[bool, int, bool, float, str, str]:
+    """Log and record why a Mac worker can't make a Profile 5 file's previews, and return the failed result."""
+    logger.error("Couldn't make previews for {}: {}. The file is skipped. " + JOB_CONTINUES, video_file, reason)
+    record_failure(video_file, 0, reason, worker_type=worker_type)
+    return False, 0, False, 0.0, "", reason
+
+
 class CodecNotSupportedError(Exception):
     """A GPU run couldn't produce the preview; the file goes to another GPU, or the same worker reruns it on the CPU.
 
@@ -985,6 +1019,9 @@ def _gpu_hand_off(
     Returns:
         ``(kind, reason)`` for the hand-off (``FALLBACK_*``), or None when the CPU wouldn't do better.
     """
+    if is_shutting_down():
+        # A stop kills FFmpeg (SIGTERM, exit 143): the app ending, not the GPU failing. The file is dropped unrecorded.
+        return None
     if rc != 0 and STALL_WATCHDOG_LINE in stderr_lines:
         return FALLBACK_STALL, f"FFmpeg stopped making progress for {FFMPEG_STALL_TIMEOUT_SEC} s"
     if rc != 0 and GPU_CANT_DECODE_LINE in stderr_lines:
@@ -1635,6 +1672,7 @@ def _warn_if_frame_count_disagrees_with_duration(
     image_count: int,
     media_info,
     config: Config,
+    cut_short_callback: Callable[[float], None] | None = None,
 ) -> None:
     """Warn when the thumbnails don't span the movie's actual runtime.
 
@@ -1650,12 +1688,12 @@ def _warn_if_frame_count_disagrees_with_duration(
     nothing in the logs to show for it.
 
     Too few thumbnails from a file whose video stops where the thumbnails do,
-    well before its stated runtime, is the file's fault, not ours: the file
+    30 s or more before its stated runtime (``is_cut_short``), is the file's fault, not ours: the file
     was cut short, and the warning says so and suggests re-downloading it.
     Every other mismatch is unexplained and asks to be reported.
 
-    Logs only; a slightly-off count is never worth failing an otherwise good
-    preview over.
+    Logs only (and tells ``cut_short_callback`` where the video ends, for a cut-short file); a slightly-off count
+    is never worth failing an otherwise good preview over.
     """
     duration_s = _video_duration_seconds(media_info)
     if duration_s is None:
@@ -1669,7 +1707,7 @@ def _warn_if_frame_count_disagrees_with_duration(
         span_s = image_count * interval
         slack_s = 2 * interval
         video_end_s = _probe_video_end_seconds(video_file, duration_s) if image_count < expected else None
-        if video_end_s is not None and video_end_s < duration_s - slack_s and span_s >= video_end_s - slack_s:
+        if video_end_s is not None and is_cut_short(video_end_s, duration_s) and span_s >= video_end_s - slack_s:
             logger.warning(
                 "'{}' looks cut short: it says it runs {:.0f} min, but its video stops at {:.0f} min, so its "
                 "preview thumbnails stop there too. The download or copy was probably interrupted. "
@@ -1678,6 +1716,8 @@ def _warn_if_frame_count_disagrees_with_duration(
                 duration_s / 60,
                 video_end_s / 60,
             )
+            if cut_short_callback is not None:
+                cut_short_callback(video_end_s)
             return
         logger.warning(
             "Preview thumbnails for '{}' span {:.0f} min but the video runs {:.0f} min "
@@ -1692,17 +1732,59 @@ def _warn_if_frame_count_disagrees_with_duration(
         )
 
 
-def _keyframe_probe_window_length(gap_limit: float) -> float:
+def _keyframe_probe_window_length(gap_limit: float, anchored: bool = False) -> float:
     """Window length, in seconds, for one sample of the keyframe probe.
 
     Sized so a file whose keyframes honour ``gap_limit`` always lands at
     least two keyframes inside a window — that's what lets the parser read
     "this window held one keyframe" as "the gap here is larger than the
-    window", rather than as a measurement artefact.  The result is therefore
-    always ``>= 2 * gap_limit``, which also keeps the sparse verdict
-    reachable (the probe can never report a gap larger than one window).
+    window", rather than as a measurement artefact.  It is always longer than
+    ``gap_limit``, which also keeps the sparse verdict reachable (the probe
+    can never report a gap larger than one window).
+
+    Args:
+        gap_limit: Largest keyframe gap the caller would still accept.
+        anchored: The container's windows open on a keyframe (see
+            :data:`KEYFRAME_PROBE_ANCHORED_FORMATS`), so one gap_limit plus a
+            margin is enough.  Otherwise the window must fit two full gaps.
+
+    Returns:
+        The window length in seconds.
     """
+    if anchored:
+        return gap_limit * KEYFRAME_PROBE_ANCHORED_WINDOW_FACTOR
     return max(KEYFRAME_PROBE_WINDOW_MIN_S, gap_limit * KEYFRAME_PROBE_WINDOW_FACTOR)
+
+
+def _container_format(media_info) -> str | None:
+    """MediaInfo's General ``Format`` for the file (``Matroska``, ``MPEG-4``,
+    ``MPEG-TS``...), or ``None`` when MediaInfo didn't report one."""
+    tracks = getattr(media_info, "general_tracks", None) or []
+    fmt = getattr(tracks[0], "format", None) if tracks else None
+    return fmt if isinstance(fmt, str) else None
+
+
+def _keyframe_probe_min_spacing(window_len: float, gap_limit: float, anchored: bool) -> float:
+    """Shortest distance between window starts that keeps adjacent windows
+    apart, in seconds.
+
+    Args:
+        window_len: The window length from :func:`_keyframe_probe_window_length`.
+        gap_limit: Largest keyframe gap the caller would still accept.
+        anchored: Whether the container's windows open on a keyframe.
+
+    Returns:
+        The minimum spacing; a file whose windows would sit closer is scanned
+        in full instead.
+    """
+    if not anchored:
+        return window_len * KEYFRAME_PROBE_MIN_SPACING_FACTOR
+    # The 3x term is the algebra above.  -read_intervals rounds each start and
+    # each length to whole seconds, which at intervals under about 1.3 s eats
+    # more than that margin, so the rounded term covers both roundings and the
+    # one-gap_limit rewind.
+    rounded = round(window_len) + window_len + gap_limit + 1.0
+    return max(window_len * KEYFRAME_PROBE_ANCHORED_MIN_SPACING_FACTOR, rounded)
 
 
 def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: int) -> list[float]:
@@ -1716,27 +1798,36 @@ def _keyframe_probe_window_starts(duration_s: float, window_len: float, count: i
     return [duration_s * i / (count + 1) for i in range(1, count + 1)]
 
 
-def _parse_keyframe_times(stdout: str) -> list[float]:
-    """Extract keyframe presentation timestamps from ``ffprobe`` csv output.
+def _parse_keyframe_times(stdout: str, dts_fallback: bool) -> list[float]:
+    """Extract keyframe timestamps from ``ffprobe`` csv output.
 
-    Input rows are ``pts_time,flags`` (``-of csv=p=0``).  Rows whose flags
-    lack ``K`` are non-key packets; rows with an unparseable timestamp
-    (``N/A`` on a stream carrying only DTS) are skipped rather than fatal.
+    Input rows are ``pts_time,dts_time,flags`` (``-of csv=p=0``); FFprobe
+    prints the fields in that order whatever order they were requested in.
+    Fields are read by position because a row can carry more after the
+    flags: MPEG-TS rows end in a trailing comma (``10.041700,10.008333,K__,``).
+    With ``dts_fallback``, a keyframe whose ``pts_time`` is ``N/A`` uses its
+    ``dts_time``: AVI keyframes of MPEG-4 Part 2 (Xvid, DivX) carry only DTS,
+    and there DTS equals the display time. Any other codec reorders frames, so
+    its DTS runs ahead of the display time; such a keyframe is skipped, which
+    leaves the probe without a verdict. Rows whose flags lack ``K`` are
+    non-key packets; rows with no usable timestamp are skipped.
     """
     kf_times: list[float] = []
     for line in stdout.splitlines():
         parts = line.strip().split(",")
-        if len(parts) < 2:
+        if len(parts) < 3:
             continue
-        flags = parts[-1]
+        pts, dts, flags = parts[0], parts[1], parts[2]
         # FFprobe flags column contains "K" (or "K_", "K__") on keyframe
         # packets and "_" on non-key. Pure "K" substring check is fine.
         if "K" not in flags:
             continue
-        try:
-            kf_times.append(float(parts[0]))
-        except ValueError:
-            continue
+        for value in (pts, dts) if dts_fallback else (pts,):
+            try:
+                kf_times.append(float(value))
+                break
+            except ValueError:
+                continue
     return kf_times
 
 
@@ -1795,6 +1886,8 @@ def _probe_max_keyframe_gap(
     video_file: str,
     duration_s: float | None = None,
     gap_limit: float | None = None,
+    container: str | None = None,
+    dts_keyframes: bool = False,
 ) -> float | None:
     """Return the biggest gap, in seconds, between consecutive keyframes
     on the first video stream — without decoding anything.
@@ -1820,6 +1913,10 @@ def _probe_max_keyframe_gap(
         duration_s: Runtime in seconds, when known.
         gap_limit: Largest keyframe gap the caller would still accept, used
             to size the sample windows.
+        container: MediaInfo's General ``Format``.  A container in
+            :data:`KEYFRAME_PROBE_ANCHORED_FORMATS` gets the shorter window.
+        dts_keyframes: Read a keyframe's DTS when it has no PTS. Only for
+            MPEG-4 Part 2 in AVI, whose DTS is its display time.
 
     Returns:
         Max keyframe gap in seconds, or ``None`` when the probe could
@@ -1832,13 +1929,15 @@ def _probe_max_keyframe_gap(
     read_intervals: str | None = None
 
     if duration_s and gap_limit and duration_s > 0 and gap_limit > 0:
-        candidate = _keyframe_probe_window_length(gap_limit)
+        anchored = container in KEYFRAME_PROBE_ANCHORED_FORMATS
+        candidate = _keyframe_probe_window_length(gap_limit, anchored=anchored)
+        min_spacing = _keyframe_probe_min_spacing(candidate, gap_limit, anchored)
         # Sampling needs the runtime to be long enough that the windows sit
-        # well apart (see KEYFRAME_PROBE_MIN_SPACING_FACTOR) — otherwise
-        # adjacent windows merge and their boundary reads as a keyframe gap.
+        # well apart (see _keyframe_probe_min_spacing). Otherwise adjacent
+        # windows merge and their boundary reads as a keyframe gap.
         # Short files fall back to the full scan, which is cheap on exactly
         # those files and exact besides.
-        if duration_s > candidate * (KEYFRAME_PROBE_WINDOWS + 1) * KEYFRAME_PROBE_MIN_SPACING_FACTOR:
+        if duration_s > (KEYFRAME_PROBE_WINDOWS + 1) * min_spacing:
             window_len = candidate
             starts = _keyframe_probe_window_starts(duration_s, window_len, KEYFRAME_PROBE_WINDOWS)
             read_intervals = ",".join(f"{start:.0f}%+{window_len:.0f}" for start in starts)
@@ -1846,7 +1945,7 @@ def _probe_max_keyframe_gap(
     cmd = ["ffprobe", "-v", "error", "-select_streams", "v:0"]
     if read_intervals:
         cmd += ["-read_intervals", read_intervals]
-    cmd += ["-show_entries", "packet=pts_time,flags", "-of", "csv=p=0", video_file]
+    cmd += ["-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", video_file]
 
     try:
         proc = subprocess.run(
@@ -1874,7 +1973,7 @@ def _probe_max_keyframe_gap(
         )
         return None
 
-    kf_times = _parse_keyframe_times(proc.stdout)
+    kf_times = _parse_keyframe_times(proc.stdout, dts_fallback=dts_keyframes)
 
     if window_len is not None:
         # A file holding less video than its container declares (truncated
@@ -2106,6 +2205,43 @@ def is_greyscale_h264(media_info: MediaInfo) -> bool:
     return bool(tracks) and tracks[0].format == "AVC" and tracks[0].color_space == "Y"
 
 
+_MPEG4_PART2_CODEC_IDS = frozenset({"XVID", "DIVX", "DX50", "FMP4"})
+# MS-MPEG4 (DivX 3 and Microsoft's own v1 to v3) is not MPEG-4 Part 2, though MediaInfo can name it the same.
+_MS_MPEG4_CODEC_IDS = frozenset({"DIV1", "DIV2", "DIV3", "DIV4", "MPG4", "MP41", "MP42", "MP43", "COL0", "COL1"})
+
+
+def _is_avi_container(media_info: MediaInfo) -> bool:
+    """Whether MediaInfo reads the file's container as AVI.
+
+    MediaInfo names an OpenDML (large) AVI ``AVI`` too and lists OpenDML in its format profile, so it matches.
+    A variant this misses only leaves low_delay and the DTS fallback off, which is the behaviour without them.
+    """
+    return any(track.format == "AVI" for track in getattr(media_info, "general_tracks", ()))
+
+
+def is_mpeg4_part2(media_info: MediaInfo) -> bool:
+    """Whether the video is MPEG-4 Part 2 (Xvid, DivX), as MediaInfo reads it.
+
+    MediaInfo names the format ``MPEG-4 Visual`` on most such files but leaves the
+    FourCC (``xvid``) as the format on some, so the codec ID is checked too. MS-MPEG4
+    (DivX 3, ``DIV3`` and ``MP43``) is not MPEG-4 Part 2 and is excluded.
+
+    Args:
+        media_info: The file's ``MediaInfo.parse`` result.
+
+    Returns:
+        True when the first video track is MPEG-4 Part 2.
+    """
+    tracks = media_info.video_tracks
+    if not tracks:
+        return False
+    track = tracks[0]
+    codec_id = str(track.codec_id or "").upper()
+    if codec_id in _MS_MPEG4_CODEC_IDS:
+        return False
+    return track.format == "MPEG-4 Visual" or codec_id in _MPEG4_PART2_CODEC_IDS
+
+
 def generate_images(
     video_file: str,
     output_folder: str,
@@ -2117,6 +2253,7 @@ def generate_images(
     cancel_check=None,
     pause_check=None,
     slow_path_callback: Callable[[], None] | None = None,
+    cut_short_callback: Callable[[float], None] | None = None,
 ) -> tuple[bool, int, bool, float, str, str | None]:
     """Generate thumbnail images from ``video_file`` using FFmpeg.
 
@@ -2137,6 +2274,8 @@ def generate_images(
         slow_path_callback: Optional callable invoked when this file's snapshot frames are too far apart for the
             interval, so it is fully decoded (decided up front, or after the fast pass produced duplicate thumbnails).
             Not for a file whose layout couldn't be read: the interval isn't why that one is slow.
+        cut_short_callback: Optional callable invoked with the second where the video really ends when the file stops
+            well before the runtime it states (an interrupted download or copy).
 
     Returns:
         Tuple of ``(success, image_count, hw_used, seconds, speed, error_summary)``.
@@ -2161,7 +2300,8 @@ def generate_images(
             kind=FALLBACK_CODEC,
         )
     # Only frames kept as CUDA or VAAPI surfaces need turning by the app: FFmpeg turns frames in memory itself (the
-    # CPU's, VideoToolbox's and D3D11VA's), so no other worker pays for the probe.
+    # CPU's, VideoToolbox's and D3D11VA's), so no other worker pays for the probe. Apple's Dolby Vision Profile 5 run
+    # keeps VideoToolbox frames on the GPU and probes the turn itself, below.
     shown_turn = display_turn(video_file) if gpu in ("NVIDIA", "INTEL", "AMD") else None
     fps_value = round(1 / config.plex_bif_frame_interval, 6)
 
@@ -2179,6 +2319,8 @@ def generate_images(
     #                         NVIDIA when FFmpeg lacks tonemap_cuda)
     #   "cuda_dv5_nvidia"   — DV Profile 5 on NVIDIA: NVDEC + tonemap_cuda
     #                         apply_dovi, frames stay on the GPU, no Vulkan
+    #   "videotoolbox_dv5_apple" — DV Profile 5 on Apple: VideoToolbox +
+    #                         tonemap_videotoolbox, the same way
     #   "libplacebo_vaapi"  — DV Profile 5 on AMD: VAAPI→Vulkan DMA-BUF
     #   "opencl_dv5_intel"  — DV Profile 5 on Intel: VAAPI→OpenCL tonemap
     #                         (Intel VAAPI + Vulkan libplacebo has an upstream
@@ -2193,7 +2335,7 @@ def generate_images(
     # rewriting).
     libplacebo_vf: str | None = None
 
-    # True for every DV5 GPU tone-map chain (libplacebo, OpenCL or CUDA):
+    # True for every DV5 GPU tone-map chain (libplacebo, OpenCL, CUDA or VideoToolbox):
     # the runs pass it as ``init_vulkan``, which also turns off keyframe skip.
     use_libplacebo = False
     # True when DV5 on NVIDIA uses tonemap_cuda (FFmpeg has it with apply_dovi).
@@ -2207,8 +2349,6 @@ def generate_images(
     # pattern).  Intel's VAAPI→Vulkan libplacebo path is broken upstream on
     # Mesa ANV — see path_kind doc above.
     use_intel_opencl_dv5_path = False
-    # True when an Apple GPU decodes DV5 with VideoToolbox and tone maps with libplacebo.
-    use_apple_dv5_path = False
     # DV5 content + software/missing Vulkan: skip both libplacebo AND
     # the zscale fallback, because zscale on a DV5 stream produces a
     # green overlay (no HDR10 base layer to read).  The SDR path_kind
@@ -2259,15 +2399,35 @@ def generate_images(
             #    unless NVIDIA can use tonemap_cuda, which needs no
             #    Vulkan (Docker Desktop's WSL2 has only Mesa Dozen,
             #    whose hwupload can't take p010 frames).
-            from ..gpu.ffmpeg_capabilities import dv5_uses_cuda
+            #  - Apple uses tonemap_videotoolbox only: the jellyfin-ffmpeg
+            #    install-worker.sh brings has no libplacebo, so an FFmpeg
+            #    without the filter fails the file and says how to fix it.
+            from ..gpu.ffmpeg_capabilities import dv5_uses_cuda, ffmpeg_has_tonemap_videotoolbox_dovi
             from ..gpu.vulkan_probe import dv5_no_vulkan_fix, get_vulkan_device_info
 
-            vulkan_info = get_vulkan_device_info()
-            vk_device = vulkan_info.device
-            vk_is_software = vulkan_info.is_software
-            dv5_vulkan_is_hardware = not vk_is_software and vk_device is not None
+            if gpu is None and utils.is_macos():
+                return _refuse_profile_5_on_a_mac(
+                    video_file,
+                    "Dolby Vision Profile 5 on a Mac is tone-mapped on the GPU with VideoToolbox, which the CPU can't "
+                    "do. Add this node's GPU to a worker group in Settings → Workers",
+                    "CPU",
+                )
+            if gpu == "APPLE" and not ffmpeg_has_tonemap_videotoolbox_dovi():
+                return _refuse_profile_5_on_a_mac(
+                    video_file,
+                    f"Dolby Vision Profile 5 on a Mac needs FFmpeg's tonemap_videotoolbox filter, which this FFmpeg "
+                    f"({config.ffmpeg_path}) doesn't have or couldn't be checked for. Download install-worker.sh and "
+                    "its files again, then run install-worker.sh --version X.Y.Z to replace FFmpeg",
+                    "GPU",
+                )
+            use_videotoolbox_dv5_path = gpu == "APPLE"
+            vk_device = None
+            if not use_videotoolbox_dv5_path:
+                vulkan_info = get_vulkan_device_info()
+                vk_device = vulkan_info.device
+                dv5_vulkan_is_hardware = not vulkan_info.is_software and vk_device is not None
             use_cuda_dv5_path = dv5_uses_cuda(gpu)
-            if not dv5_vulkan_is_hardware and not use_cuda_dv5_path:
+            if not dv5_vulkan_is_hardware and not use_cuda_dv5_path and not use_videotoolbox_dv5_path:
                 # A node has no dashboard: the fix is for its own container, so it is said here.
                 how_to_fix = (
                     (dv5_no_vulkan_fix() or "The dashboard's Nodes page says why this node's GPU can't use Vulkan.")
@@ -2314,8 +2474,8 @@ def generate_images(
                 # NVIDIA without it: CUDA decode (set in _run_ffmpeg)
                 #   + Vulkan libplacebo via hwupload of CPU frames.
                 #
-                # Apple: VideoToolbox decode + Vulkan libplacebo via
-                #   hwupload of the frames it decodes to system memory.
+                # Apple: VideoToolbox decode + tonemap_videotoolbox, frames
+                #   stay on the GPU until hwdownload, no Vulkan.
                 #
                 # Other / no device path: software decode + libplacebo
                 #   via plain vulkan=vk + hwupload.
@@ -2325,6 +2485,8 @@ def generate_images(
                 # per-vendor hwmap/hwupload choices is documented there.
                 if use_cuda_dv5_path:
                     path_kind = DV5_PATH_NVIDIA_CUDA
+                elif use_videotoolbox_dv5_path:
+                    path_kind = DV5_PATH_APPLE_VIDEOTOOLBOX
                 elif gpu == "INTEL" and gpu_device_path is not None and gpu_device_path.startswith("/dev/dri/"):
                     use_intel_opencl_dv5_path = True
                     path_kind = DV5_PATH_INTEL_OPENCL
@@ -2336,17 +2498,24 @@ def generate_images(
                         and gpu_device_path.startswith("/dev/dri/")
                     )
                     path_kind = DV5_PATH_VAAPI_VULKAN if use_vaapi_dv5_path else DV5_PATH_LIBPLACEBO
-                    use_apple_dv5_path = gpu == "APPLE" and path_kind == DV5_PATH_LIBPLACEBO
                 logger.info(
                     "Dolby Vision profile 5 detected for {} (HDR format: {}, transfer: {}). Using {} tone mapping.",
                     video_file,
                     hdr_fmt,
                     transfer,
-                    {DV5_PATH_NVIDIA_CUDA: "CUDA", DV5_PATH_INTEL_OPENCL: "OpenCL"}.get(path_kind, "libplacebo"),
+                    {
+                        DV5_PATH_NVIDIA_CUDA: "CUDA",
+                        DV5_PATH_INTEL_OPENCL: "OpenCL",
+                        DV5_PATH_APPLE_VIDEOTOOLBOX: "VideoToolbox",
+                    }.get(path_kind, "libplacebo"),
                 )
-                # The VAAPI and CUDA paths' frames stay on the GPU until their download, which FFmpeg doesn't
-                # turn upright; the libplacebo path uploads frames FFmpeg has already turned.
-                turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
+                # The VAAPI, CUDA and VideoToolbox paths' frames stay on the GPU until their download, which FFmpeg
+                # doesn't turn upright; the libplacebo path uploads frames FFmpeg has already turned. Apple's other
+                # paths decode to memory, so only this one probes the turn.
+                if use_videotoolbox_dv5_path:
+                    turn = display_turn(video_file)
+                else:
+                    turn = shown_turn if path_kind != DV5_PATH_LIBPLACEBO else None
                 libplacebo_vf = build_dv5_vf(
                     path_kind=path_kind,
                     tonemap_algorithm=config.tonemap_algorithm,
@@ -2401,6 +2570,10 @@ def generate_images(
     # _run_ffmpeg had, so the retry cascade below reads identically.
     from .ffmpeg_runner import create_ffmpeg_runner
 
+    # AVI keyframes of MPEG-4 Part 2 have no PTS. The probe then reads their DTS, which is their display time, and
+    # the keyframe pass needs low_delay for FFmpeg to give them that time too. Matroska and MP4 keep a real PTS, so
+    # neither is needed there. The container is known before FFmpeg runs, unlike whether the probe fell back.
+    keyframes_without_pts = is_mpeg4_part2(media_info) and _is_avi_container(media_info)
     last_command: list[str] = []
     run_ffmpeg_once = create_ffmpeg_runner(
         video_file=video_file,
@@ -2421,6 +2594,7 @@ def generate_images(
         hdr10_zscale_chain=hdr10_zscale_chain,
         last_command=last_command,
         turn=shown_turn,
+        keyframes_low_delay=keyframes_without_pts,
     )
 
     def _run_ffmpeg(*args: Any, **kwargs: Any) -> tuple[int, float, str, list[str]]:
@@ -2489,6 +2663,8 @@ def generate_images(
             video_file,
             duration_s=_video_duration_seconds(media_info),
             gap_limit=gap_limit,
+            container=_container_format(media_info),
+            dts_keyframes=keyframes_without_pts,
         )
         if max_gap is None:
             logger.info(
@@ -2742,7 +2918,7 @@ def generate_images(
 
     # Hardware DV5 path unavailable — retry with software decode + libplacebo.
     #
-    # Three known scenarios trigger this:
+    # Two known scenarios trigger this:
     #   * Intel iGPU/dGPU under NVIDIA Container Runtime (before the
     #     init-dri-by-path s6 fixup lands on the host): NEO enumerates
     #     GPUs via /dev/dri/by-path/, which the NVIDIA runtime only
@@ -2752,8 +2928,6 @@ def generate_images(
     #     import succeeds but libplacebo's vkCreateImage returns
     #     VK_ERROR_OUT_OF_DEVICE_MEMORY (see libplacebo!117, mpv#8702)
     #     — generic format/modifier-not-supported, not real OOM.
-    #   * Apple: VideoToolbox decode, or its hwupload of the frames to
-    #     Vulkan, failed.
     #
     # Software decode + libplacebo still produces correct DV tonemapping
     # at ~5-10× (CPU-bound HEVC) — preferable to falling through to the
@@ -2765,32 +2939,24 @@ def generate_images(
         and not partial_discarded
         and not no_decoder
         and not input_unreadable
-        and (use_vaapi_dv5_path or use_intel_opencl_dv5_path or use_apple_dv5_path)
+        and (use_vaapi_dv5_path or use_intel_opencl_dv5_path)
     ):
         if cancel_check and cancel_check():
             raise CancellationError(f"Processing cancelled for {video_file}")
         did_sw_libplacebo_retry = True
-        if use_apple_dv5_path:
-            logger.warning(
-                "Hardware Dolby Vision (VideoToolbox) didn't work for {}: the GPU couldn't decode the video or pass "
-                "its frames to Vulkan for tone mapping. Using the CPU with software tone mapping, which is slower. "
-                "If this happens for every Dolby Vision file, update macOS.",
-                video_file,
-            )
+        if use_intel_opencl_dv5_path:
+            hw_name = "Intel OpenCL"
+            reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
         else:
-            if use_intel_opencl_dv5_path:
-                hw_name = "Intel OpenCL"
-                reason = "Intel OpenCL failed to start, usually a container runtime or ICD conflict"
-            else:
-                hw_name = "VAAPI+Vulkan"
-                reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
-            logger.warning(
-                "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
-                "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
-                hw_name,
-                video_file,
-                reason,
-            )
+            hw_name = "VAAPI+Vulkan"
+            reason = "VAAPI→Vulkan libplacebo interop upstream bug (Mesa ANV / amdvlk on some driver+GPU combos)"
+        logger.warning(
+            "Hardware Dolby Vision ({}) failed for {}: {}. Using the CPU with software tone mapping, "
+            "which is slower. If this happens for every Dolby Vision file, check the GPU drivers.",
+            hw_name,
+            video_file,
+            reason,
+        )
         stderr_excerpt = "\n".join(stderr_lines_all[-5:]) if stderr_lines_all else "No stderr output"
         logger.debug("FFmpeg stderr excerpt (last 5 lines): {}", stderr_excerpt)
         _clean_output_images(output_folder)
@@ -2826,7 +2992,13 @@ def generate_images(
         diag_label = classify_dv_safe_retry_reason(
             stderr_lines_all,
             use_libplacebo=use_libplacebo,
-            tone_mapper="CUDA" if use_cuda_dv5_path and not did_cuda_libplacebo_retry else "libplacebo",
+            tone_mapper=(
+                "CUDA"
+                if use_cuda_dv5_path and not did_cuda_libplacebo_retry
+                else "VideoToolbox"
+                if path_kind == DV5_PATH_APPLE_VIDEOTOOLBOX
+                else "libplacebo"
+            ),
         )
         if diag_label is not None:
             did_dv_safe_retry = True
@@ -2971,7 +3143,9 @@ def generate_images(
         image_count = len(glob.glob(os.path.join(glob.escape(output_folder), "*.jpg")))
         # A short set kept from a non-zero exit was already warned about; the drift backstop would call it a bug.
         if rc == 0:
-            _warn_if_frame_count_disagrees_with_duration(video_file, output_folder, image_count, media_info, config)
+            _warn_if_frame_count_disagrees_with_duration(
+                video_file, output_folder, image_count, media_info, config, cut_short_callback
+            )
 
     hw = gpu is not None
     success = image_count > 0

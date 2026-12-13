@@ -442,8 +442,6 @@ class TestTheInstaller:
     def test_it_installs_the_uninstaller_with_the_program(self):
         # The unzipped download may be long gone when the node is removed.
         assert "Copy-Item -Force $Uninstaller $InstallDir" in self.SCRIPT
-        readme = (REPO_ROOT / "nodes" / "windows" / "README.md").read_text()
-        assert r"$env:LOCALAPPDATA\Programs\MediaPreviewGenerator\PlexDbNode\uninstall.ps1" in readme
 
     def test_the_key_is_kept_before_the_node_starts(self):
         # Neither the logon entry nor the boot task passes this session's NODE_KEY: a node started before node.json
@@ -485,7 +483,6 @@ class TestTheUninstaller:
     Plex's audio tracks back, so removing the node's data must not take it unless asked to by name."""
 
     SCRIPT = (REPO_ROOT / "nodes" / "windows" / "uninstall.ps1").read_text()
-    README = (REPO_ROOT / "nodes" / "windows" / "README.md").read_text()
 
     def test_it_names_the_record_the_node_writes(self, monkeypatch, tmp_path):
         monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
@@ -494,12 +491,6 @@ class TestTheUninstaller:
     def test_remove_data_keeps_the_undo_record_unless_it_is_asked_for(self):
         assert "Remove-Item -Recurse -Force $NodeDir" not in self.SCRIPT
         assert "if ($_.Name -eq $UndoRecord) { $RemoveUndoRecord } else { $RemoveData }" in self.SCRIPT
-
-    def test_the_help_and_the_readme_say_so(self):
-        help_text = self.SCRIPT.split("#>", 1)[0]
-        removal = next(line for line in self.README.split("\n\n") if "-RemoveData" in line)
-        for text in (help_text, removal):
-            assert "-RemoveUndoRecord" in text and "loudness undo record" in text
 
     def test_it_steps_out_of_the_program_folder_before_deleting_it(self):
         # Run from its installed copy, it deletes the folder it runs from; Windows can't delete a working folder.

@@ -62,6 +62,7 @@ from .matcher import (
     MAX_BIT_DIFF,
     MAX_GAP_S,
     MAX_INTRO_S,
+    MIN_RUN_S,
     TOP_SHIFTS,
     VALUE_SHIFTS,
     Hit,
@@ -86,11 +87,12 @@ if TYPE_CHECKING:
 # against idents and music beds with where a stretch needs no dense core, matching a season of 25 fps and film-rate
 # releases at one speed, v8 with the end-picture check's move to one scaler for every vendor, v9 a file retimed only
 # when its audio says so, and v10 a season's folders on every disk of the library, the quorum of a second opening, a
-# bumper at the file start giving way to the title sequence and a stretch cut by the fingerprint window passed over):
-# stored with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 10
+# bumper at the file start giving way to the title sequence and a stretch cut by the fingerprint window passed over,
+# v11 the pieces of an opening split by a stretch that differs between episodes, judged as one block, and v12 a
+# stretch at the file start at least 20 s long): stored with its answers, so a change to any of them is decided again.
+SEASON_AUDIO_VERSION = 12
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
-# changed with season audio v9, so the pairs matched since stay cached through v10's new picking rules. Bump it with any
+# changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
 PAIR_RUNS_VERSION = 9
 # What an answer is stored under: this version, and the end-picture check's (the guard's ``end_picture.CHECK_VERSION``)
@@ -107,12 +109,14 @@ _RETIMED_TO = {FILM_FPS: 1, PAL_FPS: 2}
 # Guards on the repeated stretches season audio takes for the intro: a network ident at the
 # very start of the file, or a music bed under the cold open, repeats in every episode as well as the theme does
 # ("Accused: Guilty or Innocent": 13 of 15 intros were the A&E logo, the logo plus the cold-open music, or the music).
-# A stretch starting in the first 2 s must be at least 10 s long; one starting in the first 30 s must end on the same
-# picture in the episodes it repeats in (end_picture); and every one needs a dense core: in the median partner, 8 s
-# where the two recordings match with gaps of at most 4 points (an ident followed by a music bed, merged by the
-# matcher's 3.5 s gap bridge, has none).
+# A stretch starting in the first 2 s must be at least 20 s long: studio and network idents, rating cards and content
+# warnings open every episode, most under 20 s even back to back (Toei, FX's rating card and logo, A&E's warnings, BBC
+# Earth), and 11 of the 12 shorter ones season audio took on the labelled sets were one. One starting in the first 30 s
+# must end on the same picture in the episodes it repeats in (end_picture); and every one needs a dense core: in the
+# median partner, 8 s where the two recordings match with gaps of at most 4 points (an ident followed by a music bed,
+# merged by the matcher's 3.5 s gap bridge, has none).
 FILE_START_S = 2.0
-MIN_FILE_START_LENGTH_S = 10.0
+MIN_FILE_START_LENGTH_S = 20.0
 MIN_DENSE_CORE_S = 8.0
 DENSE_CORE_GAP_PTS = 4
 # A theme sung or played under dialogue has no dense core either, so two kinds of stretch are let off it:
@@ -123,6 +127,14 @@ DENSE_CORE_GAP_PTS = 4
 CORE_FREE_EARLY_MIN_S = 30.0
 CORE_FREE_LATER_MIN_S = 10.0
 CORE_FREE_LATER_MIN_SUPPORT = 2
+# An opening split by a stretch that differs between episodes (a couch gag, an edit) is two clusters the matcher's gap
+# bridge can't join. Pieces that follow each other here and in the partners are judged as one block.
+# The most a varying middle separates two pieces in this episode.
+BLOCK_MAX_GAP_S = 8.0
+# Pieces may overlap by this much at the join.
+BLOCK_MAX_OVERLAP_S = 1.0
+# How far a partner's alignment may move from one piece to the next: the varying middle runs longer or shorter there.
+BLOCK_MAX_SHIFT_CHANGE_S = 8.0
 MAX_PREVIOUS_SEASON_FILES = 4
 MAX_GROUP_EPISODES = 40
 # A season member ffprobe couldn't read, or ffmpeg couldn't fingerprint, is left out of other episodes' season steps for
@@ -614,22 +626,81 @@ def cut_by_window(segment: IntroSegment, points: np.ndarray) -> bool:
     return segment.end_s >= (len(points) - 1) * POINT_S - MAX_GAP_S
 
 
-def _passes_guards(
-    target: str,
-    candidate: IntroCandidate,
-    points: Mapping[str, np.ndarray],
-    end_picture_passes: Callable[[IntroCandidate], bool],
-) -> bool:
-    """Whether a candidate passes the guards against idents and music beds (``FILE_START_S`` above) and isn't cut by the
-    fingerprint window (:func:`cut_by_window`); the end picture, the only one that decodes, is asked last."""
-    segment = candidate.segment
+def _chained_partners(earlier: IntroCandidate, later: IntroCandidate) -> set[str]:
+    """The partners that match ``later`` right after ``earlier``, their alignment moved by at most
+    ``BLOCK_MAX_SHIFT_CHANGE_S`` from one to the other."""
+    return {
+        h.partner
+        for h in later.members
+        for g in earlier.members
+        if h.partner == g.partner
+        and abs((h.partner_start_s - h.start_s) - (g.partner_start_s - g.start_s)) <= BLOCK_MAX_SHIFT_CHANGE_S
+    }
+
+
+def _assemble(
+    anchor: IntroCandidate,
+    candidates: Sequence[IntroCandidate],
+    has_quorum: Callable[[IntroCandidate], bool],
+) -> list[IntroCandidate]:
+    """The pieces of the opening ``anchor`` is part of, in time order.
+
+    The candidates are scanned in ranking order and the first that joins the block's start or end is added, then the
+    scan starts again, until none joins. A candidate joins when it is a run long enough, lies within
+    ``BLOCK_MAX_GAP_S`` of the block (or overlaps it by at most ``BLOCK_MAX_OVERLAP_S``), follows in at least half of
+    its own partners (:func:`_chained_partners`), keeps the block within ``MAX_INTRO_S`` and has the quorum (asked
+    last: it can be expensive).
+    """
+    pieces = [anchor]
+    grew = True
+    while grew:
+        grew = False
+        start_s, end_s = pieces[0].segment.start_s, pieces[-1].segment.end_s
+        for d in candidates:
+            segment = d.segment
+            if d in pieces or segment.end_s - segment.start_s < MIN_RUN_S:
+                continue
+            if -BLOCK_MAX_OVERLAP_S <= segment.start_s - end_s <= BLOCK_MAX_GAP_S:
+                chained, after = _chained_partners(pieces[-1], d), True
+            elif -BLOCK_MAX_OVERLAP_S <= start_s - segment.end_s <= BLOCK_MAX_GAP_S:
+                chained, after = _chained_partners(d, pieces[0]), False
+            else:
+                continue
+            if not chained or 2 * len(chained) < len({h.partner for h in d.members}):
+                continue
+            if max(end_s, segment.end_s) - min(start_s, segment.start_s) > MAX_INTRO_S or not has_quorum(d):
+                continue
+            pieces = [*pieces, d] if after else [d, *pieces]
+            grew = True
+            break
+    return pieces
+
+
+def _block_segment(pieces: Sequence[IntroCandidate]) -> IntroSegment:
+    """The block's segment: the first piece's start to the last piece's end, with the weakest piece's support."""
+    return IntroSegment(pieces[0].segment.start_s, pieces[-1].segment.end_s, min(p.segment.support for p in pieces))
+
+
+def _passes_stretch_guards(target: str, pieces: Sequence[IntroCandidate], points: Mapping[str, np.ndarray]) -> bool:
+    """Whether a block of pieces passes the guards that don't decode: not too short at the file's start
+    (``FILE_START_S`` above), not cut by the fingerprint window (:func:`cut_by_window`) and with a dense core where one
+    is needed, judged over every piece's partners."""
+    segment = _block_segment(pieces)
     if segment.start_s < FILE_START_S and segment.end_s - segment.start_s < MIN_FILE_START_LENGTH_S:
         return False
     if cut_by_window(segment, points[target]):
         return False
-    if needs_dense_core(segment) and dense_core_s(target, candidate, points) < MIN_DENSE_CORE_S:
-        return False
-    return not end_picture.is_early(segment.start_s) or end_picture_passes(candidate)
+    if needs_dense_core(segment):
+        whole = IntroCandidate(segment, tuple(h for p in pieces for h in p.members))
+        return dense_core_s(target, whole, points) >= MIN_DENSE_CORE_S
+    return True
+
+
+def _passes_end_picture(pieces: Sequence[IntroCandidate], end_picture_passes: Callable[[IntroCandidate], bool]) -> bool:
+    """Whether a block's end picture is the same in its partners (asked only of an early block, with the last piece's
+    partners, at the block's end); it decodes, so it is asked last."""
+    segment = _block_segment(pieces)
+    return not end_picture.is_early(segment.start_s) or end_picture_passes(IntroCandidate(segment, pieces[-1].members))
 
 
 def guarded_pick(
@@ -640,29 +711,37 @@ def guarded_pick(
     *,
     end_picture_passes: Callable[[IntroCandidate], bool],
 ) -> IntroSegment | None:
-    """The best ranked of the v3 matcher's clusters for one episode that passes the guards (before the silence guard).
+    """The best ranked of the v3 matcher's clusters for one episode, with the pieces of its opening, that passes the
+    guards (before the silence guard).
 
     The clusters are walked in the matcher's ranking order (:func:`matcher.intro_candidates`): the walk ends, with no
     intro, at the first cluster without the quorum, of the season or of its own opening
-    (:func:`matcher.meets_opening_quorum`); a quorum cluster that fails a guard (too short at the file's start, no dense
-    core where one is needed, an early one whose end picture differs, or one cut by the fingerprint window) is passed
-    over. A pick starting in the first 2 s gives way to the best later cluster that floats (:func:`matcher.floats`), has
-    the quorum and passes the guards: a stretch at the very start of every file, found as widely as the title sequence
-    that follows the cold open, is a bumper put before each episode (Star Trek: Strange New Worlds S04's "Star Trek 60",
-    0-28 s, found by 9 of 9 others against the title sequence's 7).
+    (:func:`matcher.meets_opening_quorum`). Each cluster is first joined with the clusters that follow it here and in
+    the partners (:func:`_assemble`: the pieces of an opening split by a stretch that differs between episodes, such as
+    the couch gag of The Simpsons, or Blade Runner 2099 S01E02's), and the block is judged as one by the guards (too
+    short at the file's start, no dense core where one is needed, an early one whose end picture differs, or one cut by
+    the fingerprint window); one that fails is passed over. The anchor rule: a block that fails only the end picture,
+    but whose anchor cluster passes every guard alone, is taken whole (Star Trek: TNG S01E01's first piece starts at
+    0.7 s on a picture that differs, and the second piece passes alone).
+
+    A pick starting in the first 2 s gives way to the best later cluster that floats (:func:`matcher.floats`), has the
+    quorum and, assembled, passes the guards (with no anchor rule): a stretch at the very start of every file, found as
+    widely as the title sequence that follows the cold open, is a bumper put before each episode (Star Trek: Strange
+    New Worlds S04's "Star Trek 60", 0-28 s, found by 9 of 9 others against the title sequence's 7). The later block is
+    assembled from the clusters after the pick only, so it never joins back into the pick.
 
     Args:
         target: The episode (one of ``files``).
         files: The group, in matching order.
         points: Fingerprint per file (``target``'s and every other file's of ``files``).
         runs_between: Runs for ``(earlier, later)`` (:func:`season_pair_runs`, cached).
-        end_picture_passes: The end-picture check of a cluster starting in the first 30 s (:class:`_EndPictures`).
+        end_picture_passes: The end-picture check of a block starting in the first 30 s (:class:`_EndPictures`).
 
     Returns:
-        The cluster's segment with its support, or None.
+        The block's segment with its support, or None.
     """
     others = len(files) - 1
-    candidates = intro_candidates(file_hits(target, files, runs_between))
+    candidates = list(dict.fromkeys(intro_candidates(file_hits(target, files, runs_between))))
     memo: dict = {}
 
     def has_quorum(candidate: IntroCandidate) -> bool:
@@ -670,21 +749,28 @@ def guarded_pick(
             target, candidate, files, runs_between, _season_and_episode, memo
         )
 
-    def passes(candidate: IntroCandidate) -> bool:
-        return _passes_guards(target, candidate, points, end_picture_passes)
+    def passes(pieces: Sequence[IntroCandidate]) -> bool:
+        return _passes_stretch_guards(target, pieces, points) and _passes_end_picture(pieces, end_picture_passes)
 
     for candidate in candidates:
         if not has_quorum(candidate):
             return None
-        if passes(candidate):
+        pieces = _assemble(candidate, candidates, has_quorum)
+        if _passes_stretch_guards(target, pieces, points) and (
+            _passes_end_picture(pieces, end_picture_passes) or (len(pieces) > 1 and passes([candidate]))
+        ):
             break
     else:
         return None
-    if candidate.segment.start_s < FILE_START_S:
-        end_s = candidate.segment.end_s
-        later = (c for c in candidates if c.segment.start_s >= end_s and floats(c) and has_quorum(c) and passes(c))
-        candidate = next(later, candidate)
-    return candidate.segment
+    segment = _block_segment(pieces)
+    if segment.start_s < FILE_START_S:
+        after = [c for c in candidates if c.segment.start_s >= segment.end_s]
+        for later in after:
+            if floats(later) and has_quorum(later):
+                later_pieces = _assemble(later, after, has_quorum)
+                if passes(later_pieces):
+                    return _block_segment(later_pieces)
+    return segment
 
 
 def _season_and_episode(path: str) -> tuple[int, int] | None:
@@ -1607,7 +1693,7 @@ class _EndPictures:
     worker's GPU attempt failed on (a timeout) is not remembered, since the CPU hasn't tried it, nor a partner only the
     worker's node can't see (``ReadFailedError.not_visible``). It is never a
     pass: this episode's own file makes the check unavailable (no season audio answer this time), and a partner has no
-    share, so the other partner decides; with no share at all the check is unavailable too. Only a share, or "certainly
+    share, so the others decide; with no share at all the check is unavailable too. Only a share, or "certainly
     no frames" (None), is cached. A cancel or stalled ffprobes raise ``end_picture.CheckUnavailableError`` with nothing
     stored.
     """

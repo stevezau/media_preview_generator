@@ -125,6 +125,7 @@ def create_intro_credits_job(
     webhook_files: bool = False,
     redo_older: bool = False,
     results_versions_redo: str | None = None,
+    start: bool = True,
 ) -> Job:
     """Create and start an Intro & Credits job.
 
@@ -161,6 +162,8 @@ def create_intro_credits_job(
             (``pipeline.PipelineContext.redo_older``).
         results_versions_redo: For a retry of a results versions redo: the feature key the job redoes, so the end of
             the chain marks it redone.
+        start: False leaves the job pending for the caller to start (``job_runner.start_intro_credits_job_async``),
+            so a caller holding the job manager's lock never takes the job gate's lock.
 
     Returns:
         The created job.
@@ -207,7 +210,8 @@ def create_intro_credits_job(
         kind=JOB_KIND_INTRO_CREDITS,
         parent_schedule_id=parent_schedule_id,
     )
-    start_intro_credits_job_async(job.id)
+    if start:
+        start_intro_credits_job_async(job.id)
     logger.info("Created Intro & Credits job {} ({}, source={})", job.id[:8], library_name, source)
     return job
 

@@ -208,22 +208,11 @@ def _assert_common_kwargs_shape(
 
 
 # ---------------------------------------------------------------------------
-# Cell 1 — Plex originator + no caller pin → fan out (server_id_filter=None)
+# The six (originator type x caller pin) cells are pinned by test_full_pin_matrix below.
 # ---------------------------------------------------------------------------
 
 
-class TestPlexNoPinFansOut:
-    def test_plex_no_caller_pin_forwards_server_id_filter_none(self):
-        kwargs, cfg, registry, config = _drive_dispatcher(server_type=ServerType.PLEX, caller_pin=None)
-        _assert_common_kwargs_shape(kwargs, expected_registry=registry, expected_config=config)
-
-        assert kwargs.get("server_id_filter") is None, (
-            f"Plex originator + no caller pin must fan out (server_id_filter=None); "
-            f"got {kwargs.get('server_id_filter')!r}. A regression scoping it to the "
-            f"originator would miss the cross-vendor publish path that benefits "
-            f"multi-vendor installs."
-        )
-
+class TestRegenerateKwarg:
     def test_regenerate_default_propagates_as_false(self):
         kwargs, _, registry, config = _drive_dispatcher(server_type=ServerType.PLEX, caller_pin=None)
         # regenerate kwarg pinned to False (also pinned in test_full_scan_multi_server.py,
@@ -239,84 +228,6 @@ class TestPlexNoPinFansOut:
             cfg_kwargs={"regenerate": True},
         )
         assert kwargs.get("regenerate") is True
-
-
-# ---------------------------------------------------------------------------
-# Cell 2 — Plex originator + caller pin → caller pin wins
-# ---------------------------------------------------------------------------
-
-
-class TestPlexWithCallerPin:
-    def test_plex_caller_pin_wins_over_originator_default(self):
-        kwargs, cfg, registry, config = _drive_dispatcher(server_type=ServerType.PLEX, caller_pin="explicit-pin")
-        _assert_common_kwargs_shape(kwargs, expected_registry=registry, expected_config=config)
-
-        assert kwargs.get("server_id_filter") == "explicit-pin", (
-            f"Caller-supplied server_id_filter must always win for Plex originator; "
-            f"got {kwargs.get('server_id_filter')!r}. Closes the d9918149 reproducer "
-            f"where Plex-pinned dispatch leaked into Jellyfin/Emby siblings."
-        )
-
-
-# ---------------------------------------------------------------------------
-# Cell 3 — Emby originator + no caller pin → scope to originator
-# ---------------------------------------------------------------------------
-
-
-class TestEmbyNoPinScopes:
-    def test_emby_no_caller_pin_scopes_to_originator(self):
-        kwargs, cfg, registry, config = _drive_dispatcher(server_type=ServerType.EMBY, caller_pin=None)
-        _assert_common_kwargs_shape(kwargs, expected_registry=registry, expected_config=config)
-
-        assert kwargs.get("server_id_filter") == cfg.id, (
-            f"Non-Plex originator + no caller pin must scope to the originator "
-            f"(server_id_filter={cfg.id!r}); got {kwargs.get('server_id_filter')!r}. "
-            f"Pre-fix: would fan out to all servers and burn time on lookups for files "
-            f"those servers don't have."
-        )
-
-
-# ---------------------------------------------------------------------------
-# Cell 4 — Emby originator + caller pin → caller pin wins
-# ---------------------------------------------------------------------------
-
-
-class TestEmbyWithCallerPin:
-    def test_emby_caller_pin_wins_over_originator_scope(self):
-        kwargs, cfg, registry, config = _drive_dispatcher(server_type=ServerType.EMBY, caller_pin="emby-explicit")
-        _assert_common_kwargs_shape(kwargs, expected_registry=registry, expected_config=config)
-
-        assert kwargs.get("server_id_filter") == "emby-explicit", (
-            f"Caller pin must override originator scoping for Emby; got {kwargs.get('server_id_filter')!r}"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Cell 5 — Jellyfin originator + no caller pin → scope to originator
-# ---------------------------------------------------------------------------
-
-
-class TestJellyfinNoPinScopes:
-    def test_jellyfin_no_caller_pin_scopes_to_originator(self):
-        kwargs, cfg, registry, config = _drive_dispatcher(server_type=ServerType.JELLYFIN, caller_pin=None)
-        _assert_common_kwargs_shape(kwargs, expected_registry=registry, expected_config=config)
-
-        assert kwargs.get("server_id_filter") == cfg.id, (
-            f"Jellyfin originator + no caller pin must scope to itself; got {kwargs.get('server_id_filter')!r}"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Cell 6 — Jellyfin originator + caller pin → caller pin wins
-# ---------------------------------------------------------------------------
-
-
-class TestJellyfinWithCallerPin:
-    def test_jellyfin_caller_pin_wins(self):
-        kwargs, cfg, registry, config = _drive_dispatcher(server_type=ServerType.JELLYFIN, caller_pin="jelly-explicit")
-        _assert_common_kwargs_shape(kwargs, expected_registry=registry, expected_config=config)
-
-        assert kwargs.get("server_id_filter") == "jelly-explicit"
 
 
 # ---------------------------------------------------------------------------

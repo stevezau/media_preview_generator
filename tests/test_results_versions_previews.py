@@ -25,6 +25,8 @@ from tests.test_processing_multi_server import (
     mock_config_for_processing,
 )
 
+SHARED_FLASK_APP = True
+
 
 def _sidecar_meta(output: Path) -> dict:
     return json.loads(output.with_suffix(output.suffix + ".meta").read_text())

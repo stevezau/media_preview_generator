@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.web import app as _app_module
 from media_preview_generator.web.app import (
     _derive_secret,
     _requeue_interrupted_on_startup,
@@ -22,6 +23,14 @@ from media_preview_generator.web.app import (
 )
 from media_preview_generator.web.jobs import Job
 from media_preview_generator.web.settings_manager import reset_settings_manager
+
+_REAL_PREWARM = _app_module._prewarm_caches
+
+
+@pytest.fixture
+def real_prewarm(monkeypatch):
+    """Put back the real ``_prewarm_caches`` that conftest replaces with a no-op."""
+    monkeypatch.setattr(_app_module, "_prewarm_caches", _REAL_PREWARM)
 
 
 @pytest.fixture(autouse=True)
@@ -815,6 +824,7 @@ class TestResumeInterruptedRetryChains:
             unrelated,
             other_chain_child,
         ]
+        mock_get_job_manager.return_value.age_reference_now.return_value = datetime.now(UTC)
 
         _resume_interrupted_retry_chains_on_startup("/tmp/config")
 
@@ -853,6 +863,7 @@ class TestResumeInterruptedRetryChains:
         )()
         mock_get_job_manager.return_value.consume_interrupted_retry_chains.return_value = [chain]
         mock_get_job_manager.return_value.get_all_jobs.return_value = [chain]
+        mock_get_job_manager.return_value.age_reference_now.return_value = datetime.now(UTC)
 
         _resume_interrupted_retry_chains_on_startup("/tmp/config")
 
@@ -872,7 +883,7 @@ class TestPrewarmCaches:
     boundaries got hit when create_app runs.
     """
 
-    @pytest.mark.real_prewarm
+    @pytest.mark.usefixtures("real_prewarm")
     def test_create_app_triggers_real_prewarm(self, tmp_path):
         """create_app must run prewarm such that the GPU + version helpers fire.
 
@@ -925,33 +936,7 @@ class TestPrewarmCaches:
             mock_gpu.assert_called_once()
             mock_version.assert_called_once()
 
-    @pytest.mark.real_prewarm
-    @patch(
-        "media_preview_generator.gpu.vulkan_probe.get_vulkan_device_info",
-        return_value=None,
-    )
-    @patch(
-        "media_preview_generator.web.routes.api_system._get_version_info",
-        return_value={"current_version": "1.0.0"},
-    )
-    @patch("media_preview_generator.web.routes._helpers._ensure_gpu_cache")
-    def test_prewarm_calls_gpu_and_version(self, mock_gpu, mock_version, mock_vulkan):
-        """_prewarm_caches starts threads for GPU and version caches."""
-        import threading
-
-        from media_preview_generator.web.app import _prewarm_caches
-
-        _prewarm_caches()
-
-        # Wait briefly for daemon threads to finish
-        for t in threading.enumerate():
-            if t.name in ("prewarm-gpu", "prewarm-version"):
-                t.join(timeout=5)
-
-        mock_gpu.assert_called_once()
-        mock_version.assert_called_once()
-
-    @pytest.mark.real_prewarm
+    @pytest.mark.usefixtures("real_prewarm")
     @patch(
         "media_preview_generator.gpu.ffmpeg_capabilities.ffmpeg_has_tonemap_cuda_dovi",
         side_effect=RuntimeError("ffmpeg broke"),

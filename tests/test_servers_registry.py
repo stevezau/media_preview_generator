@@ -307,6 +307,31 @@ class TestServerRegistryFromSettings:
         # Only enabled libraries flow through to the legacy id list.
         assert plex._config.plex_library_ids == ["1"]
 
+    @pytest.mark.parametrize(
+        ("server_type", "url", "client_name"),
+        [("emby", "http://emby:8096", "EmbyServer"), ("jellyfin", "http://jellyfin:8096", "JellyfinServer")],
+    )
+    def test_builds_the_client_of_the_servers_type_with_its_url(self, server_type, url, client_name):
+        from media_preview_generator.servers import EmbyServer, JellyfinServer
+
+        registry = ServerRegistry.from_settings(
+            [
+                {
+                    "id": "s-1",
+                    "type": server_type,
+                    "name": "Test",
+                    "enabled": True,
+                    "url": url,
+                    "auth": {"method": "api_key", "api_key": "k"},
+                }
+            ],
+        )
+        (server,) = registry.servers()
+        assert type(server) is {"EmbyServer": EmbyServer, "JellyfinServer": JellyfinServer}[client_name]
+        assert server.type is ServerType(server_type)
+        assert server.id == "s-1"
+        assert registry.get_config("s-1").url == url
+
 
 class TestServerRegistryFromLegacyConfig:
     def test_synthesises_single_plex_server(self, mock_config):

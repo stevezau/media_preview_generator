@@ -14,7 +14,7 @@ from media_preview_generator.markers.decide import (
     took_start_from_text,
 )
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
-from tests.markers.fakes import SOURCE_ORDER
+from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType
 S = Source

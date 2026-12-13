@@ -1,5 +1,7 @@
 """Chapter artifact lifecycles, separate from an already completed BIF."""
 
+import functools
+import io
 import json
 import os
 import shutil
@@ -23,6 +25,12 @@ from media_preview_generator.processing.multi_server import MultiServerStatus, P
 from media_preview_generator.servers import ServerRegistry
 from media_preview_generator.servers.plex_chapters import Chapter, ChapterError, ChapterTarget
 from tests.conftest import CTIME_ONLY_CHANGES, change_ctime_only, change_source
+
+
+@pytest.fixture(autouse=True)
+def _no_seek_index_subprocess(monkeypatch):
+    """The inspection spawns a Python process per publish; ``tests/test_chapter_recovery.py`` covers the real one."""
+    monkeypatch.setattr(chapters, "inspect_seek_index", lambda *args, **kwargs: None)
 
 
 @pytest.fixture
@@ -58,8 +66,15 @@ def plan(tmp_path, config):
     )
 
 
+@functools.cache
+def _jpeg_bytes(color: str) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (1280, 720), color).save(buffer, "JPEG")
+    return buffer.getvalue()
+
+
 def _image(path, color="red"):
-    Image.new("RGB", (1280, 720), color).save(path, "JPEG")
+    Path(path).write_bytes(_jpeg_bytes(color))
 
 
 @pytest.fixture
@@ -602,6 +617,33 @@ def test_existing_bif_chapter_backfill_does_not_extract_or_pack_bif(
         assert result.message == "Chapter thumbnails updated; previews already existed"
         assert progress[-1] == {"stage": "complete", "processed": 2, "total": 2, "ready": 2, "failed": 0}
     assert progress[0]["stage"] == "preparing"
+
+
+def test_the_chapter_pass_keeps_the_cut_short_note_when_it_rewrites_the_message(
+    plan, mock_config, extraction, monkeypatch
+):
+    registry = _registry(plan)
+    bif = PlexBundleAdapter.bundle_bif_path(
+        registry.get_config("plex").output["plex_config_folder"], plan.target.bundle_hash
+    )
+    bif.parent.mkdir(parents=True)
+    bif.write_bytes(b"existing BIF")
+    monkeypatch.setattr(chapters, "prepare_chapters", lambda *_a, **_kw: plan)
+    previews = multi_server._process_canonical_path_previews
+
+    def cut_short_previews(*args, **kwargs):
+        result = previews(*args, **kwargs)
+        result.cut_short_s = 632.1
+        return result
+
+    monkeypatch.setattr(multi_server, "_process_canonical_path_previews", cut_short_previews)
+
+    result = process_canonical_path(plan.canonical_path, registry, mock_config)
+
+    assert result.message == (
+        "Chapter thumbnails updated; previews already existed. "
+        "The file looks cut short at 10:32; the preview covers only that part."
+    )
 
 
 def test_plex_made_chapter_images_beside_an_existing_bif_leave_the_file_untouched(

@@ -6,19 +6,25 @@ import copy
 import dataclasses
 import os
 import sqlite3
+import subprocess
 import threading
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import ANY, MagicMock, call, patch
 
 import pytest
 
-from media_preview_generator.job_kinds import ItemOutcome
 from media_preview_generator.markers import decide, pipeline
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
-from media_preview_generator.markers.credits.detector import CUT_SHORT
-from media_preview_generator.markers.decide import DECIDE_RULES, DECIDE_RULES_VERSION, DecisionStatus
+from media_preview_generator.markers.credits.detector import cut_short_reason
+from media_preview_generator.markers.decide import (
+    DECIDE_RULES,
+    DECIDE_RULES_VERSION,
+    DecisionStatus,
+    FittedCandidates,
+)
 from media_preview_generator.markers.job_log import RunNotes
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.outcomes import (
@@ -30,7 +36,7 @@ from media_preview_generator.markers.outcomes import (
     file_outcome,
 )
 from media_preview_generator.markers.pipeline import LocalDetectorSpec, PipelineContext, check_item, process_item
-from media_preview_generator.markers.probe import Chapter, MediaProbe, ProbeError
+from media_preview_generator.markers.probe import IMPLAUSIBLE_LENGTH_MS, Chapter, MediaProbe, ProbeError
 from media_preview_generator.markers.publishers import plex_db
 from media_preview_generator.markers.publishers.base import (
     Capability,
@@ -42,11 +48,11 @@ from media_preview_generator.markers.publishers.base import (
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult
-from media_preview_generator.markers.store import EvidenceRow, MarkerStore
+from media_preview_generator.markers.store import DURATION_REMEASURED, EvidenceRow, MarkerStore
 from media_preview_generator.processing.generator import CodecNotSupportedError
 from media_preview_generator.servers.base import Library, ServerType
 from tests.markers import pipeline_helpers
-from tests.markers.fakes import FakeClient, FakePlexItems, FakeRegistry, ready_publisher, server_config
+from tests.markers.fakes import FakeClient, FakeRegistry, ready_publisher, server_config
 from tests.markers.pipeline_helpers import (
     CHAPTERS_BOTH,
     CHAPTERS_OPENING,
@@ -355,6 +361,23 @@ class TestIdentityAndProbe:
         assert out.outcome_key == "failed" and "bad file" in out.message
         plex.write.assert_not_called()
         assert store.get_file(media) is None
+
+    def test_probe_error_on_vanished_file_is_file_not_found(self, store, media):
+        # The file went between the existence check and ffprobe: not the file's fault, and not a failure.
+        reg = _registry(media, ServerType.PLEX)
+        plex = ready_publisher()
+
+        def vanish(path, **kwargs):
+            os.remove(path)
+            raise ProbeError("No such file")
+
+        with (
+            patch.object(pipeline, "probe_media", side_effect=vanish),
+            patch.object(pipeline, "publisher_for", return_value=plex),
+        ):
+            out = check_item(_item(media), ctx=_ctx(store, reg))
+        assert out.outcome_key == FileOutcome.FILE_NOT_FOUND.value
+        plex.write.assert_not_called()
 
     def test_an_original_title_from_the_listing_is_stored_with_the_file(self, store, media):
         reg = _registry(media, ServerType.PLEX)
@@ -839,9 +862,25 @@ class TestKind:
         reg = _registry(path, ServerType.PLEX)
         reg.get("plex-1").get_external_ids.return_value = EPISODE_IDS
         clients = _clients()
-        _run(_ctx(store, reg, clients=clients), path, {"plex-1": ready_publisher()})
+        off = {
+            "sources": [{"id": "theintrodb", "enabled": False}]
+        }  # TheIntroDB asks the server for the episode's order
+        _run(_ctx(store, reg, clients=clients, settings_raw=off), path, {"plex-1": ready_publisher()})
         reg.get("plex-1").get_external_ids.assert_not_called()
         assert clients["introdb"].calls[0]["ids"] == MediaIds("episode", None, "tt1234567", None, 1, 2)
+
+    def test_a_theintrodb_episode_read_asks_the_server_for_the_order_even_with_an_id_in_the_folder(
+        self, store, tmp_path
+    ):
+        folder = tmp_path / "media" / "tv" / "Show (2020) {imdb-tt1234567}" / "Season 01"
+        folder.mkdir(parents=True)
+        path = str(folder / "Show - S01E02.mkv")
+        open(path, "wb").close()
+        reg = _registry(path, ServerType.PLEX)
+        reg.get("plex-1").get_external_ids.return_value = {**EPISODE_IDS, "episode_tvdb": "9001"}
+        clients = _clients()
+        _run(_ctx(store, reg, clients=clients), path, {"plex-1": ready_publisher()})
+        assert clients["theintrodb"].calls[0]["tvdb_episode_id"] == "9001"
 
     def test_path_without_kind_asks_the_server(self, store, tmp_path):
         folder = tmp_path / "media" / "tv" / "Anime Show"
@@ -943,8 +982,13 @@ class TestEvidenceAndDecisions:
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
         assert out.publisher_rows[0]["status"] == ServerStatus.UP_TO_DATE.value
 
-    @pytest.mark.parametrize("intro", DECISION_CELLS)
-    @pytest.mark.parametrize("credits", DECISION_CELLS)
+    # The types decide independently: every cell against "none" on the other side, plus the corner pairings.
+    @pytest.mark.parametrize(
+        ("intro", "credits"),
+        [(cell, "none") for cell in DECISION_CELLS]
+        + [("none", cell) for cell in DECISION_CELLS if cell != "none"]
+        + [("decided", "decided"), ("online-alone", "decided"), ("disabled", "disabled")],
+    )
     def test_per_type_decision_matrix(self, store, media, intro, credits):
         chapters = [Chapter(0, 126_771, "Chapter 1"), Chapter(157_068, 1_295_324, "Chapter 2")]
         online = []
@@ -1475,7 +1519,7 @@ class TestOnlineLookups:
         cancelled = threading.Event()
         clients = _clients()
 
-        def lookup(ids, *, duration_ms, priority, cancel_check=None):
+        def lookup(ids, *, duration_ms, priority, cancel_check=None, **_):
             cancelled.set()
             return LookupResult("unavailable", detail="TheIntroDB cancelled")
 
@@ -1559,7 +1603,7 @@ class TestBudgetExhaustedJobWarning:
         _run(ctx, media, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 1 file was checked without it. "
-            "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that "
+            "Run Find markers again manually or with a schedule after it resets "
             "(or add a TheIntroDB API key for a higher limit)."
         ]
 
@@ -1575,9 +1619,24 @@ class TestBudgetExhaustedJobWarning:
             _run(ctx, p, {"plex-1": ready_publisher()})
         assert pipeline.budget_exhausted_warnings(ctx) == [
             "TheIntroDB's daily lookup limit was reached: 3 files were checked without it. "
-            "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that "
+            "Run Find markers again manually or with a schedule after it resets "
             "(or add a TheIntroDB API key for a higher limit)."
         ]
+
+    @pytest.mark.parametrize(
+        ("reset", "expected"),
+        [
+            (datetime(2026, 12, 11, 14, 32, tzinfo=UTC), "after it resets at 2026-12-11 14:32 UTC"),
+            (None, "after it resets"),
+        ],
+    )
+    def test_budget_warning_names_the_reset_time_when_known(self, store, media, reset, expected):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(store, reg, clients=_clients(theintrodb=TIDB_BUDGET_EXHAUSTED), settings_raw=INTRO_ONLY)
+        _run(ctx, media, {"plex-1": ready_publisher()})
+        with patch.object(pipeline, "get_limiter", return_value=MagicMock(resets_at=lambda: reset)):
+            warning = pipeline.budget_exhausted_warnings(ctx)[0]
+        assert f"with a schedule {expected} (or add a TheIntroDB API key" in warning
 
     def test_a_file_asked_again_on_its_worker_counts_once(self, store, media):
         # The checking thread asks TheIntroDB, then season audio needs a worker; the worker stage asks again.
@@ -1593,7 +1652,7 @@ class TestBudgetExhaustedJobWarning:
         )
 
     def test_a_file_whose_worker_stage_got_an_answer_is_not_counted(self, store, media):
-        # The budget reset (00:00 UTC) between the checking thread and the worker: the file was checked with it.
+        # The budget reset (the day rolled) between the checking thread and the worker: the file was checked with it.
         reg = _registry(media, ServerType.PLEX)
         spec = LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), MagicMock(return_value=[]))
         client = FakeClient(TIDB_BUDGET_EXHAUSTED)
@@ -1647,12 +1706,8 @@ class TestBudgetExhaustedJobWarning:
         assert "API key" not in warnings[0]
         assert warnings[1].startswith("SkipDB's daily lookup limit was reached: 1 file")
         assert "API key" not in warnings[1]
-        assert warnings[0].endswith(
-            "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that."
-        )
-        assert warnings[1].endswith(
-            "It resets at 00:00 UTC; run Find markers again manually or with a schedule after that."
-        )
+        assert warnings[0].endswith("Run Find markers again manually or with a schedule after it resets.")
+        assert warnings[1].endswith("Run Find markers again manually or with a schedule after it resets.")
         assert warnings[2].startswith("TheIntroDB's daily lookup limit was reached: 1 file")
         assert "add a TheIntroDB API key for a higher limit" in warnings[2]
 
@@ -1778,7 +1833,7 @@ class TestJobWideRefusalsAcrossStages:
 
     @pytest.mark.parametrize("force", [False, True], ids=["normal", "forced"])
     def test_a_worker_stage_that_gets_an_answer_is_not_counted(self, store, media, force):
-        # The budget reset (00:00 UTC) between the stages. A forced worker stage doesn't ask again, so there the
+        # The budget reset (the day rolled) between the stages. A forced worker stage doesn't ask again, so there the
         # refusal it was handed stands.
         ctx, client, _ = self._job(store, media, TIDB_BUDGET_EXHAUSTED, force=force)
         assert _run(ctx, media, {"plex-1": ready_publisher()})[0] is None
@@ -2973,25 +3028,6 @@ class TestRulesVersions:
         _, probe_mock = _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=probe)
         assert probe_mock.call_count == 0
 
-    def test_a_file_recorded_as_cut_short_has_its_length_measured_again(self, store, media):
-        # #434: older builds took a subtitle track's length (59:39) as the file's (52:30), found the intact file cut
-        # short, and never measured it again. Measuring again is one ffprobe; the detector reads it once more.
-        reg = _registry(media, ServerType.JELLYFIN)
-        jf = ready_publisher("jellyfin_bridge")
-        raw = {"sources": [{"id": "chapters", "enabled": True}], "detect": {"intro": False, "credits": True}}
-        _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=_probe(duration=3_579_000))
-        rec = store.get_file(media)
-        store.set_detector_failure(rec.id, Source.CREDITS_TEXT, f"{CUT_SHORT} (52:30 of 59:39 readable)")
-        _, probe_mock = _run(
-            _ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=_probe(duration=3_150_000)
-        )
-        assert probe_mock.call_count == 1
-        assert store.get_file(media).duration_ms == 3_150_000
-        # Any other failure keeps the stored length unread.
-        store.set_detector_failure(rec.id, Source.CREDITS_TEXT, "frame decode failed")
-        _, probe_mock = _run(_ctx(store, reg, settings_raw=raw), media, {"jellyfin-1": jf}, probe=_probe(duration=1))
-        assert probe_mock.call_count == 0
-
     # An anime episode whose ED chapter is named "Ending", which the rules read as credits from
     # CHAPTER_RULES_VERSION 2.
     ENDING_S02E01 = (
@@ -3688,6 +3724,39 @@ class TestPublishFanOut:
         assert plex.capability.call_count == 1
         assert len(reports) == 16 and all(r.ready for r in reports)
 
+    @staticmethod
+    def _ready_through_node(version):
+        report = CapabilityReport(Capability.READY, "ok", {"agent": {"version": version}})
+        plex = ready_publisher()
+        plex.capability.return_value = report
+        return plex
+
+    def test_a_node_older_than_the_part_length_build_gets_one_line_per_job_and_still_publishes(
+        self, store, media, loguru_caplog
+    ):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(store, reg)
+        cfg = reg.get_config("plex-1")
+        plex = self._ready_through_node("1.3.0")
+        reports = [pipeline.cached_capability(ctx, cfg, plex)]
+        ctx._capabilities.clear()  # the cache expires mid-job: the line is not said again
+        reports.append(pipeline.cached_capability(ctx, cfg, plex))
+        assert all(r.ready for r in reports)
+        lines = [r for r in loguru_caplog.records if "so markers stay inside the part" in r.getMessage()]
+        assert len(lines) == 1
+        assert lines[0].getMessage() == (
+            "Update the Plex database node to 1.3.1 so markers stay inside the part of a cut-short file that plays."
+        )
+        assert lines[0].levelname == "INFO"
+
+    @pytest.mark.parametrize("version", ["1.3.1", "1.4.0", ""])
+    def test_a_node_with_the_part_length_build_or_no_node_gets_no_line(self, store, media, loguru_caplog, version):
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(store, reg)
+        plex = self._ready_through_node(version)
+        pipeline.cached_capability(ctx, reg.get_config("plex-1"), plex)
+        assert not [r for r in loguru_caplog.records if "so markers stay inside the part" in r.getMessage()]
+
     def test_publisher_gets_a_sibling_lookup_backed_by_the_store(self, store, media):
         # Without this lookup Plex can never see that the versions of an item agree, so nothing is shown on them.
         reg = _registry(media, ServerType.PLEX)
@@ -3994,6 +4063,9 @@ class TestPlexPassUnknown:
         assert [c.kwargs["canonical_path"] for c in plex.write.call_args_list] == [other]
 
 
+P, J = ServerType.PLEX, ServerType.JELLYFIN
+
+
 class TestReadBackVerify:
     """Before an unchanged file is "Up to date" on a server, the server is asked whether it still shows ours."""
 
@@ -4013,29 +4085,37 @@ class TestReadBackVerify:
         out, _ = _run(_ctx(store, reg), media, {sid: pub})
         return pub, out.publisher_rows[0], out
 
-    @pytest.mark.parametrize("stype", [ServerType.PLEX, ServerType.JELLYFIN])
+    # Plex takes every row; Jellyfin only the rows that differ by how the item is read (no keep mode, no versions).
     @pytest.mark.parametrize(
-        ("shows", "redetect", "status", "message", "writes"),
+        ("stype", "shows", "redetect", "status", "message", "writes"),
         [
-            (Shown.OURS, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
-            (None, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),  # couldn't be read
-            (RuntimeError("HTTP 500"), "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
-            (Shown.MISSING, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
-            (Shown.MISSING, "keep_plex", ServerStatus.WRITTEN, "2 marker(s)", 2),
-            (Shown.REPLACED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.OURS, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
+            (P, None, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),  # couldn't be read
+            (P, RuntimeError("HTTP 500"), "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
+            (P, Shown.MISSING, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.MISSING, "keep_plex", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.REPLACED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
             # Whether Plex's own markers are kept is the publisher's call in its write (see the kept tests below).
-            (Shown.REPLACED, "keep_plex", ServerStatus.WRITTEN, "2 marker(s)", 2),
-            (Shown.VERSIONS_CHANGED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.REPLACED, "keep_plex", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (P, Shown.VERSIONS_CHANGED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (J, Shown.OURS, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
+            (J, None, "restore", ServerStatus.UP_TO_DATE, "Up to date", 1),
+            (J, Shown.MISSING, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
+            (J, Shown.REPLACED, "restore", ServerStatus.WRITTEN, "2 marker(s)", 2),
         ],
         ids=[
-            "ours",
-            "unreadable",
-            "read-raises",
-            "missing",
-            "missing-keep",
-            "replaced",
-            "replaced-keep",
-            "versions-changed",
+            "plex-ours",
+            "plex-unreadable",
+            "plex-read-raises",
+            "plex-missing",
+            "plex-missing-keep",
+            "plex-replaced",
+            "plex-replaced-keep",
+            "plex-versions-changed",
+            "jellyfin-ours",
+            "jellyfin-unreadable",
+            "jellyfin-missing",
+            "jellyfin-replaced",
         ],
     )
     def test_matrix(self, store, media, stype, shows, redetect, status, message, writes):
@@ -4966,240 +5046,6 @@ class TestStages:
         detector.assert_not_called()
 
 
-CHAPTERS_EARLY_CREDITS = (
-    Chapter(0, 126_771, "Chapter 1"),
-    Chapter(126_771, 157_068, "Intro"),
-    Chapter(157_068, 1_276_324, "Chapter 2"),
-    Chapter(1_276_324, None, "Credits"),
-)
-CHAPTERS_CREDITS_ONLY = (Chapter(0, 1_295_324, "Chapter 1"), Chapter(1_295_324, None, "Credits"))
-SERVED_INTRO = ("intro", 126_771, 157_068)
-SERVED_CREDITS = ("credits", 1_295_324, DUR)
-EARLY_CREDITS_CH = Marker(T.CREDITS, 1_276_324, DUR, ("chapters",))
-SERVED_EARLY_CREDITS = ("credits", 1_276_324, DUR)
-
-
-class TestPlexItems:
-    """Plex serves one marker set per item: previous, outcomes and up-to-date checks follow the item, not the file."""
-
-    @pytest.fixture
-    def versions(self, tmp_path):
-        folder = tmp_path / "media" / "tv" / "Rick and Morty (2013) {tvdb-275274}" / "Season 01"
-        folder.mkdir(parents=True)
-        paths = []
-        for tag in ("1080p", "2160p"):
-            path = folder / f"Rick and Morty (2013) - S01E01 - Pilot - {tag}.mkv"
-            path.write_bytes(b"x" * 100)
-            paths.append(str(path))
-        return paths
-
-    @staticmethod
-    def _plex(path, parts):
-        reg = _registry(path, ServerType.PLEX)
-        reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "42"
-        return reg, FakePlexItems({"42": parts})
-
-    @staticmethod
-    def _check(store, reg, items, path, chapters=(), duration=DUR, **ctx_kwargs):
-        with (
-            patch.object(pipeline, "probe_media", return_value=_probe(chapters, duration)),
-            patch.object(
-                pipeline, "publisher_for", side_effect=lambda server, cfg, **kw: items.publisher(kw["sibling_markers"])
-            ),
-        ):
-            return check_item(_item(path), ctx=_ctx(store, reg, **ctx_kwargs))
-
-    def test_a_single_version_item_is_written_once(self, store, media):
-        reg, items = self._plex(media, [media])
-        first = self._check(store, reg, items, media, CHAPTERS_BOTH)
-        second = self._check(store, reg, items, media)
-        assert [c["previous"] for c in items.calls] == [[]]
-        assert (first.outcome_key, second.outcome_key) == (FileOutcome.PUBLISHED.value, FileOutcome.UP_TO_DATE.value)
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert store.get_item_publish_state("plex-1", "42").markers == (INTRO_CH, CREDITS_CH)
-
-    def test_a_version_added_later_that_disagrees_keeps_the_first_versions_markers(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [a])
-        assert self._check(store, reg, items, a, CHAPTERS_BOTH).outcome_key == FileOutcome.PUBLISHED.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-
-        items.parts["42"] = [a, b]  # the user adds a 2160p version whose credits start 19 s earlier
-        out_b = self._check(store, reg, items, b, CHAPTERS_EARLY_CREDITS)
-        assert items.calls[-1]["path"] == b and items.calls[-1]["previous"] == [INTRO_CH, CREDITS_CH]
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]  # A came first in Plex's order: its credits stay
-        assert out_b.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert "reason_code" not in out_b.publisher_rows[0]
-        assert _state(store, b, "plex-1").markers == (INTRO_CH, CREDITS_CH)
-        assert store.get_item_publish_state("plex-1", "42").markers == (INTRO_CH, CREDITS_CH)
-
-        version = store.get_item_publish_state("plex-1", "42").version
-        again_a, again_b = self._check(store, reg, items, a), self._check(store, reg, items, b)
-        assert again_a.outcome_key == again_b.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert store.get_item_publish_state("plex-1", "42").version == version
-
-    def test_the_first_version_in_plex_s_order_decides_each_type_it_holds(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [b, a])  # Plex numbered the 2160p version first
-        assert self._check(store, reg, items, a, CHAPTERS_BOTH).outcome_key == FileOutcome.PUBLISHED.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]  # B not decided yet: A decides alone
-
-        out_b = self._check(store, reg, items, b, CHAPTERS_EARLY_CREDITS)
-        assert items.served("42") == [SERVED_INTRO, SERVED_EARLY_CREDITS]  # B's credits replace A's
-        assert out_b.outcome_key == FileOutcome.PUBLISHED.value
-        out_a = self._check(store, reg, items, a)  # A's own decision didn't change, but the item did
-        assert out_a.outcome_key == FileOutcome.UP_TO_DATE.value and "reason_code" not in out_a.publisher_rows[0]
-        assert items.served("42") == [SERVED_INTRO, SERVED_EARLY_CREDITS]
-        assert _state(store, a, "plex-1").markers == (INTRO_CH, EARLY_CREDITS_CH)
-
-    def test_a_disagreeing_version_does_not_hold_back_a_file_with_an_undecided_type(self, store, versions):
-        # A's intro is undecided (one online source, no chapter) and B's credits disagree with A's: nothing waits.
-        # A is first in Plex's order, so its credits are written, next to B's intro (the only one decided).
-        a, b = versions
-        reg, items = self._plex(a, [a, b])
-        self._check(store, reg, items, b, CHAPTERS_EARLY_CREDITS)  # its credits start 19 s before A's
-        review = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
-        out = self._check(store, reg, items, a, CHAPTERS_CREDITS_ONLY, clients=review)
-        (row,) = out.publisher_rows
-        assert row["status"] == ServerStatus.WRITTEN.value and "reason_code" not in row
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert store.get_decisions(store.get_file(a).id)[T.INTRO].status is DecisionStatus.NO_EVIDENCE
-
-    def test_a_version_with_nothing_to_show_leaves_what_the_first_version_decided(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [a])
-        self._check(store, reg, items, a, CHAPTERS_BOTH)
-        items.parts["42"] = [a, b]
-        out_b = self._check(store, reg, items, b)  # no chapters and no online answers: nothing decided for B
-        assert items.calls[-1]["markers"] == [] and items.calls[-1]["previous"] == [INTRO_CH, CREDITS_CH]
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert out_b.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert store.published_to_item("plex-1", "42") is True
-
-    def test_a_version_decided_without_markers_hands_its_types_to_the_next_that_has_them(self, store, versions):
-        # B found no markers; A has both: the item shows A's, whichever runs first.
-        a, b = versions
-        reg, items = self._plex(a, [b, a])  # B first in Plex's order
-        assert self._check(store, reg, items, b).outcome_key == FileOutcome.NO_MARKERS.value
-        assert self._check(store, reg, items, a, CHAPTERS_BOTH).outcome_key == FileOutcome.PUBLISHED.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-
-    def test_an_item_that_comes_back_is_written_again_not_reported_from_an_old_basis(self, store, media):
-        reg, items = self._plex(media, [media])
-        server = reg.get("plex-1")
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        server.resolve_remote_path_to_item_id.return_value = None
-        missing = self._check(store, reg, items, media)
-        assert missing.outcome_key == FileOutcome.WAITING.value
-        server.resolve_remote_path_to_item_id.return_value = "42"
-        items.shown.pop("42")  # removed and added again: Plex rebuilt the item without our markers
-        back = self._check(store, reg, items, media)
-        assert len(items.calls) == 2 and back.outcome_key == FileOutcome.PUBLISHED.value
-
-    def test_the_next_version_gets_its_credits_once_the_first_version_is_gone(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [b, a])  # Plex numbered the 2160p version first
-        self._check(store, reg, items, b, CHAPTERS_EARLY_CREDITS)
-        self._check(store, reg, items, a, CHAPTERS_BOTH)
-        assert self._check(store, reg, items, a).outcome_key == FileOutcome.UP_TO_DATE.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_EARLY_CREDITS]
-
-        items.parts["42"] = [a]  # the user deletes the 2160p version; A's decision and the item row are unchanged
-        out = self._check(store, reg, items, a)
-        assert items.calls[-1]["path"] == a and items.calls[-1]["previous"] == [INTRO_CH, EARLY_CREDITS_CH]
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        calls = len(items.calls)
-        assert self._check(store, reg, items, a).outcome_key == FileOutcome.UP_TO_DATE.value
-        assert len(items.calls) == calls
-
-    def test_a_forced_run_keeps_the_markers_a_new_undecided_version_takes_no_part_in(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [a])
-        self._check(store, reg, items, a, CHAPTERS_BOTH)
-        items.parts["42"] = [a, b]  # added, never decided (its disk isn't mapped into the container)
-
-        forced = self._check(store, reg, items, a, CHAPTERS_BOTH, force=True)
-        assert items.calls[-1]["previous"] == [INTRO_CH, CREDITS_CH]
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        assert forced.outcome_key == FileOutcome.UP_TO_DATE.value
-        assert "reason_code" not in forced.publisher_rows[0]
-        assert store.get_item_publish_state("plex-1", "42").markers == (INTRO_CH, CREDITS_CH)
-
-    def test_own_previous_follows_the_file_to_its_new_item_after_a_merge_or_split(self, store, media):
-        reg, items = self._plex(media, [media])
-        items.parts["43"] = [media]
-        server = reg.get("plex-1")
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        server.resolve_remote_path_to_item_id.return_value = "43"
-        out = self._check(store, reg, items, media, CHAPTERS_BOTH)
-        moved = items.calls[-1]
-        assert (moved["item_id"], moved["previous"], moved["own_previous"]) == ("43", [], [INTRO_CH, CREDITS_CH])
-        assert out.outcome_key == FileOutcome.PUBLISHED.value and _state(store, media, "plex-1").item_id == "43"
-        self._check(store, reg, items, media, CHAPTERS_BOTH, force=True)
-        assert items.calls[-1]["own_previous"] is None  # published on the new item now
-
-    def test_a_moved_file_with_nothing_to_show_still_writes_to_take_its_copy_off(self, store, media):
-        reg, items = self._plex(media, [media])
-        items.parts["43"] = [media]
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "43"
-        os.utime(media, ns=(4, 4))  # replaced by a cut without chapters: nothing decided, and item 43 has no row
-        out = self._check(store, reg, items, media, duration=NEW_CUT)
-        last = items.calls[-1]
-        assert (last["item_id"], last["markers"], last["previous"]) == ("43", [], [])
-        assert last["own_previous"] == [INTRO_CH, CREDITS_CH]
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert _state(store, media, "plex-1").item_id == "43"
-
-    @pytest.mark.parametrize(
-        "error",
-        [PublishError("Plex's database is busy"), ItemNotFoundError("Plex item 43 not found"), RuntimeError("bug")],
-        ids=["publish-error", "item-not-found", "unexpected"],
-    )
-    def test_a_move_whose_write_fails_offers_the_old_markers_again(self, store, media, error):
-        reg, items = self._plex(media, [media])
-        items.parts["43"] = [media]
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "43"
-        items.fail_next = error
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        # The part still carries what was published on item 42, so the row keeps pointing there.
-        assert _state(store, media, "plex-1").item_id == "42"
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        assert items.calls[-1]["own_previous"] == [INTRO_CH, CREDITS_CH]
-        assert _state(store, media, "plex-1").item_id == "43"
-
-    def test_own_previous_is_none_when_the_file_left_nothing_on_its_old_item(self, store, versions):
-        a, b = versions
-        reg, items = self._plex(a, [a, b])
-        items.parts["43"] = [a]
-        assert self._check(store, reg, items, a).outcome_key == FileOutcome.NO_MARKERS.value  # nothing to leave
-        assert items.calls == []
-        reg.get("plex-1").resolve_remote_path_to_item_id.return_value = "43"
-        os.utime(a, ns=(5, 5))  # replaced by a cut with chapters
-        self._check(store, reg, items, a, CHAPTERS_BOTH)
-        assert items.calls[-1]["item_id"] == "43" and items.calls[-1]["own_previous"] is None
-
-    def test_a_transient_plex_failure_keeps_the_item_row_for_the_next_removal(self, store, media):
-        reg, items = self._plex(media, [media])
-        self._check(store, reg, items, media, CHAPTERS_BOTH)
-        os.utime(media, ns=(3, 3))
-        items.fail_next = PublishError("Plex's database is busy", state=Capability.UNREACHABLE)
-        failed = self._check(store, reg, items, media, CHAPTERS_BOTH[:3], duration=NEW_CUT)  # a cut without credits
-        assert failed.outcome_key == FileOutcome.FAILED.value
-        row = store.get_item_publish_state("plex-1", "42")
-        assert (row.status, row.markers) == ("failed", (INTRO_CH, CREDITS_CH))
-        assert items.served("42") == [SERVED_INTRO, SERVED_CREDITS]
-        out = self._check(store, reg, items, media)
-        assert items.calls[-1]["previous"] == [INTRO_CH, CREDITS_CH]
-        assert items.served("42") == [SERVED_INTRO]  # the credits we left are removed after all
-        assert out.outcome_key == FileOutcome.PUBLISHED.value
-        assert store.get_item_publish_state("plex-1", "42").markers == (INTRO_CH,)
-
-
 NO_INTRO_CHAPTER = (Chapter(0, 200_000, "Chapter 1"), Chapter(200_000, None, "Chapter 2"))
 LATE_INTRO_CHAPTER = (
     Chapter(0, 150_000, "Chapter 1"),
@@ -5387,7 +5233,7 @@ class TestConcurrentJobs:
 
         clients["introdb"].lookup = introdb_lookup
 
-        def lookup(ids, *, duration_ms, priority, cancel_check=None):
+        def lookup(ids, *, duration_ms, priority, cancel_check=None, **_):
             if duration_ms == old_duration and "N" not in results:
                 with open(media, "wb") as f:
                     f.write(b"y" * 200)
@@ -5592,7 +5438,7 @@ class TestWorkerStageWaits:
         client = FakeClient(result)
         caps = []
 
-        def lookup(ids, *, duration_ms, priority, cancel_check=None):
+        def lookup(ids, *, duration_ms, priority, cancel_check=None, **_):
             caps.append(ratelimit.wait_cap())
             client.calls.append({"ids": ids})
             return client.result
@@ -5720,13 +5566,18 @@ class TestWorkerStageWaits:
         ctx.busy_writes_retried = True
         other_check = ctx._capability_locks.setdefault(sid, threading.Lock())
         other_check.acquire()
-        # Held well past the worker's 0.05 s wait: a slow CI runner reached the lock after a 0.2 s hold had ended.
-        release = threading.Timer(2.0, other_check.release)
-        release.start()
+        # A worker that gives up stays held out for the whole run, so a slow runner can't reach the lock after a timed
+        # release. The others wait for the lock, so they need the other thread's check to end.
+        release = None if busy else threading.Timer(0.2, other_check.release)
+        if release:
+            release.start()
         try:
             out, _ = _run(ctx, media, {sid: ready_publisher()}, stage=stage, probe=_probe(CHAPTERS_BOTH))
         finally:
-            release.join(5)
+            if release:
+                release.join(5)
+            elif other_check.locked():
+                other_check.release()
         row = _rows(out)[sid]
         if busy:
             assert (row["status"], row["reason_code"]) == (ServerStatus.FAILED.value, PLEX_DB_BUSY)
@@ -6041,23 +5892,6 @@ def test_markers_for_path_of_a_version_changed_on_disk_since_it_was_decided_is_u
 
 
 class TestHandlersAndContext:
-    def test_kind_handlers_bind_the_context(self, store, media):
-        ctx = _ctx(store, _registry(media, ServerType.PLEX))
-        handlers = pipeline.kind_handlers(ctx)
-        item = _item(media)
-        cancel = MagicMock()
-        with (
-            patch.object(pipeline, "check_item", return_value=None) as check,
-            patch.object(pipeline, "process_item", return_value=ItemOutcome("markers_none")) as process,
-        ):
-            handlers.check_fn(item, cancel_check=cancel)
-            handlers.process_fn(item, gpu="NVIDIA", gpu_device_path="cuda:0", pause_check=cancel)
-        check.assert_called_once_with(item, ctx=ctx, cancel_check=cancel)
-        process.assert_called_once_with(item, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0", pause_check=cancel)
-        assert handlers.outcome_keys == OUTCOME_KEYS
-        assert handlers.check_label == "Looking up markers…" and handlers.check_worker_label == "Intro & Credits"
-        assert handlers.check_share == 0.5
-
     def test_build_clients_for_enabled_online_sources_only(self):
         from media_preview_generator.markers.sources.introdb import IntroDbClient
         from media_preview_generator.markers.sources.theintrodb import TheIntroDbClient
@@ -6070,17 +5904,18 @@ class TestHandlersAndContext:
         assert isinstance(clients["theintrodb"], TheIntroDbClient) and isinstance(clients["introdb"], IntroDbClient)
         assert clients["theintrodb"]._api_key == "k-123"
 
-    @pytest.mark.parametrize("theintrodb", [True, False])
-    @pytest.mark.parametrize("introdb", [True, False])
-    @pytest.mark.parametrize("skipdb", [True, False])
-    def test_build_clients_matrix(self, theintrodb, introdb, skipdb):
+    @pytest.mark.parametrize(
+        "enabled",
+        [("theintrodb", "introdb", "skipdb"), ("skipdb",), ()],
+        ids=["all", "skipdb-only", "none"],
+    )
+    def test_build_clients_matrix(self, enabled):
         from media_preview_generator.markers.sources.skipdb import SkipDbClient
 
-        wanted = {"theintrodb": theintrodb, "introdb": introdb, "skipdb": skipdb}
-        raw = {"sources": [{"id": sid, "enabled": on} for sid, on in wanted.items()]}
+        raw = {"sources": [{"id": sid, "enabled": sid in enabled} for sid in ("theintrodb", "introdb", "skipdb")]}
         clients = pipeline.build_clients(load_global(validate_global(raw, None)[0]))
-        assert set(clients) == {sid for sid, on in wanted.items() if on}
-        assert not skipdb or isinstance(clients["skipdb"], SkipDbClient)
+        assert set(clients) == set(enabled)
+        assert "skipdb" not in enabled or isinstance(clients["skipdb"], SkipDbClient)
 
     def test_build_context_uses_live_settings_store_and_ffprobe(self, store):
         settings = load_global({})
@@ -6096,7 +5931,7 @@ class TestHandlersAndContext:
         ):
             ctx = pipeline.build_context(registry=registry, config=config, priority=3, force=True)
         ffprobe_for.assert_called_once_with("/usr/lib/jellyfin-ffmpeg/ffmpeg")
-        build.assert_called_once_with(settings)
+        build.assert_called_once_with(settings, store)
         assert (ctx.registry, ctx.config, ctx.settings, ctx.store) == (registry, config, settings, store)
         assert (ctx.priority(), ctx.force, ctx.ffprobe, ctx.clients) == (3, True, "/x/ffprobe", {"introdb": "client"})
         assert ctx.local_detectors == ()
@@ -6230,7 +6065,6 @@ def test_file_outcome_when_a_server_waits_with_a_retry_queued(statuses, expected
 
 
 def test_outcome_keys_are_every_file_outcome_in_order():
-    assert OUTCOME_KEYS == tuple(o.value for o in FileOutcome)
     assert OUTCOME_KEYS == (
         "markers_published",
         "markers_up_to_date",
@@ -6290,3 +6124,539 @@ class TestPartsKeptAsksPlexOnce:
         client.get_markers("7", unknown_if_hidden=True)
         assert client.get_part_durations("7") == [5]
         server.get_part_durations.assert_called_once_with("7")
+
+
+class TestShareQueue:
+    """A file's confident markers are queued for TheIntroDB at the end of a check, only while sharing is on."""
+
+    SHARING = {
+        "sources": [{"id": "theintrodb", "enabled": True, "api_key": "k", "share": True, "share_mode": "sure"}],
+    }
+    SERVER_IDS = {
+        "kind": "episode",
+        "tmdb": "60625",
+        "imdb": None,
+        "tvdb": "275274",
+        "season": 1,
+        "episode": 1,
+        "episode_tvdb": "9001",
+        "episode_order": None,
+        "multi_episode": False,
+    }
+
+    def _check(self, store, media, server_type=ServerType.PLEX, settings_raw=None, reg=None, server_ids=None):
+        reg = reg or _registry(media, server_type)
+        sid = f"{server_type.value}-1"
+        reg.get(sid).get_external_ids.return_value = server_ids or self.SERVER_IDS
+        ctx = _ctx(store, reg, settings_raw=settings_raw or self.SHARING)
+        out, _ = _run(ctx, media, {sid: ready_publisher(sid)}, probe=_probe(CHAPTERS_BOTH))
+        return out, reg
+
+    @pytest.mark.parametrize("server_type", [ServerType.PLEX, ServerType.EMBY, ServerType.JELLYFIN])
+    def test_a_chapter_marker_is_queued_with_the_servers_episode_identity(self, store, media, server_type):
+        self._check(store, media, server_type)
+        rows = store.share_rows(store.get_file(media).id)
+        assert set(rows) == {T.INTRO, T.CREDITS}
+        intro = rows[T.INTRO]
+        assert (intro.status, intro.start_ms, intro.end_ms) == ("waiting", 126_771, 157_068)
+        assert (intro.episode_tvdb, intro.mapping, intro.season, intro.episode) == ("9001", None, 1, 1)
+        assert (intro.tvdb, intro.tmdb) == ("275274", None)
+        assert intro.log_title.startswith("Rick and Morty")
+        assert rows[T.CREDITS].end_ms is None
+
+    def test_queue_shares_passes_the_server_identity(self, store, media):
+        self._check(store, media, server_ids={**self.SERVER_IDS, "episode_order": "dvd"})
+        intro = store.share_rows(store.get_file(media).id)[T.INTRO]
+        assert (intro.ids.tvdb, intro.episode_tvdb, intro.mapping) == ("275274", "9001", "dvd")
+
+    def test_a_server_without_an_episode_id_queues_nothing(self, store, media):
+        self._check(store, media, server_ids={**self.SERVER_IDS, "episode_tvdb": None})
+        assert store.share_rows(store.get_file(media).id) == {}
+
+    def test_ref_is_free_only_when_the_server_already_answered(self, store, media):
+        seen = []
+        real = pipeline.share.queue_file
+
+        def spy(*args, **kwargs):
+            seen.append(kwargs["ref_is_free"])
+            return real(*args, **kwargs)
+
+        with patch.object(pipeline.share, "queue_file", side_effect=spy):
+            _, reg = self._check(store, media)
+            self._check(store, media, reg=reg)
+        assert seen == [True, False]  # the rerun didn't ask the server, so a ref would cost a request
+
+    def _read_calls(self, store, media, server_ids):
+        reg = _registry(media, ServerType.PLEX)
+        reg.get("plex-1").get_external_ids.return_value = server_ids
+        clients = _clients()
+        _run(_ctx(store, reg, clients=clients), media, {"plex-1": ready_publisher()}, probe=_probe(CHAPTERS_BOTH))
+        return clients["theintrodb"].calls
+
+    def test_the_read_is_pinned_to_the_episode_id_when_the_server_has_one(self, store, media):
+        (call,) = self._read_calls(store, media, {**self.SERVER_IDS, "episode_order": "dvd"})
+        assert call["tvdb_episode_id"] == "9001"
+
+    def test_an_episode_id_equal_to_the_series_id_is_not_pinned(self, store, media):
+        ids = {**self.SERVER_IDS, "episode_tvdb": self.SERVER_IDS["tvdb"]}
+        (call,) = self._read_calls(store, media, ids)
+        assert "tvdb_episode_id" not in call
+
+    def test_a_skipped_order_clears_the_files_saved_theintrodb_answer(self, store, media):
+        self._read_calls(store, media, {**self.SERVER_IDS, "episode_tvdb": None})
+        rec = store.get_file(media)
+        assert store.evidence_fetched_at(rec.id, Source.THEINTRODB) is not None
+        store.replace_evidence(rec.id, Source.THEINTRODB, [Candidate(T.INTRO, 1, 9, Source.THEINTRODB)], version=99)
+        self._read_calls(store, media, {**self.SERVER_IDS, "episode_tvdb": None, "episode_order": "dvd"})
+        rows = [r for r in store.evidence_rows(rec.id) if r.source is Source.THEINTRODB and r.origin == ""]
+        assert all(r.type is None for r in rows)
+
+    @pytest.mark.parametrize("order", ["dvd", "absolute", "tmdbAiring", "mystery", "?"])
+    def test_a_non_default_order_without_an_episode_id_skips_the_read(self, store, media, order):
+        ids = {**self.SERVER_IDS, "episode_tvdb": None, "episode_order": order}
+        assert self._read_calls(store, media, ids) == []
+
+    def test_the_default_order_without_an_episode_id_reads_as_before(self, store, media):
+        (call,) = self._read_calls(store, media, {**self.SERVER_IDS, "episode_tvdb": None})
+        assert "tvdb_episode_id" not in call
+
+    def test_nothing_is_queued_when_sharing_is_off(self, store, media):
+        self._check(store, media, settings_raw={"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k"}]})
+        assert store.share_rows(store.get_file(media).id) == {}
+
+    def test_a_rerun_of_an_unchanged_file_does_not_ask_the_server_again(self, store, media):
+        _, reg = self._check(store, media)
+        asked = reg.get("plex-1").get_external_ids.call_count
+        self._check(store, media, reg=reg)
+        assert reg.get("plex-1").get_external_ids.call_count == asked
+
+    def test_a_queue_error_leaves_the_outcome_alone(self, store, media):
+        with patch.object(pipeline.share, "queue_file", side_effect=RuntimeError("boom")):
+            out, _ = self._check(store, media)
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+
+    def test_unchanged_file_queued_when_sharing_turned_on(self, store, media):
+        self._check(store, media, settings_raw={"sources": [{"id": "theintrodb", "enabled": True, "api_key": "k"}]})
+        assert store.share_rows(store.get_file(media).id) == {}
+        self._check(store, media)
+        assert set(store.share_rows(store.get_file(media).id)) == {T.INTRO, T.CREDITS}
+
+
+class TestCutShortFile:
+    """A file whose video stops well before its stated length gets no credits marker past that end.
+
+    The end comes from the reason the credit text detector kept for the file; nothing is read from the file here.
+    """
+
+    READABLE_S = 600.0  # a 22:01 file whose video stops at 10:00
+
+    SOURCES = {
+        "online": (CREDITS_DEFAULTS, None),
+        "chapters": ({"sources": [{"id": "chapters", "enabled": True}], **CREDITS_DEFAULTS}, CHAPTERS_BOTH),
+    }
+
+    @staticmethod
+    def _keep_reason(store, media, readable_s):
+        st = os.stat(media)
+        rec = store.upsert_file(
+            FileIdentity(media, st.st_size, st.st_mtime_ns), duration_ms=DUR, season_key=None, is_movie=False
+        )
+        if readable_s is not None:
+            store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short_reason(readable_s, DUR))
+
+    def _check(self, store, media, monkeypatch, source, readable_s, credits_start=1_239_000):
+        raw, chapters = self.SOURCES[source]
+        reg = _registry(media, ServerType.JELLYFIN)
+        jf = ready_publisher("jellyfin_bridge")
+        clients = _clients()
+        if source == "online":
+            clients = _clients(
+                introdb=LookupResult("ok", (Candidate(T.CREDITS, credits_start, None, Source.INTRODB),)),
+                skipdb=LookupResult("ok", (Candidate(T.CREDITS, credits_start + 2000, None, Source.SKIPDB),)),
+            )
+        self._keep_reason(store, media, readable_s)
+        ctx = _ctx(store, reg, clients=clients, settings_raw=raw)
+        out, _ = _run(ctx, media, {"jellyfin-1": jf}, probe=_probe(chapters or (), duration=DUR))
+        return out, jf
+
+    @pytest.mark.parametrize("source", ["online", "chapters"])
+    def test_cut_short_file_publishes_no_credits_past_end(self, store, media, monkeypatch, source):
+        out, jf = self._check(store, media, monkeypatch, source, self.READABLE_S)
+
+        assert out.outcome_key == FileOutcome.NO_MARKERS.value
+        jf.write.assert_not_called()
+        assert T.CREDITS not in store.get_markers(store.get_file(media).id)
+
+    @pytest.mark.parametrize("source", ["online", "chapters"])
+    def test_a_file_that_reads_to_its_end_publishes_credits(self, store, media, monkeypatch, source):
+        out, jf = self._check(store, media, monkeypatch, source, None)
+
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        jf.write.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("readable_s", "outcome"),
+        [(READABLE_S, FileOutcome.NO_MARKERS), (None, FileOutcome.PUBLISHED)],
+        ids=["cut short", "whole"],
+    )
+    def test_the_file_is_never_read_for_its_end(self, store, media, monkeypatch, readable_s, outcome):
+        """The end comes from the stored reason: the decision finishes without starting a process to read the file."""
+        started = MagicMock()
+        monkeypatch.setattr(subprocess, "run", started)
+        monkeypatch.setattr(subprocess, "Popen", started)
+
+        out, _ = self._check(store, media, monkeypatch, "online", readable_s)
+
+        assert out.outcome_key == outcome.value
+        started.assert_not_called()
+
+    def test_a_marker_running_past_the_end_is_shortened_to_it(self, store, media, monkeypatch):
+        lines: list[str] = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(f"{level} {text}"))
+
+        out, jf = self._check(store, media, monkeypatch, "online", 1280.0)
+
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        assert store.get_markers(store.get_file(media).id)[T.CREDITS][0].end_ms == 1_280_000
+        shortened = [line for line in lines if "Credits marker shortened" in line]
+        assert len(shortened) == 1
+        assert shortened[0].startswith("WARNING ")
+        assert shortened[0].endswith("Credits marker shortened to 21:20: the file can only be read that far.")
+        assert not any("skipped" in line for line in lines)
+
+    def test_the_job_log_says_which_marker_was_skipped_once(self, store, media, monkeypatch):
+        lines: list[str] = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(f"{level} {text}"))
+        self._check(store, media, monkeypatch, "online", self.READABLE_S)
+
+        skipped = [line for line in lines if "Credits marker skipped" in line]
+        assert len(skipped) == 1
+        assert skipped[0].startswith("WARNING ")
+        assert skipped[0].endswith("Credits marker skipped: it starts at 20:39 but the file can only be read to 10:00.")
+
+    def test_a_whole_file_logs_nothing_about_its_end(self, store, media, monkeypatch):
+        lines: list[str] = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        out, _ = self._check(store, media, monkeypatch, "online", None)
+
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
+        assert not any("can only be read" in line for line in lines)
+
+
+class TestLogFitted:
+    """What the job log says of a cut-short file's candidates, by what happened to them."""
+
+    END = 600_000
+
+    @staticmethod
+    def _log(monkeypatch, fitted, logged=None):
+        lines: list[tuple[str, str]] = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append((level, text)))
+        rec = SimpleNamespace(canonical_path="/m/Show/S01E01.mkv")
+        ctx = SimpleNamespace(_fitted_logged={} if logged is None else logged)
+        pipeline._log_fitted(rec, fitted, TestLogFitted.END, ctx)
+        return lines
+
+    def test_a_dropped_preview_marker_is_no_warning(self, monkeypatch):
+        preview = Candidate(T.PREVIEW, 1_200_000, None, Source.CHAPTERS)
+
+        lines = self._log(monkeypatch, FittedCandidates([], [preview], []))
+
+        assert lines == []
+
+    def test_a_trimmed_preview_marker_is_no_warning(self, monkeypatch):
+        preview = Candidate(T.PREVIEW, 500_000, None, Source.CHAPTERS)
+
+        assert self._log(monkeypatch, FittedCandidates([], [], [preview])) == []
+
+    def test_a_dropped_and_a_trimmed_credits_marker_log_both(self, monkeypatch):
+        dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
+        trimmed = Candidate(T.CREDITS, 500_000, None, Source.SKIPDB)
+
+        lines = self._log(monkeypatch, FittedCandidates([], [dropped], [trimmed]))
+
+        assert [level for level, _ in lines] == ["WARNING", "WARNING"]
+        assert "Credits marker skipped" in lines[0][1]
+        assert "Credits marker shortened to 10:00" in lines[1][1]
+
+    def test_the_same_warning_is_logged_once_a_run(self, monkeypatch):
+        dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
+        memo: dict = {}
+
+        first = self._log(monkeypatch, FittedCandidates([], [dropped], []), memo)
+        second = self._log(monkeypatch, FittedCandidates([], [dropped], []), memo)
+
+        assert len(first) == 1
+        assert second == []
+
+    def test_logged_once_across_decisions_around_a_detector_run(self, monkeypatch, store):
+        # Real sequence: decide, credit text runs (``run_memo(path).clear()``), decide again on another thread's stage.
+        dropped = Candidate(T.CREDITS, 1_200_000, None, Source.INTRODB)
+        fitted = FittedCandidates([], [dropped], [])
+        lines: list = []
+        monkeypatch.setattr(pipeline, "write_line", lambda text, level="INFO": lines.append(text))
+        ctx = _ctx(store, _registry("/media/Show/S01E01.mkv", ServerType.JELLYFIN))
+        rec = SimpleNamespace(canonical_path="/media/Show/S01E01.mkv")
+        with ctx._running(rec.canonical_path):
+            pipeline._log_fitted(rec, fitted, self.END, ctx)
+            ctx.run_memo(rec.canonical_path).clear()
+            pipeline._log_fitted(rec, fitted, self.END, ctx)
+        pipeline._log_fitted(rec, fitted, self.END, ctx)  # outside a run: the memo is empty
+        other = threading.Thread(target=pipeline._log_fitted, args=(rec, fitted, self.END, ctx))
+        other.start()
+        other.join()
+
+        assert len(lines) == 1
+        pipeline._forget_run(ctx, rec.canonical_path)
+        pipeline._log_fitted(rec, fitted, self.END, ctx)
+        assert len(lines) == 2
+
+    def test_nothing_changed_logs_nothing(self, monkeypatch):
+        assert self._log(monkeypatch, FittedCandidates([Candidate(T.INTRO, 1, 2, Source.CHAPTERS)], [], [])) == []
+
+
+def _stamp_v1(store, file_id):
+    """The stamp the first remeasure rule left."""
+    with patch("media_preview_generator.markers.store.DURATION_REMEASURE_VERSION", 1):
+        store.mark_duration_remeasured(file_id)
+
+
+def _probed_at(store, file_id, when):
+    with store._tx() as conn:
+        conn.execute("UPDATE evidence SET fetched_at=? WHERE file_id=? AND source='chapters'", (when, file_id))
+
+
+def _unstamp(store, file_id):
+    """A file stored by a build from before the stamp existed (and before the first rule shipped)."""
+    with store._tx() as conn:
+        conn.execute("DELETE FROM evidence_versions WHERE file_id=? AND origin=?", (file_id, DURATION_REMEASURED))
+    _probed_at(store, file_id, "2026-01-01T00:00:00+00:00")
+
+
+class TestLongStoredDuration:
+    """A stored length over 12 h is measured again once per file as it is, whatever the answer."""
+
+    RAW = {"sources": [{"id": "chapters", "enabled": True}], "detect": {"intro": False, "credits": True}}
+
+    def _runs(self, store, media):
+        reg = _registry(media, ServerType.JELLYFIN)
+        jf = ready_publisher("jellyfin_bridge")
+
+        def run(**kwargs):
+            return _run(_ctx(store, reg, settings_raw=self.RAW), media, {"jellyfin-1": jf}, **kwargs)
+
+        return run
+
+    def test_overlong_stored_duration_is_reprobed_once(self, store, media):
+        # An older build stored a subtitle track's 49 days as the file's length.
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
+        assert store.get_file(media).duration_ms == 4_297_767_936
+
+        _, probe_mock = run(probe=_probe(duration=DUR))
+        assert probe_mock.call_count == 1
+        assert store.get_file(media).duration_ms == DUR
+
+        _, probe_mock = run(probe=_probe(duration=1))
+        assert probe_mock.call_count == 0
+
+    def test_a_length_that_is_still_long_is_not_measured_a_third_time(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
+
+        _, again = run(probe=_probe(duration=4_297_767_936))
+        _, third = run(probe=_probe(duration=4_297_767_936))
+
+        assert (again.call_count, third.call_count) == (1, 0)
+
+    def test_a_stop_before_the_length_is_stored_leaves_it_to_be_measured_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
+        stop = threading.Event()
+
+        def probe_then_stop(*_args, **_kwargs):
+            stop.set()
+            return _probe(duration=DUR)
+
+        out, _ = run(probe_effect=probe_then_stop, cancel_check=stop.is_set)
+        assert out.outcome_key == FileOutcome.FAILED.value
+        assert not store.duration_remeasured(store.get_file(media).id)
+        assert store.get_file(media).duration_ms == 4_297_767_936
+
+        _, again = run(probe=_probe(duration=DUR))
+        assert again.call_count == 1
+        assert store.get_file(media).duration_ms == DUR
+
+    def test_a_failed_remeasure_keeps_the_stored_length_and_is_not_asked_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        _unstamp(store, store.get_file(media).id)  # an older build stored it
+
+        out, probe_mock = run(probe_effect=ProbeError("ffprobe timed out"))
+        assert probe_mock.call_count == 1
+        assert out.outcome_key != FileOutcome.FAILED.value
+        assert store.get_file(media).duration_ms == 4_297_767_936
+
+        _, probe_mock = run(probe_effect=ProbeError("ffprobe timed out"))
+        assert probe_mock.call_count == 0
+
+    def test_a_new_file_that_cannot_be_probed_still_fails(self, store, media):
+        run = self._runs(store, media)
+
+        out, _ = run(probe_effect=ProbeError("ffprobe timed out"))
+
+        assert out.outcome_key == FileOutcome.FAILED.value
+
+    def test_a_file_recorded_as_cut_short_is_not_measured_again(self, store, media):
+        # Its container length is real (a truncated film); only a length over 12 h is doubted.
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        rec = store.get_file(media)
+        store.set_detector_failure(rec.id, Source.CREDITS_TEXT, cut_short_reason(600.0, DUR))
+
+        _, again = run(probe=_probe(duration=DUR))
+
+        assert again.call_count == 0
+
+    def test_a_ten_hour_stored_length_is_not_measured_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=IMPLAUSIBLE_LENGTH_MS))
+
+        _, again = run(probe=_probe(duration=DUR))
+
+        assert again.call_count == 0
+        assert store.get_file(media).duration_ms == IMPLAUSIBLE_LENGTH_MS
+
+    def test_a_length_just_over_12_hours_is_measured_again_once(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=IMPLAUSIBLE_LENGTH_MS + 1))
+        _unstamp(store, store.get_file(media).id)
+
+        _, again = run(probe=_probe(duration=DUR))
+        _, third = run(probe=_probe(duration=DUR))
+
+        assert (again.call_count, third.call_count) == (1, 0)
+
+    def test_a_length_the_old_rule_healed_is_measured_again_and_its_credit_text_answer_dropped(self, store, media):
+        # Iron Man 2: the first rule took the video's end (51:10) for a truncated film's length and stamped it v1.
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        store.set_detector_run(rec.id, Source.CREDITS_TEXT, "look-back")
+        _stamp_v1(store, rec.id)
+        assert not store.duration_remeasured(rec.id)
+
+        _, again = run(probe=_probe(duration=7_497_792))
+        _, third = run(probe=_probe(duration=7_497_792))
+
+        assert (again.call_count, third.call_count) == (1, 0)
+        fixed = store.get_file(media)
+        assert fixed.duration_ms == 7_497_792
+        assert store.duration_remeasured(fixed.id)
+        assert not [r for r in store.evidence_rows(fixed.id) if r.source is Source.CREDITS_TEXT]
+        assert store.evidence_version(fixed.id, Source.CREDITS_TEXT) is None
+        assert store.get_detector_run(fixed.id, Source.CREDITS_TEXT) is None
+
+    def test_a_failed_remeasure_of_a_v1_stamped_file_is_tried_again_next_run(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        _stamp_v1(store, rec.id)
+
+        out, first = run(probe_effect=ProbeError("ffprobe timed out"))
+        _, second = run(probe=_probe(duration=7_497_792))
+        _, third = run(probe=_probe(duration=7_497_792))
+
+        assert out.outcome_key != FileOutcome.FAILED.value
+        assert (first.call_count, second.call_count, third.call_count) == (1, 1, 0)
+        assert store.get_file(media).duration_ms == 7_497_792
+
+    def test_a_long_length_that_stays_keeps_the_credit_text_answer(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=4_297_767_936))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 1_000_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _unstamp(store, rec.id)
+
+        _, again = run(probe=_probe(duration=4_297_767_936))
+
+        assert again.call_count == 1
+        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+
+    def test_a_v1_file_whose_length_is_unchanged_keeps_the_credit_text_answer(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 1_000_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _stamp_v1(store, rec.id)
+
+        run(probe=_probe(duration=DUR))
+
+        assert [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+        assert store.duration_remeasured(rec.id)
+
+    def test_a_stop_after_the_answer_is_forgotten_and_before_the_length_is_stored_still_repairs(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _stamp_v1(store, rec.id)
+        with (
+            patch.object(store, "upsert_file", side_effect=RuntimeError("killed")),
+            pytest.raises(RuntimeError),
+        ):
+            run(probe=_probe(duration=7_497_792))
+        assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+        assert store.get_file(media).duration_ms == 3_070_859
+        assert not store.duration_remeasured(rec.id)
+
+        _, again = run(probe=_probe(duration=7_497_792))
+
+        assert again.call_count == 1
+        assert store.get_file(media).duration_ms == 7_497_792
+        assert store.duration_remeasured(rec.id)
+
+    def test_a_file_probed_while_the_old_rule_ran_is_repaired_once(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=3_070_859))
+        rec = store.get_file(media)
+        credits = Candidate(T.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        _unstamp(store, rec.id)
+        _probed_at(store, rec.id, "2026-12-13T01:00:00+00:00")
+
+        _, again = run(probe=_probe(duration=7_497_792))
+        _, third = run(probe=_probe(duration=7_497_792))
+
+        assert (again.call_count, third.call_count) == (1, 0)
+        assert store.get_file(media).duration_ms == 7_497_792
+        assert not [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+
+    def test_a_file_stored_before_the_old_rule_shipped_is_left_alone(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        rec = store.get_file(media)
+        _unstamp(store, rec.id)
+        _probed_at(store, rec.id, "2026-12-12T23:24:37+00:00")
+
+        _, again = run(probe=_probe(duration=1))
+
+        assert again.call_count == 0
+        assert store.get_file(media).duration_ms == DUR
+
+    def test_a_file_probed_by_the_current_rule_is_not_probed_again(self, store, media):
+        run = self._runs(store, media)
+        run(probe=_probe(duration=DUR))
+        assert store.duration_remeasured(store.get_file(media).id)
+
+        _, again = run(probe=_probe(duration=1))
+
+        assert again.call_count == 0

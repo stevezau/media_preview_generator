@@ -24,6 +24,8 @@ from media_preview_generator.servers.jellyfin import JellyfinServer
 from scripts import build_jellyfin_manifest as builder
 from scripts.build_jellyfin_manifest import ManifestError, build_manifest, list_releases, main, render
 
+pytestmark = pytest.mark.tooling
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TEMPLATE_REPO_PATH = "jellyfin-plugin/manifest.template.json"
 WORKING_TREE_TEMPLATE = json.loads((REPO_ROOT / TEMPLATE_REPO_PATH).read_text(encoding="utf-8"))
@@ -576,6 +578,16 @@ class TestTemplateIdentity:
         plugin_guid = re.search(r'Guid Id => Guid\.Parse\("([0-9a-fA-F-]{36})"\)', plugin_cs).group(1)
 
         assert WORKING_TREE_TEMPLATE[0]["guid"] == plugin_guid == JellyfinServer.PLUGIN_GUID
+
+    def test_manifest_url_is_the_custom_domain_in_the_site_the_workflow_and_the_app(self) -> None:
+        # The release notes' and job summary's links, and the URL the app registers on real Jellyfin servers.
+        manifest = "https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json"
+        config = yaml.safe_load((REPO_ROOT / "docs" / "_config.yml").read_text(encoding="utf-8"))
+        manifests = re.findall(r"https://[^\s\"'`)]+/jellyfin-plugin/manifest\.json", PLUGIN_WORKFLOW.read_text())
+
+        assert config["url"] == "https://mediapreviewgenerator.dev"
+        assert len(manifests) >= 2 and set(manifests) == {manifest}
+        assert JellyfinServer.PLUGIN_REPO_URL == manifest
 
 
 class FakeResponse:

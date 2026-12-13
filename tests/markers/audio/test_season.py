@@ -310,7 +310,7 @@ def _identity(path):
     return st.st_size, st.st_mtime_ns
 
 
-EARLY_OFFSETS = {"S01E01": 80, "S01E02": 100, "S01E03": 120, "S02E01": 90}  # 9.9-14.9 s: all checked
+EARLY_OFFSETS = {"S01E01": 80, "S01E02": 100, "S01E03": 120, "S01E04": 110, "S02E01": 90}  # 9.9-14.9 s: all checked
 
 
 def early_points(path: str) -> np.ndarray:
@@ -426,6 +426,14 @@ class TestEndPictureCheck:
     def test_the_intro_holds_when_the_median_share_is_at_least_75_percent(self, store, show, shares, found):
         e1, e2, e3 = show(1, 3)
         by_partner = {e2: shares[0], e3: shares[1]}
+        with Audio(points=early_points, share=lambda _t, partner, *_a: by_partner[partner]):
+            _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
+        assert bool(_evidence(store, e1, Source.SEASON_AUDIO)) is found
+
+    @pytest.mark.parametrize(("shares", "found"), [((1.0, 1.0, 0.17), True), ((1.0, 0.17, 0.17), False)])
+    def test_one_partner_from_another_release_doesnt_sink_the_intro(self, store, show, shares, found):
+        e1, e2, e3, e4 = show(1, 4)
+        by_partner = {e2: shares[0], e3: shares[1], e4: shares[2]}
         with Audio(points=early_points, share=lambda _t, partner, *_a: by_partner[partner]):
             _run(_season_ctx(store, e1), e1, {"plex-1": ready_publisher()}, stage="process")
         assert bool(_evidence(store, e1, Source.SEASON_AUDIO)) is found

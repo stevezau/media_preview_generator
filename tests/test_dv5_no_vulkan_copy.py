@@ -27,6 +27,9 @@ SOFTWARE_DEVICE = "llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)"
 DIM = re.compile(r"\bdim(?:mer|ly|ness)?\b", re.IGNORECASE)
 
 
+SHARED_FLASK_APP = True
+
+
 def _assert_describes_wrong_colours(text: str) -> None:
     lowered = text.lower()
     assert not DIM.search(text), f"still says the thumbnails come out dim: {text!r}"
@@ -60,6 +63,24 @@ def _fresh_vulkan_cache():
     yield
     _reset_vulkan_device_cache()
     _gpu_cache["result"] = None
+
+
+def test_no_vulkan_probe_or_container_advice_on_macos(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A macOS node has no Vulkan to find (its FFmpeg has no libplacebo), so the probe and its advice are skipped."""
+    from media_preview_generator.gpu import vulkan_probe
+
+    monkeypatch.setattr("media_preview_generator.utils.is_macos", lambda: True)
+    messages, sink_id = _capture_logs("INFO")
+    try:
+        with patch.object(vulkan_probe, "_probe_vulkan_device") as probe:
+            result = vulkan_probe.get_vulkan_device_info()
+            vulkan_probe.get_vulkan_device_info()
+    finally:
+        logger.remove(sink_id)
+
+    probe.assert_not_called()
+    assert result == vulkan_probe.VulkanProbeResult(device=None, is_software=False)
+    assert messages == []
 
 
 def _container_gpus(monkeypatch: pytest.MonkeyPatch, tmp_path, *, render_node: bool, nvidia: bool) -> None:

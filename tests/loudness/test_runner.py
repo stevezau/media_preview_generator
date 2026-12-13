@@ -15,12 +15,14 @@ from media_preview_generator.processing.retry_queue import scaled_backoff_delay
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.servers.base import Library
 from media_preview_generator.web.jobs import Job, JobStatus
+from tests.retry_slot_fakes import retry_slot_of
 
 
 @pytest.fixture
 def run(monkeypatch, tmp_path):
     """run_loudness_job with its collaborators faked; returns what they saw."""
     jm = MagicMock()
+    jm.retry_slot = retry_slot_of(jm)
     jm.config_dir = str(tmp_path)
     jm.get_job.return_value = SimpleNamespace(
         id="j1",
@@ -79,6 +81,7 @@ def run(monkeypatch, tmp_path):
     }.items():
         monkeypatch.setattr(audio_runner, name, value)
     monkeypatch.setattr(job, "create_loudness_job", create_retry)
+    monkeypatch.setattr(job, "start_loudness_job_async", MagicMock())
     seen.update(jm=jm, gate=gate, dispatcher=dispatcher, settings=settings)
     return seen
 
@@ -256,7 +259,9 @@ def test_a_last_retry_queues_no_more(run):
     job.run_loudness_job("j1")
     assert run["retries"] == []
     run["gate"].release.assert_called_once()
-    assert "1 file(s) still waiting for Plex or the disk" in run["jm"].complete_job.call_args.kwargs["error"]
+    error = run["jm"].complete_job.call_args.kwargs["error"]
+    assert "1 file(s) still waiting for Plex or the disk after 3 retries. Check the Files panel." in error
+    assert "not tried again" not in error
 
 
 def test_a_job_cancelled_waiting_for_its_slot_holds_none(run):
@@ -691,9 +696,17 @@ def test_follow_up_runs_at_normal_and_skips_paths_already_queued_for_the_preview
     assert len(created) == 2
 
 
-@pytest.mark.parametrize("existing_pin", [None, "plex-1", "plex-2"])
-@pytest.mark.parametrize("incoming_pin", [None, "plex-1", "plex-2"])
-@pytest.mark.parametrize("state", ["pending", "revived", "running"])
+# Every pin and every state appears at least twice; the answer doesn't depend on how they pair up.
+@pytest.mark.parametrize(
+    ("existing_pin", "incoming_pin", "state"),
+    [
+        (None, None, "pending"),
+        ("plex-1", "plex-1", "running"),
+        ("plex-1", "plex-2", "revived"),
+        ("plex-2", None, "pending"),
+        (None, "plex-2", "running"),
+    ],
+)
 def test_different_preview_always_gets_its_own_follow_up(follow_up, monkeypatch, existing_pin, incoming_pin, state):
     triggers, created = follow_up
     configs = [_follow_up_plex(sid) for sid in ("plex-1", "plex-2")]
@@ -762,9 +775,18 @@ def test_marker_follow_up_cannot_cover_loudness(follow_up, monkeypatch):
     assert created[0]["follows_job_id"] == "p1"
 
 
-@pytest.mark.parametrize("pin", [None, "plex-2"])
-@pytest.mark.parametrize("attempt", [0, 3 - 1, 3])
-@pytest.mark.parametrize("pending", [job.WAITING, job.NOT_IN_LIBRARY, "retryable_failure"])
+# Every pin, attempt (the last one ends the retries) and pending kind appears at least twice.
+@pytest.mark.parametrize(
+    ("pin", "attempt", "pending"),
+    [
+        (None, 0, job.WAITING),
+        ("plex-2", 3 - 1, job.NOT_IN_LIBRARY),
+        (None, 3, "retryable_failure"),
+        ("plex-2", 3, job.WAITING),
+        ("plex-2", 0, "retryable_failure"),
+        (None, 3 - 1, job.NOT_IN_LIBRARY),
+    ],
+)
 def test_failed_file_keeps_pending_publisher_retries_scoped_and_bounded(run, pin, attempt, pending):
     config = run["jm"].get_job.return_value.config
     config.update(server_id=pin, retry_attempt=attempt, source="plex")
@@ -783,7 +805,8 @@ def test_failed_file_keeps_pending_publisher_retries_scoped_and_bounded(run, pin
     )
     if attempt == 3:
         assert run["retries"] == []
-        assert "still waiting" in run["jm"].complete_job.call_args.kwargs["error"]
+        # One sentence for the file's state; the removed second warning ("not tried again") doesn't come back.
+        assert run["jm"].complete_job.call_args.kwargs["error"] == "1 file(s) failed. Check the Files panel."
     else:
         (retried,) = run["retries"]
         baseline = retried.pop("retry_baseline")
@@ -800,6 +823,7 @@ def test_failed_file_keeps_pending_publisher_retries_scoped_and_bounded(run, pin
             "retry_delay_s": scaled_backoff_delay(attempt + 1, 30),
             "parent_job_id": "j1",
             "max_retries": 3,
+            "start": False,
             "retry_reason": {"unresolved": 0, "stale_paths": 0, "pending_by_server": {"Plex": 1}},
         }
 
@@ -818,3 +842,42 @@ def test_a_failed_file_is_named_in_the_job_log(run, loguru_caplog):
 
     failed_lines = [r.getMessage() for r in loguru_caplog.records if "Loudness of" in r.getMessage()]
     assert failed_lines == [f"Loudness of {job.display_name('/m/a.mkv')} failed: "]
+
+
+def test_a_retry_whose_only_files_failed_is_left_for_revival_while_the_app_stops(run, monkeypatch):
+    # The stop kills FFmpeg, so the file fails with nothing to retry: it is unfinished, not a result.
+    ended = []
+    monkeypatch.setattr(audio_runner, "is_shutting_down", lambda: True)
+    monkeypatch.setattr(audio_runner, "_finish_chain", lambda *a, **kw: ended.append("end"))
+    run["jm"].get_job.return_value.config.update(parent_job_id="head-1", is_retry=True, retry_attempt=3)
+    run["outcomes"] = {"/m/a.mkv": job.FAILED}
+
+    job.run_loudness_job("j1")
+
+    run["jm"].leave_for_revive.assert_called_once_with("j1")
+    run["jm"].complete_job.assert_not_called()
+    assert ended == []
+
+
+@pytest.mark.parametrize("attempt", [0, 3], ids=["retry-left", "retries-spent"])
+@pytest.mark.parametrize("stopping", [False, True], ids=["running", "stopping"])
+def test_a_success_with_a_server_still_waiting_is_left_for_revival_while_the_app_stops(
+    run, monkeypatch, stopping, attempt
+):
+    # The file's own outcome is a success, so the job has no error or warning to keep it RUNNING on its own.
+    ended = []
+    monkeypatch.setattr(audio_runner, "is_shutting_down", lambda: stopping)
+    monkeypatch.setattr(audio_runner, "_finish_chain", lambda *a, **kw: ended.append(kw.get("gave_up_after", "end")))
+    run["jm"].get_job.return_value.config.update(parent_job_id="head-1", is_retry=True, retry_attempt=attempt)
+    run["outcomes"] = {"/m/a.mkv": job.WRITTEN}
+    run["publisher_rows"] = {"/m/a.mkv": [{"server_id": "plex-2", "status": job.WAITING, "message": "later"}]}
+
+    job.run_loudness_job("j1")
+
+    if stopping:
+        run["jm"].leave_for_revive.assert_called_once_with("j1")
+        run["jm"].complete_job.assert_not_called()
+        assert run["retries"] == [] and ended == []
+    else:
+        run["jm"].leave_for_revive.assert_not_called()
+        assert len(run["retries"]) == (1 if attempt == 0 else 0)

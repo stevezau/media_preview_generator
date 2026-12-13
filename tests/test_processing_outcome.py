@@ -248,6 +248,29 @@ class TestMisconfigurationDetection:
         # The count is interpolated as a positional arg by loguru (template uses {}).
         assert args[1] == 100
 
+    def test_webhook_run_gives_no_mapping_advice(self):
+        """A webhook names one file and the app can't tell a bad mapping from a deleted file: no mapping advice."""
+        from media_preview_generator.jobs.orchestrator import _maybe_log_path_mapping_misconfig
+
+        with patch("media_preview_generator.jobs.orchestrator.logger") as mock_logger:
+            fired = _maybe_log_path_mapping_misconfig(
+                self._outcome(skipped_file_not_found=3), processed=3, mode="webhook_paths"
+            )
+
+        assert fired is True
+        text = mock_logger.warning.call_args.args[0]
+        assert "Path mappings" not in text
+        assert "Files panel" in text
+        assert mock_logger.warning.call_args.args[1] == 3
+
+    def test_scan_run_keeps_mapping_advice(self):
+        from media_preview_generator.jobs.orchestrator import _maybe_log_path_mapping_misconfig
+
+        with patch("media_preview_generator.jobs.orchestrator.logger") as mock_logger:
+            _maybe_log_path_mapping_misconfig(self._outcome(skipped_file_not_found=3), processed=3, mode="full_scan")
+
+        assert "Path mappings tab" in mock_logger.warning.call_args.args[0]
+
     def test_no_warning_when_items_generated(self):
         """At least one ``generated`` item suppresses the warning even with not-found rows."""
         from media_preview_generator.jobs.orchestrator import _maybe_log_path_mapping_misconfig

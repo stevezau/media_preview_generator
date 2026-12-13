@@ -15,11 +15,9 @@ import pytest
 
 from media_preview_generator.jobs.dispatcher import get_dispatcher, reset_dispatcher
 from media_preview_generator.jobs.worker import WorkerPool
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import (
     SettingsManager,
     get_settings_manager,
-    reset_settings_manager,
 )
 
 TOKEN = "test-token-12345678"
@@ -27,26 +25,20 @@ GPU_DEVICE = "cuda:0"
 GPU_INFO = {"name": "Fake GPU", "workers": 1, "ffmpeg_threads": 2}
 
 
-@pytest.fixture(autouse=True)
-def _reset_singletons():
-    reset_settings_manager()
-    reset_dispatcher()
-    import media_preview_generator.web.jobs as jobs_mod
+SHARED_FLASK_APP = True
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": TOKEN}
 
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
+
+@pytest.fixture(autouse=True)
+def _reset_dispatcher():
+    reset_dispatcher()
     yield
     reset_dispatcher()
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    monkeypatch.setenv("WEB_AUTH_TOKEN", TOKEN)
-    return create_app(config_dir=str(tmp_path))
+def app(shared_flask_app):
+    return shared_flask_app
 
 
 def _cpu_workers(pool: WorkerPool) -> list:
@@ -416,7 +408,7 @@ class TestJobStartReconcilesCpuWorkers:
             value = real_get(self, key, default)
             if key == "worker_groups" and threading.get_ident() == job_start.get("thread"):
                 job_start_read.set()
-                save_done.wait(timeout=1.0)
+                save_done.wait(timeout=0.3)
             return value
 
         def start_job() -> None:
@@ -455,7 +447,7 @@ class TestJobStartReconcilesCpuWorkers:
                     and not job_start_read.is_set()
                 ):
                     job_start_read.set()
-                    save_done.wait(timeout=1.0)
+                    save_done.wait(timeout=0.3)
                 return value
 
             def start_job() -> None:
@@ -731,7 +723,7 @@ class TestWorkersApiConcurrency:
             value = real_get(self, key, default)
             if key == "worker_groups" and threading.get_ident() in request_threads:
                 try:
-                    both_read.wait(timeout=1.0)
+                    both_read.wait(timeout=0.3)
                 except threading.BrokenBarrierError:
                     pass
             return value
@@ -773,7 +765,7 @@ class TestConcurrentSettingsSaves:
                 and threading.get_ident() == first_save.get("thread")
             ):
                 first_read_its_count.set()
-                second_save_done.wait(timeout=1.0)
+                second_save_done.wait(timeout=0.3)
             return value
 
         def save_three() -> None:
@@ -810,7 +802,7 @@ class TestConcurrentSettingsSaves:
                 and not first_read_its_config.is_set()
             ):
                 first_read_its_config.set()
-                second_save_done.wait(timeout=1.0)
+                second_save_done.wait(timeout=0.3)
             return value
 
         def save_three() -> None:
@@ -904,7 +896,7 @@ class TestGpuDetection:
             # and it gives up after 1 s.
             calls.append(threading.get_ident())
             if len(calls) == 1:
-                second_detection_started.wait(timeout=1.0)
+                second_detection_started.wait(timeout=0.3)
             else:
                 second_detection_started.set()
             return [("nvidia", GPU_DEVICE, {"name": "Fake GPU"})]

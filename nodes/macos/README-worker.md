@@ -7,12 +7,19 @@ while it runs.
 ## What you need
 
 - A Mac with Apple silicon, signed in as the user who will run the node.
-- The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.4.0 and later.
+- The app's version, `X.Y.Z`: the node must run the same version as the app. The installer supports 5.5.1 and later.
 - Your media mounted on this Mac (Finder or SMB). The installer mounts nothing.
 - After the first install, macOS asks at the Mac's screen to let python reach network volumes. It asks again only
-  when an update changes the Python and FFmpeg build, and the installer says so. Click **Allow**: until then, jobs on
+  when an update changes the Python build, and the installer says so. Click **Allow**: until then, jobs on
   network media wait.
 - For NFS media, mount with NFS v3 and `soft`: a hard mount that drops hangs the node.
+
+## Before you upgrade
+
+The installer replaces the FFmpeg that older nodes use. An app older than 5.5.1 can't send Dolby Vision Profile 5
+files to the new FFmpeg: it uses a tone-mapping method the new FFmpeg doesn't have, so those files fail or come
+out with a green and purple tint. Update the app first, or at the same time, then run the installer with the new
+`--version`.
 
 ## Install
 
@@ -28,6 +35,10 @@ chmod +x install-worker.sh uninstall-worker.sh
 It installs Python and FFmpeg into `~/Library/Application Support/MediaPreviewGenerator/WorkerNode`, starts the node at
 every login, and prints an address and a key. Run it again with the new `--version` whenever you update the app: the
 key stays. An update stops the node for a short time while it installs.
+
+The FFmpeg is jellyfin-ffmpeg's macOS build. If HDR10 files fail with "Filter not found", or Dolby Vision Profile 5
+files fail with a message about `tonemap_videotoolbox`, download `install-worker.sh` and its files again, then run
+`install-worker.sh --version X.Y.Z` to replace FFmpeg.
 
 | Option | What it does |
 |---|---|

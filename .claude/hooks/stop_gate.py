@@ -68,8 +68,33 @@ def is_test_file(relative: Path) -> bool:
     )
 
 
+# Tooling sources and the tests that cover them, besides `scripts/<name>.py` -> `tests/test_<name>.py`.
+# The default selection leaves tooling tests out, but the `-m` in pytest_command puts them back.
+TOOLING_TESTS = {
+    ".claude/hooks/review_paths.py": ["tests/test_review_paths.py"],
+    "scripts/benchmark_previews.py": ["tests/test_benchmark_summary.py"],
+    "scripts/generate_llms_full.py": ["tests/test_llms_full.py"],
+    "scripts/voice_parity_audit.py": ["tests/voice/test_parity_audit.py"],
+    "tests/conftest.py": ["tests/test_collection_order.py", "tests/test_suite_config_isolation.py"],
+    "tests/docs_toolchain.py": ["tests/test_docs_site.py"],
+    "tests/helpers/vcr_scrub.py": ["tests/test_vcr_scrub.py"],
+}
+
+
+def tooling_tests_for(relative: Path, repo: Path) -> list[Path]:
+    """The existing tests of a tooling source: a hook, a dev script, tools/markers_eval, or the test setup."""
+    names = list(TOOLING_TESTS.get(relative.as_posix(), []))
+    if relative.parts[:2] == (".claude", "hooks"):
+        names.append("tests/test_claude_hooks.py")
+    elif relative.parts[:1] == ("scripts",):
+        names.append(f"tests/test_{relative.stem}.py")
+    elif relative.parts[:2] == ("tools", "markers_eval"):
+        names.append("tests/markers_eval")
+    return [repo / name for name in names if (repo / name).exists()]
+
+
 def tests_for(files: list[Path], repo: Path) -> list[Path]:
-    """Edited test files, plus the tests named after each edited module of the package.
+    """Edited test files, tooling sources' tests, plus the tests named after each edited module of the package.
 
     For `media_preview_generator/<area>/<name>.py` (or `<name>.py` at the top) these exist-checked files are run:
     `tests/test_<name>.py`, `tests/test_<name>_*.py`, `tests/<area>/test_<name>.py`, `tests/<area>/test_<name>_*.py`.
@@ -80,6 +105,8 @@ def tests_for(files: list[Path], repo: Path) -> list[Path]:
         relative = file.relative_to(repo)
         if is_test_file(relative):
             tests[file] = None
+        elif tooling := tooling_tests_for(relative, repo):
+            tests.update(dict.fromkeys(path.resolve() for path in tooling))
         elif relative.parts[:1] == (PACKAGE,) and file.stem != "__init__":
             folders = [repo / "tests"]
             if len(relative.parts) > 2:
@@ -170,7 +197,8 @@ def pytest_command(repo: Path, tests: list[Path]) -> list[str]:
     extra = shlex.split(os.environ.get("MPG_STOP_GATE_PYTEST_ARGS", "-n 0"))
     # --no-cov: pyproject measures coverage on every run and fails one under 70%, which a scoped run never
     # reaches, so every stop would be blocked with all of its tests passing. -m repeats pyproject's default
-    # selection so an edited e2e, gpu or integration test is skipped, as in a normal run.
+    # selection so an edited e2e, gpu or integration test is skipped, as in a normal run, but without its
+    # "not tooling": an edited tooling test, or the source it covers, runs.
     command = [
         python,
         "-m",

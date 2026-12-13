@@ -360,9 +360,9 @@ class TestGpuFailures:
         ("mode", "timeouts", "self_tested"),
         [
             ("crash-on-request", {}, True),
-            ("hang-on-request", {"request_timeout_s": 1.0}, True),  # a request that times out
+            ("hang-on-request", {"request_timeout_s": 0.5}, True),  # a request that times out
             ("error-reply", {}, True),
-            ("hang-start", {"start_timeout_s": 2.0}, False),
+            ("hang-start", {"start_timeout_s": 1.0}, False),
             ("bad-ready", {}, False),
             ("session-failed", {}, False),
         ],
@@ -598,13 +598,13 @@ class TestFallback:
     def test_a_helper_whose_pipe_outlives_the_kill_never_blocks_the_worker(self, envs, monkeypatch, tmp_path):
         pid_file = tmp_path / "holder.pid"
         monkeypatch.setenv("FAKE_HOLDER_PID_FILE", str(pid_file))
-        env = envs(modes={"cpu": "hold-stdin"}, request_timeout_s=1.0)
+        env = envs(modes={"cpu": "hold-stdin"}, request_timeout_s=0.5)
         big = np.zeros((20, 180, 320), np.uint8)  # more than a pipe buffer: the write blocks
         started = time.monotonic()
         try:
             with pytest.raises(th.TextDetUnavailableError, match="didn't read a request"):
                 env.pool.detect_boxes(big, gpu=None, gpu_device_path=None)
-            assert time.monotonic() - started < 1.0 + th.KILL_WAIT_S + th.EXIT_CODE_WAIT_S + 3
+            assert time.monotonic() - started < 0.5 + th.KILL_WAIT_S + th.EXIT_CODE_WAIT_S + 3
             assert env.procs[0].poll() is not None
         finally:
             if pid_file.exists():
@@ -616,7 +616,7 @@ class TestFallback:
         pid_file = tmp_path / "child.pid"
         monkeypatch.setenv("FAKE_CHILD_PID_FILE", str(pid_file))
         monkeypatch.setattr(th, "EXIT_CODE_WAIT_S", 0.5)
-        env = envs(modes={"cpu": "hang-with-child"}, request_timeout_s=1.0)
+        env = envs(modes={"cpu": "hang-with-child"}, request_timeout_s=0.5)
         try:
             with pytest.raises(th.TextDetUnavailableError, match="no answer within"):
                 env.pool.detect_boxes(PLANES, gpu=None, gpu_device_path=None)
@@ -1959,9 +1959,12 @@ def test_get_textdet_pool_is_one_pool_for_the_process_closed_at_exit(monkeypatch
     monkeypatch.setattr(th, "_pool", None)
     registered: list = []
     monkeypatch.setattr(th.atexit, "register", lambda func, *args, **kwargs: registered.append(func))
+    on_stop: list = []
+    monkeypatch.setattr(th, "on_shutdown", lambda func, *, name=None: on_stop.append((name, func)))
     pool = th.get_textdet_pool()
     assert th.get_textdet_pool() is pool
     assert registered == [pool.close_all]
+    assert on_stop == [("text detection helpers", pool.close_all)]
     # The app's pool sizes its CPU helpers by the saved CPU worker count.
     assert pool._cpu_limit is th._cpu_limit and th._cpu_limit_source is None
 
@@ -2508,3 +2511,14 @@ class TestDeviceStatusForTheBundle:
         monkeypatch.setattr(th, "_pool", None)
         assert th.credits_text_devices() == []
         assert th._pool is None
+
+
+class TestStopKill:
+    def test_helper_killed_by_stop_raises_shutting_down_not_gpu_failed(self, envs, monkeypatch):
+        """A stop kills the helper with the app before close_all runs: the request reports the app stopping, not a
+        GPU failure."""
+        env = envs()
+        monkeypatch.setattr(th, "is_shutting_down", lambda: True)
+        with pytest.raises(th.TextDetShuttingDownError):
+            env.pool.detect_boxes(PLANES, gpu="NVIDIA", gpu_device_path="cuda:0")
+        assert not env.pool._helpers

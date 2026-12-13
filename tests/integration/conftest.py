@@ -42,11 +42,14 @@ documents the ``integration`` marker explicitly.
 
 from __future__ import annotations
 
+import shutil
 import struct
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+
+from media_preview_generator.servers import ServerRegistry
 
 HERE = Path(__file__).resolve().parent
 SERVERS_ENV = HERE / "servers.env"
@@ -170,6 +173,32 @@ def media_root() -> Path:
     return media_dir
 
 
+def cleanup_outputs(media_root: Path, plex_config_folder: str | None = None) -> None:
+    """Remove every preview output the app writes, so one test never sees another's files.
+
+    Emby sidecars (``<name>-320-5.bif`` and its ``.bif.meta``), Jellyfin ``<name>.trickplay`` folders and,
+    when given, Plex's ``Media/localhost`` bundle tree under the Plex config folder.
+    """
+    for path in media_root.rglob("*-320-5.bif*"):
+        path.unlink(missing_ok=True)
+    for path in media_root.rglob("*.trickplay"):
+        if path.is_dir():
+            shutil.rmtree(path, ignore_errors=True)
+    if plex_config_folder:
+        shutil.rmtree(Path(plex_config_folder) / "Media", ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _clean_outputs():
+    """Clean the fixture media's outputs before and after every test in this directory."""
+    media_dir = HERE / "media"
+    if media_dir.exists():
+        cleanup_outputs(media_dir)
+    yield
+    if media_dir.exists():
+        cleanup_outputs(media_dir)
+
+
 @pytest.fixture(autouse=True)
 def _reset_singletons():
     """Reset the frame-cache and webhook de-duplication state between tests in this directory.
@@ -223,3 +252,116 @@ def live_config(tmp_path: Path) -> MagicMock:
     config.plex_library_ids = None
     config.plex_verify_ssl = True
     return config
+
+
+def _media_servers_payload(emby_credentials: dict[str, str], canonical_root: str) -> list[dict]:
+    """Build a media_servers settings entry for the live Emby container."""
+    return [
+        {
+            "id": "emby-int-1",
+            "type": "emby",
+            "name": "Test Emby",
+            "enabled": True,
+            "url": emby_credentials["EMBY_URL"],
+            "auth": {
+                "method": "password",
+                "access_token": emby_credentials["EMBY_ACCESS_TOKEN"],
+                "user_id": emby_credentials["EMBY_USER_ID"],
+            },
+            "server_identity": emby_credentials["EMBY_SERVER_ID"],
+            "libraries": [
+                {
+                    "id": "movies",
+                    "name": "Movies",
+                    "remote_paths": ["/em-media/Movies"],
+                    "enabled": True,
+                }
+            ],
+            "path_mappings": [
+                {"remote_prefix": "/em-media", "local_prefix": canonical_root},
+            ],
+            "output": {"adapter": "emby_sidecar", "width": 320, "frame_interval": 10},
+        }
+    ]
+
+
+@pytest.fixture
+def live_registry(emby_credentials, media_root):
+    """A :class:`ServerRegistry` wired up to the live Emby container.
+
+    The local mount point matches the docker-compose volume mount
+    (``./media`` on the host → ``/em-media`` in the Emby container).
+    The path mapping translates them into the same canonical path.
+    """
+    raw_servers = _media_servers_payload(emby_credentials, str(media_root))
+    return ServerRegistry.from_settings(raw_servers)
+
+
+@pytest.fixture
+def jf_registry(jellyfin_credentials, media_root):
+    raw_servers = [
+        {
+            "id": "jf-int-1",
+            "type": "jellyfin",
+            "name": "Test Jellyfin",
+            "enabled": True,
+            "url": jellyfin_credentials["JELLYFIN_URL"],
+            "auth": {
+                "method": "api_key",
+                "api_key": jellyfin_credentials["JELLYFIN_ACCESS_TOKEN"],
+            },
+            "server_identity": jellyfin_credentials["JELLYFIN_SERVER_ID"],
+            "libraries": [
+                {
+                    "id": "movies",
+                    "name": "Movies",
+                    "remote_paths": ["/jf-media/Movies"],
+                    "enabled": True,
+                }
+            ],
+            "path_mappings": [{"remote_prefix": "/jf-media", "local_prefix": str(media_root)}],
+            "output": {"adapter": "jellyfin_trickplay", "width": 320, "frame_interval": 5},
+        }
+    ]
+    return ServerRegistry.from_settings(raw_servers)
+
+
+@pytest.fixture
+def plex_legacy_config(live_config, plex_credentials, tmp_path):
+    live_config.plex_url = plex_credentials["PLEX_URL"]
+    live_config.plex_token = plex_credentials["PLEX_ACCESS_TOKEN"]
+    live_config.plex_libraries = ["Movies"]
+    live_config.plex_config_folder = str(tmp_path / "plex_config")
+    Path(live_config.plex_config_folder).mkdir(parents=True, exist_ok=True)
+    return live_config
+
+
+@pytest.fixture
+def plex_registry(plex_credentials, plex_legacy_config, media_root):
+    """Registry with the live Plex container as the only entry."""
+    raw_servers = [
+        {
+            "id": "plex-int-1",
+            "type": "plex",
+            "name": "Test Plex",
+            "enabled": True,
+            "url": plex_credentials["PLEX_URL"],
+            "auth": {"method": "token", "token": plex_credentials["PLEX_ACCESS_TOKEN"]},
+            "server_identity": plex_credentials["PLEX_SERVER_ID"],
+            "libraries": [
+                {
+                    "id": "1",
+                    "name": "Movies",
+                    "remote_paths": ["/media/Movies"],
+                    "enabled": True,
+                }
+            ],
+            "path_mappings": [{"remote_prefix": "/media", "local_prefix": str(media_root)}],
+            "output": {
+                "adapter": "plex_bundle",
+                "plex_config_folder": str(plex_legacy_config.plex_config_folder),
+                "frame_interval": 5,
+            },
+        }
+    ]
+    return ServerRegistry.from_settings(raw_servers)

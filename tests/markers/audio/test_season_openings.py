@@ -135,6 +135,30 @@ class TestFileStartBumper:
             assert near(step[i], TITLE_AT[i], TITLE_AT[i] + 100.0 - POINT_S), (i, step[i])
         assert near(step[4], 0.0, 28.0 - POINT_S)  # nothing later floats in E05: the bumper stays
 
+    def test_the_title_sequence_it_gives_way_to_is_joined_whole_when_split(self):
+        first = Plant(22, TITLE_AT, 50.0)
+        second = Plant(24, tuple(None if at is None else at + 54.0 for at in TITLE_AT), 46.0)  # 4 s of its own between
+        files, points = _season(BUMPER, first, second, episodes=5, length_s=500.0)
+        _, step = answers(files, points)
+        for i in range(4):
+            assert near(step[i], TITLE_AT[i], TITLE_AT[i] + 100.0), (i, step[i])
+
+    def test_the_title_sequence_it_gives_way_to_isnt_joined_back_into_the_bumper(self, monkeypatch):
+        # The bumper's block doesn't take the title sequence (1 of its 3 partners keeps the alignment, short of half),
+        # but the title sequence's block would take the bumper (1 of the bumper's 2): giving way must not do that.
+        bumper = IntroCandidate(IntroSegment(0.0, 28.0, 5), (Hit(0.0, 28.0, "/p1", 0.0), Hit(0.0, 28.0, "/p2", 0.0)))
+        title = IntroCandidate(
+            IntroSegment(35.0, 95.0, 3),
+            (Hit(35.0, 95.0, "/p1", 41.0), Hit(35.0, 95.0, "/p2", 55.0), Hit(35.0, 95.0, "/p3", 65.0)),
+        )
+        monkeypatch.setattr(season, "file_hits", lambda *_: [])
+        monkeypatch.setattr(season, "intro_candidates", lambda _hits: [bumper, title])
+        monkeypatch.setattr(season, "dense_core_s", lambda *_: 100.0)
+        files = [f"/tv/Show (2022)/Season 01/Show (2022) - S01E{e:02d}.mkv" for e in range(1, 7)]
+        points = {files[0]: np.zeros(pts(300.0), dtype="<u4")}
+        segment = season.guarded_pick(files[0], files, points, lambda *_: [], end_picture_passes=alike)
+        assert segment == IntroSegment(35.0, 95.0, 3)
+
     def test_an_intro_at_the_file_start_stays_when_nothing_later_floats(self):
         fixed_later = Plant(23, (200.0,) * 5, 30.0)  # a stretch at the same time in every episode
         files, points = _season(Plant(21, (0.0,) * 5, 35.0), fixed_later, episodes=5, length_s=500.0)

@@ -12,7 +12,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.settings_manager import reset_settings_manager
 
 # ---------------------------------------------------------------------------
@@ -68,27 +67,24 @@ def _reset_singletons():
         wh._import_file_events.clear()
 
 
+_BASE_SETTINGS = {"setup_complete": True, "webhook_enabled": True}
+
+
+SHARED_FLASK_APP = True
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": "test-token-12345678", "WEB_PORT": "8099"}
+MODULE_APP_SETTINGS = _BASE_SETTINGS
+MODULE_APP_AUTH_TOKEN = "test-token-12345678"
+MODULE_APP_CONFIG = {"WTF_CSRF_ENABLED": False}
+
+
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    """Create a Flask test app with a temporary config directory."""
-    config_dir = str(tmp_path / "config")
-    os.makedirs(config_dir, exist_ok=True)
+def app(shared_flask_app):
+    """The module's app with its settings as the module started them."""
+    # The job manager starts its own timers on first use; make it now so a test that patches ``Timer`` sees only its own.
+    from media_preview_generator.web.jobs import get_job_manager
 
-    auth_file = os.path.join(config_dir, "auth.json")
-    with open(auth_file, "w") as f:
-        json.dump({"token": "test-token-12345678"}, f)
-
-    settings_file = os.path.join(config_dir, "settings.json")
-    with open(settings_file, "w") as f:
-        json.dump({"setup_complete": True, "webhook_enabled": True}, f)
-
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    flask_app = create_app(config_dir=config_dir)
-    flask_app.config["TESTING"] = True
-    flask_app.config["WTF_CSRF_ENABLED"] = False
-    yield flask_app
+    get_job_manager()
+    return shared_flask_app
 
 
 @pytest.fixture()
@@ -2383,3 +2379,26 @@ def _previews_on_for_every_path(monkeypatch):
     """These tests cover webhook batching and delays, so every path gets a preview job. Which files get one is
     covered in tests/journeys/test_journey_webhook_jobs_per_feature.py."""
     monkeypatch.setattr("media_preview_generator.web.webhooks._previews_wanted", lambda path, pin: True)
+
+
+@patch("media_preview_generator.web.webhooks.get_job_manager")
+@patch("media_preview_generator.web.webhooks.threading.Timer")
+@patch("media_preview_generator.web.routes._start_job_async")
+def test_batch_timer_does_not_dispatch_while_shutting_down(mock_start_job, mock_timer_cls, mock_job_mgr):
+    """A stop in progress dispatches nothing: the job stays PENDING and the next start revives it."""
+    from media_preview_generator.web import webhooks as wh
+
+    mock_timer_cls.return_value = MagicMock(daemon=True)
+    mock_job = MagicMock()
+    mock_job.id = "stop-job"
+    mock_job_mgr.return_value.create_job.return_value = mock_job
+
+    wh._schedule_webhook_job("radarr", "Movie A", "/movies/A.mkv")
+    key = wh._debounce_key("radarr")
+
+    with patch.object(wh, "is_shutting_down", return_value=True):
+        wh._execute_webhook_job(key)
+
+    mock_start_job.assert_not_called()
+    mock_job_mgr.return_value.update_job_status.assert_not_called()
+    assert key in wh._pending_batches

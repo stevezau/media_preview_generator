@@ -43,6 +43,9 @@ evidence folder ignores `*.json`).
 - `--full-folder`: matches every episode file in each season folder (`season_group`, the app's rule), which is what
   the app does. The default matches the eval's own file lists, at most 8 files per season, which is how §5.3 was
   measured. In this mode, drift also counts the answers that the larger group changed.
+- `--library-folder DIR` (repeat it, with `--full-folder`): a folder of the library, such as `/media/disk1/TV`. Give
+  every folder of the library and a season kept on several disks is grouped across them, as the app does. Without it,
+  a library spread over several disks gives partial seasons.
 - `--no-reference`: skips the slow reference, and with it the gate's first check. Exit 0 then doesn't prove that
   the port returns what the reference returns, and the summary says `"port_vs_reference": "not checked"`. Use it
   while iterating; a gate run for a matcher change keeps the reference.
@@ -68,7 +71,7 @@ nice -n 19 python -m tools.markers_eval season-truth --ffmpeg /usr/bin/ffmpeg \
 ```
 
 `--expect useful,wrong` makes it exit 1 below that many useful or above that many wrong (Accused: 2 / 0 / 54, as
-measured). `--json`, `--cache`, `--decode` and `--gpu-device` work as for `reproduce`.
+measured). `--json`, `--cache`, `--decode`, `--gpu-device` and `--library-folder` work as for `reproduce`.
 
 ## `report`: our decisions against Plex's own markers, online cases, credits chapter rules
 
@@ -78,6 +81,9 @@ nice -n 19 python -m tools.markers_eval report --ffmpeg /usr/bin/ffmpeg \
 nice -n 19 python -m tools.markers_eval report --ffmpeg /usr/bin/ffmpeg --full-folder \
   --json $MARKERS_EVAL_EVIDENCE/eval/phase2_report_full_folder.json
 ```
+
+`--library-folder` works as for `reproduce`; the online cases always match whole folders, so it groups them across the
+disks too.
 
 Its season audio answers come from the same season step, end-picture decodes included (`--decode`, `--gpu-device`).
 

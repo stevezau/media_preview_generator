@@ -2,24 +2,22 @@
 
 The github.io project URLs 301 to the custom domain, so a stale one still works, but through a
 redirect that costs a round trip, splits search signals, and would break outright if the custom
-domain were ever removed. Each allowed exception says why it needs the old host.
+domain were ever removed. Each allowed exception says why it needs the old host. The site URL and the Jellyfin
+manifest URLs are checked in test_build_jellyfin_manifest.py.
 """
 
 from __future__ import annotations
 
-import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
-import yaml
 
-from media_preview_generator.servers.jellyfin import JellyfinServer
+pytestmark = pytest.mark.tooling
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 OLD_HOST = "stevezau.github.io/media_preview_generator"
-NEW_MANIFEST = "https://mediapreviewgenerator.dev/jellyfin-plugin/manifest.json"
 ALLOWED = {
     "media_preview_generator/servers/jellyfin.py": "LEGACY_PLUGIN_REPO_URLS recognises installs made before the move",
     "tests/test_servers_jellyfin.py": "tests that recognition",
@@ -44,13 +42,3 @@ def test_no_old_host_outside_the_allowlist() -> None:
         if OLD_HOST in text:
             offenders.append(relative)
     assert offenders == []
-
-
-def test_site_and_manifest_urls_use_the_custom_domain() -> None:
-    config = yaml.safe_load((REPO_ROOT / "docs" / "_config.yml").read_text(encoding="utf-8"))
-    assert config["url"] == "https://mediapreviewgenerator.dev"
-    release = (REPO_ROOT / ".github" / "workflows" / "jellyfin-plugin.yml").read_text(encoding="utf-8")
-    # The release notes' and job summary's links, and the URL the app registers on real Jellyfin servers.
-    manifests = re.findall(r"https://[^\s\"'`)]+/jellyfin-plugin/manifest\.json", release)
-    assert len(manifests) >= 2 and set(manifests) == {NEW_MANIFEST}
-    assert JellyfinServer.PLUGIN_REPO_URL == NEW_MANIFEST

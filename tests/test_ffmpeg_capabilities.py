@@ -1,4 +1,5 @@
-"""The ``tonemap_cuda`` probe that picks NVIDIA's Dolby Vision Profile 5 path, and the helpers built on it."""
+"""The ``tonemap_cuda`` probe that picks NVIDIA's Dolby Vision Profile 5 path, the helpers built on it, and the
+``tonemap_videotoolbox`` probe Apple's Profile 5 path needs."""
 
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from media_preview_generator.gpu.ffmpeg_capabilities import (
     _reset_tonemap_cuda_dovi_cache,
     dv5_uses_cuda,
     ffmpeg_has_tonemap_cuda_dovi,
+    ffmpeg_has_tonemap_videotoolbox_dovi,
     log_nvidia_dv5_path,
 )
 
@@ -127,6 +129,59 @@ class TestFFmpegHasTonemapCudaDovi:
             _reset_tonemap_cuda_dovi_cache()
             run.return_value = MagicMock(returncode=0, stdout=JELLYFIN_HELP)
             assert ffmpeg_has_tonemap_cuda_dovi() is True
+        assert run.call_count == 2
+
+
+# Trimmed ``ffmpeg -hide_banner -h filter=tonemap_videotoolbox`` output of jellyfin-ffmpeg 8 for macOS.
+VIDEOTOOLBOX_HELP = """Filter tonemap_videotoolbox
+  Tonemap and convert colors using VideoToolbox
+tonemap_videotoolbox AVOptions:
+   tonemap           <int>        ..FV....... Tonemap algorithm selection (from 0 to 7) (default none)
+   apply_dovi        <boolean>    ..FV....... Apply Dolby Vision metadata if possible (default true)
+"""
+
+
+class TestFFmpegHasTonemapVideotoolboxDovi:
+    @pytest.mark.parametrize(
+        ("stdout", "expected"),
+        [
+            pytest.param(VIDEOTOOLBOX_HELP, True, id="present"),
+            pytest.param("Unknown filter 'tonemap_videotoolbox'.\n", False, id="unknown_filter"),
+        ],
+    )
+    def test_asks_ffmpeg_about_the_videotoolbox_filter(self, stdout: str, expected: bool) -> None:
+        with (
+            patch.object(ffmpeg_capabilities, "ffmpeg_binary", return_value="/opt/ffmpeg/ffmpeg"),
+            patch.object(ffmpeg_capabilities.subprocess, "run") as run,
+        ):
+            run.return_value = MagicMock(returncode=0, stdout=stdout)
+            assert ffmpeg_has_tonemap_videotoolbox_dovi() is expected
+            assert ffmpeg_has_tonemap_videotoolbox_dovi() is expected
+
+        assert run.call_count == 1
+        assert run.call_args.args[0] == ["/opt/ffmpeg/ffmpeg", "-hide_banner", "-h", "filter=tonemap_videotoolbox"]
+
+    def test_failed_probe_warns_and_is_asked_again(self, logs) -> None:
+        with patch.object(ffmpeg_capabilities.subprocess, "run", side_effect=FileNotFoundError("ffmpeg")) as run:
+            assert ffmpeg_has_tonemap_videotoolbox_dovi() is False
+            run.side_effect = None
+            run.return_value = MagicMock(returncode=0, stdout=VIDEOTOOLBOX_HELP)
+            assert ffmpeg_has_tonemap_videotoolbox_dovi() is True
+
+        warnings = [m for level, m in logs if level == "WARNING"]
+        assert warnings == [
+            "Couldn't check whether FFmpeg has VideoToolbox tone mapping for Dolby Vision (ffmpeg). Dolby Vision "
+            "Profile 5 files fail on this Mac until FFmpeg answers."
+        ]
+
+    def test_cached_apart_from_the_cuda_answer(self) -> None:
+        def help_text(argv: list[str], **_: object) -> MagicMock:
+            return MagicMock(returncode=0, stdout=VIDEOTOOLBOX_HELP if argv[-1].endswith("videotoolbox") else "")
+
+        with patch.object(ffmpeg_capabilities.subprocess, "run", side_effect=help_text) as run:
+            assert ffmpeg_has_tonemap_videotoolbox_dovi() is True
+            assert ffmpeg_has_tonemap_cuda_dovi() is False
+            assert ffmpeg_has_tonemap_videotoolbox_dovi() is True
         assert run.call_count == 2
 
 

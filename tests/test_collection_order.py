@@ -6,6 +6,8 @@ import pytest
 
 from tests.conftest import _grouped_by_folder
 
+pytestmark = pytest.mark.tooling
+
 
 @pytest.mark.parametrize(
     ("args", "expected"),

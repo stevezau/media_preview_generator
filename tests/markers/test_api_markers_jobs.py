@@ -6,6 +6,8 @@ import pytest
 
 from tests.markers.conftest import api_headers as _api_headers
 
+SHARED_FLASK_APP = "signed_in"
+
 
 @pytest.mark.parametrize(
     ("body", "expected"),

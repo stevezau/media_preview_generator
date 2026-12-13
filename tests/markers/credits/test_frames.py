@@ -1029,7 +1029,7 @@ class TestRunDecode:
                 hw_active=hw,
                 pts_offset_s=0.0,
                 detect_boxes=lambda p: [()] * len(p),
-                timeout_s=1.0,
+                timeout_s=0.5,
             )
         assert type(excinfo.value) is DecodeTimeoutError
         assert time.monotonic() - started < 6
@@ -1044,7 +1044,7 @@ class TestRunDecode:
                 hw_active=False,
                 pts_offset_s=0.0,
                 detect_boxes=lambda p: [()] * len(p),
-                timeout_s=1.0,
+                timeout_s=0.5,
             )
         assert time.monotonic() - started < 9
 
@@ -1070,7 +1070,7 @@ class TestRunDecode:
                     hw_active=False,
                     pts_offset_s=0.0,
                     detect_boxes=lambda p: [()] * len(p),
-                    timeout_s=1.0,
+                    timeout_s=0.5,
                 )
             assert time.monotonic() - started < 1.0 + 6
             assert any("still holds its output" in message for message in warnings)
@@ -1102,7 +1102,7 @@ class TestRunDecode:
                     hw_active=False,
                     pts_offset_s=0.0,
                     detect_boxes=lambda p: [()] * len(p),
-                    timeout_s=1.0,
+                    timeout_s=0.5,
                 )
             _assert_gone(pid_file, within_s=5)
         finally:
@@ -1339,11 +1339,12 @@ class TestAGpuThatCantDecodeTheFile:
 
     @pytest.mark.parametrize("said", ["generic", "nothing"])
     @pytest.mark.parametrize(("gpu", "device", "hwaccel"), VENDORS, ids=[v[0] for v in VENDORS])
-    def test_a_gpu_run_without_the_verdict_runs_on(self, gpu, device, hwaccel, said):
-        # 0.4 s without a frame is four looks at stderr: the generic line alone stops nothing.
+    def test_a_gpu_run_without_the_verdict_runs_on(self, monkeypatch, gpu, device, hwaccel, said):
+        monkeypatch.setattr(frames, "_POLL_S", 0.02)  # 0.1 s without a frame is five looks at stderr
+        # The generic line alone stops nothing.
         head = GENERIC_HWACCEL_LINE.format(hwaccel=hwaccel) if said == "generic" else ""
         rows = frames.run_decode(
-            fake_ffmpeg([10, 250], ["1", "2"], stderr_head=head, head_wait_s=0.4),
+            fake_ffmpeg([10, 250], ["1", "2"], stderr_head=head, head_wait_s=0.1),
             hw_active=_hw(gpu, device),
             pts_offset_s=0.0,
             detect_boxes=_detector([]),
@@ -1351,9 +1352,10 @@ class TestAGpuThatCantDecodeTheFile:
         assert [row[0] for row in rows] == [1.0, 2.0]
 
     @pytest.mark.parametrize(("gpu", "device", "hwaccel"), VENDORS, ids=[v[0] for v in VENDORS])
-    def test_a_gpu_run_that_already_gave_frames_is_never_stopped(self, gpu, device, hwaccel):
+    def test_a_gpu_run_that_already_gave_frames_is_never_stopped(self, monkeypatch, gpu, device, hwaccel):
+        monkeypatch.setattr(frames, "_POLL_S", 0.02)
         rows = frames.run_decode(
-            fake_ffmpeg([10, 250], ["1", "2"], stderr_tail=cant_decode_lines(hwaccel), linger_s=0.4),
+            fake_ffmpeg([10, 250], ["1", "2"], stderr_tail=cant_decode_lines(hwaccel), linger_s=0.1),
             hw_active=_hw(gpu, device),
             pts_offset_s=0.0,
             detect_boxes=_detector([]),
@@ -1367,9 +1369,10 @@ class TestAGpuThatCantDecodeTheFile:
         [cant_decode_lines("cuda"), cant_decode_lines("vaapi"), GENERIC_HWACCEL_LINE.format(hwaccel="cuda"), ""],
         ids=["verdict-cuda", "verdict-vaapi", "generic", "nothing"],
     )
-    def test_a_cpu_run_is_never_stopped(self, head):
+    def test_a_cpu_run_is_never_stopped(self, monkeypatch, head):
+        monkeypatch.setattr(frames, "_POLL_S", 0.02)
         rows = frames.run_decode(
-            fake_ffmpeg([10, 250], ["1", "2"], stderr_head=head, head_wait_s=0.4),
+            fake_ffmpeg([10, 250], ["1", "2"], stderr_head=head, head_wait_s=0.1),
             hw_active=_hw(None, None),
             pts_offset_s=0.0,
             detect_boxes=_detector([]),
@@ -1575,7 +1578,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
         started = time.monotonic()
         with pytest.raises(GpuDecodeError) as excinfo:
             frames.run_decode(
-                fake_ffmpeg([30] * 40, [str(i) for i in range(40)], chroma=chroma, sleep_s=0.5, pid_file=str(pid_file)),
+                fake_ffmpeg([30] * 40, [str(i) for i in range(40)], chroma=chroma, sleep_s=0.2, pid_file=str(pid_file)),
                 hw_active=_hw(gpu, device),
                 pts_offset_s=0.0,
                 detect_boxes=_detector(calls),
@@ -1637,7 +1640,7 @@ class TestAFirstFrameTheGpuDecodedWrong:
         pid_file = tmp_path / "ffmpeg.pid"
         with pytest.raises(GpuDecodeError) as excinfo:
             frames.run_decode(
-                fake_ffmpeg([30] * 40, [str(i) for i in range(40)], stderr_head=GREY_H264_LISTING, sleep_s=0.5,
+                fake_ffmpeg([30] * 40, [str(i) for i in range(40)], stderr_head=GREY_H264_LISTING, sleep_s=0.2,
                             pid_file=str(pid_file)) + ["-hwaccel", "cuda", "-i", MOVIE],
                 hw_active=True,
                 pts_offset_s=0.0,
@@ -1742,14 +1745,14 @@ class TestRunDecodePause:
         # 20 frames over about 0.4 s of work; the pause lasts longer than the whole time limit.
         thread, out = self._decode_in_background(
             fake_ffmpeg([10] * 20, ["1"] * 20, sleep_s=0.02, pid_file=str(pid_file), progress_file=str(progress)),
-            detect_boxes=detect, pause_check=paused.is_set, chunk_frames=2, timeout_s=1.5,
+            detect_boxes=detect, pause_check=paused.is_set, chunk_frames=2, timeout_s=2.0,
         )  # fmt: skip
         try:
             assert _wait_for(paused.is_set, within_s=5)
             pid = int(pid_file.read_text())
             assert _wait_for(lambda: _state(pid) == "T", within_s=5)
             frozen_at = _progress(progress)
-            time.sleep(1.8)  # past the 1.5 s limit
+            time.sleep(2.3)  # past the 2 s limit
             assert _state(pid) == "T" and _progress(progress) == frozen_at
             assert thread.is_alive()
         finally:
@@ -1790,9 +1793,9 @@ class TestRunDecodePause:
         paused.set()
         thread, out = self._decode_in_background(
             fake_ffmpeg([10, 250], ["1", "2"], pid_file=str(pid_file)),
-            detect_boxes=lambda planes: [()] * len(planes), pause_check=paused.is_set, timeout_s=0.8,
+            detect_boxes=lambda planes: [()] * len(planes), pause_check=paused.is_set, timeout_s=0.4,
         )  # fmt: skip
-        time.sleep(1.0)  # past the time limit: it starts counting once the decode starts
+        time.sleep(0.5)  # past the time limit: it starts counting once the decode starts
         assert not pid_file.exists() and thread.is_alive()
         paused.clear()
         thread.join(10)

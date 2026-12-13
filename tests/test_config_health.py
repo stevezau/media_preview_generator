@@ -14,25 +14,14 @@ from unittest.mock import patch
 
 import pytest
 
-from media_preview_generator.web.app import create_app
 from media_preview_generator.web.config_health import probe_config_health
+
+SHARED_FLASK_APP = "api_token"
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    config_dir = str(tmp_path / "cfg")
-    os.makedirs(config_dir, exist_ok=True)
-    monkeypatch.setenv("CONFIG_DIR", config_dir)
-    monkeypatch.setenv("WEB_AUTH_TOKEN", "test-token-12345678")
-    monkeypatch.setenv("WEB_PORT", "8099")
-    with (
-        # create_app starts APScheduler threads that nothing here stops.
-        patch("media_preview_generator.web.app.get_schedule_manager"),
-    ):
-        flask_app = create_app(config_dir=config_dir)
-        flask_app.config["TESTING"] = True
-        flask_app.config["WTF_CSRF_ENABLED"] = False
-        yield flask_app
+def app(shared_flask_app):
+    return shared_flask_app
 
 
 @pytest.fixture()

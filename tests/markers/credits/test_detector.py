@@ -1641,14 +1641,14 @@ class TestStepsBeforeTheTail:
     def test_time_paused_during_a_step_doesnt_use_up_the_look_backs_time(self, monkeypatch, probes):
         # Everything is paused for longer than the whole look-back's limit while the first step decodes (its ffmpeg is
         # frozen, frames.run_decode): the second step still gets the time the pause didn't use.
-        monkeypatch.setattr(detector, "LOOK_BACK_TIMEOUT_S", 1.0)
+        monkeypatch.setattr(detector, "LOOK_BACK_TIMEOUT_S", 0.4)
         paused = threading.Event()
         decodes = FileDecodes(1990.0)
 
         def pause_during_the_first_step(start_s, freeze):
             if start_s == 2070.0:
                 paused.set()
-                threading.Timer(1.5, paused.clear).start()
+                threading.Timer(0.6, paused.clear).start()
                 freeze.hold()  # what run_decode does while the step's ffmpeg is frozen
 
         decodes.on_decode = pause_during_the_first_step
@@ -1657,10 +1657,10 @@ class TestStepsBeforeTheTail:
         result = detector.find_credits(EPISODE.canonical_path, duration_ms=decodes.duration_s * 1000, is_episode=True,
                                        ffmpeg="/ff", detect_boxes=count, gpu=None, gpu_device_path=None,
                                        earliest_start_s=0.75 * decodes.duration_s, pause_check=paused.is_set)  # fmt: skip
-        assert time.monotonic() - started >= 1.4
+        assert time.monotonic() - started >= 0.55
         assert (result.start_s, result.end_s) == (1990.0, None)
         assert decodes.windows() == [(2190.0, None), (2070.0, 120.0), (1950.0, 120.0), (1970.0, 21.0)]
-        assert 0 < decodes.calls[2]["timeout_s"] <= 1.0
+        assert 0 < decodes.calls[2]["timeout_s"] <= 0.4
 
     def test_a_later_step_that_runs_out_of_time_is_a_timeout(self, monkeypatch, probes):
         decodes = FileDecodes(1990.0, timeouts=(1950.0,))
@@ -1997,6 +1997,25 @@ class TestDetect:
         assert "couldn't" not in loguru_caplog.text.lower()
         assert f"Credit text can't be read for Movie (2020).mkv: {cut_short}" in loguru_caplog.text
 
+    def test_replayed_cut_short_is_not_a_failed_file(self, monkeypatch, pool, ctx):
+        rec = self._stored(ctx)
+        self._gpu_reads_nothing(monkeypatch, self.READ_NOTHING)
+        self._readable(monkeypatch, 1630.4)
+        with pytest.raises(DetectorUnavailableError):
+            detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0")
+        with pytest.raises(DetectorUnavailableError) as again:
+            detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0")
+        assert again.value.this_file is False
+        assert ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT).startswith(detector.CUT_SHORT)
+
+    def test_first_cut_short_detection_still_fails(self, monkeypatch, pool, ctx):
+        rec = self._stored(ctx)
+        self._gpu_reads_nothing(monkeypatch, self.READ_NOTHING)
+        self._readable(monkeypatch, 1630.4)
+        with pytest.raises(DetectorUnavailableError) as first:
+            detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0")
+        assert first.value.this_file is True
+
     def test_a_file_cut_short_is_not_read_again_until_it_changes_or_is_forced(self, monkeypatch, pool, ctx):
         rec = self._stored(ctx)
         seen = self._gpu_reads_nothing(monkeypatch, self.READ_NOTHING)
@@ -2011,7 +2030,7 @@ class TestDetect:
             DetectorUnavailableError, match=r"^the file ends before its stated length \(27:10 of"
         ) as cut:
             detector.detect_credits_text(rec, ctx=ctx, gpu="NVIDIA", gpu_device_path="cuda:0")
-        assert cut.value.this_file is True
+        assert cut.value.this_file is False
         assert len(seen) == 2
 
         # A new download of the file is read.
@@ -3362,3 +3381,27 @@ def test_a_section_after_another_walks_back_no_further_than_its_end() -> None:
     sections = [detector.Section(50.0, 96.0), detector.Section(100.0, None)]
     out = detector._from_cards_before(sections, read, frozenset())
     assert out[1] == detector.Section(97.0, None)
+
+
+class TestCutShortReason:
+    """The stored reason carries where the file ends, so a later run clamps markers without reading the file."""
+
+    def test_the_reason_round_trips_to_the_end_it_names(self):
+        reason = detector.cut_short_reason(1630.4, 6_000_000)
+        assert reason == "the file ends before its stated length (27:10 of 1:40:00 readable)"
+        assert detector.readable_end_from_reason(reason, 6_000_000) == 1_630_000
+
+    def test_an_hour_long_end_round_trips(self):
+        reason = detector.cut_short_reason(3725.0, 7_200_000)
+        assert detector.readable_end_from_reason(reason, 7_200_000) == 3_725_000
+
+    def test_a_reason_measured_against_another_length_gives_no_end(self):
+        reason = detector.cut_short_reason(1630.4, 6_000_000)
+        assert detector.readable_end_from_reason(reason, 6_100_000) is None
+
+    @pytest.mark.parametrize(
+        "failure",
+        [None, "", "the GPU read no frames", "reading the file timed out", "the file ends before its stated length"],
+    )
+    def test_anything_but_a_cut_short_reason_gives_no_end(self, failure):
+        assert detector.readable_end_from_reason(failure, 6_000_000) is None

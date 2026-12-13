@@ -15,31 +15,25 @@ DRAIN = "media_preview_generator.web.routes.job_runner.resume_running_and_drain_
 NO_GPU = [{"device": "cuda:0", "name": "GPU", "enabled": False, "workers": 0, "ffmpeg_threads": 2}]
 
 
+SHARED_FLASK_APP = True
+MODULE_APP_ENV = {"CONFIG_DIR": "{config_dir}", "WEB_AUTH_TOKEN": TOKEN}
+
+
 @pytest.fixture(autouse=True)
 def _reset_singletons():
-    reset_settings_manager()
     reset_dispatcher()
-    import media_preview_generator.web.jobs as jobs_mod
-
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
     yield
     reset_dispatcher()
-    reset_settings_manager()
-    with jobs_mod._job_lock:
-        jobs_mod._job_manager = None
 
 
 @pytest.fixture()
-def app(tmp_path, monkeypatch):
-    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
-    monkeypatch.setenv("WEB_AUTH_TOKEN", TOKEN)
-    app = create_app(config_dir=str(tmp_path))
-    with app.app_context():
+def app(shared_flask_app):
+    """The module's app, with one disabled GPU and two CPU workers. Modules that import this fixture share an app too."""
+    with shared_flask_app.app_context():
         sm = get_settings_manager()
         sm.update({"gpu_config": NO_GPU, "cpu_threads": 2})
         sm.processing_paused = False
-    return app
+    return shared_flask_app
 
 
 def _post(app, url: str, body: dict | None = None):

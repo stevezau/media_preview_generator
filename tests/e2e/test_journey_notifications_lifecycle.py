@@ -41,31 +41,30 @@ _SEEDED_OVERRIDES = {
         "backup": "/tmp/settings.json.bak",
         "notes": ["v7: synthesised media_servers", "v11: seeded frame_reuse"],
     },
-    # The reserved `_extra_env` key flows through conftest's
-    # backend_real_app fixture into the subprocess environment, where
-    # the deprecated-image notification builder reads it.
-    "_extra_env": {"DOCKER_IMAGE_NAME": DEPRECATED_IMAGE_NAME},
 }
+
+# Read at boot by the deprecated-image notification builder; the module's shared backend starts with it.
+SHARED_BACKEND_ENV = {"DOCKER_IMAGE_NAME": DEPRECATED_IMAGE_NAME}
 
 
 @pytest.mark.e2e
 @pytest.mark.parametrize(
-    "backend_real_app",
+    "shared_backend_app",
     [_SEEDED_OVERRIDES],
     indirect=True,
 )
 class TestNotificationsLifecycle:
     def test_two_notifications_render_in_panel(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Both seeded notifications must show in /api/system/notifications.
 
         This is the contract the bell-icon dropdown depends on. If the
         endpoint silently drops one, the user only sees half their alerts.
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # Use requests (not page.request) to avoid the Playwright IPC stall.
         resp = requests.get(
@@ -88,15 +87,15 @@ class TestNotificationsLifecycle:
 
     def test_dismiss_session_removes_one_notification_from_subsequent_list(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Dismiss the deprecated-image card; a refetch must omit it.
 
         Bug class: the dismiss POST returns 200 but the in-memory session
         set never gets the ID, so the card reappears on next page load.
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         # Sanity: both present before dismiss.
         before = (
@@ -141,8 +140,8 @@ class TestNotificationsLifecycle:
 
     def test_dismiss_permanent_persists_to_settings_json(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Permanent dismiss writes to settings.json so it survives restart.
 
@@ -152,7 +151,7 @@ class TestNotificationsLifecycle:
         """
         import json
 
-        app_url, config_dir = backend_real_app
+        app_url, config_dir = shared_backend_app
 
         dismiss_resp = requests.post(
             f"{app_url}/api/system/notifications/{DEPRECATED_IMAGE_ID}/dismiss-permanent",
@@ -187,8 +186,8 @@ class TestNotificationsLifecycle:
 
     def test_bell_dropdown_renders_notification_in_dom(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Open the dashboard; assert the bell badge + dropdown reflect notifications.
 
@@ -197,14 +196,14 @@ class TestNotificationsLifecycle:
         doesn't fire, the bell badge stays at "0" and the dropdown is
         empty — even though the API returned data.
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
-        backend_real_page.goto(f"{app_url}/")
-        backend_real_page.wait_for_load_state("domcontentloaded")
+        shared_backend_page.goto(f"{app_url}/")
+        shared_backend_page.wait_for_load_state("domcontentloaded")
 
         # Wait for loadNotifications() to populate the list.
         try:
-            backend_real_page.wait_for_function(
+            shared_backend_page.wait_for_function(
                 """() => {
                     const list = document.getElementById('notificationList');
                     if (!list) return false;
@@ -213,14 +212,14 @@ class TestNotificationsLifecycle:
                 timeout=8000,
             )
         except Exception:
-            list_html = backend_real_page.locator("#notificationList").inner_html()
+            list_html = shared_backend_page.locator("#notificationList").inner_html()
             raise AssertionError(
                 "Bell-icon dropdown never rendered any .notification-entry rows even though "
                 f"the API returned notifications. List innerHTML: {list_html[:500]}"
             ) from None
 
         # And the badge must show a count >= 2.
-        badge = backend_real_page.locator("#notificationBellBadge")
+        badge = shared_backend_page.locator("#notificationBellBadge")
         expect(badge).not_to_have_class(re.compile(r"\bd-none\b"), timeout=2000)
         count = int((badge.text_content() or "0").strip())
         assert count >= 2, (
@@ -230,8 +229,8 @@ class TestNotificationsLifecycle:
 
     def test_dismissed_notifications_stay_dismissed_across_simulated_reload(
         self,
-        backend_real_page,
-        backend_real_app: tuple[str, str],
+        shared_backend_page,
+        shared_backend_app: tuple[str, str],
     ) -> None:
         """Permanent dismiss + page reload → notification still hidden.
 
@@ -239,13 +238,13 @@ class TestNotificationsLifecycle:
         dismiss is read back through the GET endpoint correctly (not just
         cached in JS memory).
         """
-        app_url, _ = backend_real_app
+        app_url, _ = shared_backend_app
 
         def entry(notification_id: str):
-            return backend_real_page.locator(f'.notification-entry[data-notification-id="{notification_id}"]')
+            return shared_backend_page.locator(f'.notification-entry[data-notification-id="{notification_id}"]')
 
         # Precondition: both cards render, so the later absence is meaningful.
-        backend_real_page.goto(f"{app_url}/")
+        shared_backend_page.goto(f"{app_url}/")
         expect(entry(DEPRECATED_IMAGE_ID)).to_have_count(1, timeout=8000)
         expect(entry(SCHEMA_MIGRATION_ID)).to_have_count(1)
 
@@ -256,7 +255,7 @@ class TestNotificationsLifecycle:
         )
         assert dismiss_resp.ok, dismiss_resp.text
 
-        backend_real_page.reload()
+        shared_backend_page.reload()
         # The other card proves the list has rendered, so the dismissed one is really gone.
         expect(entry(SCHEMA_MIGRATION_ID)).to_have_count(1, timeout=8000)
         expect(entry(DEPRECATED_IMAGE_ID)).to_have_count(0)

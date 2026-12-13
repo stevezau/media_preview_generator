@@ -21,6 +21,9 @@ from tests.markers.fakes import save_markers as _save
 INTRO = [{"type": "intro", "start_ms": 60_000, "end_ms": 90_000}]
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 @pytest.fixture(autouse=True)
 def _jobs_are_queued_not_run(monkeypatch):
     monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)

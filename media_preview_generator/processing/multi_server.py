@@ -51,6 +51,7 @@ from ..library_health.models import Feature
 from ..logging_config import per_file_logger
 from ..markers.external_ids import ids_from_path, is_extra
 from ..markers.fs import gone_from_disk
+from ..markers.job_log import clock
 from ..markers.missing import disk_roots, library_folders
 from ..nodes import executor, remote_ops
 from ..output import BifBundle, EmbyBifAdapter, JellyfinTrickplayAdapter, PlexBundleAdapter
@@ -169,6 +170,8 @@ class MultiServerResult:
     # The thumbnail interval (seconds) when this file's snapshot frames were too far apart for the fast path and it was
     # fully decoded (slower); None when it took the fast path or no frames were extracted.
     slow_path_interval: int | None = None
+    # Seconds into the file where its video really ends, when it stops well before the runtime it states; None otherwise.
+    cut_short_s: float | None = None
 
     @property
     def published_count(self) -> int:
@@ -1132,26 +1135,54 @@ def _same_dated_episode(name: str, air_date: tuple[str, str, str], videos: list[
     return dated if len(dated) == 1 and not _date_title(dated[0].name) else []
 
 
-def _replacement_video(canonical_path: str, *, movie_library: bool) -> str | None:
-    """Name the video that took a missing file's place in its folder, or ``None`` when there's no clear one.
+_SEASON_FOLDER_RE = re.compile(r"^(season\s*\d+|specials?)$", re.IGNORECASE)
+_MAX_SEASON_SUBFOLDERS = 50
 
-    Outside a movie library a replacement is another video of the same SxxEyy (the newest, when there are several).
-    A name without one but with a full air date (a daily show) matches another video with the same date and the same
-    title after it (several events can share a date); with no title on either side, the one other video of that date.
-    A bare year or anime absolute numbering can't be matched, since the video next to it is usually another episode.
-    In a movie library it's the one other feature video in the movie's folder; extras
-    don't count, and several candidates are too ambiguous to call. A file whose name matches the missing one after
-    Unicode normalisation and case folding is the same file under another spelling of its name, not a replacement.
 
-    Args:
-        canonical_path: The missing file's local path; its folder exists.
-        movie_library: The file is in a movie library.
+def _episode_search_folders(folder: str, library_roots: Collection[str]) -> list[str]:
+    """The folders a replacement episode can sit in: the file's own, then one level of its neighbours.
 
-    Returns:
-        The replacement's file name, or ``None``.
+    A season folder adds its parent (the series folder); any other folder adds its season subfolders (at most
+    ``_MAX_SEASON_SUBFOLDERS``). Never a library folder or anything above it: the next folders there hold other shows.
     """
-    folder, name = os.path.split(canonical_path)
-    missing_key = _name_key(name)
+    roots = {root.rstrip("/") for root in library_roots if root}
+    folders = [folder]
+    if folder.rstrip("/") in roots:
+        return folders
+    if _SEASON_FOLDER_RE.match(os.path.basename(folder)):
+        parent = os.path.dirname(folder)
+        if parent.rstrip("/") not in roots and any(parent.startswith(root + "/") for root in roots):
+            folders.append(parent)
+        return folders
+    try:
+        with os.scandir(folder) as entries:
+            seasons = [
+                entry.path
+                for entry in entries
+                if _SEASON_FOLDER_RE.match(entry.name) and entry.is_dir(follow_symlinks=False)
+            ]
+    except OSError:
+        return folders
+    folders.extend(sorted(seasons)[:_MAX_SEASON_SUBFOLDERS])
+    return folders
+
+
+_EPISODE_TOKEN_RE = re.compile(r"(?<![a-z0-9])s\d{1,4}e\d{1,4}(?![0-9])", re.IGNORECASE)
+
+
+def _show_title_key(file_name: str) -> str:
+    """The letters and digits of the title before the SxxEyy token or, in a dated name, the air date, case folded.
+
+    ``""`` when the name has neither.
+    """
+    stem = os.path.splitext(file_name)[0]
+    marker = _EPISODE_TOKEN_RE.search(stem) or _AIR_DATE_RE.search(stem)
+    head = stem[: marker.start()] if marker else ""
+    return re.sub(r"[\W_]+", "", _name_key(head))
+
+
+def _scan_videos(folder: str, missing_key: str) -> list[os.DirEntry] | None:
+    """The video files of a folder, or ``None`` when one is the missing file under another spelling or it can't be read."""
     videos: list[os.DirEntry] = []
     try:
         with os.scandir(folder) as entries:
@@ -1162,22 +1193,67 @@ def _replacement_video(canonical_path: str, *, movie_library: bool) -> str | Non
                     videos.append(entry)
     except OSError:
         return None
+    return videos
+
+
+def _replacement_video(canonical_path: str, *, movie_library: bool, library_roots: Collection[str] = ()) -> str | None:
+    """Name the video that took a missing file's place, or ``None`` when there's no clear one.
+
+    Outside a movie library a replacement is another video of the same SxxEyy (the newest, when there are several).
+    A name without one but with a full air date (a daily show) matches another video with the same date and the same
+    title after it (several events can share a date); with no title on either side, the one other video of that date.
+    A bare year or anime absolute numbering can't be matched, since the video next to it is usually another episode.
+    It is looked for in the file's own folder first, then one level out (``_episode_search_folders``): an import can
+    land in the series folder instead of the season folder, or the reverse.
+    In a movie library it's the one other feature video in the movie's folder; extras
+    don't count, and several candidates are too ambiguous to call. A file whose name matches the missing one after
+    Unicode normalisation and case folding is the same file under another spelling of its name, not a replacement.
+
+    Args:
+        canonical_path: The missing file's local path; its folder exists.
+        movie_library: The file is in a movie library.
+        library_roots: The local folders of the libraries holding the file; the search never reaches them or above.
+
+    Returns:
+        The replacement's file name, or ``None``.
+    """
+    folder, name = os.path.split(canonical_path)
+    missing_key = _name_key(name)
+    videos = _scan_videos(folder, missing_key)
+    if videos is None:
+        return None
     if movie_library:
         features = [entry for entry in videos if not is_extra(entry.path)]
         return features[0].name if len(features) == 1 and not is_extra(canonical_path) else None
     ids = ids_from_path(canonical_path)
-    if ids.is_episode:
-        same_episode = [
-            entry
-            for entry in videos
-            if (other := ids_from_path(entry.path)).is_episode
-            and (other.season, other.episode) == (ids.season, ids.episode)
-        ]
-    elif (air_date := _air_date(name)) is not None:
-        same_episode = _same_dated_episode(name, air_date, videos)
-    else:
+    air_date = None if ids.is_episode else _air_date(name)
+    if not ids.is_episode and air_date is None:
         return None
-    return max(same_episode, key=_entry_mtime).name if same_episode else None
+    show_key = _show_title_key(name)
+    for search_folder in _episode_search_folders(folder, library_roots):
+        if search_folder == folder:
+            found = videos
+        else:
+            # A neighbouring folder may hold other shows' files and extras: only the same show's episodes count.
+            found = [
+                entry
+                for entry in _scan_videos(search_folder, missing_key) or []
+                if not is_extra(entry.path) and _show_title_key(entry.name) == show_key
+            ]
+        if not found:
+            continue
+        if ids.is_episode:
+            same_episode = [
+                entry
+                for entry in found
+                if (other := ids_from_path(entry.path)).is_episode
+                and (other.season, other.episode) == (ids.season, ids.episode)
+            ]
+        else:
+            same_episode = _same_dated_episode(name, air_date, found)  # type: ignore[arg-type]
+        if same_episode:
+            return max(same_episode, key=_entry_mtime).name
+    return None
 
 
 def _same_file_on_other_library_folders(canonical_path: str, configs: list[ServerConfig]) -> list[str]:
@@ -1219,6 +1295,7 @@ def source_replaced_reason(canonical_path: str, registry: ServerRegistry) -> str
         configs = registry.configs()
         candidates = [canonical_path, *_same_file_on_other_library_folders(canonical_path, configs)]
         roots = {path: disk_roots(path, configs) for path in candidates}
+        library_roots = [folder for folders in library_folders(configs) for folder, _mapping_root in folders if folder]
     except Exception as exc:
         logger.debug("Couldn't read the library folders for {}: {}", canonical_path, exc)
         return None
@@ -1229,7 +1306,9 @@ def source_replaced_reason(canonical_path: str, registry: ServerRegistry) -> str
             continue
         if not os.path.isdir(os.path.dirname(path)):
             continue
-        replacement = _replacement_video(path, movie_library=_in_movie_library(canonical_path, configs))
+        replacement = _replacement_video(
+            path, movie_library=_in_movie_library(canonical_path, configs), library_roots=library_roots
+        )
         if replacement:
             return f"Skipped: replaced by a newer file ({replacement})"
     return None
@@ -1274,6 +1353,14 @@ def _source_missing_result(
         status=MultiServerStatus.SKIPPED_FILE_NOT_FOUND,
         message=f"Source file not found: {canonical_path}",
     )
+
+
+def with_cut_short_note(message: str, status: MultiServerStatus, cut_short_s: float | None) -> str:
+    """Add where a cut-short file ends to a published result's message; any other result is returned as it is."""
+    if cut_short_s is None or status is not MultiServerStatus.PUBLISHED:
+        return message
+    note = f"The file looks cut short at {clock(int(cut_short_s * 1000))}; the preview covers only that part."
+    return f"{message}. {note}" if message else note
 
 
 def _summarise_results(results: list[PublisherResult], status: MultiServerStatus) -> str:
@@ -2286,6 +2373,7 @@ def _process_canonical_path_previews(
                 )
 
         took_slow_path = False
+        cut_short_s: float | None = None
         if not cache_hit:
             # Generate into the cache slot (if cache enabled) or an ad-hoc tmp.
             if use_frame_cache:
@@ -2319,6 +2407,12 @@ def _process_canonical_path_previews(
                 nonlocal took_slow_path
                 took_slow_path = True
 
+            def _note_cut_short(video_end_s: float) -> None:
+                nonlocal cut_short_s
+                cut_short_s = video_end_s
+
+            # A node's run doesn't report where the file ends.
+            local_only = {} if executor.current_placement() else {"cut_short_callback": _note_cut_short}
             try:
                 gen_result = extract(
                     canonical_path,
@@ -2331,6 +2425,7 @@ def _process_canonical_path_previews(
                     cancel_check=cancel_check,
                     pause_check=pause_check,
                     slow_path_callback=_note_slow_path,
+                    **local_only,
                 )
             except CodecNotSupportedError as exc:
                 if not os.path.isfile(canonical_path):
@@ -2621,8 +2716,9 @@ def _process_canonical_path_previews(
             status=status,
             publishers=results,
             frame_count=frame_count,
-            message=_summarise_results(results, status),
+            message=with_cut_short_note(_summarise_results(results, status), status, cut_short_s),
             slow_path_interval=int(config.plex_bif_frame_interval) if took_slow_path else None,
+            cut_short_s=cut_short_s,
         )
     finally:
         # Only clean up tmp dirs that are *not* in the cache. Cache
@@ -2947,11 +3043,14 @@ def process_canonical_path(
             publisher.message = "Preview ready; chapter thumbnails ready"
     if changed:
         result.status = MultiServerStatus.PUBLISHED
+    rewritten = None
     if incomplete:
-        result.message = "Previews ready; chapter work incomplete"
+        rewritten = "Previews ready; chapter work incomplete"
     elif changed and scrubbers_existed:
         # Counted as generated, so say the scrubber previews were reused rather than regenerated (#436).
-        result.message = "Chapter thumbnails updated; previews already existed"
+        rewritten = "Chapter thumbnails updated; previews already existed"
     elif changed:
-        result.message = "Enabled preview outputs ready"
+        rewritten = "Enabled preview outputs ready"
+    if rewritten is not None:
+        result.message = with_cut_short_note(rewritten, result.status, result.cut_short_s)
     return result

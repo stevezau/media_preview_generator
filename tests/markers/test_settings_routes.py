@@ -4,6 +4,8 @@ import pytest
 
 from media_preview_generator.markers.settings import SECRET_MASK
 
+SHARED_FLASK_APP = "signed_in"
+
 
 def test_settings_get_masks_theintrodb_key(client):
     from media_preview_generator.web.settings_manager import get_settings_manager
@@ -713,3 +715,21 @@ def test_settings_post_partial_block_over_a_bad_stored_window_keeps_the_sources_
     assert result["sources"] == STORED_GLOBAL["sources"]
     assert result["detect"] == {**STORED_GLOBAL["detect"], "recap": False}
     assert result["credits_window"] == {"tv_s": None, "movie_s": None}
+
+
+def test_partial_sources_post_keeps_stored_share(client):
+    from media_preview_generator.web.settings_manager import get_settings_manager
+
+    get_settings_manager().set(
+        "markers",
+        {
+            "sources": [
+                {"id": "theintrodb", "enabled": True, "api_key": "k1", "share": True, "share_mode": "mine"},
+            ]
+        },
+    )
+    resp = client.post("/api/settings", json={"markers": {"sources": [{"id": "chapters", "enabled": False}]}})
+    assert resp.status_code == 200
+    stored = next(s for s in get_settings_manager().get("markers")["sources"] if s["id"] == "theintrodb")
+    assert stored["share"] is True
+    assert stored["share_mode"] == "mine"

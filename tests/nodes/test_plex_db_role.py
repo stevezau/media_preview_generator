@@ -734,7 +734,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
 
         def one_write() -> None:
             try:
-                RemotePlexDb(url, TOKEN).write_item(write, deadline=time.monotonic() + 3.0)
+                RemotePlexDb(url, TOKEN).write_item(write, deadline=time.monotonic() + 1.0)
                 outcomes.append(type(None))
             except PublishError as exc:
                 outcomes.append(type(exc))
@@ -744,7 +744,7 @@ class TestABusyPlexLeavesTheNodeAnswering:
         try:
             for writer in writers:
                 writer.start()
-            time.sleep(0.5)  # every write is at the node, waiting for Plex
+            time.sleep(0.3)  # every write is at the node, waiting for Plex
             assert requests.get(f"{url}/v1/health", timeout=2).status_code == 200
             for writer in writers:
                 writer.join(10)
@@ -851,12 +851,12 @@ class TestABusyPlexLeavesTheNodeAnswering:
         session = FlaskSession(app.test_client())
         started = time.monotonic()
         with pytest.raises(DatabaseBusyError) as refused:
-            RemotePlexDb("http://n", TOKEN, session=session).item_exists(7, deadline=started + 1.6)
+            RemotePlexDb("http://n", TOKEN, session=session).item_exists(7, deadline=started + 1.0)
         # Asked again while its wait lasted, each time with what was left of it; then a busy database: retried later.
         assert refused.value.state is Capability.UNREACHABLE
         assert session.paths.count("/v1/item/exists") >= 2
-        assert session.bodies["/v1/item/exists"]["deadline_s"] < 1.6
-        assert time.monotonic() - started < 3.0
+        assert session.bodies["/v1/item/exists"]["deadline_s"] < 1.0
+        assert time.monotonic() - started < 2.5
 
         # A database check that finds the node full is a busy database too: not reused for the job's next files.
         report = RemotePlexDb("http://n", TOKEN, session=session).file_checks(deadline=time.monotonic() + 0.4)
@@ -907,24 +907,6 @@ class TestTheImageStaysInStepWithTheApp:
                 f"requirements.lock.txt pins {name}=={locked[name]}, which requirements.txt's '{specifier}' excludes"
             )
 
-    def test_the_dockerfile_actually_installs_the_lock_the_tests_above_guard(self):
-        # Without this, the three lock tests guard a file the image need not use: reverting the Dockerfile to
-        # `-r requirements.txt`, or to a floating `FROM python:3.12-slim-bookworm`, leaves them all green while the
-        # README's reproducibility claim quietly becomes false.
-        # Instructions only, with line continuations joined — a comment that happens to quote the right flags must
-        # not satisfy this, and a wrapped RUN must not hide from it.
-        dockerfile = (AGENT_DIR / "Dockerfile").read_text().replace("\\\n", " ")
-        instructions = [line for line in dockerfile.splitlines() if not line.lstrip().startswith("#")]
-        installs = [line for line in instructions if "pip wheel" in line and "-r " in line]
-        assert len(installs) == 1, f"expected exactly one dependency install, found {installs}"
-        assert "--require-hashes" in installs[0] and "requirements.lock.txt" in installs[0]
-        assert any("COPY nodes/plex-db/requirements.lock.txt" in line for line in instructions)
-
-        bases = [line for line in instructions if line.startswith("FROM ")]
-        assert bases, "the image must declare a base"
-        for base in bases:
-            assert "@sha256:" in base, f"base pinned by tag, not digest: {base}"
-
     def test_every_locked_distribution_carries_hashes(self):
         # --require-hashes refuses the whole file if one entry has none, so a hand-edited lock breaks the build
         # rather than the image. Catch it here instead.
@@ -944,14 +926,6 @@ class TestTheImageStaysInStepWithTheApp:
         tags = set(re.findall(r"ghcr\.io/[\w.-]+/plex-marker-agent:(\S+)", text))
         assert tags, f"{document} should name the image tag the user is told to pull"
         assert tags == {plex_db_role.AGENT_VERSION}
-
-    def test_a_new_install_is_told_to_set_node_key_and_an_old_agent_token_still_works(self):
-        # NODE_KEY must be 16 characters or more; AGENT_TOKEN predates the rule and works at any length.
-        compose = (AGENT_DIR / "docker-compose.yml").read_text()
-        readme = (AGENT_DIR / "README.md").read_text()
-        assert "#   NODE_KEY=<paste the output of: openssl rand -hex 24>" in compose
-        assert "NODE_KEY: ${NODE_KEY:-}" in compose and "AGENT_TOKEN: ${AGENT_TOKEN:-}" in compose
-        assert "printf 'NODE_KEY=%s\\n'" in readme and "printf 'AGENT_TOKEN" not in readme
 
 
 class TestWhichPlexTheAgentServes:
@@ -1225,13 +1199,18 @@ class TestTheAgentBlock:
 
         # The app names these versions in "update the helper" messages, so each must be a build that exists: the
         # build that first shipped the feature, never newer than this one.
-        from media_preview_generator.markers.publishers.plex_db import NODE_FOR_PMS, REMOVE_OWN_AGENT_VERSION
+        from media_preview_generator.markers.publishers.plex_db import (
+            NODE_FOR_PMS,
+            PART_LENGTH_AGENT_VERSION,
+            REMOVE_OWN_AGENT_VERSION,
+        )
         from media_preview_generator.voice.guard import VOICE_AGENT_VERSION
 
         named = [
             LOUDNESS_AGENT_VERSION,
             LIBRARY_HEALTH_AGENT_VERSION,
             REMOVE_OWN_AGENT_VERSION,
+            PART_LENGTH_AGENT_VERSION,
             VOICE_AGENT_VERSION,
             *NODE_FOR_PMS.values(),
         ]

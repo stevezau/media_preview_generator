@@ -5,7 +5,7 @@ Issue #266: a user ran Manual Generation against a TV show folder
 (``…/Ben 10 (2005)``) instead of a single file. The unified dispatch engine
 (introduced in #243) builds ``ProcessableItem``s directly and never called
 ``_expand_directory_to_media_files`` — that helper only ran in the legacy
-``get_media_items_by_paths`` path. So the folder reached
+webhook path (since removed). So the folder reached
 ``process_canonical_path`` as-is, failed ``os.path.isfile`` and was reported
 as "Source video file is missing on disk", then retried forever.
 

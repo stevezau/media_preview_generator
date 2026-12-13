@@ -16,6 +16,9 @@ URL = "/api/servers/plex-1/plex-scheduled-jobs"
 FETCH_PREFS = "media_preview_generator.servers.plex.PlexServer._fetch_prefs"
 
 
+SHARED_FLASK_APP = "signed_in"
+
+
 @pytest.fixture(autouse=True)
 def _fresh_cache():
     plex_scheduled_jobs._cache.clear()

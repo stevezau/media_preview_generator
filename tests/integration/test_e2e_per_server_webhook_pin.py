@@ -11,13 +11,12 @@ into ``process_canonical_path`` and there filters the publishers list.
 
 from __future__ import annotations
 
-import json
-import shutil
 from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
+from media_preview_generator.output.jellyfin_trickplay import JellyfinTrickplayAdapter
 from media_preview_generator.processing import multi_server as ms_module
 from media_preview_generator.processing.multi_server import (
     MultiServerStatus,
@@ -25,6 +24,7 @@ from media_preview_generator.processing.multi_server import (
     process_canonical_path,
 )
 from media_preview_generator.servers import ServerRegistry
+from tests.integration.conftest import cleanup_outputs
 
 
 def _legacy_config(plex_credentials, tmp_path) -> MagicMock:
@@ -94,18 +94,8 @@ def _two_server_registry(plex_credentials, jellyfin_credentials, legacy_config, 
 
 
 def _cleanup_outputs(canonical: str, plex_config_folder: str | None) -> None:
-    parent = Path(canonical).parent
-    base = Path(canonical).stem
-    sidecar = parent / f"{base}-320-5.bif"
-    if sidecar.exists():
-        sidecar.unlink()
-    trickplay = parent / "trickplay"
-    if trickplay.exists():
-        shutil.rmtree(trickplay)
-    if plex_config_folder and Path(plex_config_folder).exists():
-        media_dir = Path(plex_config_folder) / "Metadata"
-        if media_dir.exists():
-            shutil.rmtree(media_dir)
+    """Remove every output a previous run left (shared helper in conftest)."""
+    cleanup_outputs(Path(canonical).parents[2], plex_config_folder)
 
 
 @pytest.fixture(autouse=True)
@@ -200,11 +190,8 @@ class TestPerServerUrlPinsDispatch:
             )
 
             # Both outputs landed.
-            trickplay_dir = Path(canonical).parent / "trickplay"
-            manifest = trickplay_dir / "Test Movie H264 (2024)-320.json"
-            assert manifest.exists(), "Jellyfin trickplay manifest should exist when no filter is set"
-            data = json.loads(manifest.read_text())
-            assert "Trickplay" in data
+            sheets = JellyfinTrickplayAdapter.trickplay_dir(canonical) / "320 - 10x10" / "0.jpg"
+            assert sheets.exists(), "Jellyfin trickplay should exist when no filter is set"
         finally:
             _cleanup_outputs(canonical, legacy_config.plex_config_folder)
 

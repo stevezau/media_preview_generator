@@ -146,12 +146,21 @@ class TestCodec:
 
     def test_the_files_limits_travel_with_a_write(self):
         # The agent runs "Keep Plex's": a kept Plex marker must fit the same limits the app checks.
-        request = WriteRequest(7, [PART], [INTRO], [], 2_498_304, [], (1,), frozenset(), True, FileLimits(2_498_304))
+        request = WriteRequest(
+            7, [PART], [INTRO], [], 2_498_304, [], (1,), frozenset(), True, FileLimits(2_498_304, 1_500_000_000)
+        )
 
         body = plex_remote.write_request_to_json(request)
 
-        assert body["limits"] == {"duration_ms": 2_498_304}
+        assert body["limits"] == {"duration_ms": 2_498_304, "size": 1_500_000_000}
         assert plex_remote.write_request_from_json(body) == request
+
+    def test_limits_from_an_older_app_have_no_size(self):
+        assert plex_remote._limits_from_json({"duration_ms": 5}) == FileLimits(5, None)
+
+    def test_a_parts_measured_length_and_size_round_trip(self):
+        part = PART._replace(duration_ms=1_129_000, size=1_500_000_000)
+        assert plex_remote.part_from_json(plex_remote.part_to_json(part)) == part
 
     def test_a_write_from_an_app_without_limits_checks_nothing(self):
         body = plex_remote.write_request_to_json(WriteRequest(7, [PART], [INTRO], [], 1, [], (1,), frozenset(), True))
@@ -655,9 +664,9 @@ class TestFailuresLookLikeTodays:
     def test_library_health_rows_are_refused_once_past_the_memory_they_may_take(self, monkeypatch, row):
         # Read whole and then parsed, a 24 MB answer of tiny rows took ~550 MB (JSON of "[]," parses into ~25x its
         # size), so one under the 512 MB cap could take ~12 GB. Rows are now parsed as they arrive and counted.
-        budget = 8 * 1024 * 1024
+        budget = 2 * 1024 * 1024
         monkeypatch.setattr(plex_remote, "MAX_ROWS_MEMORY_BYTES", budget)
-        count = 24 * 1024 * 1024 // (len(row) + 1)
+        count = 6 * 1024 * 1024 // (len(row) + 1)
         remote = _answering(FakeResponse(200, {}, body=self.ROWS_HEAD + b",".join([row] * count) + self.ROWS_TAIL))
         tracemalloc.start()
         try:
@@ -676,8 +685,9 @@ class TestFailuresLookLikeTodays:
         with pytest.raises(AgentError, match="too large"):
             _library_health_rows(_answering(FakeResponse(200, {}, body=body)))
 
-    def test_everything_but_library_health_rows_is_held_to_1_mb(self):
-        filler = b'"filler":[' + b",".join([b"[]"] * (400 * 1024)) + b"],"
+    def test_everything_but_library_health_rows_is_held_to_1_mb(self, monkeypatch):
+        monkeypatch.setattr(plex_remote, "MAX_SMALL_ANSWER_BYTES", 64 * 1024)
+        filler = b'"filler":[' + b",".join([b"[]"] * (40 * 1024)) + b"],"
         body = self.ROWS_HEAD.replace(b'"result"', filler + b'"result"') + b"[1,2]" + self.ROWS_TAIL
         with pytest.raises(AgentError, match="too large"):
             _library_health_rows(_answering(FakeResponse(200, {}, body=body)))
@@ -754,16 +764,17 @@ class TestFailuresLookLikeTodays:
 
     def test_a_slow_start_leaves_the_body_its_whole_time(self, monkeypatch):
         # The default deadline counted from the request, so an answer whose headers took 0.9 s had 0.6 s for its body.
+        # Here the body ends about 0.9 s after 0.9 s of headers: past a 1.5 s deadline counted from the request.
         monkeypatch.setattr(plex_remote, "CONNECT_TIMEOUT_S", 0.5)
         agent = {"version": "1.2.0", "protocols": [1], "capabilities": _CAPABILITIES}
         body = json.dumps({"ok": True, "agent": agent, "result": {"machine_identifier": "m1"}}).encode()
         pieces = [b" ", b" ", b" ", body]
         session = requests.Session()
         session.trust_env = False
-        url = answering_late(wait_s=0.9, pieces=pieces, gap_s=0.3)
-        remote = RemotePlexDb(url, TOKEN, session=session)
-        remote._client.capabilities = list(_CAPABILITIES)
-        assert remote.node_machine_identifier(timeout=1.0) == "m1"
+        with answering_late(wait_s=0.9, pieces=pieces, gap_s=0.3) as url:
+            remote = RemotePlexDb(url, TOKEN, session=session)
+            remote._client.capabilities = list(_CAPABILITIES)
+            assert remote.node_machine_identifier(timeout=1.5) == "m1"
 
     def test_a_connection_cut_mid_answer_is_unreachable(self):
         class _Cut(FakeResponse):

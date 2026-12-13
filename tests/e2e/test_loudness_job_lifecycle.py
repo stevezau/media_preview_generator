@@ -15,11 +15,11 @@ _HEADERS = {"X-Auth-Token": "e2e-test-token"}
 @pytest.mark.e2e
 @pytest.mark.parametrize("viewport", [{"width": 1280, "height": 720}, {"width": 390, "height": 844}])
 def test_paused_loudness_job_is_queued_and_cancellable_without_review(
-    backend_real_app, backend_real_page, viewport, tmp_path
+    shared_backend_app, shared_backend_page, viewport, tmp_path
 ):
     """Create through the real API; neither queue data nor browser events are stubbed."""
-    url, config_dir = backend_real_app
-    page = backend_real_page
+    url, config_dir = shared_backend_app
+    page = shared_backend_page
     page.set_viewport_size(viewport)
     response = requests.post(f"{url}/api/processing/pause", headers=_HEADERS, timeout=15)
     assert response.ok, response.text

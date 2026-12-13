@@ -421,6 +421,9 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
 .markers-key-row[hidden] { display: none; }
 .markers-key-row label { font-size: 0.75rem; font-weight: 600; color: var(--muted); }
 .markers-key-row .form-control { flex: 1; min-width: 10rem; max-width: 17.5rem; }
+.markers-share-row { grid-column: 3 / -1; display: flex; flex-direction: column; gap: 0.375rem; }
+.markers-share-row legend { font-size: 0.75rem; font-weight: 600; color: var(--muted); margin-bottom: 0.25rem; }
+.markers-share-mode { padding-left: 2.5rem; }
 .fold { margin-top: 0.875rem; border: 1px solid var(--line); border-radius: 10px; background: var(--inset); }
 .fold > summary { display: flex; align-items: center; gap: 0.625rem; padding: 0.6875rem 0.875rem; cursor: pointer; list-style: none; font-weight: 600; }
 .fold > summary::-webkit-details-marker { display: none; }
@@ -513,7 +516,7 @@ html[data-bs-theme="dark"] .settings-page .settings-header { background: var(--p
     .settings-page .markers-source { grid-template-columns: 1.25rem 1.625rem minmax(0, 1fr); }
     .markers-source-controls { grid-column: 1 / -1; justify-content: flex-end; }
     .markers-source-arrows { opacity: 1; }
-    .markers-key-row { grid-column: 1 / -1; }
+    .markers-key-row, .markers-share-row { grid-column: 1 / -1; }
     #backupRestorePanel > div { grid-template-columns: minmax(0, 1fr); }
     #backupRestorePanel > div > .d-flex { justify-content: flex-start; flex-wrap: wrap; }
     #backupRestorePanel .form-select { max-width: none; width: 100%; flex-basis: 100%; }

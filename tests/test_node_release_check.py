@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.tooling
+
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("node_release_check", ROOT / "scripts" / "node_release_check.py")
 check = importlib.util.module_from_spec(_spec)

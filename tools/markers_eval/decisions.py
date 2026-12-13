@@ -15,7 +15,7 @@ duration of a block only.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from unittest import mock
@@ -25,6 +25,7 @@ import numpy as np
 from media_preview_generator.markers import decide as decide_module
 from media_preview_generator.markers.decide import DecisionContext, DecisionStatus, decide
 from media_preview_generator.markers.models import SERVER_SOURCES, Candidate, MarkerType, Source
+from media_preview_generator.servers.base import ServerConfig
 
 from .data import EvalEpisode, by_season, episode_label
 from .intros import EndPictures, ReproductionReport, SeasonStep, season_folder_episodes
@@ -102,6 +103,7 @@ def season_segments(
     points: Callable[[str], np.ndarray],
     full_folder: bool,
     end_pictures: EndPictures,
+    configs: Sequence[ServerConfig] = (),
 ) -> dict[str, tuple[float, float, int, int] | None]:
     """The app's season step per eval episode: (start_s, end_s, support, others) or None.
 
@@ -111,13 +113,15 @@ def season_segments(
         full_folder: Match against the app's season group of each folder (``season_group``) instead of the eval's own
             file lists (at most 8 per season, how spec §5.3 was measured).
         end_pictures: The season step's end-picture check (``intros.DecodedEndPictures`` on real files).
+        configs: With ``full_folder``, the library's folders (``intros.library_configs``): a season on several disks is
+            matched whole. Empty matches each file's own folder.
 
     Returns:
         By eval file path.
     """
     out: dict[str, tuple[float, float, int, int] | None] = {}
     for season, group in by_season(episodes).items():
-        files = season_folder_episodes(group) if full_folder else [e.file for e in group]
+        files = season_folder_episodes(group, configs=configs) if full_folder else [e.file for e in group]
         step = SeasonStep(season, {f: points(f) for f in files}, ReproductionReport(), end_pictures)
         others = len(step.files) - 1
         for e in group:

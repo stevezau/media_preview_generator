@@ -54,6 +54,7 @@ from typing import Any, BinaryIO
 import numpy as np
 from loguru import logger
 
+from ...shutdown import is_shutting_down, on_shutdown
 from ...utils import redact_secrets, scratch_dir
 from ..locks import KeyedLocks
 from .cards import READ_SCALE
@@ -1080,7 +1081,8 @@ class TextDetectorPool:
     def _raise_if_closed(self) -> None:
         with self._guard:
             closed = self._closed
-        if closed:
+        if closed or is_shutting_down():
+            # A stop kills the helpers with the app, before close_all runs: not a GPU failing.
             raise TextDetShuttingDownError("Text detection is shutting down")
 
     # ---------------------------------------------------------------------------------------------------- GPU helpers
@@ -1569,6 +1571,7 @@ def get_textdet_pool() -> TextDetectorPool:
         if _pool is None:
             _pool = TextDetectorPool(cpu_limit=_cpu_limit)
             atexit.register(_pool.close_all)
+            on_shutdown(_pool.close_all, name="text detection helpers")
         return _pool
 
 

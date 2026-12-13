@@ -21,6 +21,8 @@ from media_preview_generator.markers.decide import (
     decide,
     earliest_credits_start_ms,
     file_clock_may_matter,
+    fit_markers_to_end,
+    fit_to_readable_end,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
     sanity_problem,
@@ -28,7 +30,7 @@ from media_preview_generator.markers.decide import (
     unusable_server_marker,
 )
 from media_preview_generator.markers.models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, spans_problem
-from tests.markers.fakes import SOURCE_ORDER
+from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType
 S = Source
@@ -1680,11 +1682,12 @@ class TestSanity:
             (intro(S.SKIPDB, 0, SHORT_DUR - 2_000), False, SHORT_DUR, "runs to end of file"),
             (intro(S.SKIPDB, 0, SHORT_DUR - 2_001), False, SHORT_DUR, None),
             (Candidate(T.RECAP, 0, SHORT_DUR, S.THEINTRODB), False, SHORT_DUR, "runs to end of file"),  # explicit end
-            # -- an online intro in the first 2 s shorter than 10 s is a logo (The Fixers: Netflix's "N", 0-7 s) --
+            # -- an online intro in the first 2 s shorter than 20 s is a logo (The Fixers: Netflix's "N", 0-7 s) --
             (intro(S.INTRODB, 0, 7_000), False, DUR, "logo at the start of the file"),
             (intro(S.THEINTRODB, 0, 7_000), False, DUR, "logo at the start of the file"),
-            (intro(S.INTRODB, 1_999, 11_998), False, DUR, "logo at the start of the file"),  # 9_999 long
-            (intro(S.INTRODB, 1_999, 11_999), False, DUR, None),  # exactly 10 s long
+            (intro(S.INTRODB, 0, 15_000), False, DUR, "logo at the start of the file"),  # FX's rating card and logo
+            (intro(S.INTRODB, 1_999, 21_998), False, DUR, "logo at the start of the file"),  # 19_999 long
+            (intro(S.INTRODB, 1_999, 21_999), False, DUR, None),  # exactly 20 s long
             (intro(S.INTRODB, 2_000, 9_000), False, DUR, None),  # starts at 2 s
             (intro(S.SKIPDB, 0, 7_000), False, DUR, None),  # SkipDB matches this file's duration
             (intro(S.CHAPTERS, 0, 7_000), False, DUR, None),  # the file's own chapters
@@ -1741,7 +1744,7 @@ class TestSanity:
 class TestOnlineLogoAtTheFileStart:
     """The Fixers (Netflix): IntroDB gives 0-7 s, the "N" logo, for all 10 episodes, and season audio finds the theme
     (E01 263.0-284.8 s, E07 205.0-227.2 s). Prod left every episode in Needs review ("sources disagree"), proposing
-    the logo. An IntroDB or TheIntroDB intro starting in the first 2 s and shorter than 10 s is now dropped as a logo,
+    the logo. An IntroDB or TheIntroDB intro starting in the first 2 s and shorter than 20 s is now dropped as a logo,
     the rule season audio applies to itself (``audio.season.FILE_START_S``), so season audio decides alone."""
 
     @pytest.mark.parametrize(
@@ -1779,21 +1782,21 @@ class TestOnlineLogoAtTheFileStart:
         d = decide([intro(S.INTRODB, 0, 7_000)], ctx(publish_when="medium", duration=2_694_464), {})[T.INTRO]
         assert (d.status, next(iter(d.markers), None), d.proposed) == (DecisionStatus.NO_EVIDENCE, None, None)
 
-    def test_a_10_s_online_intro_at_the_start_still_counts(self):
+    def test_a_20_s_online_intro_at_the_start_still_counts(self):
         # Kept, it disagrees with season audio, which the reason says; an intro disagreement writes nothing.
-        cands = [intro(S.INTRODB, 0, 10_000), Candidate(T.INTRO, 263_036, 284_831, S.SEASON_AUDIO, 1.0, "9/9")]
+        cands = [intro(S.INTRODB, 0, 20_000), Candidate(T.INTRO, 263_036, 284_831, S.SEASON_AUDIO, 1.0, "9/9")]
         d = decide(cands, ctx(publish_when="medium", duration=2_694_464), {})[T.INTRO]
         assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
-        assert d.proposed == Marker(T.INTRO, 0, 10_000, ("introdb",))
+        assert d.proposed == Marker(T.INTRO, 0, 20_000, ("introdb",))
         assert d.reason == "sources disagree: introdb/theintrodb, season_audio"
 
     def test_a_marker_composed_from_a_kept_online_intro_is_not_judged_as_a_logo(self):
-        # IntroDB's 10 s (kept), ranked first, gives the end; Plex's later start makes the marker 8.5 s long.
+        # IntroDB's 20 s (kept), ranked first, gives the end; Plex's later start makes the marker 18.5 s long.
         order = ("introdb", *(o for o in ORDER if o != "introdb"))
-        cands = [intro(S.INTRODB, 0, 10_000), intro(S.SERVER_MARKERS, 1_500, 10_000, "plex")]
+        cands = [intro(S.INTRODB, 0, 20_000), intro(S.SERVER_MARKERS, 1_500, 20_000, "plex")]
         d = decide(cands, ctx(publish_when="medium", order=order), {})[T.INTRO]
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "sources agree: introdb, server_markers")
-        assert next(iter(d.markers), None) == Marker(T.INTRO, 1_500, 10_000, ("introdb", "server_markers"))
+        assert next(iter(d.markers), None) == Marker(T.INTRO, 1_500, 20_000, ("introdb", "server_markers"))
 
     def test_the_limits_are_season_audios_own(self):
         assert decide_module.ONLINE_LOGO_BEFORE_MS == round(season.FILE_START_S * 1000)
@@ -2093,7 +2096,7 @@ def _ref_timed_on_any_release(c):
 
 def _ref_is_sane(c, x):
     if c.type is T.INTRO and _ref_timed_on_any_release(c) and c.start_ms < 2_000:
-        if _ref_end(c, x.duration_ms) - c.start_ms < 10_000:
+        if _ref_end(c, x.duration_ms) - c.start_ms < 20_000:
             return False
     return _ref_times_sane(c, x)
 
@@ -2708,13 +2711,15 @@ def _random_file(rng):
             named[id(c)] = replace(c, copied_from=rng.choice(("", "introdb", "skipdb", "aniskip")))
     cands = [named.get(id(c), c) for c in cands]
     # A tenth of the files have their intros moved into the first seconds of the file, where an online one shorter than
-    # 10 s is a logo and is left out; drawn last for the same reason.
+    # 20 s is a logo and is left out; drawn last for the same reason.
     if rng.random() < 0.1:
         moved = {}
         for c in cands:
             if c.type is T.INTRO and id(c) not in moved:
                 start = rng.choice((0, 1_999, 2_000))
-                moved[id(c)] = replace(c, start_ms=start, end_ms=start + rng.choice((7_000, 9_999, 10_000, 12_000)))
+                moved[id(c)] = replace(
+                    c, start_ms=start, end_ms=start + rng.choice((7_000, 15_000, 19_999, 20_000, 22_000))
+                )
         cands = [moved.get(id(c), c) for c in cands]
     cands, x, locked = _draws_for_the_newer_rules(
         *_draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor)
@@ -2833,6 +2838,10 @@ def _draws_for_rules_2_3_6_14(cands, x, locked, start_anchor, end_anchor):
     return cands, x, locked
 
 
+# One seed of dense random files reaches every reason (the reference test asserts it); more seeds repeat the branches.
+FILES = 1000
+
+
 class TestMatchesReference:
     """decide() against the independent reference above, over dense random files.
 
@@ -2842,11 +2851,11 @@ class TestMatchesReference:
     server markers. Every result must equal the reference exactly and survive shuffling the input.
     """
 
-    @pytest.mark.parametrize("seed", [20260913, 7, 1234])
+    @pytest.mark.parametrize("seed", [20260913])
     def test_decide_matches_reference_and_ignores_input_order(self, seed):
         rng = random.Random(seed)
         seen = set()
-        for _ in range(1000):
+        for _ in range(FILES):
             cands, x, locked = _random_file(rng)
             got = decide(cands, x, locked)
             assert got == _ref_decide(cands, x, locked), (cands, x, locked)
@@ -2879,8 +2888,8 @@ class TestProperties:
     database, locks, both levels). The rest pin the season-audio and server-marker rules and rules 6-7 as properties
     rather than cells."""
 
-    SEEDS = (20260913, 7, 1234)
-    FILES = 1000
+    SEEDS = (20260913,)
+    FILES = FILES
 
     @staticmethod
     @functools.cache
@@ -3493,6 +3502,34 @@ _MATRIX_FAR = {T.INTRO: (150_000, 200_000), T.RECAP: (100_000, 140_000), T.CREDI
                T.PREVIEW: (1_000_000, 1_020_000)}  # fmt: skip
 _MATRIX_ONLY_AGREE = {S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS, S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED}
 
+# Pairs use one kind per behaviour group (see _plain_group), so no two cells hit the same branch; every kind still runs
+# alone above. The pairs inside one group (two crowd sources, an importer's copy of a database, this season's audio and
+# the previous season's) are the extra cells where a group has more than one source.
+_MATRIX_PAIR_KINDS = (
+    (S.CHAPTERS, ""),
+    (S.THEINTRODB, ""),
+    (S.SKIPDB, ""),
+    (S.SEASON_AUDIO, ""),
+    (S.CREDITS_TEXT, ""),
+    (S.SERVER_MARKERS, ""),
+    (S.SERVER_MARKERS_IMPORTED, "introdb"),
+)
+_MATRIX_SAME_GROUP_PAIRS = (
+    ((S.THEINTRODB, ""), (S.INTRODB, "")),
+    ((S.INTRODB, ""), (S.SERVER_MARKERS_IMPORTED, "introdb")),
+    ((S.SKIPDB, ""), (S.SERVER_MARKERS_IMPORTED, "skipdb")),
+    ((S.SEASON_AUDIO, ""), (S.SEASON_AUDIO_PREVIOUS, "")),
+)
+_MATRIX_AGREEING_PAIRS = [
+    *itertools.combinations_with_replacement(_MATRIX_PAIR_KINDS, 2),
+    *_MATRIX_SAME_GROUP_PAIRS,
+]
+_MATRIX_DISAGREEING_PAIRS = [
+    *itertools.product(_MATRIX_PAIR_KINDS, repeat=2),
+    *_MATRIX_SAME_GROUP_PAIRS,
+    *(pair[::-1] for pair in _MATRIX_SAME_GROUP_PAIRS),
+]
+
 
 def _kind_id(kind):
     source, copied_from = kind
@@ -3624,7 +3661,7 @@ class TestDecisionMatrix:
     @pytest.mark.parametrize("mtype", list(T), ids=lambda t: t.value)
     @pytest.mark.parametrize(
         "kinds",
-        list(itertools.combinations_with_replacement(_MATRIX_KINDS, 2)),
+        _MATRIX_AGREEING_PAIRS,
         ids=lambda ks: "+".join(_kind_id(k) for k in ks),
     )
     def test_agreeing_pair(self, kinds, mtype, level):
@@ -3637,7 +3674,7 @@ class TestDecisionMatrix:
     @pytest.mark.parametrize("mtype", list(T), ids=lambda t: t.value)
     @pytest.mark.parametrize(
         "kinds",
-        list(itertools.product(_MATRIX_KINDS, repeat=2)),
+        _MATRIX_DISAGREEING_PAIRS,
         ids=lambda ks: "near-" + _kind_id(ks[0]) + "+far-" + _kind_id(ks[1]),
     )
     def test_disagreeing_pair(self, kinds, mtype, level):
@@ -4803,3 +4840,70 @@ class TestAPartialSeasonMatchDoesntSetTheStart:
         ]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert d.markers[0].start_ms == 63_406  # SkipDB starts only 3.4 s earlier; the server's marker never counts
+
+
+class TestFitToReadableEnd:
+    READABLE = 600_000  # a file stating 22:00 whose video stops at 10:00
+
+    def test_fit_drops_start_past_readable_end(self):
+        past = credits(S.INTRODB, 1_200_000, 1_320_000)
+        at_end = credits(S.CHAPTERS, self.READABLE, None)
+        inside = credits(S.CREDITS_TEXT, 500_000, 590_000)
+
+        fitted = fit_to_readable_end([past, at_end, inside], self.READABLE)
+
+        assert fitted.candidates == [inside]
+        assert fitted.dropped == [past, at_end]
+        assert fitted.trimmed == []
+
+    @pytest.mark.parametrize("end", [None, 1_320_000])
+    def test_fit_clamps_end_past_readable_end(self, end):
+        cut = credits(S.INTRODB, 500_000, end)
+
+        fitted = fit_to_readable_end([cut], self.READABLE)
+
+        assert fitted.candidates == [replace(cut, end_ms=self.READABLE)]
+        assert fitted.trimmed == [cut]
+        assert fitted.dropped == []
+
+    def test_fit_leaves_inside_markers(self):
+        inside = [intro(S.CHAPTERS, 30_000, 90_000), credits(S.CREDITS_TEXT, 500_000, 590_000)]
+
+        fitted = fit_to_readable_end(inside, self.READABLE)
+
+        assert fitted.candidates == inside
+        assert fitted.dropped == fitted.trimmed == []
+
+    def test_fit_changes_nothing_without_a_readable_end(self):
+        cands = [credits(S.INTRODB, 1_200_000, None)]
+
+        fitted = fit_to_readable_end(cands, None)
+
+        assert fitted.candidates == cands
+        assert fitted.dropped == fitted.trimmed == []
+
+
+class TestFitMarkersToEnd:
+    """What a server's publisher writes for a file whose video its server can only play to ``END``."""
+
+    END = 1_129_000
+
+    def test_a_credits_marker_starting_past_the_end_is_dropped(self):
+        past = Marker(T.CREDITS, 3_000_000, 3_361_000, ("credits_text",))
+
+        assert fit_markers_to_end([past], self.END) == []
+
+    def test_a_credits_marker_ending_past_the_end_ends_there(self):
+        runs_over = Marker(T.CREDITS, 1_000_000, 3_361_000, ("credits_text",))
+
+        assert fit_markers_to_end([runs_over], self.END) == [replace(runs_over, end_ms=self.END)]
+
+    def test_a_marker_inside_the_end_is_untouched(self):
+        inside = Marker(T.CREDITS, 1_000_000, 1_100_000, ("credits_text",))
+
+        assert fit_markers_to_end([inside], self.END) == [inside]
+
+    def test_no_end_changes_nothing(self):
+        marker = Marker(T.CREDITS, 3_000_000, 3_361_000, ("credits_text",))
+
+        assert fit_markers_to_end([marker], None) == [marker]

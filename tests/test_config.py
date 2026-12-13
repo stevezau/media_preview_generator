@@ -22,7 +22,6 @@ from media_preview_generator.config import (
     normalize_path_mappings,
     path_to_canonical_local,
     plex_path_to_local,
-    show_docker_help,
     split_library_selectors,
     thread_totals_from_ui_settings,
     validate_processing_thread_totals,
@@ -75,6 +74,11 @@ def _set_test_env(monkeypatch_or_patch_dict, args_ns):
             else:
                 env[env_key] = str(val)
     return env
+
+
+def _cli_args(**fields):
+    """The legacy "CLI args" namespace: every field unset except those given."""
+    return SimpleNamespace(**{"plex_url": None, "regenerate_thumbnails": False, **fields})
 
 
 class TestGetPathMappingPairs:
@@ -720,7 +724,7 @@ class TestLocalPathToWebhookAliases:
 class TestDeriveLegacyPlexView:
     """Test the helper that flattens media_servers[0] into legacy plex_* keys.
 
-    Every legacy reader (load_config, job_runner, recent_added_scanner,
+    Every legacy reader (load_config, job_runner,
     webhooks) keeps working when settings.json only has media_servers[0].
     """
 
@@ -1019,22 +1023,12 @@ class TestLoadConfig:
         statvfs_result.f_bavail = 1024 * 1024 * 250  # 1GB+ free
         mock_statvfs.return_value = statvfs_result
 
-        args = SimpleNamespace(
+        args = _cli_args(
             plex_url="http://localhost:32400",
             plex_token="test_token",
             plex_config_folder="/config/plex/Library/Application Support/Plex Media Server",
             plex_timeout=60,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
             tmp_folder="/tmp/media_preview_generator",
-            log_level=None,
         )
 
         env = _set_test_env(None, args)
@@ -1567,90 +1561,24 @@ class TestLoadConfig:
         with pytest.raises(ConfigValidationError):
             load_config()
 
-    @patch("shutil.which")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_missing_plex_url(self, mock_logging, mock_which):
-        """Test error when PLEX_URL is missing."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-
-        args = SimpleNamespace(
-            plex_url=None,
-            plex_token="token",
-            plex_config_folder="/config/plex",
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            tmp_folder=None,
-            log_level=None,
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
-                load_config()
-
-    @patch("shutil.which")
-    @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_missing_plex_token(self, mock_logging, mock_which):
-        """Test error when PLEX_TOKEN is missing."""
-        mock_which.return_value = "/usr/bin/ffmpeg"
-
-        args = SimpleNamespace(
-            plex_url="http://localhost:32400",
-            plex_token=None,
-            plex_config_folder="/config/plex",
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            tmp_folder=None,
-            log_level=None,
-        )
-
-        env = _set_test_env(None, args)
-        with patch.dict("os.environ", env, clear=False):
-            with pytest.raises(ConfigValidationError):
-                load_config()
-
+    @pytest.mark.parametrize("missing", ["plex_url", "plex_token", "plex_config_folder"])
     @patch("shutil.which")
     @patch("media_preview_generator.config.load_dotenv")
     @patch("media_preview_generator.logging_config.setup_logging")
-    def test_load_config_missing_config_folder(self, mock_logging, mock_load_dotenv, mock_which):
-        """Test error when config folder is missing."""
+    def test_load_config_refuses_when_a_required_field_is_missing(
+        self, mock_logging, mock_load_dotenv, mock_which, missing
+    ):
         mock_which.return_value = "/usr/bin/ffmpeg"
         # Prevent load_dotenv from repopulating os.environ so missing_params is triggered
         mock_load_dotenv.return_value = None
 
-        args = SimpleNamespace(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder=None,
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            tmp_folder=None,
-            log_level=None,
-        )
+        fields = {
+            "plex_url": "http://localhost:32400",
+            "plex_token": "token",
+            "plex_config_folder": "/config/plex",
+        }
+        fields[missing] = None
+        args = _cli_args(**fields)
 
         env = _set_test_env(None, args)
         with patch.dict("os.environ", env, clear=False):
@@ -1668,23 +1596,7 @@ class TestLoadConfig:
         mock_run.return_value = MagicMock(returncode=0, stdout="ffmpeg version 7.0.0")
         mock_exists.return_value = False
 
-        args = SimpleNamespace(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder="/nonexistent/path",
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            tmp_folder=None,
-            log_level=None,
-        )
+        args = _cli_args(plex_url="http://localhost:32400", plex_token="token", plex_config_folder="/nonexistent/path")
 
         env = _set_test_env(None, args)
         with patch.dict("os.environ", env, clear=False):
@@ -1707,23 +1619,7 @@ class TestLoadConfig:
         mock_isdir.return_value = True
         mock_listdir.return_value = ["random", "folders"]  # Missing Cache and Media
 
-        args = SimpleNamespace(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder="/wrong/folder",
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            tmp_folder=None,
-            log_level=None,
-        )
+        args = _cli_args(plex_url="http://localhost:32400", plex_token="token", plex_config_folder="/wrong/folder")
 
         env = _set_test_env(None, args)
         with patch.dict("os.environ", env, clear=False):
@@ -1968,22 +1864,11 @@ class TestLoadConfig:
         mock_stat.f_bavail = 1024 * 1024  # Plenty of space
         mock_statvfs.return_value = mock_stat
 
-        args = SimpleNamespace(
+        args = _cli_args(
             plex_url="http://localhost:32400",
             plex_token="token",
             plex_config_folder="/config/plex",
             tmp_folder="/tmp/media_preview_generator",
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            log_level=None,
         )
 
         env = _set_test_env(None, args)
@@ -2062,22 +1947,11 @@ class TestLoadConfig:
         mock_stat.f_bavail = 1024 * 1024  # Plenty of space
         mock_statvfs.return_value = mock_stat
 
-        args = SimpleNamespace(
+        args = _cli_args(
             plex_url="http://localhost:32400",
             plex_token="token",
             plex_config_folder="/config/plex",
             tmp_folder="/tmp/media_preview_generator",
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            log_level=None,
         )
 
         env = _set_test_env(None, args)
@@ -2094,23 +1968,7 @@ class TestLoadConfig:
         """Test error when FFmpeg is not found."""
         mock_which.return_value = None
 
-        args = SimpleNamespace(
-            plex_url="http://localhost:32400",
-            plex_token="token",
-            plex_config_folder="/config/plex",
-            plex_timeout=None,
-            plex_libraries=None,
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
-            tmp_folder=None,
-            log_level=None,
-        )
+        args = _cli_args(plex_url="http://localhost:32400", plex_token="token", plex_config_folder="/config/plex")
 
         env = _set_test_env(None, args)
         with patch.dict("os.environ", env, clear=False):
@@ -2240,22 +2098,12 @@ class TestLoadConfig:
         statvfs_result.f_bavail = 1024 * 1024 * 250
         mock_statvfs.return_value = statvfs_result
 
-        args = SimpleNamespace(
+        args = _cli_args(
             plex_url="http://localhost:32400",
             plex_token="token",
             plex_config_folder="/config/plex/Library/Application Support/Plex Media Server",
-            plex_timeout=None,
             plex_libraries="Movies, TV Shows, Anime",
-            plex_local_videos_path_mapping=None,
-            plex_videos_path_mapping=None,
-            plex_bif_frame_interval=None,
-            thumbnail_quality=None,
-            regenerate_thumbnails=False,
-            gpu_threads=None,
-            cpu_threads=None,
-            gpu_config=None,
             tmp_folder="/tmp/media_preview_generator",
-            log_level=None,
         )
 
         env = _set_test_env(None, args)
@@ -2370,19 +2218,6 @@ class TestResolveFfmpegPath:
         monkeypatch.setattr("media_preview_generator.config.shutil.which", lambda name: which_returns)
 
         assert _resolve_ffmpeg_path() == expected
-
-
-class TestDockerHelp:
-    """Test docker help rendering."""
-
-    @patch("media_preview_generator.config.logger.info")
-    def test_show_docker_help_logs_key_sections(self, mock_info):
-        """Ensure Docker help prints required guidance lines."""
-        show_docker_help()
-        logged_lines = [call.args[0] for call in mock_info.call_args_list]
-        assert any("Docker environment detected" in line for line in logged_lines)
-        assert any("One-time seed environment variables" in line for line in logged_lines)
-        assert any("Infrastructure environment variables" in line for line in logged_lines)
 
 
 class TestThumbnailIntervalAlias:

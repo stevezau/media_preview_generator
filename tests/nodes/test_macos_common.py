@@ -10,6 +10,7 @@ import plistlib
 import re
 import shutil
 import socket
+import subprocess
 import sys
 
 import pytest
@@ -158,3 +159,75 @@ def test_port_busy_sees_a_listener():
         port = listener.getsockname()[1]
         assert _run(f"source ./_common.sh\nport_busy {port}").returncode == 0
     assert _run(f"source ./_common.sh\nport_busy {port}").returncode == 1
+
+
+# socketfilterfw stands in as a function named by its path (bash 3.2 allows that). Writing the program to the
+# "listed" file makes --listapps show it the way macOS does: "N : <path> " then an indented state line.
+_FIREWALL_STUBS = """source ./_common.sh
+sudo() {{ "$@"; }}
+/usr/libexec/ApplicationFirewall/socketfilterfw() {{
+    case "$1" in
+        --add) {say}echo "add says hello"; {add} ;;
+        --unblockapp) {say}echo "unblock says hello"; {unblock} ;;
+        --listapps)
+            echo "ALF: total number of apps = 2 "
+            echo
+            echo "1 : /usr/bin/other "
+            printf ' \t (Allow incoming connections) \n'
+            [[ ! -e "{listed}" ]] || {{ echo "2 : $(cat "{listed}") "; printf ' \t (Allow incoming connections) \n'; }} ;;
+    esac
+}}
+"""
+
+_PROGRAM = "/Users/me/Library/Application Support/Media Preview Generator/env/bin/python3.12"
+_LIST_IT = 'echo "$2" > "{listed}"'
+
+
+def _allow(tmp_path, add: str, unblock: str = "true", *, says: bool = True) -> subprocess.CompletedProcess[str]:
+    listed = (tmp_path / "listed").as_posix()
+    say = "" if says else ": "  # ":" turns the stub's echo into a no-op
+    stubs = _FIREWALL_STUBS.format(add=add.format(listed=listed), unblock=unblock, listed=listed, say=say)
+    script = f'set -euo pipefail\n{stubs}if allow_through_firewall "{_PROGRAM}"; then echo added; else echo missing; fi'
+    return _run(script)
+
+
+def test_allow_through_firewall_is_quiet_when_the_entry_appears(tmp_path):
+    result = _allow(tmp_path, _LIST_IT)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Allowing the node through the macOS firewall (asks for your password once).\nadded\n"
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize(
+    ("add", "unblock", "reason", "said"),
+    [
+        ("true", "true", "it isn't in the firewall's list afterwards", ["add says hello", "unblock says hello"]),
+        ("false", "true", "socketfilterfw failed", ["add says hello"]),
+        (_LIST_IT + "; false", "true", "socketfilterfw failed", ["add says hello"]),
+        (_LIST_IT, "false", "socketfilterfw failed", ["add says hello", "unblock says hello"]),
+    ],
+    ids=["add-exits-0-unlisted", "add-fails", "add-fails-but-listed", "unblock-fails"],
+)
+def test_allow_through_firewall_warns_and_fails_when_the_entry_is_not_set(tmp_path, add, unblock, reason, said):
+    result = _allow(tmp_path, add, unblock)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith("\nmissing\n")
+    assert result.stderr.splitlines() == [
+        f"Warning: couldn't add {_PROGRAM} to the macOS firewall: {reason}.",
+        "Add it by hand in System Settings \u2192 Network \u2192 Firewall \u2192 Options: click + and choose that file.",
+        "Other machines may not reach the node until then.",
+        "socketfilterfw said:",
+        *said,
+    ]
+
+
+def test_allow_through_firewall_warns_when_a_silent_add_leaves_no_entry(tmp_path):
+    # What a real Mac did: both commands exit 0, print nothing, and --listapps doesn't show the program.
+    result = _allow(tmp_path, "true", says=False)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.endswith("\nmissing\n")
+    assert result.stderr.splitlines() == [
+        f"Warning: couldn't add {_PROGRAM} to the macOS firewall: it isn't in the firewall's list afterwards.",
+        "Add it by hand in System Settings → Network → Firewall → Options: click + and choose that file.",
+        "Other machines may not reach the node until then.",
+    ]

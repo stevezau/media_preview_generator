@@ -40,18 +40,29 @@ jobs:
       - name: Pick the newest app release and its commit
         run: |
           set -euo pipefail
-          version="$(git ls-remote --tags --refs "$REPO_URL" | python3 -c '
+          # The installer refuses an app older than 5.5.1 (min_version), and it installs a release's code, not this pull
+          # request's. Until a release 5.5.1 or later exists there is nothing it can install, so the install is skipped,
+          # and only on the answer "older". Any error stops the step. Delete the check once a later release is out.
+          answer="$(git ls-remote --tags --refs "$REPO_URL" | python3 -c '
           import re, sys
           tags = [line.rsplit("/", 1)[1] for line in sys.stdin.read().splitlines()]
           versions = [t for t in tags if re.fullmatch(r"\d+\.\d+\.\d+", t)]
-          print(max(versions, key=lambda v: tuple(map(int, v.split(".")))))')"
+          newest = max(versions, key=lambda v: tuple(map(int, v.split("."))))
+          print(newest, "older" if tuple(map(int, newest.split("."))) < (5, 5, 1) else "ok")')"
+          read -r version status <<<"$answer"
+          [[ -n "$version" && ( "$status" == older || "$status" == ok ) ]] || { echo "::error::Couldn't read the newest release from '$answer'"; exit 1; }
           # An annotated tag lists its commit as the peeled ref (^{}); a lightweight one names the commit itself.
           commit="$(git ls-remote "$REPO_URL" "refs/tags/$version^{}" | cut -f1)"
           [[ -n "$commit" ]] || commit="$(git ls-remote "$REPO_URL" "refs/tags/$version" | cut -f1)"
           echo "Version $version, commit $commit"
+          if [[ "$status" == older ]]; then
+            echo "::notice::The newest release is $version, older than the installer's minimum 5.5.1, so the install is skipped."
+            echo "SKIP_INSTALL=1" >> "$GITHUB_ENV"
+          fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "COMMIT=$commit" >> "$GITHUB_ENV"
       - name: Install, call, uninstall
+        if: env.SKIP_INSTALL != '1'
         env:
           # The installer looks the tag's commit up on GitHub's API; the token keeps a shared runner off its rate limit.
           GITHUB_TOKEN: ${{ github.token }}
@@ -84,15 +95,23 @@ jobs:
           done
           echo "ok   the text models are where the agent points"
           env_dir="$(dirname "$(dirname "$(plutil -extract ProgramArguments.2 raw "$agent")")")"
-          ffmpeg="$env_dir/bin/ffmpeg"
-          "$ffmpeg" -hide_banner -hwaccels | grep -x videotoolbox >/dev/null || { echo "::error::FFmpeg has no VideoToolbox"; exit 1; }
-          "$ffmpeg" -hide_banner -filters | grep " libplacebo " >/dev/null || { echo "::error::FFmpeg has no libplacebo"; exit 1; }
-          echo "ok   FFmpeg has VideoToolbox and libplacebo"
+          # jellyfin-ffmpeg's folder is first in the agent's PATH; the environment has no FFmpeg of its own.
+          ffmpeg_dir="$(plutil -extract EnvironmentVariables.PATH raw "$agent" | cut -d: -f1)"
+          [[ "$ffmpeg_dir" == "$install_dir/ffmpeg/"* ]] || { echo "::error::PATH starts with $ffmpeg_dir"; exit 1; }
+          [[ ! -e "$env_dir/bin/ffmpeg" ]] || { echo "::error::the environment still has an FFmpeg"; exit 1; }
+          "$ffmpeg_dir/ffprobe" -hide_banner -version >/dev/null || { echo "::error::ffprobe doesn't run"; exit 1; }
+          "$ffmpeg_dir/ffmpeg" -hide_banner -hwaccels | grep -x videotoolbox >/dev/null || { echo "::error::FFmpeg has no VideoToolbox"; exit 1; }
+          filters="$("$ffmpeg_dir/ffmpeg" -hide_banner -filters | awk '{print $2}')"
+          for filter in zscale tonemap_videotoolbox scale_vt; do
+            grep -x "$filter" <<<"$filters" >/dev/null || { echo "::error::FFmpeg has no $filter"; exit 1; }
+          done
+          echo "ok   jellyfin-ffmpeg is first in PATH, with VideoToolbox, zscale, tonemap_videotoolbox and scale_vt"
           "$firewall" --listapps | grep -F "$env_dir/" >/dev/null || { echo "::error::--allow-firewall added no entry"; exit 1; }
           echo "ok   --allow-firewall added the node's python"
 
-          # Again, as an update with the same tools: the key stays and the environment is kept as it is.
+          # Again, as an update with the same tools: the key stays and the environment and FFmpeg are kept as they are.
           python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
+          ffmpeg_before="$(stat -f '%i %m' "$ffmpeg_dir/ffmpeg")"
           lock_sha_before="$(cat "$install_dir/env/.mpg-lock-sha256")"
           nodes/macos/install-worker.sh --version "$VERSION" --port "$PORT" > reinstall.out \
             || { grep -v "Key:" reinstall.out; exit 1; }
@@ -105,8 +124,11 @@ jobs:
           [[ "$(stat -f '%i %m' "$install_dir/env/bin/python3.12")" == "$python_before" ]] \
             || { echo "::error::the update replaced the environment's python"; exit 1; }
           [[ "$(cat "$install_dir/env/.mpg-lock-sha256")" == "$lock_sha_before" ]] || { echo "::error::the lock hash changed"; exit 1; }
-          grep -F "Keeping Python and FFmpeg" reinstall.out >/dev/null \
+          grep -F "Keeping Python" reinstall.out >/dev/null \
             || { echo "::error::the update didn't say it kept the environment"; exit 1; }
+          grep -F "Keeping FFmpeg" reinstall.out >/dev/null || { echo "::error::the update didn't say it kept FFmpeg"; exit 1; }
+          [[ "$(stat -f '%i %m' "$ffmpeg_dir/ffmpeg")" == "$ffmpeg_before" ]] \
+            || { echo "::error::the update replaced FFmpeg"; exit 1; }
           clones=("$install_dir"/env/lib/python3.*/site-packages.previous)
           [[ ! -e "${clones[0]}" ]] || { echo "::error::the update left ${clones[*]}"; exit 1; }
           leftovers=("$install_dir"/env?*)
@@ -114,7 +136,7 @@ jobs:
           [[ ! -e "$install_dir/update-in-progress" ]] || { echo "::error::the update left its marker"; exit 1; }
           "$firewall" --listapps | grep -F "$new_env/" >/dev/null || { echo "::error::the update lost the firewall entry"; exit 1; }
           curl -fsS "http://127.0.0.1:$PORT/v1/info" -H "Authorization: Bearer $key" -H "X-MPG-Node-Protocol: 1" | jq -e .ok >/dev/null
-          echo "ok   the update kept env and its python, kept its firewall entry and answers"
+          echo "ok   the update kept env, its python and FFmpeg, kept its firewall entry and answers"
 
           # A failure after the node is stopped (the test-only switch): the old node comes back and no rollback copy stays.
           python_before="$(stat -f '%i %m' "$install_dir/env/bin/python3.12")"
@@ -136,6 +158,7 @@ jobs:
           for copy in "${rollback[@]}"; do
             [[ ! -e "$copy" ]] || { echo "::error::the failed update left $copy"; exit 1; }
           done
+          "$ffmpeg_dir/ffmpeg" -hide_banner -version >/dev/null || { echo "::error::the failed update broke FFmpeg"; exit 1; }
           echo "ok   a failed update put the old node back and left no rollback copies"
 
           nodes/macos/uninstall-worker.sh
@@ -152,7 +175,7 @@ jobs:
           fi
           echo "ok   uninstall-worker.sh removed the agent, the folder and the firewall entry"
       - name: The node's logs
-        if: failure()
+        if: failure() && env.SKIP_INSTALL != '1'
         run: |
           tail -80 "$HOME/Library/Application Support/MediaPreviewGenerator/WorkerNode/logs/"*.log 2>/dev/null || true
       - name: Uninstall the node

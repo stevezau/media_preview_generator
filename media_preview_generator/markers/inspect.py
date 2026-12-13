@@ -19,6 +19,7 @@ from loguru import logger
 
 from ..servers.base import ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
+from . import share
 from .audio.season import season_group, season_size, season_videos
 from .decide import DecisionStatus, shortened_by
 from .external_ids import ids_from_path, is_season_folder
@@ -29,7 +30,7 @@ from .publishers.base import Capability, versions_agree
 from .publishers.emby import CREDENTIALS_REJECTED, credits_note, native_credits_supported
 from .publishers.factory import publisher_for
 from .publishers.plex_db import SAME_HOST_PATH_ADVICE
-from .settings import ServerMarkersSettings, is_sports_library, load_server
+from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
 from .store import DecisionRow, FileRecord, MarkerStore, PublishStateRow
 from .versions import AnswerVersion, answer_versions
@@ -1112,7 +1113,8 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         store: The markers store.
 
     Returns:
-        ``known``, ``canonical_path``, ``duration_ms``, ``is_movie``, ``use_ours`` (the file is set to send this app's
+        ``known``, ``canonical_path``, ``duration_ms``, ``is_movie``, ``sharing`` (per type, what sharing with TheIntroDB did or will do: ``{status, at, detail}``; None when sharing is
+        off), ``use_ours`` (the file is set to send this app's
         markers to servers that keep their own: a type left to the servers reads as decided and plans replace, not
         keep), ``decisions`` by type (a type of
         ``_left_to_servers`` reads with the kept status, not as decided; ``marker.locked_at`` when
@@ -1151,6 +1153,7 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
         "use_ours": bool(rec and store.is_use_ours(rec.id)),
         "decisions": {},
         "evidence": [],
+        "sharing": None,
         "servers": [],
     }
     for mtype in MarkerType:
@@ -1174,6 +1177,7 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
             }
             for r in store.evidence_rows(rec.id)
         ]
+        payload["sharing"] = _sharing(store, rec, stored_markers)
     for cfg, server, matches in owners:
         try:
             row = _server_row(
@@ -1190,6 +1194,15 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
             row = _degraded_row(cfg, exc)
         payload["servers"].append(row)
     return payload
+
+
+def _sharing(store: MarkerStore, rec: FileRecord, markers: dict[MarkerType, tuple[Marker, ...]]) -> dict | None:
+    """What sharing with TheIntroDB did or will do per type; None when it is off (or can't be read)."""
+    try:
+        return share.inspector_sharing(store, rec, markers, store.get_evidence(rec.id), get_global_settings())
+    except Exception as exc:
+        logger.debug("Sharing status for {} failed: {}", rec.canonical_path, type(exc).__name__)
+        return None
 
 
 _SEASON_TYPES = (MarkerType.INTRO, MarkerType.CREDITS)

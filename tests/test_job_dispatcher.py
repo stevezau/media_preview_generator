@@ -1582,3 +1582,106 @@ def test_concurrent_first_submits_start_one_dispatch_loop():
             c.join()
 
     assert len(started) == 1
+
+
+class TestDispatchLoopWakesOnEvents:
+    """While a worker is busy the loop sleeps for ``BUSY_WAIT_S``; every event that needs a pass must wake it sooner."""
+
+    @pytest.fixture
+    def idle_loop(self):
+        """A dispatcher whose one busy worker holds a file, with the loop asleep and a 30 s busy wait."""
+        gate = threading.Event()
+
+        def process(**kwargs):
+            if kwargs.get("check_only"):
+                from media_preview_generator.processing.multi_server import MultiServerResult, MultiServerStatus
+
+                return MultiServerResult(
+                    canonical_path=kwargs["canonical_path"], status=MultiServerStatus.NEEDS_GENERATION
+                )
+            if "busy" in kwargs["canonical_path"]:
+                gate.wait(30)
+            return _ms("generated", canonical_path=kwargs["canonical_path"])
+
+        with (
+            patch("media_preview_generator.jobs.dispatcher.BUSY_WAIT_S", 30.0),
+            patch("media_preview_generator.processing.multi_server.process_canonical_path", side_effect=process),
+        ):
+            pool = WorkerPool(cpu_workers=2, gpu_workers=0, selected_gpus=[])
+            dispatcher = JobDispatcher(pool)
+            passes: list[float] = []
+            handle_cancellations = dispatcher._handle_cancellations
+
+            def count_pass():
+                passes.append(time.monotonic())
+                handle_cancellations()
+
+            dispatcher._handle_cancellations = count_pass
+            tracker = dispatcher.submit_items(
+                job_id="busy-job",
+                items=_pi_list_or_passthrough([("busy", "Busy", "movie")]),
+                config=_make_config(cpu_threads=2),
+                registry=MagicMock(),
+            )
+            deadline = time.monotonic() + 10
+            while not pool.has_busy_workers() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert pool.has_busy_workers()
+            # Settled: no pass for 0.3 s means the loop is asleep in the 30 s wait.
+            settle_deadline = time.monotonic() + 10
+            while time.monotonic() < settle_deadline and (not passes or time.monotonic() - passes[-1] < 0.3):
+                time.sleep(0.05)
+            assert passes and time.monotonic() - passes[-1] >= 0.3, "the loop never went to sleep"
+            yield dispatcher, tracker, passes
+            gate.set()
+            dispatcher.shutdown()
+
+    @staticmethod
+    def _loop_ran_since(passes: list[float], count: int) -> bool:
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if len(passes) > count:
+                return True
+            time.sleep(0.01)
+        return False
+
+    def test_new_job_wakes_the_loop_when_submitted(self, idle_loop):
+        dispatcher, _, passes = idle_loop
+        before = len(passes)
+
+        second = dispatcher.submit_items(
+            job_id="second-job",
+            items=_pi_list_or_passthrough([("quick", "Quick", "movie")]),
+            config=_make_config(cpu_threads=2),
+            registry=MagicMock(),
+        )
+
+        assert self._loop_ran_since(passes, before)
+        assert second.wait(timeout=5), "a file submitted beside a busy worker must start without waiting out the sleep"
+
+    def test_cancel_wakes_the_loop_when_called(self, idle_loop):
+        dispatcher, tracker, passes = idle_loop
+        before = len(passes)
+
+        dispatcher.cancel_job("busy-job")
+
+        assert self._loop_ran_since(passes, before)
+        assert tracker.is_cancelled()
+
+    def test_park_wakes_the_loop_when_requested(self, idle_loop):
+        dispatcher, _, passes = idle_loop
+        before = len(passes)
+
+        assert dispatcher.request_park("busy-job")
+
+        assert self._loop_ran_since(passes, before)
+
+    def test_shutdown_wakes_the_loop_when_called(self, idle_loop):
+        dispatcher, _, _ = idle_loop
+        loop_thread = dispatcher._dispatch_thread
+
+        stopper = threading.Thread(target=dispatcher.shutdown, daemon=True)
+        stopper.start()
+        loop_thread.join(timeout=2)
+
+        assert not loop_thread.is_alive(), "shutdown must not wait out the busy sleep"

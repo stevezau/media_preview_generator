@@ -20,7 +20,7 @@ import time
 from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from loguru import logger
@@ -36,10 +36,11 @@ from ..servers.base import ServerConfig, ServerType, different_title
 from ..servers.ownership import OwnershipMatch
 from ..servers.registry import server_config_from_dict
 from ..web.settings_manager import get_settings_manager
+from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
 from .audio.season import SeasonReadAhead, frame_rate_of, season_audio_spec, season_intro_chapter_limit
 from .carry_over import ReadNow, carry_over, is_carried_over, previous_decisions
-from .credits.detector import CPU_RECHECK_PHASE, CUT_SHORT, credits_text_spec
+from .credits.detector import CPU_RECHECK_PHASE, CUT_SHORT, credits_text_spec, readable_end_from_reason
 from .credits.frames import gpu_failure_lines, tail_length_s
 from .credits.textdet_helper import TextDetState, text_detection_state
 from .decide import (
@@ -50,16 +51,18 @@ from .decide import (
     DecisionContext,
     DecisionStatus,
     FileLimits,
+    FittedCandidates,
     TypeDecision,
     credits_limits_ms,
     decide,
     episode_parts,
     file_clock_may_matter,
+    fit_to_readable_end,
     keep_published,
     kept_before_rule_change,
     unusable_server_marker,
 )
-from .external_ids import ids_from_path, ids_from_server_dict, is_extra, is_season_folder, merge_ids
+from .external_ids import ServerIdentity, ids_from_path, is_extra, is_season_folder, merge_ids, server_identity
 from .job_log import (
     ALREADY_DECIDED,
     EPISODE_ONLY_SOURCES,
@@ -132,7 +135,7 @@ from .outcomes import (
     with_sentence,
 )
 from .ownership import marker_matches, owning_servers
-from .probe import ProbeError, ffprobe_path_for, probe_media
+from .probe import IMPLAUSIBLE_LENGTH_MS, ProbeError, ffprobe_path_for, probe_media
 from .publishers.base import (
     LEGACY_NEXT_RUN,
     NEXT_RUN,
@@ -150,12 +153,14 @@ from .publishers.base import (
 )
 from .publishers.factory import publisher_for, supported_types_for
 from .publishers.plex_db import (
+    PART_LENGTH_AGENT_VERSION,
     STALE_READ_WAIT_S,
     WAIT_CANCELLED,
     WAIT_SLICE_S,
     WORKER_BUSY_TIMEOUT_S,
     ItemRecord,
 )
+from .publishers.plex_remote import agent_older_than
 from .season_cache import SeasonCache
 from .settings import GlobalMarkersSettings, ServerMarkersSettings, SourceSetting, get_global_settings, load_server
 from .source_counts import DecidedByTally, decided_groups
@@ -163,7 +168,7 @@ from .sources import introdb, skipdb, theintrodb
 from .sources.chapters import CHAPTER_RULES_VERSION, chapter_candidates
 from .sources.introdb import IntroDbClient
 from .sources.online import LookupResult, is_budget_exhausted
-from .sources.ratelimit import PRIORITY_LOW, RESET_TIME_LABEL, capped_waits
+from .sources.ratelimit import PRIORITY_LOW, after_reset, capped_waits, get_limiter
 from .sources.server_markers import (
     PLEX_CHECKED_SINCE,
     READER_VERSION,
@@ -172,8 +177,16 @@ from .sources.server_markers import (
     read_server_markers,
 )
 from .sources.skipdb import SkipDbClient
-from .sources.theintrodb import TheIntroDbClient, is_key_refusal
-from .store import EvidenceRow, FileRecord, ItemPublishStateRow, MarkerStore, PreviousDecision, get_marker_store
+from .sources.theintrodb import TheIntroDbClient, episode_address, is_key_refusal
+from .store import (
+    DURATION_REMEASURE_VERSION,
+    EvidenceRow,
+    FileRecord,
+    ItemPublishStateRow,
+    MarkerStore,
+    PreviousDecision,
+    get_marker_store,
+)
 from .titles import NO_TITLE, TITLE_CACHE, title_of
 from .titles import look_up as look_up_title
 
@@ -197,6 +210,9 @@ EMPTY_SERVER_MARKERS_RETRY = timedelta(days=1)
 RECHECK_AFTER = tuple(timedelta(days=days) for days in (1, 2, 4, 8, 16))
 # A file replaced while it is analysed is detected again from scratch; one that keeps changing is being written.
 MAX_ATTEMPTS = 3
+# When the first re-measure rule (which took a video's end for a truncated film's length on every probe) reached users
+# (dev merge e25c742d). A file probed from then on and never stamped may hold such a length (``duration_remeasured``).
+OLD_RULE_SHIPPED_AT = datetime(2026, 12, 12, 23, 24, 38, tzinfo=UTC)
 # How long a job reuses what it read of a season (its folders' listing, its files' stored facts) for the season's next
 # episodes: a file added or replaced on disk meanwhile is seen at most this late.
 SEASON_CACHE_TTL_S = 60.0
@@ -496,9 +512,14 @@ class PipelineContext:
     # Sources whose running out this job already logged.
     _budget_warned: set[Source] = field(default_factory=set, repr=False)
     _budget_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Servers whose Plex database node was found older than ``PART_LENGTH_AGENT_VERSION``, said once this job.
+    _old_node_warned: set[str] = field(default_factory=set, repr=False)
     # Per file being run: the thread running it and what that run computes once (``run_memo``).
     _run_memos: dict[str, tuple[int, dict[str, Any]]] = field(default_factory=dict, repr=False)
     _run_memos_guard: threading.Lock = field(default_factory=threading.Lock, repr=False)
+    # Per file of this job, dropped with its outcome: the cut-short warnings already logged for it (``_log_fitted``).
+    # Not in ``run_memo``, which is emptied after a detector ran and is empty on another thread's stage.
+    _fitted_logged: dict[str, set[str]] = field(default_factory=dict, repr=False)
     # Per file handed on before it finished, like ``_pending_skips``: what its earlier stages did with each source, so
     # the stage that finishes it logs a source the checking thread asked as asked by this job.
     _run_notes: dict[str, RunNotes] = field(default_factory=dict, repr=False)
@@ -753,6 +774,14 @@ def _run_by_another_job(item: ProcessableItem, ctx: PipelineContext, *, retried:
     return ItemOutcome(FileOutcome.WAITING.value, message, rows)
 
 
+def _probed_while_old_rule_ran(store: MarkerStore, file_id: int) -> bool:
+    """Whether the file's last probe (when its chapters were stored) was at or after ``OLD_RULE_SHIPPED_AT``."""
+    probed = store.evidence_fetched_at(file_id, Source.CHAPTERS)
+    if probed is None:
+        return False
+    return (probed if probed.tzinfo else probed.replace(tzinfo=UTC)) >= OLD_RULE_SHIPPED_AT
+
+
 def _forget_run(ctx: PipelineContext, path: str) -> None:
     """Drop what the job kept about a file's run between its stages, once the file has its outcome."""
     ctx._refreshed.pop(path, None)
@@ -760,6 +789,7 @@ def _forget_run(ctx: PipelineContext, path: str) -> None:
     ctx._run_notes.pop(path, None)
     ctx._answers_before.pop(path, None)
     ctx._replaced_at_start.pop(path, None)
+    ctx._fitted_logged.pop(path, None)
 
 
 # Versions of one Plex item run on different threads under different path locks. Each publish reads what is ours on
@@ -788,6 +818,7 @@ class _ItemServers:
         self._server_ids: MediaIds | None = None
         self._title: tuple[str | None, object] = NO_TITLE
         self._original_title: str | None = None
+        self._identity: ServerIdentity | None = None
         self._markers: dict[str, list[Candidate] | None] = {}
         self._parts: dict[str, dict[str, list[int | None] | None]] = {}
         self._stale: dict[str, frozenset[MarkerType] | None] = {}
@@ -826,11 +857,16 @@ class _ItemServers:
                     logger.debug("External ids from {} failed for {}: {}", owner.config.name, self._path, exc)
                     continue
                 if isinstance(raw, dict):
-                    self._server_ids = ids_from_server_dict(raw)
+                    self._identity = server_identity(raw)
+                    self._server_ids = self._identity.ids
                     self._title = title_of(raw)
                     self._original_title = different_title(raw.get("original_title"), self._title[0] or "")
                     break
         return self._server_ids
+
+    def answered_identity(self) -> ServerIdentity | None:
+        """The ids, episode id and order in the external ids answer this run already has; None without one."""
+        return self._identity
 
     def answered_original_title(self) -> str | None:
         """The film's original-language title in the external ids answer this run already has; None without one."""
@@ -924,18 +960,22 @@ class _PartsKept:
         return self._kept[item_id]
 
 
-def build_clients(settings: GlobalMarkersSettings) -> dict[str, Any]:
+def build_clients(settings: GlobalMarkersSettings, store: MarkerStore | None = None) -> dict[str, Any]:
     """Online clients for the enabled online sources.
 
     Args:
         settings: Global detection settings.
+        store: The marker store. With it TheIntroDB's answers leave out rows that are only this app's own sent spans.
 
     Returns:
         Client per enabled online source id.
     """
     clients: dict[str, Any] = {}
     if settings.source_enabled("theintrodb"):
-        clients["theintrodb"] = TheIntroDbClient(cast(SourceSetting, settings.source("theintrodb")).api_key)
+        clients["theintrodb"] = TheIntroDbClient(
+            cast(SourceSetting, settings.source("theintrodb")).api_key,
+            own_sent=store.sent_share_spans if store is not None else None,
+        )
     if settings.source_enabled("introdb"):
         clients["introdb"] = IntroDbClient()
     if settings.source_enabled("skipdb"):
@@ -1052,18 +1092,19 @@ def build_context(
         A context for one job.
     """
     settings = get_global_settings()
+    store = get_marker_store()
     ffmpeg_path = getattr(config, "ffmpeg_path", None)
     chromaprint, credits_text = run_detector_checks(ffmpeg_path, settings)
     return PipelineContext(
         registry=registry,
         config=config,
         settings=settings,
-        store=get_marker_store(),
+        store=store,
         priority=priority if callable(priority) else (lambda: priority),
         ffprobe=ffprobe_path_for(ffmpeg_path),
         force=force,
         redo_older=redo_older,
-        clients=build_clients(settings),
+        clients=build_clients(settings, store),
         local_detectors=default_local_detectors(settings, config, chromaprint, credits_text),
         recheck_empty_server_markers=recheck_empty_server_markers,
         chromaprint=chromaprint,
@@ -1262,7 +1303,49 @@ def _decision_order(settings: GlobalMarkersSettings) -> tuple[str, ...]:
 
 def _file_limits(rec: FileRecord) -> FileLimits:
     """The limits a server's own marker must fit for this file (``decide.unusable_server_marker``)."""
-    return FileLimits(rec.duration_ms or 0)
+    return FileLimits(rec.duration_ms or 0, rec.size)
+
+
+def _readable_end_ms(rec: FileRecord, ctx: PipelineContext) -> int | None:
+    """Where the file's video can be read to when an earlier read found it cut short (an interrupted download keeps the
+    length its header states), so a credits or preview marker timed on the whole file isn't published past its end.
+    From the reason the credit text detector kept for the file as it is; nothing is read from the file. Emby and
+    Jellyfin markers rely on that stored record alone: they have no publisher clamp (Plex's publisher also clamps to the
+    length Plex measured).
+
+    Returns:
+        The end in ms; None when no such reason is kept for the file's length now.
+    """
+    failure = ctx.store.get_detector_failure(rec.id, Source.CREDITS_TEXT)
+    return readable_end_from_reason(failure, rec.duration_ms or 0)
+
+
+def _log_fitted(rec: FileRecord, fitted: FittedCandidates, end_ms: int, ctx: PipelineContext) -> None:
+    """Say, once a file a job, what a cut-short file's end did to its candidates: a warning for a credits marker skipped and
+    another for one shortened (both when one of each happened), and a debug line, every time, for a preview marker."""
+    credits_dropped = [c for c in fitted.dropped if c.type is MarkerType.CREDITS]
+    credits_trimmed = [c for c in fitted.trimmed if c.type is MarkerType.CREDITS]
+    texts = []
+    if credits_dropped:
+        start = min(c.start_ms for c in credits_dropped)
+        texts.append(
+            f"Credits marker skipped: it starts at {clock(start)} but the file can only be read to {clock(end_ms)}."
+        )
+    if credits_trimmed:
+        texts.append(f"Credits marker shortened to {clock(end_ms)}: the file can only be read that far.")
+    logged = ctx._fitted_logged.setdefault(rec.canonical_path, set())
+    for text in texts:
+        if text not in logged:
+            logged.add(text)
+            write_line(titled(display_name(rec.canonical_path), text), "WARNING")
+    previews = [c for c in (*fitted.dropped, *fitted.trimmed) if c.type is MarkerType.PREVIEW]
+    if previews:
+        logger.debug(
+            "{}: {} preview marker(s) past the end of the file (it can be read to {}) dropped or shortened",
+            display_name(rec.canonical_path),
+            len(previews),
+            clock(end_ms),
+        )
 
 
 def _decide(
@@ -1287,6 +1370,7 @@ def _decide(
     # let detection decide a type again the user unlocks it.
     locked = ctx.store.get_locked(rec.id)
     frame_rate = _frame_rate(ctx, rec, evidence, order)
+    readable_end_ms = _readable_end_ms(rec, ctx)
 
     # The window of the file's kind, chosen the way the detector chooses it (an episode has a season key); the credit
     # text detector bounds its reads with the same two numbers (``credits.detector._earliest_start_s``).
@@ -1317,7 +1401,10 @@ def _decide(
             credits_scan_window_ms=credits_scan_window_ms,
             episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
         )
-        return decide([c for c in evidence if c.source.value in enabled], dctx, locked)
+        fitted = fit_to_readable_end([c for c in evidence if c.source.value in enabled], readable_end_ms)
+        if readable_end_ms is not None:
+            _log_fitted(rec, fitted, readable_end_ms, ctx)
+        return decide(fitted.candidates, dctx, locked)
 
     registered = {source.value for spec in ctx.local_detectors for source in (spec.source, *spec.stored_sources)}
     unavailable = {source.value for source in _LOCAL_DETECTOR_SOURCES} - registered
@@ -1884,8 +1971,8 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
 
     Returns:
         User-facing warnings (empty when every source answered), e.g. "TheIntroDB's daily lookup limit was reached: 39
-        files were checked without it. It resets at 00:00 UTC; run Find markers again manually or with a schedule
-        after that (or add a TheIntroDB API key for a higher limit)." or "TheIntroDB rejected the API key
+        files were checked without it. Run Find markers again manually or with a schedule after it resets at
+        2026-12-11 14:32 UTC (or add a TheIntroDB API key for a higher limit)." or "TheIntroDB rejected the API key
         (HTTP 401): 39 files were checked without it. Check the TheIntroDB API key in Settings → Intro & Credits."
     """
     with ctx._budget_lock:
@@ -1894,12 +1981,11 @@ def budget_exhausted_warnings(ctx: PipelineContext) -> list[str]:
     warnings = []
     for source in sorted(exhausted, key=lambda s: _ONLINE_LABELS[s]):
         label = _ONLINE_LABELS[source]
-        after = "run Find markers again manually or with a schedule after that"
-        if source is Source.THEINTRODB:
-            after += " (or add a TheIntroDB API key for a higher limit)"
+        when = after_reset(get_limiter(source.value).resets_at())
+        key_hint = " (or add a TheIntroDB API key for a higher limit)" if source is Source.THEINTRODB else ""
         warnings.append(
             f"{label}'s daily lookup limit was reached: {_files_were(exhausted[source])} checked without it. "
-            f"It resets at {RESET_TIME_LABEL}; {after}."
+            f"Run Find markers again manually or with a schedule {when}{key_hint}."
         )
     for source in sorted(refused, key=lambda s: _ONLINE_LABELS[s]):
         detail, count = refused[source]
@@ -1920,6 +2006,7 @@ def _lookup(
     cancel_check,
     *,
     max_wait_s: float | None = None,
+    identity: ServerIdentity | None = None,
 ) -> LookupResult | None:
     """Ask one online source and store what it found.
 
@@ -1930,6 +2017,9 @@ def _lookup(
         rec: The file.
         ctx: The job's context.
         cancel_check: True once the job is cancelled.
+        identity: What the file's server said about the episode. TheIntroDB is then asked by the episode's TheTVDB id
+            when there is one, and not asked at all for a non-default episode order without one (its numbers are
+            TheTVDB's aired order).
         max_wait_s: The longest the source's limiter may wait for a request slot (``ratelimit.capped_waits``); None
             leaves the limiter's own wait.
 
@@ -1937,9 +2027,21 @@ def _lookup(
         The source's answer (stored when ``ok`` or ``no_data``), or None when the client raised or answered with
         something that isn't a ``LookupResult``.
     """
+    extra: dict[str, str] = {}
+    if source is Source.THEINTRODB and ids.is_episode and identity is not None:
+        episode_tvdb = identity.usable_episode_tvdb()
+        if episode_tvdb:
+            extra["tvdb_episode_id"] = episode_tvdb
+        elif episode_address(identity.episode_order) != ("tvdb", None):  # also an unreadable order
+            detail = f"{_ONLINE_LABELS[source]} is skipped for this episode order"
+            # An answer saved under the file numbers of another order no longer holds.
+            ctx.store.replace_evidence(rec.id, source, [], detail=detail, version=PARSER_VERSIONS[source])
+            return LookupResult("not_applicable", detail=detail)
     try:
         with capped_waits(max_wait_s):
-            result = client.lookup(ids, duration_ms=rec.duration_ms, priority=ctx.priority(), cancel_check=cancel_check)
+            result = client.lookup(
+                ids, duration_ms=rec.duration_ms, priority=ctx.priority(), cancel_check=cancel_check, **extra
+            )
     except Exception as exc:
         logger.warning("{} lookup failed for {}: {}", _ONLINE_LABELS[source], rec.canonical_path, type(exc).__name__)
         return None
@@ -2486,6 +2588,7 @@ def _cached_capability(
         if _still_fresh(ctx, cached):
             return cast(tuple[float, CapabilityReport], cached)[1]
         report = publisher.capability()
+        _note_node_without_part_length(ctx, cfg, report)
         if report.details.get("db_busy") or report.details.get("node_waits") or report.details.get("node_refused"):
             # A database busy just now, or a Plex database node a check or the Nodes page may clear seconds from now,
             # says nothing about the job's next file, which asks again.
@@ -2495,6 +2598,25 @@ def _cached_capability(
         return report
     finally:
         lock.release()
+
+
+def _note_node_without_part_length(ctx: PipelineContext, cfg: ServerConfig, report: CapabilityReport) -> None:
+    """Say once per job per server that its Plex database node is too old to send Plex's part length.
+
+    The publish still succeeds; only the clamp to a cut-short file's playable part is missing. Not an error.
+    """
+    agent = report.details.get("agent")
+    version = agent.get("version") if isinstance(agent, dict) else ""
+    if not (report.ready and version and agent_older_than(version, PART_LENGTH_AGENT_VERSION)):
+        return
+    with ctx._budget_lock:
+        first = cfg.id not in ctx._old_node_warned
+        ctx._old_node_warned.add(cfg.id)
+    if first:
+        logger.info(
+            "Update the Plex database node to {} so markers stay inside the part of a cut-short file that plays.",
+            PART_LENGTH_AGENT_VERSION,
+        )
 
 
 def _acquire_briefly(lock: threading.Lock, wait_s: float) -> bool:
@@ -3178,6 +3300,38 @@ def _log_source(notes: RunNotes, key: tuple[Source, str], build: Callable[..., s
     _emit(notes, line)
 
 
+def _queue_shares(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    markers: dict[MarkerType, tuple[Marker, ...]],
+    servers: _ItemServers,
+    title: str,
+) -> None:
+    """Queue the file's confident markers for TheIntroDB when sharing is on; a failure never changes the file's outcome."""
+    shared = share.sharing_key(ctx.settings)
+    if shared is None:
+        return
+
+    def ref() -> share.ShareRef | None:
+        servers.server_ids()
+        return share.share_ref(rec.canonical_path, servers.answered_identity())
+
+    answered = servers.answered_identity()
+    try:
+        share.queue_file(
+            ctx.store,
+            rec,
+            markers,
+            mode=shared[1],
+            ref=ref,
+            log_title=title,
+            now=ctx.now(),
+            ref_is_free=answered is not None and share.identity_is_definite(answered),
+        )
+    except Exception as exc:
+        logger.warning("Couldn't queue {} for sharing with TheIntroDB: {}", rec.canonical_path, type(exc).__name__)
+
+
 def _attempt(
     item: ProcessableItem,
     ctx: PipelineContext,
@@ -3232,17 +3386,34 @@ def _attempt(
         ctx._replaced_at_start[path] = existing is not None and not unchanged
     probe = None
     stale_rules = unchanged and ctx.store.evidence_version(unchanged_rec.id, Source.CHAPTERS) != CHAPTER_RULES_VERSION
-    # A file recorded as cut short is measured again (one ffprobe, no decode): older builds took a subtitle track's
-    # length as the file's (#434), and the detector reads it once more when its length changed.
-    found_cut_short = unchanged and (
-        ctx.store.get_detector_failure(unchanged_rec.id, Source.CREDITS_TEXT) or ""
-    ).startswith(CUT_SHORT)
-    if refresh_probe or not unchanged or not unchanged_rec.duration_ms or stale_rules or found_cut_short:
+    # A stored length that looks wrong is measured once per file as it is (one ffprobe, no decode): one over 12 h (an
+    # older build took a subtitle track's garbage length as the file's), or one measured again by the first rule, which
+    # replaced a truncated film's real length with its video's end. Whatever the answer, it isn't asked again.
+    remeasure_stamp = ctx.store.duration_remeasure_stamp(unchanged_rec.id) if unchanged else None
+    # Measured by the first rule (a v1 stamp), or probed while it ran and never stamped: its length may be a video's
+    # end under a truncated film's real one, and the credit text answer made against it is wrong. Repaired once, with
+    # the answer forgotten when the length comes back different.
+    repairing = unchanged and (
+        (remeasure_stamp is not None and remeasure_stamp < DURATION_REMEASURE_VERSION)
+        or (remeasure_stamp is None and _probed_while_old_rule_ran(ctx.store, unchanged_rec.id))
+    )
+    needs_remeasure = unchanged and (
+        repairing or (remeasure_stamp is None and (unchanged_rec.duration_ms or 0) > IMPLAUSIBLE_LENGTH_MS)
+    )
+    must_probe = refresh_probe or not unchanged or not unchanged_rec.duration_ms or stale_rules
+    if must_probe or needs_remeasure:
         phase("Reading chapters…")
         try:
             probe = probe_media(path, ffprobe=ctx.ffprobe)
         except ProbeError as exc:
-            return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
+            if not os.path.exists(path):
+                return _not_on_disk(path, ctx)
+            if must_probe:
+                return ItemOutcome(FileOutcome.FAILED.value, f"Couldn't read the file: {exc}")
+            logger.debug("Couldn't measure {} again; its stored length stands: {}", os.path.basename(path), exc)
+            if needs_remeasure and not repairing:
+                # A v1-stamped file keeps its wrong length and answers until a probe works: asked again next run.
+                ctx.store.mark_duration_remeasured(unchanged_rec.id)
     if cancelled():
         return ItemOutcome(FileOutcome.FAILED.value, _CANCELLED)
 
@@ -3258,6 +3429,9 @@ def _attempt(
         # live, rather than waiting for the file to finish.
         notes.start_logged = True
         _log_live(lambda: file_start_line(title, types, is_episode=ids.is_episode), notes=notes)
+    if needs_remeasure and probe is not None and probe.duration_ms and probe.duration_ms != unchanged_rec.duration_ms:
+        # Before the new length is stored: a stop between the two leaves the stamp, so the next run forgets again.
+        ctx.store.forget_length_answers(unchanged_rec.id)  # read against the old length: asked again
     rec = ctx.store.upsert_file(
         FileIdentity(path, st.st_size, st.st_mtime_ns),
         duration_ms=probe.duration_ms if probe else None,
@@ -3265,6 +3439,8 @@ def _attempt(
         is_movie=ids.kind == "movie",
         original_title=item.original_title or servers.answered_original_title(),
     )
+    if probe is not None:
+        ctx.store.mark_duration_remeasured(rec.id)  # last: once the length and its answers are settled
     if confirmed_kind is not None:
         ctx.store.set_server_kind(rec.id, confirmed_kind)
     if probe is not None:
@@ -3416,6 +3592,8 @@ def _attempt(
                     )
                 else:
                     phase(f"Looking up {_ONLINE_LABELS[source]}…")
+                    if source is Source.THEINTRODB and lookup_ids.is_episode:
+                        servers.server_ids()  # one cached request; the order rule needs the server's answer
                     result = _lookup(
                         client,
                         source,
@@ -3424,6 +3602,7 @@ def _attempt(
                         ctx,
                         cancel_check,
                         max_wait_s=WORKER_LOOKUP_WAIT_S if local else None,
+                        identity=servers.answered_identity(),
                     )
                     _note_series_answer(ctx, source, lookup_ids, path, result)
                     refusal = _job_wide_refusal(source, result)
@@ -3638,6 +3817,7 @@ def _attempt(
         if ctx.store.get_intro_chapter_limit(rec.id) != (True, intro_limit):
             ctx.store.set_intro_chapter_limit(rec.id, intro_limit)
         markers = ctx.store.get_markers(rec.id)
+        _queue_shares(ctx, rec, markers, servers, title)
         read_failure = _read_failure(notes)
         if identity_changed(rec):
             raise _FileChangedError(path)

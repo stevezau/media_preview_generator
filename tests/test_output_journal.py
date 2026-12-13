@@ -131,74 +131,43 @@ class TestOutputsFreshForSource:
         assert payload["source_fingerprint"] == list(expected)
         assert not outputs_fresh_for_source([out], str(source))
 
-    def test_fresh_when_meta_matches(self, tmp_path):
+    @pytest.mark.parametrize(
+        ("scenario", "fresh"),
+        [
+            ("meta-matches", True),
+            ("source-replaced-in-place", False),  # Sonarr quality upgrade
+            ("source-grew", False),
+            ("no-meta-legacy-output", True),  # pre-journal outputs are not regenerated on upgrade
+            ("corrupt-meta-is-legacy", True),
+            ("output-missing", False),
+            ("source-missing", False),
+            ("no-outputs", False),
+        ],
+    )
+    def test_freshness_by_state_of_source_output_and_meta(self, tmp_path, scenario, fresh):
         source = tmp_path / "movie.mkv"
         source.write_bytes(b"x" * 100)
         out = tmp_path / "out.bif"
         out.write_bytes(b"bif")
-        write_meta([out], str(source))
+        outputs = [out]
+        source_arg = str(source)
+        if scenario in ("meta-matches", "source-replaced-in-place", "source-grew"):
+            write_meta([out], str(source))
+        if scenario == "source-replaced-in-place":
+            source.write_bytes(b"y" * 99999)
+        if scenario == "source-grew":
+            with source.open("ab") as f:
+                f.write(b"y" * 50)
+        if scenario == "corrupt-meta-is-legacy":
+            _meta_path_for(out).write_text("not json {")
+        if scenario == "output-missing":
+            out.unlink()
+        if scenario == "source-missing":
+            source_arg = str(tmp_path / "ghost.mkv")
+        if scenario == "no-outputs":
+            outputs = []
 
-        assert outputs_fresh_for_source([out], str(source)) is True
-
-    def test_stale_when_source_replaced(self, tmp_path):
-        """Sonarr quality upgrade: file replaced in place → not fresh."""
-        source = tmp_path / "movie.mkv"
-        source.write_bytes(b"x" * 100)
-        out = tmp_path / "out.bif"
-        out.write_bytes(b"bif")
-        write_meta([out], str(source))
-
-        # Replace source with different size + new mtime.
-        source.write_bytes(b"y" * 99999)
-
-        assert outputs_fresh_for_source([out], str(source)) is False
-
-    def test_stale_when_source_grew(self, tmp_path):
-        source = tmp_path / "movie.mkv"
-        source.write_bytes(b"x" * 100)
-        out = tmp_path / "out.bif"
-        out.write_bytes(b"bif")
-        write_meta([out], str(source))
-
-        with source.open("ab") as f:
-            f.write(b"y" * 50)
-
-        assert outputs_fresh_for_source([out], str(source)) is False
-
-    def test_legacy_outputs_with_no_meta_treated_as_fresh(self, tmp_path):
-        """Pre-journal outputs: outputs exist but no .meta sidecar.
-
-        Upgrade migration: don't force regen on the first webhook after
-        the journal feature ships. Stamp on the next publish so future
-        calls go through the strict check.
-        """
-        source = tmp_path / "movie.mkv"
-        source.write_bytes(b"x" * 100)
-        out = tmp_path / "out.bif"
-        out.write_bytes(b"bif")
-        # No write_meta call.
-        assert outputs_fresh_for_source([out], str(source)) is True
-
-    def test_not_fresh_when_output_missing(self, tmp_path):
-        source = tmp_path / "movie.mkv"
-        source.write_bytes(b"x" * 100)
-        out = tmp_path / "out.bif"
-        # output never created
-        assert outputs_fresh_for_source([out], str(source)) is False
-
-    def test_not_fresh_when_source_missing(self, tmp_path):
-        out = tmp_path / "out.bif"
-        out.write_bytes(b"bif")
-        assert outputs_fresh_for_source([out], str(tmp_path / "ghost.mkv")) is False
-
-    def test_handles_corrupt_meta_as_legacy(self, tmp_path):
-        source = tmp_path / "movie.mkv"
-        source.write_bytes(b"x" * 100)
-        out = tmp_path / "out.bif"
-        out.write_bytes(b"bif")
-        _meta_path_for(out).write_text("not json {")
-        # Corrupt meta is ignored entirely; behaves as legacy.
-        assert outputs_fresh_for_source([out], str(source)) is True
+        assert outputs_fresh_for_source(outputs, source_arg) is fresh
 
     def test_one_match_is_enough_when_others_have_no_meta(self, tmp_path):
         source = tmp_path / "movie.mkv"
@@ -228,11 +197,6 @@ class TestOutputsFreshForSource:
         # Source replaced after stamping.
         source.write_bytes(b"y" * 200)
         assert outputs_fresh_for_source([out_a, out_b], str(source)) is False
-
-    def test_not_fresh_when_no_outputs(self, tmp_path):
-        source = tmp_path / "movie.mkv"
-        source.write_bytes(b"")
-        assert outputs_fresh_for_source([], str(source)) is False
 
     def test_match_beats_mismatch_for_same_source(self, tmp_path):
         """Mutation-testing closer (journal.py:142 — `saw_match = True`).

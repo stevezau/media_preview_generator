@@ -324,12 +324,13 @@ def marker_source_usage():
 
     Returns:
         200 with ``{source_id: {"day", "used", "limit", "remaining", "has_key", "low_priority_exhausted",
-        "resets_at"}}``. ``low_priority_exhausted`` is true once a backfill (LOW priority) lookup would be refused
-        right now; ``resets_at`` is always the daily budget's day boundary in the user's words, never the source's
-        own (untrustworthy) reset header. The TheIntroDB key itself is never returned, only whether one is stored.
+        "resets_at"}}`` plus ``sharing``: ``{"sent_today", "waiting", "already_there"}`` counts of what this app shares
+        with TheIntroDB. ``low_priority_exhausted`` is true once a backfill (LOW priority) lookup would be refused
+        right now; ``resets_at`` is when the daily limit resets (ISO 8601 UTC) when the source's last answer
+        said so, else None. The TheIntroDB key itself is never returned, only whether one is stored.
     """
     from ...markers.settings import get_global_settings
-    from ...markers.sources.ratelimit import RESET_TIME_LABEL, get_limiter, low_priority_exhausted
+    from ...markers.sources.ratelimit import get_limiter, low_priority_exhausted
     from ...markers.store import get_marker_store
 
     settings = get_global_settings()
@@ -355,8 +356,9 @@ def marker_source_usage():
             "low_priority_exhausted": low_priority_exhausted(
                 limit=limit, remaining=remaining, reserve_fraction=limiter.reserve_fraction
             ),
-            "resets_at": RESET_TIME_LABEL,
+            "resets_at": live.get("resets_at"),
         }
+    out["sharing"] = store.share_counts(out["theintrodb"]["day"])
     return jsonify(out)
 
 
@@ -816,6 +818,7 @@ def marker_item_save():
         or item; 409 when the server is off, no enabled owner has the file, or the file was never analysed or has
         changed since; 503 when the config directory isn't writable.
     """
+    from ...markers import share
     from ...markers.pipeline import (
         PUBLISH_NOW_SERVER_TIMEOUT_S,
         FileChangedError,
@@ -865,6 +868,7 @@ def marker_item_save():
         return jsonify({"error": refusal}), 400
 
     store.save_user_markers(rec.id, saved, settings_fingerprint=get_global_settings().detection_fingerprint())
+    share.send_soon(safe, rec.id, registry)
     try:
         rows = publish_now(safe, registry=registry)
     except FileNotAnalysedError:

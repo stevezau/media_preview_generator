@@ -29,6 +29,7 @@ from ..processing.types import ProcessableItem
 from ..results_versions.registry import REDO_MARKER
 from ..scan_filters import ScanFilters, pick_filter_config
 from ..servers.base import ServerConfig
+from ..shutdown import is_shutting_down
 from ..utils import redact_secrets, redacted_traceback
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import (
@@ -48,6 +49,7 @@ from ..web.routes.job_runner import (
     _retry_job_label,
 )
 from ..web.settings_manager import get_settings_manager
+from . import share
 from .audio.fingerprint import start_fingerprint_sweep
 from .audio.season import SeasonReadAhead
 from .credits import decode_check
@@ -346,20 +348,27 @@ def _queue_retry(
         delay = scaled_backoff_delay(attempt, delay_setting)
         # A retry's own retry joins the same chain; any other job (an old top-level "Retry:" job included) heads one.
         head_id = cfg.get("parent_job_id") or job.id
-        retry = create_intro_credits_job(
-            library_name=_later_job_name("Retry: ", job, paths),
-            priority=job.priority,
-            source=str(cfg.get("source") or "retry"),
-            file_paths=paths,
-            item_id_hints=_hints_for(cfg, paths) or None,
-            retry_attempt=attempt,
-            retry_delay_s=delay,
-            verify_chain=bool(cfg.get("verify") or cfg.get("verify_chain")),
-            parent_job_id=head_id,
-            max_retries=count,
-            **_redo_older_of(cfg),
-            **_pinned_to(cfg),
-        )
+        # One live retry per parent and attempt: a second one would run the same files twice.
+        with jm.retry_slot(head_id, attempt) as existing:
+            if existing is not None:
+                return list((existing.config or {}).get("file_paths") or paths)
+            retry = create_intro_credits_job(
+                library_name=_later_job_name("Retry: ", job, paths),
+                priority=job.priority,
+                source=str(cfg.get("source") or "retry"),
+                file_paths=paths,
+                item_id_hints=_hints_for(cfg, paths) or None,
+                retry_attempt=attempt,
+                retry_delay_s=delay,
+                verify_chain=bool(cfg.get("verify") or cfg.get("verify_chain")),
+                parent_job_id=head_id,
+                max_retries=count,
+                start=False,
+                **_redo_older_of(cfg),
+                **_pinned_to(cfg),
+            )
+        # Started outside the slot: starting takes the job gate's lock, and the gate calls back into the manager.
+        start_intro_credits_job_async(retry.id)
         _upsert_chain(
             jm,
             head_id,
@@ -947,6 +956,32 @@ def _log_summary(jm, job_id: str, outcome: dict[str, int], ctx: PipelineContext)
         logger.warning("Couldn't write the summary of Intro & Credits job {}: {}", job_id, type(exc).__name__)
 
 
+def _share_step(jm, job_id: str, ctx: PipelineContext, cancel_check: Callable[[], bool]) -> list[str]:
+    """Send what is due to TheIntroDB before the job finishes.
+
+    Args:
+        jm: The job manager.
+        job_id: The job.
+        ctx: The job's pipeline context.
+        cancel_check: True once the job is cancelled.
+
+    Returns:
+        Warnings for the job's completion; none for a cancelled job, and a failing step never fails the job.
+    """
+    if cancel_check():
+        return []
+    try:
+        return share.send_ready(
+            store=ctx.store,
+            settings=ctx.settings,
+            cancel_check=cancel_check,
+            pause_check=lambda: jm.is_pause_requested(job_id) or get_settings_manager().processing_paused,
+        )
+    except Exception as exc:
+        logger.warning("Sharing with TheIntroDB failed: {}", type(exc).__name__)
+        return []
+
+
 def finish_job(
     jm,
     job_id: str,
@@ -981,7 +1016,7 @@ def finish_job(
         if not missing:
             message = f"All {failed} file(s) failed. See the Files panel."
         elif not failed:
-            message = f"All {missing} file(s) weren't found on disk. Check the server's Path mappings tab."
+            message = f"All {missing} file(s) weren't found on disk. See each file's reason in the Files panel."
         else:
             message = f"All {failed + missing} file(s) failed or weren't found on disk. See the Files panel."
         jm.complete_job(job_id, error=" | ".join([message, *warnings]))
@@ -1640,7 +1675,7 @@ def _run_job(
         jm.set_marker_sources(job_id, ctx.decided_by.snapshot())
     if not items:
         jm.set_job_outcome(job_id, carried)
-        finish_job(jm, job_id, carried, warnings, ctx)
+        finish_job(jm, job_id, carried, [*warnings, *_share_step(jm, job_id, ctx, cancel_check)], ctx)
         if chain_head:
             # A retry revived after a restart that had settled all its files: nothing is left to wait.
             _recount_chain_head(jm, chain_head, ctx.store)
@@ -1739,13 +1774,19 @@ def _run_job(
     # Check servers only waits for files whose old item a server confirmed gone: they get the retry a normal
     # job queues (once from here, the retry job counts on), and only then leave Check servers. Any other
     # file still waiting keeps its item and is listed again by a later run.
+    # A stop kills this run's files: no retry is queued and the job isn't finished. It stays RUNNING, with its chain
+    # head open, and the next start revives it and settles them.
+    # A failed file counts too: the stop's own kill makes FFmpeg fail, so it is unfinished work, not a result.
+    if is_shutting_down() and (waiting or outcome.get(FileOutcome.FAILED.value, 0)):
+        jm.leave_for_revive(job_id)
+        return
     retried = _queue_retry(job, cfg, waiting, sender_paths, ctx.busy_promised()) if waiting else []
     _mark_retried_items_gone(ctx.store, gone_items, retried, sender_paths)
     finish_job(
         jm,
         job_id,
         outcome,
-        [*warnings, *unchecked_warnings, *budget_exhausted_warnings(ctx)],
+        [*warnings, *unchecked_warnings, *budget_exhausted_warnings(ctx), *_share_step(jm, job_id, ctx, cancel_check)],
         ctx,
         retried=bool(retried),
     )

@@ -21,10 +21,46 @@ from tests.markers.fakes import FakeClient, FakeRegistry, server_config
 T = MarkerType
 DUR = 1_321_472
 # What every write for ``media`` carries as the file's limits.
-EPISODE_LIMITS = FileLimits(DUR)
+EPISODE_LIMITS = FileLimits(DUR, 100)  # the 100-byte file the media fixture writes
 # A file replaced by another cut (another length): nothing of the file it replaced carries over.
 NEW_CUT = DUR + 2_000
 NO_DATA = LookupResult("no_data")
+# Sidecar and folder names the external-id and pipeline tests treat as extras (trailers, featurettes, ...).
+EXTRA_SUFFIXES = (
+    "trailer",
+    "featurette",
+    "behindthescenes",
+    "deleted",
+    "interview",
+    "scene",
+    "short",
+    "other",
+    "sample",
+)
+EXTRAS_FOLDERS = (
+    "Trailers",
+    "Featurettes",
+    "Extras",
+    "Behind The Scenes",
+    "Deleted Scenes",
+    "Interviews",
+    "Scenes",
+    "Shorts",
+    "Other",
+    "Samples",
+)
+# Every source in the order the decision rules are tested with (chapters first, a server's own markers last).
+SOURCE_ORDER = (
+    "chapters",
+    "theintrodb",
+    "introdb",
+    "skipdb",
+    "season_audio",
+    "season_audio_previous",
+    "credits_text",
+    "server_markers",
+    "server_markers_imported",
+)
 
 
 @pytest.fixture

@@ -14,9 +14,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import Enum
 from itertools import combinations
-from typing import cast
+from typing import NamedTuple, cast
 
-from .models import SERVER_SOURCES, Candidate, Marker, MarkerType, Source, ordered_spans, spans_problem
+from loguru import logger
+
+from .models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, Marker, MarkerType, Source, ordered_spans, spans_problem
 from .speed import online_time_scale
 
 # These rules' version: a change that can decide stored answers differently raises it, and every file decided under
@@ -25,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 6
+DECIDE_RULES_VERSION = 7
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -120,7 +122,6 @@ _READS_THE_FILE = frozenset({Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON
 # intro disagreed, both sides were wrong 6/10; where credit text disagreed it was right or late 45/60 while the
 # disagreeing Plex/SkipDB answer was early twice as often. Chapters are a release's labels, not a read of the file.
 _WINS_A_DISAGREEMENT = frozenset({Source.CREDITS_TEXT})
-_ONLINE_SOURCES = frozenset({Source.INTRODB, Source.THEINTRODB, Source.SKIPDB})
 _NEEDS_ANOTHER_SOURCE = "it needs another source to agree"
 _ONLINE_ALONE = "an online answer needs a check against the file"
 _SERVER_ALONE = "a server's marker needs another source to agree"
@@ -141,13 +142,14 @@ _START_SEGMENTS = (MarkerType.INTRO, MarkerType.RECAP)
 # duration, so its times are this file's.
 _TIMED_ON_ANY_RELEASE = frozenset({Source.INTRODB, Source.THEINTRODB})
 _TIMED_ON_ANY_RELEASE_COPY = "introdb"
-# An IntroDB or TheIntroDB intro (or an importer plugin's copy of one) starting in the first 2 s and shorter than 10 s
+# An IntroDB or TheIntroDB intro (or an importer plugin's copy of one) starting in the first 2 s and shorter than 20 s
 # is a logo at the start of the file, not the show's intro (one show: IntroDB gives Netflix's "N", 0-7 s, for all
 # 10 episodes, where season audio finds the theme at 263.0-284.8 s on E01). Season audio passes over the same
 # stretches of its own (``audio.season``'s ``FILE_START_S`` and ``MIN_FILE_START_LENGTH_S``, which a test keeps equal
-# to these); none of 43 verified online intros is one.
+# to these); none of 43 verified online intros was shorter than 10 s there, and the 3 IntroDB and TheIntroDB intros of
+# 10-20 s there on the labelled sets were all wrong.
 ONLINE_LOGO_BEFORE_MS = 2_000
-MIN_ONLINE_INTRO_AT_START_MS = 10_000
+MIN_ONLINE_INTRO_AT_START_MS = 20_000
 # Credits or a preview of IntroDB, TheIntroDB or an importer plugin's copy of them run to the end of the release their
 # users timed, which can run a few seconds past this file's end (one show: IntroDB 2.8-4.8 s past on 20 episodes;
 # two of those episodes start within 1 s of credit text). Up to this far past the end such an answer is clamped like any other; further,
@@ -300,13 +302,16 @@ def sanity_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
     """
     problem = _times_problem(candidate, ctx)
     if problem is None and _is_online_logo(candidate, ctx.duration_ms):
-        return "online intro shorter than 10 s from the file's first 2 s: a logo at the start of the file"
+        return (
+            f"online intro shorter than {MIN_ONLINE_INTRO_AT_START_MS // 1000} s from the file's first 2 s:"
+            " a logo at the start of the file"
+        )
     return problem
 
 
 def _is_online_logo(candidate: Candidate, duration_ms: int) -> bool:
     """An intro of IntroDB, TheIntroDB or an importer plugin's copy of them (:func:`timed_on_any_release`) starting in
-    the first 2 s and shorter than 10 s (``ONLINE_LOGO_BEFORE_MS``)."""
+    the first 2 s and shorter than 20 s (``ONLINE_LOGO_BEFORE_MS``, ``MIN_ONLINE_INTRO_AT_START_MS``)."""
     if candidate.type is not MarkerType.INTRO or not timed_on_any_release(candidate):
         return False
     length = resolve_end_ms(candidate, duration_ms) - candidate.start_ms
@@ -378,9 +383,11 @@ class FileLimits:
 
     Attributes:
         duration_ms: The file's duration; 0 or less when unknown.
+        size: The file's size in bytes now; None when unknown (an app older than this field), or 0.
     """
 
     duration_ms: int
+    size: int | None = None
 
 
 def unusable_server_marker(candidate: Candidate, limits: FileLimits) -> str | None:
@@ -416,6 +423,74 @@ def unusable_server_marker(candidate: Candidate, limits: FileLimits) -> str | No
     if resolve_end_ms(candidate, d) - start < MIN_SEGMENT_MS:
         return "segment too short"
     return None
+
+
+def _fit_span(start_ms: int, end_ms: int | None, limit_ms: int) -> tuple[bool, int | None]:
+    """The one rule for a span against where its file ends: one starting at or past ``limit_ms`` is dropped, and one
+    ending past it, or running to the file's end, ends there.
+
+    Returns:
+        Whether the span stays, and the end it has then.
+    """
+    if start_ms >= limit_ms:
+        return False, end_ms
+    if end_ms is None or end_ms > limit_ms:
+        return True, limit_ms
+    return True, end_ms
+
+
+class FittedCandidates(NamedTuple):
+    """What :func:`fit_to_readable_end` made of the candidates: those that remain, those dropped, and the originals of
+    those that remain with an earlier end."""
+
+    candidates: list[Candidate]
+    dropped: list[Candidate]
+    trimmed: list[Candidate]
+
+
+def fit_to_readable_end(candidates: Sequence[Candidate], end_ms: int | None) -> FittedCandidates:
+    """The candidates that fit a file whose video can only be read to ``end_ms`` (it was cut short). Nothing changes
+    when ``end_ms`` is None (the file is read to its stated length, or can't be told).
+
+    Args:
+        candidates: Every candidate for the file.
+        end_ms: Where the file's video ends, or None.
+
+    Returns:
+        The candidates that remain in their order, those dropped and the originals of those trimmed.
+    """
+    if end_ms is None:
+        return FittedCandidates(list(candidates), [], [])
+    fitted = FittedCandidates([], [], [])
+    for candidate in candidates:
+        kept, end = _fit_span(candidate.start_ms, candidate.end_ms, end_ms)
+        if not kept:
+            logger.debug(
+                "{} candidate of {} dropped: starts past the end of the file (it can be read to {} ms)",
+                candidate.type.value,
+                candidate.source.value,
+                end_ms,
+            )
+            fitted.dropped.append(candidate)
+            continue
+        if end != candidate.end_ms:
+            fitted.trimmed.append(candidate)
+            candidate = replace(candidate, end_ms=end)
+        fitted.candidates.append(candidate)
+    return fitted
+
+
+def fit_markers_to_end(markers: Sequence[Marker], end_ms: int | None) -> list[Marker]:
+    """The decided markers a server can show for a file it can only play to ``end_ms``, by the rule of
+    :func:`fit_to_readable_end`; all of them when ``end_ms`` is None."""
+    if end_ms is None:
+        return list(markers)
+    fitted = []
+    for marker in markers:
+        kept, end = _fit_span(marker.start_ms, marker.end_ms, end_ms)
+        if kept:
+            fitted.append(replace(marker, end_ms=cast(int, end)))
+    return fitted
 
 
 def _earliest_placed_ms(duration_ms: int, window_ms: int) -> int:
@@ -851,7 +926,7 @@ def _text_over_chapter(clusters: list[list[Candidate]], mtype: MarkerType, ctx: 
     source of another group (rule 3): the file's own frames and an independent answer outvote the chapter (one season's
     run of episodes: a streaming release's "Credits" chapters 40-70 s late, credit text and SkipDB within 2 s of the
     frame-checked start). A server's own marker counts: Plex and Emby markers are never read back from an item this app
-    published to, so it is the server's own reading of the frames (sflix 2026-12-06: 195 files left without credits,
+    published to, so it is the server's own reading of the frames (production server, 2026-12-06: 195 files left without credits,
     the chapter starting on the closing scene in 4 of 5 frame-checked). The start is credit text's; the rest is
     composed as rule 4 composes.
 
@@ -1046,7 +1121,7 @@ def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: D
 
 def _is_online(candidate: Candidate) -> bool:
     """An answer of IntroDB, TheIntroDB or SkipDB, or an importer plugin's copy of one."""
-    return candidate.source in _ONLINE_SOURCES or candidate.source is Source.SERVER_MARKERS_IMPORTED
+    return candidate.source in ONLINE_SOURCES or candidate.source is Source.SERVER_MARKERS_IMPORTED
 
 
 def _text_should_check_chapter(chapter_value: int, others: list[Candidate], ctx: DecisionContext) -> bool:
@@ -1353,7 +1428,7 @@ def _confirmed_early_credits(of_type: list[Candidate], ctx: DecisionContext) -> 
     scan_ctx = replace(ctx, credits_window_ms=ctx.credits_scan_window_ms)
     in_tail = [c for c in of_type if sanity_problem(c, scan_ctx) is None]
     text = [c for c in in_tail if c.source is Source.CREDITS_TEXT]
-    online = [c for c in in_tail if c.source in _ONLINE_SOURCES]
+    online = [c for c in in_tail if c.source in ONLINE_SOURCES]
     agreeing = [(t, o) for t in text for o in online if _agree(t, o, ctx.duration_ms)]
     # One of a pair may already be kept by the usual rule (an online start just inside the last quarter): only the
     # early ones are added.

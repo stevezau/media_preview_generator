@@ -102,6 +102,7 @@ pytest                                          # All tests
 pytest --cov=media_preview_generator             # With coverage
 pytest tests/test_config.py -v                  # Specific file
 pytest -m "not gpu"                             # Skip GPU tests
+pytest -m tooling --no-cov                      # Repo tooling and docs tests (skipped by default)
 pytest tests/ --ignore=tests/e2e -x             # Quick tests only
 ```
 
@@ -230,7 +231,6 @@ The GitHub Actions workflows live in `.github/workflows/`:
 | `docs.yml`, `docs-check.yml` | Build and publish the Jekyll docs site; check docs-only PRs | Nothing to change |
 | `emby-plugin.yml`, `jellyfin-plugin.yml`, `plugins-ci.yml` | Build and release the Emby and Jellyfin plugins | Nothing to change |
 | `marker-agent.yml` | Builds and publishes the Plex database node image to GHCR, and attaches the Windows node zip to the release, on `marker-agent-v*` tags | Nothing to change |
-| `gpu-tests.yml` | GPU-marker tests; needs a self-hosted runner labelled `gpu` | Skip it unless you run a self-hosted GPU runner |
 
 Repository secrets (**Settings → Secrets and variables → Actions**):
 
@@ -258,7 +258,7 @@ Check detected GPUs in the web UI under **Settings** → **Processing options** 
 Open pull requests against `dev`.
 
 1. Before submitting:
-   - All tests pass: `pytest`
+   - All tests pass: `pytest` and `pytest -m tooling`
    - Code formatted: `ruff format .`
    - No lint errors: `ruff check .`
    - No type errors: `mypy`

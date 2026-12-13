@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import pytest
+
 from tools.markers_eval.sections_sample import strip_times
 from tools.markers_eval.sections_truth import Labels, build_truth, window_sections
+
+pytestmark = pytest.mark.tooling
 
 TIMES = [float(t) for t in range(1000, 1060, 2)]  # 30 frames, 2 s apart
 

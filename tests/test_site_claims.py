@@ -19,6 +19,8 @@ from flask import Flask, request
 from media_preview_generator.web.webhook_router import _classify_payload
 from scripts.generate_llms_full import excluded_folders
 
+pytestmark = pytest.mark.tooling
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = REPO_ROOT / "docs"
 TOUR = DOCS / "_data" / "tour.yml"

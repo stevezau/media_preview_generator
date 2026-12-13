@@ -44,6 +44,8 @@ class Source(str, Enum):
     SEASON_AUDIO_PREVIOUS = "season_audio_previous"
 
 
+# The crowd databases this app asks.
+ONLINE_SOURCES: frozenset[Source] = frozenset({Source.INTRODB, Source.THEINTRODB, Source.SKIPDB})
 # Markers already on a server: agreement evidence that may shorten a skip, never a sole source.
 SERVER_SOURCES: frozenset[Source] = frozenset({Source.SERVER_MARKERS, Source.SERVER_MARKERS_IMPORTED})
 # The evidence detail of a server's own marker made for an earlier file at this path (``Candidate.stale``): how the flag

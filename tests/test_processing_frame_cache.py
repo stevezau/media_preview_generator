@@ -124,7 +124,6 @@ class TestFrameCacheBasics:
 
 
 class TestCacheValidity:
-    @pytest.mark.slow
     def test_mtime_change_invalidates(self, tmp_path):
         cache = FrameCache(tmp_path / "cache")
         media = tmp_path / "m.mkv"
@@ -133,10 +132,9 @@ class TestCacheValidity:
         _populate_real_jpgs(slot, count=2)
         cache.put(str(media), frame_dir=slot, frame_count=2, extraction_key=_EXTRACTION_KEY)
 
-        # Bump mtime by writing new content.
-        time.sleep(1.1)  # ensure mtime granularity catches the change
         media.write_bytes(b"newer-bigger-content")
-        os.utime(media, None)
+        stamped = media.stat().st_mtime
+        os.utime(media, (stamped + 10, stamped + 10))
 
         assert cache.get(str(media), extraction_key=_EXTRACTION_KEY) is None
 

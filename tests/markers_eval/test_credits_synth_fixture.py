@@ -12,6 +12,8 @@ from media_preview_generator.markers.probe import MediaProbe
 from tools.markers_eval import credits_synth_fixture as csf
 from tools.markers_eval.credits_synth_fixture import same_measurements
 
+pytestmark = pytest.mark.tooling
+
 # A stored fixture row (positions included) and the same frame decoded again.
 STORED = [[12.5, 2, 18.25, [[40, 24, 128, 44], [41, 55, 130, 75]]], [14.5, 0, 9.5, []]]
 FRESH = [(12.5, 2, 18.25, ((40, 24, 128, 44), (41, 55, 130, 75))), (14.5, 0, 9.5, ())]

@@ -333,7 +333,7 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
 
     The new multi-server model stores Plex config inside ``media_servers[i]``
     where ``type == "plex"``. But every legacy consumer (plex_client,
-    job_runner, recent_added_scanner, the Plex bundle output path) still
+    job_runner, the Plex bundle output path) still
     reads flat ``plex_url`` / ``plex_token`` / ``selected_libraries`` /
     ``path_mappings`` / ``exclude_paths`` / ``plex_config_folder`` keys
     from settings.

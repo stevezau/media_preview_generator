@@ -28,7 +28,7 @@ from media_preview_generator.web.job_gate import JobGate
 from media_preview_generator.web.jobs import JobManager, JobStatus, is_user_visible_job
 from media_preview_generator.web.settings_manager import reset_settings_manager
 from tests.markers.fakes import FakeRegistry, ready_publisher, server_config, wait_for
-from tests.markers.test_external_ids import EXTRA_SUFFIXES, EXTRAS_FOLDERS
+from tests.markers.pipeline_helpers import EXTRA_SUFFIXES, EXTRAS_FOLDERS
 
 DURATION = 1_321_472
 CHAPTERS = (
@@ -126,6 +126,7 @@ class TestRetryThroughThePipeline:
             monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
             monkeypatch.setattr(job_runner, "build_context", build_context)
             monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+            monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
             return registry, publishers
 
         yield SimpleNamespace(path=str(media), make=make, store=store)
@@ -858,7 +859,7 @@ class TestGoneFromDiskThroughThePipeline:
             assert _outcome(engine.jm, first) == {"skipped_file_not_found": 1}
             assert (job.status, job.error) == (
                 JobStatus.FAILED,
-                "All 1 file(s) weren't found on disk. Check the server's Path mappings tab.",
+                "All 1 file(s) weren't found on disk. See each file's reason in the Files panel.",
             )
             os.rename(away, setup.path)
             second = self._job(engine, monkeypatch, setup.path, "schedule")
@@ -953,6 +954,7 @@ class TestCreditTextOnTheWorkers:
         )
         monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
 
         def build_context(
             *,
@@ -1137,18 +1139,18 @@ class TestCreditTextOnTheWorkers:
         assert f"INFO - {episode} · Credit text: {cut_short}" in first
         assert f"INFO - {episode} · [PLEX-1] Failed (Couldn't read the credits: {cut_short})" in first
 
-        # The next scan of the same file: no worker, no decode; the recorded reason fails the file again.
+        # The next scan of the same file: no worker, no decode; the recorded reason is kept, but the file isn't
+        # counted failed again.
         again = self._run(engine, setup)
         assert setup.decodes == [("NVIDIA", "cuda:0"), (None, None)]
         assert measured == [DURATION / 1000 - frames.EPISODE_TAIL_S]
-        assert again.status is JobStatus.FAILED and _outcome(engine.jm, again.id) == {"failed": 1}
+        assert again.status is not JobStatus.FAILED and _outcome(engine.jm, again.id).get("failed", 0) == 0
         assert any(cut_short in line for line in engine.jm.get_logs(again.id))
         # Nothing changed since, so the file still gets its full lines, not a decode.
         messages = [line.split("] ", 1)[1] for line in engine.jm.get_logs(again.id)]
         assert f"INFO - {episode}: checking credits" in messages
         assert f"INFO - {episode} · Credit text: {cut_short}" in messages
         assert f"INFO - {episode} · Decided: credits nothing found" in messages
-        assert f"INFO - {episode} · [PLEX-1] Failed (Couldn't read the credits: {cut_short})" in messages
         assert detector.credits_text_failed_here(rec, SimpleNamespace(store=setup.store)) is True
 
     def test_a_detector_stopped_by_a_siblings_folder_leaves_the_job_green(self, engine, setup):
@@ -1403,6 +1405,7 @@ class TestACancelStopsTheFileWheneverItLands:
         # Every decode loop asks the job's freeze check once per poll: a poll held there hasn't looked at the cancel.
         monkeypatch.setattr(job_runner, "job_freeze_check", lambda jm, job_id: frozen)
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
         monkeypatch.setattr(pipeline, "log_pickup", log_pickup)
         monkeypatch.setattr(pipeline, "probe_media", probe)
         monkeypatch.setattr(pipeline, "publisher_for", lambda *args, **kwargs: lab.publisher)
@@ -1583,6 +1586,7 @@ class TestStopDuringAFile:
         monkeypatch.setattr(job_runner, "kind_handlers", lambda ctx: handlers)
         monkeypatch.setattr(job_runner, "build_items", lambda cfg, **kw: ([ProcessableItem("/m/a.mkv", "")], [], {}))
         monkeypatch.setattr(triggers, "start_intro_credits_job_async", lambda job_id: None)
+        monkeypatch.setattr(job_runner, "start_intro_credits_job_async", lambda job_id: None)
         job = triggers.create_intro_credits_job(library_name="stopped", priority=3, source="manual")
 
         job_runner.run_intro_credits_job(job.id)
