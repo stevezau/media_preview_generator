@@ -2075,6 +2075,22 @@ class TestDurationRemeasured:
         store.record_member(other, **member)
         assert store.duration_remeasure_stamp(stored.id) is None
 
+    def test_the_season_step_forgets_credit_text_answers_only_for_a_new_length(self, store):
+        ident = _ident()
+        rec = store.upsert_file(ident, duration_ms=3_070_859, season_key=None, is_movie=False)
+        credits = Candidate(MarkerType.CREDITS, 2_862_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [credits], version=5)
+        member = {"season_key": "/m", "chapters": [], "chapter_version": 1, "frame_rate": None}
+
+        def held():
+            return [r for r in store.evidence_rows(rec.id) if r.source is Source.CREDITS_TEXT]
+
+        store.record_member(ident, duration_ms=3_070_859, **member)
+        assert held()
+        store.record_member(ident, duration_ms=7_497_792, **member)
+        assert not held()
+        assert store.evidence_version(rec.id, Source.CREDITS_TEXT) is None
+
     def test_a_replaced_file_is_not_marked(self, store):
         rec = store.upsert_file(_ident(), duration_ms=1, season_key=None, is_movie=False)
         store.mark_duration_remeasured(rec.id)

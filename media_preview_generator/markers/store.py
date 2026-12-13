@@ -1582,6 +1582,8 @@ class MarkerStore:
                 return None
             else:
                 file_id = row["id"]
+                if row["duration_ms"] != duration_ms:
+                    self._delete_credits_text_answers(conn, file_id)  # read against the old length
                 # Just probed on disk with its stored identity: a missing mark comes off.
                 conn.execute(
                     "UPDATE files SET duration_ms=?, season_key=COALESCE(season_key, ?), updated_at=?, "
@@ -1755,8 +1757,12 @@ class MarkerStore:
         read against the old length (a cut-short file's end, a credits start), so it is read again, and the next
         decision is made without it."""
         with self._tx() as conn:
-            for table in ("evidence", "evidence_versions", "detector_runs", "detector_failures"):
-                conn.execute(f"DELETE FROM {table} WHERE file_id=? AND source=?", (file_id, Source.CREDITS_TEXT.value))  # noqa: S608
+            self._delete_credits_text_answers(conn, file_id)
+
+    @staticmethod
+    def _delete_credits_text_answers(conn: sqlite3.Connection, file_id: int) -> None:
+        for table in ("evidence", "evidence_versions", "detector_runs", "detector_failures"):
+            conn.execute(f"DELETE FROM {table} WHERE file_id=? AND source=?", (file_id, Source.CREDITS_TEXT.value))  # noqa: S608
 
     def mark_duration_remeasured(self, file_id: int) -> None:
         """Record that the file's stored length was measured again, whatever the answer was. Kept as a version row
