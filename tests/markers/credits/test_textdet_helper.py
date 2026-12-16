@@ -18,14 +18,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from media_preview_generator.gpu.vulkan_probe import VulkanProbeResult
 from media_preview_generator.markers.credits import textdet_helper as th
 from media_preview_generator.markers.credits.textdet_helper import TextDetState
 from tests.markers.fakes import infos_in, warnings_in
 
 FAKE = Path(__file__).with_name("fake_textdet_helper.py")
-HARDWARE = SimpleNamespace(device="NVIDIA GPU (NVIDIA)", is_software=False)
-SOFTWARE = SimpleNamespace(device="llvmpipe (LLVM 19.1.1, 256 bits)", is_software=True)
-NO_VULKAN = SimpleNamespace(device=None, is_software=False)
+HARDWARE = VulkanProbeResult(device="NVIDIA GPU (NVIDIA)", is_software=False)
+SOFTWARE = VulkanProbeResult(device="llvmpipe (LLVM 19.1.1, 256 bits)", is_software=True)
+NO_VULKAN = VulkanProbeResult(device=None, is_software=False)
+UNANSWERED = VulkanProbeResult(device=None, is_software=False, failure="didn't answer within 30 seconds")
 PLANES = np.stack([np.zeros((180, 320), np.uint8), np.full((180, 320), 255, np.uint8)])
 # What the fake helper answers for PLANES: no box on the dark plane, its nine on the bright one, positions included.
 ANSWER = [(), tuple((n, 2 * n, n + 10, 2 * n + 12) for n in range(9))]
@@ -525,6 +527,19 @@ class TestCpuFallbackOnTheWorkerRow:
         env.pool.detect_boxes(PLANES, gpu="INTEL", gpu_device_path="/dev/dri/renderD128", on_cpu=reported.append)
         assert len(reported) == 1
         assert reported[0].startswith(f"{th.CREDITS_KEPT_ON_CPU_PREFIX}: Vulkan reports no hardware GPU")
+
+    def test_an_unfinished_vulkan_check_sends_only_that_request_to_the_cpu(self, envs):
+        env = envs(vulkan=UNANSWERED)
+        reported: list[str] = []
+        ask = {"gpu": "INTEL", "gpu_device_path": "/dev/dri/renderD128", "on_cpu": reported.append}
+        assert env.pool.detect_boxes(PLANES, **ask) == ANSWER
+        assert reported == [th.CREDITS_VULKAN_UNKNOWN]
+        assert env.gpu_starts() == []
+
+        env.pool._vulkan_info = lambda: HARDWARE
+        assert env.pool.detect_boxes(PLANES, **ask) == ANSWER
+        assert len(reported) == 1
+        assert len(env.gpu_starts()) == 1
 
     def test_a_request_read_on_the_gpu_or_by_a_cpu_worker_reports_nothing(self, envs):
         env = envs()

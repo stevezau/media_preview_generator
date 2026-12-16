@@ -19,6 +19,16 @@ from loguru import logger
 # the tonemap_opencl Jellyfin patch, etc.).
 MIN_FFMPEG_VERSION = (7, 0, 0)
 
+# A first start after a reboot can read FFmpeg and its libraries from a slow disk.
+_HWACCELS_TIMEOUT_S = 30
+
+
+class FFmpegNoAnswerError(Exception):
+    """FFmpeg timed out, didn't start or said nothing: that says nothing about what it or the GPU can do.
+
+    The message completes a sentence that starts with "FFmpeg".
+    """
+
 
 def ffmpeg_binary() -> str:
     """Return the FFmpeg binary jobs run (jellyfin-ffmpeg when installed), so probes test the same build."""
@@ -141,12 +151,11 @@ def _check_ffmpeg_version() -> bool:
     return False
 
 
-def _get_ffmpeg_hwaccels() -> list[str]:
-    """Get list of available FFmpeg hardware accelerators.
+def _ask_ffmpeg_hwaccels() -> list[str]:
+    """The hardware accelerators ``ffmpeg -hwaccels`` lists (e.g. ``["cuda", "vaapi", "vulkan"]``).
 
-    Returns:
-        List[str]: Hardware-accel names reported by ``ffmpeg -hwaccels``
-        (e.g. ``["cuda", "vaapi", "vulkan"]``).  Empty on any error.
+    Raises:
+        FFmpegNoAnswerError: FFmpeg couldn't be asked.
     """
     try:
         result = subprocess.run(
@@ -155,35 +164,45 @@ def _get_ffmpeg_hwaccels() -> list[str]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5,
+            timeout=_HWACCELS_TIMEOUT_S,
         )
-        if result.returncode != 0:
-            logger.debug("Failed to get FFmpeg hardware accelerators: {}", result.stderr)
-            return []
+    except subprocess.TimeoutExpired as exc:
+        raise FFmpegNoAnswerError(f"didn't answer within {_HWACCELS_TIMEOUT_S} seconds") from exc
+    except Exception as exc:
+        raise FFmpegNoAnswerError(f"couldn't start: {exc}") from exc
+    if result.returncode != 0:
+        last_line = str(result.stderr or "").strip().rpartition("\n")[2]
+        raise FFmpegNoAnswerError(f"exited with code {result.returncode}" + (f": {last_line}" if last_line else ""))
+    lines = [line.strip() for line in result.stdout.split("\n") if line.strip()]
+    if not lines:
+        raise FFmpegNoAnswerError("printed nothing")
+    return [line for line in lines if not line.startswith("Hardware acceleration methods:")]
 
-        hwaccels = []
-        for line in result.stdout.split("\n"):
-            line = line.strip()
-            if line and not line.startswith("Hardware acceleration methods:"):
-                hwaccels.append(line)
 
-        return hwaccels
-    except Exception as e:
-        logger.debug("Error getting FFmpeg hardware accelerators: {}", e)
+def _get_ffmpeg_hwaccels() -> list[str]:
+    """:func:`_ask_ffmpeg_hwaccels`, or an empty list when FFmpeg couldn't be asked."""
+    try:
+        return _ask_ffmpeg_hwaccels()
+    except FFmpegNoAnswerError as exc:
+        logger.debug("Couldn't list FFmpeg's hardware accelerators: FFmpeg {}", exc)
         return []
 
 
-def _is_hwaccel_available(hwaccel: str) -> bool:
+def _is_hwaccel_available(hwaccel: str, *, must_answer: bool = False) -> bool:
     """Check if a specific hardware acceleration is available.
 
     Args:
         hwaccel: Hardware acceleration type to check (e.g. ``"cuda"``,
             ``"vaapi"``, ``"vulkan"``).
+        must_answer: Raise when FFmpeg couldn't be asked, for a caller that keeps the answer.
 
     Returns:
         bool: True if available in this FFmpeg build, False otherwise.
+
+    Raises:
+        FFmpegNoAnswerError: With ``must_answer``, FFmpeg couldn't be asked.
     """
-    available_hwaccels = _get_ffmpeg_hwaccels()
+    available_hwaccels = _ask_ffmpeg_hwaccels() if must_answer else _get_ffmpeg_hwaccels()
     is_available = hwaccel in available_hwaccels
 
     if is_available:
