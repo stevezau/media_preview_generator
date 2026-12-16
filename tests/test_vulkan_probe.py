@@ -267,9 +267,11 @@ class TestUnfinishedCheck:
 
     def test_startup_adds_no_second_warning(self, monkeypatch, warnings):
         unfinished = vc.VulkanCheck(False, "check_unfinished", "t", "w", "f")
-        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus, diag=None: [unfinished])
-        vc.log_vulkan_warnings([INTEL])
-        assert warnings == []
+        refused = vc.VulkanCheck(False, "driver_refused", "t", "w", "f")
+        monkeypatch.setattr(vc, "get_vulkan_checks", lambda gpus, diag=None: [unfinished, refused])
+        vc.log_vulkan_warnings([INTEL, INTEL | {"name": "Arc A380"}])
+        assert len(warnings) == 1
+        assert "Arc A380" in warnings[0]
 
 
 def test_the_diagnostic_bundle_says_the_check_did_not_finish(ffmpeg):
