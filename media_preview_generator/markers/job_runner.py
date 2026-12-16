@@ -1535,6 +1535,8 @@ def _start_dispatcher(jm, settings, job_id: str, config, state: _PassState, ctx:
     # resize under the settings lock so a save landing in between (including one after the GPU
     # selection above was read) isn't undone.
     try:
+        # Read again: a late GPU check may have finished before the pool was registered, and then missed it.
+        detected_gpus = _ensure_gpu_cache()
         with settings.locked():
             selected_gpus = _build_selected_gpus(settings, detected=detected_gpus)
             if not refresh_worker_groups(dispatcher.worker_pool, config, selected_gpus):

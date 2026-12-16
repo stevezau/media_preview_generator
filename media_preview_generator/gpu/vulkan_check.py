@@ -600,7 +600,7 @@ def get_vulkan_checks(
         ffmpeg_has_vulkan = True
         if probe.device is None and not probe.failure:
             try:
-                ffmpeg_has_vulkan = _is_hwaccel_available("vulkan", must_answer=True)
+                ffmpeg_has_vulkan = _is_hwaccel_available("vulkan")
             except FFmpegNoAnswerError as exc:
                 probe = replace(probe, failure=str(exc))
         checks = check_gpus(

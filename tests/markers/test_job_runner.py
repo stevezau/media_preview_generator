@@ -595,15 +595,16 @@ class TestRun:
 
     def test_the_saved_gpu_config_is_read_and_applied_under_the_settings_lock(self, env, monkeypatch):
         # The GPU selection passed to get_or_create_dispatcher is read before the lock; it's read again, and
-        # applied, under it so a save landing in between isn't undone. GPUs are detected once, before the lock,
-        # and that list is what both reads use: detection never runs under the lock.
+        # applied, under it so a save landing in between isn't undone. Detection never runs under the lock; its list is
+        # read again once the pool is registered, for GPUs that a late check found in between.
         env.sm.cpu_threads = 2
         order = []
-        detected = [{"type": "nvidia", "device": "/dev/nvidia0"}]
+        late = [{"type": "nvidia", "device": "/dev/nvidia0"}]
+        lists = [[], late]
 
         def ensure_gpu_cache():
             order.append("detect")
-            return detected
+            return lists.pop(0)
 
         def build_selected_gpus(settings, detected=None):
             order.append(("gpus read", detected))
@@ -618,9 +619,10 @@ class TestRun:
         self._run()
         assert order == [
             "detect",
-            ("gpus read", detected),
+            ("gpus read", []),
+            "detect",
             "lock",
-            ("gpus read", detected),
+            ("gpus read", late),
             ("gpu", env.gpus),
             ("cpu", 2),
             "unlock",

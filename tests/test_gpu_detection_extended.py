@@ -566,12 +566,13 @@ d3d11va
 
     @patch("subprocess.run")
     def test_get_ffmpeg_hwaccels_failure(self, mock_run):
-        """Test handling FFmpeg hwaccels failure."""
-        mock_run.return_value = MagicMock(returncode=1)
+        """A failed ``-hwaccels`` is no answer, not an empty list."""
+        from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
 
-        hwaccels = _get_ffmpeg_hwaccels()
+        mock_run.return_value = MagicMock(returncode=1, stderr="")
 
-        assert hwaccels == []
+        with pytest.raises(FFmpegNoAnswerError, match="exited with code 1"):
+            _get_ffmpeg_hwaccels()
 
 
 class TestFFmpegVersion:

@@ -394,6 +394,9 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                 detected_gpus = _ensure_gpu_cache()
                 dispatcher = get_or_create_dispatcher(config, _build_selected_gpus(settings, detected=detected_gpus))
                 jm.set_active_worker_pool(job_id, dispatcher.worker_pool)
+                # A late GPU check may have finished before the pool was registered, and then missed it.
+                if (late_gpus := _ensure_gpu_cache()) != detected_gpus:
+                    get_or_create_dispatcher(config, _build_selected_gpus(settings, detected=late_gpus))
                 tracker = dispatcher.submit_items(
                     job_id=job_id,
                     items=items,

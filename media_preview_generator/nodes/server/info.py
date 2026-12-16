@@ -21,6 +21,7 @@ from typing import Any
 
 from loguru import logger
 
+from ...gpu.ffmpeg_capabilities import FFmpegNoAnswerError
 from ...gpu.vulkan_check import clear_vulkan_check_cache, diagnose_nvidia_environment, log_vulkan_warnings
 from . import nodelog
 from .tasks import probe_temp_folder
@@ -326,6 +327,15 @@ class WorkerInfo:
                     if (entry["type"], entry["device"]) in known:
                         entry["vulkan"] = known[(entry["type"], entry["device"])]
                 detected_ok = True
+            except FFmpegNoAnswerError as exc:
+                with self._cache_lock:
+                    found = list(self._gpus) if self._gpus is not None else []
+                error = f"FFmpeg {exc}"
+                logger.log(
+                    "DEBUG" if error == self._gpu_error else "WARNING",
+                    "The GPU check didn't finish: {}. This node keeps its last GPU list and tries again by itself.",
+                    error,
+                )
             except Exception as exc:  # noqa: BLE001 - a broken probe must not take /v1/info down with it
                 logger.opt(exception=True).warning("GPU detection failed on this node; it keeps its last GPU list")
                 with self._cache_lock:
