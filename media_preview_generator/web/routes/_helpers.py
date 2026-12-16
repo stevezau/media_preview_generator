@@ -151,12 +151,18 @@ def rescan_gpu_cache() -> list[dict]:
         return _detect_gpus_again()
 
 
+def _working_devices(gpus: list[dict]) -> set[str]:
+    return {gpu["device"] for gpu in gpus if gpu.get("status") != "failed"}
+
+
 def _detect_gpus_again() -> list[dict]:
-    """Detect, and if this is the answer FFmpeg didn't give before, add the GPUs' workers. Call while holding
+    """Detect, and if this is the answer FFmpeg didn't give before, add the new GPUs' workers. Call while holding
     ``_gpu_detect_lock``."""
     was_unknown = bool(_gpu_no_answer)
+    before = _working_devices(_gpu_last_found)
     gpus = _detect_and_cache_gpus()
-    if was_unknown and not _gpu_no_answer and gpus:
+    # Only when GPUs were added and none lost: a busy GPU can fail its test, and the refresh would drop its workers.
+    if was_unknown and not _gpu_no_answer and _working_devices(gpus) > before:
         # On its own thread: the caller may hold a lock the worker pool needs.
         threading.Thread(target=_add_late_gpu_workers, name="late-gpu-workers", daemon=True).start()
     return gpus

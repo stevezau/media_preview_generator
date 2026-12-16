@@ -155,6 +155,25 @@ class TestTheAppsCache:
         _helpers._retry_unanswered_detection(sleep=lambda s: None)
         assert _helpers._ensure_gpu_cache() == []  # an answer of "none" is believed
 
+    @pytest.mark.parametrize(
+        ("later", "refreshed"),
+        [
+            ([("INTEL", "/dev/dri/renderD128", {"status": "failed"})], False),
+            ([("INTEL", "/dev/dri/renderD128", {"status": "failed"}), ("NVIDIA", "cuda:0", {})], False),
+            ([("NVIDIA", "cuda:0", {})], False),
+            ([*FOUND, ("NVIDIA", "cuda:0", {})], True),
+        ],
+        ids=["it_failed", "it_failed_beside_a_new_one", "it_is_gone", "one_more"],
+    )
+    def test_a_retry_never_takes_workers_from_the_running_pool(self, detection, later, refreshed):
+        # A busy GPU can fail its decode test; refreshing the pool then would drop a running job's GPU workers.
+        detection.answers = [FOUND, SILENT, later]
+        _helpers._ensure_gpu_cache()
+        _helpers.rescan_gpu_cache()
+        _helpers._retry_unanswered_detection(sleep=lambda s: None)
+        assert detection.calls == 3
+        assert detection.pool_refreshed.wait(5 if refreshed else 0.2) is refreshed
+
     def test_others_read_the_old_list_while_a_rescan_runs(self, detection, monkeypatch):
         before = _helpers._ensure_gpu_cache()
         seen = []
