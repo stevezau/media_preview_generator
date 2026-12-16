@@ -31,6 +31,7 @@ from .ffmpeg_capabilities import (
     _get_ffmpeg_hwaccels,
     _is_hwaccel_available,
     ffmpeg_binary,
+    hwaccels_asked_once,
 )
 from .vaapi_probe import _format_driver_label
 
@@ -951,19 +952,23 @@ def detect_all_gpus() -> list[tuple[str, str, dict]]:
             - gpu_device: Device path or info string
             - gpu_info_dict: Dictionary with GPU details (name, vram, etc.)
 
+    Raises:
+        FFmpegNoAnswerError: FFmpeg couldn't be asked what it supports, so
+            which GPUs work isn't known. An empty list means there are none.
+
     """
     logger.debug("=== Starting Multi-GPU Detection ===")
-    _log_system_info()
-
     detected_gpus = []
+    with hwaccels_asked_once():
+        _log_system_info()
 
-    # Detect GPUs based on platform
-    if platform.system() == "Linux":
-        detected_gpus.extend(_detect_linux_gpus())
-    elif is_windows():
-        detected_gpus.extend(_detect_windows_gpus())
-    elif is_macos():
-        detected_gpus.extend(_detect_macos_gpus())
+        # Detect GPUs based on platform
+        if platform.system() == "Linux":
+            detected_gpus.extend(_detect_linux_gpus())
+        elif is_windows():
+            detected_gpus.extend(_detect_windows_gpus())
+        elif is_macos():
+            detected_gpus.extend(_detect_macos_gpus())
 
     logger.debug("=== Multi-GPU Detection Complete: Found {} working GPU(s) ===", len(detected_gpus))
     return detected_gpus

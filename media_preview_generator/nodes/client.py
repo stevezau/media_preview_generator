@@ -37,8 +37,8 @@ READ_TIMEOUT_S = 10.0
 # /v1/info never waits on GPU detection, so a node that doesn't answer it this fast is stuck; three tries of it then
 # call a hung node offline within a minute, however slowly it sends, while the files it dropped are held back from it.
 INFO_TIMEOUT_S = 10.0
-# A rescan runs GPU detection while the request waits (measured 0.7-1.3 s). With an FFmpeg that hangs, detection's and
-# the Vulkan probe's own time limits add up to about 100 s; giving up earlier would leave a lost GPU unnoticed.
+# A rescan runs GPU detection and the Vulkan probe while the request waits (measured 0.7-1.3 s). FFmpeg's own time limits
+# can add up to about 100 s on a slow or wedged GPU; giving up earlier would leave a lost GPU unnoticed.
 GPU_RESCAN_TIMEOUT_S = 120.0
 # The longest wait for the next byte of a task's frames. The node sends the tar it already wrote, so bytes start at
 # once and keep coming however slow the link: this long with none is a stalled link. A job's cancel, or the app's

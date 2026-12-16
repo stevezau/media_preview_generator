@@ -122,6 +122,8 @@ Only with **Use this app's markers**, which is the default. Choose **Keep Plex's
 
 Open **Settings → Processing options → GPU device tuning**. It lists each detected GPU with its name and device. **Rescan GPUs** checks again. The Workers panel on the Dashboard shows which groups use them.
 
+If it says the GPU check didn't finish, FFmpeg gave no answer. The app keeps the GPUs it found before, or uses the CPU if it hasn't found any, and checks again after 1 minute, then 5, then every 15 minutes.
+
 ### Can it use more than one GPU?<a id="can-i-use-multiple-gpus"></a>
 
 Yes. In **Settings → Workers**, add each GPU as a device in a worker group and set its worker count. GPUs in other machines can join as [worker nodes](remote-nodes.md). Each group can run on its own hours.

@@ -193,6 +193,13 @@ function collectGpuConfig() {
     return config;
 }
 
+// Below the GPUs found before: why the last check didn't finish.
+function renderGpuCheckUnfinished(message) {
+    if (!message) return;
+    document.getElementById('gpuConfigList').insertAdjacentHTML('beforeend',
+        `<div class="hint-line"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i><span>${escapeHtml(message)}</span></div>`);
+}
+
 // Settings page only: worker counts and jobs live in worker groups, so a GPU here has just its FFmpeg thread count.
 // Failed GPUs keep their input so the saved value is not dropped from gpu_config.
 function renderGpuTuningPanel(detectedGpus, savedConfig) {

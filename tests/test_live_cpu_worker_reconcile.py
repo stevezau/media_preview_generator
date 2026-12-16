@@ -1022,3 +1022,34 @@ class TestGpuListSurvivesARescan:
         bundle = resp.get_data(as_text=True)
         assert f"  - type=NVIDIA name=Fake GPU device={GPU_DEVICE}" in bundle
         assert "(none detected)" not in bundle
+
+
+def test_a_gpu_found_by_a_late_check_gets_its_workers_in_the_running_pool(app, monkeypatch):
+    from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
+    from media_preview_generator.web.routes import _helpers
+
+    def silent():
+        raise FFmpegNoAnswerError("didn't answer within 30 seconds")
+
+    pool = _live_pool(app, cpu=1)
+    with app.app_context():
+        get_settings_manager().update({"worker_groups": _groups(1, 2), "gpu_config": _gpu_config(2)})
+    monkeypatch.setattr(_helpers, "_start_gpu_retries", lambda: None)
+    monkeypatch.setattr(_helpers, "_gpu_retry_running", False)
+    _helpers.clear_gpu_cache()
+    try:
+        monkeypatch.setattr("media_preview_generator.gpu.detect.detect_all_gpus", silent)
+        assert _helpers._ensure_gpu_cache() == []
+        assert _gpu_workers(pool) == []
+
+        monkeypatch.setattr(
+            "media_preview_generator.gpu.detect.detect_all_gpus",
+            lambda: [("NVIDIA", GPU_DEVICE, {"name": "Fake GPU"})],
+        )
+        _helpers._retry_unanswered_detection(sleep=lambda s: None)
+        for thread in threading.enumerate():
+            if thread.name == "late-gpu-workers":
+                thread.join(10)
+        assert len(_gpu_workers(pool)) == 2
+    finally:
+        _helpers.clear_gpu_cache()

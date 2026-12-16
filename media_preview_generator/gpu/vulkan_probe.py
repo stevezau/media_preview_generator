@@ -39,6 +39,7 @@ from .. import utils
 from ..utils import is_node_mode, scratch_dir
 from .enumeration import _is_wsl2
 from .ffmpeg_capabilities import (
+    NO_ANSWER_RETRY_WAITS_S,
     FFmpegNoAnswerError,
     _is_hwaccel_available,
     ffmpeg_binary,
@@ -54,7 +55,6 @@ _VULKAN_DEBUG_BUFFER: str = ""
 _VULKAN_FAILURE: str = ""
 _VULKAN_FAILURES: int = 0
 _VULKAN_RETRY_AT: float = 0.0
-_VULKAN_RETRY_WAITS_S = (60, 300, 900)
 _VULKAN_PROBE_TIMEOUT_S = 10
 _monotonic = time.monotonic
 # Concurrent first callers (FFmpeg workers on the DV5 path) must not each run the multi-second probe.
@@ -534,7 +534,7 @@ def _probe_vulkan_device() -> str | None:
     """
     global _VULKAN_ENV_OVERRIDES, _VULKAN_DEBUG_BUFFER
 
-    if not _is_hwaccel_available("vulkan", must_answer=True):
+    if not _is_hwaccel_available("vulkan"):
         # DEBUG only: get_vulkan_device_info() logs the user-facing line.
         logger.debug("Vulkan probe: FFmpeg was built without Vulkan hwaccel support. {}", dv5_no_vulkan_effect())
         return None
@@ -854,7 +854,7 @@ def _note_unanswered_probe(reason: str) -> None:
     """Set when the probe is due again after FFmpeg gave no answer. The first in a row is a WARNING, the rest DEBUG."""
     global _VULKAN_FAILURE, _VULKAN_FAILURES, _VULKAN_RETRY_AT
     _VULKAN_FAILURES += 1
-    wait_s = _VULKAN_RETRY_WAITS_S[min(_VULKAN_FAILURES, len(_VULKAN_RETRY_WAITS_S)) - 1]
+    wait_s = NO_ANSWER_RETRY_WAITS_S[min(_VULKAN_FAILURES, len(NO_ANSWER_RETRY_WAITS_S)) - 1]
     _VULKAN_RETRY_AT = _monotonic() + wait_s
     _VULKAN_FAILURE = reason
     logger.log(

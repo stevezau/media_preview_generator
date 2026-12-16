@@ -446,6 +446,17 @@ def _backup_settings_before_migrating(sm, from_schema: int) -> str:
         return ""
 
 
+# What a step lost because the GPU check didn't finish. The upgrade card shows these as they are.
+_OLD_GPU_SETTINGS_LOST = (
+    "The GPU check didn't finish during the upgrade, so your old GPU worker count wasn't carried over. Add a worker "
+    "group for your GPU under Settings → Workers."
+)
+_NO_GROUP_FOR_GPU = (
+    "The GPU check didn't finish during the upgrade. A GPU that wasn't in your GPU settings has no worker group and "
+    "won't be used. Add one under Settings → Workers."
+)
+
+
 def _migrate_schema(sm, *, announce: bool = True, plex_server_id: str | None = None) -> None:
     """Run incremental schema migrations on settings.
 
@@ -566,6 +577,7 @@ def _migrate_schema(sm, *, announce: bool = True, plex_server_id: str | None = N
         # interesting enough to surface in the dashboard.
         if notes and (msg := _USER_FACING_NOTES.get(target_v)):
             user_notes.append(msg)
+        user_notes.extend(note for note in notes if note in (_OLD_GPU_SETTINGS_LOST, _NO_GROUP_FOR_GPU))
 
     if current < 2:
         _run(2, _migrate_to_v2)
@@ -714,16 +726,9 @@ def _migrate_to_v2(sm) -> list:
             old_threads = 0
             old_ffmpeg = 2
 
-        try:
-            from .gpu.detect import detect_all_gpus
-
-            detected = detect_all_gpus()
-        except Exception:
-            logger.debug(
-                "Settings migration: GPU detection raised during v2 upgrade; proceeding with an empty GPU list.",
-                exc_info=True,
-            )
-            detected = []
+        detected = _detect_gpus_for_old_settings()
+        if detected is None and old_threads > 0:
+            notes.append(_OLD_GPU_SETTINGS_LOST)
 
         if detected and old_threads > 0:
             count = len(detected)
@@ -1847,20 +1852,21 @@ def _migrate_to_v20(sm) -> list:
     return ["v20: removed Needs review; run Find markers manually or with a schedule to decide those files again"]
 
 
-def _detected_gpus_for_legacy_groups() -> list[dict]:
-    """Detected, non-failed GPUs from the app's cached detection; empty (with a warning) when detection fails."""
+def _detected_gpus_for_legacy_groups() -> list[dict] | None:
+    """Detected, non-failed GPUs from the app's cached detection; None (with a warning) when detection fails twice."""
     try:
-        from .web.routes._helpers import _ensure_gpu_cache
+        from .web.routes._helpers import _ensure_gpu_cache, gpu_check_unfinished, rescan_gpu_cache
 
-        return [g for g in _ensure_gpu_cache() if isinstance(g, dict) and g.get("status") != "failed"]
+        gpus = _ensure_gpu_cache()
+        if gpu_check_unfinished():  # the first try has often read a slow disk by now
+            gpus = rescan_gpu_cache()
+        problem = gpu_check_unfinished()
     except Exception as exc:
-        logger.warning(
-            "Could not detect GPUs while migrating worker groups ({}: {}). GPUs missing from your GPU settings "
-            "get no worker group; add them under Settings > Workers.",
-            type(exc).__name__,
-            exc,
-        )
-        return []
+        gpus, problem = [], f"{type(exc).__name__}: {exc}"
+    if problem:
+        logger.warning("{} ({})", _NO_GROUP_FOR_GPU, problem)
+        return None
+    return [g for g in gpus if isinstance(g, dict) and g.get("status") != "failed"]
 
 
 def _migrate_to_v21(sm) -> list[str]:
@@ -1876,6 +1882,9 @@ def _migrate_to_v21(sm) -> list[str]:
     else:
         # Only a finished install ran on the old auto-include rule; a fresh one picks its GPUs in setup.
         detected = _detected_gpus_for_legacy_groups() if stored.get("setup_complete") else []
+        if detected is None:
+            notes.append(_NO_GROUP_FOR_GPU)
+            detected = []
         groups = groups_from_legacy(stored, detected)
         configured = {
             str(e["device"]) for e in stored.get("gpu_config") or [] if isinstance(e, dict) and e.get("device")
@@ -2067,6 +2076,21 @@ def _intro_credits_on_any_server(sm) -> bool:
 # =========================================================================
 
 
+def _detect_gpus_for_old_settings() -> list[tuple[str, str, dict]] | None:
+    """The GPUs to give the old single GPU setting to; None (with a warning) when detection fails."""
+    from .gpu.detect import detect_all_gpus
+    from .gpu.ffmpeg_capabilities import FFmpegNoAnswerError
+
+    try:
+        try:
+            return detect_all_gpus()
+        except FFmpegNoAnswerError:  # the first try has often read a slow disk by now
+            return detect_all_gpus()
+    except Exception as exc:
+        logger.warning("{} ({}: {})", _OLD_GPU_SETTINGS_LOST, type(exc).__name__, exc)
+        return None
+
+
 def _build_gpu_config_from_env() -> list[dict[str, Any]] | None:
     """Build gpu_config list from legacy GPU env vars.
 
@@ -2095,14 +2119,7 @@ def _build_gpu_config_from_env() -> list[dict[str, Any]] | None:
         gpu_threads = 1
         ffmpeg_threads = 2
 
-    try:
-        from .gpu.detect import detect_all_gpus
-
-        detected = detect_all_gpus()
-    except Exception:
-        logger.debug("GPU detection unavailable during env migration", exc_info=True)
-        detected = []
-
+    detected = _detect_gpus_for_old_settings()
     if not detected:
         return []
 
