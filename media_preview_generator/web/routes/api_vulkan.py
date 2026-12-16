@@ -677,6 +677,7 @@ def get_vulkan_debug():
         "--- Probe result ---",
         f"device:      {device_info.device}",
         f"is_software: {device_info.is_software}",
+        f"finished:    {f'no (FFmpeg {device_info.failure})' if device_info.failure else 'yes'}",
         "",
         "--- Detected GPUs (from the last GPU scan) ---",
         *gpu_lines,
@@ -722,6 +723,8 @@ def get_vulkan_debug():
         bundle_lines.append(f"(last {len(debug_buffer)} bytes of ffmpeg stderr from the diagnostic probe)")
         bundle_lines.append("")
         bundle_lines.append(debug_buffer)
+    elif device_info.failure:
+        bundle_lines.append("(empty: the check didn't finish, so there is nothing to show)")
     else:
         bundle_lines.append(
             "(empty: no diagnostic probe was run; Vulkan either worked"

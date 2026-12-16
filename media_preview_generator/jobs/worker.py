@@ -16,7 +16,11 @@ from loguru import logger
 
 from ..config import Config
 from ..job_kinds import CPU_ONLY_KINDS, ItemOutcome, normalize_outcome, outcome_value
-from ..markers.credits.textdet_helper import CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_ON_CPU_PREFIX
+from ..markers.credits.textdet_helper import (
+    CREDITS_KEPT_ON_CPU_PREFIX,
+    CREDITS_ON_CPU_PREFIX,
+    CREDITS_VULKAN_UNKNOWN,
+)
 from ..nodes.executor import FileNotVisibleError, NodeRequeue, NodeUnavailableError, Placement, placed_on, requeue_for
 from ..processing.generator import (
     FALLBACK_CODEC,
@@ -997,15 +1001,16 @@ class Worker:
         return f" No other GPU left to try ({' and '.join(others)} couldn't either)."
 
     def _blame_gpu_for(self, reason: str) -> None:
-        """Count this file's fallback against its GPU, unless the GPU only lacks the video's format or keeps credits
-        on the CPU by design: neither is a fault, and "GPU keeps failing" would send the user to a driver that's fine.
+        """Count this file's fallback against its GPU, unless the GPU only lacks the video's format, keeps credits on
+        the CPU by design or is still waiting for its Vulkan check. None of these is a fault, and "GPU keeps failing"
+        would send the user to a driver that's fine.
 
         Args:
             reason: Why the file, or a step of it, ran on the CPU.
         """
         if GPU_LACKS_FORMAT in reason:
             self.gpu_lacked_format = True
-        elif not reason.startswith(CREDITS_KEPT_ON_CPU_PREFIX):
+        elif not reason.startswith((CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_VULKAN_UNKNOWN)):
             self.gpu_blame_reason = reason
 
     def _record_gpu_file(self, *, gpu_decoded: bool, cancelled: bool) -> None:

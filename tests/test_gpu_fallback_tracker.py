@@ -16,7 +16,7 @@ from media_preview_generator.jobs.gpu_fallback import (
     notification_id,
 )
 from media_preview_generator.jobs.worker import Worker, WorkerPool
-from media_preview_generator.markers.credits.textdet_helper import CREDITS_KEPT_ON_CPU_PREFIX
+from media_preview_generator.markers.credits.textdet_helper import CREDITS_KEPT_ON_CPU_PREFIX, CREDITS_VULKAN_UNKNOWN
 from media_preview_generator.processing import CancellationError, CodecNotSupportedError
 from media_preview_generator.processing.generator import GPU_LACKS_FORMAT
 from media_preview_generator.processing.multi_server import PublisherResult, PublisherStatus
@@ -355,12 +355,13 @@ class TestOnlyAFaultCountsAgainstTheGpu:
         assert state.streak == 4  # a CPU rerun isn't the GPU decoding, so it doesn't end the streak either
         assert worker.last_task_cpu_fallback is True
 
-    def test_a_kinds_file_whose_credits_are_kept_on_the_cpu_counts_as_the_gpus(self):
+    @pytest.mark.parametrize("reason", [KEPT_ON_CPU, CREDITS_VULKAN_UNKNOWN], ids=["kept", "vulkan_unknown"])
+    def test_a_kinds_file_whose_credits_the_gpu_is_not_to_blame_for_counts_as_the_gpus(self, reason):
         # The GPU still decodes the frames whose text the CPU reads, so a file it finished ends a streak.
         worker = Worker(0, "GPU", "intel", "/dev/dri/renderD128", 0, "GPU A")
 
         def process(item, **kwargs):
-            kwargs["fallback_callback"](KEPT_ON_CPU)
+            kwargs["fallback_callback"](reason)
             return ItemOutcome("markers_published")
 
         for _ in range(5):
