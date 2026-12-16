@@ -474,14 +474,6 @@ def _run_vulkan_probe(
     return None, stderr
 
 
-def _rerun_vulkan_probe(env_overrides: dict) -> tuple[str | None, str]:
-    """:func:`_run_vulkan_probe` for the strategies after the first: no answer reads as no device."""
-    try:
-        return _run_vulkan_probe(env_overrides)
-    except FFmpegNoAnswerError as exc:
-        return None, f"FFmpeg {exc}"
-
-
 def _probe_vulkan_device() -> str | None:
     """Return the Vulkan device libplacebo will use, running up to three strategies.
 
@@ -538,7 +530,7 @@ def _probe_vulkan_device() -> str | None:
 
     Raises:
         FFmpegNoAnswerError: FFmpeg didn't say whether it has Vulkan, or
-            didn't answer Strategy 1 and no NVIDIA retry found a device.
+            no hardware device was found and at least one try got no answer.
     """
     global _VULKAN_ENV_OVERRIDES, _VULKAN_DEBUG_BUFFER
 
@@ -547,13 +539,17 @@ def _probe_vulkan_device() -> str | None:
         logger.debug("Vulkan probe: FFmpeg was built without Vulkan hwaccel support. {}", dv5_no_vulkan_effect())
         return None
 
+    unanswered: list[FFmpegNoAnswerError] = []
+
+    def _try_probe(env_overrides: dict | None = None) -> str | None:
+        try:
+            return _run_vulkan_probe(env_overrides)[0]
+        except FFmpegNoAnswerError as exc:
+            unanswered.append(exc)
+            return None
+
     # Strategy 1: default probe.
-    unanswered: FFmpegNoAnswerError | None = None
-    device: str | None = None
-    try:
-        device, _ = _run_vulkan_probe()
-    except FFmpegNoAnswerError as exc:
-        unanswered = exc
+    device = _try_probe()
 
     # Fast-path short-circuit for the overwhelmingly common case:
     # strategy 1 returned NVIDIA or a non-NVIDIA hardware device and
@@ -614,7 +610,7 @@ def _probe_vulkan_device() -> str | None:
     if nvidia_egl_vendor:
         logger.debug("Vulkan probe: forcing __EGL_VENDOR_LIBRARY_FILENAMES={}", nvidia_egl_vendor)
         retry_env = {"__EGL_VENDOR_LIBRARY_FILENAMES": nvidia_egl_vendor}
-        retry_device, _ = _rerun_vulkan_probe(retry_env)
+        retry_device = _try_probe(retry_env)
         if _retry_is_useful(retry_device):
             logger.debug(
                 "Vulkan probe: success with {!r} via __EGL_VENDOR_LIBRARY_FILENAMES={}",
@@ -677,7 +673,7 @@ def _probe_vulkan_device() -> str | None:
                     libegl_nvidia,
                 )
                 retry_env = {"__EGL_VENDOR_LIBRARY_FILENAMES": synth_vendor_path}
-                retry_device, _ = _rerun_vulkan_probe(retry_env)
+                retry_device = _try_probe(retry_env)
                 if _retry_is_useful(retry_device):
                     logger.info(
                         "Vulkan probe: success with {!r} via generated vendor file at {}",
@@ -719,7 +715,7 @@ def _probe_vulkan_device() -> str | None:
                     libglx_nvidia,
                     retry_env,
                 )
-                retry_device, _ = _rerun_vulkan_probe(retry_env)
+                retry_device = _try_probe(retry_env)
                 if retry_device and _is_nvidia_vulkan_device(retry_device):
                     logger.info(
                         "Vulkan probe: success with {!r} via generated NVIDIA ICD file at {}",
@@ -749,7 +745,7 @@ def _probe_vulkan_device() -> str | None:
         retry_env = {"VK_DRIVER_FILES": nvidia_icd}
         if nvidia_egl_vendor:
             retry_env["__EGL_VENDOR_LIBRARY_FILENAMES"] = nvidia_egl_vendor
-        retry_device, _ = _rerun_vulkan_probe(retry_env)
+        retry_device = _try_probe(retry_env)
         if _retry_is_useful(retry_device):
             logger.debug("Vulkan probe: success with {!r} via {}", retry_device, retry_env)
             _VULKAN_ENV_OVERRIDES = dict(retry_env)
@@ -762,16 +758,20 @@ def _probe_vulkan_device() -> str | None:
     else:
         logger.debug("Vulkan probe: no NVIDIA ICD JSON found at {}; skipping that method.", _NVIDIA_ICD_JSON_PATHS)
 
+    if unanswered and (device is None or _is_software_vulkan_device(device)):
+        raise unanswered[0]
+
     # Strategy 3: VK_LOADER_DEBUG=all capture for issue reports.
     diag_overrides: dict = {"VK_LOADER_DEBUG": "all"}
     if nvidia_egl_vendor or synth_vendor_path:
         diag_overrides["__EGL_VENDOR_LIBRARY_FILENAMES"] = nvidia_egl_vendor or synth_vendor_path
     if nvidia_icd or synth_icd_path:
         diag_overrides["VK_DRIVER_FILES"] = nvidia_icd or synth_icd_path
-    _, diag_stderr = _rerun_vulkan_probe(diag_overrides)
+    try:
+        _, diag_stderr = _run_vulkan_probe(diag_overrides)
+    except FFmpegNoAnswerError as exc:
+        diag_stderr = f"FFmpeg {exc}"
     _VULKAN_DEBUG_BUFFER = (diag_stderr or "")[-_VULKAN_DEBUG_BUFFER_CAP:]
-    if unanswered is not None:
-        raise unanswered
     # One-line WARNING at Strategy-3 exit is fine because it only runs
     # once per probe (first call to get_vulkan_device_info), and only
     # when everything else has already failed — i.e. the user DOES have
@@ -805,7 +805,7 @@ def _run_vulkan_probe_once() -> None:
 
     No answer from FFmpeg is not cached as one: it only sets when the probe is due again.
     """
-    global _VULKAN_DEVICE_CACHE, _VULKAN_DEVICE_PROBED, _VULKAN_FAILURE, _VULKAN_DEBUG_BUFFER
+    global _VULKAN_DEVICE_CACHE, _VULKAN_DEVICE_PROBED, _VULKAN_FAILURE
     # A macOS worker node's FFmpeg (jellyfin-ffmpeg) has no libplacebo and its Profile 5 path uses VideoToolbox, so
     # there is no Vulkan to find, and the probe's container advice doesn't apply.
     if utils.is_macos():
@@ -814,7 +814,6 @@ def _run_vulkan_probe_once() -> None:
         _VULKAN_DEVICE_PROBED = True
         return
     logger.debug("Vulkan device info: running the probe")
-    _VULKAN_DEBUG_BUFFER = ""
     try:
         _VULKAN_DEVICE_CACHE = _probe_vulkan_device()
     except FFmpegNoAnswerError as exc:
@@ -867,9 +866,9 @@ def _note_unanswered_probe(reason: str) -> None:
 
 
 def retry_unanswered_vulkan_probe() -> None:
-    """Make a probe FFmpeg gave no answer to due now (a GPU rescan). An answered one is kept."""
-    global _VULKAN_RETRY_AT
-    _VULKAN_RETRY_AT = 0.0
+    """Make a probe FFmpeg gave no answer to due now, its waits starting over (a GPU rescan). An answered one is kept."""
+    global _VULKAN_FAILURES, _VULKAN_RETRY_AT
+    _VULKAN_FAILURES, _VULKAN_RETRY_AT = 0, 0.0
 
 
 def get_vulkan_device_info() -> VulkanProbeResult:

@@ -192,6 +192,46 @@ class TestRetries:
         monkeypatch.setattr(vp, "_run_vulkan_probe", run)
         assert vp.get_vulkan_device_info().device == nvidia
 
+    @pytest.mark.parametrize(
+        ("first", "kept"),
+        [("llvmpipe (software) (0x0)", None), (None, None), (INTEL_DEVICE, INTEL_DEVICE)],
+        ids=["software", "nothing", "intel_hardware"],
+    )
+    def test_an_nvidia_retry_that_timed_out_is_no_answer_unless_other_hardware_works(
+        self, ffmpeg, clock, monkeypatch, first, kept
+    ):
+        monkeypatch.setattr(vp, "_find_nvidia_icd_json", lambda: "/x/nvidia_icd.json")
+        calls = []
+
+        def run(env=None):
+            calls.append(env)
+            if env is None:
+                return first, "stderr"
+            raise vp.FFmpegNoAnswerError("didn't answer within 10 seconds")
+
+        monkeypatch.setattr(vp, "_run_vulkan_probe", run)
+        info = vp.get_vulkan_device_info()
+        assert info.device == kept
+        assert bool(info.failure) is (kept is None)
+        # The diagnostic capture is for a probe FFmpeg answered.
+        assert any("VK_LOADER_DEBUG" in (env or {}) for env in calls) is (kept is not None)
+
+        monkeypatch.setattr(vp, "_run_vulkan_probe", lambda env=None: ("NVIDIA RTX 3060", "") if env else (first, ""))
+        vc.clear_vulkan_check_cache()
+        assert vp.get_vulkan_device_info().device == (kept or "NVIDIA RTX 3060")
+
+    def test_a_rescan_starts_the_waits_over(self, ffmpeg, clock):
+        ffmpeg.hwaccels = "timeout"
+        vp.get_vulkan_device_info()
+        clock[0] += 60
+        vp.get_vulkan_device_info()
+        vc.clear_vulkan_check_cache()
+        vp.get_vulkan_device_info()
+        tries = len(ffmpeg.calls)
+        clock[0] += 60
+        vp.get_vulkan_device_info()
+        assert len(ffmpeg.calls) == tries + 1
+
 
 class TestUnfinishedCheck:
     UNANSWERED = vp.VulkanProbeResult(device=None, is_software=False, failure="didn't answer within 30 seconds")
@@ -214,6 +254,16 @@ class TestUnfinishedCheck:
         no_caps = complete | {"nvidia_capabilities_has_graphics": False, "nvidia_icd_json_path": None}
         checks = vc.check_gpus([NVIDIA], self.UNANSWERED, nvidia_diag=lambda: no_caps)
         assert checks[0].cause == "nvidia_no_graphics_cap"
+
+    def test_ffmpeg_silent_after_an_answered_probe_is_unfinished_and_not_kept(self, ffmpeg, monkeypatch):
+        refused = vc._driver_refused("Intel", {"opened": True}, None, kernel_checked=True)
+        monkeypatch.setattr(vc, "_check_render_node", lambda node, vendor, line: refused)
+        ffmpeg.init = ffmpeg.done(returncode=1, stderr="VK_ERROR_INCOMPATIBLE_DRIVER")
+        vp.get_vulkan_device_info()
+        healthy, ffmpeg.hwaccels = ffmpeg.hwaccels, "timeout"
+        assert real_get_vulkan_checks([INTEL])[0].cause == "check_unfinished"
+        ffmpeg.hwaccels = healthy
+        assert real_get_vulkan_checks([INTEL])[0].cause == "driver_refused"
 
     def test_startup_adds_no_second_warning(self, monkeypatch, warnings):
         unfinished = vc.VulkanCheck(False, "check_unfinished", "t", "w", "f")

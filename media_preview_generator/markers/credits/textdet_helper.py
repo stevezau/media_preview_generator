@@ -978,10 +978,12 @@ class TextDetectorPool:
         key = device_key(gpu, gpu_device_path)
         self._raise_if_closed()
         if key != CPU_KEY:
+            # Before the lock: a probe due again takes seconds, which this device's other workers needn't wait for.
+            vulkan = self._vulkan_info() if gpu in _WEBGPU_VENDORS else None
             # The device's state is read inside its lock: a second worker reading it while the first is still in the
             # self-test would act on a stale "GPU allowed" and start a second, un-self-tested GPU helper.
             with self._locks.hold(key):
-                cpu_reason = self._gpu_refused(key, gpu)
+                cpu_reason = self._gpu_refused(key, vulkan, gpu)
                 if cpu_reason is None:
                     try:
                         answer = self._on_helper(
@@ -1090,7 +1092,7 @@ class TextDetectorPool:
 
     # ---------------------------------------------------------------------------------------------------- GPU helpers
 
-    def _gpu_refused(self, key: str, gpu: str | None) -> str | None:
+    def _gpu_refused(self, key: str, vulkan: Any, gpu: str | None) -> str | None:
         """Why this request can't try the device's GPU (its CPU verdict, a start failure's cool-down, or no answer yet on
         whether it has Vulkan); None: try it."""
         with self._guard:
@@ -1099,13 +1101,12 @@ class TextDetectorPool:
         if verdict == "cpu" or _monotonic() < retry_at:
             return self._cpu_reason(key)
         if verdict is None:
-            if gpu not in _WEBGPU_VENDORS:
+            if vulkan is None:
                 self._use_cpu(key, f"{gpu} GPUs have no WebGPU path in this app")
                 return self._cpu_reason(key)
-            info = self._vulkan_info()
-            if info.failure:
+            if vulkan.failure:
                 return VULKAN_CHECK_UNFINISHED
-            if info.device is None or info.is_software:
+            if vulkan.device is None or vulkan.is_software:
                 self._use_cpu(key, "Vulkan reports no hardware GPU")
                 return self._cpu_reason(key)
         return None

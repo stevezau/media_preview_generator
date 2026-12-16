@@ -1002,7 +1002,8 @@ class Worker:
 
     def _blame_gpu_for(self, reason: str) -> None:
         """Count this file's fallback against its GPU, unless the GPU only lacks the video's format, keeps credits on
-        the CPU by design or is still waiting for its Vulkan check: none is a fault, and "GPU keeps failing" would send the user to a driver that's fine.
+        the CPU by design or is still waiting for its Vulkan check. None of these is a fault, and "GPU keeps failing"
+        would send the user to a driver that's fine.
 
         Args:
             reason: Why the file, or a step of it, ran on the CPU.

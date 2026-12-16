@@ -17,7 +17,7 @@ import os
 import re
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from loguru import logger
@@ -580,12 +580,13 @@ def get_vulkan_checks(
 ) -> list[VulkanCheck | None]:
     """The cached per-GPU Vulkan checks for these GPUs (see :func:`check_gpus`).
 
-    Cached per (probe result, GPU device list) since the container's devices and kernel don't change while it runs.
+    Cached per (probe device, GPU device list) since the container's devices and kernel don't change while it runs. An
+    unfinished check isn't cached.
     """
-    from .ffmpeg_capabilities import _is_hwaccel_available
+    from .ffmpeg_capabilities import FFmpegNoAnswerError, _is_hwaccel_available
 
     probe = get_vulkan_device_info()
-    key = (probe.device, probe.failure, tuple((gpu.get("type"), gpu.get("device")) for gpu in gpus))
+    key = (probe.device, tuple((gpu.get("type"), gpu.get("device")) for gpu in gpus))
     with _cache_lock:
         cached = _cache.get(key)
     if cached is not None:
@@ -596,16 +597,21 @@ def get_vulkan_checks(
             generation = _generation
         if cached is not None:
             return cached
+        ffmpeg_has_vulkan = True
+        if probe.device is None and not probe.failure:
+            try:
+                ffmpeg_has_vulkan = _is_hwaccel_available("vulkan", must_answer=True)
+            except FFmpegNoAnswerError as exc:
+                probe = replace(probe, failure=str(exc))
         checks = check_gpus(
             gpus,
             probe,
-            # A probe without an answer doesn't know either: that is an unfinished check, not an FFmpeg without Vulkan.
-            ffmpeg_has_vulkan=bool(probe.device or probe.failure) or _is_hwaccel_available("vulkan"),
+            ffmpeg_has_vulkan=ffmpeg_has_vulkan,
             nvidia_diag=nvidia_diag,
             debug_buffer=get_vulkan_debug_buffer(),
         )
         with _cache_lock:
-            if generation == _generation:
+            if generation == _generation and not probe.failure:
                 _cache[key] = checks
     return checks
 

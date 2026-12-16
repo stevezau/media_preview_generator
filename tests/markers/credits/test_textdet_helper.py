@@ -541,6 +541,25 @@ class TestCpuFallbackOnTheWorkerRow:
         assert len(reported) == 1
         assert len(env.gpu_starts()) == 1
 
+    def test_a_slow_vulkan_probe_does_not_hold_the_devices_lock(self, envs):
+        env = envs()
+        held: list[bool] = []
+
+        def probe():
+            free = threading.Event()
+
+            def take():
+                with env.pool._locks.hold("/dev/dri/renderD128"):
+                    free.set()
+
+            threading.Thread(target=take, daemon=True).start()
+            held.append(not free.wait(2))
+            return HARDWARE
+
+        env.pool._vulkan_info = probe
+        env.pool.detect_boxes(PLANES, gpu="INTEL", gpu_device_path="/dev/dri/renderD128")
+        assert held == [False]
+
     def test_a_request_read_on_the_gpu_or_by_a_cpu_worker_reports_nothing(self, envs):
         env = envs()
         reported: list[str] = []
