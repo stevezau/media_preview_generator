@@ -2434,6 +2434,11 @@ def generate_images(
                     if is_node_mode()
                     else "See Notifications (the bell) for steps to enable Vulkan."
                 )
+                if vulkan_info.failure:
+                    how_to_fix = (
+                        f"The Vulkan check didn't finish: FFmpeg {vulkan_info.failure}. This app tries again by "
+                        "itself. Regenerate this file's preview once the check finds the GPU."
+                    )
                 logger.warning(
                     "{} is Dolby Vision profile 5 (HDR format: {}, transfer: {}), which needs a GPU with working Vulkan. "
                     "No working Vulkan device was found (detected device: {!r}), so its thumbnails will "

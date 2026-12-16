@@ -17,7 +17,7 @@ import os
 import re
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from loguru import logger
@@ -30,6 +30,7 @@ from .vulkan_probe import (
     _is_nvidia_vulkan_device,
     get_vulkan_debug_buffer,
     get_vulkan_device_info,
+    retry_unanswered_vulkan_probe,
 )
 
 DRM_IOCTL_I915_GETPARAM = 0xC0106446
@@ -472,6 +473,25 @@ def _driver_refused(
     )
 
 
+def _unless_unfinished(check: VulkanCheck, probe: VulkanProbeResult) -> VulkanCheck:
+    """``check``, or "the check didn't finish" when only a probe FFmpeg gave no answer to speaks against the GPU.
+
+    A cause found without FFmpeg (no render node, an old kernel, missing NVIDIA files) stands either way.
+    """
+    blames_driver = check.cause in ("driver_refused", "nvidia_loader_rejected")
+    if not probe.failure or not blames_driver or check.facts.get("opened") is False:
+        return check
+    return VulkanCheck(
+        False,
+        "check_unfinished",
+        "The Vulkan check didn't finish",
+        f"FFmpeg {probe.failure}.",
+        "This app tries again by itself. To try now, rescan the GPUs. If it keeps happening, copy the diagnostic "
+        "bundle into a GitHub issue.",
+        check.facts,
+    )
+
+
 def _device_vendor(device: str) -> str | None:
     lowered = device.lower().lstrip()
     if lowered.startswith("intel"):
@@ -532,9 +552,9 @@ def check_gpus(
         elif vendor == "NVIDIA":
             cause = nvidia_cause(nvidia_diag()) if nvidia_diag else "nvidia_loader_rejected"
             title, why, fix = _NVIDIA_CHECKS[cause]
-            checks.append(VulkanCheck(False, cause, title, why, fix, {}))
+            checks.append(_unless_unfinished(VulkanCheck(False, cause, title, why, fix, {}), probe))
         else:
-            checks.append(_check_render_node(gpu.get("device") or "", vendor, loader_line))
+            checks.append(_unless_unfinished(_check_render_node(gpu.get("device") or "", vendor, loader_line), probe))
     return checks
 
 
@@ -547,8 +567,9 @@ _generation = 0
 
 
 def clear_vulkan_check_cache() -> None:
-    """Forget the per-GPU checks (a GPU re-scan calls this)."""
+    """Forget the per-GPU checks, and make a Vulkan probe that got no answer due now (a GPU re-scan calls this)."""
     global _generation
+    retry_unanswered_vulkan_probe()
     with _cache_lock:
         _cache.clear()
         _generation += 1
@@ -559,9 +580,10 @@ def get_vulkan_checks(
 ) -> list[VulkanCheck | None]:
     """The cached per-GPU Vulkan checks for these GPUs (see :func:`check_gpus`).
 
-    Cached per (probe device, GPU device list) since the container's devices and kernel don't change while it runs.
+    Cached per (probe device, GPU device list) since the container's devices and kernel don't change while it runs. An
+    unfinished check isn't cached.
     """
-    from .ffmpeg_capabilities import _is_hwaccel_available
+    from .ffmpeg_capabilities import FFmpegNoAnswerError, _is_hwaccel_available
 
     probe = get_vulkan_device_info()
     key = (probe.device, tuple((gpu.get("type"), gpu.get("device")) for gpu in gpus))
@@ -575,15 +597,21 @@ def get_vulkan_checks(
             generation = _generation
         if cached is not None:
             return cached
+        ffmpeg_has_vulkan = True
+        if probe.device is None and not probe.failure:
+            try:
+                ffmpeg_has_vulkan = _is_hwaccel_available("vulkan", must_answer=True)
+            except FFmpegNoAnswerError as exc:
+                probe = replace(probe, failure=str(exc))
         checks = check_gpus(
             gpus,
             probe,
-            ffmpeg_has_vulkan=_is_hwaccel_available("vulkan"),
+            ffmpeg_has_vulkan=ffmpeg_has_vulkan,
             nvidia_diag=nvidia_diag,
             debug_buffer=get_vulkan_debug_buffer(),
         )
         with _cache_lock:
-            if generation == _generation:
+            if generation == _generation and not probe.failure:
                 _cache[key] = checks
     return checks
 
@@ -609,7 +637,7 @@ def startup_warning(gpu: dict[str, Any], check: VulkanCheck) -> str:
 
 def log_vulkan_warnings(gpus: list[dict[str, Any]], nvidia_diag: Callable[[], dict[str, Any]] | None = None) -> None:
     """Log one WARNING per GPU that can't use Vulkan, and once which Dolby Vision Profile 5 path NVIDIA GPUs take.
-    Never raises: it only informs."""
+    An unfinished check is left out: the probe has already said so. Never raises: it only informs."""
     from .ffmpeg_capabilities import log_nvidia_dv5_path
 
     try:
@@ -618,7 +646,7 @@ def log_vulkan_warnings(gpus: list[dict[str, Any]], nvidia_diag: Callable[[], di
         logger.debug("Couldn't check which Dolby Vision path NVIDIA takes: {}", exc)
     try:
         for gpu, check in zip(gpus, get_vulkan_checks(gpus, nvidia_diag), strict=True):
-            if check is not None and not check.ok:
+            if check is not None and not check.ok and check.cause != "check_unfinished":
                 logger.warning(startup_warning(gpu, check))
     except Exception as exc:  # noqa: BLE001 - a log line must never stop startup
         logger.debug("Couldn't check why Vulkan is unavailable: {}", exc)

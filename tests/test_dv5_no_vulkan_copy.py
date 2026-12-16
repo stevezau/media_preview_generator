@@ -147,47 +147,31 @@ class TestTheFixNamesOnlyTheGpusTheContainerHas:
 
 @pytest.mark.usefixtures("no_gpu_in_the_container")
 class TestProbeLogs:
-    def test_launch_failure_warning_says_wrong_colours_when_ffmpeg_missing(self) -> None:
-        from media_preview_generator.gpu.vulkan_probe import _run_vulkan_probe
+    @pytest.mark.parametrize("error", [FileNotFoundError("ffmpeg"), RuntimeError("boom")])
+    def test_launch_failure_warns_once_and_says_wrong_colours(self, error: Exception) -> None:
+        from media_preview_generator.gpu.vulkan_probe import get_vulkan_device_info
 
         messages, sink_id = _capture_logs("WARNING")
         try:
             with (
                 patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=True),
-                patch(
-                    "media_preview_generator.gpu.vulkan_probe.subprocess.run", side_effect=FileNotFoundError("ffmpeg")
-                ),
+                patch("media_preview_generator.gpu.vulkan_probe.subprocess.run", side_effect=error),
             ):
-                _run_vulkan_probe()
+                get_vulkan_device_info()
         finally:
             logger.remove(sink_id)
 
         assert len(messages) == 1, messages
-        _assert_describes_wrong_colours(messages[0])
-
-    def test_unexpected_error_warning_says_wrong_colours_when_probe_raises(self) -> None:
-        from media_preview_generator.gpu.vulkan_probe import _run_vulkan_probe
-
-        messages, sink_id = _capture_logs("WARNING")
-        try:
-            with (
-                patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=True),
-                patch("media_preview_generator.gpu.vulkan_probe.subprocess.run", side_effect=RuntimeError("boom")),
-            ):
-                _run_vulkan_probe()
-        finally:
-            logger.remove(sink_id)
-
-        assert len(messages) == 1, messages
+        assert str(error) in messages[0]
         _assert_describes_wrong_colours(messages[0])
 
     def test_debug_line_says_wrong_colours_when_ffmpeg_lacks_vulkan(self) -> None:
-        from media_preview_generator.gpu.vulkan_probe import _run_vulkan_probe
+        from media_preview_generator.gpu.vulkan_probe import _probe_vulkan_device
 
         messages, sink_id = _capture_logs("DEBUG")
         try:
             with patch("media_preview_generator.gpu.vulkan_probe._is_hwaccel_available", return_value=False):
-                _run_vulkan_probe()
+                _probe_vulkan_device()
         finally:
             logger.remove(sink_id)
 

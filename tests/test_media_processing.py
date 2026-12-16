@@ -1838,6 +1838,7 @@ class TestProactiveDVSkip:
             default_vulkan = VulkanProbeResult(
                 device=vulkan_device_info.get("device"),
                 is_software=vulkan_device_info.get("is_software", False),
+                failure=vulkan_device_info.get("failure", ""),
             )
 
         with (
@@ -2105,6 +2106,32 @@ class TestProactiveDVSkip:
         assert len(hits) == 1, messages
         assert says in hits[0]
         assert doesnt_say not in hits[0]
+
+    def test_a_dv5_file_during_an_unfinished_vulkan_check_says_so(self, temp_dir, mock_config):
+        from loguru import logger
+
+        messages: list[str] = []
+        sink_id = logger.add(lambda msg: messages.append(str(msg)), level="WARNING", format="{message}")
+        try:
+            self._run_generate(
+                "Dolby Vision",
+                "/test/dv_profile5_vulkan_unknown.mkv",
+                temp_dir,
+                mock_config,
+                gpu="INTEL",
+                vulkan_device_info={
+                    "device": None,
+                    "is_software": False,
+                    "failure": "didn't answer within 30 seconds",
+                },
+            )
+        finally:
+            logger.remove(sink_id)
+
+        hits = [m for m in messages if "needs a GPU with working Vulkan" in m]
+        assert len(hits) == 1, messages
+        assert "The Vulkan check didn't finish: FFmpeg didn't answer within 30 seconds." in hits[0]
+        assert "See Notifications" not in hits[0]
 
     def test_generate_images_dv_profile5_no_vulkan_device_uses_dv_safe_filter(
         self,
