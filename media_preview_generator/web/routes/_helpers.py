@@ -53,6 +53,8 @@ _gpu_detect_lock = threading.Lock()
 _gpu_no_answer = ""
 _gpu_last_found: list[dict] = []
 _gpu_retry_running = False
+# The error that ended the last detection, for any other reason; empty when it ran through.
+_gpu_check_error = ""
 
 
 def _param_to_bool(value, default: bool) -> bool:
@@ -177,6 +179,11 @@ def gpu_check_unfinished() -> str:
     return f"The GPU check didn't finish: FFmpeg {reason}. This app tries again by itself and {meanwhile} until then."
 
 
+def gpu_check_problem() -> str:
+    """Why the last detection doesn't say which GPUs there are: FFmpeg's silence or an error. Empty when it does."""
+    return gpu_check_unfinished() or _gpu_check_error
+
+
 def _note_unanswered_detection(reason: str) -> None:
     """Remember that the GPUs aren't known and have detection run again. Call while holding ``_gpu_detect_lock``."""
     global _gpu_no_answer, _gpu_retry_running
@@ -216,7 +223,8 @@ def _add_late_gpu_workers() -> None:
 
 def _detect_and_cache_gpus() -> list[dict]:
     """Run GPU detection and store the result in the cache. Call only while holding ``_gpu_detect_lock``."""
-    global _gpu_no_answer, _gpu_last_found
+    global _gpu_no_answer, _gpu_last_found, _gpu_check_error
+    _gpu_check_error = ""
     try:
         from ...gpu.detect import detect_all_gpus
 
@@ -251,6 +259,7 @@ def _detect_and_cache_gpus() -> list[dict]:
             type(e).__name__,
             e,
         )
+        _gpu_check_error = f"{type(e).__name__}: {e}"
         gpus = _gpu_last_found if _gpu_no_answer else []
         with _gpu_cache_lock:
             _gpu_cache["result"] = gpus
@@ -259,10 +268,10 @@ def _detect_and_cache_gpus() -> list[dict]:
 
 def clear_gpu_cache() -> None:
     """Forget every GPU detection result, for tests. A rescan uses :func:`rescan_gpu_cache`."""
-    global _gpu_no_answer, _gpu_last_found
+    global _gpu_no_answer, _gpu_last_found, _gpu_check_error
     from ...gpu.vulkan_check import clear_vulkan_check_cache
 
     with _gpu_cache_lock:
         _gpu_cache["result"] = None
-        _gpu_no_answer, _gpu_last_found = "", []
+        _gpu_no_answer, _gpu_last_found, _gpu_check_error = "", [], ""
     clear_vulkan_check_cache()

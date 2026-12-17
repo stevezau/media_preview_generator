@@ -92,9 +92,12 @@ def test_the_pool_is_fitted_to_the_saved_settings_once_it_is_registered(run, mon
     pool = run["dispatcher"].worker_pool
     run["outcomes"] = {"/m/a.mkv": job.WRITTEN, "/m/b.mkv": job.WRITTEN}
     run["jm"].set_active_worker_pool.side_effect = lambda job_id, pool: order.append(("registered", pool))
-    monkeypatch.setattr(audio_runner, "fit_pool_to_settings", lambda pool, *args: order.append(("fitted", pool)))
+    for name in ("get_settings_manager", "load_config"):  # the fixture makes a new one at each call
+        monkeypatch.setattr(audio_runner, name, lambda value=getattr(audio_runner, name)(): value)
+    monkeypatch.setattr(audio_runner, "fit_pool_to_settings", lambda *args: order.append(("fitted", *args)))
     job.run_loudness_job("j1")
-    assert order == [("registered", pool), ("fitted", pool)]
+    settings, config = audio_runner.get_settings_manager(), audio_runner.load_config()
+    assert order == [("registered", pool), ("fitted", pool, settings, config)]
 
 
 def test_completes_releases_the_slot_and_retries_files_plex_hadnt_added(run):

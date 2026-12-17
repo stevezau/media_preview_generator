@@ -1874,12 +1874,12 @@ def _migrate_to_v20(sm) -> list:
 def _detect_gpus_for_upgrade(lost: str) -> list[dict] | None:
     """The app's detected GPUs; None, with ``lost`` as a warning, when the check doesn't finish twice."""
     try:
-        from .web.routes._helpers import _ensure_gpu_cache, gpu_check_unfinished, rescan_gpu_cache
+        from .web.routes._helpers import _ensure_gpu_cache, gpu_check_problem, rescan_gpu_cache
 
         gpus = _ensure_gpu_cache()
-        if gpu_check_unfinished():  # the first try has often read a slow disk by now
+        if gpu_check_problem():  # the first try has often read a slow disk by now
             gpus = rescan_gpu_cache()
-        problem = gpu_check_unfinished()
+        problem = gpu_check_problem()
     except Exception as exc:
         gpus, problem = [], f"{type(exc).__name__}: {exc}"
     if problem:

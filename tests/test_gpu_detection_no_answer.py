@@ -194,28 +194,21 @@ class TestSettingsUpgrades:
     def settings(self, tmp_path):
         return SettingsManager(config_dir=str(tmp_path))
 
-    def test_old_gpu_count_survives_one_silence(self, detection, settings):
-        settings.set("gpu_threads", 4)
-        detection.answers = [SILENT, FOUND]
-        upgrade._migrate_to_v2(settings)
-        assert [(g["device"], g["workers"]) for g in settings.get("gpu_config")] == [("/dev/dri/renderD128", 4)]
-
-    def test_old_gpu_count_that_could_not_be_moved_is_on_the_upgrade_card(self, detection, settings):
-        settings.set("gpu_threads", 4)
-        detection.answers = [SILENT]
-        upgrade._migrate_schema(settings)
-        assert upgrade._OLD_GPU_SETTINGS_LOST in settings.get("_pending_migration_notice")["notes"]
-
-    @pytest.mark.parametrize("silences", [1, 2], ids=["found_on_the_second_try", "never_found"])
-    def test_a_gpu_count_from_the_environment_is_kept_or_on_the_upgrade_card(
-        self, detection, settings, monkeypatch, silences
+    @pytest.mark.parametrize("failure", [SILENT, PermissionError("/dev/dri")], ids=["silent", "crashed"])
+    @pytest.mark.parametrize("failures", [1, 2], ids=["found_on_the_second_try", "never_found"])
+    @pytest.mark.parametrize("source", ["environment", "old_setting"])
+    def test_an_old_gpu_count_is_kept_or_on_the_upgrade_card(
+        self, detection, settings, monkeypatch, source, failures, failure
     ):
-        monkeypatch.setenv("GPU_THREADS", "4")
-        detection.answers = [SILENT] * silences + [FOUND] * (2 - silences)
+        if source == "environment":
+            monkeypatch.setenv("GPU_THREADS", "4")
+        else:
+            settings.apply_changes(updates={"gpu_threads": 4, "_schema_version": 1, "_env_migrated": True})
+        detection.answers = [failure] * failures + [FOUND] * (2 - failures)
         upgrade.run_migrations(settings)
-        assert [g["workers"] for g in settings.get("gpu_config")] == [4] * (2 - silences)
+        assert [g["workers"] for g in settings.get("gpu_config") or []] == [4] * (2 - failures)
         notes = settings.get("_pending_migration_notice")["notes"]
-        assert (upgrade._OLD_GPU_SETTINGS_LOST in notes) is (silences == 2)
+        assert (upgrade._OLD_GPU_SETTINGS_LOST in notes) is (failures == 2)
 
     def test_a_worker_group_is_made_after_one_silence_but_not_for_a_failed_gpu(self, detection, settings):
         settings.apply_changes(updates={"_schema_version": 20, "setup_complete": True, "cpu_threads": 1})
@@ -224,9 +217,10 @@ class TestSettingsUpgrades:
         members = [member for group in settings.worker_groups for member in group["members"]]
         assert [m["device"] for m in members if m["resource"] == "gpu"] == ["/dev/dri/renderD128"]
 
-    def test_a_gpu_left_without_a_worker_group_is_on_the_upgrade_card(self, detection, settings):
+    @pytest.mark.parametrize("failure", [SILENT, PermissionError("/dev/dri")], ids=["silent", "crashed"])
+    def test_a_gpu_left_without_a_worker_group_is_on_the_upgrade_card(self, detection, settings, failure):
         settings.apply_changes(updates={"_schema_version": 20, "setup_complete": True, "cpu_threads": 1})
-        detection.answers = [SILENT]
+        detection.answers = [failure]
         upgrade._migrate_schema(settings)
         assert upgrade._NO_GROUP_FOR_GPU in settings.get("_pending_migration_notice")["notes"]
 

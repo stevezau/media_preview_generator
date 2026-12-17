@@ -598,9 +598,8 @@ class TestRun:
         assert order == ["lock", "read", ("cpu", 4), "unlock"]
 
     def test_the_saved_gpu_config_is_read_and_applied_under_the_settings_lock(self, env, monkeypatch):
-        # The GPU selection passed to get_or_create_dispatcher is read before the lock; it's read again, and
-        # applied, under it so a save landing in between isn't undone. Detection never runs under the lock; its list is
-        # read again afterwards, for GPUs that a late check found in between.
+        # Read and applied under the lock, so a save landing in between isn't undone. Detection never runs under the
+        # lock; its list is read again afterwards, for GPUs that a late check found in between.
         env.sm.cpu_threads = 2
         order = []
         late = [{"type": "nvidia", "device": "/dev/nvidia0"}]
@@ -622,6 +621,7 @@ class TestRun:
         env.dispatcher.worker_pool.reconcile_cpu_workers.side_effect = lambda n: order.append(("cpu", n))
         self._run()
         fitted = [("gpu", env.gpus), ("cpu", 2), "unlock", "detect"]
+        assert env.get_dispatcher.call_args.args == (env.config, env.gpus)
         assert order == ["detect", "lock", ("gpus read", []), *fitted, "lock", ("gpus read", late), *fitted]
 
     def test_an_empty_gpu_selection_leaves_gpu_workers_alone_and_still_resizes_cpu(self, env, monkeypatch):
