@@ -23,8 +23,7 @@ MIN_FFMPEG_VERSION = (7, 0, 0)
 
 # A first start can read FFmpeg and its libraries from a slow disk.
 _HWACCELS_TIMEOUT_S = 30
-# How long to wait before asking again after each FFmpegNoAnswerError in a row; the last wait repeats for good.
-NO_ANSWER_RETRY_WAITS_S = (60, 300, 900)
+_NO_ANSWER_RETRY_WAITS_S = (60, 300, 900)
 
 
 class FFmpegNoAnswerError(Exception):
@@ -32,6 +31,11 @@ class FFmpegNoAnswerError(Exception):
 
     The message completes a sentence that starts with "FFmpeg".
     """
+
+
+def no_answer_wait_s(failures: int) -> int:
+    """How long to wait before asking again after this many FFmpegNoAnswerErrors in a row; the last wait repeats."""
+    return _NO_ANSWER_RETRY_WAITS_S[min(failures, len(_NO_ANSWER_RETRY_WAITS_S)) - 1]
 
 
 def ffmpeg_binary() -> str:

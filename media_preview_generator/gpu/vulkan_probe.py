@@ -39,11 +39,11 @@ from .. import utils
 from ..utils import is_node_mode, scratch_dir
 from .enumeration import _is_wsl2
 from .ffmpeg_capabilities import (
-    NO_ANSWER_RETRY_WAITS_S,
     FFmpegNoAnswerError,
     _is_hwaccel_available,
     ffmpeg_binary,
     ffmpeg_has_tonemap_cuda_dovi,
+    no_answer_wait_s,
 )
 
 _VULKAN_DEVICE_CACHE: str | None = None
@@ -854,8 +854,7 @@ def _note_unanswered_probe(reason: str) -> None:
     """Set when the probe is due again after FFmpeg gave no answer. The first in a row is a WARNING, the rest DEBUG."""
     global _VULKAN_FAILURE, _VULKAN_FAILURES, _VULKAN_RETRY_AT
     _VULKAN_FAILURES += 1
-    wait_s = NO_ANSWER_RETRY_WAITS_S[min(_VULKAN_FAILURES, len(NO_ANSWER_RETRY_WAITS_S)) - 1]
-    _VULKAN_RETRY_AT = _monotonic() + wait_s
+    _VULKAN_RETRY_AT = _monotonic() + no_answer_wait_s(_VULKAN_FAILURES)
     _VULKAN_FAILURE = reason
     logger.log(
         "WARNING" if _VULKAN_FAILURES == 1 else "DEBUG",

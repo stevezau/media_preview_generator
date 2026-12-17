@@ -265,6 +265,20 @@ class TestUnfinishedCheck:
         ffmpeg.hwaccels = healthy
         assert real_get_vulkan_checks([INTEL])[0].cause == "driver_refused"
 
+    def test_no_bell_card_says_the_gpu_is_broken(self, ffmpeg, monkeypatch):
+        from media_preview_generator.web import notifications
+        from media_preview_generator.web.routes import _helpers, api_vulkan
+
+        monkeypatch.setattr(vc, "get_vulkan_checks", real_get_vulkan_checks)
+        for module in (_helpers, api_vulkan):
+            monkeypatch.setattr(module, "_ensure_gpu_cache", lambda: [INTEL])
+        ffmpeg.init = "timeout"
+        assert notifications._build_vulkan_software_fallback_notification() is None
+        # An answer: the same GPU does get its card.
+        ffmpeg.init = ffmpeg.done(stderr="[Vulkan @ 0x1] Device 0 selected: llvmpipe (software) (0x0)\n")
+        vc.clear_vulkan_check_cache()
+        assert notifications._build_vulkan_software_fallback_notification() is not None
+
     def test_startup_adds_no_second_warning(self, monkeypatch, warnings):
         unfinished = vc.VulkanCheck(False, "check_unfinished", "t", "w", "f")
         refused = vc.VulkanCheck(False, "driver_refused", "t", "w", "f")
