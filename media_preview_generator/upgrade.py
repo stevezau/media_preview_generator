@@ -220,9 +220,12 @@ def run_migrations(settings_manager, *, plex_server_id: str | None = None) -> No
     # alone has no file either, but the steps rewrite the setup seeded from them, so that one still gets the card.
     settings_file = getattr(settings_manager, "settings_file", None)
     no_settings_file = bool(settings_file) and not os.path.exists(str(settings_file))
-    seeded_from_env = _migrate_env_vars(settings_manager)
+    env_notes: list[str] = []
+    seeded_from_env = _migrate_env_vars(settings_manager, env_notes)
     fresh_install = no_settings_file and not seeded_from_env
-    _migrate_schema(settings_manager, announce=not fresh_install, plex_server_id=plex_server_id)
+    _migrate_schema(
+        settings_manager, announce=not fresh_install, plex_server_id=plex_server_id, earlier_notes=env_notes
+    )
     _seed_last_seen_version_for_upgraders(settings_manager)
 
 
@@ -284,7 +287,7 @@ def _clamp_seeded_cpu_threads(value: int, source: str) -> int:
     return clamped
 
 
-def _migrate_env_vars(sm) -> bool:
+def _migrate_env_vars(sm, notes: list[str] | None = None) -> bool:
     """Seed settings.json from environment variables.
 
     Only runs once.  After migration, settings.json is the sole source of
@@ -294,6 +297,10 @@ def _migrate_env_vars(sm) -> bool:
     Also migrates legacy GPU env vars (GPU_THREADS, GPU_SELECTION,
     FFMPEG_THREADS) into the new ``gpu_config`` structure, and converts
     legacy path mapping env vars into the ``path_mappings`` list.
+
+    Args:
+        sm: The settings manager.
+        notes: Gets what the upgrade card has to say about this step.
 
     Returns:
         True when at least one setting was seeded from the environment.
@@ -332,7 +339,7 @@ def _migrate_env_vars(sm) -> bool:
             )
 
     if sm.get("gpu_config") is None:
-        gpu_config = _build_gpu_config_from_env()
+        gpu_config = _build_gpu_config_from_env(notes)
         if gpu_config is not None:
             updates["gpu_config"] = gpu_config
             migrated_keys.append("GPU_THREADS/GPU_SELECTION/FFMPEG_THREADS -> gpu_config")
@@ -446,12 +453,30 @@ def _backup_settings_before_migrating(sm, from_schema: int) -> str:
         return ""
 
 
-def _migrate_schema(sm, *, announce: bool = True, plex_server_id: str | None = None) -> None:
+class _CardNote(str):
+    """A step's note that the upgrade card shows as it is, beside the log."""
+
+
+# What a step lost because the GPU check didn't finish.
+_OLD_GPU_SETTINGS_LOST = _CardNote(
+    "The GPU check didn't finish during the upgrade, so your old GPU worker count wasn't carried over. Add a worker "
+    "group for your GPU under Settings → Workers."
+)
+_NO_GROUP_FOR_GPU = _CardNote(
+    "The GPU check didn't finish during the upgrade. A GPU that wasn't in your GPU settings has no worker group and "
+    "won't be used. Add one under Settings → Workers."
+)
+
+
+def _migrate_schema(
+    sm, *, announce: bool = True, plex_server_id: str | None = None, earlier_notes: list[str] | None = None
+) -> None:
     """Run incremental schema migrations on settings.
 
     Each migration is gated by ``_schema_version`` so it runs at most
     once. ``announce`` False (a brand-new install) leaves out the one-shot "Settings migrated" notice.
-    ``plex_server_id`` is the id v7 gives the Plex server it builds (None: a new one).
+    ``plex_server_id`` is the id v7 gives the Plex server it builds (None: a new one). ``earlier_notes`` are the
+    environment import's, for the same card.
 
     Migrations:
         v2 -- Per-GPU config (gpu_config).  If a flat ``gpu_threads``
@@ -557,15 +582,21 @@ def _migrate_schema(sm, *, announce: bool = True, plex_server_id: str | None = N
     log_notes: list[str] = []
     user_notes: list[str] = []
 
+    def _add_notes(notes: list[str]) -> None:
+        log_notes.extend(notes)
+        user_notes.extend(note for note in notes if isinstance(note, _CardNote))
+
+    _add_notes(earlier_notes or [])
+
     def _run(target_v: int, fn) -> None:
         notes = fn(sm)
-        log_notes.extend(notes)
         # A migration may run without producing notes (e.g., the user
         # already has the new keys from a partial upgrade). Don't emit
         # a user-facing note in that case — the schema bump alone isn't
         # interesting enough to surface in the dashboard.
         if notes and (msg := _USER_FACING_NOTES.get(target_v)):
             user_notes.append(msg)
+        _add_notes(notes)
 
     if current < 2:
         _run(2, _migrate_to_v2)
@@ -714,32 +745,25 @@ def _migrate_to_v2(sm) -> list:
             old_threads = 0
             old_ffmpeg = 2
 
-        try:
-            from .gpu.detect import detect_all_gpus
-
-            detected = detect_all_gpus()
-        except Exception:
-            logger.debug(
-                "Settings migration: GPU detection raised during v2 upgrade; proceeding with an empty GPU list.",
-                exc_info=True,
-            )
-            detected = []
+        detected = _detect_gpus_for_upgrade(_OLD_GPU_SETTINGS_LOST)
+        if detected is None and old_threads > 0:
+            notes.append(_OLD_GPU_SETTINGS_LOST)
 
         if detected and old_threads > 0:
             count = len(detected)
             per_gpu = old_threads // count
             remainder = old_threads - per_gpu * count
             gpu_config = []
-            for gpu_type, gpu_device, gpu_info in detected:
+            for gpu in detected:
                 workers = per_gpu
                 if remainder > 0:
                     workers += 1
                     remainder -= 1
                 gpu_config.append(
                     {
-                        "device": gpu_device,
-                        "name": gpu_info.get("name", f"{gpu_type} GPU"),
-                        "type": gpu_type,
+                        "device": gpu["device"],
+                        "name": gpu["name"],
+                        "type": gpu["type"],
                         "enabled": True,
                         "workers": workers,
                         "ffmpeg_threads": old_ffmpeg,
@@ -1847,20 +1871,21 @@ def _migrate_to_v20(sm) -> list:
     return ["v20: removed Needs review; run Find markers manually or with a schedule to decide those files again"]
 
 
-def _detected_gpus_for_legacy_groups() -> list[dict]:
-    """Detected, non-failed GPUs from the app's cached detection; empty (with a warning) when detection fails."""
+def _detect_gpus_for_upgrade(lost: str) -> list[dict] | None:
+    """The app's detected GPUs; None, with ``lost`` as a warning, when the check doesn't finish twice."""
     try:
-        from .web.routes._helpers import _ensure_gpu_cache
+        from .web.routes._helpers import _ensure_gpu_cache, gpu_check_problem, rescan_gpu_cache
 
-        return [g for g in _ensure_gpu_cache() if isinstance(g, dict) and g.get("status") != "failed"]
+        gpus = _ensure_gpu_cache()
+        if gpu_check_problem():  # the first try has often read a slow disk by now
+            gpus = rescan_gpu_cache()
+        problem = gpu_check_problem()
     except Exception as exc:
-        logger.warning(
-            "Could not detect GPUs while migrating worker groups ({}: {}). GPUs missing from your GPU settings "
-            "get no worker group; add them under Settings > Workers.",
-            type(exc).__name__,
-            exc,
-        )
-        return []
+        gpus, problem = [], f"{type(exc).__name__}: {exc}"
+    if problem:
+        logger.warning("{} ({})", lost, problem)
+        return None
+    return gpus
 
 
 def _migrate_to_v21(sm) -> list[str]:
@@ -1875,7 +1900,10 @@ def _migrate_to_v21(sm) -> list[str]:
         groups = validate_worker_groups(stored["worker_groups"])
     else:
         # Only a finished install ran on the old auto-include rule; a fresh one picks its GPUs in setup.
-        detected = _detected_gpus_for_legacy_groups() if stored.get("setup_complete") else []
+        detected = _detect_gpus_for_upgrade(_NO_GROUP_FOR_GPU) if stored.get("setup_complete") else []
+        if detected is None:
+            notes.append(_NO_GROUP_FOR_GPU)
+        detected = [gpu for gpu in detected or [] if gpu.get("status") != "failed"]
         groups = groups_from_legacy(stored, detected)
         configured = {
             str(e["device"]) for e in stored.get("gpu_config") or [] if isinstance(e, dict) and e.get("device")
@@ -2067,12 +2095,13 @@ def _intro_credits_on_any_server(sm) -> bool:
 # =========================================================================
 
 
-def _build_gpu_config_from_env() -> list[dict[str, Any]] | None:
+def _build_gpu_config_from_env(notes: list[str] | None = None) -> list[dict[str, Any]] | None:
     """Build gpu_config list from legacy GPU env vars.
 
     Reads GPU_THREADS, GPU_SELECTION, and FFMPEG_THREADS from the
     environment and creates a gpu_config structure.  Returns None if
-    no GPU env vars are set.
+    no GPU env vars are set.  ``notes`` gets a line for the upgrade card
+    when the GPUs couldn't be detected, so the worker count is lost.
     """
     gpu_threads_str = os.environ.get("GPU_THREADS", "").strip()
     gpu_selection_str = os.environ.get("GPU_SELECTION", "").strip()
@@ -2095,14 +2124,9 @@ def _build_gpu_config_from_env() -> list[dict[str, Any]] | None:
         gpu_threads = 1
         ffmpeg_threads = 2
 
-    try:
-        from .gpu.detect import detect_all_gpus
-
-        detected = detect_all_gpus()
-    except Exception:
-        logger.debug("GPU detection unavailable during env migration", exc_info=True)
-        detected = []
-
+    detected = _detect_gpus_for_upgrade(_OLD_GPU_SETTINGS_LOST)
+    if detected is None and gpu_threads > 0 and notes is not None:
+        notes.append(_OLD_GPU_SETTINGS_LOST)
     if not detected:
         return []
 
@@ -2123,7 +2147,7 @@ def _build_gpu_config_from_env() -> list[dict[str, Any]] | None:
     remainder = gpu_threads - (per_gpu_workers * enabled_count) if gpu_threads > 0 else 0
 
     gpu_config = []
-    for i, (gpu_type, gpu_device, gpu_info) in enumerate(detected):
+    for i, gpu in enumerate(detected):
         is_enabled = i in enabled_indices
         workers = per_gpu_workers if is_enabled else 0
         if is_enabled and remainder > 0:
@@ -2131,9 +2155,9 @@ def _build_gpu_config_from_env() -> list[dict[str, Any]] | None:
             remainder -= 1
         gpu_config.append(
             {
-                "device": gpu_device,
-                "name": gpu_info.get("name", f"{gpu_type} GPU"),
-                "type": gpu_type,
+                "device": gpu["device"],
+                "name": gpu["name"],
+                "type": gpu["type"],
                 "enabled": is_enabled and gpu_threads > 0,
                 "workers": workers,
                 "ffmpeg_threads": ffmpeg_threads,

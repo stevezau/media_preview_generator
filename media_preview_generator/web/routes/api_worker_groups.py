@@ -39,18 +39,15 @@ def future_job_capacity(settings, kind: str) -> int:
 
 def reconcile_group_settings(settings) -> str | None:
     """Apply the saved policy and wake waiters; never manufacture a processing pool."""
-    from ...jobs.group_runtime import refresh_worker_groups, wake_group_runtime
-    from ._helpers import _ensure_gpu_cache
+    from ...jobs.group_runtime import wake_group_runtime
     from .api_jobs import _get_shared_worker_pool
-    from .job_runner import _build_selected_gpus
+    from .job_runner import fit_pool_to_settings
 
     error = None
     try:
         pool = _get_shared_worker_pool()
         if pool is not None:
-            detected = _ensure_gpu_cache()
-            with settings.locked():
-                refresh_worker_groups(pool, selected_gpus=_build_selected_gpus(settings, detected=detected), force=True)
+            fit_pool_to_settings(pool, settings)
         from .api_settings import _resize_text_detection_cpu_helpers
 
         _resize_text_detection_cpu_helpers()

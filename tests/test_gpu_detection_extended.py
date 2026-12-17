@@ -566,12 +566,13 @@ d3d11va
 
     @patch("subprocess.run")
     def test_get_ffmpeg_hwaccels_failure(self, mock_run):
-        """Test handling FFmpeg hwaccels failure."""
-        mock_run.return_value = MagicMock(returncode=1)
+        """A failed ``-hwaccels`` is no answer, not an empty list."""
+        from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
 
-        hwaccels = _get_ffmpeg_hwaccels()
+        mock_run.return_value = MagicMock(returncode=1, stderr="")
 
-        assert hwaccels == []
+        with pytest.raises(FFmpegNoAnswerError, match="exited with code 1"):
+            _get_ffmpeg_hwaccels()
 
 
 class TestFFmpegVersion:
@@ -1894,13 +1895,15 @@ class TestProbeVulkanDevice:
         return_value=True,
     )
     @patch("media_preview_generator.gpu.vulkan_probe.subprocess.run")
-    def test_subprocess_timeout_returns_none(self, mock_run, _mock_vk):
+    def test_subprocess_timeout_is_no_answer(self, mock_run, _mock_vk):
         import subprocess as _sp
 
         from media_preview_generator.gpu import _probe_vulkan_device
+        from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
 
         mock_run.side_effect = _sp.TimeoutExpired(cmd=["ffmpeg"], timeout=10)
-        assert _probe_vulkan_device() is None
+        with pytest.raises(FFmpegNoAnswerError, match="didn't answer within 10 seconds"):
+            _probe_vulkan_device()
 
     @patch(
         "media_preview_generator.gpu.vulkan_probe._is_hwaccel_available",

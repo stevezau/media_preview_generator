@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 import subprocess
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from loguru import logger
 
@@ -18,6 +20,22 @@ from loguru import logger
 # be missing hwaccel features we rely on (libplacebo apply_dolbyvision,
 # the tonemap_opencl Jellyfin patch, etc.).
 MIN_FFMPEG_VERSION = (7, 0, 0)
+
+# A first start can read FFmpeg and its libraries from a slow disk.
+_HWACCELS_TIMEOUT_S = 30
+_NO_ANSWER_RETRY_WAITS_S = (60, 300, 900)
+
+
+class FFmpegNoAnswerError(Exception):
+    """FFmpeg timed out, didn't start or said nothing: that says nothing about what it or the GPU can do.
+
+    The message completes a sentence that starts with "FFmpeg".
+    """
+
+
+def no_answer_wait_s(failures: int) -> int:
+    """How long to wait before asking again after this many FFmpegNoAnswerErrors in a row; the last wait repeats."""
+    return _NO_ANSWER_RETRY_WAITS_S[min(failures, len(_NO_ANSWER_RETRY_WAITS_S)) - 1]
 
 
 def ffmpeg_binary() -> str:
@@ -141,13 +159,34 @@ def _check_ffmpeg_version() -> bool:
     return False
 
 
-def _get_ffmpeg_hwaccels() -> list[str]:
-    """Get list of available FFmpeg hardware accelerators.
+# This thread's answer inside :func:`hwaccels_asked_once`.
+_one_answer = threading.local()
 
-    Returns:
-        List[str]: Hardware-accel names reported by ``ffmpeg -hwaccels``
-        (e.g. ``["cuda", "vaapi", "vulkan"]``).  Empty on any error.
+
+@contextmanager
+def hwaccels_asked_once() -> Iterator[None]:
+    """Ask FFmpeg for its accelerators once inside the block, so a slow FFmpeg isn't waited for at every check."""
+    _one_answer.active, _one_answer.hwaccels = True, None
+    try:
+        yield
+    finally:
+        _one_answer.active, _one_answer.hwaccels = False, None
+
+
+def _get_ffmpeg_hwaccels() -> list[str]:
+    """The hardware accelerators ``ffmpeg -hwaccels`` lists (e.g. ``["cuda", "vaapi", "vulkan"]``).
+
+    Raises:
+        FFmpegNoAnswerError: FFmpeg couldn't be asked.
     """
+    if not getattr(_one_answer, "active", False):
+        return _ask_ffmpeg_hwaccels()
+    if _one_answer.hwaccels is None:
+        _one_answer.hwaccels = _ask_ffmpeg_hwaccels()
+    return _one_answer.hwaccels
+
+
+def _ask_ffmpeg_hwaccels() -> list[str]:
     try:
         result = subprocess.run(
             [ffmpeg_binary(), "-hwaccels"],
@@ -155,22 +194,19 @@ def _get_ffmpeg_hwaccels() -> list[str]:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=5,
+            timeout=_HWACCELS_TIMEOUT_S,
         )
-        if result.returncode != 0:
-            logger.debug("Failed to get FFmpeg hardware accelerators: {}", result.stderr)
-            return []
-
-        hwaccels = []
-        for line in result.stdout.split("\n"):
-            line = line.strip()
-            if line and not line.startswith("Hardware acceleration methods:"):
-                hwaccels.append(line)
-
-        return hwaccels
-    except Exception as e:
-        logger.debug("Error getting FFmpeg hardware accelerators: {}", e)
-        return []
+    except subprocess.TimeoutExpired as exc:
+        raise FFmpegNoAnswerError(f"didn't answer within {_HWACCELS_TIMEOUT_S} seconds") from exc
+    except Exception as exc:
+        raise FFmpegNoAnswerError(f"couldn't start: {exc}") from exc
+    if result.returncode != 0:
+        last_line = str(result.stderr or "").strip().rpartition("\n")[2]
+        raise FFmpegNoAnswerError(f"exited with code {result.returncode}" + (f": {last_line}" if last_line else ""))
+    lines = [line.strip() for line in result.stdout.split("\n") if line.strip()]
+    if not lines:
+        raise FFmpegNoAnswerError("printed nothing")
+    return [line for line in lines if not line.startswith("Hardware acceleration methods:")]
 
 
 def _is_hwaccel_available(hwaccel: str) -> bool:
@@ -182,9 +218,11 @@ def _is_hwaccel_available(hwaccel: str) -> bool:
 
     Returns:
         bool: True if available in this FFmpeg build, False otherwise.
+
+    Raises:
+        FFmpegNoAnswerError: FFmpeg couldn't be asked.
     """
-    available_hwaccels = _get_ffmpeg_hwaccels()
-    is_available = hwaccel in available_hwaccels
+    is_available = hwaccel in _get_ffmpeg_hwaccels()
 
     if is_available:
         logger.debug("✓ {} hardware acceleration is available", hwaccel)

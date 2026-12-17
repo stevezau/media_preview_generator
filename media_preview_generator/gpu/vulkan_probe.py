@@ -30,6 +30,7 @@ import os
 import shutil
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 
 from loguru import logger
@@ -37,12 +38,25 @@ from loguru import logger
 from .. import utils
 from ..utils import is_node_mode, scratch_dir
 from .enumeration import _is_wsl2
-from .ffmpeg_capabilities import _is_hwaccel_available, ffmpeg_binary, ffmpeg_has_tonemap_cuda_dovi
+from .ffmpeg_capabilities import (
+    FFmpegNoAnswerError,
+    _is_hwaccel_available,
+    ffmpeg_binary,
+    ffmpeg_has_tonemap_cuda_dovi,
+    no_answer_wait_s,
+)
 
 _VULKAN_DEVICE_CACHE: str | None = None
 _VULKAN_DEVICE_PROBED: bool = False
 _VULKAN_ENV_OVERRIDES: dict = {}
 _VULKAN_DEBUG_BUFFER: str = ""
+# Why FFmpeg gave the last probe no answer; empty before the first probe and once one was answered. The next probe is
+# due at _VULKAN_RETRY_AT, after the wait for that many unanswered ones in a row (the last wait repeats).
+_VULKAN_FAILURE: str = ""
+_VULKAN_FAILURES: int = 0
+_VULKAN_RETRY_AT: float = 0.0
+_VULKAN_PROBE_TIMEOUT_S = 10
+_monotonic = time.monotonic
 # Concurrent first callers (FFmpeg workers on the DV5 path) must not each run the multi-second probe.
 _VULKAN_PROBE_LOCK = threading.Lock()
 
@@ -236,10 +250,15 @@ class VulkanProbeResult:
                      then skip libplacebo (which would paint a green
                      overlay there) and use the DV-safe fps+scale chain,
                      so their thumbnails get a green and purple tint.
+        failure:     Why FFmpeg gave the probe no answer (completes a
+                     sentence that starts with "FFmpeg"); empty when it
+                     gave one. ``device`` is then None for now only:
+                     the probe is tried again.
     """
 
     device: str | None
     is_software: bool
+    failure: str = ""
 
 
 # Substrings that identify an NVIDIA GPU in FFmpeg's Vulkan device listing.
@@ -402,17 +421,10 @@ def _run_vulkan_probe(
         env_overrides: Optional env vars to merge into the subprocess
             environment. Used by the Layer-3 retry strategy to force
             ``VK_DRIVER_FILES`` and/or enable ``VK_LOADER_DEBUG=all``.
+
+    Raises:
+        FFmpegNoAnswerError: FFmpeg timed out, didn't start or printed nothing.
     """
-    if not _is_hwaccel_available("vulkan"):
-        # DEBUG only: get_vulkan_device_info() will log a single
-        # user-facing INFO line summarising the final outcome. Logging
-        # here would fire once per retry strategy (up to 4 times) and
-        # clutter the startup log on FFmpeg builds without Vulkan.
-        logger.debug(
-            "Vulkan probe: FFmpeg was built without Vulkan hwaccel support. {}",
-            dv5_no_vulkan_effect(),
-        )
-        return None, ""
     cmd = [
         ffmpeg_binary(),
         "-loglevel",
@@ -443,25 +455,17 @@ def _run_vulkan_probe(
             cmd,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=_VULKAN_PROBE_TIMEOUT_S,
             env=env,
         )
-    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
-        logger.warning(
-            "Vulkan probe failed to launch ffmpeg ({}). {} Fix: confirm `ffmpeg` is on PATH inside the container.",
-            exc,
-            dv5_no_vulkan_effect(),
-        )
-        return None, str(exc)
+    except subprocess.TimeoutExpired as exc:
+        raise FFmpegNoAnswerError(f"didn't answer within {_VULKAN_PROBE_TIMEOUT_S} seconds") from exc
     except Exception as exc:
-        logger.warning(
-            "Vulkan probe raised an unexpected error ({}). {} "
-            "Please open a GitHub issue with the exception text above so this case can be handled explicitly.",
-            exc,
-            dv5_no_vulkan_effect(),
-        )
-        return None, str(exc)
+        raise FFmpegNoAnswerError(f"couldn't start: {exc}") from exc
     stderr = result.stderr or ""
+    if not stderr.strip():
+        # At debug level FFmpeg always prints something, so it died before it looked for a device.
+        raise FFmpegNoAnswerError(f"exited with code {result.returncode} and printed nothing")
     for line in stderr.splitlines():
         # Matches e.g. "[Vulkan @ 0x...] Device 0 selected: Intel(R) Graphics (RPL-S) (integrated) (0xa780)"
         # or         "[Vulkan @ 0x...] Device 0 selected: llvmpipe (LLVM 18.1.3, 256 bits) (software) (0x0)"
@@ -523,11 +527,29 @@ def _probe_vulkan_device() -> str | None:
         use (Strategy 1 or Strategy 2 success), the software rasterizer
         from Strategy 1 if nothing else worked, or ``None`` if Vulkan is
         completely unavailable.
+
+    Raises:
+        FFmpegNoAnswerError: FFmpeg didn't say whether it has Vulkan, or
+            no hardware device was found and at least one try got no answer.
     """
     global _VULKAN_ENV_OVERRIDES, _VULKAN_DEBUG_BUFFER
 
+    if not _is_hwaccel_available("vulkan"):
+        # DEBUG only: get_vulkan_device_info() logs the user-facing line.
+        logger.debug("Vulkan probe: FFmpeg was built without Vulkan hwaccel support. {}", dv5_no_vulkan_effect())
+        return None
+
+    unanswered: list[FFmpegNoAnswerError] = []
+
+    def _try_probe(env_overrides: dict | None = None) -> str | None:
+        try:
+            return _run_vulkan_probe(env_overrides)[0]
+        except FFmpegNoAnswerError as exc:
+            unanswered.append(exc)
+            return None
+
     # Strategy 1: default probe.
-    device, _ = _run_vulkan_probe()
+    device = _try_probe()
 
     # Fast-path short-circuit for the overwhelmingly common case:
     # strategy 1 returned NVIDIA or a non-NVIDIA hardware device and
@@ -588,7 +610,7 @@ def _probe_vulkan_device() -> str | None:
     if nvidia_egl_vendor:
         logger.debug("Vulkan probe: forcing __EGL_VENDOR_LIBRARY_FILENAMES={}", nvidia_egl_vendor)
         retry_env = {"__EGL_VENDOR_LIBRARY_FILENAMES": nvidia_egl_vendor}
-        retry_device, _ = _run_vulkan_probe(retry_env)
+        retry_device = _try_probe(retry_env)
         if _retry_is_useful(retry_device):
             logger.debug(
                 "Vulkan probe: success with {!r} via __EGL_VENDOR_LIBRARY_FILENAMES={}",
@@ -651,7 +673,7 @@ def _probe_vulkan_device() -> str | None:
                     libegl_nvidia,
                 )
                 retry_env = {"__EGL_VENDOR_LIBRARY_FILENAMES": synth_vendor_path}
-                retry_device, _ = _run_vulkan_probe(retry_env)
+                retry_device = _try_probe(retry_env)
                 if _retry_is_useful(retry_device):
                     logger.info(
                         "Vulkan probe: success with {!r} via generated vendor file at {}",
@@ -693,7 +715,7 @@ def _probe_vulkan_device() -> str | None:
                     libglx_nvidia,
                     retry_env,
                 )
-                retry_device, _ = _run_vulkan_probe(retry_env)
+                retry_device = _try_probe(retry_env)
                 if retry_device and _is_nvidia_vulkan_device(retry_device):
                     logger.info(
                         "Vulkan probe: success with {!r} via generated NVIDIA ICD file at {}",
@@ -723,7 +745,7 @@ def _probe_vulkan_device() -> str | None:
         retry_env = {"VK_DRIVER_FILES": nvidia_icd}
         if nvidia_egl_vendor:
             retry_env["__EGL_VENDOR_LIBRARY_FILENAMES"] = nvidia_egl_vendor
-        retry_device, _ = _run_vulkan_probe(retry_env)
+        retry_device = _try_probe(retry_env)
         if _retry_is_useful(retry_device):
             logger.debug("Vulkan probe: success with {!r} via {}", retry_device, retry_env)
             _VULKAN_ENV_OVERRIDES = dict(retry_env)
@@ -736,13 +758,19 @@ def _probe_vulkan_device() -> str | None:
     else:
         logger.debug("Vulkan probe: no NVIDIA ICD JSON found at {}; skipping that method.", _NVIDIA_ICD_JSON_PATHS)
 
+    if unanswered and (device is None or _is_software_vulkan_device(device)):
+        raise unanswered[0]
+
     # Strategy 3: VK_LOADER_DEBUG=all capture for issue reports.
     diag_overrides: dict = {"VK_LOADER_DEBUG": "all"}
     if nvidia_egl_vendor or synth_vendor_path:
         diag_overrides["__EGL_VENDOR_LIBRARY_FILENAMES"] = nvidia_egl_vendor or synth_vendor_path
     if nvidia_icd or synth_icd_path:
         diag_overrides["VK_DRIVER_FILES"] = nvidia_icd or synth_icd_path
-    _, diag_stderr = _run_vulkan_probe(diag_overrides)
+    try:
+        _, diag_stderr = _run_vulkan_probe(diag_overrides)
+    except FFmpegNoAnswerError as exc:
+        diag_stderr = f"FFmpeg {exc}"
     _VULKAN_DEBUG_BUFFER = (diag_stderr or "")[-_VULKAN_DEBUG_BUFFER_CAP:]
     # One-line WARNING at Strategy-3 exit is fine because it only runs
     # once per probe (first call to get_vulkan_device_info), and only
@@ -772,9 +800,12 @@ def _probe_vulkan_device() -> str | None:
     return device
 
 
-def _run_first_vulkan_probe() -> None:
-    """Run the probe, cache its result, and log the outcome exactly once. Caller holds ``_VULKAN_PROBE_LOCK``."""
-    global _VULKAN_DEVICE_CACHE, _VULKAN_DEVICE_PROBED
+def _run_vulkan_probe_once() -> None:
+    """Run the probe, cache its answer, and log the outcome exactly once. Caller holds ``_VULKAN_PROBE_LOCK``.
+
+    No answer from FFmpeg is not cached as one: it only sets when the probe is due again.
+    """
+    global _VULKAN_DEVICE_CACHE, _VULKAN_DEVICE_PROBED, _VULKAN_FAILURE
     # A macOS worker node's FFmpeg (jellyfin-ffmpeg) has no libplacebo and its Profile 5 path uses VideoToolbox, so
     # there is no Vulkan to find, and the probe's container advice doesn't apply.
     if utils.is_macos():
@@ -782,8 +813,13 @@ def _run_first_vulkan_probe() -> None:
         _VULKAN_DEVICE_CACHE = None
         _VULKAN_DEVICE_PROBED = True
         return
-    logger.debug("Vulkan device info: running first-time probe")
-    _VULKAN_DEVICE_CACHE = _probe_vulkan_device()
+    logger.debug("Vulkan device info: running the probe")
+    try:
+        _VULKAN_DEVICE_CACHE = _probe_vulkan_device()
+    except FFmpegNoAnswerError as exc:
+        _note_unanswered_probe(str(exc))
+        return
+    _VULKAN_FAILURE = ""
     _VULKAN_DEVICE_PROBED = True
 
     # First-time probe finished — log the outcome exactly once.
@@ -814,6 +850,26 @@ def _run_first_vulkan_probe() -> None:
         logger.info("Vulkan ready for Dolby Vision Profile 5 tone-mapping: {}{}", probe_device, via)
 
 
+def _note_unanswered_probe(reason: str) -> None:
+    """Set when the probe is due again after FFmpeg gave no answer. The first in a row is a WARNING, the rest DEBUG."""
+    global _VULKAN_FAILURE, _VULKAN_FAILURES, _VULKAN_RETRY_AT
+    _VULKAN_FAILURES += 1
+    _VULKAN_RETRY_AT = _monotonic() + no_answer_wait_s(_VULKAN_FAILURES)
+    _VULKAN_FAILURE = reason
+    logger.log(
+        "WARNING" if _VULKAN_FAILURES == 1 else "DEBUG",
+        "The Vulkan check didn't finish: FFmpeg {}. This app tries again by itself. Until a check finishes: {}",
+        reason,
+        dv5_no_vulkan_effect(),
+    )
+
+
+def retry_unanswered_vulkan_probe() -> None:
+    """Make a probe FFmpeg gave no answer to due now, its waits starting over (a GPU rescan). An answered one is kept."""
+    global _VULKAN_FAILURES, _VULKAN_RETRY_AT
+    _VULKAN_FAILURES, _VULKAN_RETRY_AT = 0, 0.0
+
+
 def get_vulkan_device_info() -> VulkanProbeResult:
     """Return cached Vulkan device info for libplacebo diagnostics.
 
@@ -821,7 +877,9 @@ def get_vulkan_device_info() -> VulkanProbeResult:
     diagnostic capture) is cached across calls at module level because
     it runs subprocesses and its result does not change during the
     app's lifetime — the container's Vulkan environment is fixed at
-    startup.
+    startup. A probe FFmpeg gave no answer to is run again by a later
+    call, after a wait that grows to 15 minutes; while one caller runs
+    it, the others go on without Vulkan.
 
     Returns:
         VulkanProbeResult: A frozen dataclass with ``device`` (the
@@ -832,14 +890,18 @@ def get_vulkan_device_info() -> VulkanProbeResult:
             green-and-purple-tinted thumbnails).  Callers assemble the user-facing warning
             message themselves.
     """
-    if not _VULKAN_DEVICE_PROBED:
-        with _VULKAN_PROBE_LOCK:
-            if not _VULKAN_DEVICE_PROBED:
-                _run_first_vulkan_probe()
+    if not _VULKAN_DEVICE_PROBED and _VULKAN_PROBE_LOCK.acquire(blocking=not _VULKAN_FAILURE):
+        try:
+            if not _VULKAN_DEVICE_PROBED and _monotonic() >= _VULKAN_RETRY_AT:
+                _run_vulkan_probe_once()
+        finally:
+            _VULKAN_PROBE_LOCK.release()
 
+    # Read before the device: a retry finishing in between sets the device first, so it can't look like "no Vulkan".
+    failure = _VULKAN_FAILURE
     device = _VULKAN_DEVICE_CACHE
     if device is None:
-        return VulkanProbeResult(device=None, is_software=False)
+        return VulkanProbeResult(device=None, is_software=False, failure=failure)
     return VulkanProbeResult(
         device=device,
         is_software=_is_software_vulkan_device(device),
@@ -892,11 +954,13 @@ def _reset_vulkan_device_cache() -> None:
     """Testing hook: clear the cached Vulkan probe result and diagnostic state.
 
     Only intended for unit tests that need to rerun the probe with a
-    different mock. Clears all four module-level globals so a new
+    different mock. Clears the module-level globals so a new
     probe strategy run starts fresh.
     """
     global _VULKAN_DEVICE_CACHE, _VULKAN_DEVICE_PROBED
     global _VULKAN_ENV_OVERRIDES, _VULKAN_DEBUG_BUFFER
+    global _VULKAN_FAILURE, _VULKAN_FAILURES, _VULKAN_RETRY_AT
+    _VULKAN_FAILURE, _VULKAN_FAILURES, _VULKAN_RETRY_AT = "", 0, 0.0
     _VULKAN_DEVICE_CACHE = None
     _VULKAN_DEVICE_PROBED = False
     _VULKAN_ENV_OVERRIDES = {}

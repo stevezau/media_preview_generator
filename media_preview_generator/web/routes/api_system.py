@@ -17,8 +17,8 @@ from ..jobs import get_job_manager
 from . import api
 from ._helpers import (
     _ensure_gpu_cache,
-    _gpu_cache,
-    _gpu_cache_lock,
+    gpu_check_unfinished,
+    rescan_gpu_cache,
 )
 
 
@@ -242,14 +242,12 @@ def reset_dismissed_notifications():
 def rescan_gpus():
     """Force GPU re-detection and return updated list."""
     try:
-        with _gpu_cache_lock:
-            _gpu_cache["result"] = None
         from ...gpu.vulkan_check import clear_vulkan_check_cache
         from .api_vulkan import gpus_with_vulkan
 
         clear_vulkan_check_cache()
-        gpus = _ensure_gpu_cache()
-        return jsonify({"gpus": gpus_with_vulkan(gpus)})
+        gpus = rescan_gpu_cache()
+        return jsonify({"gpus": gpus_with_vulkan(gpus), "gpu_check_unfinished": gpu_check_unfinished()})
     except Exception:
         logger.exception(
             "GPU re-scan failed. "
@@ -266,7 +264,7 @@ def get_system_status():
     """Get system status including GPU info.
 
     GPU detection runs lazily on first access and is cached for the lifetime
-    of the process. Call clear_gpu_cache() to force a re-scan.
+    of the process. rescan_gpu_cache() runs it again.
     """
     try:
         from .api_vulkan import gpus_with_vulkan
@@ -278,6 +276,7 @@ def get_system_status():
 
         resp = {
             "gpus": gpus,
+            "gpu_check_unfinished": gpu_check_unfinished(),
             "gpu_stats": [],
             "running_job": running_job.to_dict() if running_job else None,
             "pending_jobs": job_manager.get_stats()["pending"],

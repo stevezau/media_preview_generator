@@ -1488,10 +1488,11 @@ async function renderGpuFromFetch(gpuPromise) {
 
         if (data.gpus && data.gpus.length > 0) {
             renderGpuConfigPanel(data.gpus, window._gpuConfig || []);
+            renderGpuCheckUnfinished(data.gpu_check_unfinished);
         } else {
             document.getElementById('gpuConfigList').innerHTML =
                 '<div class="hint-line"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i>' +
-                '<span>No GPU detected. CPU processing will be used.</span></div>';
+                `<span>${escapeHtml(data.gpu_check_unfinished || 'No GPU detected. CPU processing will be used.')}</span></div>`;
         }
     } catch (error) {
         document.getElementById('gpuDetecting').classList.add('d-none');
@@ -1519,15 +1520,16 @@ async function rescanGPUs() {
         const data = await response.json();
         if (data.gpus && data.gpus.length > 0) {
             renderGpuConfigPanel(data.gpus, collectGpuConfig());
+            renderGpuCheckUnfinished(data.gpu_check_unfinished);
             window.WorkerGroups.refreshHardware();
             const ok = data.gpus.filter(g => g.status !== 'failed').length;
             const failed = data.gpus.filter(g => g.status === 'failed').length;
-            const msg = failed > 0
+            const msg = data.gpu_check_unfinished ? data.gpu_check_unfinished : failed > 0
                 ? `${ok} working, ${failed} failed`
                 : `Detected ${ok} GPU(s)`;
-            showToast('GPU Scan', msg, failed > 0 ? 'warning' : 'success');
+            showToast('GPU Scan', msg, data.gpu_check_unfinished || failed > 0 ? 'warning' : 'success');
         } else {
-            showToast('GPU Scan', 'No GPUs detected', 'warning');
+            showToast('GPU Scan', data.gpu_check_unfinished || 'No GPUs detected', 'warning');
         }
     } catch (error) {
         showFailure('rescan GPUs', error);

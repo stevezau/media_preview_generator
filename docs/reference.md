@@ -1638,7 +1638,7 @@ start and stop times.
 | Method | Endpoint | Auth | Description |
 |--------|----------|------|-------------|
 | GET | `/api/health` | No | Health check. |
-| GET | `/api/system/status` | Yes | `gpus`, `gpu_stats`, `running_job` and `pending_jobs`. |
+| GET | `/api/system/status` | Yes | `gpus`, `gpu_check_unfinished` (why the GPUs aren't known yet, empty otherwise), `gpu_stats`, `running_job` and `pending_jobs`. |
 | GET | `/api/system/config` | Yes | Current configuration. |
 | GET | `/api/libraries` | Yes | Libraries across every enabled server, each tagged with `server_id`, `server_name` and `server_type`. `?server_id=` limits it to one server. `?url=&token=` lists a Plex server that isn't saved yet (setup wizard). |
 
@@ -2193,7 +2193,7 @@ The Library Health page (`/library-health`) uses these routes.
 | GET | `/api/system/vulkan/debug` | Plain-text diagnostic bundle to attach to GitHub issues (Dolby Vision Profile 5 troubleshooting). |
 | GET | `/api/system/config-health` | Whether the config folder is writable, plus advisories and unhealthy media mounts (used by the Dashboard banner). |
 | POST | `/api/system/config-health/dismiss` | Dismiss one non-fatal config-health advisory for good. |
-| POST | `/api/system/rescan-gpus` | Probe all GPUs again (refreshes the `gpu_config` candidate list). |
+| POST | `/api/system/rescan-gpus` | Probe all GPUs again (refreshes the `gpu_config` candidate list). Returns `gpus` and `gpu_check_unfinished`. |
 | GET | `/api/system/version` | App version, commit SHA and build date. |
 | GET | `/api/system/browse` | Folder picker: lists sub-folders of `?path=` (default `/`). `?include_files=1` also returns video files (each entry has `is_dir`). `?show_hidden=1` includes dot entries. System folders (`/proc`, `/sys`, and so on) are denied. |
 | GET | `/api/system/notifications` | The notification list (health checks, deprecations, warnings). |

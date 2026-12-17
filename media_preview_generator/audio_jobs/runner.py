@@ -42,8 +42,7 @@ from ..shutdown import is_shutting_down
 from ..utils import redact_secrets
 from ..web.job_gate import format_wait_message, get_job_gate, release_slot
 from ..web.jobs import JobLogSink, JobStatus, get_job_manager
-from ..web.routes._helpers import _ensure_gpu_cache
-from ..web.routes.job_runner import _build_selected_gpus, _inflight_jobs, _inflight_lock
+from ..web.routes.job_runner import _build_selected_gpus, _inflight_jobs, _inflight_lock, fit_pool_to_settings
 from ..web.settings_manager import get_settings_manager
 from . import chain
 from .deleted_sources import confirmed_deleted_paths
@@ -391,9 +390,13 @@ def _run_kind_pass(job_id: str, spec: AudioJobKind) -> bool | None:
                         )
 
                 set_file_result_callback(on_file_result, job_id=job_id)
-                detected_gpus = _ensure_gpu_cache()
-                dispatcher = get_or_create_dispatcher(config, _build_selected_gpus(settings, detected=detected_gpus))
+                dispatcher = get_or_create_dispatcher(config, _build_selected_gpus(settings))
                 jm.set_active_worker_pool(job_id, dispatcher.worker_pool)
+                # A count saved, or a GPU found, while no pool was registered had nothing to resize.
+                try:
+                    fit_pool_to_settings(dispatcher.worker_pool, settings, config)
+                except Exception as exc:
+                    logger.debug("Could not reconcile the worker pool with the saved settings: {}", exc)
                 tracker = dispatcher.submit_items(
                     job_id=job_id,
                     items=items,

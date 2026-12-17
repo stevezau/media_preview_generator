@@ -279,3 +279,9 @@ def test_gunicorn_opens_no_control_socket():
     floor = re.search(r">=([\d.]+)", pin)
     assert floor is not None
     assert Version(floor.group(1)) >= Version("25.1"), "--no-control-socket is unknown to gunicorn before 25.1"
+
+
+def test_the_one_line_description_fits_docker_hub() -> None:
+    # The release workflow copies this line to Docker Hub, which rejects more than 100 characters.
+    description = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["description"]
+    assert len(description) <= 100, f"{len(description)} characters"

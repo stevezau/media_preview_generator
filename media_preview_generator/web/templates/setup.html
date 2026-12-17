@@ -1385,11 +1385,12 @@ document.addEventListener('DOMContentLoaded', function() {
             document.getElementById('gpuDetecting').classList.add('d-none');
             if (data.gpus && data.gpus.length > 0) {
                 renderGpuConfigPanel(data.gpus, window._gpuConfig);
+                renderGpuCheckUnfinished(data.gpu_check_unfinished);
             } else {
                 document.getElementById('gpuConfigList').innerHTML =
                     '<div class="alert alert-warning mb-0">' +
                     '<i class="bi bi-exclamation-triangle me-2"></i>' +
-                    'No GPU found. Set up a CPU worker group below.</div>';
+                    escapeHtml(data.gpu_check_unfinished || 'No GPU found. Set up a CPU worker group below.') + '</div>';
             }
         } catch (error) {
             document.getElementById('gpuDetecting').classList.add('d-none');
@@ -1408,10 +1409,11 @@ document.addEventListener('DOMContentLoaded', function() {
             const data = await response.json();
             if (data.gpus && data.gpus.length > 0) {
                 renderGpuConfigPanel(data.gpus, collectGpuConfig());
+                renderGpuCheckUnfinished(data.gpu_check_unfinished);
                 window.WorkerGroups.refreshHardware();
             } else {
                 document.getElementById('gpuConfigList').innerHTML =
-                    '<div class="alert alert-warning mb-0">No GPUs found.</div>';
+                    `<div class="alert alert-warning mb-0">${escapeHtml(data.gpu_check_unfinished || 'No GPUs found.')}</div>`;
             }
         } catch (error) {
             if (typeof showToast === 'function') {
