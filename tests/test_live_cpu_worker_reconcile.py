@@ -1024,6 +1024,22 @@ class TestGpuListSurvivesARescan:
         assert "(none detected)" not in bundle
 
 
+def test_a_gpu_found_while_the_pool_is_being_fitted_keeps_its_workers(app, monkeypatch):
+    """The GPU list is read before the settings lock. A late check ending in between adds workers the older list, applied
+    after it, would take away again."""
+    from media_preview_generator.web.routes import _helpers, job_runner
+
+    pool = _live_pool(app, cpu=1)
+    found = [{"type": "NVIDIA", "device": GPU_DEVICE, "name": "Fake GPU"}]
+    lists = [[], found]
+    monkeypatch.setattr(_helpers, "_ensure_gpu_cache", lambda: lists.pop(0) if len(lists) > 1 else lists[0])
+    with app.app_context():
+        settings = get_settings_manager()
+        settings.update({"worker_groups": _groups(1, 2), "gpu_config": _gpu_config(2)})
+        job_runner.fit_pool_to_settings(pool, settings)
+    assert len(_gpu_workers(pool)) == 2
+
+
 def test_a_gpu_found_by_a_late_check_gets_its_workers_in_the_running_pool(app, monkeypatch):
     from media_preview_generator.gpu.ffmpeg_capabilities import FFmpegNoAnswerError
     from media_preview_generator.web.routes import _helpers

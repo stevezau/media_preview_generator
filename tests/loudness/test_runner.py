@@ -72,7 +72,7 @@ def run(monkeypatch, tmp_path):
         "load_config": lambda: MagicMock(ffmpeg_path="ffmpeg"),
         "_build_multi_server_registry": lambda: MagicMock(),
         "build_items": lambda cfg, **kw: (items, [], {}),
-        "_ensure_gpu_cache": lambda: [],
+        "fit_pool_to_settings": lambda *args: None,
         "_build_selected_gpus": lambda *a, **kw: [],
         "get_or_create_dispatcher": lambda config, gpus: dispatcher,
         "wait_for_retry_time": lambda *a, **kw: True,
@@ -84,6 +84,17 @@ def run(monkeypatch, tmp_path):
     monkeypatch.setattr(job, "start_loudness_job_async", MagicMock())
     seen.update(jm=jm, gate=gate, dispatcher=dispatcher, settings=settings)
     return seen
+
+
+def test_the_pool_is_fitted_to_the_saved_settings_once_it_is_registered(run, monkeypatch):
+    # A GPU found, or a worker count saved, before the pool was registered had no pool to change.
+    order = []
+    pool = run["dispatcher"].worker_pool
+    run["outcomes"] = {"/m/a.mkv": job.WRITTEN, "/m/b.mkv": job.WRITTEN}
+    run["jm"].set_active_worker_pool.side_effect = lambda job_id, pool: order.append(("registered", pool))
+    monkeypatch.setattr(audio_runner, "fit_pool_to_settings", lambda pool, *args: order.append(("fitted", pool)))
+    job.run_loudness_job("j1")
+    assert order == [("registered", pool), ("fitted", pool)]
 
 
 def test_completes_releases_the_slot_and_retries_files_plex_hadnt_added(run):

@@ -138,7 +138,7 @@ def lifecycle(plex, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(jobs, "get_job_manager", lambda: manager)
     monkeypatch.setattr(audio_runner, "load_config", lambda: config)
     monkeypatch.setattr(audio_runner, "_build_multi_server_registry", lambda: registry)
-    monkeypatch.setattr(audio_runner, "_ensure_gpu_cache", lambda: [])
+    monkeypatch.setattr(audio_runner, "fit_pool_to_settings", lambda *args: None)
     monkeypatch.setattr(audio_runner, "_build_selected_gpus", lambda *args, **kwargs: [])
     monkeypatch.setattr(audio_runner, "get_or_create_dispatcher", lambda *args: dispatcher)
     # Persist the real retry job, but advance its stored due time and run its runner explicitly in each test.

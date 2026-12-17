@@ -89,7 +89,6 @@ def test_forced_marker_job_parks_then_keeps_counts_and_verify_obligations(tmp_pa
         "build_context": context,
         "kind_handlers": handlers,
         "run_detector_checks": lambda value: None,
-        "_ensure_gpu_cache": lambda: [],
         "_build_selected_gpus": lambda *args, **kw: [],
         "get_or_create_dispatcher": lambda *args: dispatcher,
         "build_items": lambda *args, **kw: ([ProcessableItem(path, "jf") for path in paths], [], {}),

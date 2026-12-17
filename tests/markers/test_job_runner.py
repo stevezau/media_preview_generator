@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, PropertyMock, call, patch
 import pytest
 
 from media_preview_generator.job_kinds import JOB_KIND_INTRO_CREDITS, JOB_KIND_PREVIEWS
+from media_preview_generator.jobs import group_runtime
 from media_preview_generator.markers import job_runner
 from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
 from media_preview_generator.markers.models import FileIdentity, Marker, MarkerType
@@ -20,6 +21,8 @@ from media_preview_generator.markers.store import MarkerStore
 from media_preview_generator.processing.types import ProcessableItem
 from media_preview_generator.scan_filters import ScanFilters
 from media_preview_generator.servers.base import Library, ServerType
+from media_preview_generator.web.routes import _helpers
+from media_preview_generator.web.routes import job_runner as preview_runner
 from tests.markers.fakes import FakeRegistry, server_config
 from tests.retry_slot_fakes import retry_slot_of
 
@@ -378,7 +381,7 @@ def env(monkeypatch):
     # group waiting/parking is covered by the dedicated dispatcher lifecycle tests.
     monkeypatch.setattr(job_runner, "wait_for_capacity", MagicMock(return_value=True))
     monkeypatch.setattr(job_runner, "runtime_capacity", lambda kind: {"open": 1})
-    monkeypatch.setattr(job_runner, "refresh_worker_groups", MagicMock(return_value=False))
+    monkeypatch.setattr(group_runtime, "refresh_worker_groups", MagicMock(return_value=False))
     jm = MagicMock()
     jm.retry_slot = retry_slot_of(jm)
     job = MagicMock(id="j1", kind=JOB_KIND_INTRO_CREDITS, priority=3, paused=False, config={"libraries": []})
@@ -399,7 +402,8 @@ def env(monkeypatch):
     registry = MagicMock()
     monkeypatch.setattr(job_runner, "_build_multi_server_registry", lambda: registry)
     gpus = [("nvidia", "/dev/nvidia0", {"workers": 1})]
-    monkeypatch.setattr(job_runner, "_build_selected_gpus", lambda settings, **kw: gpus)
+    for module in (job_runner, preview_runner):
+        monkeypatch.setattr(module, "_build_selected_gpus", lambda settings, **kw: gpus)
     ctx = MagicMock()
     ctx.take_missing.return_value = 0
     monkeypatch.setattr(job_runner, "build_context", MagicMock(return_value=ctx))
@@ -596,11 +600,11 @@ class TestRun:
     def test_the_saved_gpu_config_is_read_and_applied_under_the_settings_lock(self, env, monkeypatch):
         # The GPU selection passed to get_or_create_dispatcher is read before the lock; it's read again, and
         # applied, under it so a save landing in between isn't undone. Detection never runs under the lock; its list is
-        # read again once the pool is registered, for GPUs that a late check found in between.
+        # read again afterwards, for GPUs that a late check found in between.
         env.sm.cpu_threads = 2
         order = []
         late = [{"type": "nvidia", "device": "/dev/nvidia0"}]
-        lists = [[], late]
+        lists = [[], late, late]
 
         def ensure_gpu_cache():
             order.append("detect")
@@ -610,28 +614,20 @@ class TestRun:
             order.append(("gpus read", detected))
             return env.gpus
 
-        monkeypatch.setattr(job_runner, "_ensure_gpu_cache", ensure_gpu_cache)
-        monkeypatch.setattr(job_runner, "_build_selected_gpus", build_selected_gpus)
+        monkeypatch.setattr(_helpers, "_ensure_gpu_cache", ensure_gpu_cache)
+        monkeypatch.setattr(preview_runner, "_build_selected_gpus", build_selected_gpus)
         env.sm.locked.return_value.__enter__.side_effect = lambda *a: order.append("lock")
         env.sm.locked.return_value.__exit__.side_effect = lambda *a: order.append("unlock")
         env.dispatcher.worker_pool.reconcile_gpu_workers.side_effect = lambda gpus: order.append(("gpu", gpus))
         env.dispatcher.worker_pool.reconcile_cpu_workers.side_effect = lambda n: order.append(("cpu", n))
         self._run()
-        assert order == [
-            "detect",
-            ("gpus read", []),
-            "detect",
-            "lock",
-            ("gpus read", late),
-            ("gpu", env.gpus),
-            ("cpu", 2),
-            "unlock",
-        ]
+        fitted = [("gpu", env.gpus), ("cpu", 2), "unlock", "detect"]
+        assert order == ["detect", "lock", ("gpus read", []), *fitted, "lock", ("gpus read", late), *fitted]
 
     def test_an_empty_gpu_selection_leaves_gpu_workers_alone_and_still_resizes_cpu(self, env, monkeypatch):
         # No enabled GPU at job start (or none detected) must not strip the pool's GPU workers here.
         env.sm.cpu_threads = 3
-        monkeypatch.setattr(job_runner, "_build_selected_gpus", lambda settings, **kw: [])
+        monkeypatch.setattr(preview_runner, "_build_selected_gpus", lambda settings, **kw: [])
         self._run()
         env.dispatcher.worker_pool.reconcile_gpu_workers.assert_not_called()
         env.dispatcher.worker_pool.reconcile_cpu_workers.assert_called_once_with(3)

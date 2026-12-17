@@ -206,9 +206,23 @@ class TestSettingsUpgrades:
         upgrade._migrate_schema(settings)
         assert upgrade._OLD_GPU_SETTINGS_LOST in settings.get("_pending_migration_notice")["notes"]
 
-    def test_worker_groups_survive_one_silence(self, detection):
-        detection.answers = [SILENT, FOUND]
-        assert [g["device"] for g in upgrade._detected_gpus_for_legacy_groups()] == ["/dev/dri/renderD128"]
+    @pytest.mark.parametrize("silences", [1, 2], ids=["found_on_the_second_try", "never_found"])
+    def test_a_gpu_count_from_the_environment_is_kept_or_on_the_upgrade_card(
+        self, detection, settings, monkeypatch, silences
+    ):
+        monkeypatch.setenv("GPU_THREADS", "4")
+        detection.answers = [SILENT] * silences + [FOUND] * (2 - silences)
+        upgrade.run_migrations(settings)
+        assert [g["workers"] for g in settings.get("gpu_config")] == [4] * (2 - silences)
+        notes = settings.get("_pending_migration_notice")["notes"]
+        assert (upgrade._OLD_GPU_SETTINGS_LOST in notes) is (silences == 2)
+
+    def test_a_worker_group_is_made_after_one_silence_but_not_for_a_failed_gpu(self, detection, settings):
+        settings.apply_changes(updates={"_schema_version": 20, "setup_complete": True, "cpu_threads": 1})
+        detection.answers = [SILENT, [*FOUND, ("NVIDIA", "cuda:0", {"status": "failed"})]]
+        upgrade._migrate_schema(settings)
+        members = [member for group in settings.worker_groups for member in group["members"]]
+        assert [m["device"] for m in members if m["resource"] == "gpu"] == ["/dev/dri/renderD128"]
 
     def test_a_gpu_left_without_a_worker_group_is_on_the_upgrade_card(self, detection, settings):
         settings.apply_changes(updates={"_schema_version": 20, "setup_complete": True, "cpu_threads": 1})

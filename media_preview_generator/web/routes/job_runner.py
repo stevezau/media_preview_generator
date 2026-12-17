@@ -620,6 +620,32 @@ def _build_selected_gpus(settings, detected: list[dict] | None = None) -> list:
     return selected
 
 
+def fit_pool_to_settings(pool, settings, config=None) -> None:
+    """Give a running pool the workers the saved settings and the detected GPUs ask for.
+
+    Register the pool first, so a save that lands later finds it. The settings are read and applied under their lock,
+    so a save landing in between isn't undone; detection never runs while that lock is held.
+
+    Args:
+        pool: The running worker pool.
+        settings: SettingsManager instance.
+        config: The job's config, when a job starts.
+    """
+    from ...jobs.group_runtime import refresh_worker_groups
+    from ._helpers import _ensure_gpu_cache
+
+    detected = None
+    # Again when a late GPU check or a rescan ended meanwhile: the older list would undo the workers it added.
+    while detected != (latest := _ensure_gpu_cache()):
+        detected = latest
+        with settings.locked():
+            selected = _build_selected_gpus(settings, detected=detected)
+            if not refresh_worker_groups(pool, config, selected, force=True):
+                if selected:
+                    pool.reconcile_gpu_workers(selected)
+                pool.reconcile_cpu_workers(settings.cpu_threads)
+
+
 def _is_force_fire_now_set(job_manager, job_id: str) -> bool:
     """Return True iff the Job's config carries ``force_fire_now: True``.
 
@@ -1401,34 +1427,13 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             _give_back_slot()
 
                     def _on_pool_available(pool):
-                        """Register pool and reconcile workers with current settings.
-
-                        The pool may have been created with stale config (e.g. 0
-                        workers because the user hadn't configured GPUs yet at
-                        startup).  Re-reading settings here ensures the pool
-                        matches whatever the user configured in the meantime.
-                        """
+                        """Register the pool and fit it to the saved settings: the job's config can be older than them."""
                         if pool is None:
                             job_manager.clear_active_worker_pool(job_id)
                             return
                         job_manager.set_active_worker_pool(job_id, pool)
                         try:
-                            from ._helpers import _ensure_gpu_cache
-
-                            fresh_settings = get_settings_manager()
-                            detected_gpus = _ensure_gpu_cache()
-                            # The saved settings, not the job's config: a count saved while no pool existed had
-                            # nothing to resize. The pool is registered above, so a later save finds it. Read and
-                            # resize under the settings lock so a save landing in between isn't undone (same lock
-                            # order as the save hook: settings, then the pool's own lock).
-                            with fresh_settings.locked():
-                                fresh_gpus = _build_selected_gpus(fresh_settings, detected=detected_gpus)
-                                from ...jobs.group_runtime import refresh_worker_groups
-
-                                if not refresh_worker_groups(pool, config, fresh_gpus, force=True):
-                                    if fresh_gpus:
-                                        pool.reconcile_gpu_workers(fresh_gpus)
-                                    pool.reconcile_cpu_workers(fresh_settings.cpu_threads)
+                            fit_pool_to_settings(pool, get_settings_manager(), config)
                         except Exception:
                             logger.debug(
                                 "Could not reconcile pool on dispatch",

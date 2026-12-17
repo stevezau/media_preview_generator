@@ -15,6 +15,15 @@ from media_preview_generator.upgrade import _CURRENT_SCHEMA_VERSION, _USER_FACIN
 _MISSING = object()
 
 
+@pytest.fixture(autouse=True)
+def _no_gpus_from_another_test():
+    from media_preview_generator.web.routes import clear_gpu_cache
+
+    clear_gpu_cache()
+    yield
+    clear_gpu_cache()
+
+
 @pytest.fixture
 def settings_manager(tmp_path, monkeypatch):
     """Create a SettingsManager with clean environment."""

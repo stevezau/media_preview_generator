@@ -19,7 +19,7 @@ from ..config import load_config
 from ..job_kinds import JOB_KIND_INTRO_CREDITS
 from ..jobs.checkpoints import checkpoint_items, read_checkpoint
 from ..jobs.dispatcher import get_or_create_dispatcher
-from ..jobs.group_runtime import admission_options, refresh_worker_groups, runtime_capacity, wait_for_capacity
+from ..jobs.group_runtime import admission_options, runtime_capacity, wait_for_capacity
 from ..jobs.orchestrator import _build_multi_server_registry
 from ..jobs.parking import JobParked, park_if_unavailable
 from ..jobs.worker import JOB_LOG_SKIP, is_job_thread_for, job_thread, register_job_thread, unregister_job_thread
@@ -39,7 +39,6 @@ from ..web.jobs import (
     get_job_manager,
     wait_for_job_log,
 )
-from ..web.routes._helpers import _ensure_gpu_cache
 from ..web.routes.job_runner import (
     _build_selected_gpus,
     _format_eta,
@@ -47,6 +46,7 @@ from ..web.routes.job_runner import (
     _inflight_lock,
     _is_force_fire_now_set,
     _retry_job_label,
+    fit_pool_to_settings,
 )
 from ..web.settings_manager import get_settings_manager
 from . import share
@@ -1522,27 +1522,16 @@ def _start_dispatcher(jm, settings, job_id: str, config, state: _PassState, ctx:
     Returns:
         The dispatcher.
     """
-    # Detected before the settings lock below, so detection never runs while it's held.
-    detected_gpus = _ensure_gpu_cache()
-    selected_gpus = _build_selected_gpus(settings, detected=detected_gpus)
+    selected_gpus = _build_selected_gpus(settings)
     dispatcher = state.dispatcher = get_or_create_dispatcher(config, selected_gpus)
     _start_decode_checks(ctx, config, selected_gpus)
     # The running job's pool for the per-job worker routes, as the preview runner registers it; complete_job
     # and cancel_job clear it.
     jm.set_active_worker_pool(job_id, dispatcher.worker_pool)
-    # The saved settings, not the config read before the files were listed: a count saved while no pool
-    # existed had nothing to resize. The pool is registered above, so a later save finds it. Read and
-    # resize under the settings lock so a save landing in between (including one after the GPU
-    # selection above was read) isn't undone.
+    # The saved settings, not the config read before the files were listed: a count saved, or a GPU found, while no
+    # pool was registered had nothing to resize.
     try:
-        # Read again: a late GPU check may have finished before the pool was registered, and then missed it.
-        detected_gpus = _ensure_gpu_cache()
-        with settings.locked():
-            selected_gpus = _build_selected_gpus(settings, detected=detected_gpus)
-            if not refresh_worker_groups(dispatcher.worker_pool, config, selected_gpus):
-                if selected_gpus:
-                    dispatcher.worker_pool.reconcile_gpu_workers(selected_gpus)
-                dispatcher.worker_pool.reconcile_cpu_workers(settings.cpu_threads)
+        fit_pool_to_settings(dispatcher.worker_pool, settings, config)
     except Exception as exc:
         logger.debug("Could not reconcile the worker pool with the saved settings: {}", exc)
     return dispatcher
