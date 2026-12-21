@@ -188,7 +188,7 @@ jobs:
           set -euo pipefail
           now=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha)
           [ "$now" = "$SHA" ] || { echo "::error::the fork pushed $now after the check of $SHA: comment again"; exit 1; }
-      - uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
+      - uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         id: claude
         env:
           # The stop gate runs pytest outside the sandbox; on a fork's checkout that would load the fork's conftest.
