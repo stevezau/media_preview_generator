@@ -40,6 +40,7 @@ from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
 from .audio.season import (
     SeasonReadAhead,
+    copied_opening_unheard,
     frame_rate_of,
     season_audio_spec,
     season_intro_chapter_limit,
@@ -1394,6 +1395,7 @@ def _decide(
     )
 
     season_openings = season_opening_ends(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else ()
+    unheard = MarkerType.INTRO in types and copied_opening_unheard(ctx, rec, evidence, set(order))
 
     def decide_from(sources: tuple[str, ...]) -> dict[MarkerType, TypeDecision]:
         enabled = set(sources)
@@ -1410,6 +1412,7 @@ def _decide(
             credits_scan_window_ms=credits_scan_window_ms,
             episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
             season_opening_ends_ms=season_openings,
+            copied_opening_unheard=unheard,
         )
         fitted = fit_to_readable_end([c for c in evidence if c.source.value in enabled], readable_end_ms)
         if readable_end_ms is not None:

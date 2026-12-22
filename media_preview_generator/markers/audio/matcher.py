@@ -25,7 +25,6 @@ CLUSTER_TOLERANCE_S = 4.0
 QUORUM = 0.5
 TOP_SHIFTS = 40
 VALUE_SHIFTS = (-2, -1, 0, 1, 2)
-_MIN_PTS = int(MIN_RUN_S / POINT_S)
 GAP_PTS = int(MAX_GAP_S / POINT_S)
 _MATCHES_PER_CHUNK = 1 << 18
 _POPCOUNT8 = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
@@ -112,16 +111,18 @@ def _top_shifts(a: np.ndarray, b: np.ndarray) -> list[int]:
     return [int(slot) - len(a) for slot in ranked[:TOP_SHIFTS]]
 
 
-def pair_runs(a: np.ndarray, b: np.ndarray) -> list[Run]:
+def pair_runs(a: np.ndarray, b: np.ndarray, min_run_s: float = MIN_RUN_S) -> list[Run]:
     """Every non-overlapping matching run between two fingerprints, longest first on side ``a``.
 
     Args:
         a: The first episode's points (its path sorts first).
         b: The second episode's points.
+        min_run_s: The shortest run kept.
 
     Returns:
-        Runs of at least 8 s; overlaps on side ``a`` resolved in favour of the longer run.
+        Runs of at least ``min_run_s``; overlaps on side ``a`` resolved in favour of the longer run.
     """
+    min_pts = int(min_run_s / POINT_S)
     a = np.ascontiguousarray(a, dtype="<u4")
     b = np.ascontiguousarray(b, dtype="<u4")
     found: list[Run] = []
@@ -137,7 +138,7 @@ def pair_runs(a: np.ndarray, b: np.ndarray) -> list[Run]:
         starts = np.concatenate(([idx[0]], idx[breaks + 1]))
         ends = np.concatenate((idx[breaks], [idx[-1]]))
         for x, y in zip(starts.tolist(), ends.tolist(), strict=True):
-            if y - x >= _MIN_PTS:
+            if y - x >= min_pts:
                 found.append(Run((a0 + x) * POINT_S, (a0 + y) * POINT_S, (b0 + x) * POINT_S, (b0 + y) * POINT_S))
     found.sort(key=lambda r: -(r.a_end_s - r.a_start_s))
     kept: list[Run] = []
