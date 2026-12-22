@@ -14,6 +14,7 @@ from media_preview_generator.markers import decide as decide_module
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import (
     MIN_SEGMENT_MS,
+    SEASON_CONFIRMED_REASON,
     UNCONFIRMED_OPENING_REASON,
     DecisionContext,
     DecisionStatus,
@@ -1900,6 +1901,31 @@ class TestShortOpeningAtTheFileStart:
         d = self._decide(intro(S.SEASON_AUDIO, 0, 19_000), disagreeing, season_ends=((19_000,),) * 2)
         assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
 
+    @pytest.mark.parametrize("online", [S.INTRODB, S.THEINTRODB])
+    def test_a_listing_that_runs_on_past_the_opening_doesnt_outweigh_the_season(self, online):
+        """Futurama S06E05: TheIntroDB gives 30.2 s here and 17 s, the title sequence, on 14 other episodes."""
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 16_500), intro(online, 0, 30_200), season_ends=((17_200,),) * 2)
+        assert d.markers == (Marker(T.INTRO, 0, 16_500, ("season_audio",)),)
+        assert d.reason.startswith(SEASON_CONFIRMED_REASON)
+
+    @pytest.mark.parametrize(
+        ("cands", "season_ends"),
+        [
+            ((intro(S.SEASON_AUDIO, 0, 16_500), intro(S.THEINTRODB, 0, 30_200)), ((17_200,),)),
+            ((intro(S.SEASON_AUDIO, 0, 16_500), intro(S.THEINTRODB, 13_000, 97_000)), ((17_200,),) * 2),
+            ((intro(S.SEASON_AUDIO, 0, 16_500), intro(S.SKIPDB, 0, 30_200)), ((17_200,),) * 2),
+            ((intro(S.SEASON_AUDIO, 0, 22_400), intro(S.INTRODB, 0, 29_000)), ((22_400,),) * 2),
+            (
+                (intro(S.SEASON_AUDIO, 0, 16_500), intro(S.THEINTRODB, 0, 30_200), intro(S.SKIPDB, 0, 11_000)),
+                ((17_200,),) * 2,
+            ),
+        ],
+        ids=["one-other-episode", "listed-later-in-the-file", "skipdb-runs-on", "20s-or-longer", "another-ends-sooner"],
+    )
+    def test_any_other_disagreement_still_outweighs_the_season(self, cands, season_ends):
+        d = self._decide(*cands, season_ends=season_ends)
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
     @pytest.mark.parametrize("audio", [S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS])
     def test_a_logo_under_10s_never_sets_the_end_of_a_confirmed_opening(self, audio):
         d = self._decide(intro(S.INTRODB, 0, 14_900), intro(S.SKIPDB, 0, 11_000), intro(audio, 0, 9_000))
@@ -2450,7 +2476,8 @@ def _ref_decide_type(mtype, cands, x):
 
 
 def _ref_short_opening(cands, x):
-    """The intro of a confirmed short opening, or None: every answer of 10 s or more counts, whatever it says."""
+    """The intro of a confirmed short opening, or None: every answer of 10 s or more counts, whatever it says, but an
+    IntroDB or TheIntroDB opening that runs on past one the season confirmed."""
     of_type = [c for c in cands if c.type is T.INTRO]
     confirmed = _ref_confirmed_short_openings(of_type, x)
     if not confirmed:
@@ -2462,6 +2489,15 @@ def _ref_short_opening(cands, x):
         if (_ref_is_sane(c, x) and not _ref_audio_opening(c, x))
         or (_ref_times_sane(c, x) and any(c is o for o in long_enough))
     ]
+    if all(c.source is S.SEASON_AUDIO and _ref_audio_opening(c, x) for c in confirmed):  # the season's own word
+        last = max(_ref_end(c, x.duration_ms) for c in confirmed)
+        counting = [
+            c
+            for c in counting
+            if c.source not in (S.INTRODB, S.THEINTRODB)
+            or c.start_ms >= 2_000
+            or _ref_end(c, x.duration_ms) <= last + 5_000
+        ]
     d = _ref_decide_sane(T.INTRO, of_type, counting, x)
     if d.status is not DecisionStatus.DECIDED:
         return None

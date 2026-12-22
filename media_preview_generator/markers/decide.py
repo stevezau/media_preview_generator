@@ -390,7 +390,8 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     Nothing in the file tells a 10-20 s title sequence from the logos and rating cards that open most files, so it
     takes people who timed it: IntroDB or TheIntroDB agreeing with season audio or SkipDB on this episode, or season
     audio ending where the openings they list for at least two other episodes of the season do. Every other answer of at
-    least 10 s still counts, so one that disagrees leaves the type undecided as it would anywhere else.
+    least 10 s still counts, so one that disagrees leaves the type undecided as it would anywhere else. The exception is
+    an opening they list here that runs on past the one the season confirms: it holds the whole of it.
 
     Args:
         of_type: Every intro candidate of the file.
@@ -409,6 +410,11 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     logos = [c for c in of_type if c.source in _SEASON_AUDIO_GROUP and _is_short_opening(c, ctx.duration_ms)]
     sane = _on_file_clock([c for c in of_type if c in found or c not in logos], ctx)
     pool = [*sane, *(c for c in found if all(c is not s for s in sane))]
+    if by_the_season and all(_is_short_opening(c, ctx.duration_ms) for c in confirmed):
+        agreed_to = max(resolve_end_ms(c, ctx.duration_ms) for c in confirmed) + INTRO_END_TOLERANCE_MS
+        listed = [c for c in openings(pool, ctx.duration_ms) if c.source in _TIMED_ON_ANY_RELEASE]
+        longer = [c for c in listed if resolve_end_ms(c, ctx.duration_ms) > agreed_to]
+        pool = [c for c in pool if all(c is not o for o in longer)]
     decision = _decide_type(MarkerType.INTRO, of_type, pool, ctx)
     if decision.status is not DecisionStatus.DECIDED:
         return None
