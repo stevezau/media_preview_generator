@@ -9,7 +9,6 @@ on:
       - 'docs/**'
       - '*.md'
       - 'LICENSE'
-      - 'ca_profile.xml'
       - 'unraid-templates/**'
       - 'docker-compose.example.yml'
 

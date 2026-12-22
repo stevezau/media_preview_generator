@@ -4,7 +4,6 @@ paths:
   - "CONTRIBUTING.md"
   - "DOCKERHUB_README.md"
   - "docs/**"
-  - "ca_profile.xml"
   - "unraid-templates/**"
   - "nodes/**/README.md"
   - "media_preview_generator/**"
