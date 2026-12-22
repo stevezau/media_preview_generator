@@ -20,6 +20,7 @@ from loguru import logger
 from media_preview_generator.markers import job_runner, pipeline, titles
 from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
+    KEPT_BEFORE_RULE_CHANGE,
     TEXT_MOVES_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
     DecisionStatus,
@@ -1525,8 +1526,29 @@ class TestDecidedLine:
                 _decided(T.INTRO, 11_000, 104_000, "introdb", "season_audio",
                          reason=AUDIO_OVER_CHAPTER_REASON + "introdb, season_audio"),
                 {T.INTRO: {0: "Intro"}},
-                'intro 0:11–1:44 (IntroDB and season audio agree; the "Intro" chapter runs on into the episode)',
+                'intro 0:11–1:44 (IntroDB and season audio agree; used instead of the "Intro" chapter)',
                 id="season-audio-over-an-intro-chapter",
+            ),
+            pytest.param(
+                _decided(T.INTRO, 0, 18_000, "skipdb", "season_audio",
+                         reason=f"confirmed by two episodes; {AUDIO_OVER_CHAPTER_REASON}skipdb, season_audio"),
+                {T.INTRO: {30_000: "Intro"}},
+                'intro 0:00–0:18 (SkipDB and season audio agree; used instead of the "Intro" chapter)',
+                id="a-confirmed-opening-over-an-intro-chapter",
+            ),
+            pytest.param(
+                _decided(T.INTRO, 151_000, 257_000, "chapters", "season_audio",
+                         reason="chapters, season audio agrees; chapters contradicted by agreeing sources: introdb, skipdb"),
+                {T.INTRO: {151_000: "Intro"}},
+                'intro 2:31–4:17 (the "Intro" chapter and season audio agree)',
+                id="season-audio-keeps-an-intro-chapter",
+            ),
+            pytest.param(
+                _decided(T.INTRO, 151_000, 257_000, "chapters",
+                         reason=f"{KEPT_BEFORE_RULE_CHANGE}; today's rules: {AUDIO_OVER_CHAPTER_REASON}introdb, season_audio"),
+                {T.INTRO: {151_000: "Intro"}},
+                'intro 2:31–4:17, from the "Intro" chapter, kept: published before a rule change',
+                id="a-kept-chapter-was-not-replaced",
             ),
             pytest.param(
                 _decided(T.CREDITS, 2_508_000, 2_590_000, "skipdb", "credits_text",
