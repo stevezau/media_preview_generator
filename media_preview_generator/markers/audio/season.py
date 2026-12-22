@@ -166,7 +166,7 @@ MAX_GROUP_EPISODES = 40
 # this long (while unchanged).
 UNREADABLE_MEMBER_RETRY = timedelta(days=1)
 # Between the season's signature and the other seasons', in the signature of an answer that waits for them
-# (:func:`_whole_opening`): only such an answer is due again when one of their files is fingerprinted.
+# (:func:`_waiting_signature`).
 _WAITS_FOR_OTHER_SEASONS = "+"
 # A file the end-picture check couldn't read (an error, a non-zero exit, a timeout) isn't read for it again for this
 # long while unchanged: a bad partner would otherwise hold a worker for up to 150 s on every sibling's run.
@@ -327,12 +327,17 @@ def _show_folders(
     return found
 
 
-def _numbered_season_folders(shows: Iterable[str], number: int, unreadable: set[str] | None) -> set[str]:
+def _numbered_season_folders(
+    shows: Iterable[str], wanted: Callable[[int], bool], unreadable: set[str] | None
+) -> set[str]:
+    """The season folders of a show's folders whose season number is ``wanted``."""
     return {
         os.path.join(show, entry)
         for show in shows
         for entry in _entry_names(show, unreadable)
-        if season_folder_number(entry) == number and os.path.isdir(os.path.join(show, entry))
+        if (number := season_folder_number(entry)) is not None
+        and wanted(number)
+        and os.path.isdir(os.path.join(show, entry))
     }
 
 
@@ -388,7 +393,7 @@ def season_folders(
     if number is None:
         return _distinct(_show_folders(own, configs, unreadable, listings), own)
     shows = _show_folders(os.path.dirname(own), configs, unreadable, listings)
-    return _distinct(_numbered_season_folders(shows, number, unreadable), own)
+    return _distinct(_numbered_season_folders(shows, lambda n: n == number, unreadable), own)
 
 
 def other_season_files(
@@ -416,12 +421,7 @@ def other_season_files(
         folders = _show_folders(folder, configs, unreadable, listings)
     else:
         shows = _show_folders(os.path.dirname(folder), configs, unreadable, listings)
-        folders = {
-            os.path.join(show, entry)
-            for show in shows
-            for entry in _entry_names(show, unreadable)
-            if season_folder_number(entry) not in (None, own)
-        }
+        folders = _numbered_season_folders(shows, lambda n: n != own, unreadable)
     seasons: dict[int, list[FolderVideo]] = {}
     for video in (v for f in _distinct(folders) for v in folder_videos(f, unreadable)):
         if video.season and video.season != own:
@@ -530,7 +530,7 @@ def previous_season_files(
     shows = _show_folders(os.path.dirname(folder), configs, unreadable, listings)
     videos = [
         video
-        for previous in _distinct(_numbered_season_folders(shows, number - 1, unreadable))
+        for previous in _distinct(_numbered_season_folders(shows, lambda n: n == number - 1, unreadable))
         for video in folder_videos(previous, unreadable)
         if video.season is not None
     ]
@@ -1588,6 +1588,12 @@ class SeasonReadAhead:
                 self._queue.put(None)
 
 
+def _waiting_signature(of_the_season: str, of_the_others: str) -> str:
+    """The signature of an answer that waits for the show's other seasons (:func:`_whole_opening`): only such an answer
+    is due again when one of their files is fingerprinted. :func:`season_audio_due` splits it."""
+    return of_the_season + _WAITS_FOR_OTHER_SEASONS + of_the_others
+
+
 def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     """Whether the season's files or their fingerprints changed since this episode's answer (asked once per run).
 
@@ -1608,7 +1614,7 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
     stored = ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO)
     of_the_season, waits, _ = (stored or "").partition(_WAITS_FOR_OTHER_SEASONS)
     if waits and of_the_season == current:
-        current += _WAITS_FOR_OTHER_SEASONS + view.other_seasons_signature()
+        current = _waiting_signature(current, view.other_seasons_signature())
     if stored == current:
         return False
     if ctx.force or ctx.redo_older:
@@ -2391,7 +2397,7 @@ def detect_season_audio(
         ctx, _signature_paths(rec.canonical_path, group, configs, listings=ctx.seasons), matched, rates=rates
     )
     if waits_for is not None:
-        signature += _WAITS_FOR_OTHER_SEASONS + waits_for
+        signature = _waiting_signature(signature, waits_for)
     return DetectorAnswer(tuple(candidates), signature)
 
 

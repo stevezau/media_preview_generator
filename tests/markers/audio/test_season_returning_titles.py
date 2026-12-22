@@ -16,10 +16,12 @@ from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.audio.matcher import IntroSegment
 from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON, DecisionStatus
-from media_preview_generator.markers.models import FileIdentity, MarkerType, Source
+from media_preview_generator.markers.models import MarkerType, Source
+from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.season_cache import SeasonCache
+from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import Library, ServerType
-from tests.markers.audio.helpers import N_POINTS, SEASON_RAW, SIL, Audio, Plant, near, noise, pts, season_spec
+from tests.markers.audio.helpers import DUR, N_POINTS, SEASON_RAW, SIL, Audio, Plant, near, noise, pts, season_spec
 from tests.markers.fakes import ready_publisher, server_config
 from tests.markers.pipeline_helpers import _ctx, _registry, _run
 
@@ -202,10 +204,10 @@ def _context(store, path, **kwargs):
     return _ctx(store, _registry(path, ServerType.PLEX), detectors=(season_spec(),), settings_raw=SEASON_RAW, **kwargs)
 
 
-def _publish(store, path, **kwargs):
+def _publish(store, path, probe=None, **kwargs):
     """One episode's whole run, and its intro as (start s, end s), None when none is published."""
     publisher = ready_publisher()
-    _run(_context(store, path, **kwargs), path, {"plex-1": publisher}, stage="process")
+    _run(_context(store, path, **kwargs), path, {"plex-1": publisher}, probe=probe, stage="process")
     rec = store.get_file(path)
     decision = store.get_decisions(rec.id)[MarkerType.INTRO]
     if decision.status is not DecisionStatus.DECIDED:
@@ -362,30 +364,28 @@ class TestTheDetector:
         assert season._SeasonView(ctx, second).other_seasons() == ((first,),)
 
 
-class TestAtTheSeasonsSpeed:
-    def test_the_parts_are_matched_at_the_seasons_speed_and_answered_in_the_files_own_time(self, store, show, monkeypatch):  # fmt: skip
-        """A 25 fps release in a film-rate season: its own seconds are 0.96 of the ones it is matched in."""
-        s1, s2, s3 = show(1), show(2), show(3)
-        factor = 0.96
-        with Audio(points=_episode_points):
-            _fingerprint(store, s1, s2)
-            ctx = _context(store, s3[0])
-            rec = store.upsert_file(FileIdentity(s3[0], os.stat(s3[0]).st_size, os.stat(s3[0]).st_mtime_ns),
-                                    duration_ms=1_000_000, season_key=os.path.dirname(s3[0]), is_movie=False)  # fmt: skip
-            matched = {path: _episode_points(path) for path in s3}
-            clock = season.SeasonClock(24.0, {s3[0]: factor})
-            matching = season._Matching(s3, matched, clock, Source.SEASON_AUDIO)
-            asked, first_parts, whole_of = [], [], season.opening_with_return
-            monkeypatch.setattr(
-                season, "opening_with_return", lambda *args: first_parts.append(args[1]) or whole_of(*args)
-            )
-            monkeypatch.setattr(season, "opens_alike", lambda points, opening, other: asked.append(opening) or True)
-            own = IntroSegment(0.0, 14.0 * factor, 3)
-            segment, waits_for = season._whole_opening(ctx, rec, season._season_view(ctx, s3[0]), matching, matched[s3[0]], own)  # fmt: skip
-        assert waits_for is None
-        assert first_parts[0].end_s == pytest.approx(14.0)
-        assert near(segment, 0.0, 31.0 * factor)
-        assert asked == [own, own]  # the other seasons are compared as this file plays
+def _sped_up_points(path: str) -> np.ndarray:
+    """:func:`_episode_points` played 4.3 % fast, which fingerprints like nothing a film-rate release plays."""
+    number = int(re.search(r"E(\d\d)", path).group(1))
+    body = noise(zlib.crc32(f"25 fps {os.path.basename(path)}".encode()), N_POINTS)
+    Plant(31, 0.0, 14.0 * FILM_FPS / PAL_FPS).into(body, 0)
+    Plant(32, (24.0 + number) * FILM_FPS / PAL_FPS, 6.0 * FILM_FPS / PAL_FPS).into(body, 0)
+    return body
+
+
+def test_a_25_fps_release_in_a_film_rate_season_is_answered_in_its_own_time(store, show):
+    s1, s2, s3 = show(1), show(2), show(3)
+    fast = {*s1, *s2, s3[0]}
+    rates = {path: PAL_FPS if path in fast else FILM_FPS for path in (*s1, *s2, *s3)}
+
+    def points(path: str) -> np.ndarray:
+        return _sped_up_points(path) if path in fast else _episode_points(path)
+
+    with Audio(points=points, rates=rates, retimed=lambda path, _factor: _episode_points(path)) as audio:
+        _fingerprint(store, s1, s2)
+        intro, reason = _publish(store, s3[0], probe=MediaProbe(DUR, (), frame_rate=PAL_FPS))
+    assert audio.retimes and {path for path, _ in audio.retimes} == {s3[0]}
+    assert (intro, reason) == ((0, 30), "single source (season_audio)")  # 31 s at the season's speed
 
 
 def test_the_detector_hands_the_pipeline_a_signature_it_finds_current(store, show):
