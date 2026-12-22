@@ -11,7 +11,7 @@ import pytest
 
 from media_preview_generator.markers.credits import detector, final_scene, frames
 from media_preview_generator.markers.credits.detector import CreditsTextResult, Section
-from media_preview_generator.markers.decide import MIN_SEGMENT_MS, chapter_hint
+from media_preview_generator.markers.decide import MIN_SEGMENT_MS, chapter_hint, chapter_over_story
 from media_preview_generator.markers.probe import AudioStream, ProbeError, ProbeStalledError
 from media_preview_generator.nodes import remote_ops
 from media_preview_generator.nodes.server import ops
@@ -199,6 +199,7 @@ class TestTheDetectorsStep:
         step = Step(monkeypatch, [SCENE] * 38 + [CARD] * cards_s)
         result = step.run()
         assert (result.start_s, result.end_s, result.sections) == (None, None, ())
+        assert (result.scene_start_s, result.scene_end_s) == (step.start_s, DURATION_S)
 
     @pytest.mark.parametrize("words", [(), ("協力", "Studio"), ("감독",)])
     def test_credits_over_an_ending_song_stay(self, monkeypatch: pytest.MonkeyPatch, words: tuple[str, ...]) -> None:
@@ -307,8 +308,11 @@ class TestTheDetectorsStep:
 
 
 class TestWhoIsAsked:
+    @pytest.mark.parametrize("sections_fail", [False, True])
     @pytest.mark.parametrize("is_episode, asked", [(True, 1), (False, 0)])
-    def test_only_episodes_are_checked(self, monkeypatch: pytest.MonkeyPatch, is_episode: bool, asked: int) -> None:
+    def test_only_episodes_are_checked(
+        self, monkeypatch: pytest.MonkeyPatch, is_episode: bool, asked: int, sections_fail: bool
+    ) -> None:
         found = CreditsTextResult(1262.0, None, (), (), (), sections=(Section(1262.0, None),))
         calls = []
 
@@ -316,7 +320,16 @@ class TestWhoIsAsked:
             calls.append(answer)
             return answer
 
-        for step in ("_past_prose", "_sections", "_with_server_sections", "_read_on"):
+        told = []
+
+        def sections(path: str, answer: CreditsTextResult, *, is_episode: bool, **_: Any) -> CreditsTextResult:
+            told.append(is_episode)
+            if sections_fail:
+                raise frames.DecodeTimeoutError("ran past its limit")
+            return answer
+
+        monkeypatch.setattr(detector, "_sections", sections)
+        for step in ("_past_prose", "_with_server_sections", "_read_on"):
             monkeypatch.setattr(detector, step, lambda path, answer, **_: answer)
         monkeypatch.setattr(detector, "_the_roll", lambda path, read: found)
         monkeypatch.setattr(detector, "_without_scenes", check)
@@ -325,7 +338,23 @@ class TestWhoIsAsked:
         detector.find_credits(EPISODE, duration_ms=int(DURATION_S * 1000), is_episode=is_episode, ffmpeg="/ff",
                               detect_boxes=lambda planes: [], gpu=None, gpu_device_path=None,
                               read_text=lambda planes: [])  # fmt: skip
-        assert len(calls) == asked
+        assert len(calls) == asked and told == [is_episode]
+
+
+class TestChapterOverStory:
+    """What the rules are told of a credits chapter when the credits under it were left out."""
+
+    STORY = CreditsTextResult(None, None, (), (), (), scene_start_s=1262.0, scene_end_s=1290.0)
+
+    @pytest.mark.parametrize("chapter_ms, told", [(1_251_000, False), (1_252_000, True), (1_289_000, True),
+                                                  (1_290_000, False), (None, False)])  # fmt: skip
+    def test_only_a_chapter_on_the_story_is_told(self, chapter_ms: int | None, told: bool) -> None:
+        answer = detector._chapter_over_story(self.STORY, chapter_ms, 1_300_000)
+        assert answer == (chapter_over_story(chapter_ms, 1_300_000) if told else None)
+
+    def test_nothing_found_for_another_reason_tells_nothing(self) -> None:
+        nothing = CreditsTextResult(None, None, (), (), ())
+        assert detector._chapter_over_story(nothing, 1_262_000, 1_300_000) is None
 
 
 class TestChapterOnTheScene:
@@ -346,6 +375,11 @@ class TestChapterOnTheScene:
 
     def test_a_chapter_at_the_scenes_end_stays(self) -> None:
         assert self._origin(1292.0) == chapter_hint(1_292_000, moves=False)
+
+
+def test_a_nodes_answer_says_where_the_story_was() -> None:
+    result = CreditsTextResult(None, None, (), (), (), scene_start_s=1262.0, scene_end_s=1300.0)
+    assert remote_ops.credits_result(json.loads(json.dumps(ops._jsonable(result)))) == result
 
 
 def test_a_nodes_answer_says_the_start_moved() -> None:

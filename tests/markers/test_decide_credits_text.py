@@ -9,14 +9,17 @@ from itertools import permutations
 import pytest
 
 from media_preview_generator.markers.decide import (
+    CHAPTER_OVER_STORY_REASON,
     TEXT_MOVES_CHAPTER_REASON,
     DecisionContext,
     DecisionStatus,
     chapter_hint,
+    chapter_over_story,
     credits_chapter_start_ms,
     decide,
+    keep_published,
 )
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from tests.markers.pipeline_helpers import SOURCE_ORDER
 
 T = MarkerType
@@ -57,6 +60,39 @@ def chapter(start_ms: int) -> Candidate:
 def credits(candidates, *, level="high", duration=MOVIE_MS, is_movie=True, order=ORDER, types=(T.CREDITS,)):
     ctx = DecisionContext(duration, is_movie, level, frozenset(types), order)
     return decide(list(candidates), ctx, {})
+
+
+class TestChapterOverStory:
+    """A credits chapter where people talk until the episode ends, which only the frames and the sound tell."""
+
+    def _decide(self, *candidates: Candidate):
+        return credits(candidates, level="medium", duration=EPISODE_MS, is_movie=False)[T.CREDITS]
+
+    def test_the_chapter_gives_no_credits(self):
+        assert self._decide(chapter(1_280_000)).markers[0].start_ms == 1_280_000
+        d = self._decide(chapter(1_280_000), chapter_over_story(1_280_000, EPISODE_MS))
+        assert (d.status, d.markers, d.reason) == (DecisionStatus.NO_EVIDENCE, (), CHAPTER_OVER_STORY_REASON)
+
+    def test_one_online_answer_there_doesnt_bring_it_back(self):
+        story = chapter_over_story(1_280_000, EPISODE_MS)
+        d = self._decide(chapter(1_280_000), story, introdb(1_281_000))
+        assert d.status is DecisionStatus.NO_EVIDENCE
+
+    def test_only_the_chapter_it_was_read_for_goes(self):
+        story = chapter_over_story(1_280_000, EPISODE_MS)
+        assert self._decide(chapter(1_300_000), story).markers[0].start_ms == 1_300_000
+
+    def test_the_answer_itself_is_never_credits(self):
+        d = self._decide(chapter_over_story(1_280_000, EPISODE_MS))
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    def test_a_marker_published_from_the_chapter_comes_off(self):
+        story = chapter_over_story(1_280_000, EPISODE_MS)
+        published = Marker(T.CREDITS, 1_280_000, EPISODE_MS, ("chapters",))
+        today = self._decide(chapter(1_280_000), story)
+        kept = keep_published(today, published, candidates=[chapter(1_280_000), story], changed=[story],
+                              duration_ms=EPISODE_MS, read_by=[Source.CREDITS_TEXT])  # fmt: skip
+        assert kept == today
 
 
 class TestAlone:

@@ -30,6 +30,7 @@ from ...voice.analyze import VoiceCancelled, VoiceError, VoiceNoDecoder
 from ..decide import (
     CREDITS_START_TOLERANCE_MS,
     chapter_hint,
+    chapter_over_story,
     credits_chapter_start_ms,
     credits_limits_ms,
     earliest_credits_start_ms,
@@ -142,6 +143,8 @@ SECTION_ROLL_READS = 10
 # ... and is story when everyday words are read on at least this share of them. Credits in a script the reader can't
 # read show next to none, and stay.
 SIGNS_SHARE = 0.5
+# ... unless this many of them are cards of names, each naming other people: a cast list without a role on it.
+SECTION_NAME_CARDS = 3
 # A stretch without one card of a role over a name is still a section when this many different credit cards were read.
 SECTION_CREDIT_CARDS = 2
 # The part of the tail before the roll is read at this many frames a second (Plex's rate), because keyframes can lie
@@ -254,8 +257,10 @@ class CreditsTextResult:
             the section holding the roll.
         server_sections_unread: The servers' credits sections handed in weren't all checked (the check ran out of
             time or its reading failed): a "nothing found" doesn't count them as read (:func:`detect_credits_text`).
-        scene_start_s: Where the last section's names began when they were shown over a scene and its start moved to
-            the scene's end (:func:`_without_scenes`); None when it didn't move.
+        scene_start_s: Where the names of the section holding the roll began when they were shown over a scene
+            (:func:`_without_scenes`): its start moved to the scene's end, or the section went. None without such a scene.
+        scene_end_s: Where that scene ends when nothing was left to skip, so a credits chapter on it is story too
+            (:func:`_chapter_over_story`); None otherwise.
     """
 
     start_s: float | None
@@ -270,6 +275,7 @@ class CreditsTextResult:
     sections: tuple[Section, ...] = ()
     server_sections_unread: bool = False
     scene_start_s: float | None = None
+    scene_end_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -507,7 +513,7 @@ def find_credits(
         # A timeout or a file no decoder reads: the roll's answer stands without its sections, rather than being lost
         # or read again every day.
         logger.warning("Kept the credits of {} without sections: reading them failed: {}", os.path.basename(path), exc)
-        return found
+        return _without_scenes(path, found, decode=decode, show=show, picture_end=picture_end) if is_episode else found
     return finish(found)
 
 
@@ -596,6 +602,7 @@ def _without_scenes(
     kept: list[Section] = []
     roll_start_s = found.start_s
     scene_start_s: float | None = None
+    scene_end_s: float | None = None
     for section in sections:
         end_s = picture_end if section.end_s is None else section.end_s
         try:
@@ -621,12 +628,13 @@ def _without_scenes(
             logger.info("{}: people talk behind the names from {} until they end; that is story, so no credits there",
                         name, clock(int(section.start_s * 1000)))  # fmt: skip
         if holds_roll:
-            scene_start_s = section.start_s
+            scene_start_s, scene_end_s = section.start_s, end_s
             roll_start_s = max(cast(float, found.start_s), start_s) if stays else None
     if len(kept) == len(sections) and all(new is old for new, old in zip(kept, sections, strict=True)):
         return found
     if not kept:
-        return dataclasses.replace(found, start_s=None, end_s=None, sections=())
+        return dataclasses.replace(found, start_s=None, end_s=None, sections=(), scene_start_s=scene_start_s,
+                                   scene_end_s=scene_end_s)  # fmt: skip
     if roll_start_s is None:
         roll_start_s, roll_end_s = kept[-1].start_s, kept[-1].end_s
     else:
@@ -1528,6 +1536,22 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]], reads: in
     return _Proof(first_credit, proven, tuple([*roles, *names][:SECTION_WORDS]), first_billing)
 
 
+def _bills_people(readings: Sequence[list[str]]) -> bool:
+    """Whether frames without a role word are a cast list still: ``SECTION_CREDIT_CARDS`` cards of characters beside
+    their actors, or ``SECTION_NAME_CARDS`` cards of names alone with no name in common. A caption naming someone, or a
+    scoreboard, shows the same names each time."""
+    if len({frozenset(lines) for lines in readings if credit_words.is_cast_list(lines)}) >= SECTION_CREDIT_CARDS:
+        return True
+    billed: list[set[str]] = []
+    for lines in readings:
+        names = set(credit_words.names_in(lines))
+        only_names = len(names) >= cards.SECTION_NAME_LINES and 2 * len(names) > len(lines)
+        a_person = any(not credit_words.is_everyday(word) for name in names for word in name.split())
+        if only_names and a_person and all(names.isdisjoint(seen) for seen in billed):
+            billed.append(names)
+    return len(billed) >= SECTION_NAME_CARDS
+
+
 def _prove_roll(times: Sequence[float], read: Callable[[float], list[str]]) -> tuple[_Proof, bool]:
     """The stretch holding an episode's roll read at ``SECTION_ROLL_READS`` frames: what proves it, and whether it is
     text of the story instead (signs, captions, a scoreboard): nothing proves it, and everyday words are read on at least
@@ -1540,7 +1564,7 @@ def _prove_roll(times: Sequence[float], read: Callable[[float], list[str]]) -> t
         return seen[at_s]
 
     proof = _prove(times, read_once, SECTION_ROLL_READS)
-    if proof.proven:
+    if proof.proven or _bills_people(list(seen.values())):
         return proof, False
     everyday = sum(credit_words.has_everyday_word(lines) for lines in seen.values())
     return proof, everyday > 0 and everyday >= SIGNS_SHARE * len(seen)
@@ -2319,6 +2343,11 @@ def detect_credits_text(
         raise DetectorUnavailableError(str(exc), this_file=True) from exc
     if result.start_s is None:
         logger.debug("No credit roll in the end of {}", os.path.basename(rec.canonical_path))
+        if result.scene_end_s is not None:
+            chapter_ms = credits_chapter_hint_ms(rec, ctx)
+            story_chapter = _chapter_over_story(result, chapter_ms, cast(int, rec.duration_ms))
+            if story_chapter is not None:
+                return DetectorAnswer((story_chapter,), _basis(chapter_ms))
         checked = () if result.server_sections_unread else server_sections_ms
         return DetectorAnswer((), _nothing_found_basis(online_starts_ms, checked))
     chapter_ms = credits_chapter_hint_ms(rec, ctx)
@@ -2392,6 +2421,16 @@ def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:
         moved_s = start_s
     to_ms = int(round(moved_s * 1000))
     return chapter_hint(chapter_ms, moves=True, to_ms=None if to_ms == int(round(start_s * 1000)) else to_ms)
+
+
+def _chapter_over_story(result: CreditsTextResult, chapter_ms: int | None, duration_ms: int) -> Candidate | None:
+    """What tells the rules that a credits chapter sits on story, when the reader left out the credits there because
+    people talk behind them until they end (:func:`_without_scenes`), or None when it doesn't."""
+    if chapter_ms is None or result.scene_start_s is None or result.scene_end_s is None:
+        return None
+    if not result.scene_start_s - rule_j.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < result.scene_end_s:
+        return None
+    return chapter_over_story(chapter_ms, duration_ms)
 
 
 def _nothing_found_basis(

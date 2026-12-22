@@ -26,6 +26,7 @@ from media_preview_generator.markers.decide import (
     DecisionStatus,
     TypeDecision,
     chapter_hint,
+    chapter_over_story,
 )
 from media_preview_generator.markers.job_log import (
     ALREADY_DECIDED,
@@ -1221,6 +1222,16 @@ class TestSourceLines:
         ]
         assert _lines_for(["credits_text"], rows, _asked(Source.CREDITS_TEXT)) == [
             f"Checking credit text… credits 41:48–43:10 ({note}; asked now)"
+        ]
+
+    def test_a_chapter_over_story_says_people_still_talk(self):
+        story = chapter_over_story(2_470_000, 2_590_000)
+        rows = [
+            _row(Source.CHAPTERS, T.CREDITS, 2_470_000, 2_590_000, label="End Credits"),
+            _row(Source.CREDITS_TEXT, T.CREDITS, story.start_ms, story.end_ms, label=story.origin),
+        ]
+        assert _lines_for(["credits_text"], rows, _asked(Source.CREDITS_TEXT)) == [
+            'Checking credit text… none found (people talk over the "End Credits" chapter at 41:10 until it ends; asked now)'
         ]
 
     def test_a_chapter_moved_to_the_first_text_after_it_says_where(self):

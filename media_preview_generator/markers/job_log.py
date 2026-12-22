@@ -804,7 +804,7 @@ def _season_detail(source: Source, label: str) -> str:
     return f"same theme found in {int(support) + 1} of {int(others) + 1} episodes"
 
 
-def _chapter_check(label: str, chapters: Mapping[MarkerType, Mapping[int, str]]) -> str:
+def _chapter_check(label: str, start_ms: int, chapters: Mapping[MarkerType, Mapping[int, str]]) -> str:
     """What a credit text answer read against the file's credits chapter found (``decide.chapter_hint``): the chapter
     off the roll, so the answer moves its start, or the chapter kept; "" for an answer read without one."""
     hint = read_chapter_hint(label)
@@ -813,6 +813,8 @@ def _chapter_check(label: str, chapters: Mapping[MarkerType, Mapping[int, str]])
     chapter_ms, moves, to_ms = hint
     name = (chapters.get(MarkerType.CREDITS) or {}).get(chapter_ms) or _chapter_of(chapters, MarkerType.CREDITS, None)
     chapter = f'the "{name}" chapter' if name else "the credits chapter"
+    if moves and to_ms == start_ms:
+        return f"people talk over {chapter} at {clock(chapter_ms)} until it ends"
     if moves and to_ms is not None:
         return f"moves {chapter} at {clock(chapter_ms)} to the first text after it, {clock(to_ms)}"
     if moves:
@@ -832,7 +834,9 @@ def _row_phrase(row: EvidenceRow, chapters: Mapping[MarkerType, Mapping[int, str
     if row.source in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS):
         return phrase, _season_detail(row.source, row.label)
     if row.source is Source.CREDITS_TEXT:
-        return phrase, _chapter_check(row.label, chapters)
+        check = _chapter_check(row.label, start_ms, chapters)
+        # A chapter found on story is an answer without credits (``decide.chapter_over_story``).
+        return ("none found" if row.end_ms == start_ms else phrase), check
     # A server's marker made for an earlier file is shown, but counted for nothing (``Candidate.stale``).
     return phrase, "made for an earlier file" if row.detail == STALE_SERVER_MARKERS_DETAIL else ""
 

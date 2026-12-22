@@ -19,7 +19,7 @@ from media_preview_generator.markers.credits.textdet_helper import (
     TextDetShuttingDownError,
     TextDetUnavailableError,
 )
-from media_preview_generator.markers.decide import chapter_hint
+from media_preview_generator.markers.decide import chapter_hint, chapter_over_story
 from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.models import Candidate, FileIdentity, MarkerType, Source
 from media_preview_generator.markers.pipeline import DetectorAnswer, DetectorUnavailableError
@@ -2513,6 +2513,20 @@ class TestDetect:
                 chapter_hint(5_650_000, moves=True, to_ms=5_694_000), credit_roll=True,
             ),
         )  # fmt: skip
+
+    def test_a_chapter_where_people_talk_to_the_end_is_answered_as_story(self, monkeypatch, pool, ctx):
+        rec = self._with_chapter(ctx, 5_650_000)
+        monkeypatch.setattr(
+            detector,
+            "find_credits",
+            lambda path, **kwargs: detector.CreditsTextResult(
+                None, None, (), (), (), scene_start_s=5_652.0, scene_end_s=rec.duration_ms / 1000
+            ),
+        )
+        assert detector.detect_credits_text(rec, ctx=ctx) == DetectorAnswer(
+            (chapter_over_story(5_650_000, rec.duration_ms),),
+            "steps back to the earliest kept start; credits chapter at 5650000 ms",
+        )
 
     def test_with_chapters_off_the_answer_is_read_without_one(self, monkeypatch, pool, ctx):
         rec = self._with_chapter(ctx, 5_650_000)

@@ -212,6 +212,17 @@ class TestStoryTextTakenForTheRoll:
         result, _ = self._run(monkeypatch, spoken((700, 700 + signs_s, self.SIGNS)))
         assert (result.start_s is not None) is kept
 
+    @pytest.mark.parametrize(("cards_shown", "kept"), [
+        ([["Young Woman", "Grace Nguyen"], ["Store Clerk", "Will Okafor"], ["Old Man", "John Petrov"]], True),
+        ([["Grace Park", "Marko Stone"], ["Will Okafor", "Ann Hunter"], ["John Petrov", "May Rivers"]], True),
+        ([["Grace Nguyen", "Local Baker"]] * 3, False),
+        ([["Members Only", "Keep Clear"], ["Fresh Bread", "Two Dollars"], ["No Parking", "Main Street"]], False),
+    ], ids=["characters-and-actors", "names-alone", "one-caption", "signs"])  # fmt: skip
+    def test_a_cast_list_without_a_role_stays(self, monkeypatch, cards_shown: list[list[str]], kept: bool) -> None:
+        said = spoken(*((700 + 34 * i, 734 + 34 * i, lines) for i, lines in enumerate(cards_shown)))
+        result, _ = self._run(monkeypatch, said)
+        assert (result.start_s is not None) is kept
+
     def test_an_ending_to_the_files_end_is_not_read_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # A studio's own card proves nothing either, and it is what a skip is for.
         result, fake = self._run(monkeypatch, spoken((700, 1000, self.SIGNS)), end_s=1000.0)
