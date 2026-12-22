@@ -1,5 +1,6 @@
 """Decision rules as a full matrix."""
 
+import collections
 import functools
 import itertools
 import math
@@ -13,6 +14,7 @@ from media_preview_generator.markers import decide as decide_module
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import (
     MIN_SEGMENT_MS,
+    UNCONFIRMED_OPENING_REASON,
     DecisionContext,
     DecisionStatus,
     FileLimits,
@@ -1799,8 +1801,161 @@ class TestOnlineLogoAtTheFileStart:
         assert next(iter(d.markers), None) == Marker(T.INTRO, 1_500, 20_000, ("introdb", "server_markers"))
 
     def test_the_limits_are_season_audios_own(self):
+        assert decide_module.MIN_SHORT_OPENING_MS == round(season.MIN_SHORT_OPENING_S * 1000)
         assert decide_module.ONLINE_LOGO_BEFORE_MS == round(season.FILE_START_S * 1000)
         assert decide_module.MIN_ONLINE_INTRO_AT_START_MS == round(season.MIN_FILE_START_LENGTH_S * 1000)
+
+
+class TestShortOpeningAtTheFileStart:
+    """An intro of 10-20 s from the file's first 2 s is a logo as often as a title sequence, so it needs IntroDB or
+    TheIntroDB to agree with a source of another kind, or to list one ending there for two other episodes."""
+
+    @staticmethod
+    def _decide(*cands, season_ends=()):
+        x = replace(ctx(publish_when="medium"), season_opening_ends_ms=season_ends)
+        return decide(list(cands), x, {})[T.INTRO]
+
+    @pytest.mark.parametrize("second", [S.SEASON_AUDIO, S.SKIPDB])
+    @pytest.mark.parametrize("online", [S.INTRODB, S.THEINTRODB])
+    @pytest.mark.parametrize("starts", [(0, 0), (0, 1_900)])
+    def test_an_online_answer_and_another_source_decide_it(self, online, second, starts):
+        d = self._decide(intro(online, starts[0], 16_000), intro(second, starts[1], 17_000))
+        assert d.status is DecisionStatus.DECIDED
+        assert set(d.markers[0].decided_by) >= {online.value} and d.markers[0].end_ms in (16_000, 17_000)
+        assert d.reason.startswith("sources agree: ")
+
+    @pytest.mark.parametrize(
+        ("online_end", "second", "second_end"),
+        [
+            (20_000, S.SEASON_AUDIO, 18_900),  # Bob's Burgers: people time it at 20 s, the sound ends a second sooner
+            (23_900, S.SEASON_AUDIO, 19_000),
+            (20_000, S.SKIPDB, 18_900),
+            (19_000, S.SKIPDB, 21_000),
+        ],
+    )
+    def test_the_two_may_lie_on_either_side_of_20s(self, online_end, second, second_end):
+        d = self._decide(intro(S.INTRODB, 0, online_end), intro(second, 0, second_end))
+        assert d.status is DecisionStatus.DECIDED
+        assert d.markers[0].start_ms == 0 and d.markers[0].end_ms in (online_end, second_end)
+
+    @pytest.mark.parametrize(
+        "cands",
+        [
+            (intro(S.SEASON_AUDIO, 0, 16_000),),
+            (intro(S.SEASON_AUDIO, 0, 18_900), intro(S.INTRODB, 0, 24_000)),  # over 5 s apart
+            (intro(S.SEASON_AUDIO, 0, 18_900), intro(S.INTRODB, 2_000, 20_000)),  # not from the start
+            (intro(S.INTRODB, 0, 16_000),),
+            (intro(S.SKIPDB, 0, 16_000),),
+            (intro(S.INTRODB, 0, 16_000), intro(S.THEINTRODB, 0, 16_000)),  # one source, not two
+            (intro(S.SEASON_AUDIO, 0, 16_000), intro(S.SKIPDB, 0, 16_000)),
+            (intro(S.SEASON_AUDIO, 0, 16_000), intro(S.SERVER_MARKERS, 0, 18_000, "plex")),
+            (intro(S.SEASON_AUDIO, 0, 12_000), intro(S.INTRODB, 0, 18_000)),  # ends 6 s apart
+            (intro(S.SEASON_AUDIO, 0, 9_900), intro(S.INTRODB, 0, 9_900)),  # under 10 s
+        ],
+        ids=[
+            "audio",
+            "ends-differ-over-20s",
+            "online-later-start",
+            "introdb",
+            "skipdb",
+            "both-online",
+            "audio-skipdb",
+            "audio-server",
+            "ends-differ",
+            "under-10s",
+        ],
+    )
+    def test_nothing_else_decides_it(self, cands):
+        d = self._decide(*cands)
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    @pytest.mark.parametrize(
+        ("season_ends", "decided"),
+        [
+            (((16_900,), (15_100,)), True),
+            (((16_000,),), False),
+            (((16_000,), (17_100,)), False),
+            (((18_000, 16_200), (15_500, 11_000)), True),
+            (((16_000, 16_200),), False),
+            ((), False),
+        ],
+        ids=["two-within-1s", "one", "second-too-far", "one-end-of-each", "one-episode-twice", "none"],
+    )
+    def test_two_listed_openings_of_the_season_vouch_for_season_audio(self, season_ends, decided):
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 16_000), season_ends=season_ends)
+        assert [(m.start_ms, m.end_ms, m.decided_by) for m in d.markers] == (
+            [(0, 16_000, ("season_audio",))] if decided else []
+        )
+
+    def test_the_season_never_vouches_for_an_online_answer(self):
+        d = self._decide(intro(S.INTRODB, 0, 16_000), season_ends=((16_000,),) * 3)
+        assert d.status is DecisionStatus.NO_EVIDENCE
+
+    @pytest.mark.parametrize(
+        "disagreeing",
+        [intro(S.SERVER_MARKERS, 60_000, 90_000, "plex"), intro(S.INTRODB, 0, 12_000), intro(S.SKIPDB, 0, 12_000)],
+        ids=["a-servers-later-intro", "introdb-ends-sooner", "skipdb-ends-sooner"],
+    )
+    def test_a_source_that_disagrees_outweighs_the_season(self, disagreeing):
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 19_000), disagreeing, season_ends=((19_000,),) * 2)
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    @pytest.mark.parametrize("audio", [S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS])
+    def test_a_logo_under_10s_never_sets_the_end_of_a_confirmed_opening(self, audio):
+        d = self._decide(intro(S.INTRODB, 0, 14_900), intro(S.SKIPDB, 0, 11_000), intro(audio, 0, 9_000))
+        assert d.status is DecisionStatus.DECIDED
+        assert d.markers[0].decided_by == ("introdb", "skipdb")
+
+    def test_an_online_time_from_a_release_at_the_other_speed_agrees_with_the_opening(self):
+        """Peep Show: a 25 fps file whose online time, 22.25 s, was taken on a film-rate release (21.3 s here)."""
+        x = replace(ctx(publish_when="medium"), frame_rate=25.0, season_opening_ends_ms=((17_400,), (17_700,)))
+        d = decide([intro(S.THEINTRODB, 0, 22_250), intro(S.SEASON_AUDIO, 0, 17_214)], x, {})[T.INTRO]
+        assert d.markers == (Marker(T.INTRO, 0, 17_214, ("theintrodb", "season_audio")),)
+
+    @pytest.mark.parametrize("second", [S.SKIPDB, S.INTRODB, S.SERVER_MARKERS])
+    def test_the_previous_seasons_audio_confirms_nothing(self, second):
+        d = self._decide(
+            intro(S.SEASON_AUDIO_PREVIOUS, 0, 16_000), intro(second, 0, 16_000), season_ends=((16_000,),) * 2
+        )
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    @pytest.mark.parametrize("audio", [S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS])
+    @pytest.mark.parametrize(
+        "others",
+        [
+            (intro(S.CHAPTERS, 60_000, 90_000),),
+            (intro(S.CHAPTERS, 60_000, 150_000), intro(S.INTRODB, 60_000, 120_000)),  # waits for season audio
+            (intro(S.INTRODB, 60_000, 90_000), intro(S.SKIPDB, 60_000, 91_000)),
+            (Candidate(T.RECAP, 0, 60_000, S.CHAPTERS),),
+            (),
+        ],
+        ids=["chapter", "chapter-introdb-ends-inside", "online-pair", "recap-over-it", "nothing"],
+    )
+    @pytest.mark.parametrize("season_ends", [(), ((16_000,),) * 2], ids=["unconfirmed", "season-confirms"])
+    def test_a_short_opening_never_changes_what_the_other_answers_decide(self, audio, others, season_ends):
+        """It counts as season audio having found nothing: the pipeline then leaves the source out of the order."""
+        types = (T.INTRO, T.RECAP)
+        x = replace(ctx(publish_when="medium", types=types), season_opening_ends_ms=season_ends)
+        found_nothing = replace(x, source_order=tuple(s for s in x.source_order if s != "season_audio"))
+        got = decide([intro(audio, 0, 16_000), *others], x, {})
+        without = decide(list(others), found_nothing, {})
+        if not others and audio is S.SEASON_AUDIO and season_ends:
+            assert got[T.INTRO].markers == (Marker(T.INTRO, 0, 16_000, ("season_audio",)),)
+            return
+        assert {t: (d.status, d.markers) for t, d in got.items()} == {
+            t: (d.status, d.markers) for t, d in without.items()
+        }
+
+    def test_a_recap_over_a_confirmed_opening_stays(self):
+        x = ctx(publish_when="medium", types=(T.INTRO, T.RECAP))
+        recap = Candidate(T.RECAP, 0, 60_000, S.CHAPTERS)
+        out = decide([recap, intro(S.INTRODB, 0, 16_000), intro(S.SKIPDB, 0, 16_000)], x, {})
+        assert out[T.RECAP].markers == (Marker(T.RECAP, 0, 60_000, ("chapters",)),)
+        assert out[T.INTRO].markers == ()
+
+    @pytest.mark.parametrize("audio", [S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS])
+    def test_an_unconfirmed_one_says_what_it_needs(self, audio):
+        assert self._decide(intro(audio, 0, 16_000)).reason == UNCONFIRMED_OPENING_REASON
 
 
 class TestRecapAndPreview:
@@ -2095,7 +2250,7 @@ def _ref_timed_on_any_release(c):
 
 
 def _ref_is_sane(c, x):
-    if c.type is T.INTRO and _ref_timed_on_any_release(c) and c.start_ms < 2_000:
+    if c.type is T.INTRO and (_ref_timed_on_any_release(c) or c.source is S.SEASON_AUDIO) and c.start_ms < 2_000:
         if _ref_end(c, x.duration_ms) - c.start_ms < 20_000:
             return False
     return _ref_times_sane(c, x)
@@ -2253,10 +2408,81 @@ def _ref_rests_on_credit_text(marker, sane, x):
     )
 
 
+def _ref_confirmed_short_openings(of_type, x):
+    """The intros of 10 s or more from the file's first 2 s that confirm the opening: IntroDB's and TheIntroDB's with the
+    season audio and SkipDB ones ending within 5 s of them, else season audio's own that end within 1 s of two of the
+    season's."""
+    d = x.duration_ms
+    short = [
+        c
+        for c in of_type
+        if 0 <= c.start_ms < 2_000 and _ref_end(c, d) - c.start_ms >= 10_000 and _ref_times_sane(c, x)
+    ]
+    crowd = [c for c in short if c.source in (S.INTRODB, S.THEINTRODB)]
+    checks = [c for c in short if c.source in (S.SEASON_AUDIO, S.SKIPDB)]
+    checks = [c for c in checks if any(abs(_ref_end(c, d) - _ref_end(a, d)) <= 5_000 for a in crowd)]
+    if checks:
+        return crowd + checks
+    return [
+        c
+        for c in short
+        if c.source is S.SEASON_AUDIO
+        and len([ends for ends in x.season_opening_ends_ms if min(abs(_ref_end(c, d) - e) for e in ends) <= 1_000]) >= 2
+    ]
+
+
+def _ref_audio_opening(c, x):
+    return (
+        c.type is T.INTRO
+        and c.source in (S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS)
+        and c.start_ms < 2_000
+        and _ref_end(c, x.duration_ms) - c.start_ms < 20_000
+    )
+
+
 def _ref_decide_type(mtype, cands, x):
+    """A type by the usual rules, season audio's own short opening counting as season audio having found nothing."""
+    of_type = [c for c in cands if c.type is mtype and not _ref_audio_opening(c, x)]
+    if any(_ref_audio_opening(c, x) for c in cands):
+        x = replace(x, source_order=tuple(s for s in x.source_order if s != "season_audio"))
+    return _ref_decide_sane(mtype, of_type, [c for c in of_type if _ref_is_sane(c, x)], x)
+
+
+def _ref_short_opening(cands, x):
+    """The intro of a confirmed short opening, or None: every answer of 10 s or more counts, whatever it says."""
+    of_type = [c for c in cands if c.type is T.INTRO]
+    confirmed = _ref_confirmed_short_openings(of_type, x)
+    if not confirmed:
+        return None
+    long_enough = [c for c in of_type if 0 <= c.start_ms < 2_000 and _ref_end(c, x.duration_ms) - c.start_ms >= 10_000]
+    counting = [
+        c
+        for c in of_type
+        if (_ref_is_sane(c, x) and not _ref_audio_opening(c, x))
+        or (_ref_times_sane(c, x) and any(c is o for o in long_enough))
+    ]
+    d = _ref_decide_sane(T.INTRO, of_type, counting, x)
+    if d.status is not DecisionStatus.DECIDED:
+        return None
+    end = d.markers[0].end_ms
+    if not any(abs(_ref_end(c, x.duration_ms) - end) <= 5_000 for c in confirmed):
+        return None
+    crowd = any(
+        a.source in (S.INTRODB, S.THEINTRODB)
+        and b.source in (S.SEASON_AUDIO, S.SKIPDB)
+        and abs(_ref_end(a, x.duration_ms) - _ref_end(b, x.duration_ms)) <= 5_000
+        for a in confirmed
+        for b in confirmed
+    )
+    return (
+        d
+        if crowd
+        else replace(d, reason=f"confirmed by IntroDB or TheIntroDB on two other episodes of the season; {d.reason}")
+    )
+
+
+def _ref_decide_sane(mtype, of_type, sane, x):
     d, tol = x.duration_ms, _ref_tolerance(mtype)
-    of_type = [c for c in cands if c.type is mtype]
-    sane = [c for c in of_type if _ref_is_sane(c, x)]
 
     def no_evidence(proposed, reason):
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), proposed, reason)
@@ -2526,6 +2752,20 @@ def _ref_overlap(a, b):
 
 
 def _ref_decide(cands, x, locked):
+    """The usual rules; where they leave the intro undecided, its confirmed short opening, unless a recap overlaps it."""
+    usual = _ref_decide_with(cands, x, locked, None)
+    if usual[T.INTRO].status is not DecisionStatus.NO_EVIDENCE:
+        return usual
+    if (opening := _ref_short_opening(cands, x)) is not None:
+        late = _ref_decide_with(cands, x, locked, opening)
+        if late[T.INTRO].status is DecisionStatus.DECIDED:
+            return late
+    if usual[T.INTRO].reason == "no evidence" and any(_ref_audio_opening(c, x) for c in cands):
+        usual[T.INTRO] = replace(usual[T.INTRO], reason=UNCONFIRMED_OPENING_REASON)
+    return usual
+
+
+def _ref_decide_with(cands, x, locked, opening):
     out = {}
     for mtype in T:
         lock = locked.get(mtype)
@@ -2535,6 +2775,8 @@ def _ref_decide(cands, x, locked):
             )
         elif mtype not in x.enabled_types:
             out[mtype] = TypeDecision(mtype, DecisionStatus.DISABLED, (), None, "detection off")
+        elif mtype is T.INTRO and opening is not None:
+            out[mtype] = opening
         else:
             out[mtype] = _ref_decide_type(mtype, cands, x)
 
@@ -2866,6 +3108,35 @@ class TestMatchesReference:
         # A generator that stopped reaching a rule would make this test pass vacuously.
         assert seen == set(_EVERY_REASON)
 
+    def test_short_openings_match_the_reference(self):
+        """Files whose intros sit at the very start, 9-21 s long, beside a few longer ones, a chapter or a recap."""
+        rng = random.Random(20261222)
+        how = collections.Counter()
+        sources = (S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS, S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS)
+        for _ in range(3 * FILES):
+            cands = [
+                intro(src, start := rng.choice((0, 0, 1_999, 2_000)), start + rng.choice(range(9_000, 21_001, 1_000)))
+                for src in rng.sample(sources, rng.randint(1, 3))
+            ]
+            if rng.random() < 0.3:
+                cands.append(intro(rng.choice((*sources, S.CHAPTERS)), 60_000, rng.choice((90_000, 120_000))))
+            if rng.random() < 0.2:
+                cands.append(Candidate(T.RECAP, 0, rng.choice((4_000, 60_000)), S.CHAPTERS))
+            order = ORDER if rng.random() < 0.7 else tuple(rng.sample(ORDER, rng.randint(2, len(ORDER))))
+            near = next((c.end_ms for c in cands if c.source is S.SEASON_AUDIO), 16_000)
+            ends = tuple(
+                tuple(near + rng.choice((-1_001, -1_000, 0, 1_000, 1_001)) for _ in range(rng.randint(1, 2)))
+                for _ in range(rng.choice((0, 2, 3)))
+            )
+            x = replace(ctx(publish_when="medium", types=(T.INTRO, T.RECAP), order=order), season_opening_ends_ms=ends)
+            got = decide(cands, x, {})
+            assert got == _ref_decide(cands, x, {}), (cands, x)
+            assert decide(cands[::-1], x, {}) == got, (cands, x)
+            for m in got[T.INTRO].markers:
+                if m.start_ms < 2_000 and m.end_ms - m.start_ms < 20_000:
+                    how["season" if m.decided_by == ("season_audio",) else "agreeing"] += 1
+        assert min(how["season"], how["agreeing"]) > 20, how
+
 
 def _checked_edge(marker):
     return marker.end_ms if marker.type in _REF_START_TYPES else marker.start_ms
@@ -2946,7 +3217,10 @@ class TestProperties:
             for mtype, decision in decide(cands, x, locked).items():
                 if not _unlocked_decided(decision):
                     continue
-                sane = [c for c in cands if c.type is mtype and _ref_is_sane(c, x)]
+                of_type = [c for c in cands if c.type is mtype]
+                sane = [c for c in of_type if _ref_is_sane(c, x)]
+                if mtype is T.INTRO:
+                    sane += _ref_confirmed_short_openings(of_type, x)
                 edge = _checked_edge(next(iter(decision.markers), None))
                 from_a_source = any(_ref_value(c, x.duration_ms) == edge for c in sane if c.source not in _REF_SERVER)
                 moved_by_a_server = shortened_by(decision.reason) is not None and any(
@@ -2990,6 +3264,8 @@ class TestProperties:
             for mtype in T:
                 if medium[mtype] == high[mtype]:
                     continue
+                if mtype is T.INTRO and _ref_short_opening(cands, x) is not None:
+                    continue  # a short opening is tried last, so what Medium alone decides comes before it
                 if high[mtype].status is DecisionStatus.DECIDED:
                     # Only a decision Medium adds of the other type in the pair can take it back (rules 9-10).
                     assert medium[mtype].status is DecisionStatus.NO_EVIDENCE, (cands, x)

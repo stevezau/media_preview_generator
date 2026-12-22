@@ -38,7 +38,13 @@ from ..servers.registry import server_config_from_dict
 from ..web.settings_manager import get_settings_manager
 from . import share
 from .audio.fingerprint import ChromaprintState, chromaprint_state
-from .audio.season import SeasonReadAhead, frame_rate_of, season_audio_spec, season_intro_chapter_limit
+from .audio.season import (
+    SeasonReadAhead,
+    frame_rate_of,
+    season_audio_spec,
+    season_intro_chapter_limit,
+    season_opening_ends,
+)
 from .carry_over import ReadNow, carry_over, is_carried_over, previous_decisions
 from .credits.detector import CPU_RECHECK_PHASE, CUT_SHORT, credits_text_spec, readable_end_from_reason
 from .credits.frames import gpu_failure_lines, tail_length_s
@@ -61,6 +67,7 @@ from .decide import (
     keep_published,
     kept_before_rule_change,
     unusable_server_marker,
+    without_audio_openings,
 )
 from .external_ids import ServerIdentity, ids_from_path, is_extra, is_season_folder, merge_ids, server_identity
 from .job_log import (
@@ -1386,6 +1393,8 @@ def _decide(
         int(tail_length_s(is_episode=True, tv_s=ctx.settings.credits_tv_s) * 1000) if is_episode else 0
     )
 
+    season_openings = season_opening_ends(ctx, rec, evidence, set(order)) if MarkerType.INTRO in types else ()
+
     def decide_from(sources: tuple[str, ...]) -> dict[MarkerType, TypeDecision]:
         enabled = set(sources)
         dctx = DecisionContext(
@@ -1400,6 +1409,7 @@ def _decide(
             frame_rate=frame_rate,
             credits_scan_window_ms=credits_scan_window_ms,
             episode_parts=episode_parts(rec.canonical_path) if is_episode else 1,
+            season_opening_ends_ms=season_openings,
         )
         fitted = fit_to_readable_end([c for c in evidence if c.source.value in enabled], readable_end_ms)
         if readable_end_ms is not None:
@@ -1604,6 +1614,11 @@ def _keep_published_before_rule_change(
                 continue
         if answers is None:
             answers = _answers_now(ctx, rec)
+            if _season_audio_is_current(ctx, rec):
+                # A short opening it found again is no answer (``decide`` counts it as none): it keeps no logo an older
+                # version published, and is no news against another marker. One held from before Redo still is.
+                stands = without_audio_openings([c for c, _key in answers], rec.duration_ms or 0)
+                answers = [(c, key) for c, key in answers if c in stands]
         of_type = [(c, key) for c, key in answers if c.type is mtype]
         out[mtype] = keep_published(
             decisions[mtype],
@@ -1614,6 +1629,15 @@ def _keep_published_before_rule_change(
             read_by=[spec.source for spec in _read_now(ctx, rec, mtype)],
         )
     return out
+
+
+def _season_audio_is_current(ctx: PipelineContext, rec: FileRecord) -> bool:
+    """Whether season audio's stored answer is from its version now, not an older one an upgrade holds until Redo."""
+    return any(
+        spec.source is Source.SEASON_AUDIO
+        and ctx.store.evidence_version(rec.id, spec.source) == spec.answer_version(rec, ctx)
+        for spec in ctx.local_detectors
+    )
 
 
 def _answer_key(row: EvidenceRow) -> tuple:

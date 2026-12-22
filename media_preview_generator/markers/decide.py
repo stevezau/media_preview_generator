@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 7
+DECIDE_RULES_VERSION = 8
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -96,7 +96,8 @@ _AGREEMENT_ONLY = SERVER_SOURCES | {
 }
 # Season audio doesn't confirm markers already on a server on its own: a server's own intro detection matches audio across
 # episodes too (precision first). Agreement needs a source outside these.
-_AUDIO_OR_SERVER = SERVER_SOURCES | {Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}
+_SEASON_AUDIO_GROUP = frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS})
+_AUDIO_OR_SERVER = SERVER_SOURCES | _SEASON_AUDIO_GROUP
 SEASON_AUDIO_WITH_SERVER_REASON = (
     "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
 )
@@ -145,12 +146,19 @@ _TIMED_ON_ANY_RELEASE = frozenset({Source.INTRODB, Source.THEINTRODB})
 _TIMED_ON_ANY_RELEASE_COPY = "introdb"
 # An IntroDB or TheIntroDB intro (or an importer plugin's copy of one) starting in the first 2 s and shorter than 20 s
 # is a logo at the start of the file, not the show's intro (one show: IntroDB gives Netflix's "N", 0-7 s, for all
-# 10 episodes, where season audio finds the theme at 263.0-284.8 s on E01). Season audio passes over the same
-# stretches of its own (``audio.season``'s ``FILE_START_S`` and ``MIN_FILE_START_LENGTH_S``, which a test keeps equal
-# to these); none of 43 verified online intros was shorter than 10 s there, and the 3 IntroDB and TheIntroDB intros of
-# 10-20 s there on the labelled sets were all wrong.
+# 10 episodes, where season audio finds the theme at 263.0-284.8 s on E01). Season audio takes such a stretch of its
+# own only when it finds nothing else (``audio.season``'s ``FILE_START_S`` and ``MIN_FILE_START_LENGTH_S``, which a
+# test keeps equal to these); none of 43 verified online intros was shorter than 10 s there, and the 3 IntroDB and TheIntroDB intros of
+# 10-20 s there on the labelled sets were all wrong. Below 20 s neither counts unless confirmed
+# (:func:`_decide_short_opening`).
 ONLINE_LOGO_BEFORE_MS = 2_000
 MIN_ONLINE_INTRO_AT_START_MS = 20_000
+# A stretch at the file's start of 10-20 s is the show's title sequence only when confirmed (:func:`_decide_short_opening`).
+MIN_SHORT_OPENING_MS = 10_000
+# Two openings of one season are the same one when they end this close: season audio places the same sound to well under
+# a second, and a logo of another length ends elsewhere.
+SEASON_OPENING_TOLERANCE_MS = 1_000
+MIN_SEASON_OPENINGS = 2
 # Credits or a preview of IntroDB, TheIntroDB or an importer plugin's copy of them run to the end of the release their
 # users timed, which can run a few seconds past this file's end (one show: IntroDB 2.8-4.8 s past on 20 episodes;
 # two of those episodes start within 1 s of credit text). Up to this far past the end such an answer is clamped like any other; further,
@@ -173,6 +181,14 @@ SECTIONS_WORDS_SHOWN = 3
 LATER_SECTIONS_REASON = "plus {n} later {sections} from server markers"
 # The reason of a type no source gave a candidate of (not even one failing sanity): nothing to go on.
 NO_EVIDENCE_REASON = "no evidence"
+# The same, for a file whose only answer is season audio's short opening (:func:`without_audio_openings`).
+UNCONFIRMED_OPENING_REASON = (
+    "only season audio found an intro, under 20 s at the very start of the file;"
+    " IntroDB or TheIntroDB needs to confirm it, on this episode or on two others of the season"
+)
+# A short opening decided by the season's other episodes (:func:`_season_confirms`); the reason starts with this, so it
+# stays confirmed when they are deleted or can't be read (:func:`confirmed_by_the_season`).
+SEASON_CONFIRMED_REASON = "confirmed by IntroDB or TheIntroDB on two other episodes of the season"
 _SHORTENED_RE = re.compile(r"; start shortened to the server's own marker(?: \(([^)]*)\))?$")
 # :func:`chapter_hint`'s label, read back.
 _CHAPTER_HINT_RE = re.compile(r"^the frames (move|keep) the credits chapter at (\d+) ms(?: to (\d+) ms)?$")
@@ -206,6 +222,8 @@ class DecisionContext:
             that an online start agrees with is kept even before the last 25 % (:func:`_confirmed_early_credits`).
         episode_parts: How many episodes the file holds (:func:`episode_parts`); credits at the end of each but the
             last are placed like credits at the file's end (:func:`part_edges_ms`).
+        season_opening_ends_ms: Where the opening of each other episode of the season ends, for the episodes IntroDB or
+            TheIntroDB lists one for (:func:`listed_opening_ends_ms`).
     """
 
     duration_ms: int
@@ -219,6 +237,7 @@ class DecisionContext:
     frame_rate: float | None = None
     credits_scan_window_ms: int = 0
     episode_parts: int = 1
+    season_opening_ends_ms: tuple[tuple[int, ...], ...] = ()
 
 
 # A file holding several episodes, as Sonarr and Plex name one: "S01E04-E05" (a range) or "S01E04E05".
@@ -302,7 +321,7 @@ def sanity_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
         A short reason why the candidate is implausible, or None when it passes every check.
     """
     problem = _times_problem(candidate, ctx)
-    if problem is None and _is_online_logo(candidate, ctx.duration_ms):
+    if problem is None and timed_on_any_release(candidate) and _is_short_opening(candidate, ctx.duration_ms):
         return (
             f"online intro shorter than {MIN_ONLINE_INTRO_AT_START_MS // 1000} s from the file's first 2 s:"
             " a logo at the start of the file"
@@ -310,13 +329,120 @@ def sanity_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
     return problem
 
 
-def _is_online_logo(candidate: Candidate, duration_ms: int) -> bool:
-    """An intro of IntroDB, TheIntroDB or an importer plugin's copy of them (:func:`timed_on_any_release`) starting in
-    the first 2 s and shorter than 20 s (``ONLINE_LOGO_BEFORE_MS``, ``MIN_ONLINE_INTRO_AT_START_MS``)."""
-    if candidate.type is not MarkerType.INTRO or not timed_on_any_release(candidate):
+def _is_short_opening(candidate: Candidate, duration_ms: int) -> bool:
+    """An intro starting in the first 2 s and shorter than 20 s (``ONLINE_LOGO_BEFORE_MS``,
+    ``MIN_ONLINE_INTRO_AT_START_MS``)."""
+    if candidate.type is not MarkerType.INTRO:
         return False
     length = resolve_end_ms(candidate, duration_ms) - candidate.start_ms
     return candidate.start_ms < ONLINE_LOGO_BEFORE_MS and length < MIN_ONLINE_INTRO_AT_START_MS
+
+
+def openings(candidates: Iterable[Candidate], duration_ms: int) -> list[Candidate]:
+    """The intros at the very start of a file that are long enough to be the show's titles.
+
+    Args:
+        candidates: The file's stored answers.
+        duration_ms: Its length.
+
+    Returns:
+        Those starting in the first 2 s (``ONLINE_LOGO_BEFORE_MS``) and lasting at least ``MIN_SHORT_OPENING_MS``.
+    """
+    return [
+        c
+        for c in candidates
+        if c.type is MarkerType.INTRO
+        and 0 <= c.start_ms < ONLINE_LOGO_BEFORE_MS
+        and resolve_end_ms(c, duration_ms) - c.start_ms >= MIN_SHORT_OPENING_MS
+    ]
+
+
+def listed_opening_ends_ms(candidates: Iterable[Candidate], duration_ms: int) -> tuple[int, ...]:
+    """Where an episode's opening ends, when IntroDB or TheIntroDB lists one.
+
+    Args:
+        candidates: The episode's stored answers.
+        duration_ms: Its length.
+
+    Returns:
+        The ends they give and those of season audio and SkipDB that agree with them; empty when neither lists one.
+    """
+    found = openings(candidates, duration_ms)
+    listed = [c for c in found if c.source in _TIMED_ON_ANY_RELEASE]
+    return tuple(resolve_end_ms(c, duration_ms) for c in _agreeing_with_a_listed_opening(found, duration_ms) or listed)
+
+
+def _agreeing_with_a_listed_opening(found: list[Candidate], duration_ms: int) -> list[Candidate]:
+    """The IntroDB and TheIntroDB answers of ``found`` (:func:`openings`) with the season audio and SkipDB ones that
+    agree with them; empty when none does.
+
+    The two can lie on either side of 20 s: people time a title sequence to the second (20.0 s), season audio to where
+    its sound stops (18.9 s)."""
+    listed = [c for c in found if c.source in _TIMED_ON_ANY_RELEASE]
+    checks = [c for c in found if c.source in (Source.SEASON_AUDIO, Source.SKIPDB)]
+    agreeing = [c for c in checks if any(_agree(c, o, duration_ms) for o in listed)]
+    return [*listed, *agreeing] if agreeing else []
+
+
+def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
+    """The intro of a file the usual rules leave without one, when its short opening is confirmed.
+
+    Nothing in the file tells a 10-20 s title sequence from the logos and rating cards that open most files, so it
+    takes people who timed it: IntroDB or TheIntroDB agreeing with season audio or SkipDB on this episode, or season
+    audio ending where the openings they list for at least two other episodes of the season do. Every other answer of at
+    least 10 s still counts, so one that disagrees leaves the type undecided as it would anywhere else.
+
+    Args:
+        of_type: Every intro candidate of the file.
+        ctx: The file's context.
+
+    Returns:
+        The decision, or None when the opening isn't confirmed or the answers don't decide it.
+    """
+    found = [c for c in openings(of_type, ctx.duration_ms) if _times_problem(c, ctx) is None]
+    confirmed = _agreeing_with_a_listed_opening(found, ctx.duration_ms)
+    by_the_season = not confirmed
+    if by_the_season:
+        confirmed = [c for c in found if c.source is Source.SEASON_AUDIO and _season_confirms(c, ctx)]
+    if not confirmed:
+        return None
+    logos = [c for c in of_type if c.source in _SEASON_AUDIO_GROUP and _is_short_opening(c, ctx.duration_ms)]
+    sane = _on_file_clock([c for c in of_type if c in found or c not in logos], ctx)
+    pool = [*sane, *(c for c in found if all(c is not s for s in sane))]
+    decision = _decide_type(MarkerType.INTRO, of_type, pool, ctx)
+    if decision.status is not DecisionStatus.DECIDED:
+        return None
+    end = _decided_marker(decision).end_ms
+    if not any(abs(resolve_end_ms(c, ctx.duration_ms) - end) <= INTRO_END_TOLERANCE_MS for c in confirmed):
+        return None
+    if by_the_season:
+        return replace(decision, reason=f"{SEASON_CONFIRMED_REASON}; {decision.reason}")
+    return decision
+
+
+def confirmed_by_the_season(reason: str) -> bool:
+    """Whether a stored intro decision is a short opening the season's other episodes confirmed."""
+    return (reason or "").startswith(SEASON_CONFIRMED_REASON)
+
+
+def without_audio_openings(candidates: Iterable[Candidate], duration_ms: int) -> list[Candidate]:
+    """The answers without season audio's (or its previous-season hint's) short opening: a repeated logo as often as a
+    title sequence, so until something confirms it (:func:`_decide_short_opening`) season audio found nothing.
+
+    Args:
+        candidates: The file's stored answers.
+        duration_ms: Its length.
+
+    Returns:
+        The others, in the order given.
+    """
+    return [c for c in candidates if not (c.source in _SEASON_AUDIO_GROUP and _is_short_opening(c, duration_ms))]
+
+
+def _season_confirms(candidate: Candidate, ctx: DecisionContext) -> bool:
+    end = resolve_end_ms(candidate, ctx.duration_ms)
+    same = sum(any(abs(end - e) <= SEASON_OPENING_TOLERANCE_MS for e in ends) for ends in ctx.season_opening_ends_ms)
+    return same >= MIN_SEASON_OPENINGS
 
 
 def _times_problem(candidate: Candidate, ctx: DecisionContext) -> str | None:
@@ -1875,6 +2001,32 @@ def decide(
     # when its file is replaced) counts for nothing, as an unusable server answer: it confirms, decides and shortens
     # nothing. Every rule below reads ``candidates``, so dropping it here is the one place decide reads the flag.
     candidates = [c for c in candidates if not c.stale]
+    usual = without_audio_openings(candidates, ctx.duration_ms)
+    out = _decide_types(usual, _with_audio_answered(ctx) if len(usual) < len(candidates) else ctx, locked)
+    if out[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
+        return out
+    opening = _decide_short_opening([c for c in candidates if c.type is MarkerType.INTRO], ctx)
+    if opening is not None:
+        with_opening = _decide_types(candidates, ctx, locked, opening)
+        if with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED:  # no recap overlaps it
+            return with_opening
+    if len(usual) < len(candidates) and out[MarkerType.INTRO].reason == NO_EVIDENCE_REASON:
+        out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON)
+    return out
+
+
+def _with_audio_answered(ctx: DecisionContext) -> DecisionContext:
+    """The context once season audio read the file and found nothing: no rule waits for its answer."""
+    return replace(ctx, source_order=tuple(s for s in ctx.source_order if s != Source.SEASON_AUDIO.value))
+
+
+def _decide_types(
+    candidates: list[Candidate],
+    ctx: DecisionContext,
+    locked: Mapping[MarkerType, tuple[Marker, ...]],
+    intro: TypeDecision | None = None,
+) -> dict[MarkerType, TypeDecision]:
+    """Every type's decision (:func:`decide`), with the intro's when it is already made (``intro``)."""
     out: dict[MarkerType, TypeDecision] = {}
     on_clock: dict[MarkerType, list[Candidate]] = {}
     type_contexts: dict[MarkerType, DecisionContext] = {}
@@ -1897,7 +2049,8 @@ def decide(
             for_start_rules = on_clock[mtype]
             if mtype is MarkerType.CREDITS:
                 for_start_rules = _for_the_start_rules(for_start_rules, type_ctx)
-            out[mtype] = _decide_type(mtype, of_type, for_start_rules, type_ctx)
+            made = intro if mtype is MarkerType.INTRO else None
+            out[mtype] = made or _decide_type(mtype, of_type, for_start_rules, type_ctx)
 
     _apply_overlap_demotions(out)
     for mtype, decision in out.items():

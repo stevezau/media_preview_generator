@@ -23,7 +23,7 @@ import os
 import queue
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -34,7 +34,17 @@ from loguru import logger
 
 from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
-from ..decide import intro_chapter_length_ms, intro_chapter_limit_ms
+from ..decide import (
+    INTRO_END_TOLERANCE_MS,
+    MIN_SEASON_OPENINGS,
+    DecisionStatus,
+    confirmed_by_the_season,
+    intro_chapter_length_ms,
+    intro_chapter_limit_ms,
+    listed_opening_ends_ms,
+    openings,
+    resolve_end_ms,
+)
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
 from ..missing import adopt_moved, library_folders
@@ -88,9 +98,9 @@ if TYPE_CHECKING:
 # releases at one speed, v8 with the end-picture check's move to one scaler for every vendor, v9 a file retimed only
 # when its audio says so, and v10 a season's folders on every disk of the library, the quorum of a second opening, a
 # bumper at the file start giving way to the title sequence and a stretch cut by the fingerprint window passed over,
-# v11 the pieces of an opening split by a stretch that differs between episodes, judged as one block, and v12 a
-# stretch at the file start at least 20 s long): stored with its answers, so a change to any of them is decided again.
-SEASON_AUDIO_VERSION = 12
+# v11 the pieces of an opening split by a stretch that differs between episodes, judged as one block, v12 a
+# stretch at the file start at least 20 s long, and v13 one of 10-20 s there where nothing else is found): stored with its answers, so a change to any of them is decided again.
+SEASON_AUDIO_VERSION = 13
 # What a pair's cached runs are versioned by (with the speeds, below): the runs themselves (``season_pair_runs``) last
 # changed with season audio v9, so the pairs matched since stay cached through v11's new picking rules. Bump it with any
 # change to what a pair's runs are.
@@ -109,7 +119,7 @@ _RETIMED_TO = {FILM_FPS: 1, PAL_FPS: 2}
 # Guards on the repeated stretches season audio takes for the intro: a network ident at the
 # very start of the file, or a music bed under the cold open, repeats in every episode as well as the theme does
 # ("Accused: Guilty or Innocent": 13 of 15 intros were the A&E logo, the logo plus the cold-open music, or the music).
-# A stretch starting in the first 2 s must be at least 20 s long: studio and network idents, rating cards and content
+# A stretch starting in the first 2 s must be at least 20 s long to be taken first: studio and network idents, rating cards and content
 # warnings open every episode, most under 20 s even back to back (Toei, FX's rating card and logo, A&E's warnings, BBC
 # Earth), and 11 of the 12 shorter ones season audio took on the labelled sets were one. One starting in the first 30 s
 # must end on the same picture in the episodes it repeats in (end_picture); and every one needs a dense core: in the
@@ -117,6 +127,10 @@ _RETIMED_TO = {FILM_FPS: 1, PAL_FPS: 2}
 # merged by the matcher's 3.5 s gap bridge, has none).
 FILE_START_S = 2.0
 MIN_FILE_START_LENGTH_S = 20.0
+# Some shows do open the file on a title sequence that short (Futurama 16 s, Bob's Burgers 19 s, Peppa Pig 14 s), and
+# nothing in one episode's audio tells it from a logo. One of at least 10 s is answered when the walk finds nothing
+# else; the decision rules never publish it on this answer alone (``decide.without_audio_openings``).
+MIN_SHORT_OPENING_S = 10.0
 MIN_DENSE_CORE_S = 8.0
 DENSE_CORE_GAP_PTS = 4
 # A theme sung or played under dialogue has no dense core either, so two kinds of stretch are let off it:
@@ -681,12 +695,14 @@ def _block_segment(pieces: Sequence[IntroCandidate]) -> IntroSegment:
     return IntroSegment(pieces[0].segment.start_s, pieces[-1].segment.end_s, min(p.segment.support for p in pieces))
 
 
-def _passes_stretch_guards(target: str, pieces: Sequence[IntroCandidate], points: Mapping[str, np.ndarray]) -> bool:
-    """Whether a block of pieces passes the guards that don't decode: not too short at the file's start
-    (``FILE_START_S`` above), not cut by the fingerprint window (:func:`cut_by_window`) and with a dense core where one
+def _passes_stretch_guards(
+    target: str, pieces: Sequence[IntroCandidate], points: Mapping[str, np.ndarray], min_file_start_s: float
+) -> bool:
+    """Whether a block of pieces passes the guards that don't decode: not shorter than ``min_file_start_s`` at the
+    file's start (``FILE_START_S`` above), not cut by the fingerprint window (:func:`cut_by_window`) and with a dense core where one
     is needed, judged over every piece's partners."""
     segment = _block_segment(pieces)
-    if segment.start_s < FILE_START_S and segment.end_s - segment.start_s < MIN_FILE_START_LENGTH_S:
+    if segment.start_s < FILE_START_S and segment.end_s - segment.start_s < min_file_start_s:
         return False
     if cut_by_window(segment, points[target]):
         return False
@@ -730,6 +746,9 @@ def guarded_pick(
     New Worlds S04's "Star Trek 60", 0-28 s, found by 9 of 9 others against the title sequence's 7). The later block is
     assembled from the clusters after the pick only, so it never joins back into the pick.
 
+    Where the walk finds nothing, it is done again letting through a stretch of ``MIN_SHORT_OPENING_S`` or more at the
+    file's start, so a short one never hides an intro later in the episode.
+
     Args:
         target: The episode (one of ``files``).
         files: The group, in matching order.
@@ -740,23 +759,41 @@ def guarded_pick(
     Returns:
         The block's segment with its support, or None.
     """
+    for min_file_start_s in (MIN_FILE_START_LENGTH_S, MIN_SHORT_OPENING_S):
+        segment = _walk(target, files, points, runs_between, end_picture_passes, min_file_start_s)
+        if segment is not None:
+            return segment
+    return None
+
+
+def _walk(
+    target: str,
+    files: Sequence[str],
+    points: Mapping[str, np.ndarray],
+    runs_between: Callable[[str, str], list[Run]],
+    end_picture_passes: Callable[[IntroCandidate], bool],
+    min_file_start_s: float,
+) -> IntroSegment | None:
+    """:func:`guarded_pick`'s walk over the clusters, with one shortest length at the file's start."""
     others = len(files) - 1
     candidates = list(dict.fromkeys(intro_candidates(file_hits(target, files, runs_between))))
     memo: dict = {}
 
     def has_quorum(candidate: IntroCandidate) -> bool:
         return meets_quorum(candidate.segment.support, others) or meets_opening_quorum(
-            target, candidate, files, runs_between, _season_and_episode, memo
+            target, candidate, files, runs_between, season_and_episode, memo
         )
 
     def passes(pieces: Sequence[IntroCandidate]) -> bool:
-        return _passes_stretch_guards(target, pieces, points) and _passes_end_picture(pieces, end_picture_passes)
+        return _passes_stretch_guards(target, pieces, points, min_file_start_s) and _passes_end_picture(
+            pieces, end_picture_passes
+        )
 
     for candidate in candidates:
         if not has_quorum(candidate):
             return None
         pieces = _assemble(candidate, candidates, has_quorum)
-        if _passes_stretch_guards(target, pieces, points) and (
+        if _passes_stretch_guards(target, pieces, points, min_file_start_s) and (
             _passes_end_picture(pieces, end_picture_passes) or (len(pieces) > 1 and passes([candidate]))
         ):
             break
@@ -773,7 +810,8 @@ def guarded_pick(
     return segment
 
 
-def _season_and_episode(path: str) -> tuple[int, int] | None:
+def season_and_episode(path: str) -> tuple[int, int] | None:
+    """The season and episode number in a file's name, or None when it names no single episode."""
     video = _folder_video(path)
     return None if video.season is None or video.episode is None else (video.season, video.episode)
 
@@ -1091,6 +1129,55 @@ def season_intro_chapter_limit(ctx: PipelineContext, canonical_path: str) -> int
     if lengths[canonical_path] is None:
         return None
     return intro_chapter_limit_ms([ms for path, ms in lengths.items() if path != canonical_path and ms is not None])
+
+
+def season_opening_ends(
+    ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]
+) -> tuple[tuple[int, ...], ...]:
+    """Where the openings IntroDB or TheIntroDB lists for the season's other episodes end
+    (``DecisionContext.season_opening_ends_ms``).
+
+    Read only for a file whose season audio found an opening, the one answer they can confirm. An episode checked
+    before its season's others were counts them the next time a job checks it. An opening they confirmed before stays
+    confirmed: they can be deleted since, or be on a disk that can't be read now.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        evidence: Its stored answers.
+        enabled: The sources that count.
+
+    Returns:
+        The ends of each other episode of the season group (:func:`season_group`) that has one, however many files the
+        episode has; this file's own when they confirmed it before.
+    """
+    own = season_and_episode(rec.canonical_path)
+    if rec.season_key is None or own is None or not rec.duration_ms:
+        return ()
+    found = [
+        resolve_end_ms(c, rec.duration_ms)
+        for c in openings(evidence, rec.duration_ms)
+        if c.source is Source.SEASON_AUDIO
+    ]
+    if not found:
+        return ()
+    before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
+    if before is not None and before.status is DecisionStatus.DECIDED and confirmed_by_the_season(before.reason):
+        # The marker's end can be another agreeing source's, so season audio's own still counts within their tolerance.
+        markers = ctx.store.get_markers(rec.id).get(MarkerType.INTRO, ())
+        agreed = [end for end in found if any(abs(end - m.end_ms) <= INTRO_END_TOLERANCE_MS for m in markers)]
+        return (tuple(agreed),) * MIN_SEASON_OPENINGS
+    group = set(_season_view(ctx, rec.canonical_path).group().episodes)
+    ends: dict[tuple[int, int], tuple[int, ...]] = {}
+    for folder in sorted({os.path.dirname(path) for path in group}):
+        for path, duration_ms, answers in ctx.store.season_intro_answers(folder):
+            episode = season_and_episode(path) if path in group else None
+            if episode is None or episode == own:
+                continue
+            listed = listed_opening_ends_ms([c for c in answers if c.source.value in enabled], duration_ms)
+            if listed:
+                ends[episode] = (*ends.get(episode, ()), *listed)
+    return tuple(ends.values())
 
 
 def _signature_paths(

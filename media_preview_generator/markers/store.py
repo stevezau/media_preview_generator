@@ -1457,6 +1457,31 @@ class MarkerStore:
             ).fetchall()
         return [self._file(r) for r in rows]
 
+    @read_memoised
+    def season_intro_answers(self, season_key: str) -> list[tuple[str, int, list[Candidate]]]:
+        """The intro answers of a season's files, read at once.
+
+        Args:
+            season_key: The season's key (``files.season_key``).
+
+        Returns:
+            Path, duration and intro candidates of each file with a known duration and an answer, sorted by path;
+            files missing from disk are left out.
+        """
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT f.canonical_path, f.duration_ms, e.source, e.start_ms, e.end_ms FROM files f "
+                "JOIN evidence e ON e.file_id = f.id WHERE f.season_key=? AND f.missing_since IS NULL "
+                "AND f.duration_ms > 0 AND e.type=? AND e.start_ms IS NOT NULL ORDER BY f.canonical_path, e.id",
+                (season_key, MarkerType.INTRO.value),
+            ).fetchall()
+        files: dict[str, tuple[str, int, list[Candidate]]] = {}
+        for r in rows:
+            path = r["canonical_path"]
+            candidate = Candidate(MarkerType.INTRO, r["start_ms"], r["end_ms"], Source(r["source"]))
+            files.setdefault(path, (path, r["duration_ms"], []))[2].append(candidate)
+        return list(files.values())
+
     def files_waiting_for_other_versions(self, detector: str | None = None, version: int = 0) -> list[str]:
         """Canonical paths of the files whose last publish to a server waits for its item's other versions to agree
         (``outcomes.VERSIONS_WAITING``), sorted; files missing from disk are left out.

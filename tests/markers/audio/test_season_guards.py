@@ -141,14 +141,22 @@ class TestRealOpenings:
 
     @pytest.mark.parametrize(
         ("at", "length_s", "kept"),
-        [(0.0, 15.0, False), (0.0, 19.9, False), (0.0, 20.2, True), (1.9, 19.5, False), (2.1, 9.5, True)],
-        ids=["15s-ident-at-0", "19.9s-at-0", "20.2s-at-0", "19.5s-at-1.9s", "9.5s-at-2.1s"],
+        [(0.0, 9.5, False), (0.0, 10.5, True), (0.0, 20.2, True), (1.9, 9.5, False), (2.1, 9.5, True)],
+        ids=["9.5s-ident-at-0", "10.5s-at-0", "20.2s-at-0", "9.5s-at-1.9s", "9.5s-at-2.1s"],
     )
-    def test_only_a_stretch_starting_in_the_first_2_s_must_be_20_s_long(self, at, length_s, kept):
+    def test_a_stretch_alone_in_the_first_2_s_must_be_10_s_long(self, at, length_s, kept):
         files, points = _season(Plant(4, at, length_s))
         matcher, guarded = answers(files, points, Pictures())
         assert all(seg is not None for seg in matcher)
         assert guarded == (matcher if kept else [None] * EPISODES)
+
+    @pytest.mark.parametrize(("ident_s", "ident_kept"), [(19.0, False), (24.0, True)], ids=["19s", "24s"])
+    def test_a_short_stretch_at_the_start_never_hides_an_intro_later_in_the_episode(self, ident_s, ident_kept):
+        # The ident outranks the title card, which sits at the same time in every episode, so it doesn't float.
+        files, points = _season(Plant(4, 0.0, ident_s), Plant(5, 90.0, 12.0))
+        matcher, guarded = answers(files, points, Pictures())
+        assert all(near(seg, 0.0, ident_s - 0.1) for seg in matcher)
+        assert guarded == matcher if ident_kept else all(near(seg, 90.0, 101.9) for seg in guarded)
 
     def test_an_opening_starting_after_30_s_is_not_checked_but_one_at_30_s_is(self):
         for at, checked in ((30.0, True), (31.0, False)):

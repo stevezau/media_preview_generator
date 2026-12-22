@@ -17,6 +17,7 @@ from unittest.mock import ANY, MagicMock, call, patch
 import pytest
 
 from media_preview_generator.markers import decide, pipeline
+from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.audio.fingerprint import ChromaprintState
 from media_preview_generator.markers.credits.detector import cut_short_reason
 from media_preview_generator.markers.decide import (
@@ -4480,6 +4481,215 @@ class TestAOneVersionPlexItemShowingOtherTimes:
         assert plex.write.call_count == 1
         assert plex.shows.call_count == 1
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+
+
+class TestSeasonOpenings:
+    """A short opening IntroDB doesn't list yet counts when it lists the same one for two other episodes of the season
+    (``season.season_opening_ends``)."""
+
+    SOURCES = {
+        "sources": [{"id": "introdb", "enabled": True}, {"id": "season_audio", "enabled": True}],
+        "detect": {"intro": True, "credits": False},
+    }
+
+    @staticmethod
+    def _store(store, path, **ends):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb"):
+            pass
+        identity = FileIdentity(path, 1, 1)
+        rec = store.upsert_file(identity, duration_ms=1_320_000, season_key=os.path.dirname(path), is_movie=False)
+        for source, end_ms in ends.items():
+            store.replace_evidence(rec.id, Source(source), [Candidate(T.INTRO, 0, end_ms, Source(source))])
+
+    def _decided(self, store, media, sources=None, found=16_000):
+        self._store(store, media, season_audio=found)
+        audio = pipeline.LocalDetectorSpec(Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: [])
+        reg = _registry(media, ServerType.PLEX)
+        ctx = _ctx(store, reg, settings_raw=sources or self.SOURCES, detectors=(audio,))
+        return pipeline._decide(ctx, store.get_file(media), frozenset({T.INTRO}))[T.INTRO]
+
+    CONFIRMED = {"season_audio": 16_300, "introdb": 16_000}
+
+    @pytest.mark.parametrize(
+        ("others", "ends", "decided"),
+        [
+            (["Show S01E02", "Show S01E03"], CONFIRMED, True),
+            (["Show S01E02"], CONFIRMED, False),
+            (["Show S01E02 1080p", "Show S01E02 2160p"], CONFIRMED, False),
+            (["Show S01E01 2160p", "Show S01E02"], CONFIRMED, False),
+            (["Show S01E02", "Show S01E03"], {"season_audio": 16_300}, False),
+            (["Show S01E02", "Show S01E03"], {"season_audio": 19_000, "introdb": 19_000}, False),
+            (["Show S01E02", "Show S01E03"], {"introdb": 16_500}, True),  # Peppa Pig: no sound compared there
+            (["Show S01E02", "Show S01E03"], {"season_audio": 16_300, "introdb": 18_900}, True),
+            (["Show S01E02", "Show S01E03"], {"season_audio": 16_300, "introdb": 30_000}, False),
+            (["Show S01E02", "Show S01E03"], {"skipdb": 16_000}, False),
+        ],
+        ids=[
+            "two",
+            "one",
+            "one-in-two-versions",
+            "its-own-other-version",
+            "nobody-confirmed-them",
+            "another-opening",
+            "listed-only",
+            "listed-a-little-later",
+            "listed-elsewhere",
+            "skipdb-only",
+        ],
+    )
+    def test_two_other_episodes_vouch_for_a_new_one(self, store, media, others, ends, decided):
+        for name in others:
+            self._store(store, os.path.join(os.path.dirname(media), f"{name}.mkv"), **ends)
+        d = self._decided(store, media)
+        assert d.markers == ((Marker(T.INTRO, 0, 16_000, ("season_audio",)),) if decided else ())
+
+    def test_another_season_in_the_same_folder_confirms_nothing(self, store, media):
+        for name in ("Show S02E02", "Show S02E03"):
+            self._store(store, os.path.join(os.path.dirname(media), f"{name}.mkv"), **self.CONFIRMED)
+        assert self._decided(store, media).markers == ()
+
+    def test_the_seasons_folder_on_another_disk_counts(self, store, media, monkeypatch, tmp_path):
+        elsewhere = tmp_path / "disk2" / "Show" / "Season 01"
+        episodes = [media]
+        for name in ("Show S01E02", "Show S01E03"):
+            episodes.append(str(elsewhere / f"{name}.mkv"))
+            self._store(store, episodes[-1], **self.CONFIRMED)
+        group = season.SeasonGroup(os.path.dirname(media), tuple(sorted(episodes)))
+        monkeypatch.setattr(season._SeasonView, "group", lambda self, path=None: group)
+        assert self._decided(store, media).markers == (Marker(T.INTRO, 0, 16_000, ("season_audio",)),)
+
+    @pytest.mark.parametrize(
+        ("later", "stays"),
+        [
+            ("others-gone", True),
+            ("others-gone-skipdb-gave-the-end", True),
+            ("introdb-disagrees", False),
+            ("season-audio-finds-another-end", False),
+        ],
+    )
+    def test_an_opening_the_season_confirmed_stays_once_the_others_are_gone(self, store, media, later, stays):
+        """The episodes that confirmed it can be deleted, or be on a disk that can't be read now."""
+        others = [os.path.join(os.path.dirname(media), f"Show S01E0{n}.mkv") for n in (2, 3)]
+        for path in others:
+            self._store(store, path, **self.CONFIRMED)
+        sources, end = self.SOURCES, 16_000
+        if later == "others-gone-skipdb-gave-the-end":
+            end = 18_500
+            self._store(store, media, skipdb=end)
+            order = [{"id": name, "enabled": True} for name in ("introdb", "skipdb", "season_audio")]
+            sources = {**self.SOURCES, "sources": order}
+        first = self._decided(store, media, sources)
+        assert [(m.start_ms, m.end_ms) for m in first.markers] == [(0, end)]
+        rec = store.get_file(media)
+        store.save_decisions(rec.id, {T.INTRO: first}, settings_fingerprint="f")
+
+        for path in others:
+            os.remove(path)
+        if later == "introdb-disagrees":
+            store.replace_evidence(rec.id, Source.INTRODB, [Candidate(T.INTRO, 0, 10_500, Source.INTRODB)])
+        found = 10_900 if later == "season-audio-finds-another-end" else 16_000
+        assert self._decided(store, media, sources, found).markers == (first.markers if stays else ())
+
+    def test_a_logo_an_older_version_published_never_counts_as_confirmed(self, store, media):
+        self._store(store, media, season_audio=16_000)
+        old = decide.TypeDecision(
+            T.INTRO,
+            DecisionStatus.DECIDED,
+            (Marker(T.INTRO, 0, 16_000, ("season_audio",)),),
+            None,
+            "single source (season_audio)",
+        )
+        store.save_decisions(store.get_file(media).id, {T.INTRO: old}, settings_fingerprint="f")
+        assert self._decided(store, media).markers == ()
+
+    def test_a_short_opening_leaves_the_chapter_to_decide(self, store, media):
+        """A chapter waits for season audio while IntroDB ends inside it. A logo at the start is no answer to that."""
+        rec = store.upsert_file(
+            FileIdentity(media, 1, 1), duration_ms=1_320_000, season_key=os.path.dirname(media), is_movie=False
+        )
+        store.replace_evidence(rec.id, Source.CHAPTERS, [Candidate(T.INTRO, 60_000, 150_000, Source.CHAPTERS)])
+        store.replace_evidence(rec.id, Source.INTRODB, [Candidate(T.INTRO, 60_000, 120_000, Source.INTRODB)])
+        sources = {
+            **self.SOURCES,
+            "sources": [{"id": name, "enabled": True} for name in ("chapters", "introdb", "season_audio")],
+        }
+        assert self._decided(store, media, sources).markers == (Marker(T.INTRO, 60_000, 150_000, ("chapters",)),)
+
+    def test_a_source_turned_off_confirms_nothing(self, store, media):
+        for name in ("Show S01E02", "Show S01E03"):
+            self._store(store, os.path.join(os.path.dirname(media), f"{name}.mkv"), **self.CONFIRMED)
+        off = {
+            **self.SOURCES,
+            "sources": [{"id": "introdb", "enabled": False}, {"id": "season_audio", "enabled": True}],
+        }
+        assert self._decided(store, media, off).markers == ()
+
+
+class TestShortOpeningPublishedBeforeTheyNeededConfirming:
+    """What an older version published for a short opening, after an ordinary job and after Redo reads season audio
+    again. Season audio answers the same stretch each time."""
+
+    AUDIO = Candidate(T.INTRO, 0, 16_000, Source.SEASON_AUDIO)
+
+    def _job(self, store, media, plex, clients, version, *, redo_older=False):
+        audio = pipeline.LocalDetectorSpec(
+            Source.SEASON_AUDIO,
+            frozenset({T.INTRO}),
+            lambda rec, **kwargs: [self.AUDIO],
+            stores=frozenset({Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS}),
+            needs_worker=lambda file, ctx: False,
+            compared=lambda file, ctx: True,
+            version=version,
+        )
+        ctx = _ctx(
+            store,
+            _registry(media, ServerType.PLEX),
+            clients=clients,
+            settings_raw=TestSeasonOpenings.SOURCES,
+            detectors=(audio,),
+            redo_older=redo_older,
+        )
+        _run(ctx, media, {"plex-1": plex})
+        return store.get_markers(store.get_file(media).id).get(T.INTRO, ())
+
+    def test_a_short_opening_found_again_takes_no_other_marker_off(self, store, media):
+        """An intro a lone chapter decided under older rules, which today's leave out: season audio reading a logo at the
+        start for the first time is no news against it."""
+        chapter = Marker(T.INTRO, 60_000, 90_000, ("chapters",))
+        kept = decide.TypeDecision(T.INTRO, DecisionStatus.DECIDED, (chapter,), None, "chapters")
+        rec = store.upsert_file(
+            FileIdentity(media, 1, 1), duration_ms=1_320_000, season_key=os.path.dirname(media), is_movie=False
+        )
+        store.save_decisions(rec.id, {T.INTRO: kept}, settings_fingerprint="f")
+        store.replace_evidence(rec.id, Source.CHAPTERS, [Candidate(T.INTRO, 60_000, 90_000, Source.CHAPTERS)])
+        store.replace_evidence(rec.id, Source.SEASON_AUDIO, [self.AUDIO], version=2)
+        audio = pipeline.LocalDetectorSpec(
+            Source.SEASON_AUDIO, frozenset({T.INTRO}), lambda rec, **kwargs: [self.AUDIO], version=2
+        )
+        ctx = _ctx(store, _registry(media, ServerType.PLEX), detectors=(audio,))
+        store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
+        ctx.store.publish_states = lambda file_id: [MagicMock(markers=[chapter])]
+        today = decide.TypeDecision(T.INTRO, DecisionStatus.NO_EVIDENCE, (), None, "today's rules")
+        out = pipeline._keep_published_before_rule_change(ctx, store.get_file(media), {T.INTRO: today})
+        assert out[T.INTRO].markers == (chapter,)
+
+    @pytest.mark.parametrize("ordinary_job_between", [False, True])
+    @pytest.mark.parametrize("confirmed", [False, True], ids=["logo-only-season-audio-found", "introdb-agrees"])
+    def test_redo_takes_off_only_what_nobody_confirms(self, store, media, monkeypatch, confirmed, ordinary_job_between):
+        plex = ready_publisher()
+        found = (Candidate(T.INTRO, 0, 16_000, Source.INTRODB),) if confirmed else ()
+        clients = _clients(introdb=LookupResult("ok" if confirmed else "no_data", found))
+        with monkeypatch.context() as older:
+            older.setattr(decide, "MIN_ONLINE_INTRO_AT_START_MS", 10_000)
+            assert self._job(store, media, plex, clients, 1)
+        store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
+
+        if ordinary_job_between:
+            assert self._job(store, media, plex, clients, 2), "an upgrade alone takes nothing off"
+        markers = self._job(store, media, plex, clients, 2, redo_older=True)
+
+        assert [(m.start_ms, m.end_ms) for m in markers] == ([(0, 16_000)] if confirmed else [])
 
 
 class TestDecideRulesVersion:
