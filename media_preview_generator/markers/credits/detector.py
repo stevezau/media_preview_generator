@@ -87,8 +87,10 @@ if TYPE_CHECKING:
 # read without its spaces or with a small kana read full size, and walks every section's start back over the cards
 # that open it; every file is read once more.
 # Version 15 starts an episode's last credits after the scene its first names are shown over, while people still talk
-# (:func:`_after_final_scene`).
-CREDITS_TEXT_VERSION = 15
+# (:func:`_without_scenes`).
+# Version 16 leaves an episode's credits out where people talk behind the names until they end, or where the text is
+# the story's own (:func:`_prove_roll`), and no longer takes a dark scene for black cards.
+CREDITS_TEXT_VERSION = 16
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
@@ -133,6 +135,13 @@ SCENE_MIN_S = 12.0
 # Frames read for words in each stretch of text: its first, middle and last text frame, stopping once the section is
 # proven.
 SECTION_READS = 3
+# An episode's roll no word proves in SECTION_READS frames, with a scene after it, is read this many times: the first,
+# middle and last frame of real credits are often a legal line or a logo, while signs, captions and a scoreboard in
+# the story prove nothing however often they are read.
+SECTION_ROLL_READS = 10
+# ... and is story when everyday words are read on at least this share of them. Credits in a script the reader can't
+# read show next to none, and stay.
+SIGNS_SHARE = 0.5
 # A stretch without one card of a role over a name is still a section when this many different credit cards were read.
 SECTION_CREDIT_CARDS = 2
 # The part of the tail before the roll is read at this many frames a second (Plex's rate), because keyframes can lie
@@ -246,7 +255,7 @@ class CreditsTextResult:
         server_sections_unread: The servers' credits sections handed in weren't all checked (the check ran out of
             time or its reading failed): a "nothing found" doesn't count them as read (:func:`detect_credits_text`).
         scene_start_s: Where the last section's names began when they were shown over a scene and its start moved to
-            the scene's end (:func:`_after_final_scene`); None when it didn't move.
+            the scene's end (:func:`_without_scenes`); None when it didn't move.
     """
 
     start_s: float | None
@@ -471,9 +480,7 @@ def find_credits(
         read_on = _read_on(path, check(found), decode=decode, read_text=read_text, show=show, picture_end=picture_end,
                            titles=own_titles)  # fmt: skip
         return (
-            _after_final_scene(path, read_on, decode=decode, show=show, picture_end=picture_end)
-            if is_episode
-            else read_on
+            _without_scenes(path, read_on, decode=decode, show=show, picture_end=picture_end) if is_episode else read_on
         )
 
     if found.start_s is None:
@@ -490,7 +497,8 @@ def find_credits(
                        os.path.basename(path), found.start_s, exc)  # fmt: skip
     try:
         found = _sections(path, found, decode=decode, read_text=read_text, show=show, tail_start_s=tail_start,
-                          earliest_start_s=earliest_start_s, picture_end=picture_end)  # fmt: skip
+                          earliest_start_s=earliest_start_s, picture_end=picture_end,
+                          is_episode=is_episode)  # fmt: skip
     except (frames.GpuDecodeError, frames.ReadStalledError, TextDetUnavailableError):
         # The worker's CPU rerun, a mount that stalled and a reader that can't answer are the file's, as in the main
         # read: the sections are asked again, not stored as missing.
@@ -559,7 +567,7 @@ def _read_on(
     return dataclasses.replace(found, start_s=start_s, end_s=new.end_s, sections=tuple(sections))
 
 
-def _after_final_scene(
+def _without_scenes(
     path: str,
     found: CreditsTextResult,
     *,
@@ -567,27 +575,84 @@ def _after_final_scene(
     show: Callable[[str], None],
     picture_end: float,
 ) -> CreditsTextResult:
-    """``found`` with its last section starting where the scene under its first names ends.
+    """``found`` without the scenes its names are shown over: a skip there jumps over the story.
 
-    An episode often shows its first names over the closing scene, with logos or cards after it. The picture is read
-    at 1 fps from the section's start, and the start moves to where footage gives way to cards
-    (``final_scene.cards_after_scene``) when people talk in that stretch (``final_scene.is_spoken``). Everything else
-    keeps its start: credits that open on cards, names over a montage with music, and a scene that runs to the end of the
-    file, which leaves no credits to skip. Only a section running to the end of the file is looked at. A read that
-    fails the way the sections' reading may keeps ``found`` as it was, and so does speech that can't be told.
+    An episode often shows names over a scene that is still playing. A section whose names begin over footage people
+    talk through (:func:`_scene_under`) starts where that scene gives way to cards or logos. With fewer than
+    ``final_scene.MIN_CREDITS_LEFT_S`` left after the scene there is nothing to skip, and the section goes. It stays when
+    no words were read on it, or words in Japanese, Chinese or Korean: such credits run over an ending song, whose
+    singing is heard as talk. When the section holding the roll goes, the last one left stands in for it; with none left
+    nothing was found.
+
+    The sections share ``FINAL_SCENE_TIMEOUT_S``. A read that fails the way the sections' reading may keeps the
+    section as it was, and so does speech that can't be told.
     """
     sections = list(found.sections)
     if not sections and found.start_s is not None:
         sections = [Section(found.start_s, found.end_s)]
-    if not sections or sections[-1].end_s is not None:
-        return found
-    last = sections[-1]
-    length_s = min(FINAL_SCENE_MAX_S, picture_end - last.start_s)
-    if length_s < final_scene.MIN_SCENE_S + final_scene.MIN_CREDITS_LEFT_S:
-        return found
     name = os.path.basename(path)
     freeze = Freeze.of(decode["pause_check"])
     deadline = freeze.clock() + FINAL_SCENE_TIMEOUT_S
+    kept: list[Section] = []
+    roll_start_s = found.start_s
+    scene_start_s: float | None = None
+    for section in sections:
+        end_s = picture_end if section.end_s is None else section.end_s
+        try:
+            scene_s = _scene_under(path, section.start_s, end_s, decode, show, lambda: deadline - freeze.clock())
+        except (frames.GpuDecodeError, frames.ReadStalledError):
+            raise
+        except (frames.FrameDecodeError, VoiceError, ProbeError) as exc:
+            logger.warning("Kept the credits start of {} at {}: checking for a scene under it failed: {}",
+                           name, clock(int(section.start_s * 1000)), exc)  # fmt: skip
+            scene_s = None
+        stays = scene_s is not None and end_s - section.start_s - scene_s >= final_scene.MIN_CREDITS_LEFT_S
+        may_go = bool(section.words) and not any(credit_words.is_cjk(word) for word in section.words)
+        if scene_s is None or not (stays or may_go):
+            kept.append(section)
+            continue
+        start_s = section.start_s + scene_s
+        holds_roll = found.start_s is not None and section.start_s <= found.start_s < end_s
+        if stays:
+            logger.info("{}: people still talk behind the names at {}; the credits start after that scene, at {}",
+                        name, clock(int(section.start_s * 1000)), clock(int(start_s * 1000)))  # fmt: skip
+            kept.append(dataclasses.replace(section, start_s=start_s))
+        else:
+            logger.info("{}: people talk behind the names from {} until they end; that is story, so no credits there",
+                        name, clock(int(section.start_s * 1000)))  # fmt: skip
+        if holds_roll:
+            scene_start_s = section.start_s
+            roll_start_s = max(cast(float, found.start_s), start_s) if stays else None
+    if len(kept) == len(sections) and all(new is old for new, old in zip(kept, sections, strict=True)):
+        return found
+    if not kept:
+        return dataclasses.replace(found, start_s=None, end_s=None, sections=())
+    if roll_start_s is None:
+        roll_start_s, roll_end_s = kept[-1].start_s, kept[-1].end_s
+    else:
+        roll_end_s = found.end_s
+    return dataclasses.replace(
+        found, start_s=roll_start_s, end_s=roll_end_s, sections=tuple(kept), scene_start_s=scene_start_s
+    )
+
+
+def _scene_under(
+    path: str,
+    start_s: float,
+    end_s: float,
+    decode: dict[str, Any],
+    show: Callable[[str], None],
+    time_left: Callable[[], float],
+) -> int | None:
+    """How many seconds of story the names from ``start_s`` to ``end_s`` are shown over, or None for none.
+
+    The picture is read at 1 fps for where footage gives way to cards (``final_scene.scene_end``), then the sound up
+    to there for people talking (``final_scene.is_spoken``). Credits that open on cards and names over a montage with
+    music hold no scene.
+    """
+    length_s = min(FINAL_SCENE_MAX_S, end_s - start_s)
+    if length_s < final_scene.MIN_SCENE_S:
+        return None
     show(CHECKING_SCENE_PHASE)
 
     def plain(length_s: float) -> list[bool]:
@@ -597,37 +662,18 @@ def _after_final_scene(
             seen.extend(final_scene.is_plain(plane) for plane in planes)
             return [() for _ in planes]
 
-        frames.decode_rows(path, **{**decode, "detect_boxes": look}, start_s=last.start_s, length_s=length_s,
-                           keyframes_only=False, skip_non_ref=True, fps=1,
-                           timeout_s=max(1.0, deadline - freeze.clock()))  # fmt: skip
+        frames.decode_rows(path, **{**decode, "detect_boxes": look}, start_s=start_s, length_s=length_s,
+                           keyframes_only=False, skip_non_ref=True, fps=1, timeout_s=max(1.0, time_left()))  # fmt: skip
         return seen
 
-    try:
-        # Most credits open on cards: a few seconds tell, and the rest isn't decoded.
-        if final_scene.opens_on_cards(plain(final_scene.OPENING_S)):
-            return found
-        scene_s = final_scene.cards_after_scene(plain(length_s))
-        if scene_s is None or not final_scene.is_spoken(
-            _speech(path, last.start_s, scene_s, decode, timeout_s=max(1.0, deadline - freeze.clock()))
-        ):
-            return found
-    except (frames.GpuDecodeError, frames.ReadStalledError):
-        raise
-    except (frames.FrameDecodeError, VoiceError, ProbeError) as exc:
-        logger.warning("Kept the credits start of {} at {:.1f} s: checking for a scene under it failed: {}",
-                       name, last.start_s, exc)  # fmt: skip
-        return found
-    start_s = last.start_s + scene_s
-    logger.info("{}: people still talk behind the first names at {}; the credits start after that scene, at {}",
-                name, clock(int(last.start_s * 1000)), clock(int(start_s * 1000)))  # fmt: skip
-    sections[-1] = dataclasses.replace(last, start_s=start_s)
-    moves_the_roll = found.start_s is not None and found.start_s >= last.start_s
-    return dataclasses.replace(
-        found,
-        start_s=max(cast(float, found.start_s), start_s) if moves_the_roll else found.start_s,
-        sections=tuple(sections),
-        scene_start_s=last.start_s,
-    )
+    # Most credits open on cards: a few seconds tell, and the rest isn't decoded.
+    if final_scene.opens_on_cards(plain(final_scene.OPENING_S)):
+        return None
+    scene_s = final_scene.scene_end(plain(length_s))
+    if scene_s is None:
+        return None
+    spoken = final_scene.is_spoken(_speech(path, start_s, scene_s, decode, timeout_s=max(1.0, time_left())))
+    return scene_s if spoken else None
 
 
 def _speech(path: str, start_s: float, seconds: int, decode: dict[str, Any], *, timeout_s: float) -> list[bool]:
@@ -1482,6 +1528,24 @@ def _prove(times: Sequence[float], read: Callable[[float], list[str]], reads: in
     return _Proof(first_credit, proven, tuple([*roles, *names][:SECTION_WORDS]), first_billing)
 
 
+def _prove_roll(times: Sequence[float], read: Callable[[float], list[str]]) -> tuple[_Proof, bool]:
+    """The stretch holding an episode's roll read at ``SECTION_ROLL_READS`` frames: what proves it, and whether it is
+    text of the story instead (signs, captions, a scoreboard): nothing proves it, and everyday words are read on at least
+    ``SIGNS_SHARE`` of the frames."""
+    seen: dict[float, list[str]] = {}
+
+    def read_once(at_s: float) -> list[str]:
+        if at_s not in seen:
+            seen[at_s] = read(at_s)
+        return seen[at_s]
+
+    proof = _prove(times, read_once, SECTION_ROLL_READS)
+    if proof.proven:
+        return proof, False
+    everyday = sum(credit_words.has_everyday_word(lines) for lines in seen.values())
+    return proof, everyday > 0 and everyday >= SIGNS_SHARE * len(seen)
+
+
 def _sections(
     path: str,
     found: CreditsTextResult,
@@ -1492,6 +1556,7 @@ def _sections(
     tail_start_s: float,
     earliest_start_s: float | None,
     picture_end: float | None = None,
+    is_episode: bool = False,
 ) -> CreditsTextResult:
     """The answer with every credits section of the ending: the roll's, and the others the words prove.
 
@@ -1500,9 +1565,10 @@ def _sections(
     the rows already read. Every decode is at the size the answer was read at (``found.scale``). Stretches of
     text, split by scenes of ``SCENE_MIN_S`` (``rule_j.stretches``), are each read for words (:func:`_prove`), at most
     ``SECTION_MAX_STRETCHES`` of them, the ones nearest the roll's. A stretch is a section when the words prove it
-    (:func:`_prove`). The stretch holding the roll is a section whatever it reads, so nothing the roll found is lost;
-    its start moves earlier only to an earlier credit card of the same stretch, and never over prose the start was
-    moved past.
+    (:func:`_prove`). The stretch holding the roll is a section whatever it reads, so nothing the roll found is lost,
+    except text of an episode's story (:func:`_prove_roll`): the last section the words prove then stands in for it.
+    Its start moves earlier only to an earlier credit card of the same stretch, and never over prose the start was moved
+    past.
 
     A section starts at its first credit card, refined at 1 fps back over the cards of the same stretch
     (``rule_j.refine_start``). It ends where the roll ends when the roll's end lies in it, else at its last text frame
@@ -1517,6 +1583,7 @@ def _sections(
         tail_start_s: Where the tail starts.
         earliest_start_s: The earliest credits start the decision keeps (nothing before it is read); None for none.
         picture_end: Where the file's picture ends (:func:`picture_end_s`); None for the file's end.
+        is_episode: The file is a TV episode.
 
     The dense decode and every later read and refine share ``SECTIONS_TIMEOUT_S``.
 
@@ -1568,6 +1635,7 @@ def _sections(
 
     sections: list[Section] = []
     holds_roll = False
+    story_text = False
     # A roll from only a short run at the file's end (``rule_j.short_end_run_only``) is kept only where its words prove
     # it (:func:`_prove`): a short card at the end (a "next time" card, a sign) leaves the same run.
     short = rule_j.short_end_run_only(found.key_rows)
@@ -1576,9 +1644,13 @@ def _sections(
         first, last = spans[k]
         next_first_s = rows[spans[k + 1][0]][0] if k + 1 < len(spans) else math.inf
         has_roll = rows[first][0] - ROLL_LEAD_S <= roll_start <= rows[last][0]
-        proof = _prove([row[0] for row in rows[first : last + 1] if row[1] > 0], read)
+        times = [row[0] for row in rows[first : last + 1] if row[1] > 0]
+        proof = _prove(times, read)
         if has_roll and short and not proof.proven:
             has_roll = False
+        elif has_roll and is_episode and not proof.proven and rule_j.keeps_a_scene_after(rows[last][0], duration_s):
+            proof, story_text = _prove_roll(times, read)
+            has_roll = not story_text
         if not (proof.proven or has_roll):
             continue
         start_s = roll_start
@@ -1596,8 +1668,9 @@ def _sections(
         holds_roll = holds_roll or has_roll
         end_s = _section_end(rows, first, last, next_first_s, found, duration_s, one_fps)
         sections.append(Section(start_s, end_s, proof.words))
-    if not holds_roll and short:
-        logger.debug("{}: the short run at the end reads as no credits", name)
+    no_roll = not holds_roll and (short or story_text)
+    if no_roll:
+        logger.debug("{}: the text at {:.1f} s reads as no credits", name, roll_start)
         if not sections:
             return dataclasses.replace(found, start_s=None, end_s=None, sections=())
     elif not holds_roll:
@@ -1606,11 +1679,11 @@ def _sections(
     if not sections:
         return dataclasses.replace(found, start_s=None, end_s=None, sections=())
     roll = next((s for s in sections if s.start_s <= roll_start < (math.inf if s.end_s is None else s.end_s)), None)
-    if roll is None and not holds_roll and short:
+    if roll is None and no_roll:
         roll = sections[-1]
     if roll is None:
         return found
-    if roll is sections[-1] and _ends_before(roll.end_s, found.end_s):
+    if roll is sections[-1] and not story_text and _ends_before(roll.end_s, found.end_s):
         # A scene after the roll's stretch splits the credits only where a later stretch is proven a section; with
         # none, the roll runs as far as the roll's own answer did (credits in a script the words don't cover).
         roll = dataclasses.replace(roll, end_s=found.end_s)

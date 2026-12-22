@@ -96,7 +96,8 @@ def _expected_audio_s(args: argparse.Namespace) -> float:
         args: The parsed helper arguments (``ffmpeg``, ``path``, ``seconds``, ``start``).
 
     Returns:
-        The probed length when it is positive and below ``--seconds``; otherwise ``--seconds`` (also when ffprobe fails).
+        What the probed length leaves after ``--start`` when that is below ``--seconds``; otherwise ``--seconds`` (also
+        when ffprobe fails or finds no length).
     """
     from ..markers.probe import ProbeError, ffprobe_path_for, probe_media
 
@@ -106,7 +107,7 @@ def _expected_audio_s(args: argparse.Namespace) -> float:
         return float(args.seconds)
     if found.duration_ms is None or found.duration_ms <= 0:
         return float(args.seconds)
-    return min(float(args.seconds), found.duration_ms / 1000 - args.start)
+    return min(float(args.seconds), max(0.0, found.duration_ms / 1000 - args.start))
 
 
 def check() -> int:

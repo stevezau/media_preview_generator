@@ -39,6 +39,12 @@ class TestIsPlain:
     def test_a_card_on_any_plain_ground(self, ground: int, ink: int) -> None:
         assert final_scene.is_plain(card(ground, ink))
 
+    def test_a_dark_scene_is_not_a_black_card(self) -> None:
+        # A night scene keeps to a handful of near-black values; a black card holds one.
+        night = np.random.default_rng(1).integers(0, 8, size=(180, 320), dtype=np.uint8)
+        assert not final_scene.is_plain(night)
+        assert final_scene.is_plain(np.full((180, 320), 1, dtype=np.uint8))
+
     def test_footage_is_not_plain(self) -> None:
         assert not final_scene.is_plain(footage())
 
@@ -54,35 +60,35 @@ class TestIsPlain:
         assert not final_scene.is_plain(plane)
 
 
-class TestCardsAfterScene:
+class TestSceneEnd:
     def test_a_scene_under_the_names_ends_at_the_logos(self) -> None:
         # Brooklyn Nine-Nine: names from 38 s before the end, the scene until 8 s before it.
-        assert final_scene.cards_after_scene([SCENE] * 30 + [CARD] * 8) == 30
+        assert final_scene.scene_end([SCENE] * 30 + [CARD] * 8) == 30
 
     def test_credits_that_open_on_cards_have_no_scene(self) -> None:
-        assert final_scene.cards_after_scene([CARD] * 3 + [SCENE] * 20 + [CARD] * 20) is None
+        assert final_scene.scene_end([CARD] * 3 + [SCENE] * 20 + [CARD] * 20) is None
 
     def test_a_cut_to_black_inside_the_scene_is_not_its_end(self) -> None:
-        plain = [SCENE] * 10 + [CARD] * 2 + [SCENE] * 20 + [CARD] * 10
-        assert final_scene.cards_after_scene(plain) == 32
+        assert final_scene.scene_end([SCENE] * 10 + [CARD] * 2 + [SCENE] * 20 + [CARD] * 10) == 32
 
     def test_one_plain_second_just_before_the_end_of_the_scene_is_not_its_end(self) -> None:
-        plain = [SCENE] * 10 + [CARD] + [SCENE] * 5 + [CARD] * 20
-        assert final_scene.cards_after_scene(plain) == 16
+        assert final_scene.scene_end([SCENE] * 10 + [CARD] + [SCENE] * 5 + [CARD] * 20) == 16
 
-    def test_a_scene_to_the_end_of_the_file_leaves_nothing(self) -> None:
-        assert final_scene.cards_after_scene([SCENE] * 40) is None
-
-    @pytest.mark.parametrize("left_s, expected", [(2, None), (3, 30)])
-    def test_too_little_left_to_skip_keeps_the_start(self, left_s: int, expected: int | None) -> None:
-        assert final_scene.cards_after_scene([SCENE] * 30 + [CARD] * left_s) == expected
+    def test_footage_that_never_gives_way_is_a_scene_to_the_end(self) -> None:
+        assert final_scene.scene_end([SCENE] * 40) == 40
 
     @pytest.mark.parametrize("scene_s, expected", [(5, None), (6, 6)])
-    def test_a_short_lead_in_keeps_the_start(self, scene_s: int, expected: int | None) -> None:
-        assert final_scene.cards_after_scene([SCENE] * scene_s + [CARD] * 20) == expected
+    def test_a_short_lead_in_is_no_scene(self, scene_s: int, expected: int | None) -> None:
+        # Cops: real cards 5 s after the names start.
+        assert final_scene.scene_end([SCENE] * scene_s + [CARD] * 20) == expected
+
+    @pytest.mark.parametrize("scene_s, expected", [(75, 75), (76, None)])
+    def test_an_ending_song_is_too_long_to_be_a_scene(self, scene_s: int, expected: int | None) -> None:
+        assert final_scene.scene_end([SCENE] * scene_s) == expected
+        assert final_scene.scene_end([SCENE] * scene_s + [CARD] * 20) == expected
 
     def test_nothing_read_has_no_scene(self) -> None:
-        assert final_scene.cards_after_scene([]) is None
+        assert final_scene.scene_end([]) is None
 
     def test_what_is_left_is_always_long_enough_for_a_marker(self) -> None:
         assert final_scene.MIN_CREDITS_LEFT_S * 1000 >= MIN_SEGMENT_MS
@@ -111,7 +117,7 @@ class TestIsSpoken:
 
 
 class Step:
-    """:func:`detector._after_final_scene` over what each second shows (``True``: a card) from ``start_s`` on."""
+    """:func:`detector._without_scenes` over what each second shows (``True``: a card) from ``start_s`` on."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, plain: list[bool], *, talk: float = 1.0) -> None:
         self.plain = plain
@@ -134,7 +140,7 @@ class Step:
         if self.decode_error is not None:
             raise self.decode_error
         first = int(start_s - self.start_s)
-        shown = self.plain[first : first + int(length_s)]
+        shown = [self.plain[at] if 0 <= at < len(self.plain) else CARD for at in range(first, first + int(length_s))]
         planes = np.stack([card() if plain else footage() for plain in shown])
         assert len(detect_boxes(planes)) == len(shown)
         return []
@@ -153,7 +159,7 @@ class Step:
             "download_format": None, "pause_check": self.pause, "ffmpeg_threads": None, "progress_callback": None,
             "detect_boxes": None, "duration_s": DURATION_S,
         }  # fmt: skip
-        return detector._after_final_scene(EPISODE, found, decode=decode, show=lambda _: None, picture_end=DURATION_S)
+        return detector._without_scenes(EPISODE, found, decode=decode, show=lambda _: None, picture_end=DURATION_S)
 
     def found(self, end_s: float | None = None) -> CreditsTextResult:
         section = Section(self.start_s, end_s, ("co-producer",))
@@ -188,17 +194,42 @@ class TestTheDetectorsStep:
         assert step.run() == step.found()
         assert step.decodes == [(1260.0, final_scene.OPENING_S)] and step.heard == []
 
-    def test_a_scene_to_the_end_keeps_the_start_unheard(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        step = Step(monkeypatch, [SCENE] * 38)
-        assert step.run() == step.found() and step.heard == []
+    @pytest.mark.parametrize("cards_s", [0, 2])
+    def test_a_scene_to_the_end_leaves_no_credits(self, monkeypatch: pytest.MonkeyPatch, cards_s: int) -> None:
+        step = Step(monkeypatch, [SCENE] * 38 + [CARD] * cards_s)
+        result = step.run()
+        assert (result.start_s, result.end_s, result.sections) == (None, None, ())
 
-    def test_credits_with_a_scene_after_them_are_left_alone(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize("words", [(), ("協力", "Studio"), ("감독",)])
+    def test_credits_over_an_ending_song_stay(self, monkeypatch: pytest.MonkeyPatch, words: tuple[str, ...]) -> None:
+        # Singing is heard as talk (The Apothecary Diaries); credits nobody read the words of may be such an ending too.
+        step = Step(monkeypatch, [SCENE] * 38)
+        found = CreditsTextResult(step.start_s, None, (), (), (), sections=(Section(step.start_s, None, words),))
+        assert step.run(found) == found
+
+    def test_just_enough_left_after_the_scene_stays(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        step = Step(monkeypatch, [SCENE] * 30 + [CARD] * 3)
+        assert step.run().start_s == DURATION_S - 3
+
+    def test_music_to_the_end_keeps_the_credits(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        step = Step(monkeypatch, [SCENE] * 38, talk=0.2)
+        assert step.run() == step.found()
+
+    def test_story_read_as_credits_with_more_story_after_it_goes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         step = Step(monkeypatch, [SCENE] * 60)
-        found = step.found(end_s=1290.0)
-        assert step.run(found) == found and step.decodes == []
+        assert step.run(step.found(end_s=1290.0)).sections == ()
+        assert step.heard == [(1, 50, 1240.0)]
+
+    def test_story_before_the_real_credits_goes_and_leaves_them(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # The roll was found on signs in the story; the credits the words proved stand in for it.
+        step = Step(monkeypatch, [SCENE] * 60 + [CARD] * 20)
+        real = Section(1280.0, None, ("producer",))
+        found = CreditsTextResult(1220.0, 1250.0, (), (), (), sections=(Section(1220.0, 1250.0, ("KEEP CLEAR",)), real))
+        result = step.run(found)
+        assert (result.start_s, result.end_s, result.sections) == (1280.0, None, (real,))
 
     def test_credits_too_short_to_hold_a_scene_are_not_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        step = Step(monkeypatch, [SCENE] * 5 + [CARD] * 3)
+        step = Step(monkeypatch, [SCENE] * 5)
         assert step.run() == step.found() and step.decodes == []
 
     def test_an_answer_without_sections_moves_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -288,7 +319,7 @@ class TestWhoIsAsked:
         for step in ("_past_prose", "_sections", "_with_server_sections", "_read_on"):
             monkeypatch.setattr(detector, step, lambda path, answer, **_: answer)
         monkeypatch.setattr(detector, "_the_roll", lambda path, read: found)
-        monkeypatch.setattr(detector, "_after_final_scene", check)
+        monkeypatch.setattr(detector, "_without_scenes", check)
         monkeypatch.setattr(frames, "container_start_s", lambda *_, **__: 0.0)
         monkeypatch.setattr(frames, "keyframe_thinning", lambda *_, **__: frames.KeyframeThinning())
         detector.find_credits(EPISODE, duration_ms=int(DURATION_S * 1000), is_episode=is_episode, ffmpeg="/ff",
