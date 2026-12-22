@@ -1177,6 +1177,9 @@ Season audio compares an episode with the other episodes of its season.
   other episodes of the season. An episode checked before those two gets its intro the next time a job checks it. A
   shorter opening gets no intro. A title card after the cold open that lasts only a few seconds gets none either, as with
   Plex. An intro still playing 15 minutes into the file is left out rather than cut short.
+- Some shows start their titles, play clips of the episode, then finish the titles. That counts as one intro when it
+  lasts 20 seconds or more and at least two other seasons of the show open with the same sound. An episode checked
+  before those seasons gets its intro the next time a job checks it.
 - A season can mix releases that play at slightly different speeds (European broadcasts, some web releases). Season audio
   matches them at the season's speed and publishes the intro in the file's own time.
 - An episode that can't be fingerprinted (damaged audio, a stalled network read) is left out of the other episodes'
