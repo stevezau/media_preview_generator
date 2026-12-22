@@ -319,13 +319,18 @@ class JobGate:
                 with self._cond:
                     if kind is not None and request is None:
                         self._kind_limits[kind] = limit
-                    if self._next_eligible() is token:
+                    # A refresh skips a job that changed while it ran, leaving it "not ready"; admitting on that
+                    # reading could pass over a job with a better place in line, so read the queue again first.
+                    settled = self._refreshed_epoch == self._policy_epoch
+                    if settled and self._next_eligible() is token:
                         self._heap = [entry for entry in self._heap if entry[2] is not token]
                         heapq.heapify(self._heap)
                         self._active += 1
                         break
                     if cancel_check():
                         return False
+                    if not settled:
+                        continue
                     resource_blocked = not self._kind_can_admit(kind)
                     active = self._active
                 if resource_blocked and on_resource_wait is not None:
