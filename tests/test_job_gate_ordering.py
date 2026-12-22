@@ -163,3 +163,34 @@ def test_promoted_request_keeps_its_turn_before_the_next_policy_refresh(make_gat
     state["priority"] = 1
     gate.reprioritize("promoted", 1)
     assert gate._next_eligible() is gate._requests["promoted"].token
+
+
+def test_a_job_that_becomes_ready_during_a_refresh_is_not_passed_over(make_gate):
+    """The refresh skips a job that changed while it ran, so that job still counts as not ready. A lower-priority
+    waiter must read the queue again before it takes the free slot (CI flake on #619)."""
+    gate = make_gate(1, lambda kind: 1)
+    changed = threading.Event()
+
+    def policy(_done):
+        if not changed.is_set():
+            changed.set()
+            gate.complete_preflight("high")  # what the job's own thread does, mid-refresh
+        return 1, True
+
+    gate.register_request("high", created_at="2026-01-01", priority=1, kind="loudness", policy=policy)
+    waiting, stop, admitted = threading.Event(), threading.Event(), threading.Event()
+
+    def low_priority_job():
+        if gate.acquire(2, stop.is_set, on_wait=lambda *_: waiting.set(), kind="previews"):
+            admitted.set()
+
+    thread = threading.Thread(target=low_priority_job)
+    thread.start()
+    try:
+        assert waiting.wait(2), "the lower-priority job took the slot"
+        assert gate.acquire(1, lambda: False, request_id="high", kind="loudness")
+        assert not admitted.is_set()
+    finally:
+        stop.set()
+        gate.release()
+        thread.join(3)
