@@ -17,6 +17,6 @@ Or add the template by URL:
 ## Files
 
 - `media-preview-generator.xml`: the Unraid Docker template.
-- `ca_profile.xml`: the Community Applications author profile.
+- [`ca_profile.xml`](../ca_profile.xml): the Community Applications author profile. Unraid needs it in the top folder of the repository.
 
 GPU passthrough, networking, path mapping and troubleshooting are in the [Unraid guide](../docs/getting-started.md#unraid).

@@ -32,7 +32,13 @@ SOCIAL_TEMPLATE = REPO_ROOT / "tests" / "e2e" / "snapshots" / "assets" / "social
 
 
 def _sources() -> list[Path]:
-    fixed = [REPO_ROOT / "README.md", REPO_ROOT / "DOCKERHUB_README.md", DOCS / "_config.yml", DOCS / "404.html"]
+    fixed = [
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "DOCKERHUB_README.md",
+        REPO_ROOT / "ca_profile.xml",
+        DOCS / "_config.yml",
+        DOCS / "404.html",
+    ]
     globbed = [
         *DOCS.glob("_data/*.yml"),
         *DOCS.glob("_layouts/*.html"),
