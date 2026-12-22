@@ -23,6 +23,7 @@ DEFAULT_GLOBS = [
     "README.md",
     "CONTRIBUTING.md",
     "DOCKERHUB_README.md",
+    "ca_profile.xml",
     "unraid-templates/*.xml",
     "unraid-templates/README.md",
     "emby-plugin/README.md",
