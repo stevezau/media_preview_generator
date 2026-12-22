@@ -433,7 +433,7 @@ class TestMigrateSchema:
         assert settings_manager.get("_schema_version") == _CURRENT_SCHEMA_VERSION
 
     def test_refuses_when_disk_schema_is_newer_than_binary(self, settings_manager):
-        """J3: a settings.json from a newer release must refuse to start.
+        """A settings.json from a newer release must refuse to start.
 
         Silent acceptance would drop unknown fields on the next save — the
         exact failure mode that wiped jobs.json on the tag-drift incident.

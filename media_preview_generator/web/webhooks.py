@@ -47,7 +47,7 @@ _RECENT_DISPATCH_TTL_SECONDS = 600
 _import_file_events: dict[tuple[str, str, str, str], float] = {}
 _IMPORT_FILE_EVENT_TTL_SECONDS = 6 * 3600
 # Default maximum batch age, extended to the longest accepted delay when explicitly longer. Without a cap a
-# steady stream of imports held its batch until the stream stopped (342 files waited 55 minutes in job 7d24a00b).
+# steady stream of imports held its batch until the stream stopped (342 files waited 55 minutes in one job).
 _WEBHOOK_BATCH_MAX_WAIT_SECONDS = 600
 
 
@@ -1491,7 +1491,7 @@ def _dispatch_webhook_batch(debounce_key: str, batch: dict) -> None:
         first_title = batch_titles[0] if batch_titles else None
         # Drop the "Sonarr: " / "Radarr: " prefix — the source chip on the
         # job row carries that label now, so prepending it to library_name
-        # is duplicate text. (D2 follow-up.)
+        # is duplicate text.
         if len(webhook_paths) == 1 and first_title:
             library_display = first_title
         elif len(webhook_paths) == 1:

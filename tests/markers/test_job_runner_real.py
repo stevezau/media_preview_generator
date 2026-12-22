@@ -1346,7 +1346,7 @@ class TestACancelStopsTheFileWheneverItLands:
         db_path = str(tmp_path / "markers.db")
         store = MarkerStore(db_path)
         registry = FakeRegistry({"plex-1": server_config("plex-1", ServerType.PLEX, root=str(tmp_path / "tv"))})
-        # One GPU worker and no CPU worker, as the lab's app.
+        # One GPU worker and no CPU worker.
         config = SimpleNamespace(cpu_threads=0, gpu_threads=1, scan_workers=4, ffmpeg_path=str(ffmpeg))
         lab = SimpleNamespace(
             episodes=episodes, store=store, publisher=ready_publisher(), source="credits_text", hold=_Hold(),

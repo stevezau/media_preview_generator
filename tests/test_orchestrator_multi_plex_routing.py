@@ -158,7 +158,7 @@ class TestRunProcessingRoutesMultiPlex:
         mock_legacy.assert_not_called()
         mock_multi.assert_called_once()
         # Pin must be forwarded — without this assertion the test is
-        # bug-blind (D34-shape regression: multi-server path called but
+        # bug-blind (multi-server path called but
         # with the wrong pin). The fix's whole point is that "plex-b"
         # gets all the way down to the enumerator's filter.
         assert mock_multi.call_args.kwargs.get("server_id_filter") == "plex-b"

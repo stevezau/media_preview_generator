@@ -177,7 +177,7 @@ class ProcessingResult(Enum):
 
     GENERATED = "generated"
     SKIPPED_BIF_EXISTS = "skipped_bif_exists"
-    # D13 — distinct from SKIPPED_BIF_EXISTS so the per-file outcome
+    # Distinct from SKIPPED_BIF_EXISTS so the per-file outcome
     # matches the per-server chip when the file was deferred (server
     # hasn't indexed it yet) rather than truly already-on-disk. The
     # retry queue eventually re-runs these.
@@ -461,7 +461,7 @@ def clear_failures() -> None:
 # Per-file result callback — set by the job runner to capture every outcome.
 #
 # Callbacks are keyed by ``job_id`` so concurrent jobs don't clobber each
-# other. Production incident (job ``deea99db``): this was previously a
+# other. Production incident: this was previously a
 # single module-level global. A concurrent 5-second job installed its
 # callback mid-run, then cleared it on exit, silencing the long-running
 # job's callback for the remaining ~127k items. The Files-panel JSONL
@@ -524,7 +524,7 @@ def _notify_file_result(
 
     ``servers`` carries per-publisher attribution for this file (one entry
     per (server, adapter) the file fanned out to). The Jobs UI uses it to
-    show per-server pills on each file row (D9). Each entry is the flat
+    show per-server pills on each file row. Each entry is the flat
     dict shape Worker._capture_publishers builds — keys: server_id,
     server_name, server_type, status, message, adapter_name, frame_source.
     """
@@ -2046,8 +2046,8 @@ def _has_duplicate_thumbnails(output_folder: str, threshold: float = KEYFRAME_DU
 # values and FFmpeg reports success, so every thumbnail is green with no red or blue: SDR comes out 0,130,0 and after
 # HDR tone mapping red and blue stay under 50 while green never drops below 59. A pixel counts as green-only when red
 # and blue are both at most _GREEN_ONLY_MAX_RED_BLUE and green leads them by _GREEN_ONLY_MIN_LEAD; such frames are 99.9%
-# green-only. Of 7,900 real thumbnails (lab films, Green Lantern, Avatar, The Matrix, Wicked...) one came to 98.8% and
-# seven more passed 50%, all far apart, so the first, middle and last all have to be; a false alarm costs a CPU rerun.
+# green-only. Of 7,900 real thumbnails one came to 98.8% and seven more passed 50%, all far apart, so the first, middle
+# and last all have to be; a false alarm costs a CPU rerun.
 _GREEN_ONLY_MAX_RED_BLUE = 64
 _GREEN_ONLY_MIN_LEAD = 40
 _GREEN_ONLY_SHARE = 0.98
@@ -3165,7 +3165,7 @@ def generate_images(
             fallback_suffix = " (libplacebo retry)"
         else:
             fallback_suffix = " (retry no-skip)" if did_retry else ""
-        # K2: prefix with server name (when this Config view was derived per-server)
+        # Prefix with server name (when this Config view was derived per-server)
         # so multi-server installs see which server the preview was generated for.
         _server_prefix = f"[{config.server_display_name}] " if getattr(config, "server_display_name", None) else ""
         logger.info(
@@ -3428,6 +3428,6 @@ def generate_bif(
         with contextlib.suppress(OSError):
             os.remove(tmp_filename)
         raise
-    # K2: server context — destination path encodes the server but the log is silent on it.
+    # Server context — destination path encodes the server but the log is silent on it.
     _bif_server_prefix = f"[{config.server_display_name}] " if getattr(config, "server_display_name", None) else ""
     logger.info("{}Wrote preview file {} ({} thumbnails)", _bif_server_prefix, bif_filename, len(images))

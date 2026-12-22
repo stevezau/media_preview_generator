@@ -283,7 +283,7 @@ class TestNewJobModalNonPlex:
         assert captured, "POST /api/jobs never fired"
         body = captured[0]
         # The bug-blind anti-pattern: only asserting library_ids was
-        # exactly how D34 hid; the regression here is in WHICH server
+        # exactly how the wrong-pin bug hid; the regression here is in WHICH server
         # gets the pin, not whether the request fires.
         assert body.get("library_ids") == ["1"], body
         assert body.get("server_id") == "plex-calypso", (

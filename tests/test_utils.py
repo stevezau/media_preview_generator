@@ -883,7 +883,7 @@ class TestSetupWorkingDirectory:
 
 
 class TestAtomicJsonSaveWithBackup:
-    """J1 — backup-then-write helper for hand-editable config files.
+    """Backup-then-write helper for hand-editable config files.
 
     Backups are now timestamped: ``config.json.YYYYMMDD-HHMMSS.bak``. The
     helper prunes oldest beyond ``CONFIG_BACKUP_KEEP`` (default 10) on
@@ -974,7 +974,7 @@ class TestAtomicJsonSaveWithBackup:
         assert legacy.read_text() == '{"v": "legacy"}'
 
     def test_prune_drops_anything_older_than_max_age_days(self, tmp_path):
-        """D17 — age-based pruning deletes backups whose mtime is older than
+        """Age-based pruning deletes backups whose mtime is older than
         ``max_age_days``, independent of the count cap. With ``keep=10`` and
         ``max_age_days=7``, a 30-day-old backup must still be deleted even
         though the count cap is nowhere near exceeded."""
@@ -998,7 +998,7 @@ class TestAtomicJsonSaveWithBackup:
         assert recent_bak.exists(), "recent backup must survive"
 
     def test_prune_max_age_zero_disables_age_check(self, tmp_path):
-        """D17 — ``max_age_days=0`` keeps everything regardless of age, so
+        """``max_age_days=0`` keeps everything regardless of age, so
         existing installs (default 0) keep behaving exactly as before."""
         import time
 

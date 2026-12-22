@@ -845,7 +845,7 @@ async function updateMediaServersStatus() {
     const servers = (payload && payload.servers) || [];
     updateSystemConnections(servers);
     if (servers.length === 0) {
-        // Show the dashboard empty-state card (Phase H1) and a small inline note.
+        // Show the dashboard empty-state card and a small inline note.
         if (emptyCard) emptyCard.classList.remove('d-none');
         container.innerHTML =
             '<div class="small text-muted">' +
@@ -1648,7 +1648,7 @@ function _serverBadge(item) {
     }
     // Fallback for non-server-pinned jobs: surface the trigger source (Sonarr,
     // Radarr, manual scan, schedule etc.) so the user can tell "what server it
-    // ran on" / "where the work came from" — D2. Without this, every webhook
+    // ran on" / "where the work came from". Without this, every webhook
     // job and every "All Servers" scan was an unlabelled row.
     const cfg = (item && item.config) || {};
     const src = String(cfg.source || '').trim().toLowerCase();
@@ -1680,7 +1680,7 @@ function _serverBadge(item) {
     return '';
 }
 
-// D14 — single source of truth for status chip label + color, shared
+// Single source of truth for status chip label + color, shared
 // across every UI surface that renders an outcome:
 //   * file-outcome cell badges per row       (job_modal.js → renderFileResultsTable)
 //   * per-server aggregate badges            (this file → _renderPublishersBlock)
@@ -2117,7 +2117,7 @@ function _renderSlowPathNote(job) {
 }
 
 function _renderPublishersBlock(job, options) {
-    // D12 — per-server aggregate (one row per registered server with
+    // Per-server aggregate (one row per registered server with
     // status counts), NOT per-file. Per-file × per-server attribution
     // lives in the Files panel; rendering it here on jobs with hundreds
     // of files would stack hundreds of rows in the Active Jobs and
@@ -3874,7 +3874,7 @@ function toggleAllLibraries(checkbox, prefix = 'job') {
     _updateJobScopeBadge(prefix);
 }
 
-// Phase H6: Select-all / None affordance for the multi-select picker.
+// Select-all / None affordance for the multi-select picker.
 function setAllLibrariesChecked(checked, prefix = 'job') {
     const allCb = document.getElementById(`${prefix}LibraryAll`);
     if (allCb && allCb.checked) {
@@ -4212,7 +4212,7 @@ async function clearJobsByStatus() {
 // Helper Functions
 function _buildOutcomeTooltip(outcome) {
     if (!outcome || typeof outcome !== 'object') return '';
-    // D14 — pull labels from the unified STATUS_META so the tooltip
+    // Pull labels from the unified STATUS_META so the tooltip
     // matches the file-outcome chip and the per-server pill.
     var keys = ['generated', 'skipped_bif_exists', 'skipped_not_indexed',
                 'markers_published', 'markers_up_to_date', 'markers_waiting',
@@ -4673,7 +4673,7 @@ function _renderMarkdownBasic(md) {
 
 
 // ============================================================================
-// J6 — Settings > Backups panel
+// Settings > Backups panel
 // ============================================================================
 //
 // Lists every (live, .bak) pair this app maintains and lets the user one-click
@@ -4844,7 +4844,7 @@ async function refreshBackupsPanel() {
     }
 }
 
-// D17 — load + save retention controls. Hooks into the global Settings
+// Load + save retention controls. Hooks into the global Settings
 // save flow (the SaveSettings button in the settings sidebar already
 // POSTs every form input that has a known field name, so just keep the
 // inputs in sync with /api/settings on load).

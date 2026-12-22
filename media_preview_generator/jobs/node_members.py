@@ -1,4 +1,4 @@
-"""What the node registry says about worker group members that run on a remote node (spec §5, §10.2).
+"""What the node registry says about worker group members that run on a remote node.
 
 The worker pool reads one ``NodeHardware`` snapshot per reconcile and keeps it with its targets, so capacity, member
 snapshots and new worker slots all agree on the same view of each node until the next reconcile. Policies without a

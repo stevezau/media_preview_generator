@@ -8,7 +8,7 @@ the model's own character list (stored in the model file). A line the Latin mode
 model and the Korean one, when the helper has them (``SCRIPT_MODELS``). Only the credits detector's card reading uses it, on the
 few frames at a credits start, in the same helper process and on the same device as the detection model.
 
-Imported only by the text detection helper process, the harness and tests: never by the web app.
+Imported only by the text detection helper process and tests: never by the web app.
 """
 
 from __future__ import annotations

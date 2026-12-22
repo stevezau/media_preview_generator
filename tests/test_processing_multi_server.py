@@ -149,13 +149,13 @@ class TestPerServerExcludePaths:
 
 
 class TestSiblingMountProbe:
-    """D35: when Plex's indexed path is stale (file moved to a sibling
+    """When Plex's indexed path is stale (file moved to a sibling
     disk after a post-import script), probe the other configured local
     mounts before declaring the source missing.
 
     Plex returned /data_disk3/Sports/X.mkv but
     the file was actually at /data_disk/Sports/X.mkv. Without the probe,
-    the dispatcher hit SKIPPED_FILE_NOT_FOUND and (with D33) scheduled
+    the dispatcher hit SKIPPED_FILE_NOT_FOUND and scheduled
     a retry that would have failed identically every time."""
 
     def test_finds_file_at_sibling_mount_when_canonical_stale(self, mock_config_for_processing, tmp_path):
@@ -205,7 +205,7 @@ class TestSiblingMountProbe:
         )
 
     def test_sibling_rebind_re_resolves_publishers_for_new_disk(self, mock_config_for_processing, tmp_path):
-        """Audit P3 — when ``_probe_sibling_mounts`` rebinds the
+        """When ``_probe_sibling_mounts`` rebinds the
         canonical path to a different disk, the publisher list must be
         re-resolved. Otherwise publishers whose libraries cover the
         new disk (but not the original stale disk) silently never get
@@ -288,7 +288,7 @@ class TestSiblingMountProbe:
         )
 
     def test_single_mount_falls_through_to_skipped(self, mock_config_for_processing, tmp_path):
-        """No siblings to probe → behave exactly like before D35."""
+        """No siblings to probe → behave exactly as without the probe."""
         registry = ServerRegistry.from_settings(
             [
                 _server_config(
@@ -310,7 +310,7 @@ class TestSourceMissing:
     def test_returns_skipped_file_not_found_when_source_file_missing(self, mock_config_for_processing, tmp_path):
         """Source-missing → SKIPPED_FILE_NOT_FOUND, NOT FAILED.
 
-        Why this matters (D33 regression): the webhook retry path in
+        Why this matters: the webhook retry path in
         job_runner.py triggers on outcome=='skipped_file_not_found'. If
         we return MultiServerStatus.FAILED instead, the file maps to
         outcome 'failed' and the retry never fires — even though
@@ -407,7 +407,7 @@ def _emby_registry(
 class TestSourceGoneFromDisk:
     """A webhook naming a file that a newer file has since replaced ends without a retry.
 
-    Production, 2026-09-24: Sonarr re-imported Slow Horses S06E02 without the ``-CAKES`` group suffix a second after the
+    Production: Sonarr re-imported an episode without its ``-CAKES`` group suffix a second after the
     first import and deleted the old file; Plex's webhook for the ``-CAKES`` path arrived 40 s later and the job
     retried for 16 minutes before failing on "check your path mappings". The replacement got its own preview from its
     own webhook.
@@ -1256,7 +1256,7 @@ class TestMultiPublisherFanOut:
 
 
 class TestCrossServerBifReuse:
-    """D34 — when one publisher already has a fresh BIF for an unchanged
+    """When one publisher already has a fresh BIF for an unchanged
     source file, unpack it and feed the frames to a sibling publisher
     instead of running FFmpeg again. The user's ask: "if all servers
     selected and one has BIF files we reuse that for the others
@@ -2418,7 +2418,7 @@ class TestSourceVanishesDuringGeneration:
     """A file that's there for the up-front check and gone by the time its frames are read ends like one that was
     never there: replaced by a newer file, or not found and retried. It isn't a corrupt video.
 
-    Production, 2026-09-30 14:14: Sonarr replaced The Drop S01E04 two seconds after its job passed the check; the job
+    Production: Sonarr replaced an episode two seconds after its job passed the check; the job
     logged an ERROR with a traceback ("Common causes: corrupt video file…") and the file was marked failed.
     """
 
@@ -2715,7 +2715,7 @@ class TestAdapterFactory:
 
 
 class TestSummariseResults:
-    """D16 — friendly per-result message text used as the file's Details column."""
+    """Friendly per-result message text used as the file's Details column."""
 
     def _result(self, status, msg=""):
         from media_preview_generator.processing.multi_server import PublisherResult

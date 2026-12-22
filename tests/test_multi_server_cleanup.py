@@ -324,8 +324,8 @@ class TestInPlaceUpgradeSafety:
     because the basename matched. The retry's regenerate eventually
     restored them, hiding the data loss in the slow path.
 
-    Reproduced live 2026-05-09 with Gary (2026) — Radarr fired
-    ``deletedFiles=[/data_16tb/.../Gary HDSWEB.mkv]`` for an in-place
+    Reproduced live: Radarr fired
+    ``deletedFiles=[/disk/.../Gary HDSWEB.mkv]`` for an in-place
     upgrade; cleanup deleted the live ``.trickplay/`` + ``.bif`` until
     the retry restored them.
 
@@ -363,7 +363,7 @@ class TestInPlaceUpgradeSafety:
         """deletedFiles=[different mount path, same basename] → still preserved.
 
         Path-mapping edge case: Radarr might surface ``/data/Movies/X.mkv``
-        while the canonical path is ``/data_16tb/Movies/X.mkv``. Both
+        while the canonical path is ``/disk/Movies/X.mkv``. Both
         resolve to the same file via path mapping; the basename equality
         check protects against this even when ``os.path.exists`` for
         the foreign mount returns False.
@@ -425,8 +425,7 @@ class TestCleanupOnAllFreshFastPath:
     silently dropped the deletion signal — orphan ``.trickplay/`` /
     ``.bif`` sidecars from the old release lingered forever.
 
-    Reproduced in production smoke test 2026-05-09 with the No Ordinary
-    Heist (2026) Radarr upgrade payload. First dispatch ran the cleanup
+    Reproduced in a production smoke test with a Radarr upgrade payload. First dispatch ran the cleanup
     code path, second hit the all-fresh fast path and orphans survived
     until this fix landed.
     """

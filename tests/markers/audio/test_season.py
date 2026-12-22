@@ -1,5 +1,5 @@
 """Season step: group listing, previous season, whole-season fingerprinting, inline matching, weekly releases, the
-silence guard, degenerate-input cost, and the season's intro chapters (finding F1)."""
+silence guard, degenerate-input cost, and the season's intro chapters."""
 
 from __future__ import annotations
 
@@ -2305,7 +2305,7 @@ def _intro_decision(store, path):
 
 
 class TestSeasonIntroChapters:
-    """Finding F1: an intro chapter far longer than the rest of its season's may not decide alone, whatever order the
+    """An intro chapter far longer than the rest of its season's may not decide alone, whatever order the
     season's episodes are checked or arrive in."""
 
     # Reservation Dogs S01 (Disney+): two "Intro" chapters are story, the others 3-11 s.

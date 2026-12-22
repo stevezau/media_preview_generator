@@ -345,10 +345,10 @@ class TestStateMachine:
     @pytest.mark.parametrize(
         ("successes", "status"),
         [(0, JobStatus.FAILED), (1, JobStatus.COMPLETED), (115612, JobStatus.COMPLETED)],
-        ids=["nothing-succeeded-red", "one-success-amber", "scan-55b098af-amber"],
+        ids=["nothing-succeeded-red", "one-success-amber", "whole-scan-amber"],
     )
     def test_outcome_exhausted_is_only_failed_when_nothing_succeeded(self, jm, successes, status):
-        """Scan 55b098af had 115,612 previews in place and one file that ran out of retries, and showed red
+        """One scan had 115,612 previews in place and one file that ran out of retries, and showed red
         "Failed". An exhausted chain is a partial result (COMPLETED with the reason as its warning, the amber badge)
         when any of its files succeeded; red only when none did.
         """
@@ -410,7 +410,7 @@ class TestStateMachine:
         ``publishers`` row MUST be replaced with the firing's per-server
         outcomes — NOT left as the originating dispatch's snapshot.
 
-        Production bug: a Family Guy chain (9c50cd99) completed
+        Production bug: a chain completed
         successfully on attempt 3 (Bridge plugin registered Jellyfin's
         trickplay; verified in jellyfin logs). The chain status flipped
         to COMPLETED but the modal kept rendering "JellyTest → Generated

@@ -1,8 +1,8 @@
-"""Reference copy of evidence/detect/fp3.py's v3 intro matcher (spec §5.3), taking fingerprints instead of files.
+"""Reference season intro matcher: the slow, measured algorithm the app's vectorised one must agree with.
 
 Pure Python and slow on purpose: media_preview_generator/markers/audio/matcher.py must return exactly what this
-returns on the same fingerprints (tests/markers/audio/test_matcher.py, and the Task 6 harness gate on 118 real
-episodes). Don't tidy or speed this file up: it is the measured algorithm.
+returns on the same fingerprints (tests/markers/audio/test_matcher.py). Don't tidy or speed this file
+up: it is the measured algorithm.
 """
 
 import numpy as np
@@ -31,7 +31,7 @@ def runs(a, b, min_pts):
                 shifts[j - i] = shifts.get(j - i, 0) + 1
     gap = int(MAX_GAP_S / POINT_S)
     out = []
-    for s, c in sorted(shifts.items(), key=lambda kv: -kv[1])[:40]:  # noqa: B007 - as in fp3.py
+    for s, c in sorted(shifts.items(), key=lambda kv: -kv[1])[:40]:  # noqa: B007
         a0, b0 = (0, s) if s >= 0 else (-s, 0)
         n = min(len(a) - a0, len(b) - b0)
         if n <= 0:
@@ -71,8 +71,8 @@ def analyse_points(fps, files, max_len=120):
         for s, e, _ in hits[f]:
             sup = {p for s2, e2, p in hits[f] if abs(s2 - s) <= 4 and abs(e2 - e) <= 4}
             key = ((e - s) >= 15, len(sup), e - s)
-            if best is None or key > best_key:  # noqa: F821 - set on the first pass, as in fp3.py
-                best_key = key  # noqa: F841 - read on the next pass, as in fp3.py
+            if best is None or key > best_key:  # noqa: F821 - set on the first pass
+                best_key = key  # noqa: F841 - read on the next pass
                 grp = [(s2, e2) for s2, e2, p in hits[f] if abs(s2 - s) <= 4 and abs(e2 - e) <= 4]
                 best = (float(np.median([g[0] for g in grp])), float(np.median([g[1] for g in grp])), len(sup))
         if best and best[2] < max(1, QUORUM * others):

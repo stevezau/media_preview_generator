@@ -1,4 +1,4 @@
-"""The node's task table: statuses, cancel/pause, log capture and paging, expiry, artifacts (spec §3 Task lifetime)."""
+"""The node's task table: statuses, cancel/pause, log capture and paging, expiry, artifacts."""
 
 from __future__ import annotations
 

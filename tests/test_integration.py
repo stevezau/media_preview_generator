@@ -17,7 +17,7 @@ class TestRealProcessCanonicalPathIntegration:
 
     The point of this class — versus the dispatch-contract tests above —
     is to exercise the *real* ``process_canonical_path`` body. Stubbing
-    that function is exactly the D31 anti-pattern: a bug in its frame-
+    that function is exactly the anti-pattern to avoid: a bug in its frame-
     extraction or publisher fan-out logic could ship for days because
     every test mocked the function under test. Here we mock only:
 
@@ -100,7 +100,7 @@ class TestRealProcessCanonicalPathIntegration:
 
         # The real _publish_one inside process_canonical_path should have
         # invoked publish exactly once with the canonical path the
-        # dispatcher started from. This is the seam D31 broke — when
+        # dispatcher started from. This is the seam that once broke — when
         # production accidentally stored the URL form for an item id, the
         # bundle path doubled. The assertion below is the canary: any
         # future regression that reshapes what flows into the adapter
@@ -116,9 +116,9 @@ class TestRealProcessCanonicalPathIntegration:
 
         assert bundle_arg.source_fingerprint == get_source_fingerprint(canonical)
         assert item_id_arg == "rk-1"
-        # Item id must be the bare ratingKey, NOT the URL form (D31 guardrail).
+        # Item id must be the bare ratingKey, NOT the URL form.
         assert not str(item_id_arg).startswith("/library/metadata/"), (
-            f"D31 regression: item id leaked URL form to adapter: {item_id_arg!r}"
+            f"item id leaked URL form to adapter: {item_id_arg!r}"
         )
 
     def test_real_dispatch_handles_no_owners(self, tmp_path):

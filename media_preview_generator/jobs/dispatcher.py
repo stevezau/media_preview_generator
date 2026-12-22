@@ -46,7 +46,7 @@ WAITING_FOR_WORKER = "Waiting for a free worker"
 # Kinds with a check_share < 1 together hold at most this share of the checking threads, so with Intro & Credits and
 # loudness both scanning, a quarter is still free for preview checks.
 CAPPED_KINDS_SHARE = 0.75
-# A file whose node drops it this many times fails instead of going back in the queue (spec §6).
+# A file whose node drops it this many times fails instead of going back in the queue.
 MAX_NODE_DROPS = 2
 # A start the node never took doesn't count as a drop, but a node that answers its health check while refusing every
 # task must not keep a file in the queue forever. Such a start counts toward this only once no worker off the nodes
@@ -1260,7 +1260,7 @@ class JobDispatcher:
             logger.debug("Dispatcher: couldn't log the requeue of {}: {}", item.canonical_path, exc)
 
     def _requeue_or_fail(self, worker: Worker, tracker: JobTracker, item, requeue: NodeRequeue) -> None:
-        """Put a file a remote worker gave back at the front of its job's queue, or fail it (spec §6).
+        """Put a file a remote worker gave back at the front of its job's queue, or fail it.
 
         A node that dropped the file sends it back once; a second drop fails it, except a drop on the node the file
         was handed back to only because no worker elsewhere was free, while one runs its kind: that one isn't counted

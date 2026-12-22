@@ -702,7 +702,7 @@ def test_default_mappings_never_exceed_what_a_save_accepts(tmp_path):
 
 
 def test_default_mappings_leave_out_folders_this_app_cant_open(tmp_path):
-    """The lab's Synth libraries weren't mounted in the app: Add node suggested a row for each, and each then failed
+    """Some libraries weren't mounted in the app: Add node suggested a row for each, and each then failed
     Test access on this app's side."""
     servers = [
         _server(

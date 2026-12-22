@@ -1,4 +1,4 @@
-"""The Nodes page REST API (spec §10.4), through the Flask test client."""
+"""The Nodes page REST API, through the Flask test client."""
 
 from __future__ import annotations
 
@@ -1097,7 +1097,7 @@ class TestHealthAndLog:
 
     def test_log_lines(self, client, nodes, app_in_sydney):
         """The node's lines come back in this app's time zone, as the app's own log reads, whatever the node's is:
-        the lab's UTC node showed 22:45 beside the app's 09:45."""
+        a UTC node showed 22:45 beside the app's 09:45."""
         node_id = _add(client).get_json()["id"]
         nodes("http://nuc:9494").log_answer = {
             "lines": [

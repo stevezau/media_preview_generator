@@ -158,7 +158,7 @@ It refuses exactly what the app's own writer refuses, because it runs that write
 |---|---|
 | Can't reach it | The node isn't running, or the address or port is wrong. Markers wait; nothing is lost. |
 | Key refused | The keys don't match. Paste the node's key (its `NODE_KEY` or `AGENT_TOKEN`, or the one it printed in `docker logs`) into the app's node. |
-| Update needed | The app and the node are different versions. The message says which side to update. |
+| Update needed | The app or the node is too old for the other. The message says which side to update. |
 | "is next to a different Plex server" | The address points at the node of another Plex. Both sides compare Plex's machine identifier, so markers never go into the wrong database. |
 | "Plex's database is on a network share" | The node's mount is a network share. It has to be a local disk on the Plex machine. |
 | "Plex doesn't have its database open through this folder right now" | Plex is stopped, or the node has a different path to the file than Plex does. |

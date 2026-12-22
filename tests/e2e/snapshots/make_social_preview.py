@@ -4,7 +4,7 @@
     python tests/e2e/snapshots/make_social_preview.py
 
 The layout is tests/e2e/snapshots/assets/social_preview.html (edit that, not this). The player strip
-is the owner-approved 3-up from the lab, injected at render time. Rendered at exactly 1280x640 CSS px
+is the committed 3-up of the players, injected at render time. Rendered at exactly 1280x640 CSS px
 with device scale 1: that is the pixel size unfurlers want, and they crop anything taller than 2:1.
 Saved as a baseline JPEG: some unfurlers read only the first bytes to size an image, and WebP support
 among them is still patchy.

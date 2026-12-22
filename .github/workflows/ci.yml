@@ -89,7 +89,7 @@ jobs:
 
   typecheck:
     # The package is mypy-clean: a new error turns this check red. This job also runs the tests of what the app
-    # image doesn't ship (CI workflows, .claude hooks, the docs site, dev scripts, tools/markers_eval and the test
+    # image doesn't ship (CI workflows, .claude hooks, the docs site, dev scripts and the test
     # suite's own setup). The unit shards skip them (`-m` in pyproject.toml), so they run here on every pull
     # request, and `test` waits for this job. It is not on the critical path (e2e waits only for `lint`), and a
     # separate job would be one more queue wait per push.

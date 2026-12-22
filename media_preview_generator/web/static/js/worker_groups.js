@@ -157,7 +157,7 @@
         return hardwareFor(member)?.name || member.device || 'Unavailable GPU';
     }
 
-    // "storage · Quadro P5000" for a node's device; just the device for this app's own.
+    // "nuc · Intel UHD 770" for a node's device; just the device for this app's own.
     const deviceTitle = member => (member.node ? `${nodeName(member)} · ${deviceName(member)}` : deviceName(member));
     // Once any member runs on a node, this app's own members say "Main" so the two can be told apart; with none,
     // a single-machine setup gets no chip at all.

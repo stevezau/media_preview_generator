@@ -1,4 +1,4 @@
-"""Test access: can a node see the app's media through its folder mappings (spec §10.4)?
+"""Test access: can a node see the app's media through its folder mappings?
 
 The app samples a few real video files from every enabled library, as the app sees them, and asks the node to find
 each one through the mappings (same size and ``mtime_ns``, so a different file at the same path doesn't pass). When

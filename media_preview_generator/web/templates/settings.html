@@ -1656,7 +1656,7 @@ async function regenerateToken() {
     }
 }
 
-// Settings → Web Authentication → "Set custom token" form (Phase H2).
+// Settings → Web Authentication → "Set custom token" form.
 // Posts to /api/token/set, surfaces server-side errors inline (env var locked,
 // length, mismatch). On success the server already cleared the session, so
 // just send the user to /login to enter the new token.

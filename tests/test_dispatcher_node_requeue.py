@@ -1,4 +1,4 @@
-"""Files a remote worker gives back: queued again for another try, or failed once (spec §6)."""
+"""Files a remote worker gives back: queued again for another try, or failed once."""
 
 from __future__ import annotations
 

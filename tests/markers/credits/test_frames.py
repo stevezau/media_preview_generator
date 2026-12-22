@@ -2199,7 +2199,7 @@ class TestKeyframeThinning:
     def test_only_vp9_drops_its_non_key_packets_and_the_stride_is_decided_apart(self, probed, codec, drop_non_key,
                                                                                intra_only, keep_every):  # fmt: skip
         # VP9's decoder never reads -skip_frame (every hwaccel decodes inside it); every other decoder honours it, so
-        # its command stays the spec's (measured per codec in phase3-harness.md). The codec comes from the one ffprobe
+        # its command stays the plain one (measured per codec). The codec comes from the one ffprobe
         # that reads the packets: no second process per file.
         probed.codec = codec
         probed.packets = _packets(24) if intra_only else self.NORMAL_GOP

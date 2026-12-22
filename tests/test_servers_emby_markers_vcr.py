@@ -1,7 +1,7 @@
-"""Cassette-backed contract tests for the Emby Bridge markers routes and Emby's chapter read (recorded on mlab-emby).
+"""Cassette-backed contract tests for the Emby Bridge markers routes and Emby's chapter read (see tests/cassettes/README.md).
 
-Re-record against the storage lab's Emby 4.10 with the Media Preview Bridge for Emby plugin installed (see
-tests/cassettes/README.md, "Markers (lab)"). The plugin catalog read (``bridge_catalog_listed``) isn't recorded: Emby's
+Re-record against an Emby 4.10 with the Media Preview Bridge for Emby plugin installed (see
+tests/cassettes/README.md, "Cassettes recorded on servers of your own"). The plugin catalog read (``bridge_catalog_listed``) isn't recorded: Emby's
 ``/Packages`` answer is the whole public catalog (1.4 MB); tests/test_servers_emby_bridge.py covers its shape.
 """
 
@@ -66,7 +66,7 @@ class TestEmbyBridgeMarkersContract:
         item_id = emby_lab._uncached_resolve_remote_path_to_item_id(SYNTH_E02)
         assert item_id
         before = emby_lab.get_emby_marker_state(item_id)
-        assert before is not None and before["intro_start_ticks"] is None  # the lab Emby holds none of ours
+        assert before is not None and before["intro_start_ticks"] is None  # this Emby holds none of ours
         size = SYNTH_E02_SIZE
         resp = emby_lab.put_emby_markers(
             item_id,
@@ -127,7 +127,7 @@ class TestEmbyBridgeMarkersContract:
 
 
 class TestEmbyPremiereRegistrationContract:
-    """The Intro & Credits tab's Emby Premiere note reads ``GET /Registrations/dvr``: the lab Emby has no Premiere key."""
+    """The Intro & Credits tab's Emby Premiere note reads ``GET /Registrations/dvr``: this Emby has no Premiere key."""
 
     def test_a_server_without_a_premiere_key_is_not_registered(self):
         emby_module.clear_catalog_cache()  # the answer is kept per server URL for an hour
@@ -173,7 +173,7 @@ class TestEmbyVersionsContract:
 
 
 def _emby_without_bridge() -> EmbyServer:
-    """The lab's Emby 4.9 with the Bridge plugin's DLL moved aside (see tests/cassettes/README.md)."""
+    """An Emby 4.9 with the Bridge plugin's DLL moved aside (see tests/cassettes/README.md)."""
     return EmbyServer(
         ServerConfig(
             id="emby-vcr-no-bridge",
@@ -209,7 +209,7 @@ class TestEmbyWithoutTheBridgeContract:
         assert emby.get_emby_marker_state(item_id, missing_route_is_empty=True) == emby_module.NOTHING_STORED
 
     def test_its_markers_are_still_evidence(self):
-        # The rows the plugin wrote before it was removed stay in Emby, and now count as Emby's own (spec §13 item 17):
+        # The rows the plugin wrote before it was removed stay in Emby, and now count as Emby's own:
         # what matters here is that they don't vanish from the evidence because the store answers 404.
         emby = _emby_without_bridge()
         item_id = emby._uncached_resolve_remote_path_to_item_id(SYNTH_E02)

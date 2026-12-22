@@ -2,7 +2,7 @@
 
 Pins the URL contract for Emby's exact-Path filter and Pass-0/1/2
 fallbacks. Specifically catches:
-- Audit L2 — ``IncludeItemTypes=Movie,Episode`` filter (a non-video
+- ``IncludeItemTypes=Movie,Episode`` filter (a non-video
   item indexed at the same Path could otherwise return wrong id).
 - The Path= filter URL shape and 200 OK + empty Items response on
   miss.
@@ -76,7 +76,7 @@ class TestEmbyResolveOnePathContract:
     The MISS cassette captures Emby's ``GET /Items?Path=<exact>...``
     response when no item matches. Pins:
     - URL contains ``Path=<exact>`` AND
-      ``IncludeItemTypes=Movie,Episode`` (audit L2).
+      ``IncludeItemTypes=Movie,Episode``.
     - ``X-Emby-Token`` header (scrubbed).
     - 200 OK with empty ``Items`` list.
 

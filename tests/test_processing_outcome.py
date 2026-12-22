@@ -97,7 +97,7 @@ class TestWorkerOutcomeCounts:
 
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_not_indexed_result_counts_under_dedicated_bucket(self, mock_process):
-        """D13 — MS.SKIPPED_NOT_INDEXED → PR.SKIPPED_NOT_INDEXED, distinct from
+        """MS.SKIPPED_NOT_INDEXED → PR.SKIPPED_NOT_INDEXED, distinct from
         SKIPPED_BIF_EXISTS so the per-file outcome chip ('Not Indexed Yet')
         matches the per-server pill instead of mis-rendering as
         'Already Existed'."""
@@ -285,7 +285,7 @@ class TestMisconfigurationDetection:
 
     @pytest.mark.parametrize("success_key", ["generated", "skipped_bif_exists", "published", "skipped_output_exists"])
     def test_no_warning_when_a_few_not_found_beside_successes(self, success_key):
-        """Nightly scan c091d637: 115,831 previews already existed and 6 files weren't found. Working path mappings
+        """One nightly scan: 115,831 previews already existed and 6 files weren't found. Working path mappings
         found the 115,831, so the "All 6 item(s) … your path mappings are wrong" warning must not fire, whichever
         success column the other files landed in.
         """

@@ -16,7 +16,7 @@ from media_preview_generator.markers.publishers.plex_db import LocalPlexDb, enco
 from tests.conftest import CTIME_ONLY_CHANGES, SOURCE_CHANGES, change_ctime_only, change_source
 
 FIX = Path(__file__).resolve().parents[1] / "fixtures" / "markers"
-# A stream Plex analysed itself (production 1.43.4, Puffin Rock S01E34-E36 stream 1, 2026-09-29).
+# A stream Plex analysed itself (Plex 1.43.4).
 PLEX_ANALYSED = (
     '{"ln:gainOffset":"0.21","ln:loudness":"-23.23","ln:loudnessAnalysisVersion":"0.02","ln:lra":"7.30",'
     '"ln:peak":"-8.57","ln:threshold":"-33.93","ma:audioChannelLayout":"stereo","ma:profile":"he-aac",'

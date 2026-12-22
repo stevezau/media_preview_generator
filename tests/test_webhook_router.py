@@ -103,7 +103,7 @@ class TestSonarrWebhook:
         # Audit fix — also assert the canonical_path the route resolved
         # from the Radarr payload (folderPath + relativePath join). Without
         # this, a regression that called create_vendor_webhook_job with
-        # the wrong path would pass (D34 pattern).
+        # the wrong path would pass.
         assert proc.call_args.kwargs["canonical_path"] == "/data/movies/Bar/Bar.mkv"
         assert proc.call_args.kwargs["source"] == "radarr"
 
@@ -292,9 +292,9 @@ class TestVendorWebhookAcceptedWithoutADispatch:
 
 
 class TestPlexWebhook:
-    """D31 — assert that for a Plex-native multipart webhook, the resulting
+    """Assert that for a Plex-native multipart webhook, the resulting
     ``item_id_by_server`` value is the BARE ratingKey, NOT the URL form
-    ``/library/metadata/<id>``. This is the router-layer site of the D31
+    ``/library/metadata/<id>``. This is the router-layer site of the URL-form
     bug: if ``parse_webhook`` ever again stores the URL form here, downstream
     ``PlexBundleAdapter.compute_output_paths`` builds
     ``/library/metadata//library/metadata/<id>/tree`` → 404 → silent
@@ -357,14 +357,14 @@ class TestPlexWebhook:
         proc.assert_called_once()
         item_id_by_server = proc.call_args.kwargs["item_id_by_server"]
         assert item_id_by_server == {"plex-1": "557676"}, (
-            f"D31 regression — expected bare ratingKey, got {item_id_by_server!r}. "
+            f"expected bare ratingKey, got {item_id_by_server!r}. "
             "URL form like '/library/metadata/557676' would double-prefix downstream."
         )
         bare_id = item_id_by_server["plex-1"]
         assert "/" not in bare_id, (
             f"item_id contains '/' ({bare_id!r}) — would yield '/library/metadata//library/metadata/...' on /tree query"
         )
-        assert not bare_id.startswith("/library/metadata/"), "item_id is in URL form — D31 root-cause shape"
+        assert not bare_id.startswith("/library/metadata/"), "item_id is in URL form"
 
     def test_multi_version_webhook_fans_out_one_job_per_version(self, client, auth_headers, monkeypatch):
         """A native webhook for a MULTI-version item must dispatch one Job per

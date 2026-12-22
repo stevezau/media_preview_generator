@@ -184,7 +184,7 @@ def _member_label(policy: dict, nodes: NodeHardware) -> str:
     label = "CPU" if policy["resource"] == "cpu" else f"GPU {policy['device']}"
     if not policy.get("node"):
         return label
-    # A node's GPU goes by the name its member row shows ("storage · Quadro P5000"), not its device id.
+    # A node's GPU goes by the name its member row shows ("nuc · Intel UHD 770"), not its device id.
     view = nodes.views.get(policy["node"])
     gpus = getattr(view, "gpus", ()) if policy["resource"] != "cpu" else ()
     named = next((g.get("name") for g in gpus if isinstance(g, dict) and g.get("device") == policy["device"]), None)

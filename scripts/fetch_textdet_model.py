@@ -3,7 +3,7 @@
 
 Downloads the pinned rapidocr_onnxruntime 1.4.4 wheel from PyPI, checks its sha256, takes the PP-OCRv4 detection model
 out of it, checks that too, and writes it to --out. Then downloads PP-OCRv5's Latin recognition model from RapidOCR's
-model repository at a pinned tag and checks its sha256 (spec §5.4, "A prose card"), and the same repository's Chinese
+model repository at a pinned tag and checks its sha256, and the same repository's Chinese
 and Japanese model and Korean model (credits in those scripts). Any mismatch fails the build.
 
     python3 scripts/fetch_textdet_model.py --out /models

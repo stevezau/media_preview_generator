@@ -72,9 +72,7 @@ def is_test_file(relative: Path) -> bool:
 # The default selection leaves tooling tests out, but the `-m` in pytest_command puts them back.
 TOOLING_TESTS = {
     ".claude/hooks/review_paths.py": ["tests/test_review_paths.py"],
-    "scripts/benchmark_previews.py": ["tests/test_benchmark_summary.py"],
     "scripts/generate_llms_full.py": ["tests/test_llms_full.py"],
-    "scripts/voice_parity_audit.py": ["tests/voice/test_parity_audit.py"],
     "tests/conftest.py": ["tests/test_collection_order.py", "tests/test_suite_config_isolation.py"],
     "tests/docs_toolchain.py": ["tests/test_docs_site.py"],
     "tests/helpers/vcr_scrub.py": ["tests/test_vcr_scrub.py"],
@@ -82,14 +80,12 @@ TOOLING_TESTS = {
 
 
 def tooling_tests_for(relative: Path, repo: Path) -> list[Path]:
-    """The existing tests of a tooling source: a hook, a dev script, tools/markers_eval, or the test setup."""
+    """The existing tests of a tooling source: a hook, a dev script, or the test setup."""
     names = list(TOOLING_TESTS.get(relative.as_posix(), []))
     if relative.parts[:2] == (".claude", "hooks"):
         names.append("tests/test_claude_hooks.py")
     elif relative.parts[:1] == ("scripts",):
         names.append(f"tests/test_{relative.stem}.py")
-    elif relative.parts[:2] == ("tools", "markers_eval"):
-        names.append("tests/markers_eval")
     return [repo / name for name in names if (repo / name).exists()]
 
 

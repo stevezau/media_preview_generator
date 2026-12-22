@@ -1,5 +1,5 @@
 # The landing page's tour: what happens to one new file, in order, each step beside the screen where
-# it happens. Captured by tests/e2e/snapshots/regen_readme.py against a fixture (fake servers, the lab
+# it happens. Captured by tests/e2e/snapshots/regen_readme.py against a fixture (fake servers, open
 # films as titles). width/height are the CSS size the page reserves: half the 2x capture's pixels.
 # `path` is the app path shown in the frame's address bar.
 - title: A new file arrives

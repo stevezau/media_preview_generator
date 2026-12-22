@@ -73,7 +73,7 @@ class _PlexSession(requests.Session):
 def _log_prefix(config: Config) -> str:
     """Return the per-server log prefix for a Config view, or empty string.
 
-    K2: when ``Config.server_display_name`` is set (i.e. the Config was
+    When ``Config.server_display_name`` is set (i.e. the Config was
     derived from a specific media_servers entry), every Plex log line prepends
     ``[<name>] `` so multi-server installs get clear attribution. When unset
     (setup wizard / legacy global view), returns ``""`` and the wording stays
@@ -89,7 +89,7 @@ def _plex_item_id(m) -> str:
     Why: PlexAPI's ``m.key`` is the URL ``/library/metadata/<id>`` — passing it
     downstream as ``item_id`` doubles the prefix when ``PlexBundleAdapter`` builds
     ``/library/metadata/{item_id}/tree``, which silently 404s and reports
-    ``skipped_not_indexed`` for every item. See D31.
+    ``skipped_not_indexed`` for every item.
     """
     raw = getattr(m, "ratingKey", None)
     if isinstance(raw, str | int) and str(raw).strip():
@@ -396,7 +396,7 @@ def trigger_plex_partial_scan(
     if not unresolved_paths:
         return []
 
-    # K2: per-server prefix for log lines below; empty when called without
+    # Per-server prefix for log lines below; empty when called without
     # a name (e.g. setup wizard).
     log_prefix = f"[{server_display_name}] " if server_display_name else ""
 
@@ -425,7 +425,7 @@ def trigger_plex_partial_scan(
 
     # Build lookup: normalised location prefix -> (section_key, raw_location, section_title)
     # sorted longest-first so more-specific mounts match before broader ones.
-    # K5: also capture the section title so we can render "section 2 (TV Shows)"
+    # Also capture the section title so we can render "section 2 (TV Shows)"
     # in scan-trigger logs — integer alone is opaque to humans.
     section_locations: list[tuple[str, str, str]] = []
     section_titles: dict[str, str] = {}
@@ -551,7 +551,7 @@ def _expand_directory_to_media_files(
 
     Path mappings are applied before the directory check so that a webhook-style
     path (e.g. ``/data/TV Shows/...``) can resolve to a local directory even
-    when the local mount point differs (e.g. ``/data_16tb/TV Shows/...``).
+    when the local mount point differs (e.g. ``/disk/TV Shows/...``).
 
     Args:
         paths: Absolute paths that may be files or directories.

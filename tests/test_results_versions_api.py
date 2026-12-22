@@ -1,4 +1,4 @@
-"""Report, Redo and Keep for older results (results versions, Task 7)."""
+"""Report, Redo and Keep for older results."""
 
 import pytest
 

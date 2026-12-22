@@ -1032,7 +1032,7 @@ def trickplay_info():
 
     Synthesises ``thumbnail_count`` + ``thumb_width/height`` + per-sheet
     info from the on-disk listing — Jellyfin's 10.10+ saved-with-media
-    layout doesn't write a manifest, so neither do we (D38).
+    layout doesn't write a manifest, so neither do we.
 
     Tile geometry is parsed from the directory name (Jellyfin's own
     convention: ``"<width> - <tileW>x<tileH>"``); the resolution width

@@ -210,7 +210,7 @@ def test_an_epilogue_naming_a_few_people_stays_prose() -> None:
 
 
 def test_a_crowded_crew_card_of_names_between_bullets_is_a_credit() -> None:
-    # F9: visual effects crews set six names to a line between dots and bullets, with no role on the card.
+    # Visual effects crews set six names to a line between dots and bullets, with no role on the card.
     lines = ["MONALI CHOWDHURI • RAVI SHARMA · VISHRAM MONDKAR • ABHIJEET MISQUITTA · VIKRAMSHIL NARWADE",
              "AMRESH AMAR · SANTOSH MISHRA • VIJAYATA LOHALEKAR • CHETAN JAIN • HEMANT SAWANT"]  # fmt: skip
     assert cards.card_kind(lines) is cards.CardKind.CREDIT

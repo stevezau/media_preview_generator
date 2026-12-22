@@ -102,7 +102,7 @@ def _node(node_id: str, name: str, state: str = "ready", **overrides) -> dict:
 
 
 def _next_tag(tag: str) -> str:
-    """The tag the app gives a node after a save changed it (``n-storage-1`` -> ``n-storage-2``)."""
+    """The tag the app gives a node after a save changed it (``n-tower-1`` -> ``n-tower-2``)."""
     stem, _, n = tag.rpartition("-")
     return f"{stem}-{int(n) + 1}"
 
@@ -111,8 +111,8 @@ def _four_nodes() -> list[dict]:
     """The mockup's four: a GPU worker, a Windows Plex database node, an access problem and an offline worker."""
     return [
         _node(
-            "n-storage",
-            "storage",
+            "n-tower",
+            "tower",
             gpus=[{"type": "NVIDIA", "device": "cuda:0", "name": "Quadro P5000", "status": "ok"}],
             cpu={"cores": 24, "load1": 3.1, "ram_total": 64e9, "ram_available": 40e9},
             busy=2,
@@ -248,7 +248,7 @@ def _log(time_of_day: str, message: str, level: str = "INFO") -> dict:
 def _probe_info(roles: list[str] | None = None, version: str = APP_VERSION, version_match: bool = True) -> dict:
     """The probe's ``info`` as ``POST /api/nodes/probe`` answers it for a worker node."""
     return {
-        "node": {"id": "uid-1", "name": "storage", "version": version, "roles": roles or ["worker"]},
+        "node": {"id": "uid-1", "name": "tower", "version": version, "roles": roles or ["worker"]},
         "legacy": False,
         "version_match": version_match,
         "already_added": None,
@@ -463,14 +463,14 @@ class TestNodeList:
     def test_rows_show_roles_hardware_busy_and_who_uses_them(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, _four_nodes())
 
-        storage = authed_page.locator("#node-n-storage")
-        expect(storage.locator(".nd-url")).to_have_text("http://storage.lan:9494")
-        expect(storage.locator(".nd-chips")).to_contain_text("Worker")
-        expect(storage.locator(".nd-chips")).to_contain_text("Quadro P5000")
-        expect(storage.locator(".nd-chips")).to_contain_text("24 CPU")
-        expect(storage.locator(".nd-chips")).to_contain_text("2 files running")
-        expect(storage.locator(".nd-chips")).to_contain_text('used by worker group "GPU box"')
-        expect(storage.locator(".nd-status")).to_contain_text(f"v{APP_VERSION} · seen")
+        tower = authed_page.locator("#node-n-tower")
+        expect(tower.locator(".nd-url")).to_have_text("http://tower.lan:9494")
+        expect(tower.locator(".nd-chips")).to_contain_text("Worker")
+        expect(tower.locator(".nd-chips")).to_contain_text("Quadro P5000")
+        expect(tower.locator(".nd-chips")).to_contain_text("24 CPU")
+        expect(tower.locator(".nd-chips")).to_contain_text("2 files running")
+        expect(tower.locator(".nd-chips")).to_contain_text('used by worker group "GPU box"')
+        expect(tower.locator(".nd-status")).to_contain_text(f"v{APP_VERSION} · seen")
 
         pc = authed_page.locator("#node-n-pc")
         expect(pc.locator(".nd-chips")).to_contain_text("Plex database")
@@ -576,9 +576,9 @@ class TestNodeList:
 
     def test_a_hash_with_a_tab_opens_that_tab(self, authed_page: Page, app_url: str) -> None:
         # The bell's "Fix key" links here.
-        _open_nodes(authed_page, app_url, _four_nodes(), path="/nodes#node-n-storage/settings")
+        _open_nodes(authed_page, app_url, _four_nodes(), path="/nodes#node-n-tower/settings")
         expect(authed_page.locator("#node-tab-settings")).to_be_visible()
-        expect(authed_page.locator("#nodeModalName")).to_have_text("storage")
+        expect(authed_page.locator("#nodeModalName")).to_have_text("tower")
 
     def test_the_bells_test_access_link_opens_media_and_runs_the_test(self, authed_page: Page, app_url: str) -> None:
         api = NodesApi(authed_page, _four_nodes())
@@ -608,7 +608,7 @@ class TestNodeList:
         authed_page.set_viewport_size(PHONE)
         _open_nodes(authed_page, app_url, _four_nodes())
         assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         assert authed_page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         _node_tab(authed_page, "media")
         expect(authed_page.locator("#nodeMediaEditor .nd-app")).to_be_visible()
@@ -616,7 +616,7 @@ class TestNodeList:
     def test_on_a_phone_every_tab_shows_and_each_path_field_is_labelled(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(PHONE)
         _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         width = authed_page.viewport_size["width"]
         for tab in ("overview", "media", "health", "log", "settings"):
             box = authed_page.locator(f'#nodeModal .sm-rail [data-tab="{tab}"]').bounding_box()
@@ -712,8 +712,8 @@ class TestThisAppRow:
         _open_nodes(authed_page, app_url, _four_nodes())
         expect(authed_page.locator("#nodeList .nd-row")).to_have_count(4)
         expect(authed_page.locator("#nodesCheckNow")).to_be_visible()
-        modal = _open_node(authed_page, "n-storage")
-        expect(modal.locator("#nodeModalName")).to_have_text("storage")
+        modal = _open_node(authed_page, "n-tower")
+        expect(modal.locator("#nodeModalName")).to_have_text("tower")
 
     def test_on_a_phone_it_fits_and_its_link_is_full_width(self, authed_page: Page, app_url: str) -> None:
         authed_page.set_viewport_size(PHONE)
@@ -960,14 +960,14 @@ class TestAddNode:
         authed_page.locator("#addNodeConnect").click()
         expect(authed_page.locator("#addNodeProbe")).to_contain_text("✓ Database found")
         # The node's own name fills an empty Name field.
-        expect(authed_page.locator("#addNodeName")).to_have_value("storage")
+        expect(authed_page.locator("#addNodeName")).to_have_value("tower")
         expect(authed_page.locator("#addNodeStepLabel")).to_have_text("")
         expect(authed_page.locator("#addNodeNext")).to_have_text("Add node")
 
         authed_page.locator("#addNodeNext").click()
 
         expect(modal).to_be_hidden(timeout=5000)
-        assert api.bodies("POST", "/nodes")[0]["name"] == "storage"
+        assert api.bodies("POST", "/nodes")[0]["name"] == "tower"
         assert not [c for c in api.calls if c[1].endswith("/test-access")]
 
     def test_a_container_id_for_a_name_gives_way_to_the_address(self, authed_page: Page, app_url: str) -> None:
@@ -1092,22 +1092,22 @@ class TestAddNode:
     def test_already_added_node_is_named(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
         _open_add(authed_page)
-        api.create_answer = (409, {"error": "already added", "node_id": "n-storage", "name": "storage"})
+        api.create_answer = (409, {"error": "already added", "node_id": "n-tower", "name": "tower"})
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
         authed_page.locator("#addNodeKey").fill("k")
         authed_page.locator("#addNodeConnect").click()
         authed_page.locator("#addNodeNext").click()
-        expect(authed_page.locator("#addNodeError")).to_contain_text('This node is already added as "storage"')
+        expect(authed_page.locator("#addNodeError")).to_contain_text('This node is already added as "tower"')
         expect(authed_page.locator("#addNodeStep1")).to_be_visible()
 
     def test_probe_of_a_node_already_added_says_so_before_saving(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, [])
         _open_add(authed_page)
-        api.probe_answer = {"ok": True, "info": {**_probe_info(), "already_added": {"id": "n-1", "name": "storage"}}}
+        api.probe_answer = {"ok": True, "info": {**_probe_info(), "already_added": {"id": "n-1", "name": "tower"}}}
         authed_page.locator("#addNodeUrl").fill("http://nas:9494")
         authed_page.locator("#addNodeKey").fill("k")
         authed_page.locator("#addNodeConnect").click()
-        expect(authed_page.locator("#addNodeError")).to_contain_text('This node is already added as "storage"')
+        expect(authed_page.locator("#addNodeError")).to_contain_text('This node is already added as "tower"')
         expect(authed_page.locator("#addNodeNext")).to_be_hidden()
         assert not api.bodies("POST", "/nodes")
 
@@ -1116,7 +1116,7 @@ class TestAddNode:
 class TestNodeDialog:
     def test_overview_shows_hardware_and_rescans_gpus(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         overview = authed_page.locator("#nodeOverview")
         expect(overview).to_contain_text("✓ Ready")
         expect(overview).to_contain_text("same as this app")
@@ -1130,7 +1130,7 @@ class TestNodeDialog:
 
         expect(authed_page.locator("#nodeRescanResult")).to_have_text("Found 1 working GPU")
         expect(authed_page.locator("#nodeGpuList")).to_contain_text("RTX 4070")
-        assert api.bodies("POST", "/nodes/n-storage/rescan-gpus") == [None]
+        assert api.bodies("POST", "/nodes/n-tower/rescan-gpus") == [None]
 
     @pytest.mark.parametrize("state", ["offline", "duplicate"])
     def test_a_node_not_answering_as_itself_shows_its_gpus_without_saying_they_work(
@@ -1175,11 +1175,11 @@ class TestNodeDialog:
 
     def test_rescan_of_a_node_that_does_not_answer_says_so_in_red(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        api.rescan_answer = (502, {"error": "Couldn't ask storage: http://storage.lan:9494 didn't answer"})
-        _open_node(authed_page, "n-storage")
+        api.rescan_answer = (502, {"error": "Couldn't ask tower: http://tower.lan:9494 didn't answer"})
+        _open_node(authed_page, "n-tower")
         authed_page.locator("#nodeRescanGpus").click()
         result = authed_page.locator("#nodeRescanResult")
-        expect(result).to_have_text("Couldn't ask storage: http://storage.lan:9494 didn't answer")
+        expect(result).to_have_text("Couldn't ask tower: http://tower.lan:9494 didn't answer")
         expect(result).to_have_class("sm-tres bad")
 
     def test_rescan_does_not_count_a_gpu_that_failed_its_test(self, authed_page: Page, app_url: str) -> None:
@@ -1187,7 +1187,7 @@ class TestNodeDialog:
         api = _open_nodes(authed_page, app_url, nodes)
         failed = {"type": "NVIDIA", "device": "cuda:0", "name": "Quadro P5000", "status": "failed"}
         api.rescan_answer = (200, {**nodes[0], "gpus": [failed]})
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         authed_page.locator("#nodeRescanGpus").click()
         result = authed_page.locator("#nodeRescanResult")
         expect(result).to_have_text("No working GPU found · 1 not working")
@@ -1201,17 +1201,17 @@ class TestNodeDialog:
 
     def test_media_tab_saves_mappings(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         expect(pane.locator(".nd-node").first).to_have_value("/mnt/nas/Movies")
         pane.locator(".nd-node").first.fill("/mnt/media/Movies")
         expect(authed_page.locator("#nodeMediaResult")).to_have_text("Not saved yet")
         authed_page.locator("#nodeSaveMappings").click()
         expect(authed_page.locator("#nodeMediaResult")).to_have_text("Saved")
-        assert api.bodies("PUT", "/nodes/n-storage") == [
+        assert api.bodies("PUT", "/nodes/n-tower") == [
             {
                 "path_mappings": [{"app_prefix": "/data/Movies", "node_prefix": "/mnt/media/Movies"}],
-                "edit_tag": "n-storage-1",
+                "edit_tag": "n-tower-1",
             }
         ]
 
@@ -1237,7 +1237,7 @@ class TestNodeDialog:
     ) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         api.test_answers = [{"libraries": [], "media_setup": {"servers": 2, "libraries": 0}}]
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         pane.locator(".nd-test").click()
 
@@ -1252,40 +1252,40 @@ class TestNodeDialog:
     ) -> None:
         """Focus went to the page itself, and a poll replaced the button while the dialog was open."""
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         api.nodes[0] = {**api.nodes[0], "busy": 1}
         authed_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
-        expect(authed_page.locator("#node-n-storage .nd-chips")).to_contain_text("1 file running")
+        expect(authed_page.locator("#node-n-tower .nd-chips")).to_contain_text("1 file running")
 
         authed_page.keyboard.press("Escape")
 
         expect(authed_page.locator("#nodeModal")).to_be_hidden(timeout=5000)
-        expect(authed_page.locator("#node-n-storage .nd-open")).to_be_focused()
+        expect(authed_page.locator("#node-n-tower .nd-open")).to_be_focused()
 
     def test_a_poll_keeps_rows_that_didnt_change_and_the_focus_of_one_that_did(
         self, authed_page: Page, app_url: str
     ) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         authed_page.evaluate("document.querySelector('#node-n-old')._kept = true")
-        authed_page.locator("#node-n-storage .nd-open").focus()
+        authed_page.locator("#node-n-tower .nd-open").focus()
         api.nodes[0] = {**api.nodes[0], "busy": 1}
         api.nodes[2] = {**api.nodes[2], "reason": "Movies not found at /media/movies"}
         api.nodes.append(_node("n-new", "new-box"))
 
         authed_page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
 
-        expect(authed_page.locator("#node-n-storage .nd-chips")).to_contain_text("1 file running")
+        expect(authed_page.locator("#node-n-tower .nd-chips")).to_contain_text("1 file running")
         expect(authed_page.locator("#node-n-nuc .nd-status")).to_contain_text("Movies not found at /media/movies")
         expect(authed_page.locator("#node-n-new")).to_be_visible()
-        expect(authed_page.locator("#node-n-storage .nd-open")).to_be_focused()
+        expect(authed_page.locator("#node-n-tower .nd-open")).to_be_focused()
         # Seen 10 minutes ago both times: nothing on its row changed, so it is the same element.
         assert authed_page.evaluate("document.querySelector('#node-n-old')._kept") is True
         ids = authed_page.locator("#nodeList > .nd-row").evaluate_all("rows => rows.map((r) => r.dataset.id)")
-        assert ids == ["n-storage", "n-pc", "n-nuc", "n-old", "n-new"]
+        assert ids == ["n-tower", "n-pc", "n-nuc", "n-old", "n-new"]
 
     def test_closing_with_unsaved_mappings_asks_first(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         pane.locator(".nd-node").first.fill("/mnt/media/Movies")
         _node_tab(authed_page, "overview")
@@ -1307,7 +1307,7 @@ class TestNodeDialog:
 
     def test_focus_stays_in_the_dialog_after_a_button_finishes(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         authed_page.locator("#nodeRescanGpus").click()
         expect(authed_page.locator("#nodeRescanResult")).to_have_text("Found 1 working GPU")
         assert authed_page.evaluate("() => !!document.activeElement.closest('#nodeModal')")
@@ -1426,7 +1426,7 @@ class TestNodeDialog:
     ) -> None:
         """The removed row's button took the focus with it, to the page: Esc no longer reached the dialog."""
         _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         for _ in range(rows - 1):
             pane.locator(".nd-add-row").click()
@@ -1451,7 +1451,7 @@ class TestNodeDialog:
     ) -> None:
         """The discard bar hid under the focus, which fell to the page: a second Esc did nothing."""
         _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, tab)
         authed_page.locator(field).focus()
         authed_page.keyboard.type("x")
@@ -1537,21 +1537,21 @@ class TestNodeDialog:
 
     def test_closing_with_unsaved_settings_asks_first(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "settings")
-        authed_page.locator("#nodeSetName").fill("storage-2")
+        authed_page.locator("#nodeSetName").fill("tower-2")
         authed_page.keyboard.press("Escape")
         expect(authed_page.locator("#nodeDiscardFoot")).to_contain_text("Discard the unsaved settings?")
         expect(authed_page.locator("#nodeModal")).to_be_visible()
 
     def test_saved_mappings_close_without_asking_and_are_tested(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         pane.locator(".nd-node").first.fill("/mnt/media/Movies")
         with authed_page.expect_response(lambda r: r.url.endswith("/test-access")):
             authed_page.locator("#nodeSaveMappings").click()
-        assert api.bodies("POST", "/nodes/n-storage/test-access") == [
+        assert api.bodies("POST", "/nodes/n-tower/test-access") == [
             {"path_mappings": [{"app_prefix": "/data/Movies", "node_prefix": "/mnt/media/Movies"}]}
         ]
         authed_page.keyboard.press("Escape")
@@ -1561,15 +1561,15 @@ class TestNodeDialog:
     def test_use_this_edits_the_row_of_the_library_it_was_suggested_for(self, authed_page: Page, app_url: str) -> None:
         # Both libraries pointed at the node's media root: the natural mistake, and the one a real node can list.
         node = _node(
-            "n-storage",
-            "storage",
+            "n-tower",
+            "tower",
             path_mappings=[
                 {"app_prefix": "/data/TV", "node_prefix": "/mnt/media"},
                 {"app_prefix": "/data/Movies", "node_prefix": "/mnt/media"},
             ],
         )
         api = _open_nodes(authed_page, app_url, [node])
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         listing = {"/mnt/media": ["Movies", "TV"]}
         api.test_answers = [
@@ -1594,9 +1594,9 @@ class TestNodeDialog:
         expect(pane.locator(".nd-node").nth(0)).to_have_value("/mnt/media")
 
     def test_a_row_for_the_whole_disk_gets_its_library_chips(self, authed_page: Page, app_url: str) -> None:
-        node = _node("n-storage", "storage", path_mappings=[{"app_prefix": "/", "node_prefix": "/mnt/app"}])
+        node = _node("n-tower", "tower", path_mappings=[{"app_prefix": "/", "node_prefix": "/mnt/app"}])
         api = _open_nodes(authed_page, app_url, [node])
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         api.test_answers = [{"libraries": [_library("Movies", "/data/Movies", True, "/mnt/app/data/Movies")]}]
 
@@ -1608,7 +1608,7 @@ class TestNodeDialog:
     def test_libraries_of_the_same_name_on_two_servers_name_their_server(self, authed_page: Page, app_url: str) -> None:
         """Every Plex has its "Films": three chips reading "Films 0/3" can't be told apart."""
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         api.test_answers = [
             {
@@ -1633,7 +1633,7 @@ class TestNodeDialog:
 
     def test_an_empty_library_is_not_a_failure(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         empty = {"server": "Home", "library": "Kids", "app_root": "/data/Movies/Kids", "checked": 0, "ok": False,
                  "files": [], "error": "No video files found near the top of /data/Movies/Kids", "empty": True}  # fmt: skip
@@ -1647,10 +1647,10 @@ class TestNodeDialog:
 
     def test_a_library_the_node_doesnt_mount_says_so(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         reason = (
-            "storage doesn't have this library's folder. Mount it on the node, or give each library its own "
+            "tower doesn't have this library's folder. Mount it on the node, or give each library its own "
             "row and leave this one out, so other workers take its files."
         )
         api.test_answers = [
@@ -1670,7 +1670,7 @@ class TestNodeDialog:
 
     def test_libraries_this_app_cant_open_share_one_neutral_note(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         skipped = [
             {"server": "Home", "library": f"Synth {i}", "app_root": f"/media/synth{i}", "checked": 0, "ok": False,
@@ -1698,11 +1698,11 @@ class TestNodeDialog:
 
     def test_a_library_with_no_mapping_row_is_a_note_not_a_failure(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         pane = _node_tab(authed_page, "media")
         unmapped = {
             "server": "Home", "library": "Anime", "app_root": "/data/Anime", "mapped": False, "checked": 0,
-            "ok": False, "files": [], "error": "Not mapped on storage. Other workers take its files.",
+            "ok": False, "files": [], "error": "Not mapped on tower. Other workers take its files.",
         }  # fmt: skip
         api.test_answers = [{"libraries": [_library("Movies", "/data/Movies", True, "/mnt/nas/Movies"), unmapped]}]
         pane.locator(".nd-test").click()
@@ -1731,7 +1731,7 @@ class TestNodeDialog:
         passing = {"id": "lib_movies", "label": "Movies visible", "ok": True, "severity": "critical"}
         api.health_answer = {"overall_ok": True, "sections": [{"id": "a", "title": "Media", "checks": [passing, note]}]}
         authed_page.goto(f"{app_url}/nodes")
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "health")
         body = authed_page.locator("#nodeHealthBody")
         expect(body.locator(".nd-note")).to_have_text("7 libraries skipped: this app can't open them. Fix on Servers")
@@ -1843,7 +1843,7 @@ class TestNodeDialog:
         row = {"id": "w", "label": "Can write the database", "ok": False, "severity": "critical", "reason": reason}
         api.health_answer = {"overall_ok": False, "sections": [{"id": "db", "title": "Plex database", "checks": [row]}]}
         authed_page.goto(f"{app_url}/nodes")
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "health")
         shown = authed_page.locator("#nodeHealthBody .rd-reason")
         expect(shown).to_have_text(reason)
@@ -1853,7 +1853,7 @@ class TestNodeDialog:
 
     def test_log_tab_shows_the_node_log(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "log")
         expect(authed_page.locator("#nodeLog")).to_have_text("14:01:02 INFO node started\n14:01:03 INFO 1 GPU found")
         api.log_answer = {"lines": [_log("14:05:00", "later")]}
@@ -1869,24 +1869,24 @@ class TestNodeDialog:
 
     def test_settings_save_keeps_the_masked_key(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "settings")
         expect(authed_page.locator("#nodeSetKey")).to_have_value("****")
-        authed_page.locator("#nodeSetName").fill("storage-2")
+        authed_page.locator("#nodeSetName").fill("tower-2")
         authed_page.locator("label[for='nodeSetEnabled']").click()
         authed_page.locator("#nodeSettingsSave").click()
         expect(authed_page.locator("#nodeSettingsResult")).to_have_text("Saved")
-        assert api.bodies("PUT", "/nodes/n-storage") == [
+        assert api.bodies("PUT", "/nodes/n-tower") == [
             {
-                "name": "storage-2",
-                "url": "http://storage.lan:9494",
+                "name": "tower-2",
+                "url": "http://tower.lan:9494",
                 "key": "****",
                 "enabled": False,
-                "edit_tag": "n-storage-1",
+                "edit_tag": "n-tower-1",
             }
         ]
-        expect(authed_page.locator("#nodeModalName")).to_have_text("storage-2")
-        expect(authed_page.locator("#node-n-storage .nd-name")).to_have_text("storage-2")
+        expect(authed_page.locator("#nodeModalName")).to_have_text("tower-2")
+        expect(authed_page.locator("#node-n-tower .nd-name")).to_have_text("tower-2")
 
     def test_a_save_over_a_change_made_in_another_tab_is_refused_and_says_so(
         self, authed_page: Page, app_url: str
@@ -1894,19 +1894,19 @@ class TestNodeDialog:
         page = authed_page
         page.clock.install()
         api = _open_nodes(page, app_url, _four_nodes())
-        _open_node(page, "n-storage")
+        _open_node(page, "n-tower")
         _node_tab(page, "settings")
         # Another tab renames the node; this tab's next poll reads the new row while the dialog is still open.
-        api._find("n-storage").update({"name": "storage-renamed", "edit_tag": "n-storage-2"})
+        api._find("n-tower").update({"name": "tower-renamed", "edit_tag": "n-tower-2"})
         page.clock.run_for(10_500)
-        expect(page.locator("#node-n-storage .nd-name")).to_have_text("storage-renamed")
+        expect(page.locator("#node-n-tower .nd-name")).to_have_text("tower-renamed")
 
         page.locator("label[for='nodeSetEnabled']").click()
         page.locator("#nodeSettingsSave").click()
 
         expect(page.locator("#nodeSettingsResult")).to_have_text(CHANGED_ELSEWHERE)
-        assert [body["edit_tag"] for body in api.bodies("PUT", "/nodes/n-storage")] == ["n-storage-1"]
-        assert (api._find("n-storage")["name"], api._find("n-storage")["enabled"]) == ("storage-renamed", True)
+        assert [body["edit_tag"] for body in api.bodies("PUT", "/nodes/n-tower")] == ["n-tower-1"]
+        assert (api._find("n-tower")["name"], api._find("n-tower")["enabled"]) == ("tower-renamed", True)
 
     def test_a_node_removed_in_another_tab_closes_its_dialog_on_the_next_poll(
         self, authed_page: Page, app_url: str
@@ -1915,16 +1915,16 @@ class TestNodeDialog:
         page = authed_page
         page.clock.install()
         api = _open_nodes(page, app_url, _four_nodes())
-        _open_node(page, "n-storage")
+        _open_node(page, "n-tower")
         _node_tab(page, "settings")
-        page.locator("#nodeSetName").fill("storage-2")  # unsaved edits can't be saved anywhere now
-        api.nodes.remove(api._find("n-storage"))
+        page.locator("#nodeSetName").fill("tower-2")  # unsaved edits can't be saved anywhere now
+        api.nodes.remove(api._find("n-tower"))
 
         page.clock.run_for(10_500)
 
         expect(page.locator("#nodeModal")).to_be_hidden(timeout=5000)
-        expect(page.locator("#toastBody")).to_have_text("storage was removed in another tab.")
-        expect(page.locator("#node-n-storage")).to_have_count(0)
+        expect(page.locator("#toastBody")).to_have_text("tower was removed in another tab.")
+        expect(page.locator("#node-n-tower")).to_have_count(0)
 
     @pytest.mark.parametrize("tab", ["settings", "media", "remove"])
     def test_a_save_after_the_node_was_removed_in_another_tab_closes_the_dialog_and_says_so(
@@ -1935,12 +1935,12 @@ class TestNodeDialog:
         nodes = _four_nodes()
         nodes[0]["used_by"] = {"groups": [], "servers": []}  # so Remove asks the app
         api = _open_nodes(page, app_url, nodes)
-        _open_node(page, "n-storage")
-        api.nodes.remove(api._find("n-storage"))
+        _open_node(page, "n-tower")
+        api.nodes.remove(api._find("n-tower"))
 
         if tab == "settings":
             _node_tab(page, "settings")
-            page.locator("#nodeSetName").fill("storage-2")
+            page.locator("#nodeSetName").fill("tower-2")
             page.locator("#nodeSettingsSave").click()
         elif tab == "media":
             pane = _node_tab(page, "media")
@@ -1952,17 +1952,17 @@ class TestNodeDialog:
             accept_app_confirm(page)
 
         expect(page.locator("#nodeModal")).to_be_hidden(timeout=5000)
-        expect(page.locator("#toastBody")).to_have_text("storage was removed in another tab.")
-        expect(page.locator("#node-n-storage")).to_have_count(0)
+        expect(page.locator("#toastBody")).to_have_text("tower was removed in another tab.")
+        expect(page.locator("#node-n-tower")).to_have_count(0)
 
     def test_a_settings_save_then_a_mappings_save_in_one_dialog_both_go_through(
         self, authed_page: Page, app_url: str
     ) -> None:
         page = authed_page
         api = _open_nodes(page, app_url, _four_nodes())
-        _open_node(page, "n-storage")
+        _open_node(page, "n-tower")
         _node_tab(page, "settings")
-        page.locator("#nodeSetName").fill("storage-2")
+        page.locator("#nodeSetName").fill("tower-2")
         page.locator("#nodeSettingsSave").click()
         expect(page.locator("#nodeSettingsResult")).to_have_text("Saved")
 
@@ -1971,12 +1971,12 @@ class TestNodeDialog:
         page.locator("#nodeSaveMappings").click()
 
         expect(page.locator("#nodeMediaResult")).to_have_text("Saved")
-        assert [body["edit_tag"] for body in api.bodies("PUT", "/nodes/n-storage")] == ["n-storage-1", "n-storage-2"]
+        assert [body["edit_tag"] for body in api.bodies("PUT", "/nodes/n-tower")] == ["n-tower-1", "n-tower-2"]
 
     def test_a_new_key_the_node_refuses_is_not_saved(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
         api.probe_answer = {"ok": False, "error": {"kind": "auth", "message": "The node refused this key."}}
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "settings")
         authed_page.locator("#nodeSetKey").fill("wrong-key")
         authed_page.locator("#nodeSettingsSave").click()
@@ -1987,18 +1987,18 @@ class TestNodeDialog:
         expect(result).to_have_class("sm-tres bad")
         expect(authed_page.locator("#nodeSetKey")).to_have_class(re.compile(r"\bis-invalid\b"))
         assert api.bodies("POST", "/nodes/probe") == [
-            {"id": "n-storage", "url": "http://storage.lan:9494", "key": "wrong-key"}
+            {"id": "n-tower", "url": "http://tower.lan:9494", "key": "wrong-key"}
         ]
-        assert not api.bodies("PUT", "/nodes/n-storage")
+        assert not api.bodies("PUT", "/nodes/n-tower")
 
     def test_a_new_key_the_node_accepts_is_saved(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "settings")
         authed_page.locator("#nodeSetKey").fill("right-key")
         authed_page.locator("#nodeSettingsSave").click()
         expect(authed_page.locator("#nodeSettingsResult")).to_have_text("Saved")
-        assert [b["key"] for b in api.bodies("PUT", "/nodes/n-storage")] == ["right-key"]
+        assert [b["key"] for b in api.bodies("PUT", "/nodes/n-tower")] == ["right-key"]
 
     def test_a_node_that_does_not_answer_still_saves_and_says_so(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
@@ -2006,19 +2006,19 @@ class TestNodeDialog:
             "ok": False,
             "error": {"kind": "unreachable", "message": "down", "reason": "refused"},
         }
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "settings")
-        authed_page.locator("#nodeSetUrl").fill("http://storage2.lan:9494")
+        authed_page.locator("#nodeSetUrl").fill("http://tower2.lan:9494")
         authed_page.locator("#nodeSetKey").fill("right-key")
         authed_page.locator("#nodeSettingsSave").click()
         result = authed_page.locator("#nodeSettingsResult")
         expect(result).to_contain_text("Saved. ")
         expect(result).to_have_class("sm-tres warn")
-        assert len(api.bodies("PUT", "/nodes/n-storage")) == 1
+        assert len(api.bodies("PUT", "/nodes/n-tower")) == 1
 
     def test_send_work_switch_and_its_label_have_room(self, authed_page: Page, app_url: str) -> None:
         _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "settings")
         switch = authed_page.locator("#nodeSetEnabled").bounding_box()
         label = authed_page.locator("label[for='nodeSetEnabled']").bounding_box()
@@ -2026,7 +2026,7 @@ class TestNodeDialog:
 
     def test_remove_of_a_node_in_use_says_by_what_before_asking(self, authed_page: Page, app_url: str) -> None:
         api = _open_nodes(authed_page, app_url, _four_nodes())
-        _open_node(authed_page, "n-storage")
+        _open_node(authed_page, "n-tower")
         _node_tab(authed_page, "settings")
         authed_page.locator("#nodeRemove").click()
         expect(authed_page.locator("#nodeRemoveResult")).to_have_text(
@@ -2085,7 +2085,7 @@ class TestPlexDatabaseSelector:
 
     def test_lists_only_plex_database_nodes(self, authed_page: Page, app_url: str) -> None:
         self._open(authed_page, app_url, None)
-        # storage, nuc and old-laptop are worker-only nodes: not a route to Plex's database.
+        # tower, nuc and old-laptop are worker-only nodes: not a route to Plex's database.
         expect(authed_page.locator("#markersPlexDatabase option")).to_have_text(
             ["Open it from this app", "Through a Plex database node: gaming-pc"]
         )
@@ -2233,15 +2233,15 @@ class TestPlexDatabaseSelector:
 def test_use_this_edits_the_row_of_the_library_it_was_suggested_for(authed_page: Page, app_url: str) -> None:
     page = authed_page
     node = _node(
-        "n-storage",
-        "storage",
+        "n-tower",
+        "tower",
         path_mappings=[
             {"app_prefix": "/data/TV", "node_prefix": "/mnt/media"},
             {"app_prefix": "/data/Movies", "node_prefix": "/mnt/media"},
         ],
     )
     api = _open_nodes(page, app_url, [node])
-    _open_node(page, "n-storage")
+    _open_node(page, "n-tower")
     pane = _node_tab(page, "media")
     api.test_answers = [
         {

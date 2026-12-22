@@ -211,7 +211,7 @@ class CreditsTextResult:
         start_s: The credits start, or None when the tail holds no credit run or its text is on screen all through the
             tail (``rule_j.text_all_through``).
         end_s: Where the skip ends, or None: it runs to the end of the file.
-        key_rows: The tail's keyframe rows, each ``(pts, box count, luma, boxes)`` (the harness keeps them).
+        key_rows: The tail's keyframe rows, each ``(pts, box count, luma, boxes)``.
         fine_rows: The 1 fps rows before the coarse start (empty without an answer).
         end_rows: The 1 fps rows from 1 s before ``rule_j.end_keyframe_s`` to 20 s past the run's latest credit keyframe
             (empty unless more than 30 s follows that keyframe).
@@ -290,7 +290,7 @@ def find_credits(
 ) -> CreditsTextResult:
     """Decode the tail, find the roll, refine its start and, when a scene follows it, its end.
 
-    The app and the harness run exactly this. The container's start time is probed here, once, and handed to every
+    The container's start time is probed here, once, and handed to every
     decode: the pipeline's own probe is None on the re-run path, and a stale or defaulted start time would put a
     recording's answers tens of thousands of seconds out.
 

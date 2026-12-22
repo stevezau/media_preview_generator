@@ -198,7 +198,7 @@ def test_plex_webhook_missing_rating_key_returns_400(client):
 def test_plex_webhook_disabled_when_master_off(client, app):
     """When the master webhook_enabled switch is False, library.new is ignored.
 
-    Phase I5 dropped the per-source plex_webhook_enabled gate — Plex Direct is
+    There is no per-source plex_webhook_enabled gate — Plex Direct is
     "enabled" implicitly by the per-server registration. Pausing all webhooks
     is now a single global toggle.
     """

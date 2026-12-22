@@ -52,7 +52,7 @@ POST body:
 
 ### Reference
 
-- Answers are HTTP 200 JSON, so both Emby versions answer the same way. An unknown or non-numeric id gives `Found: false, Error: "item not found"`. A body the plugin refuses gives `Found: true` with `Error` saying why, and nothing is stored. Emby answers 401 without a token and 403 for a user who isn't an administrator.
+- Answers are HTTP 200 JSON, so every supported Emby version answers the same way. An unknown or non-numeric id gives `Found: false, Error: "item not found"`. A body the plugin refuses gives `Found: true` with `Error` saying why, and nothing is stored. Emby answers 401 without a token and 403 for a user who isn't an administrator.
 - When the store file or the item's chapters can't be written, the answer is HTTP 500 with the same JSON shape and `Error` set. The store and the chapter rows stay as they were. If Emby stops in the middle of a write (a restart, a crash), the next POST, DELETE or update of the item finishes it.
 - Intro (start and end) and credits are two types. `ReplaceOwn` (default `false`) decides what happens when the item already has rows of a type that the plugin didn't write (Emby's own intro detection, another plugin). `false` keeps those rows and adds none of its own for that type. `true` replaces them with its own. The plugin's own earlier rows are always replaced. A skipped type is added at the item's next update if it has no rows by then.
 - Intro start and end come together or not at all, with `0 <= IntroStartTicks < IntroEndTicks`. `CreditsStartTicks` is `>= 0`. On a server advertising `credits_end`, the optional `CreditsEndTicks` must be greater than `CreditsStartTicks`. Older servers use only the start. At least one of intro or credits is required: use `DELETE` to clear.

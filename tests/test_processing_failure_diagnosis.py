@@ -60,7 +60,7 @@ NO_DECODER_STDERR = [
     "Error opening output file /tmp/frame_cache/frames-09c404b1d87b5255/img-%06d.jpg.",
     "Error opening output files: Invalid argument",
 ]
-# The same file on a keyframe-only run (production, job f9ced906): with no decoder for the video nothing takes
+# The same file on a keyframe-only run (seen in production): with no decoder for the video nothing takes
 # ``-skip_frame:v``, and FFmpeg stops on the leftover option at input open, before it says "no decoder found".
 SKIP_OPTION_UNUSED = (
     "[in#0/matroska,webm @ 0x5caa7bd7ac40] Codec AVOption skip_frame:v (Rate Control Based Frame Skip) is not a "

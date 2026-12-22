@@ -1,6 +1,6 @@
 """Tests for PUBLISHED_PENDING_REGISTRATION — the ``item_id=-`` retry path.
 
-Background: the job log of bug-report dispatch ``5093813e`` showed
+Background: a job log in a bug report showed
 ``status=published item_id=-`` for JellyTest because Jellyfin hadn't
 indexed the new file yet. Tiles landed on disk but the per-item
 registration calls (Media Preview Bridge plugin + /Items/{id}/Refresh)

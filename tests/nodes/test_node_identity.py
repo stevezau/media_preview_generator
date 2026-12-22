@@ -1,4 +1,4 @@
-"""Node identity: node.json created once (0600), kept, and the key's precedence (spec §10.1 env)."""
+"""Node identity: node.json created once (0600), kept, and the key's precedence."""
 
 from __future__ import annotations
 

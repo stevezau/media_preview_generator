@@ -20,10 +20,9 @@ from tests.helpers.vcr_scrub import _scrub_request_uri, _scrub_response_body
 from tests.module_app import module_flask_app, shared_flask_app  # noqa: F401
 
 # ---------------------------------------------------------------------------
-# tmp_path and pytest's own base temp dir default to /tmp. On this host /tmp is
-# ext4 on a loop device (~11.7ms per fsync), and the suite's sqlite-heavy
-# fixtures fsync a few thousand times, so /tmp adds minutes of pure disk-sync
-# wait. /dev/shm is tmpfs (RAM, no fsync cost). Redirect pytest's temp root
+# tmp_path and pytest's own base temp dir default to /tmp. The suite's
+# sqlite-heavy fixtures fsync a few thousand times, so a /tmp on a slow disk
+# adds minutes of pure disk-sync wait. /dev/shm is tmpfs (RAM, no fsync cost). Redirect pytest's temp root
 # there when it looks safe: a run writes ~1.3GB, so require some headroom, and
 # never override an explicit PYTEST_DEBUG_TEMPROOT (e.g. CI or low-/dev/shm
 # hosts opting out). This must run before any tmp_path fixture is created.
@@ -810,14 +809,14 @@ def _pi(key="test_key", title="Test", media_type=None, canonical_path=None, serv
     callsites but is intentionally ignored — :class:`ProcessableItem` has
     no media-type field; vendor processors derive that from the path.
 
-    D31 guardrail: refuse a Plex item key in the ``/library/metadata/<id>``
+    Guardrail: refuse a Plex item key in the ``/library/metadata/<id>``
     URL form. The bug we shipped silently for days came from production
     code accidentally storing the URL form here, then downstream code
     building ``f"/library/metadata/{item_id}/tree"`` and doubling the
     prefix. Tests that need to exercise the legacy URL-form input path
     (e.g. defensive normalisation tests) must pass it directly to the
     target API, not through this builder. Without this guardrail, the
-    ``conftest._pi`` helper made it cheap to author new D31-shape tests
+    ``conftest._pi`` helper made it cheap to author new tests with the wrong shape
     that pass while production silently fails.
     """
     from media_preview_generator.processing.types import ProcessableItem
@@ -825,7 +824,7 @@ def _pi(key="test_key", title="Test", media_type=None, canonical_path=None, serv
     del media_type  # see docstring — accepted but unused
     if isinstance(key, str) and key.startswith("/library/metadata/"):
         raise ValueError(
-            f"D31 guardrail: _pi(key={key!r}) is the URL form. Production stores "
+            f"_pi(key={key!r}) is the URL form. Production stores "
             "the bare ratingKey here (e.g. '54321'). If you intentionally need "
             "the URL form to test defensive normalisation, build the ProcessableItem "
             "directly with item_id_by_server=... rather than via this helper."
@@ -953,8 +952,8 @@ def vcr_config():
         # disk.
         "before_record_response": _scrub_response_body,
         # Match on URL shape only (method + path + query) — NOT host or
-        # port. Cassettes must be portable across recording environment
-        # (Steve's LAN Plex at 172.16.10.240) and CI (no live server),
+        # port. Cassettes must be portable across the recording
+        # environment (a real server) and CI (no live server),
         # which means matching on the host the request was originally
         # sent to would always fail. The cassette's role is to pin the
         # API contract (path / query / method / response shape), not to

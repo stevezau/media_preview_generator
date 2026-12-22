@@ -1,4 +1,4 @@
-"""What the pipeline relies on from every real publisher built by ``publisher_for`` (plex-item-publish-design.md).
+"""What the pipeline relies on from every real publisher built by ``publisher_for``.
 
 ``write`` returns what is ours on the server item afterwards; ``previous`` is what this app last left on that item (None
 when unknown); ``atomic_writes`` says whether a failed write can have left anything behind. ``MagicMock`` publishers in
@@ -313,7 +313,7 @@ def test_read_back_accepts_the_recorded_item_files(request, vendor):
         assert publisher.shows(target.item_id, ours, item_files=("/other.mkv",)) is Shown.OURS
 
 
-# --- Multi-version Plex items: the real pipeline and PlexMarkerPublisher on one item (plex-item-publish-design.md) ---
+# --- Multi-version Plex items: the real pipeline and PlexMarkerPublisher on one item ---
 
 NO_ONLINE = {"sources": [{"id": s, "enabled": s == "chapters"} for s in ("theintrodb", "introdb", "skipdb")]}
 
@@ -1415,7 +1415,7 @@ class TestJellyfinReadBackVerify:
         assert jellyfin.shown() == jellyfin.both and jellyfin.server.put_bridge_markers.call_count == 1
 
 
-# --- "Keep Plex's" per type (read-back review HIGH-1/MED-1): once Plex's own detection replaced our marker of a type
+# --- "Keep Plex's" per type: once Plex's own detection replaced our marker of a type
 # --- on a server set to keep them, no path deletes Plex's rows of that type.
 
 PLEX_INTRO = ("intro", 60_000, 90_000)

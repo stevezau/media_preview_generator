@@ -4,11 +4,11 @@
 """Text boxes on credit frames: PP-OCRv4's detection model on ONNX Runtime .
 
 Vendored because rapidocr_onnxruntime 1.4.4 caps Python below 3.13 and is no longer maintained. It must give the same
-boxes: ``tests/markers/credits/test_textdet.py`` compares it with a verbatim copy on generated inputs and
-``tools/markers_eval/textdet_bench.py`` on the 289-frame bench set. Left out: recognition, angle classification, the
-"slow" box score. Shapely's polygon area and length are computed directly (a box is a four-point polygon).
+boxes: ``tests/markers/credits/test_textdet.py`` compares it with a verbatim copy on generated inputs. Left out:
+recognition, angle classification, the "slow" box score. Shapely's polygon area and length are computed directly (a box
+is a four-point polygon).
 
-Imported only by the text detection helper process, the harness, the bench and tests: never by the web app.
+Imported only by the text detection helper process and tests: never by the web app.
 """
 
 from __future__ import annotations

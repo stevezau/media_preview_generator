@@ -113,7 +113,7 @@ class JellyfinMarkerPublisher(MarkerPublisher):
                 f"Update Media Preview Bridge (installed {version or 'unknown'}) to get markers support",
                 {"plugin_version": version},
             )
-        # No version check: lab P3 showed a 10.11 build on 12.0 doesn't load (Ping 404 -> NEEDS_PLUGIN above).
+        # No version check: a 10.11 build on 12.0 doesn't load (Ping 404 -> NEEDS_PLUGIN above).
         access = self._server.get_bridge_markers_access()
         if access == "unauthorized":
             return CapabilityReport(

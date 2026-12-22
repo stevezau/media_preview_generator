@@ -364,7 +364,7 @@ class TestUrlFormExtraData:
         assert url_form is False and fields == json.loads(native)
 
     def test_our_changed_credits_are_written_back_in_the_part_s_url_form(self):
-        # The lab's refused parts: Plex flagged our non-final credits final; "Use ours" writes our flag back.
+        # The refused parts: Plex flagged our non-final credits final; "Use ours" writes our flag back.
         out = merge_part_extra_data(
             URL_FORM_PART, [URL_INTRO, URL_CREDITS], {T.INTRO, T.CREDITS}, URL_DUR, previous=[URL_INTRO, URL_CREDITS]
         )
@@ -1647,7 +1647,7 @@ class TestUrlFormParts:
     )
 
     def _migrated(self, tmp_path):
-        """The lab's refused item: our markers after Plex's CreditsFinalAttributeMigration flagged the credits final."""
+        """The refused item: our markers after Plex's CreditsFinalAttributeMigration flagged the credits final."""
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder, parts=(("/data/tv/S01E01.mkv", URL_FORM_PART),))
         _insert_taggings(db, *self.MIGRATED_ROWS)
@@ -2576,7 +2576,7 @@ class TestSchemaGuards:
         assert ei.value.state is Capability.UNSUPPORTED_SCHEMA
 
     def test_plex_s_own_triggers_on_other_tables_are_fine(self, tmp_path):
-        # Lab PMS 1.43.4 has fts4 triggers on metadata_items and tags only (review PROOF P5).
+        # PMS 1.43.4 has fts4 triggers on metadata_items and tags only.
         folder = tmp_path / "Plex Media Server"
         db = _make_db(folder)
         _exec(db, "CREATE TRIGGER fts4_like AFTER UPDATE ON metadata_items BEGIN SELECT 1; END")
@@ -3118,7 +3118,7 @@ class TestPlexVersionDetail:
 
 
 class TestItemDesiredSet:
-    """Plex serves one marker set per item: write() computes it across every version (plex-item-publish-design.md)."""
+    """Plex serves one marker set per item: write() computes it across every version."""
 
     A, B = "/data/tv/E - 1080p.mkv", "/data/tv/E - 2160p.mkv"
     EARLY_CREDITS = Marker(T.CREDITS, 1_280_000, DUR, ("chapters",))  # 19 s earlier than CREDITS_FINAL
@@ -3564,7 +3564,7 @@ class TestOwnPreviousAfterTheItemChanged:
 
 
 class TestServedTimesDecideWhatIsAlreadyThere:
-    """Final review LOW-1/LOW-2: no rewrite when Plex already serves the desired times; no write lock for a no-op."""
+    """No rewrite when Plex already serves the desired times; no write lock for a no-op."""
 
     A, B = "/data/tv/E - 1080p.mkv", "/data/tv/E - 2160p.mkv"
     CREDITS = Marker(T.CREDITS, 1_295_324, DUR - 1_000, ("chapters",))  # final for A, not final for B (1.5 s longer)

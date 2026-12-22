@@ -19,7 +19,7 @@ from media_preview_generator.servers.registry import server_config_from_dict
 
 
 def _plex_with_tv_library() -> object:
-    """Plex config that owns ``/data_16tb*/TV Shows`` and aliases webhook ``/data``."""
+    """Plex config that owns ``/disk*/TV Shows`` and aliases webhook ``/data``."""
     return server_config_from_dict(
         {
             "id": "plex-1",
@@ -34,16 +34,16 @@ def _plex_with_tv_library() -> object:
                     "name": "TV Shows",
                     "enabled": True,
                     "remote_paths": [
-                        "/data_16tb/TV Shows",
-                        "/data_16tb2/TV Shows",
-                        "/data_16tb3/TV Shows",
+                        "/disk/TV Shows",
+                        "/disk2/TV Shows",
+                        "/disk3/TV Shows",
                     ],
                 }
             ],
             "path_mappings": [
-                {"plex_prefix": "/data_16tb", "local_prefix": "/data_16tb", "webhook_prefixes": ["/data"]},
-                {"plex_prefix": "/data_16tb2", "local_prefix": "/data_16tb2", "webhook_prefixes": ["/data"]},
-                {"plex_prefix": "/data_16tb3", "local_prefix": "/data_16tb3", "webhook_prefixes": ["/data"]},
+                {"plex_prefix": "/disk", "local_prefix": "/disk", "webhook_prefixes": ["/data"]},
+                {"plex_prefix": "/disk2", "local_prefix": "/disk2", "webhook_prefixes": ["/data"]},
+                {"plex_prefix": "/disk3", "local_prefix": "/disk3", "webhook_prefixes": ["/data"]},
             ],
         }
     )
@@ -64,7 +64,7 @@ class TestCanonicalFallbackLogging:
             canonical, owners = _resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs)
 
         # Behaviour unchanged: still resolves to the first owned candidate.
-        assert canonical == "/data_16tb/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
+        assert canonical == "/disk/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
         assert [m.server_id for m in owners] == ["plex-1"]
 
         logged = " ".join(r.msg for r in loguru_caplog.records if r.levelno >= _std_logging.WARNING)
@@ -75,19 +75,19 @@ class TestCanonicalFallbackLogging:
         assert "Plex" in logged, logged
         # Proof every backing disk was checked — the bit that screams "mount",
         # not "mapping typo".
-        assert "/data_16tb2/TV Shows" in logged, logged
-        assert "/data_16tb3/TV Shows" in logged, logged
+        assert "/disk2/TV Shows" in logged, logged
+        assert "/disk3/TV Shows" in logged, logged
 
     def test_info_not_warning_when_the_folder_is_there_but_the_file_left_it(self, loguru_caplog):
         """Sonarr replaced the file, so its webhook names the old one: the Season folder is on disk, the file isn't.
         That's no mount problem, so it's an INFO line, without the bind-mount hint."""
         configs = [_plex_with_tv_library()]
-        season = "/data_16tb2/TV Shows/Show (2024)/Season 01"
+        season = "/disk2/TV Shows/Show (2024)/Season 01"
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=lambda p: p == season):
             canonical, _ = _resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs)
 
-        assert canonical == "/data_16tb/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
+        assert canonical == "/disk/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
         warnings = " ".join(r.msg for r in loguru_caplog.records if r.levelno >= _std_logging.WARNING)
         assert warnings == ""
         infos = " ".join(r.msg for r in loguru_caplog.records if r.levelno == _std_logging.INFO)
@@ -100,16 +100,16 @@ class TestCanonicalFallbackLogging:
 
         This INFO line — not a hidden DEBUG — is what surfaces the applied path
         mapping into the per-job log so operators can see ``/data/...`` was
-        translated to ``/data_16tb3/...`` without enabling debug logging."""
+        translated to ``/disk3/...`` without enabling debug logging."""
         configs = [_plex_with_tv_library()]
 
         def _only_disk3_exists(p):
-            return p == "/data_16tb3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
+            return p == "/disk3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=_only_disk3_exists):
             canonical, _ = _resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs)
 
-        assert canonical == "/data_16tb3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
+        assert canonical == "/disk3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
         warnings = " ".join(r.msg for r in loguru_caplog.records if r.levelno >= _std_logging.WARNING)
         assert "isn't on any mapped disk" not in warnings, warnings
         # The mapping must be visible at INFO (captured into job logs), not DEBUG.
@@ -129,12 +129,12 @@ class TestCanonicalFallbackLogging:
         configs = [_plex_with_tv_library()]
 
         def _only_disk3_exists(p):
-            return p == "/data_16tb3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
+            return p == "/disk3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
 
         with patch("media_preview_generator.jobs.orchestrator.os.path.exists", side_effect=_only_disk3_exists):
             canonical, owners = _resolve_webhook_path_to_canonical(WEBHOOK_PATH, configs, log_resolution=False)
 
-        assert canonical == "/data_16tb3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
+        assert canonical == "/disk3/TV Shows/Show (2024)/Season 01/Show - S01E01.mkv"
         assert [m.server_id for m in owners] == ["plex-1"]
         emitted = " ".join(r.msg for r in loguru_caplog.records if r.levelno >= _std_logging.INFO)
         assert "Path mapping:" not in emitted, emitted

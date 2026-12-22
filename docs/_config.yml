@@ -124,13 +124,9 @@ liquid:
   error_mode: strict
   strict_filters: true
 
-# benchmark/ is where scripts/benchmark_previews.py writes the method record behind any speed number
-# (tests/test_benchmark_summary.py checks it); none of it goes on the site. superpowers/ holds
-# local planning notes some checkouts write under docs/.
+# superpowers/ holds local planning notes some checkouts write under docs/.
 exclude:
   - README.md
-  - design/
-  - benchmark/
   - superpowers/
   - Gemfile
   - Gemfile.lock

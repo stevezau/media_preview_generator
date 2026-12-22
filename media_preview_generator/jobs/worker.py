@@ -2156,8 +2156,7 @@ class WorkerPool:
         return {"added": added, "removed": removed, "deferred": deferred, "retiring": retiring}
 
     def mark_node_suspect(self, node_id: str) -> None:
-        """Hold new files back from a node that just dropped one, until a check begun after the drop finds it ready
-        (spec §6).
+        """Hold new files back from a node that just dropped one, until a check begun after the drop finds it ready.
 
         Without this the file it gave back goes straight to another worker on the same dead node (GPU workers are
         picked first), and so does every other queued file, each one failing there within milliseconds.

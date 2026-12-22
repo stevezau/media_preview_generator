@@ -338,15 +338,15 @@ def run_builtin_job_now(job_id):
 
 
 # ---------------------------------------------------------------------------
-# Quiet Hours (D21 + D26) — global queue pause/resume schedule
+# Quiet Hours — global queue pause/resume schedule
 #
-# D26 expanded the single-window D21 model to support multiple windows
+# The first version had a single window; this one supports multiple windows
 # each with a per-day-of-week filter. Persisted shape:
 #   {"enabled": bool,
 #    "windows": [{"start": "HH:MM", "end": "HH:MM",
 #                 "days": ["mon","tue",...]}]}
 # Legacy single-window payloads {enabled, start, end} are normalised on
-# read in the scheduler module so a settings.json from D21 keeps working.
+# read in the scheduler module so an older settings.json keeps working.
 # ---------------------------------------------------------------------------
 
 
@@ -392,7 +392,7 @@ def _validate_window(raw: object, idx: int) -> dict:
 @api.route("/quiet-hours")
 @api_token_required
 def get_quiet_hours():
-    """Return the current quiet-hours config (D21 + D26)."""
+    """Return the current quiet-hours config."""
     sm = get_settings_manager()
     return jsonify(_quiet_hours_payload(sm.get("quiet_hours")))
 
@@ -402,7 +402,7 @@ def get_quiet_hours():
 def update_quiet_hours():
     """Update the quiet-hours config and re-register the boundary crons.
 
-    Body (D26 multi-window form):
+    Body (multi-window form):
         ``{"enabled": bool,
            "windows": [{"start": "HH:MM", "end": "HH:MM",
                         "days": ["mon","tue",...]}]}``

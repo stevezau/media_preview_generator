@@ -255,7 +255,7 @@ PLEX_PASS_UNKNOWN_TTL_S = 5.0
 # Answers read from the saved settings alone: cheap, and wrong the moment the user saves, so never reused.
 _SETTINGS_ANSWERS = frozenset({Capability.DISABLED, Capability.NEEDS_CONFIRMATION})
 # The Inspector editor's publish (``publish_now``) runs inside a web request on one of eight gunicorn threads, so it is
-# bounded (ruling P-R1). Each server's own HTTP calls are capped by ``ServerConfig.timeout``, which the route shortens
+# bounded. Each server's own HTTP calls are capped by ``ServerConfig.timeout``, which the route shortens
 # to this.
 PUBLISH_NOW_SERVER_TIMEOUT_S = 8
 # Plex waits on locks, not on HTTP, so its own bound is separate: ``publishers/plex_db.BUSY_TIMEOUT_S`` is a job's
@@ -441,7 +441,7 @@ class PipelineContext:
             publishing and doesn't fail (the job summary's "Decided by" counts).
         db_timeout_s: The longest Plex's publisher waits for the database locks in one check or write; None leaves it
             at ``plex_db.BUSY_TIMEOUT_S``. ``publish_now`` shortens it, since that wait alone outlasts the deadline a
-            web request may take (ruling P-R1).
+            web request may take.
         busy_writes_retried: The job queues a retry for a file whose write gave up on a busy database, or that another
             job kept running past a worker's wait for it, so its row says this job tries again in a few minutes rather
             than on the next run (``job_runner``), for up to ``retry_file_cap`` files (``promise_busy_retry``).
@@ -1924,7 +1924,7 @@ def _warn_budget_exhausted(ctx: PipelineContext, source: Source) -> None:
     """Log that ``source``'s daily budget ran out, once per job per source.
 
     Not once per file: a run-dry source can affect hundreds of files, and a line per file would flood the log for no
-    extra information (spec finding 4 raised this from DEBUG). Never logs the key.
+    extra information. Never logs the key.
     """
     with ctx._budget_lock:
         first = source not in ctx._budget_warned
@@ -3062,7 +3062,7 @@ def publish_now(
     lock_wait_s: float = PUBLISH_NOW_LOCK_WAIT_S,
     clock: Callable[[], float] = time.monotonic,
 ) -> list[dict]:
-    """Publish a file's stored markers to every owning server once, inside one bounded web request (ruling P-R1).
+    """Publish a file's stored markers to every owning server once, inside one bounded web request.
 
     This is the Inspector editor's publish, not a job: it takes no worker slot, queues nothing and starts no thread,
     and every server it reaches goes through the same ``_publish_to`` a job uses — the same ``previous``,
@@ -3477,7 +3477,7 @@ def _attempt(
     _mark_refreshed(ctx, path, Source.CHAPTERS)
     if not rec.duration_ms:
         return ItemOutcome(FileOutcome.FAILED.value, NO_DURATION_MESSAGE)
-    # Season step for chapters (finding F1): an intro chapter far longer than the season's others needs a second source.
+    # Season step for chapters: an intro chapter far longer than the season's others needs a second source.
     # Siblings are compared before any detector can hand this file to a worker.
     intro_limit = None
     if MarkerType.INTRO in types and ctx.settings.source_enabled(Source.CHAPTERS.value):

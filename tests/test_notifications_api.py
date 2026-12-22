@@ -345,7 +345,7 @@ class TestSettingsManagerDismissedNotifications:
 
 
 class TestSchemaMigrationNotification:
-    """J5 — one-shot 'we migrated your settings' card."""
+    """One-shot 'we migrated your settings' card."""
 
     def test_card_appears_after_migration_runs(self, client):
         """When _pending_migration_notice is set, the bell shows one info card."""

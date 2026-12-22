@@ -615,7 +615,7 @@ class TestCreateServerDefaultsFrameInterval:
 
         Together with the Emby + Plex rows, this completes the
         per-server-type matrix the .claude/rules/testing.md "cover the
-        matrix" rule calls out — the D34 precedent showed that testing
+        matrix" rule calls out — an earlier bug showed that testing
         one server type and not the others is exactly how a per-type
         bug ships.
         """
@@ -1322,7 +1322,7 @@ class TestOutputStatus:
 
     def test_jellyfin_reports_missing_sheets_dir(self, client, auth_headers, tmp_path):
         # Sheet directory exists but contains no .jpg tiles yet —
-        # exists must report False (D38: the layout's "fresh" signal is
+        # exists must report False (the layout's "fresh" signal is
         # the presence of at least one tile under the per-resolution
         # sub-dir, not the presence of the directory shell).
         media_dir = tmp_path / "Show" / "S01"
@@ -1764,7 +1764,7 @@ class TestPreviewsReadinessRoute:
         relies on this self-warm. If this property regresses (e.g.
         someone moves the plugin probe later, or drops it), fresh
         instances default to plugin-absent recommendations. Same bug
-        class as D34.
+        class as the wrong-pin dispatcher bug.
 
         Verifies at the adapter level (not the route) so the check is
         location-independent: any caller of previews_readiness gets
@@ -2266,7 +2266,7 @@ class TestDisabledServerGates:
         still probe. The matrix here is the third cell (enabled=True,
         enabled=False, enabled-missing). Without this row, a regression
         that flipped the default to disabled would silently pass — the
-        D34-style "tested two of three branches" gap the project guide
+        "tested two of three branches" gap the project guide
         calls out.
         """
         _seed_media_servers(

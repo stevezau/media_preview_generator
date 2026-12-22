@@ -4,7 +4,7 @@
 // shim during migration). DOM wiring runs once at DOMContentLoaded; loaders are
 // also re-invoked from servers.js when the Edit modal opens for a Plex server.
 //
-// Phase I5: every call now scopes to the currently-edited Plex server via
+// Every call now scopes to the currently-edited Plex server via
 // `_pwpServerId`. servers.js sets it on modal open; without it the endpoints
 // fall back to the first configured Plex server (handles setup wizard).
 

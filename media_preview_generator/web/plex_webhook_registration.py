@@ -127,7 +127,7 @@ def _build_authenticated_url(url: str, auth_token: str | None, *, server_id: str
     the URL. When ``auth_token`` is empty the URL is returned unchanged
     (the endpoint will then 401, which is what we want).
 
-    K6: ``server_id`` (when supplied) is added as a separate query
+    ``server_id`` (when supplied) is added as a separate query
     parameter so the inbound endpoint can look up that server's per-server
     webhook secret. Multiple Plex servers in the same install can each
     have their own URL token this way.
@@ -243,7 +243,7 @@ def register(token: str, url: str, auth_token: str | None = None, *, server_id: 
             webhook UI does not support custom headers, so this is the
             only way for Plex to authenticate against the receiving
             endpoint.
-        server_id: K6 — when set, embedded as a ``server_id=`` query
+        server_id: When set, embedded as a ``server_id=`` query
             parameter so the inbound endpoint knows which configured Plex
             sent the event and can validate against that server's
             per-server webhook secret.

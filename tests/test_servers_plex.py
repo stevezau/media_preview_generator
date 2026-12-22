@@ -823,7 +823,7 @@ class TestResolveOnePath:
         plex.library.sections.assert_not_called()
 
     def test_disabled_library_is_skipped_when_plex_library_ids_set(self, plex_wrapper):
-        """Audit L3 — when ``Config.plex_library_ids`` filters libraries
+        """When ``Config.plex_library_ids`` filters libraries
         the user has disabled, the resolver must NOT walk the disabled
         sections. Legacy ``_search_by_file_path`` honours this filter;
         the new ``_resolve_one_path`` must too.
@@ -878,7 +878,7 @@ class TestResolveOnePath:
 
 
 class TestResolveScopedToLibraries:
-    """Intro & Credits resolves in the libraries that hold the file, whatever their preview opt-in (audit C MED-1).
+    """Intro & Credits resolves in the libraries that hold the file, whatever their preview opt-in.
 
     Movies (section 1) has previews on; TV Shows (section 2) has previews off because Plex makes its own thumbnails,
     and Intro & Credits is on there. The preview path keeps searching only preview-enabled sections.
@@ -933,7 +933,7 @@ class TestResolveScopedToLibraries:
 
 
 class TestGetBundleMetadata:
-    """D31 — get_bundle_metadata is the canary's path to Plex's bundle hash.
+    """get_bundle_metadata is the canary's path to Plex's bundle hash.
 
     Critical regression test: the f-string used to build /tree's URL must
     NEVER double-prefix /library/metadata/. The bug we shipped silently
@@ -1755,7 +1755,7 @@ class TestGetExternalIds:
         assert plex_server_under_test.get_external_ids("1") is None
 
     def test_grandparent_query_failure_keeps_season_episode_but_no_ids(self, plex_server_under_test):
-        """RULING (fix round 1, HIGH-1, lab-verified on Plex): a show-guid lookup
+        """Verified on a real Plex: a show-guid lookup
 
         failure must NEVER fall back to the episode's own (wrong, episode-scoped)
         guids — that leaks an episode id into the series-id slot, which sends
@@ -1780,7 +1780,7 @@ class TestGetExternalIds:
         }
 
     def test_grandparent_lookup_empty_keeps_season_episode_but_no_ids(self, plex_server_under_test):
-        """RULING (fix round 1, HIGH-1): an empty show container (no children
+        """An empty show container (no children
 
         at all) must NOT fall back to the episode's own guids either — same
         leak as above, just via a different failure shape (empty vs. raising)."""
@@ -1804,7 +1804,7 @@ class TestGetExternalIds:
         }
 
     def test_episode_without_grandparent_key_keeps_season_episode_but_no_ids(self, plex_server_under_test):
-        """RULING (fix round 1, HIGH-1): no grandparentRatingKey at all (e.g. a
+        """No grandparentRatingKey at all (e.g. a
 
         loose episode file Plex hasn't fully indexed into a show) must not
         fall back to the episode's own guids, and must not issue a second
@@ -1829,7 +1829,7 @@ class TestGetExternalIds:
         conn.query.assert_called_once()
 
     def test_unknown_type_maps_to_unknown_kind_with_no_ids(self, plex_server_under_test):
-        """RULING (fix round 1, MED-3): an unrecognised type (e.g. the show
+        """An unrecognised type (e.g. the show
 
         item itself) reports NO ids at all, not just kind="unknown" with the
         node's own guids still leaking through."""
@@ -1841,7 +1841,7 @@ class TestGetExternalIds:
         conn.query.assert_called_once()  # no further lookup for an unrecognised kind
 
     def test_movie_never_reports_tvdb_even_if_present(self, plex_server_under_test):
-        """RULING (fix round 1, LOW): movies never report a tvdb id — different id space."""
+        """Movies never report a tvdb id — different id space."""
         movie = self._xml(
             '<MediaContainer><Video type="movie"><Guid id="tmdb://862"/><Guid id="tvdb://999"/>'
             "</Video></MediaContainer>"
@@ -2526,7 +2526,7 @@ class TestPlexMarkersReadiness(_MarkerReadinessHarness):
     """
 
     def test_feature_off_emits_only_the_one_row_and_probes_nothing(self):
-        """P-R6: a server that isn't sent markers gets one row, in All good, and no capability probe.
+        """A server that isn't sent markers gets one row, in All good, and no capability probe.
 
         The probe matters: reading the capability of every Plex server would lock its database for a user
         who never asked for markers.

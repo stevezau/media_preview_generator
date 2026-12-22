@@ -539,7 +539,7 @@ async function showLogsModal(jobId) {
     // at the id; the JS-rendered element carries it.
     document.getElementById('logsSearchInput').value = '';
 
-    // Phase H8: render the per-publisher header for this job.
+    // Render the per-publisher header for this job.
     const _job = _modalJob(targetId);
     // Operator header — title (library / retry basename), status badge,
     // chips for source / server / duration / run count. Replaces the
@@ -683,7 +683,7 @@ async function showLogsModal(jobId) {
             }
             if (_logsModalJobId !== targetId || opening !== _modalOpenSequence) return;
             pollNewLogs();
-            // D27 — always refresh files (not just when the Files tab is
+            // Always refresh files (not just when the Files tab is
             // active) so switching to the tab mid-run shows current
             // data instantly, not a 5s-stale snapshot.
             if (_fileResultsLoaded) refreshFileResults();
@@ -1349,7 +1349,7 @@ async function _loadAttemptsDropdown(chainId) {
 // Persisted source matters because once a chain SUCCEEDS,
 // ``merge_chain_publishers_best_per_path`` refreshes every snapshot to
 // the best status per path — so the live ``pending_servers`` becomes
-// empty even though the chain DID retry (job ``4ad23f43``, 2026-05-15:
+// empty even though the chain DID retry (once,
 // the modal banner was blank because the retry resolved everything and
 // the snapshot showed only ``published``/``skipped_output_exists``).
 //
@@ -1657,7 +1657,7 @@ var _fileView = 'results';
 var _fileTotalPages = 1;
 var _fileFilteredCount = 0;
 var _fileTotal = 0;
-// D35 — JSONL file-list is capped at 5k rows; processed_total is the real
+// JSONL file-list is capped at 5k rows; processed_total is the real
 // run scope from job.progress.outcome, surfaced so the truncated pagination
 // wording can render "Showing 1–100 of 5,000 files in list (117,981 items
 // processed — list truncated for performance)". list_truncated is the
@@ -1667,7 +1667,7 @@ var _fileProcessedTotal = 0;
 var _fileListTruncated = false;
 var _fileSearchDebounce = null;
 
-// D14 — every status chip reads from the unified STATUS_META map in
+// Every status chip reads from the unified STATUS_META map in
 // app.js so per-row file-outcome badges, per-server pills, and aggregate
 // badges all render the same label + color for the same status. Update
 // STATUS_META, not this shim.
@@ -1918,7 +1918,7 @@ function renderFileResultsTable(files) {
         var reason = escapeHtml(f.reason || '');
         var workerRaw = f.worker || '';
         var workerBadge = _compactWorkerBadge(workerRaw);
-        // D9 \u2014 per-server pills tell the user which server each file
+        // Per-server pills tell the user which server each file
         // landed on. For single-server installs it's one pill; for
         // multi-server fan-out it's one per target.
         var serversHtml = _renderFileServerPills(f.servers || [], showServerStatus);
@@ -2025,7 +2025,7 @@ function _compactWorkerBadge(worker) {
         + prefix + idx + '</span>';
 }
 
-// D9 \u2014 render the per-server attribution pills for a file row. Each
+// Render the per-server attribution pills for a file row. Each
 // `servers` entry has {id, name, type, status, frame_source?}. The
 // vendor palette colours the pill (so users can spot Plex vs Emby at a
 // glance), and STATUS_META in app.js drives the tooltip text so the

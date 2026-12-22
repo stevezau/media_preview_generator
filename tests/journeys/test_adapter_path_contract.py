@@ -1,7 +1,7 @@
-"""TEST_AUDIT P1.6 — adapter compute_output_paths contract matrix.
+"""Adapter compute_output_paths contract matrix.
 
 Pins the EXACT on-disk path each adapter writes to, mirroring the format
-the corresponding media server reads from. Closes the D38 layout-mismatch
+the corresponding media server reads from. Closes the layout-mismatch
 incident class (commit 8409952): the Jellyfin trickplay adapter wrote to
 ``<dir>/trickplay/<basename>-<width>/`` but Jellyfin 10.10+ reads from
 ``<media_dir>/<basename>.trickplay/<width> - 10x10/`` — every preview was
@@ -158,7 +158,7 @@ class TestEmbySidecarAdapterPathLayout:
 
 
 # ---------------------------------------------------------------------------
-# Jellyfin trickplay adapter (D38 layout)
+# Jellyfin trickplay adapter
 # ---------------------------------------------------------------------------
 
 
@@ -166,7 +166,7 @@ class TestJellyfinTrickplayAdapterPathLayout:
     """Jellyfin reads trickplay tiles from:
     ``{media_dir}/{basename}.trickplay/{width} - {tile_w}x{tile_h}/``
 
-    The D38 incident (commit 8409952): the adapter previously wrote to
+    The adapter previously wrote to
     ``<dir>/trickplay/<basename>-<width>/``. Jellyfin 10.10+ reads from
     ``<media_dir>/<basename>.trickplay/<width> - 10x10/`` (note the
     SPACES around the dash, the dot before "trickplay", and the explicit
@@ -186,7 +186,7 @@ class TestJellyfinTrickplayAdapterPathLayout:
         path = JellyfinTrickplayAdapter.trickplay_dir("/data/movies/Foo (2024).mkv")
         assert str(path) == "/data/movies/Foo (2024).trickplay", (
             f"Jellyfin trickplay dir must be '{{stem}}.trickplay' (with the dot); got {path}. "
-            f"Pre-D38 layout '/data/movies/trickplay/Foo (2024)' is invisible to Jellyfin."
+            f"The earlier layout '/data/movies/trickplay/Foo (2024)' is invisible to Jellyfin."
         )
 
     def test_sheet_dir_uses_width_space_dash_space_tilesxtiles(self):
@@ -197,7 +197,7 @@ class TestJellyfinTrickplayAdapterPathLayout:
         path = JellyfinTrickplayAdapter.sheet_dir("/data/movies/Foo.mkv", width=320)
         assert str(path) == "/data/movies/Foo.trickplay/320 - 10x10", (
             f"Jellyfin sheet dir layout drift: {path}. "
-            f"Pre-D38 used '320-10x10' (no spaces) — Jellyfin couldn't find it."
+            f"The earlier layout used '320-10x10' (no spaces) — Jellyfin couldn't find it."
         )
 
     def test_compute_output_paths_returns_sheet_zero_jpg(self):

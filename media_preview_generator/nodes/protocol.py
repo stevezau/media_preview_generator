@@ -227,7 +227,7 @@ TASK_FINISHED_KEEP_S = 600.0
 
 
 class TaskContext(Protocol):
-    """What a node hands each op (spec §10.1). The node server's task table implements it."""
+    """What a node hands each op. The node server's task table implements it."""
 
     gpu: tuple[str, str] | None
     temp_dir: str

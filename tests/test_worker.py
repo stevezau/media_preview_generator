@@ -508,7 +508,7 @@ class TestWorker:
 
 
 class TestPerJobThreadScoping:
-    """D5 — concurrent jobs must not see each other's worker logs.
+    """Concurrent jobs must not see each other's worker logs.
 
     Pre-fix, ``_job_thread_ids`` was a flat global set: every per-job log
     handler used membership-only test ``is_job_thread(thread_id)``, so a
@@ -1123,7 +1123,7 @@ class TestReconcileCpuWorkers:
 
 
 class TestWorkerProgressCount:
-    """Test that GPU→CPU fallback does not double-count completed_tasks (H2)."""
+    """Test that GPU→CPU fallback does not double-count completed_tasks."""
 
     @patch("media_preview_generator.processing.multi_server.process_canonical_path")
     def test_fallback_state_resets_on_new_task(self, mock_process):
@@ -1208,8 +1208,7 @@ class TestWorkerCancellation:
 
 class TestWorkerForwardsServerIdFilter:
     """Pin the contract that the Worker forwards ``server_id_filter`` to
-    ``process_canonical_path``. Audit P1 / D34-shape regression: the
-    Worker dispatch path silently dropped this kwarg, so every pinned
+    ``process_canonical_path``. The Worker dispatch path silently dropped this kwarg, so every pinned
     vendor webhook fanned out to every owning server. The retry path
     (via retry_queue) correctly forwarded it, so the user observed
     "first attempt fans out, retries scoped" — the exact pattern that

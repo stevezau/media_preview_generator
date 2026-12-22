@@ -1484,7 +1484,7 @@ def test_create_vendor_webhook_job_clean_title_used_when_title_is_empty_string(m
 
 @patch("media_preview_generator.web.routes._start_job_async")
 def test_create_vendor_webhook_job_handles_unicode_path(mock_start, app):
-    """Audit L4 — unicode in canonical_path must round-trip cleanly through
+    """Unicode in canonical_path must round-trip cleanly through
     the dedup key + Job creation + override serialisation."""
     import media_preview_generator.web.webhooks as wh
 
@@ -1506,7 +1506,7 @@ def test_create_vendor_webhook_job_handles_unicode_path(mock_start, app):
 
 @patch("media_preview_generator.web.routes._start_job_async")
 def test_create_vendor_webhook_job_empty_hint_dict_treated_as_no_hint(mock_start, app):
-    """Audit L4 — empty ``item_id_by_server={}`` must NOT add a hints
+    """Empty ``item_id_by_server={}`` must NOT add a hints
     override (the orchestrator's hint short-circuit treats absence as
     "no hint" and falls through to library-prefix matching). An empty
     dict in the override would falsy-test as no-op anyway, but the
@@ -1528,7 +1528,7 @@ def test_create_vendor_webhook_job_empty_hint_dict_treated_as_no_hint(mock_start
 
 @patch("media_preview_generator.web.routes._start_job_async")
 def test_create_vendor_webhook_job_filters_falsy_hint_keys(mock_start, app):
-    """Audit L4 — hint dict with empty server_id or item_id values must
+    """Hint dict with empty server_id or item_id values must
     be filtered out so the orchestrator's hint short-circuit doesn't
     receive garbage entries."""
     import media_preview_generator.web.webhooks as wh
@@ -2029,7 +2029,7 @@ def _no_timer_threads():
 class TestSonarrImportComplete:
     """Sonarr v4 sends a per-file event for each imported file, then one "Import Complete" event listing them all
     under ``episodeFiles[]``. That second event used to be logged as a payload with no file path (~960 false
-    warnings in 12 h on the owner's server)."""
+    warnings in 12 h on a production server)."""
 
     @staticmethod
     def _batch_paths(source: str = "sonarr", server_id: str | None = None) -> set[str]:
@@ -2208,7 +2208,7 @@ class TestSonarrImportComplete:
 
 class TestWebhookBatchMaxWait:
     """Each webhook restarts a batch's delay; a batch still runs at most ``_WEBHOOK_BATCH_MAX_WAIT_SECONDS`` after its
-    first webhook (job 7d24a00b: 342 Sonarr imports 10 s apart held one batch for 55 minutes)."""
+    first webhook (342 Sonarr imports 10 s apart held one batch for 55 minutes)."""
 
     @pytest.fixture()
     def timers(self, app):

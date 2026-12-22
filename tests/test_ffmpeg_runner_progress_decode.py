@@ -1,7 +1,6 @@
 """Regression: FFmpeg progress-log reader must tolerate non-UTF-8 bytes.
 
-Live failure (2026-05-14, jobs ``a90c9b87`` and earlier): two TV-show files
-(Brain Games S01E02, Scrubs S02E18) crashed the runner with
+Live failure: two TV-show files crashed the runner with
 ``UnicodeDecodeError: 'utf-8' codec can't decode byte 0xc5 in position 1989:
 invalid continuation byte``.
 

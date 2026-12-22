@@ -25,7 +25,7 @@ if [ ! -d "/run/s6" ] && ps -p 1 -o comm= 2>/dev/null | grep -qE '(tini|docker-i
     echo "  Docker Compose: Remove the 'init: true' line from your compose file"
     echo "  Docker CLI: Remove the '--init' flag from your docker run command"
     echo ""
-    echo "More info: https://github.com/stevezau/media_preview_generator#troubleshooting"
+    echo "More info: https://mediapreviewgenerator.dev/getting-started/"
     echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     exit 1
 fi

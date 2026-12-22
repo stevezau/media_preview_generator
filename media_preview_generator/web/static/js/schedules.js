@@ -258,13 +258,13 @@ function _formatAbsoluteShort(dt) {
     return dt.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' ' + timeStr;
 }
 
-// D21 — quiet-hours config cache, populated by /api/quiet-hours.
+// Quiet-hours config cache, populated by /api/quiet-hours.
 // Used by updateScheduleList() to render an overlap warning on rows
 // whose fire time falls inside the paused window, and by the schedule
 // modal to flag a save that would land in the window.
 window._quietHoursConfig = window._quietHoursConfig || null;
 
-// D21 — parse "HH:MM" → [hour, minute] or null on bad input.
+// Parse "HH:MM" → [hour, minute] or null on bad input.
 function _parseHHMM(value) {
     const v = String(value || '').trim();
     if (!v) return null;
@@ -276,7 +276,7 @@ function _parseHHMM(value) {
     return [h, min];
 }
 
-// D21 — true when ``minute`` (minutes-since-midnight) is inside the
+// True when ``minute`` (minutes-since-midnight) is inside the
 // quiet-hours paused window. Handles cross-midnight (start > end).
 function _isInQuietWindow(minute, startMin, endMin) {
     if (startMin === endMin) return false;
@@ -284,7 +284,7 @@ function _isInQuietWindow(minute, startMin, endMin) {
     return minute >= startMin || minute < endMin;
 }
 
-// D21 — for a schedule, return the time-of-day [hour, minute] it
+// For a schedule, return the time-of-day [hour, minute] it
 // fires at IF it has a single fixed daily fire time (specific-time
 // or simple "MIN HOUR * * *" cron). Returns null for interval or
 // complex cron — we don't warn for those because some fires WILL
@@ -301,7 +301,7 @@ function _scheduleFireTime(schedule) {
     return [hour, minute];
 }
 
-// D26 — return a human-friendly tooltip string when ``schedule`` would
+// Return a human-friendly tooltip string when ``schedule`` would
 // fire inside ANY enabled quiet-hours window (day-of-week aware). Returns
 // "" when no overlap. Reads from window._quietHoursConfig (multi-window
 // shape: {enabled, windows: [{start, end, days}]}).
@@ -542,12 +542,12 @@ function updateScheduleList() {
         const typeBadge = '<div class="sched-kinds">' + kindChips + '</div>';
         const filesLabel = '<span class="sched-sub schedule-files-label">' + escapeHtml(filesText) + '</span>';
 
-        // D20 — the optional stop time sits under the schedule so users can see at a glance which schedules pause.
+        // The optional stop time sits under the schedule so users can see at a glance which schedules pause.
         const stopBadge = schedule.stop_time
             ? '<span class="sched-sub" title="Pauses any running job from this schedule daily; resumes on next start">Stops at ' + escapeHtml(schedule.stop_time) + '</span>'
             : '';
 
-        // D21 — overlap warning. The processing_paused gate in
+        // Overlap warning. The processing_paused gate in
         // scheduler.execute_scheduled_job will silently skip this
         // schedule's fires during quiet hours; surface the conflict so
         // users don't think the schedule is broken.
@@ -593,7 +593,7 @@ function updateScheduleList() {
 
 
 // ---------------------------------------------------------------------------
-// D21 + D26 — Quiet Hours card load / save / sync (multi-window)
+// Quiet Hours card load / save / sync (multi-window)
 // ---------------------------------------------------------------------------
 
 const _QH_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];

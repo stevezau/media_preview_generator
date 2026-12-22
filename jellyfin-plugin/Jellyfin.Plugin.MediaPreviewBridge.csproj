@@ -22,7 +22,7 @@
   <PropertyGroup Condition="'$(JellyfinAbi)' == '12.0'">
     <TargetFramework>net10.0</TargetFramework>
     <JellyfinControllerVersion>12.0.0</JellyfinControllerVersion>
-    <!-- Jellyfin 12.0 ships SkiaSharp 3.119.4 (checked in the lab container's jellyfin.deps.json). -->
+    <!-- Jellyfin 12.0 ships SkiaSharp 3.119.4 (see jellyfin.deps.json in its container). -->
     <SkiaSharpVersion>3.119.4</SkiaSharpVersion>
     <Version>12.0.1.3</Version>
     <DefineConstants>$(DefineConstants);JF12</DefineConstants>

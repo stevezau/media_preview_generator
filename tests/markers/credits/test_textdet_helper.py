@@ -2026,7 +2026,7 @@ def test_a_saved_count_that_cant_be_read_means_one_cpu_helper(monkeypatch):
 
 
 def test_outside_the_app_the_count_is_one_and_no_settings_are_loaded(monkeypatch):
-    # The eval harness uses the process pool with no settings loaded; reading the count mustn't load /config's.
+    # The process pool can run with no settings loaded; reading the count mustn't load /config's.
     from media_preview_generator.web import settings_manager
 
     monkeypatch.setattr(settings_manager, "_settings_manager", None)

@@ -1,4 +1,4 @@
-"""The bell card that offers to redo older results (results versions, Task 8)."""
+"""The bell card that offers to redo older results."""
 
 import importlib.util
 from pathlib import Path

@@ -1,8 +1,8 @@
-"""Cassette-backed contract tests for the Intro & Credits vendor calls (recorded against the storage lab).
+"""Cassette-backed contract tests for the Intro & Credits vendor calls (recording: tests/cassettes/README.md).
 
 Pins the URLs and response shapes of Plex's marker read (``includeMarkers=1``) and the Media Preview Bridge markers
 routes plus Jellyfin's core ``/MediaSegments``. Item ids are resolved through the same recorded calls, so replay needs
-no ids in this file. Recording: tests/cassettes/README.md → "Markers (lab)".
+no ids in this file. Recording: tests/cassettes/README.md → "Cassettes recorded on servers of your own".
 """
 
 from __future__ import annotations
@@ -54,16 +54,16 @@ def jellyfin_lab():
 class TestPlexMarkerReadContract:
     def test_markers_of_a_synth_episode(self, plex_lab):
         rating_key = plex_lab._resolve_one_path(SYNTH_E01)
-        assert rating_key, "the synth episode must be in the lab Plex library when recording"
+        assert rating_key, "the synth episode must be in the Plex library when recording"
         markers = plex_lab.get_markers(rating_key)
-        assert markers, "record after the phase-1 lab backfill published the synth chapters to Plex"
+        assert markers, "record after a backfill published the synth chapters to Plex"
         assert {m["type"] for m in markers} <= {"intro", "credits"}
         for m in markers:
             assert set(m) == {"type", "start_ms", "end_ms", "final"}
             assert isinstance(m["start_ms"], int) and isinstance(m["end_ms"], int) and m["end_ms"] > m["start_ms"]
 
-        # Pin the actual millisecond values the lab backfill published for the synth
-        # chapters (phase1-results.md: intro 10-40s, credits 100-120s) so a units
+        # Pin the actual millisecond values the backfill published for the synth
+        # chapters (intro 10-40s, credits 100-120s) so a units
         # regression (e.g. ms -> ticks) fails loudly instead of just satisfying the
         # shape checks above.
         by_type = {m["type"]: m for m in markers}
@@ -80,7 +80,7 @@ class TestPlexMarkerReadContract:
 class TestJellyfinBridgeMarkersContract:
     def test_store_serve_read_delete_round_trip(self, jellyfin_lab):
         item_id = jellyfin_lab._uncached_resolve_remote_path_to_item_id(SYNTH_E01)
-        assert item_id, "the synth episode must be in the lab Jellyfin library when recording"
+        assert item_id, "the synth episode must be in the Jellyfin library when recording"
         before = jellyfin_lab.get_bridge_marker_state(item_id)
         assert before is not None and set(before) == {"segments", "fileSize", "stale"}
 
@@ -101,7 +101,7 @@ class TestJellyfinBridgeMarkersContract:
         assert jellyfin_lab.delete_bridge_markers(item_id).status_code == 204
         assert jellyfin_lab.get_bridge_marker_state(item_id)["segments"] == []
 
-        # Put back what the lab had, so recording leaves the lab as it found it.
+        # Put back what the server had, so recording leaves it as it was.
         if before["segments"]:
             jellyfin_lab.put_bridge_markers(item_id, before["segments"], file_size=before["fileSize"])
 

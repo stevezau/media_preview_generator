@@ -236,7 +236,7 @@ def test_checked_item_gone_from_disk_is_a_finished_skip_with_its_reason():
 
 
 def test_check_forwards_resolved_pin_to_process_canonical_path():
-    """D34 shape: the check call must forward the resolved per-item pin as
+    """The check call must forward the resolved per-item pin as
     server_id_filter, exactly like the processing worker — a wrong pin here
     means a wrong skip decision (missing preview). resolve_per_item_pin's
     own matrix is covered in test_worker; here we lock in that the check

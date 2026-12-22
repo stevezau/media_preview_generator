@@ -26,7 +26,6 @@ WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 ACTIONLINT_IMAGE = "rhysd/actionlint:1.7.7"
 # The docs tests docs-check.yml exists to run.
 DOCS_TEST_FILES = [
-    "tests/test_benchmark_summary.py",
     "tests/test_brand_assets.py",
     "tests/test_docs_images.py",
     "tests/test_docs_links.py",

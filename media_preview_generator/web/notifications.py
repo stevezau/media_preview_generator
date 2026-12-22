@@ -372,9 +372,8 @@ def _build_unhealthy_media_mounts_notification() -> dict[str, Any] | None:
     Mirrors the startup WARNING (``app._warn_unhealthy_media_mounts``)
     into the bell dropdown so the operator sees the problem in the UI,
     not just the log. An ``empty`` mount is the stale-bind-mount
-    signature that made job be0151d2 fail as "missing on disk" for
-    files that existed on the host. See
-    project_stale_bindmount_missing_on_disk.
+    signature: jobs fail as "missing on disk" for files that exist
+    on the host.
     """
     from ..config import detect_unhealthy_media_mounts
     from .settings_manager import get_settings_manager

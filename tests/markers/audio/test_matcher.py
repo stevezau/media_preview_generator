@@ -1,4 +1,4 @@
-"""v3 matcher port == fp3 reference, run for run and segment for segment; planted intros are found."""
+"""The matcher agrees with the reference one, run for run and segment for segment; planted intros are found."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import pytest
 
 from media_preview_generator.markers.audio import POINT_S
 from media_preview_generator.markers.audio import matcher as m
-from tools.markers_eval import fp3_reference as ref
+from tests.helpers import season_matcher_reference as ref
 
 MIN_PTS = int(ref.MIN_S / ref.POINT_S)
 

@@ -208,7 +208,7 @@ def _vaapi_node_for(vendor: str) -> str | None:
     """A render node whose kernel driver is ``vendor``'s and whose VAAPI device FFmpeg can open and decode on.
 
     Uses the app's own startup check (a real VAAPI decode of the bundled sample), so a node that exists but isn't
-    this vendor's (storage's NVIDIA renderD128), or one whose VA driver can't open it, skips the row instead of failing
+    this vendor's (another GPU's renderD128), or one whose VA driver can't open it, skips the row instead of failing
     it with "No VA display found".
 
     Args:

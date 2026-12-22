@@ -100,11 +100,3 @@ class TestDocsWorkflows:
         paths = _triggers(_load("docs-check.yml"))["push"]["paths"]
         assert {"docs/**", "*.md"} <= set(paths)
         assert [p for p in paths if p != own and p not in ci_skips] == []
-
-    @pytest.mark.parametrize("folder", ["design", "benchmark", "superpowers"])
-    def test_the_site_deploy_skips_folders_the_site_leaves_out(self, folder: str) -> None:
-        config = yaml.safe_load((REPO_ROOT / "docs" / "_config.yml").read_text(encoding="utf-8"))
-        assert f"{folder}/" in config["exclude"]
-        paths = _triggers(_load("docs.yml"))["push"]["paths"]
-        assert not _watched(f"docs/{folder}/note.md", paths)
-        assert _watched("docs/guides.md", paths)

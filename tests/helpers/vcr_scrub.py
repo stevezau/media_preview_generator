@@ -21,8 +21,8 @@ def _scrub_request_uri(request):
     """Replace the recorded URI's host/port/scheme with a fake one.
 
     Cassettes commit to the repo, so the URI MUST NOT leak:
-    - LAN IPs (``172.16.10.210``)
-    - Plex direct cert hostnames (``172-16-10-240.262280e6da5f4e50adbc3bffffa82415.plex.direct``)
+    - LAN IPs (``192.168.1.20``)
+    - Plex direct cert hostnames (``192-168-1-20.<32 hex digits>.plex.direct``)
       — these encode the user's Plex ``machineIdentifier``.
     - Custom port numbers that hint at network topology.
     - The recording user's Emby/Jellyfin id in per-user paths (``/Users/<id>/Items/...``,
@@ -151,7 +151,7 @@ def _scrub_response_body(response):
     # The recording workflow (``tests/integration/up.sh``) ensures
     # path 1 is the normal case; path 2 is the safety net.
     #
-    # ``/media/synth-chapters/`` is the Intro & Credits lab's synthetic show —
+    # ``/media/synth-chapters/`` is the Intro & Credits cassettes' synthetic show —
     # generated fixtures, same trust level as the other prefixes.
     _SYNTHETIC_PREFIXES = ("/em-media/", "/jf-media/", "/media/Movies/Test ", "/media/synth-chapters/")
 
@@ -270,7 +270,7 @@ def _scrub_response_body(response):
     # - <Directory ...> entries inside <MediaContainer> list each
     #   library by title + uuid + locations. Strip everything except
     #   the structural envelope.
-    # - <Location path="/data_16tb/Movies" /> embeds the user's actual
+    # - <Location path="/mnt/media/Movies" /> embeds the user's actual
     #   mount paths.
     # - <Video>/<Episode>/<Movie> Metadata children embed every
     #   identifying field (title, summary, file path, IMDB tag).

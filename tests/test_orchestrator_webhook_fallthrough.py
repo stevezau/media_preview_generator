@@ -43,7 +43,7 @@ class TestClassifyProcessingMode:
     def test_webhook_source_but_no_paths_returns_refuse(self):
         """The defense in depth: webhook origin + missing paths must not
         silently become a full scan. This is the exact corruption shape
-        that produced Job e7968486."""
+        seen in production."""
         config = SimpleNamespace(webhook_paths=None, webhook_source="sonarr")
         assert _classify_processing_mode(config) == "refuse_malformed_webhook"
 
@@ -62,12 +62,12 @@ class TestClassifyProcessingMode:
 class TestRunProcessingRefusesMalformedWebhook:
     """Integration: ``run_processing`` itself must refuse early — BEFORE
     reaching either ``_run_full_scan_multi_server`` (the multi-server
-    fast path that Job e7968486 actually hit) or
+    fast path the bug actually hit) or
     ``_run_plex_full_scan_phase`` (the legacy single-Plex path)."""
 
     def _malformed_config(self, tmp_path=None):
-        """Webhook-origin job with no paths — the exact shape that
-        produced Job e7968486 after revival.
+        """Webhook-origin job with no paths — the exact shape a
+        revived job had.
 
         ``working_tmp_folder`` is required because ``run_processing``'s
         ``finally`` block runs cleanup even when the function returns
@@ -103,7 +103,7 @@ class TestRunProcessingRefusesMalformedWebhook:
             result = run_processing(config, selected_gpus=[])
 
         # Webhook-origin job with no paths must NOT trigger
-        # _run_full_scan_multi_server — that's the Job e7968486 regression.
+        # _run_full_scan_multi_server — that's the regression.
         mock_multi.assert_not_called()
         mock_legacy.assert_not_called()
         mock_webhook.assert_not_called()

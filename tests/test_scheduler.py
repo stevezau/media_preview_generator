@@ -338,12 +338,12 @@ class TestScheduleCRUD:
 
 
 # ========================================================================
-# Per-schedule stop_time (D20)
+# Per-schedule stop_time
 # ========================================================================
 
 
 class TestScheduleStopTime:
-    """D20 — optional stop_time pauses jobs at a daily time-of-day."""
+    """Optional stop_time pauses jobs at a daily time-of-day."""
 
     def test_create_with_stop_time_registers_stop_cron(self, scheduler_manager):
         """create_schedule with stop_time MUST register both the start and
@@ -462,7 +462,7 @@ class TestScheduleStopTime:
 
 
 class TestQuietHours:
-    """D21 — global queue pause/resume schedule."""
+    """Global queue pause/resume schedule."""
 
     def test_apply_quiet_hours_enabled_registers_only_the_recheck_job(self, scheduler_manager):
         scheduler_manager.apply_quiet_hours({"enabled": True, "start": "08:00", "end": "01:00"})
@@ -491,7 +491,7 @@ class TestQuietHours:
         assert not any(jid.startswith(("__qh_pause_", "__qh_resume_")) for jid in ids)
 
     def test_execute_scheduled_job_skipped_when_processing_paused(self, scheduler_manager, monkeypatch):
-        """D21 — when the global queue is paused (manual or quiet hours),
+        """When the global queue is paused (manual or quiet hours),
         a scheduled trigger MUST NOT spawn a new Job. Otherwise an
         every-15-min recently_added schedule would balloon the queue."""
         from media_preview_generator.web import scheduler as sched_mod
@@ -540,7 +540,7 @@ class TestQuietHours:
 
 
 class TestQuietHoursMultiWindow:
-    """D26 — multi-window Quiet Hours with per-window day-of-week filter."""
+    """Multi-window Quiet Hours with per-window day-of-week filter."""
 
     def test_normalise_legacy_single_window_form(self):
         from media_preview_generator.web.scheduler import normalise_quiet_hours
@@ -730,7 +730,7 @@ class TestLibraryHealthNightly:
 
 
 class TestExecuteScheduleStop:
-    """D20 — the stop handler pauses the right jobs and ignores others."""
+    """The stop handler pauses the right jobs and ignores others."""
 
     def test_pauses_only_jobs_from_this_schedule(self, scheduler_manager, monkeypatch):
         from media_preview_generator.web import scheduler as sched_mod
@@ -851,7 +851,7 @@ class TestScheduleRunNow:
         result = scheduler_manager.run_now(schedule["id"])
 
         assert result is True
-        # D20 — every scheduled callback now carries parent_schedule_id so
+        # Every scheduled callback now carries parent_schedule_id so
         # the spawned Job can later be paused by the schedule's stop_time
         # cron and resumed by the next start tick.
         mock_callback.assert_called_once_with(
@@ -1108,7 +1108,7 @@ class TestSchedulePersistence:
         manager.stop()
 
     def test_schedules_re_register_with_apscheduler_after_jobstore_wipe(self, tmp_path, monkeypatch):
-        """D30 — schedules.json is the source of truth; the SQLAlchemy
+        """schedules.json is the source of truth; the SQLAlchemy
         jobstore is just a derived cache. If scheduler.db is wiped (or
         was never persisted because of an earlier bug), the schedules
         should ALL re-register with APScheduler at next load. Without
@@ -1180,7 +1180,7 @@ class TestSchedulePersistence:
         manager2.stop()
 
     def test_schedules_re_register_preserves_stop_time_cron(self, tmp_path, monkeypatch):
-        """D30 — re-registration must also restore the per-schedule D20
+        """Re-registration must also restore the per-schedule
         stop-cron, otherwise schedules with a stop_time would lose their
         nightly pause behaviour after a restart."""
         config_dir = str(tmp_path / "config")
@@ -1208,7 +1208,7 @@ class TestSchedulePersistence:
 
         registered_ids = {j.id for j in manager2.scheduler.get_jobs()}
         assert s["id"] in registered_ids
-        assert f"{s['id']}__stop" in registered_ids, f"D20 stop-cron missing after jobstore wipe; got {registered_ids}"
+        assert f"{s['id']}__stop" in registered_ids, f"stop-cron missing after jobstore wipe; got {registered_ids}"
         manager2.stop()
 
 
@@ -1281,7 +1281,7 @@ class TestExecuteScheduledJobDispatch:
         kwargs = mock_callback.call_args.kwargs
         assert kwargs["library_id"] == "123"
         assert kwargs["library_name"] == "Movies"
-        # Audit fix — D20 contract: ``parent_schedule_id`` MUST be forwarded
+        # ``parent_schedule_id`` MUST be forwarded
         # so the schedule's stop_time can cancel its dispatched job. Without
         # this, the job runs unkillable past stop_time.
         assert kwargs.get("parent_schedule_id") == schedule["id"], (
@@ -2760,7 +2760,7 @@ def test_nothing_is_scheduled_after_a_fresh_start(tmp_path):
 
 
 class TestMultiLibrarySchedules:
-    """Phase H7: Schedule.library_ids list + back-compat migration."""
+    """Schedule.library_ids list + back-compat migration."""
 
     def test_create_schedule_with_multiple_libraries(self, scheduler_manager):
         schedule = scheduler_manager.create_schedule(

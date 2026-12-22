@@ -72,11 +72,10 @@ def test_jinja_html_comments_and_style_are_ignored(tmp_path: Path) -> None:
     assert _check(tmp_path, "page.html", text) == ["6: dash used as punctuation"]
 
 
-def test_default_set_covers_user_text_and_skips_design_docs() -> None:
+def test_default_set_covers_user_text_and_skips_the_docs_readme() -> None:
     found = {p.relative_to(check_prose.ROOT).as_posix() for p in check_prose.files([])}
     assert {"README.md", "docs/guides.md", "media_preview_generator/web/static/js/app.js"} <= found
     assert "media_preview_generator/web/templates/setup.html" in found
-    assert not any(p.startswith("docs/design/") for p in found)
     assert "docs/README.md" not in found
 
 

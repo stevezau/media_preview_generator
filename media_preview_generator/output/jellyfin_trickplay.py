@@ -44,7 +44,7 @@ References:
       https://github.com/jellyfin/jellyfin/blob/release-10.11.z/Emby.Server.Implementations/Library/PathManager.cs
     * Jellyfin ``TrickplayManager.RefreshTrickplayDataAsync`` (release-10.11.z) —
       https://github.com/jellyfin/jellyfin/blob/release-10.11.z/Jellyfin.Server.Implementations/Trickplay/TrickplayManager.cs
-    * Pre-D38 layout was ``<dir>/trickplay/<basename>-<width>/<i>.jpg`` plus
+    * The earlier layout was ``<dir>/trickplay/<basename>-<width>/<i>.jpg`` plus
       a ``<basename>-<width>.json`` manifest. Jellyfin 10.10+ never looked
       there — the output existed but rendered nowhere.
 """

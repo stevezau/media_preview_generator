@@ -85,7 +85,7 @@ def _cards(*views):
         (reg.STATE_UPDATE_NEEDED, "nuc", "nuc needs an update", "/nodes#node-abc123/health"),
         (reg.STATE_KEY_REFUSED, "nuc", "nuc refused the key", "/nodes#node-abc123/settings"),
         (reg.STATE_ACCESS_PROBLEM, "nuc", "nuc can't see your media", "/nodes#node-abc123/media/test"),
-        (reg.STATE_GPU_LOST, "storage", "storage lost its GPU", "/nodes#node-abc123/health"),
+        (reg.STATE_GPU_LOST, "tower", "tower lost its GPU", "/nodes#node-abc123/health"),
         (reg.STATE_NO_FFMPEG, "nuc", "nuc can't find FFmpeg", "/nodes#node-abc123/health"),
         # Settings holds the Remove button; Overview had nothing to do there.
         (reg.STATE_DUPLICATE, "nuc", "nuc is added twice", "/nodes#node-abc123/settings"),

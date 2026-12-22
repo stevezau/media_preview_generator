@@ -61,7 +61,7 @@ def credits(candidates, *, level="high", duration=MOVIE_MS, is_movie=True, order
 
 class TestAlone:
     def test_high_needs_a_second_source(self):
-        # "high" is the evaluation harness's level only: the app decides at "medium".
+        # "high" is never set by the app, which decides at "medium".
         d = credits([text(5_700_000)])[T.CREDITS]
         why = 'only on-screen text found the credits; at "high" a second source must agree'
         assert (d.status, d.reason, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, why, None)

@@ -125,7 +125,7 @@ class TestTokenExtraction:
 
 
 class TestRequestUrlConstruction:
-    """D31-class regression coverage: _request builds the HTTP URL by
+    """_request builds the HTTP URL by
     concatenating ``url.rstrip('/') + path``. Every test in TestTestConnection
     / TestListLibraries / TestResolveItemToRemotePath mocks _request itself,
     so a URL-construction bug inside _request (e.g. doubled prefix, missing
@@ -164,7 +164,7 @@ class TestRequestUrlConstruction:
             emby._request("GET", "/System/Info")
         assert len(captured) == 1
         assert captured[0]["url"] == "http://emby:8096/System/Info", (
-            f"URL was {captured[0]['url']!r}; D31 doubled-prefix or rstrip regression"
+            f"URL was {captured[0]['url']!r}; doubled-prefix or rstrip regression"
         )
         assert "//" not in captured[0]["url"].split("://", 1)[1]
 
@@ -653,7 +653,7 @@ def test_item_field_lookup_quotes_the_item_id_in_the_url_path(make_server, user_
 
 
 class TestResolveWithMarkersLibraryScope:
-    """Intro & Credits passes the libraries holding the file (audit C MED-1). Emby resolves by exact path, so the
+    """Intro & Credits passes the libraries holding the file. Emby resolves by exact path, so the
     preview opt-in never mattered; the answer is the same with or without the scope."""
 
     PATH = "/tv/Show/Season 01/Show S01E01.mkv"
@@ -696,7 +696,7 @@ class TestResolveRemotePathToItemIdViaExactPath:
             assert kwargs["params"]["Path"] == "/m/movie.mkv"
             # Don't accidentally hit a slow full-enumeration cap here.
             assert kwargs["params"].get("Limit") == 1
-            # Audit L2: scope to Movie,Episode so a non-video item
+            # Scope to Movie,Episode so a non-video item
             # (audiobook misclassified as Audio with overlapping
             # path layout) can't return a non-preview-worthy item id.
             # Pre-fix: no IncludeItemTypes filter → any item type
@@ -1949,7 +1949,7 @@ class TestGetExternalIdsEdgeCases:
         assert result["episode"] is None
 
     def test_movie_never_reports_tvdb_even_if_present(self, family):
-        # RULING (fix round 1, LOW): movies never report a tvdb id — different id space.
+        # Movies never report a tvdb id — different id space.
         server = family()
         movie = {"Type": "Movie", "ProviderIds": {"Tmdb": "862", "Tvdb": "999"}}
         server._fetch_item_fields = MagicMock(return_value=movie)
@@ -1958,7 +1958,7 @@ class TestGetExternalIdsEdgeCases:
         assert result["tmdb"] == "862"
 
     def test_unknown_type_maps_to_unknown_kind_with_no_ids(self, family):
-        # RULING (fix round 1, MED-3): an unrecognised kind reports NO ids at
+        # An unrecognised kind reports NO ids at
         # all, not just kind="unknown" with the item's own ProviderIds leaking through.
         server = family()
         item = {"Type": "MusicVideo", "ProviderIds": {"Tmdb": "1"}}
@@ -1983,7 +1983,7 @@ class TestGetExternalIdsEdgeCases:
         assert server.get_external_ids("x") is None
 
     def test_series_id_missing_keeps_season_episode_no_ids(self, family):
-        # RULING (fix round 1, HIGH-1): no SeriesId at all must not fall back
+        # No SeriesId at all must not fall back
         # to the episode's own ProviderIds, and must not attempt a series re-fetch.
         server = family()
         episode = {
@@ -2008,7 +2008,7 @@ class TestGetExternalIdsEdgeCases:
         server._fetch_item_fields.assert_called_once()
 
     def test_series_fetch_failure_keeps_season_episode_no_ids(self, family):
-        # RULING (fix round 1, HIGH-1, lab-verified on Jellyfin): a failed/empty
+        # Verified on a real Jellyfin: a failed/empty
         # series re-fetch must NEVER fall back to the episode's own (wrong,
         # per-episode) ProviderIds — that leaks an episode id into the series-id
         # slot. kind/season/episode are still reported; ids stay None.
@@ -2114,7 +2114,7 @@ class TestFetchItemFieldsEdgeCases:
 
 
 class TestChapterMarkers:
-    """``get_chapter_markers``: Emby's intro/credits markers live in the item's Chapters (spec §3.3)."""
+    """``get_chapter_markers``: Emby's intro/credits markers live in the item's Chapters."""
 
     def test_maps_chapters_to_marker_rows(self, make_server):
         server = make_server()

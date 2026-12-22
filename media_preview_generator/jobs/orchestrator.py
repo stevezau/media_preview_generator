@@ -41,7 +41,7 @@ def _resolve_webhook_path_to_canonical(
 
     Sonarr/Radarr emit paths in their own view (e.g. ``/data/TV Shows/X.mkv``)
     which won't match a server's library ``remote_paths`` (e.g.
-    ``/data_16tb/TV Shows``) until translated through the server's
+    ``/disk/TV Shows``) until translated through the server's
     ``path_mappings`` ``webhook_prefixes`` list. Calling
     :func:`find_owning_servers` with the raw webhook path silently
     misses every install where the webhook source and the media-
@@ -60,7 +60,7 @@ def _resolve_webhook_path_to_canonical(
       :class:`~servers.ownership.OwnershipMatch` across EVERY
       candidate, so owners whose libraries matched a different candidate
       are not dropped. On a heterogeneous-mount install (Plex on
-      ``/data_16tb``, Emby on ``/em-media``, both with
+      ``/disk``, Emby on ``/em-media``, both with
       ``webhook_prefixes=['/data']``), returning at the first match
       would publish to Plex only.
 
@@ -104,7 +104,7 @@ def _resolve_webhook_path_to_canonical(
     # Canonical-path picker:
     #   1. If a matching candidate exists on disk, pick that. Frame
     #      extraction reads from this path, so on multi-disk installs
-    #      (file lives on /data_16tb2 but /data_16tb is the first
+    #      (file lives on /disk2 but /disk is the first
     #      mapping) we MUST pick the disk that actually has the file
     #      or FFmpeg fails with "no such file or directory".
     #   2. Otherwise pick the first candidate any owner matched. Beats
@@ -120,7 +120,7 @@ def _resolve_webhook_path_to_canonical(
         # full candidate set so the operator can see we probed every backing
         # disk before falling back; "missing on every mapped disk for a file
         # that's clearly on the host" points straight at a container mount
-        # problem. See project_stale_bindmount_missing_on_disk.
+        # problem.
         canonical = matching_candidates[0]
         # A folder that's there but lacks the file is a file that left it (Sonarr replaced it, so the webhook names
         # the old file) or hasn't arrived yet: the dispatch reports that on its own. Only a missing folder too is the
@@ -1826,7 +1826,7 @@ def _run_webhook_paths_phase(
         # Resolve the webhook-source path to a server-view canonical
         # path AND its owners in one pass. Sonarr/Radarr emit paths in
         # their own namespace (``/data/TV Shows/...``) and the server
-        # libraries report a different one (``/data_16tb/TV Shows``);
+        # libraries report a different one (``/disk/TV Shows``);
         # the helper translates via webhook_prefixes and returns the
         # canonical form that matches the library, so the downstream
         # ``process_canonical_path._resolve_owners`` lookup (which

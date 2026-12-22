@@ -1532,8 +1532,7 @@ class TestOnlineLookups:
 
 
 # TheIntroDB's daily reserve, spent by other jobs, refuses this file's lookup exactly like a real
-# SourceLimiter.acquire() would (spec finding 4: this used to vanish into a DEBUG line with no trace on the file
-# or the job).
+# SourceLimiter.acquire() would.
 TIDB_BUDGET_EXHAUSTED = LookupResult("unavailable", detail="TheIntroDB budget_exhausted")
 # Several episodes of one season without the season chapter step, which would run the real ffprobe on the siblings.
 NO_CHAPTERS = {

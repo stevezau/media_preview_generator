@@ -49,14 +49,14 @@ mypy  # CI fails on any error
 gunicorn \
   --bind 0.0.0.0:8080 \
   --worker-class gthread \
-  --workers 1 \
+  --workers 1 --threads 8 \
   "media_preview_generator.web.wsgi:app"
 
 # With live reload (the same as DEV_RELOAD=true in the container)
 gunicorn --reload \
   --bind 127.0.0.1:8080 \
   --worker-class gthread \
-  --workers 1 \
+  --workers 1 --threads 8 \
   "media_preview_generator.web.wsgi:app"
 ```
 
@@ -84,7 +84,7 @@ pip install pre-commit
 pre-commit install
 ```
 
-It runs `ruff check --fix` and `ruff format` before each commit, so CI lint passes.
+It runs the checks in `.pre-commit-config.yaml`, ruff among them, before each commit.
 
 ### Commit messages
 
@@ -100,7 +100,7 @@ test: Add tests for SettingsManager
 ## Testing
 
 ```bash
-pytest                                          # All tests
+pytest                                          # Unit tests (skips gpu, e2e, integration and tooling)
 pytest --cov=media_preview_generator             # With coverage
 pytest tests/test_config.py -v                  # Specific file
 pytest -m "not gpu"                             # Skip GPU tests
@@ -110,49 +110,13 @@ pytest tests/ --ignore=tests/e2e -x             # Quick tests only
 
 ### Writing tests
 
-- Use pytest fixtures from `tests/conftest.py`
-- Mock external dependencies (Plex API, FFmpeg)
-
-```python
-def test_config_loads_from_env(monkeypatch, mock_config):
-    monkeypatch.setenv('PLEX_URL', 'http://test:32400')
-    config = load_config(...)
-    assert config.plex_url == 'http://test:32400'
-```
-
-## Project structure
-
-```
-media_preview_generator/
-├── config/       # Config dataclass, paths, validation
-├── gpu/          # GPU discovery, VAAPI/Vulkan probes, FFmpeg capability probing
-├── jobs/         # Orchestrator, dispatcher, worker pool, GPU fallback
-├── job_kinds.py  # Job kinds and their settings
-├── worker_groups.py  # Worker groups
-├── scan_filters.py   # Date added, recent seasons and release-year filters
-├── plex_client.py    # Plex library queries and path resolution
-├── bif_reader.py     # BIF parsing for the preview viewer
-├── processing/   # Per-file preview pipeline: routing, FFmpeg, frame cache, retry queue, HDR
-├── servers/      # Plex, Emby and Jellyfin clients, registry
-│                 # ownership.py maps a file path to the servers that own it
-├── output/       # Preview publishers: Plex bundle BIF, Emby sidecar BIF, Jellyfin trickplay
-│                 # journal.py writes the .meta sidecar that fingerprints the last publish
-├── markers/      # Intro & Credits detection, decisions, per-server publishers
-├── loudness/     # Loudness analysis jobs, resume and undo
-├── inspector/    # Per-file status for the Inspector page
-├── search/       # Library search query parsing and ranking
-├── nodes/        # Worker nodes: the app's client side, and the node server for MODE=node
-├── upgrade.py    # Settings migrations
-└── web/          # Flask app, auth, jobs, settings, scheduler, webhooks, templates, static files
-    ├── config_health.py    # Setup Health
-    ├── webhook_router.py   # /api/webhooks/incoming
-    ├── job_gate.py         # Job start-up gate
-    └── routes/   # HTTP and REST API blueprints (api_*.py per area)
-```
+- Use the fixtures in `tests/conftest.py`.
+- Mock external dependencies (Plex API, FFmpeg).
+- Conventions and examples: `.claude/rules/testing.md`.
 
 ## Architecture
 
-Keep these in mind when changing the web tier:
+[ARCHITECTURE.md](ARCHITECTURE.md) has the code map and the main design decisions. Keep these in mind when changing the web tier:
 
 - Run a single Gunicorn worker. Job state, schedules, and the in-memory frame cache all live in-process. Two or more Gunicorn workers would split that state, and one worker's job would be invisible to the other. The `gthread` worker class with a high thread count handles concurrency inside the one process.
 - WebSocket transport is Flask-SocketIO in `threading` mode, so one Gunicorn worker serves REST and WebSocket without an event-loop framework like eventlet.
@@ -227,12 +191,15 @@ The GitHub Actions workflows live in `.github/workflows/`:
 
 | Workflow | Purpose | Fork action |
 |---|---|---|
-| `ci.yml` | Lint (ruff, actionlint), unit and e2e tests, integration tests, Docker image build/push for `main`, `dev` and tags | Change `DOCKER_IMAGE` (top of the file) to your Docker Hub namespace |
+| `ci.yml` | Lint (ruff, actionlint), unit and e2e tests, integration tests, Docker image build/push for `dev` and tags | Change `DOCKER_IMAGE` (top of the file) to your Docker Hub namespace |
 | `docker-pr.yml` | Builds per-PR Docker previews on GHCR (needs the `build-docker` label) | Nothing to change |
 | `docker-pr-cleanup.yml` | Removes PR-preview images when PRs close | Nothing to change |
 | `docs.yml`, `docs-check.yml` | Build and publish the Jekyll docs site; check docs-only PRs | Nothing to change |
 | `emby-plugin.yml`, `jellyfin-plugin.yml`, `plugins-ci.yml` | Build and release the Emby and Jellyfin plugins | Nothing to change |
-| `marker-agent.yml` | Builds and publishes the Plex database node image to GHCR, and attaches the Windows node zip to the release, on `marker-agent-v*` tags | Nothing to change |
+| `marker-agent.yml` | Builds and publishes the Plex database node image to GHCR, and attaches the Windows and macOS node downloads to the release, on `marker-agent-v*` tags | Nothing to change |
+| `windows-node.yml`, `macos-node.yml`, `macos-worker-node.yml` | Test the Windows and macOS nodes on pull requests that touch them | Nothing to change |
+| `ai-review.yml`, `claude.yml` | AI review of pull requests, and answers to `@claude` | Needs `CLAUDE_CODE_OAUTH_TOKEN`; disable them if you don't use Claude |
+| `triage.yml`, `stale.yml` | Label new issues and close quiet ones | Set `client-id` in both files to your own GitHub App and add its key; `triage.yml` also needs `CLAUDE_CODE_OAUTH_TOKEN`. Disable them otherwise |
 
 Repository secrets (**Settings → Secrets and variables → Actions**):
 
@@ -242,6 +209,8 @@ Repository secrets (**Settings → Secrets and variables → Actions**):
 | `DOCKERHUB_TOKEN` | `ci.yml` (tag pushes) | Sync `DOCKERHUB_README.md` to the Docker Hub description |
 | `CODECOV_TOKEN` | `ci.yml` | Upload test coverage to Codecov (drives the README coverage badge) |
 | `PLEX_CLAIM_TOKEN` | `ci.yml` | Optional: claims the Plex container used by the real-vendor tests (those tests skip without it) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | `ai-review.yml`, `claude.yml`, `triage.yml` | Run the AI reviews and the issue bot |
+| `TRIAGE_APP_PRIVATE_KEY` | `triage.yml`, `stale.yml` | The GitHub App that labels and closes issues |
 
 `docker-pr.yml`, `docker-pr-cleanup.yml` and `marker-agent.yml` publish to GHCR with the built-in `GITHUB_TOKEN`.
 
@@ -285,7 +254,7 @@ The plugins and the Plex database node have their own tags, so an app release ne
 
 - `plugin-v10.11.X.Y` builds both Jellyfin DLLs (`10.11.X.Y` and `12.0.X.Y`) and attaches both zips to one release. `.github/workflows/jellyfin-plugin.yml` also deploys the updated `manifest.json` (two `versions` entries, `targetAbi` `10.11.0.0` and `12.0.0.0`) with the docs site, which is how Jellyfin's catalogue sees the new version. Pull requests that touch the plugin build both in `.github/workflows/plugins-ci.yml`.
 - `emby-plugin-v*` builds the Emby plugin.
-- `marker-agent-v*` builds the Plex database node image and attaches the Windows node zip to the release.
+- `marker-agent-v*` builds the Plex database node image and attaches the Windows and macOS node downloads to the release.
 
 ### Building the Jellyfin plugin locally
 

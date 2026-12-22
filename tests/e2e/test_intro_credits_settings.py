@@ -592,7 +592,7 @@ class TestIntroCreditsSettings:
             Source.SEASON_AUDIO_PREVIOUS: "last season's audio is a hint, not a source in Where to check; never alone",
         }
         assert set(Source) == set().union(*rows.values()) | not_in_the_table.keys()
-        # The types a source can answer at all, where that's fewer than every type (spec §5.4: credit text).
+        # The types a source can answer at all, where that's fewer than every type (credit text).
         answers = {Source.CREDITS_TEXT: {MarkerType.CREDITS}}
 
         _open_settings(authed_page, app_url, _default_markers())
