@@ -135,7 +135,8 @@ MIN_SHORT_OPENING_S = 10.0
 # Some of those are only the first part of the titles: clips of the episode play over the middle, then the titles go on
 # with a stretch too short, or too long after, to be joined as a piece (Top Gear: 0-17 s, clips, 27-32 s). The two parts
 # together are long enough to count, but so are a logo and whatever the season's episodes share after it (a presenter's
-# introduction, a scene under a title), so at least two other seasons must open with the same first part.
+# introduction, a scene under a title), so at least two other seasons must open on both parts: a network's logo can be
+# the same in every season, what a season plays after it isn't.
 RETURN_MIN_RUN_S = 5.0
 RETURN_MAX_GAP_S = 20.0
 SAME_OPENING_SHARE = 0.6
@@ -874,6 +875,23 @@ def _shares_opening(run: Run, opening: IntroSegment) -> bool:
     return shared_s >= SAME_OPENING_SHARE * (opening.end_s - opening.start_s)
 
 
+def _parts_shared(own: np.ndarray, opening: IntroSegment, other: np.ndarray) -> tuple[Run | None, Run | None]:
+    """The first part of an episode's titles and the rest of them, as another file shares them (both files' heads): the
+    rest follows within ``RETURN_MAX_GAP_S`` in both. None for a part the other file doesn't have."""
+    runs = pair_runs(own, other, RETURN_MIN_RUN_S)
+    first = next((run for run in runs if _shares_opening(run, opening)), None)
+    if first is None:
+        return None, None
+    rest = (
+        run
+        for run in runs
+        if 0 <= run.a_start_s - first.a_end_s <= RETURN_MAX_GAP_S
+        and 0 <= run.b_start_s - first.b_end_s <= RETURN_MAX_GAP_S
+        and not _mostly_silence(own, IntroSegment(run.a_start_s, run.a_end_s, 0))
+    )
+    return first, next(rest, None)
+
+
 def opening_with_return(
     target: str, opening: IntroSegment, files: Sequence[str], points: Mapping[str, np.ndarray]
 ) -> IntroSegment | None:
@@ -886,31 +904,13 @@ def opening_with_return(
         points: Fingerprint per file.
 
     Returns:
-        From the first part's start to the median end of the second, with how many episodes share both; None unless at
+        From the first part's start to the median end of the rest, with how many episodes share both; None unless at
         least two do, half of those that share the first part, and both together last ``MIN_FILE_START_LENGTH_S``.
     """
     own = _head(points[target])
-    sharing, ends = 0, []
-    for path in files:
-        if path == target:
-            continue
-        runs = pair_runs(own, _head(points[path]), RETURN_MIN_RUN_S)
-        first = next((run for run in runs if _shares_opening(run, opening)), None)
-        if first is None:
-            continue
-        sharing += 1
-        second = next(
-            (
-                run
-                for run in runs
-                if 0 <= run.a_start_s - first.a_end_s <= RETURN_MAX_GAP_S
-                and 0 <= run.b_start_s - first.b_end_s <= RETURN_MAX_GAP_S
-                and not _mostly_silence(own, IntroSegment(run.a_start_s, run.a_end_s, 0))
-            ),
-            None,
-        )
-        if second is not None:
-            ends.append(second.a_end_s)
+    shared = [_parts_shared(own, opening, _head(points[path])) for path in files if path != target]
+    sharing = sum(first is not None for first, _ in shared)
+    ends = [rest.a_end_s for _, rest in shared if rest is not None]
     if len(ends) < 2 or not meets_quorum(len(ends), sharing):
         return None
     whole = IntroSegment(opening.start_s, float(np.median(ends)), len(ends))
@@ -918,20 +918,20 @@ def opening_with_return(
 
 
 def opens_alike(points: np.ndarray, opening: IntroSegment, other: np.ndarray) -> bool:
-    """Whether another file starts with the same sound as an episode's opening (in the episode's own seconds).
+    """Whether another season's file opens on the same titles as an episode, both parts of them.
+
+    The two are compared as they play, so a season released at another speed doesn't open alike.
 
     Args:
         points: The episode's fingerprint, as it plays.
-        opening: Its opening.
+        opening: The first part of its titles, in its own seconds.
         other: The other file's fingerprint, as it plays.
 
     Returns:
-        True when most of the opening plays near the start of the other file too.
+        True when the other file has most of the first part near its start, and the rest after it.
     """
-    return any(
-        run.b_start_s <= MIN_SHORT_OPENING_S and _shares_opening(run, opening)
-        for run in season_pair_runs(_head(points), _head(other))
-    )
+    first, rest = _parts_shared(_head(points), opening, _head(other))
+    return first is not None and first.b_start_s <= MIN_SHORT_OPENING_S and rest is not None
 
 
 def season_and_episode(path: str) -> tuple[int, int] | None:
@@ -2101,8 +2101,8 @@ def _whole_opening(
     """The answer for a short opening whose titles go on after clips (:func:`opening_with_return`): the whole of it once
     enough other seasons open alike (:func:`opens_alike`), until then its first part.
 
-    An answer that held the whole before keeps it: the other seasons can be deleted since, or be on a disk that can't
-    be read now.
+    An answer that held the whole before keeps it, unless a re-detect is forced: the other seasons can be deleted since,
+    or be on a disk that can't be read now.
 
     Args:
         ctx: The job's context.
@@ -2127,7 +2127,8 @@ def _whole_opening(
     if whole is None:
         return segment, None
     whole = in_own_time(whole, factor)
-    if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) == SEASON_AUDIO_ANSWER_VERSION and any(
+    held = not ctx.force and ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) == SEASON_AUDIO_ANSWER_VERSION
+    if held and any(
         row.source is Source.SEASON_AUDIO
         and row.end_ms is not None
         and abs(row.end_ms - whole.end_s * 1000) <= INTRO_END_TOLERANCE_MS

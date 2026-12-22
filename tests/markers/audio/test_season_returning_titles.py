@@ -1,6 +1,6 @@
 """An opening whose titles stop for clips of the episode and then go on (Top Gear: 0-17 s, clips, 27-32 s): season
 audio finds the first part, under 20 s, which alone reads like a logo. The whole of it counts once at least two other
-seasons of the show open with the same first part."""
+seasons of the show open on both parts."""
 
 from __future__ import annotations
 
@@ -86,20 +86,27 @@ class TestOpeningWithReturn:
 
 class TestOpensAlike:
     @staticmethod
-    def _alike(at: float, length_s: float = 14.0) -> bool:
+    def _alike(at: float = 0.0, length_s: float = 14.0, rest_at: float | None = 25.0) -> bool:
         own, other = noise(1, pts(200.0)), noise(2, pts(200.0))
         Plant(TITLES, 0.0, 14.0).into(own, 0)
-        plant = noise(TITLES, pts(14.0))[: pts(length_s)]
-        other[pts(at) : pts(at) + len(plant)] = plant
+        Plant(REST, 27.0, 6.0).into(own, 0)
+        titles = noise(TITLES, pts(14.0))[: pts(length_s)]
+        other[pts(at) : pts(at) + len(titles)] = titles
+        if rest_at is not None:
+            Plant(REST, at + rest_at, 6.0).into(other, 0)
         return season.opens_alike(own, OPENING, other)
 
     @pytest.mark.parametrize(("at", "alike"), [(0.0, True), (6.0, True), (9.5, True), (11.0, False), (60.0, False)])
-    def test_the_other_file_holds_it_in_its_first_10_s(self, at, alike):
+    def test_the_other_file_holds_the_titles_in_its_first_10_s(self, at, alike):
         assert self._alike(at) is alike
 
     @pytest.mark.parametrize(("length_s", "alike"), [(14.0, True), (9.0, True), (8.2, False)])
-    def test_most_of_it_is_there(self, length_s, alike):
-        assert self._alike(0.0, length_s) is alike
+    def test_most_of_the_first_part_is_there(self, length_s, alike):
+        assert self._alike(length_s=length_s) is alike
+
+    @pytest.mark.parametrize(("rest_at", "alike"), [(33.0, True), (36.0, False), (None, False)])
+    def test_the_rest_of_the_titles_follows_within_20_s(self, rest_at, alike):
+        assert self._alike(rest_at=rest_at) is alike
 
 
 def _touch(folder: Path, *names: str) -> list[str]:
@@ -168,6 +175,15 @@ def _logo_season(*seasons: int):
     return points
 
 
+def _one_logo_in_every_season(path: str) -> np.ndarray:
+    """A network's logo at 0-14 s of every season, and after the cold open a stretch only the season's episodes share."""
+    number, episode = (int(n) for n in re.search(r"S(\d\d)E(\d\d)", path).groups())
+    body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+    Plant(LOGO, 0.0, 14.0).into(body, 0)
+    Plant(100 + number, 24.0 + episode, 6.0).into(body, 0)
+    return body
+
+
 @pytest.fixture
 def show(tmp_path):
     def make(season_no: int, episodes: int = 4) -> list[str]:
@@ -222,6 +238,12 @@ class TestTheDetector:
             _fingerprint(store, s1, s2)
             assert _publish(store, s3[0]) == (None, UNCONFIRMED_OPENING_REASON)
 
+    def test_a_logo_that_opens_every_season_doesnt_make_what_follows_it_an_intro(self, store, show):
+        s1, s2, s3 = show(1), show(2), show(3)
+        with Audio(points=_one_logo_in_every_season):
+            _fingerprint(store, s1, s2)
+            assert _publish(store, s3[0]) == (None, UNCONFIRMED_OPENING_REASON)
+
     def test_an_episode_checked_before_the_other_seasons_gets_it_the_next_time(self, store, show):
         s1, s2, s3 = show(1), show(2), show(3)
         with Audio(points=_episode_points):
@@ -268,6 +290,35 @@ class TestTheDetector:
             assert _due(store, s3[0]) is True
             assert _publish(store, s3[0])[0] == (0, 31)
             assert _publish(store, new) == (None, UNCONFIRMED_OPENING_REASON)  # it never had the other seasons
+
+    @pytest.mark.parametrize("asked", ["redo", "re-detect"])
+    def test_a_redo_and_a_re_detect_ask_the_other_seasons_again(self, store, show, monkeypatch, asked):
+        s1, s2, s3 = show(1), show(2), show(3)
+        with Audio(points=_episode_points):
+            _fingerprint(store, s1, s2)
+            assert _publish(store, s3[0])[0] == (0, 31)
+            for path in (*s1, *s2):
+                os.remove(path)
+            if asked == "redo":  # of an answer an earlier version made
+                monkeypatch.setattr(season, "SEASON_AUDIO_VERSION", season.SEASON_AUDIO_VERSION + 1)
+                monkeypatch.setattr(season, "SEASON_AUDIO_ANSWER_VERSION", season.SEASON_AUDIO_ANSWER_VERSION + 1)
+            ctx = _context(store, s3[0], redo_older=asked == "redo", force=asked == "re-detect")
+            pipeline._run_detector(ctx, store.get_file(s3[0]), season_spec(), gpu=None, gpu_device_path=None,
+                                   phase=lambda _t: None, cancel_check=None, pause_check=None)  # fmt: skip
+        (answer,) = store.get_evidence(store.get_file(s3[0]).id)
+        assert round(answer.end_ms / 1000) == 14
+
+    def test_a_short_stretch_after_a_cold_open_isnt_taken_for_the_first_part(self, store, show):
+        def after_cold_open(path: str) -> np.ndarray:
+            body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+            Plant(TITLES, 6.0, 14.0).into(body, 0)
+            Plant(REST, 30.0 + int(re.search(r"E(\d\d)", path).group(1)), 6.0).into(body, 0)
+            return body
+
+        s1, s2, s3 = show(1), show(2), show(3)
+        with Audio(points=after_cold_open):
+            _fingerprint(store, s1, s2)
+            assert _publish(store, s3[0])[0] == (6, 20)
 
     def test_a_lone_episode_matched_with_the_previous_season_only_gets_its_hint(self, store, show):
         s1, s2 = show(1), show(2)
