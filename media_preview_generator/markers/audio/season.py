@@ -36,10 +36,13 @@ from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
 from ..decide import (
     COPIED_OPENING_REASON,
+    HEARD_OPENING_REASON,
     INTRO_END_TOLERANCE_MS,
+    LISTED_PAST_OPENING_MS,
     MIN_SEASON_OPENINGS,
+    PLAYS_LATER_REASON,
+    SEASON_CONFIRMED_REASON,
     DecisionStatus,
-    confirmed_by_the_season,
     copied_opening,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
@@ -50,7 +53,7 @@ from ..decide import (
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
 from ..missing import adopt_moved, library_folders
-from ..models import Candidate, FileIdentity, MarkerType, Source
+from ..models import Candidate, FileIdentity, Marker, MarkerType, Source
 from ..probe import MediaProbe, ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
@@ -170,8 +173,13 @@ UNREADABLE_MEMBER_RETRY = timedelta(days=1)
 # How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must be
 # missing to count as unheard (:func:`_opening_heard`). Of 147 short openings only the online databases gave,
 # 145 shared 5 s or more with another episode.
-MIN_UNHEARD_RUN_S = 3.0
+MIN_HEARD_RUN_S = 3.0
 MIN_UNHEARD_IN = 3
+# An opening IntroDB or TheIntroDB lists that season audio didn't find (:func:`listed_opening_heard`). People time a
+# title sequence to the second, so one just under 20 s can be listed as 20 s or a little more.
+MAX_LISTED_OPENING_MS = 25_000
+# How far into another episode an opening's sound must play to follow a scene there (:func:`opening_plays_later`).
+MIN_OPENING_SCENE_S = 20.0
 # Between the season's signature and the other seasons', in the signature of an answer that waits for them
 # (:func:`_waiting_signature`).
 _WAITS_FOR_OTHER_SEASONS = "+"
@@ -1292,11 +1300,9 @@ def season_opening_ends(
     ]
     if not found:
         return ()
-    before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
-    if before is not None and before.status is DecisionStatus.DECIDED and confirmed_by_the_season(before.reason):
+    if (before := _intro_decided_for(ctx, rec, SEASON_CONFIRMED_REASON)) is not None:
         # The marker's end can be another agreeing source's, so season audio's own still counts within their tolerance.
-        markers = ctx.store.get_markers(rec.id).get(MarkerType.INTRO, ())
-        agreed = [end for end in found if any(abs(end - m.end_ms) <= INTRO_END_TOLERANCE_MS for m in markers)]
+        agreed = [end for end in found if abs(end - before.end_ms) <= INTRO_END_TOLERANCE_MS]
         return (tuple(agreed),) * MIN_SEASON_OPENINGS
     group = set(_season_view(ctx, rec.canonical_path).group().episodes)
     ends: dict[tuple[int, int], tuple[int, ...]] = {}
@@ -1340,28 +1346,135 @@ def copied_opening_unheard(
 
 
 def _opening_heard(ctx: PipelineContext, rec: FileRecord, span: tuple[int, int]) -> bool | None:
-    """Whether another episode of the season shares ``MIN_UNHEARD_RUN_S`` of a file's opening, wherever in its intro
-    window. None when none does but fewer than ``MIN_UNHEARD_IN`` can be compared (they have a cached fingerprint and
-    play at the file's speed), or a disk of the season can't be read."""
+    """Whether another episode of the season shares ``MIN_HEARD_RUN_S`` of a file's opening, wherever in its intro
+    window. None when none does but fewer than ``MIN_UNHEARD_IN`` can be compared, or a disk of the season can't be
+    read."""
+    shared = _shared_with_the_season(ctx, rec, span)
+    if any(runs for _, runs in shared):
+        return True
+    compared = {episode for episode, _ in shared}
+    return None if len(compared) < MIN_UNHEARD_IN or _season_view(ctx, rec.canonical_path).unreadable else False
+
+
+def _shared_with_the_season(
+    ctx: PipelineContext, rec: FileRecord, span: tuple[int, int]
+) -> list[tuple[tuple[int, int], list[Run]]]:
+    """What each file of the season's other episodes shares with a stretch of this one, in both files' own seconds, but
+    silence. Kept for the run in ``ctx.run_memo``: a file is decided after each source answers.
+
+    Only files with a cached fingerprint that play at this file's speed can be compared; an episode with several files
+    comes once for each."""
     own, points = season_and_episode(rec.canonical_path), _cached_points(ctx, rec)
     if own is None or points is None:
-        return None
-    sound = points[round(span[0] / 1000 / POINT_S) : round(span[1] / 1000 / POINT_S)]
+        return []
+    memo = ctx.run_memo(rec.canonical_path)
+    key = f"shared with the season {span}"
+    if key in memo:
+        return memo[key]
+    start_s = span[0] / 1000
+    sound = points[round(start_s / POINT_S) : round(span[1] / 1000 / POINT_S)]
     speed = playback_speed(ctx.store.get_frame_rate(rec.id)[1])
-    view = _season_view(ctx, rec.canonical_path)
-    compared = set()
-    for path in view.group().episodes:
+    shared = []
+    for path in _season_view(ctx, rec.canonical_path).group().episodes:
         episode = season_and_episode(path)
-        member = _current_record(ctx, path) if episode != own else None
+        member = _current_record(ctx, path) if episode is not None and episode != own else None
         if member is None or playback_speed(ctx.store.get_frame_rate(member.id)[1]) != speed:
             continue
         other = _cached_points(ctx, member)
-        if other is None:
-            continue
-        if pair_runs(sound, other, MIN_UNHEARD_RUN_S):
-            return True
-        compared.add(episode)
-    return None if view.unreadable or len(compared) < MIN_UNHEARD_IN else False
+        if other is not None:
+            runs = [r for r in pair_runs(sound, other, MIN_HEARD_RUN_S) if heard_in([r], sound, first=True)]
+            shared.append(
+                (
+                    cast("tuple[int, int]", episode),
+                    [r._replace(a_start_s=r.a_start_s + start_s, a_end_s=r.a_end_s + start_s) for r in runs],
+                )
+            )
+    memo[key] = shared
+    return shared
+
+
+def listed_opening_heard(
+    ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]
+) -> Candidate | None:
+    """The part of a file's IntroDB or TheIntroDB opening that the season's other episodes play too
+    (``DecisionContext.heard_opening``), for a file season audio found no intro in.
+
+    Season audio answers for a season on its own, so it wants half of it to share a stretch. With people listing the
+    opening too, two episodes that share most of it are enough, wherever they play it: a release can open on a logo the
+    others lack (Bob's Burgers S03E01: 6 s of Fox's), and titles can follow a scene. A listing copied from another
+    episode over a scene shares nothing with any. An opening they confirmed before stays confirmed.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        evidence: Its stored answers.
+        enabled: The sources that count.
+
+    Returns:
+        Season audio's answer for the opening, ending where the shared sound does; None when there is none.
+    """
+    answers = [c for c in evidence if c.source.value in enabled]
+    ends = [end for end in listed_opening_ends_ms(answers, rec.duration_ms or 0) if end <= MAX_LISTED_OPENING_MS]
+    if not ends or rec.season_key is None:
+        return None
+    before = _intro_decided_for(ctx, rec, HEARD_OPENING_REASON)
+    if before is not None and any(
+        -INTRO_END_TOLERANCE_MS <= end - before.end_ms <= LISTED_PAST_OPENING_MS for end in ends
+    ):
+        return Candidate(MarkerType.INTRO, before.start_ms, before.end_ms, Source.SEASON_AUDIO)
+    heard: dict[tuple[int, int], float] = {}
+    for episode, runs in _shared_with_the_season(ctx, rec, (0, max(ends))):
+        if sum(r.a_end_s - r.a_start_s for r in runs) >= SAME_OPENING_SHARE * max(ends) / 1000:
+            heard[episode] = max(heard.get(episode, 0.0), *(r.a_end_s for r in runs))
+    if len(heard) < MIN_SEASON_OPENINGS:
+        return None
+    return Candidate(MarkerType.INTRO, 0, round(float(np.median(list(heard.values()))) * 1000), Source.SEASON_AUDIO)
+
+
+def opening_plays_later(
+    ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]
+) -> bool:
+    """Whether at least two other episodes of the season play season audio's opening of this file after a scene of their
+    own (``DecisionContext.opening_plays_later``).
+
+    One isn't enough: a first episode can open on a promo or a recap, with the network's logo after it. An opening they
+    confirmed before stays confirmed.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        evidence: Its stored answers.
+        enabled: The sources that count.
+
+    Returns:
+        True when they do.
+    """
+    found = [
+        (c.start_ms, resolve_end_ms(c, rec.duration_ms or 0))
+        for c in openings(evidence, rec.duration_ms or 0)
+        if c.source is Source.SEASON_AUDIO and c.source.value in enabled
+    ]
+    if not found or rec.season_key is None or found[0][1] - found[0][0] >= MIN_FILE_START_LENGTH_S * 1000:
+        return False
+    span = found[0]
+    before = _intro_decided_for(ctx, rec, PLAYS_LATER_REASON)
+    if before is not None and abs(span[1] - before.end_ms) <= INTRO_END_TOLERANCE_MS:
+        return True
+    least_s = SAME_OPENING_SHARE * (span[1] - span[0]) / 1000
+    later = {
+        episode
+        for episode, runs in _shared_with_the_season(ctx, rec, span)
+        if any(r.b_start_s - r.a_start_s >= MIN_OPENING_SCENE_S and r.a_end_s - r.a_start_s >= least_s for r in runs)
+    }
+    return len(later) >= MIN_SEASON_OPENINGS
+
+
+def _intro_decided_for(ctx: PipelineContext, rec: FileRecord, reason: str) -> Marker | None:
+    """The file's stored intro when its decision's reason starts with this one."""
+    before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
+    if before is None or before.status is not DecisionStatus.DECIDED or not before.reason.startswith(reason):
+        return None
+    return next(iter(ctx.store.get_markers(rec.id).get(MarkerType.INTRO, ())), None)
 
 
 def _signature_paths(

@@ -14,8 +14,10 @@ from media_preview_generator.markers import decide as decide_module
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import (
     COPIED_OPENING_REASON,
+    HEARD_OPENING_REASON,
     LISTED_PAST_REASON,
     MIN_SEGMENT_MS,
+    PLAYS_LATER_REASON,
     SEASON_CONFIRMED_REASON,
     UNCONFIRMED_OPENING_REASON,
     DecisionContext,
@@ -1955,6 +1957,30 @@ class TestShortOpeningAtTheFileStart:
         )
         assert [(m.start_ms, m.end_ms) for m in d.markers] == [(0, end)]
 
+    @pytest.mark.parametrize("later", [True, False])
+    def test_one_two_others_play_after_a_scene_is_no_logo(self, later):
+        x = replace(ctx(publish_when="medium"), opening_plays_later=later)
+        d = decide([intro(S.SEASON_AUDIO, 0, 14_000)], x, {})[T.INTRO]
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, 14_000)] if later else [])
+        assert d.reason.startswith(PLAYS_LATER_REASON if later else UNCONFIRMED_OPENING_REASON)
+
+    @pytest.mark.parametrize(
+        ("listed_ms", "end"),
+        [(16_000, 15_500), (24_000, 15_500), (26_000, None)],
+        ids=["agrees", "runs-on", "runs-on-too-long"],
+    )
+    def test_a_listing_the_season_opens_on_counts_as_far_as_the_sound_goes(self, listed_ms, end):
+        """Season audio found nothing itself; two other episodes open on 15.5 s of the listed opening."""
+        x = replace(ctx(publish_when="medium"), heard_opening=intro(S.SEASON_AUDIO, 0, 15_500))
+        d = decide([intro(S.INTRODB, 0, listed_ms)], x, {})[T.INTRO]
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(0, end)] if end else [])
+        assert d.reason.startswith(HEARD_OPENING_REASON) is (end is not None)
+
+    def test_no_reason_that_is_read_back_starts_with_another(self):
+        """What the season told is found again by how the stored reason starts."""
+        read_back = (SEASON_CONFIRMED_REASON, PLAYS_LATER_REASON, HEARD_OPENING_REASON, COPIED_OPENING_REASON)
+        assert not [(a, b) for a in read_back for b in read_back if a is not b and a.startswith(b)]
+
     def test_a_copied_opening_no_other_episode_sounds_like_confirms_nothing(self):
         x = replace(ctx(publish_when="medium"), copied_opening_unheard=True)
         d = decide([intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 0, 18_000)], x, {})[T.INTRO]
@@ -2527,7 +2553,8 @@ def _ref_rests_on_a_file_read(marker, sane, x):
 def _ref_confirmed_short_openings(of_type, x):
     """The intros of 10 s or more from the file's first 2 s that confirm the opening: IntroDB's and TheIntroDB's with the
     season audio and SkipDB ones ending within 5 s of them, else season audio's own that end within 1 s of two of the
-    season's, else season audio's own of under 20 s that end up to 10 s before one of IntroDB's or TheIntroDB's."""
+    season's, else season audio's own of under 20 s that end up to 10 s before one of IntroDB's or TheIntroDB's, else
+    season audio's own that two other episodes play later in the file."""
     d = x.duration_ms
     short = [
         c
@@ -2541,13 +2568,9 @@ def _ref_confirmed_short_openings(of_type, x):
         return crowd + checks
     if by_season := [c for c in short if _ref_season_vouches(c, x)]:
         return by_season
-    return [
-        c
-        for c in short
-        if _ref_audio_opening(c, x)
-        and c.source is S.SEASON_AUDIO
-        and any(_ref_end(c, d) <= _ref_end(a, d) <= _ref_end(c, d) + 10_000 for a in crowd)
-    ]
+    own = [c for c in short if c.source is S.SEASON_AUDIO]
+    past = [c for c in own if any(_ref_end(c, d) <= _ref_end(a, d) <= _ref_end(c, d) + 10_000 for a in crowd)]
+    return [c for c in past if _ref_audio_opening(c, x)] or (own if x.opening_plays_later else [])
 
 
 def _ref_season_vouches(c, x):
@@ -2620,6 +2643,16 @@ def _ref_short_opening(cands, x):
         return d
     if any(_ref_season_vouches(c, x) for c in confirmed):
         return replace(d, reason=f"confirmed by IntroDB or TheIntroDB on two other episodes of the season; {d.reason}")
+    if not any(
+        c.start_ms < 2_000
+        and _ref_times_sane(c, x)
+        and any(0 <= _ref_end(c, x.duration_ms) - _ref_end(a, x.duration_ms) <= 10_000 for a in confirmed)
+        for c in of_type
+        if c.source in (S.INTRODB, S.THEINTRODB) and _ref_end(c, x.duration_ms) - c.start_ms >= 10_000
+    ):
+        return replace(
+            d, reason=f"two other episodes of the season play the same sound after their opening scene; {d.reason}"
+        )
     return replace(
         d,
         reason=f"IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found; {d.reason}",
@@ -2902,7 +2935,14 @@ def _ref_overlap(a, b):
 
 
 def _ref_decide(cands, x, locked):
-    """The usual rules; where they leave the intro undecided, its confirmed short opening, unless a recap overlaps it."""
+    """The usual rules; where they leave the intro undecided, its confirmed short opening, unless a recap overlaps it.
+    An opening the season's other episodes open on counts as season audio's."""
+    if x.heard_opening is not None:
+        out = _ref_decide([*cands, x.heard_opening], replace(x, heard_opening=None), locked)
+        if out[T.INTRO].status is DecisionStatus.DECIDED:
+            reason = f"two other episodes of the season play the sound of the opening IntroDB or TheIntroDB lists; {out[T.INTRO].reason}"
+            out[T.INTRO] = replace(out[T.INTRO], reason=reason)
+        return out
     usual = _ref_decide_with(cands, x, locked, None)
     if usual[T.INTRO].status is not DecisionStatus.NO_EVIDENCE:
         return usual
@@ -3294,14 +3334,24 @@ class TestMatchesReference:
                 ctx(publish_when="medium", types=(T.INTRO, T.RECAP), order=order),
                 season_opening_ends_ms=ends,
                 copied_opening_unheard=rng.random() < 0.05,
+                opening_plays_later=rng.random() < 0.4,
             )
+            if not any(c.source is S.SEASON_AUDIO for c in cands) and rng.random() < 0.3:
+                x = replace(x, heard_opening=intro(S.SEASON_AUDIO, 0, rng.choice(range(9_000, 25_001, 1_000))))
             got = decide(cands, x, {})
             assert got == _ref_decide(cands, x, {}), (cands, x)
             assert decide(cands[::-1], x, {}) == got, (cands, x)
             for m in got[T.INTRO].markers:
                 if m.start_ms < 2_000 and m.end_ms - m.start_ms < 20_000:
                     how[got[T.INTRO].reason.split(";")[0].split(":")[0]] += 1
-        assert min(how[r] for r in (SEASON_CONFIRMED_REASON, LISTED_PAST_REASON, "sources agree")) > 20, how
+        reasons = (
+            SEASON_CONFIRMED_REASON,
+            LISTED_PAST_REASON,
+            PLAYS_LATER_REASON,
+            HEARD_OPENING_REASON,
+            "sources agree",
+        )
+        assert min(how[r] for r in reasons) > 20, how
 
 
 def _checked_edge(marker):

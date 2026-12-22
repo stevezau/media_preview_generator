@@ -106,6 +106,10 @@ class TestVerdict:
         assert ep.partners(members[2:]) == [members[2], members[3], members[4]]
 
 
+def _decoded_times(start_s, end_s):
+    return [float(t) for t in np.arange(start_s, end_s, 1.0 / ep.DECODE_FPS)]
+
+
 def _frames_at(times, picture_at):
     return [(t, picture_at(t)) for t in times]
 
@@ -113,11 +117,31 @@ def _frames_at(times, picture_at):
 class TestShareAlike:
     def test_each_instant_pairs_the_nearest_frames_at_both_files_shifts(self):
         times = [10.0, 10.5, 11.0]
-        target = _frames_at([10.5, 11.0, 11.5], lambda t: _textured(int(t * 10)))
+        target = _frames_at(_decoded_times(10.0, 12.0), lambda t: _textured(int(t * 8)))
         # The partner shows the same pictures 20.0 s later: aligned only with the shifts applied.
-        partner = _frames_at([30.5, 31.0, 31.5], lambda t: _textured(int((t - 20.0) * 10)))
+        partner = _frames_at(_decoded_times(29.5, 32.5), lambda t: _textured(int((t - 20.0) * 8)))
         assert ep.share_alike(times, target, 0.5, partner, 20.5) == 1.0
         assert ep.share_alike(times, target, 0.5, partner, 21.0) == 0.0
+
+    @pytest.mark.parametrize(
+        ("late_s", "share"), [(0.125, 1.0), (-0.25, 1.0), (0.31, 1.0), (-0.375, 1.0), (0.5, 0.0), (-0.5, 0.0)]
+    )
+    def test_the_sound_can_line_two_files_up_a_few_frames_off(self, late_s, share):
+        """Mayday S03E01: the same fast title in every episode, 0.14-0.31 s from where the sound put it."""
+        times = [10.0, 10.5, 11.0, 11.5]
+        target = _frames_at(_decoded_times(9.5, 12.0), lambda t: _textured(int(t * 8)))
+        partner = _frames_at(_decoded_times(9.5, 12.0), lambda t: _textured(round((t - late_s) * 8)))
+        assert ep.share_alike(times, target, 0.0, partner, 0.0) == share
+
+    def test_every_instant_is_moved_alike(self):
+        """Pictures that match early here and late there are no title both files end on."""
+        times = [10.0, 10.5, 11.0, 11.5]
+        target = _frames_at(_decoded_times(9.5, 12.0), lambda t: _textured(int(t * 8)))
+        early = _frames_at(_decoded_times(9.5, 10.4), lambda t: _textured(int((t + 0.25) * 8)))
+        late = _frames_at(_decoded_times(11.125, 12.0), lambda t: _textured(int((t - 0.25) * 8)))
+        between = _frames_at(_decoded_times(10.5, 11.1), lambda t: _textured(900 + int(t * 8)))
+        partner = [*early, *between, *late]
+        assert ep.share_alike(times, target, 0.0, partner, 0.0) == 0.5
 
     def test_the_same_end_card_after_a_re_cut_lead_in_is_the_same_end_picture(self):
         # Tomb Raider King S01E12: the opening's last 1.5 s before its end card are re-cut (and ~0.4 s out of sync)
@@ -158,6 +182,7 @@ class TestShareAlike:
         card = _textured(52)
         target = _frames_at(times, lambda t: card if t >= 87.5 else _textured(int(t * 10)))
         partner = [(t, card if t >= 87.5 else _textured(int(t * 10) + 1)) for t in times if t != 88.0]
+        partner[-1] = (88.8, card)  # 88.0 has no frame near it, however the partner is moved
         assert ep.share_alike(times, target, 0.0, partner, 0.0) == pytest.approx(2 / 5)
 
     def test_an_instant_with_no_frame_within_a_quarter_second_is_left_out(self):
@@ -479,14 +504,14 @@ class TestDecodeFrames:
     @pytest.mark.parametrize(
         ("gpu", "device", "download_format", "hw_args", "video_filter"),
         [
-            ("NVIDIA", "cuda:0", "nv12", CUDA, f"fps=2,hwdownload,format=nv12,{NEIGHBOR}"),
-            ("NVIDIA", "cuda:0", "p010le", CUDA, f"fps=2,hwdownload,format=p010le,{NEIGHBOR}"),
+            ("NVIDIA", "cuda:0", "nv12", CUDA, f"fps=8,hwdownload,format=nv12,{NEIGHBOR}"),
+            ("NVIDIA", "cuda:0", "p010le", CUDA, f"fps=8,hwdownload,format=p010le,{NEIGHBOR}"),
             # On VAAPI the frames fps picked are copied on the GPU before the download (frames.decode_command).
-            ("INTEL", "/dev/dri/renderD128", "nv12", VAAPI, f"fps=2,{VAAPI_COPY},hwdownload,format=nv12,{NEIGHBOR}"),
-            ("AMD", "/dev/dri/renderD128", "p010le", VAAPI, f"fps=2,{VAAPI_COPY},hwdownload,format=p010le,{NEIGHBOR}"),
+            ("INTEL", "/dev/dri/renderD128", "nv12", VAAPI, f"fps=8,{VAAPI_COPY},hwdownload,format=nv12,{NEIGHBOR}"),
+            ("AMD", "/dev/dri/renderD128", "p010le", VAAPI, f"fps=8,{VAAPI_COPY},hwdownload,format=p010le,{NEIGHBOR}"),
             # A pixel format the surfaces aren't known in: ffmpeg downloads each frame itself, the same scaler follows.
-            ("NVIDIA", "cuda:0", None, ["-hwaccel", "cuda", "-hwaccel_device", "0"], f"fps=2,{NEIGHBOR}"),
-            (None, None, "nv12", [], f"fps=2,{NEIGHBOR}"),
+            ("NVIDIA", "cuda:0", None, ["-hwaccel", "cuda", "-hwaccel_device", "0"], f"fps=8,{NEIGHBOR}"),
+            (None, None, "nv12", [], f"fps=8,{NEIGHBOR}"),
         ],
         ids=["cuda", "cuda-10-bit", "vaapi-intel", "vaapi-amd-10-bit", "cuda-unknown-format", "cpu"],
     )  # fmt: skip
@@ -513,7 +538,7 @@ class TestDecodeFrames:
         assert [call["hw_active"] for call in calls] == [True, False]
         assert "-hwaccel" not in calls[1]["command"] and len(got) == 1
         cpu = calls[1]["command"]
-        assert cpu[cpu.index("-vf") + 1] == f"fps=2,{self.NEIGHBOR},showinfo"
+        assert cpu[cpu.index("-vf") + 1] == f"fps=8,{self.NEIGHBOR},showinfo"
 
     @staticmethod
     def _fake_commands(monkeypatch, gpu_argv, cpu_argv):

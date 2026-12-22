@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 10
+DECIDE_RULES_VERSION = 11
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -189,14 +189,19 @@ LATER_SECTIONS_REASON = "plus {n} later {sections} from server markers"
 NO_EVIDENCE_REASON = "no evidence"
 # The same, for a file whose only answer is season audio's short opening (:func:`without_audio_openings`).
 UNCONFIRMED_OPENING_REASON = (
-    "only season audio found an intro, 10 to 20 s at the very start of the file;"
-    " IntroDB or TheIntroDB needs to confirm it, on this episode or on two others of the season"
+    "only season audio found an intro, 10 to 20 s at the very start of the file, which can be a logo;"
+    " IntroDB, TheIntroDB or two other episodes of the season need to confirm it"
 )
 # A short opening decided by the season's other episodes (:func:`_season_confirms`); the reason starts with this, so it
-# stays confirmed when they are deleted or can't be read (:func:`confirmed_by_the_season`).
+# stays confirmed when they are deleted or can't be read (``audio.season``).
 SEASON_CONFIRMED_REASON = "confirmed by IntroDB or TheIntroDB on two other episodes of the season"
 # A short opening decided by a listing that runs on past it (``LISTED_PAST_OPENING_MS``).
 LISTED_PAST_REASON = "IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found"
+# A short opening decided by where else its sound plays (``DecisionContext.opening_plays_later``), and one decided by two
+# other episodes playing the sound of a listing (``DecisionContext.heard_opening``). Both are read back by
+# ``audio.season``: what the season's other episodes told stands when they are deleted or can't be read.
+PLAYS_LATER_REASON = "two other episodes of the season play the same sound after their opening scene"
+HEARD_OPENING_REASON = "two other episodes of the season play the sound of the opening IntroDB or TheIntroDB lists"
 # An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
 # read back by ``audio.season.copied_opening_unheard``.
 COPIED_OPENING_REASON = (
@@ -240,6 +245,10 @@ class DecisionContext:
             TheIntroDB lists one for (:func:`listed_opening_ends_ms`).
         copied_opening_unheard: Whether no other episode of the season has the sound of the file's
             :func:`copied_opening`.
+        opening_plays_later: Whether at least two other episodes of the season play season audio's short opening of
+            this file well into theirs. Titles can follow an opening scene; a logo or rating card opens the file.
+        heard_opening: The part of an opening IntroDB or TheIntroDB lists here that at least two other episodes of the
+            season play, as season audio's answer; None when season audio has an answer of its own or they don't.
     """
 
     duration_ms: int
@@ -255,6 +264,8 @@ class DecisionContext:
     episode_parts: int = 1
     season_opening_ends_ms: tuple[tuple[int, ...], ...] = ()
     copied_opening_unheard: bool = False
+    opening_plays_later: bool = False
+    heard_opening: Candidate | None = None
 
 
 # A file holding several episodes, as Sonarr and Plex name one: "S01E04-E05" (a range) or "S01E04E05".
@@ -428,7 +439,8 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
     Nothing in the file tells a 10-20 s title sequence from the logos and rating cards that open most files, so it
     takes people who timed it: IntroDB or TheIntroDB agreeing with season audio or SkipDB on this episode, listing an
     opening here that runs on a little past season audio's (``LISTED_PAST_OPENING_MS``), or listing ones that end where
-    season audio's does for at least two other episodes of the season. Every other answer of at least 10 s still counts,
+    season audio's does for at least two other episodes of the season. Or it takes two other episodes that play it after
+    their opening scene (``DecisionContext.opening_plays_later``). Every other answer of at least 10 s still counts,
     so one that disagrees leaves the type undecided as it would anywhere else. The exception is an opening they list
     here that runs on past season audio's: it holds the whole of it. A copy (:func:`copied_opening`) that sounds like no
     other episode of the season confirms nothing.
@@ -452,6 +464,9 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
         if not confirmed:
             why = LISTED_PAST_REASON
             confirmed = [c for c in audio if _listed_past(c, found, ctx.duration_ms)]
+        if not confirmed and ctx.opening_plays_later:
+            why = PLAYS_LATER_REASON
+            confirmed = audio
     if not confirmed:
         return None
     logos = [c for c in of_type if c.source in _SEASON_AUDIO_GROUP and _is_short_opening(c, ctx.duration_ms)]
@@ -488,11 +503,6 @@ def _ending_where_it_is_heard(marker: Marker, of_type: list[Candidate], duration
         return marker
     heard = [e for e in ends[Source.SEASON_AUDIO] if 0 < e - marker.end_ms <= INTRO_END_TOLERANCE_MS]
     return replace(marker, end_ms=max(heard)) if heard else marker
-
-
-def confirmed_by_the_season(reason: str) -> bool:
-    """Whether a stored intro decision is a short opening the season's other episodes confirmed."""
-    return (reason or "").startswith(SEASON_CONFIRMED_REASON)
 
 
 def without_audio_openings(candidates: Iterable[Candidate], duration_ms: int) -> list[Candidate]:
@@ -2092,6 +2102,12 @@ def decide(
     # when its file is replaced) counts for nothing, as an unusable server answer: it confirms, decides and shortens
     # nothing. Every rule below reads ``candidates``, so dropping it here is the one place decide reads the flag.
     candidates = [c for c in candidates if not c.stale]
+    if ctx.heard_opening is not None:
+        out = decide([*candidates, ctx.heard_opening], replace(ctx, heard_opening=None), locked)
+        intro = out[MarkerType.INTRO]
+        if intro.status is DecisionStatus.DECIDED:
+            out[MarkerType.INTRO] = replace(intro, reason=f"{HEARD_OPENING_REASON}; {intro.reason}")
+        return out
     usual = without_audio_openings(candidates, ctx.duration_ms)
     out = _decide_types(usual, _with_audio_answered(ctx) if len(usual) < len(candidates) else ctx, locked)
     if out[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
