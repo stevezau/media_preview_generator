@@ -25,7 +25,6 @@ CLUSTER_TOLERANCE_S = 4.0
 QUORUM = 0.5
 TOP_SHIFTS = 40
 VALUE_SHIFTS = (-2, -1, 0, 1, 2)
-_MIN_PTS = int(MIN_RUN_S / POINT_S)
 GAP_PTS = int(MAX_GAP_S / POINT_S)
 _MATCHES_PER_CHUNK = 1 << 18
 _POPCOUNT8 = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)

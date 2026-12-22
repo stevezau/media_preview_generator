@@ -13,6 +13,7 @@ import pytest
 from media_preview_generator.markers import decide as decide_module
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.decide import (
+    COPIED_OPENING_REASON,
     LISTED_PAST_REASON,
     MIN_SEGMENT_MS,
     SEASON_CONFIRMED_REASON,
@@ -1972,7 +1973,7 @@ class TestShortOpeningAtTheFileStart:
     def test_a_copied_opening_no_other_episode_sounds_like_confirms_nothing(self):
         x = replace(ctx(publish_when="medium"), copied_opening_unheard=True)
         d = decide([intro(S.INTRODB, 0, 18_000), intro(S.SKIPDB, 0, 18_000)], x, {})[T.INTRO]
-        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+        assert (d.status, d.markers, d.reason) == (DecisionStatus.NO_EVIDENCE, (), COPIED_OPENING_REASON)
 
     @pytest.mark.parametrize(
         ("cands", "copied"),
@@ -2608,7 +2609,10 @@ def _ref_short_opening(cands, x):
         return d
     if any(_ref_season_vouches(c, x) for c in confirmed):
         return replace(d, reason=f"confirmed by IntroDB or TheIntroDB on two other episodes of the season; {d.reason}")
-    return replace(d, reason=f"IntroDB or TheIntroDB lists an opening that runs on a few seconds past it; {d.reason}")
+    return replace(
+        d,
+        reason=f"IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found; {d.reason}",
+    )
 
 
 def _ref_decide_sane(mtype, of_type, sane, x):
@@ -2890,6 +2894,9 @@ def _ref_decide(cands, x, locked):
         late = _ref_decide_with(cands, x, locked, opening)
         if late[T.INTRO].status is DecisionStatus.DECIDED:
             return late
+    if x.copied_opening_unheard:
+        usual[T.INTRO] = replace(usual[T.INTRO], reason=COPIED_OPENING_REASON)
+        return usual
     long_enough = [c for c in cands if _ref_end(c, x.duration_ms) - c.start_ms >= 10_000]
     if usual[T.INTRO].reason == "no evidence" and any(_ref_audio_opening(c, x) for c in long_enough):
         usual[T.INTRO] = replace(usual[T.INTRO], reason=UNCONFIRMED_OPENING_REASON)

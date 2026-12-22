@@ -307,8 +307,10 @@ class TestTheDetector:
             ctx = _context(store, s3[0], redo_older=asked == "redo", force=asked == "re-detect")
             pipeline._run_detector(ctx, store.get_file(s3[0]), season_spec(), gpu=None, gpu_device_path=None,
                                    phase=lambda _t: None, cancel_check=None, pause_check=None)  # fmt: skip
-        (answer,) = store.get_evidence(store.get_file(s3[0]).id)
+        rec = store.get_file(s3[0])
+        (answer,) = store.get_evidence(rec.id)
         assert round(answer.end_ms / 1000) == 14
+        assert "+" in store.get_detector_run(rec.id, Source.SEASON_AUDIO)  # it waits for the other seasons
 
     def test_a_short_stretch_after_a_cold_open_isnt_taken_for_the_first_part(self, store, show):
         def after_cold_open(path: str) -> np.ndarray:

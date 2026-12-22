@@ -59,18 +59,27 @@ def _context(store, path, **kwargs):
     return _ctx(store, _registry(path, ServerType.PLEX), detectors=(season_spec(),), settings_raw=SOURCES, **kwargs)
 
 
-def _intro(store, paths, points, *, online=(0, 18_000), skipdb=(0, 18_000), source=Source.INTRODB, rates=None):
+def _intro(
+    store, paths, points, *, online=(0, 18_000), skipdb=(0, 18_000), source=Source.INTRODB, rates=None, fail=None
+):
     """The first episode's intro in seconds once its season is fingerprinted and the databases list one, season audio
     having found none in it."""
-    with Audio(points=points, rates=rates or {}, retimed=lambda path, _factor: points(path)):
+    with Audio(fail=fail, points=points, rates=rates or {}, retimed=lambda path, _factor: points(path)):
         probe = MediaProbe(DUR, (), frame_rate=(rates or {}).get(paths[0]))
         _run(_context(store, paths[0]), paths[0], {"plex-1": ready_publisher()}, probe=probe, stage="process")
     rec = store.get_file(paths[0])
     for name, times in ((source, online), (Source.SKIPDB, skipdb)):
         store.replace_evidence(rec.id, name, [Candidate(MarkerType.INTRO, *times, name)])
     store.replace_evidence(rec.id, Source.SEASON_AUDIO, [])
-    decision = pipeline._decide(_context(store, paths[0]), rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO]
-    return [(m.start_ms / 1000, m.end_ms / 1000) for m in decision.markers]
+    return _again(store, paths[0])
+
+
+def _decide(store, path):
+    return pipeline._decide(_context(store, path), store.get_file(path), frozenset({MarkerType.INTRO}))
+
+
+def _again(store, path):
+    return [(m.start_ms / 1000, m.end_ms / 1000) for m in _decide(store, path)[MarkerType.INTRO].markers]
 
 
 FIVE = tuple(f"S01E{e:02d}" for e in range(1, 6))
@@ -110,8 +119,9 @@ def test_the_sound_after_the_opening_says_nothing_about_it(store, episodes):
         (("S01E01", "S01E02", "S01E03", "S01E04"), True),
         (("S01E01", "S01E02", "S01E03"), False),
         (("S01E01", "S01E01 2160p", "S01E02", "S01E03"), False),
+        (("S01E01", "S01E02 1080p", "S01E02 2160p", "S01E03"), False),
     ],
-    ids=["three-others", "two-others", "its-own-other-version"],
+    ids=["three-others", "two-others", "its-own-other-version", "another-in-two-versions"],
 )
 def test_it_takes_three_other_episodes(store, episodes, names, blocked):
     assert (_intro(store, episodes(*names), _points(SCENE_FIRST)) == []) is blocked
@@ -124,11 +134,12 @@ def test_releases_at_another_speed_cant_be_compared(store, episodes, others, blo
     assert (_intro(store, paths, _points(SCENE_FIRST), rates=rates) == []) is blocked
 
 
-def test_an_episode_replaced_since_isnt_compared(store, episodes, monkeypatch):
+def test_an_episode_replaced_since_isnt_compared(store, episodes):
     paths = episodes(*FIVE[:4])
-    current = season._current_record
-    monkeypatch.setattr(season, "_current_record", lambda ctx, path: None if path == paths[3] else current(ctx, path))
-    assert _intro(store, paths, _points(SCENE_FIRST)) != []
+    assert _intro(store, paths, _points(SCENE_FIRST)) == []
+    with open(paths[3], "ab") as file:
+        file.write(b"another release")
+    assert _again(store, paths[0]) != []
 
 
 def test_a_database_turned_off_copies_nothing(store, episodes):
@@ -139,12 +150,42 @@ def test_a_database_turned_off_copies_nothing(store, episodes):
     assert unheard == [True, False]
 
 
-def test_an_episode_not_fingerprinted_yet_isnt_judged(store, episodes, monkeypatch):
+def test_an_episode_ffmpeg_cant_fingerprint_isnt_judged(store, episodes):
     paths = episodes(*FIVE)
-    cached = season._cached_points
-    first = store.get_file
-    monkeypatch.setattr(season, "_cached_points", lambda ctx, rec: None if rec == first(paths[0]) else cached(ctx, rec))
-    assert _intro(store, paths, _points(SCENE_FIRST)) != []
+    assert _intro(store, paths, _points(SCENE_FIRST), fail={paths[0]}) != []
+
+
+@pytest.mark.parametrize("known", [True, False], ids=["decided-before", "never-decided"])
+@pytest.mark.parametrize("later", ["deleted", "disk-unreadable"])
+def test_what_the_season_told_stands_while_it_cant_be_heard(store, episodes, monkeypatch, known, later):
+    paths = episodes(*FIVE)
+    assert _intro(store, paths, _points(SCENE_FIRST)) == []
+    rec = store.get_file(paths[0])
+    if known:
+        store.save_decisions(rec.id, _decide(store, paths[0]), settings_fingerprint="f")
+    if later == "deleted":
+        for path in paths[2:]:
+            os.remove(path)
+    else:
+        view = season._SeasonView._read_videos
+        monkeypatch.setattr(season._SeasonView, "_read_videos", lambda self: (view(self)[0], {"/disk2/tv/Show"}))
+    assert (_again(store, paths[0]) == []) is known
+
+
+def test_an_episode_on_a_disk_that_is_back_decides_again(store, episodes):
+    """One that shares the sound counts whatever was decided without it."""
+    paths = episodes(*FIVE)
+    assert _intro(store, paths, _points(SCENE_FIRST)) == []
+    store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+    (sixth,) = episodes("S01E06")
+    points = _points({**SCENE_FIRST, 6: None})
+
+    def with_the_scene(path: str) -> np.ndarray:
+        return points(paths[0]) if path == sixth else points(path)
+
+    with Audio(points=with_the_scene):
+        _run(_context(store, sixth), sixth, {"plex-1": ready_publisher()}, stage="process")
+    assert _again(store, paths[0]) == [(0.0, 18.0)]
 
 
 def test_an_intro_a_copied_listing_gave_goes_once_the_season_can_be_heard(store, episodes):

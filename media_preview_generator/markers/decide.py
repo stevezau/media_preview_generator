@@ -193,7 +193,13 @@ UNCONFIRMED_OPENING_REASON = (
 # stays confirmed when they are deleted or can't be read (:func:`confirmed_by_the_season`).
 SEASON_CONFIRMED_REASON = "confirmed by IntroDB or TheIntroDB on two other episodes of the season"
 # A short opening decided by a listing that runs on past it (``LISTED_PAST_OPENING_MS``).
-LISTED_PAST_REASON = "IntroDB or TheIntroDB lists an opening that runs on a few seconds past it"
+LISTED_PAST_REASON = "IntroDB or TheIntroDB lists an opening that runs on a few seconds past the one season audio found"
+# An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
+# read back by ``audio.season.copied_opening_unheard``.
+COPIED_OPENING_REASON = (
+    "SkipDB has exactly the same intro times as IntroDB or TheIntroDB, so one copied the other,"
+    " and no other episode of the season has that sound"
+)
 _SHORTENED_RE = re.compile(r"; start shortened to the server's own marker(?: \(([^)]*)\))?$")
 # :func:`chapter_hint`'s label, read back.
 _CHAPTER_HINT_RE = re.compile(r"^the frames (move|keep) the credits chapter at (\d+) ms(?: to (\d+) ms)?$")
@@ -2071,6 +2077,9 @@ def decide(
         with_opening = _decide_types(candidates, ctx, locked, opening)
         if with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED:  # no recap overlaps it
             return with_opening
+    if ctx.copied_opening_unheard:
+        out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=COPIED_OPENING_REASON)
+        return out
     heard = any(c.source in _SEASON_AUDIO_GROUP for c in openings(candidates, ctx.duration_ms))
     if heard and out[MarkerType.INTRO].reason == NO_EVIDENCE_REASON:
         out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON)

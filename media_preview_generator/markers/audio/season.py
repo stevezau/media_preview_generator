@@ -35,6 +35,7 @@ from loguru import logger
 from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
 from ..decide import (
+    COPIED_OPENING_REASON,
     INTRO_END_TOLERANCE_MS,
     MIN_SEASON_OPENINGS,
     DecisionStatus,
@@ -167,7 +168,7 @@ MAX_GROUP_EPISODES = 40
 # this long (while unchanged).
 UNREADABLE_MEMBER_RETRY = timedelta(days=1)
 # How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must be
-# missing to count as unheard (:func:`copied_opening_unheard`). Of 147 short openings only the online databases gave,
+# missing to count as unheard (:func:`_opening_heard`). Of 147 short openings only the online databases gave,
 # 145 shared 5 s or more with another episode.
 MIN_UNHEARD_RUN_S = 3.0
 MIN_UNHEARD_IN = 3
@@ -1316,6 +1317,9 @@ def copied_opening_unheard(
     """Whether no other episode of the season has the sound of an opening only copied online times give
     (``DecisionContext.copied_opening_unheard``): the episode opens on a scene.
 
+    While that can't be told, what the last decision found stands: the other episodes can be deleted since, or be on a
+    disk that can't be read now.
+
     Args:
         ctx: The job's context.
         rec: The file.
@@ -1323,29 +1327,41 @@ def copied_opening_unheard(
         enabled: The sources that count.
 
     Returns:
-        True when none of the season's other episodes shares ``MIN_UNHEARD_RUN_S`` of the opening's sound, wherever in
-        its intro window, and at least ``MIN_UNHEARD_IN`` could be compared: they have a cached fingerprint and play at
-        the file's speed.
+        True when the opening isn't heard in the season (:func:`_opening_heard`).
     """
     span = copied_opening([c for c in evidence if c.source.value in enabled], rec.duration_ms or 0)
-    own = season_and_episode(rec.canonical_path)
-    points = _cached_points(ctx, rec) if span is not None and own is not None and rec.season_key is not None else None
-    if span is None or points is None:
+    if span is None or rec.season_key is None:
         return False
+    heard = _opening_heard(ctx, rec, span)
+    if heard is None:
+        before = ctx.store.get_decisions(rec.id).get(MarkerType.INTRO)
+        return before is not None and before.reason == COPIED_OPENING_REASON
+    return not heard
+
+
+def _opening_heard(ctx: PipelineContext, rec: FileRecord, span: tuple[int, int]) -> bool | None:
+    """Whether another episode of the season shares ``MIN_UNHEARD_RUN_S`` of a file's opening, wherever in its intro
+    window. None when none does but fewer than ``MIN_UNHEARD_IN`` can be compared (they have a cached fingerprint and
+    play at the file's speed), or a disk of the season can't be read."""
+    own, points = season_and_episode(rec.canonical_path), _cached_points(ctx, rec)
+    if own is None or points is None:
+        return None
     sound = points[round(span[0] / 1000 / POINT_S) : round(span[1] / 1000 / POINT_S)]
     speed = playback_speed(ctx.store.get_frame_rate(rec.id)[1])
-    compared = 0
-    for path in _season_view(ctx, rec.canonical_path).group().episodes:
-        member = _current_record(ctx, path) if season_and_episode(path) != own else None
+    view = _season_view(ctx, rec.canonical_path)
+    compared = set()
+    for path in view.group().episodes:
+        episode = season_and_episode(path)
+        member = _current_record(ctx, path) if episode != own else None
         if member is None or playback_speed(ctx.store.get_frame_rate(member.id)[1]) != speed:
             continue
         other = _cached_points(ctx, member)
         if other is None:
             continue
         if pair_runs(sound, other, MIN_UNHEARD_RUN_S):
-            return False
-        compared += 1
-    return compared >= MIN_UNHEARD_IN
+            return True
+        compared.add(episode)
+    return None if view.unreadable or len(compared) < MIN_UNHEARD_IN else False
 
 
 def _signature_paths(
