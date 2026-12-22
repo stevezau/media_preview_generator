@@ -39,6 +39,7 @@ from ..decide import (
     MIN_SEASON_OPENINGS,
     DecisionStatus,
     confirmed_by_the_season,
+    copied_opening,
     intro_chapter_length_ms,
     intro_chapter_limit_ms,
     listed_opening_ends_ms,
@@ -165,6 +166,11 @@ MAX_GROUP_EPISODES = 40
 # A season member ffprobe couldn't read, or ffmpeg couldn't fingerprint, is left out of other episodes' season steps for
 # this long (while unchanged).
 UNREADABLE_MEMBER_RETRY = timedelta(days=1)
+# How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must be
+# missing to count as unheard (:func:`copied_opening_unheard`). Of 147 short openings only the online databases gave,
+# 145 shared 5 s or more with another episode.
+MIN_UNHEARD_RUN_S = 3.0
+MIN_UNHEARD_IN = 3
 # Between the season's signature and the other seasons', in the signature of an answer that waits for them
 # (:func:`_waiting_signature`).
 _WAITS_FOR_OTHER_SEASONS = "+"
@@ -1302,6 +1308,44 @@ def season_opening_ends(
             if listed:
                 ends[episode] = (*ends.get(episode, ()), *listed)
     return tuple(ends.values())
+
+
+def copied_opening_unheard(
+    ctx: PipelineContext, rec: FileRecord, evidence: Iterable[Candidate], enabled: Collection[str]
+) -> bool:
+    """Whether no other episode of the season has the sound of an opening only copied online times give
+    (``DecisionContext.copied_opening_unheard``): the episode opens on a scene.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+        evidence: Its stored answers.
+        enabled: The sources that count.
+
+    Returns:
+        True when none of the season's other episodes shares ``MIN_UNHEARD_RUN_S`` of the opening's sound, wherever in
+        its intro window, and at least ``MIN_UNHEARD_IN`` could be compared: they have a cached fingerprint and play at
+        the file's speed.
+    """
+    span = copied_opening([c for c in evidence if c.source.value in enabled], rec.duration_ms or 0)
+    own = season_and_episode(rec.canonical_path)
+    points = _cached_points(ctx, rec) if span is not None and own is not None and rec.season_key is not None else None
+    if span is None or points is None:
+        return False
+    sound = points[round(span[0] / 1000 / POINT_S) : round(span[1] / 1000 / POINT_S)]
+    speed = playback_speed(ctx.store.get_frame_rate(rec.id)[1])
+    compared = 0
+    for path in _season_view(ctx, rec.canonical_path).group().episodes:
+        member = _current_record(ctx, path) if season_and_episode(path) != own else None
+        if member is None or playback_speed(ctx.store.get_frame_rate(member.id)[1]) != speed:
+            continue
+        other = _cached_points(ctx, member)
+        if other is None:
+            continue
+        if pair_runs(sound, other, MIN_UNHEARD_RUN_S):
+            return False
+        compared += 1
+    return compared >= MIN_UNHEARD_IN
 
 
 def _signature_paths(

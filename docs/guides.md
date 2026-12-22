@@ -1174,9 +1174,12 @@ Season audio compares an episode with the other episodes of its season.
 - It ignores studio and channel logos, rating cards and music under the cold open that repeat in every episode. An
   opening of 10 to 20 seconds at the very start of the file counts once IntroDB or TheIntroDB agrees with season audio or
   SkipDB on where it ends. It also counts when season audio finds it and either database lists the same opening for two
-  other episodes of the season. An episode checked before those two gets its intro the next time a job checks it. A
+  other episodes of the season. An episode checked before those two gets its intro the next time a job checks it. If the
+  database's time runs on up to 10 seconds past the sound season audio found, the intro ends where the sound does. A
   shorter opening gets no intro. A title card after the cold open that lasts only a few seconds gets none either, as with
   Plex. An intro still playing 15 minutes into the file is left out rather than cut short.
+- When SkipDB lists such an opening with exactly the same times as IntroDB or TheIntroDB, one copied the other. If at
+  least three other episodes of the season can be compared and none has that sound, the episode gets no intro.
 - Some shows start their titles, play clips of the episode, then finish the titles. When the first part lasts 10 to 20
   seconds at the very start of the file, it counts as one intro with the rest if the rest starts within 20 seconds
   and lasts at least 5, together they last 20 seconds or more, and at least two other seasons of the show open with the
