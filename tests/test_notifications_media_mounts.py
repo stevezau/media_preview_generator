@@ -35,7 +35,7 @@ def _mapping(local):
 
 class TestUnhealthyMediaMountsNotification:
     def test_fires_with_warning_when_a_mount_is_empty(self, tmp_path):
-        empty = tmp_path / "data_16tb3"
+        empty = tmp_path / "disk3"
         empty.mkdir()
         servers = [{"name": "Plex", "path_mappings": [_mapping(str(empty))]}]
 
@@ -51,7 +51,7 @@ class TestUnhealthyMediaMountsNotification:
         assert str(empty) in notif["body_html"]
 
     def test_returns_none_when_all_mounts_healthy(self, tmp_path):
-        good = tmp_path / "data_16tb"
+        good = tmp_path / "disk"
         good.mkdir()
         (good / "TV Shows").mkdir()
         servers = [{"name": "Plex", "path_mappings": [_mapping(str(good))]}]

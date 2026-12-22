@@ -1,4 +1,4 @@
-"""The Settings page carries one hidden line per feature for older results (results versions, Task 9)."""
+"""The Settings page carries one hidden line per feature for older results."""
 
 import re
 

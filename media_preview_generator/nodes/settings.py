@@ -1,4 +1,4 @@
-"""The ``nodes`` list in settings.json: validation, key masking and lookups (spec §4).
+"""The ``nodes`` list in settings.json: validation, key masking and lookups.
 
 A node record is ``{"id", "node_uid", "name", "url", "key", "enabled", "path_mappings", "added_at"}``. ``id`` is
 assigned here and never changes (worker group members and Plex servers point at it); ``node_uid`` is the id the node

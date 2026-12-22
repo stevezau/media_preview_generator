@@ -833,7 +833,7 @@ def test_unchanged_upsert_on_one_file_does_not_touch_another_files_row(store):
 
 
 def test_locked_marker_on_one_file_does_not_block_decisions_for_another(store):
-    """A mutant dropping file_id from save_decisions' locked check (N40) would make A's lock
+    """A mutant dropping file_id from save_decisions' locked check would make A's lock
     look like it also covers B, silently dropping B's decided marker."""
     a = store.upsert_file(_ident("/m/a.mkv"), duration_ms=1_000_000, season_key=None, is_movie=False)
     b = store.upsert_file(_ident("/m/b.mkv"), duration_ms=1_000_000, season_key=None, is_movie=False)
@@ -843,7 +843,7 @@ def test_locked_marker_on_one_file_does_not_block_decisions_for_another(store):
 
 
 def test_no_evidence_decision_on_one_file_does_not_delete_another_files_marker(store):
-    """A mutant dropping file_id from save_decisions' unlocked-marker DELETE (N41) would
+    """A mutant dropping file_id from save_decisions' unlocked-marker DELETE would
     delete B's marker when A's same-type decision ends with no evidence."""
     a = store.upsert_file(_ident("/m/a.mkv"), duration_ms=1_000_000, season_key=None, is_movie=False)
     b = store.upsert_file(_ident("/m/b.mkv"), duration_ms=1_000_000, season_key=None, is_movie=False)

@@ -19,7 +19,7 @@ Two fix surfaces work together:
    inference path is the fallback for callers that don't provide one.
 
 See issue #244 comment thread (2026-05-19, @bubba925's job log showing
-``pin='1105d5d5fe51429f913899ccf6058c1c'`` — the FIRST configured
+``pin='plex-one'`` — the FIRST configured
 Plex's id — for a scan the operator pinned to the SECOND).
 """
 

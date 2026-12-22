@@ -52,8 +52,8 @@ def run_scheduled_job(
         config: Job configuration dict
         priority: Dispatch priority (1=high, 2=normal, 3=low)
         server_id: Optional configured-server id to pin the job to.
-        parent_schedule_id: id of the schedule that spawned this job
-            (D20). Threaded onto the Job so the schedule's stop_time
+        parent_schedule_id: id of the schedule that spawned this job.
+            Threaded onto the Job so the schedule's stop_time
             cron can later find this job to pause it, and the next
             start tick can find it to resume it.
 
@@ -440,8 +440,7 @@ def _warn_unhealthy_media_mounts(media_servers: list) -> list[dict[str, str]]:
     Runs at startup so a stale bind-mount (container captured the empty
     local underlay before the network share mounted) is visible in the
     log immediately — instead of being discovered job-by-job as "missing
-    on disk" failures hours later (job be0151d2; see
-    project_stale_bindmount_missing_on_disk). Aggregates and dedupes
+    on disk" failures hours later. Aggregates and dedupes
     across every server's ``path_mappings``.
 
     Returns the issue list (also handy for tests / API surfacing).
@@ -869,7 +868,7 @@ def create_app(config_dir: str | None = None) -> Flask:
     # Set up scheduled job callback (uses module-level function for pickling)
     schedule_manager.set_run_job_callback(run_scheduled_job)
 
-    # D21 / D26 — apply multi-window quiet-hours config (registers per-
+    # Apply multi-window quiet-hours config (registers per-
     # window pause+resume crons that flip processing_paused) and gate
     # startup so a restart that lands inside any active window is paused
     # immediately, not silently active until the next boundary cron fires.

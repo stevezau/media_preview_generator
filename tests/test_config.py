@@ -184,20 +184,20 @@ class TestExpandPathMappingCandidates:
         """Webhook path /data should fan out to all matching Plex/local roots."""
         path_mappings = [
             {
-                "plex_prefix": "/data_16tb",
-                "local_prefix": "/data_16tb",
+                "plex_prefix": "/disk",
+                "local_prefix": "/disk",
                 "webhook_prefixes": ["/data"],
             },
             {
-                "plex_prefix": "/data_16tb2",
-                "local_prefix": "/data_16tb2",
+                "plex_prefix": "/disk2",
+                "local_prefix": "/disk2",
                 "webhook_prefixes": ["/data"],
             },
         ]
         candidates = expand_path_mapping_candidates("/data/tv/Show/S01E01.mkv", path_mappings)
         assert "/data/tv/Show/S01E01.mkv" in candidates
-        assert "/data_16tb/tv/Show/S01E01.mkv" in candidates
-        assert "/data_16tb2/tv/Show/S01E01.mkv" in candidates
+        assert "/disk/tv/Show/S01E01.mkv" in candidates
+        assert "/disk2/tv/Show/S01E01.mkv" in candidates
 
     def test_expand_candidates_local_to_multiple_plex_roots_without_webhook_aliases(
         self,
@@ -205,20 +205,20 @@ class TestExpandPathMappingCandidates:
         """Legacy-style rows still fan out from local prefix to each Plex root."""
         path_mappings = [
             {
-                "plex_prefix": "/data_16tb1",
+                "plex_prefix": "/disk1",
                 "local_prefix": "/data",
                 "webhook_prefixes": [],
             },
             {
-                "plex_prefix": "/data_16tb2",
+                "plex_prefix": "/disk2",
                 "local_prefix": "/data",
                 "webhook_prefixes": [],
             },
         ]
         candidates = expand_path_mapping_candidates("/data/tv/Show/S01E03.mkv", path_mappings)
         assert "/data/tv/Show/S01E03.mkv" in candidates
-        assert "/data_16tb1/tv/Show/S01E03.mkv" in candidates
-        assert "/data_16tb2/tv/Show/S01E03.mkv" in candidates
+        assert "/disk1/tv/Show/S01E03.mkv" in candidates
+        assert "/disk2/tv/Show/S01E03.mkv" in candidates
 
     def test_expand_candidates_windows_backslash_path(self):
         """Windows backslash paths are normalized and matched correctly."""
@@ -674,12 +674,12 @@ class TestLocalPathToWebhookAliases:
         """Local path under a row with webhook_prefixes returns that alias."""
         mappings = [
             {
-                "plex_prefix": "/data_16tb1",
-                "local_prefix": "/data_16tb1",
+                "plex_prefix": "/disk1",
+                "local_prefix": "/disk1",
                 "webhook_prefixes": ["/data"],
             }
         ]
-        assert local_path_to_webhook_aliases("/data_16tb1/Movies/foo.mkv", mappings) == ["/data/Movies/foo.mkv"]
+        assert local_path_to_webhook_aliases("/disk1/Movies/foo.mkv", mappings) == ["/data/Movies/foo.mkv"]
 
     def test_returns_empty_when_no_webhook_prefix(self):
         """Row without webhook_prefixes adds no alias."""
@@ -699,12 +699,12 @@ class TestLocalPathToWebhookAliases:
         """Row with multiple webhook_prefixes returns one alias per prefix."""
         mappings = [
             {
-                "plex_prefix": "/data_16tb1",
-                "local_prefix": "/data_16tb1",
+                "plex_prefix": "/disk1",
+                "local_prefix": "/disk1",
                 "webhook_prefixes": ["/data", "/merged"],
             }
         ]
-        result = local_path_to_webhook_aliases("/data_16tb1/Movies/foo.mkv", mappings)
+        result = local_path_to_webhook_aliases("/disk1/Movies/foo.mkv", mappings)
         assert set(result) == {"/data/Movies/foo.mkv", "/merged/Movies/foo.mkv"}
 
     def test_skips_webhook_prefix_same_as_local_prefix(self):
@@ -805,7 +805,7 @@ class TestDeriveLegacyPlexView:
             "selected_libraries": ["1", "3"],  # disabled "Anime" excluded
             "path_mappings": [{"plex_prefix": "/data", "local_prefix": "/mnt"}],
             "exclude_paths": [{"value": "/data/Trailers/", "type": "path"}],
-            # K2: server display name flows through to the Config so log
+            # Server display name flows through to the Config so log
             # emitters can prefix lines with [<name>].
             "server_display_name": "Plex",
         }
@@ -889,7 +889,7 @@ class TestDeriveLegacyPlexView:
         assert "plex_timeout" not in view
 
     def test_server_display_name_uses_name_then_falls_back_to_id(self):
-        """K2: server_display_name flows through. Prefers `name`, then `id`."""
+        """server_display_name flows through. Prefers `name`, then `id`."""
         with_name = derive_legacy_plex_view(
             [
                 {
@@ -910,7 +910,7 @@ class TestDeriveLegacyPlexView:
         assert no_name["server_display_name"] == "plex-only"
 
     def test_pinned_server_picks_its_own_path_mappings_in_multi_plex(self):
-        """K3: when a job is pinned to plex-b, the derived view must carry
+        """When a job is pinned to plex-b, the derived view must carry
         plex-b's path_mappings + exclude_paths, not plex-a's. Today's bug:
         derive_legacy_plex_view called without server_id falls back to the
         first Plex (plex-a), so a schedule pinned to plex-b silently runs

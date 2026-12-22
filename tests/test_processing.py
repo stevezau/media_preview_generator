@@ -365,7 +365,7 @@ class TestMultiServerGuards:
         assert items[0].item_id_by_server == {"plex-1": "k1"}
 
     def test_webhook_aggregates_owners_across_heterogeneous_mounts(self, tmp_path):
-        """Audit P2 — multi-server heterogeneous-mount install where each
+        """Multi-server heterogeneous-mount install where each
         server has its own ``local_prefix``. Webhook arrives in source
         view (``/data/X.mkv``); each server's ``webhook_prefixes``
         translates ``/data`` to a different local mount (Plex sees the
@@ -450,7 +450,7 @@ class TestMultiServerGuards:
         with a webhook-source-vs-server mount discrepancy drops every
         webhook with the misleading "no owners" log line.
 
-        Caught live in job c2500b7e where the breadcrumb said all three
+        Caught live: the breadcrumb said all three
         servers owned the paths but the new fast-skip said no one did
         — direct contradiction proving the gate skipped the
         translation step the breadcrumb does.
@@ -503,8 +503,8 @@ class TestMultiServerGuards:
         # checks ownership against this exact string and does NOT
         # translate webhook prefixes itself; storing the raw
         # ``/data/...`` would let the orchestrator gate pass while
-        # the downstream worker bails NO_OWNERS — the precise live
-        # regression caught in job 6eca6721.
+        # the downstream worker bails NO_OWNERS — a regression
+        # caught live.
         assert items[0].canonical_path == "/data_disk/TV Shows/Show/S01E01.mkv", (
             f"canonical_path must be translated to the server-view form so "
             f"process_canonical_path's ownership check finds the owner; got {items[0].canonical_path!r}"
@@ -599,7 +599,7 @@ class TestMultiServerGuards:
         # is a separate cell not exercised here.
 
     def test_webhook_pinned_to_plex_does_not_fan_out(self, tmp_path):
-        """Audit M4 — a Plex-pinned webhook publishes to Plex only.
+        """A Plex-pinned webhook publishes to Plex only.
         Pinning means "publish to this server only", and the dispatcher
         carries ``server_id_filter`` through to ``process_canonical_path``
         so Emby/Jellyfin owners are intentionally excluded.
@@ -635,7 +635,7 @@ class TestMultiServerGuards:
         assert MockPool.dispatch_kwargs["server_id_filter"] == "plex-a"
 
     def test_failed_dispatch_returns_raw_webhook_path_not_canonical(self, tmp_path):
-        """Audit A3/A4 — when a webhook arrives in source view
+        """When a webhook arrives in source view
         (``/data/Movies/X.mkv``), gets translated to a server-view
         canonical (``/data_disk/Movies/X.mkv``), and dispatch reports
         a FAILED outcome, the failed_paths list must store the
@@ -684,12 +684,12 @@ class TestMultiServerGuards:
         assert failed == ["/data/Movies/X.mkv"], (
             f"FAILED dispatch must surface the raw webhook input in failed_paths "
             f"so retry hint keying matches; got {failed!r}. "
-            "Audit A3/A4: a mixed-namespace list silently breaks the retry flow."
+            "A mixed-namespace list silently breaks the retry flow."
         )
         assert resolution.get("unresolved_paths") == []
 
     def test_vendor_hint_dispatches_even_when_library_cache_stale(self, tmp_path):
-        """Audit A2 — when a webhook arrives with a vendor item-id hint
+        """When a webhook arrives with a vendor item-id hint
         (Plex/Emby/Jellyfin native plugin) but the library cache hasn't
         caught up to the new library yet, the orchestrator must
         DISPATCH (not fast-skip). The dispatcher's downstream
@@ -734,7 +734,7 @@ class TestMultiServerGuards:
         MockPool.return_value.dispatch_items.assert_called_once()
         items = MockPool.return_value.dispatch_items.call_args.args[0]
         assert len(items) == 1, (
-            f"Expected one dispatched item; got {len(items)}. Audit A2: a vendor hint "
+            f"Expected one dispatched item; got {len(items)}. A vendor hint "
             "for a path with no library coverage must STILL dispatch — the dispatcher's "
             "_resolve_publishers honours the hint."
         )

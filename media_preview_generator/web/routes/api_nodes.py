@@ -1,4 +1,4 @@
-"""REST API behind the Nodes page (spec §10.4).
+"""REST API behind the Nodes page.
 
 Keys never come back: a node's key is stored, sent to the node, and nothing else. Posting ``****`` keeps it, but only
 for the address it was saved with: a stored key is never sent to an address someone just typed. Every route needs a

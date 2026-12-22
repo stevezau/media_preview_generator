@@ -178,8 +178,7 @@ def _infer_server_from_library_ids(
     ``server_id`` unset, ``server_id_filter`` propagates as ``None``,
     and the multi-server dispatcher fans out every file to Emby and
     Jellyfin too — which surprised a user who expected
-    "selected Plex libraries" to mean "only touch Plex". Reported on
-    job c9253a85.
+    "selected Plex libraries" to mean "only touch Plex".
     """
     if not library_ids:
         return None, None, None
@@ -701,8 +700,7 @@ def get_chain_attempts(chain_id: str) -> Any:
 
     def _reconstruct_retry_reason(child_job) -> dict | None:
         """Best-effort backfill of ``retry_reason`` for legacy chains
-        that ran before this field was persisted on config (job
-        ``4ad23f43``, 2026-05-15: chain completed but the modal banner
+        that ran before this field was persisted on config (the chain completed but the modal banner
         was blank because no child carried a structured reason).
 
         The chain head's per-file JSONL preserves the historical pending
@@ -772,7 +770,7 @@ def get_chain_attempts(chain_id: str) -> Any:
         # "Retried Nx because…" banner derives its summary from these
         # entries — required because the live ``publishers`` snapshot
         # gets refreshed away from pending statuses once the chain
-        # succeeds (job ``4ad23f43``, 2026-05-15). For legacy children
+        # succeeds. For legacy children
         # without the field, fall back to a JSONL reconstruction so
         # historical chains in the DB don't render blank banners.
         retry_reason_value = j.config.get("retry_reason")
@@ -1982,7 +1980,7 @@ def get_worker_statuses():
     * Commit 49dcd7b added a "return [] during running job" gate
       to avoid mixing legacy 0-based fallback IDs with multi-server
       1-based IDs at dispatch start (the "cards jumping" symptom).
-    * Job b5651c8a follow-up: that gate left the panel BLANK for
+    * That gate left the panel BLANK for
       tens of seconds during enumeration of large libraries. The
       user reported "kick off a jelly full lib scan on shows, the
       workers disappear, cancel the job and they come back."

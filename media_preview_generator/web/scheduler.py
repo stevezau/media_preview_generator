@@ -879,7 +879,7 @@ def execute_scheduled_job(
     Args:
         schedule_id: The ID of the schedule triggering this job
         library_ids_or_id: Library section IDs to process. Accepts either a
-            list of strings (Phase H7 canonical shape) or a single string
+            list of strings (the canonical shape) or a single string
             (back-compat with persisted schedules from earlier versions).
             Pass ``None`` or ``[]`` to process all libraries.
         library_name: Human-readable library name(s) for display
@@ -930,7 +930,7 @@ def execute_scheduled_job(
     job_kinds = cfg["job_kinds"]
     manager = get_schedule_manager()
 
-    # D21 — global processing-paused gate. When the queue is paused
+    # Global processing-paused gate. When the queue is paused
     # (manual Pause All button OR quiet hours window), we DO NOT spawn
     # a new Job from this scheduled tick — that would pile up redundant
     # work (e.g. a "every 15 min recently_added" schedule firing all
@@ -956,7 +956,7 @@ def execute_scheduled_job(
             exc_info=True,
         )
 
-    # D20 — auto-resume the jobs this schedule's stop time paused
+    # Auto-resume the jobs this schedule's stop time paused
     # instead of spawning a fresh one. Lets a multi-night library scan
     # span across stop_time pauses with the same Job ID and progress.
     # Match kind and scan mode; clear only this schedule's hold so manual
@@ -1261,8 +1261,8 @@ class ScheduleManager:
                     data = json.load(f)
                 raw_schedules = data.get("schedules", {}) if isinstance(data, dict) else {}
 
-                # J4: filter per-record so one bad schedule doesn't wipe the rest.
-                # Mirrors web/jobs.py:_load_jobs (Fix-5 Phase H pattern). A
+                # Filter per-record so one bad schedule doesn't wipe the rest.
+                # Mirrors web/jobs.py:_load_jobs. A
                 # corrupt entry is logged + skipped; valid entries still load.
                 self._schedules = {}
                 bad_count = 0
@@ -1284,7 +1284,7 @@ class ScheduleManager:
 
                 self._retire_check_servers_schedules()
 
-                # Phase H7 migration: legacy schedules stored a single
+                # Legacy schedules stored a single
                 # ``library_id``. Promote to ``library_ids`` (list) so the
                 # rest of the codebase can treat them uniformly. We do NOT
                 # delete ``library_id`` — kept as a derived back-compat
@@ -1304,7 +1304,7 @@ class ScheduleManager:
                     )
                 if self._normalise_loaded_configs() or migrated or self._retired_schedule_ids:
                     self._save_schedules()
-                # D30 — re-register every enabled schedule with APScheduler
+                # Re-register every enabled schedule with APScheduler
                 # so a fresh / wiped scheduler.db doesn't leave the schedules
                 # dormant. Treat schedules.json as the source of truth and
                 # the SQLAlchemy jobstore as a derived/cache; rebuilding on
@@ -1619,7 +1619,7 @@ class ScheduleManager:
                     logger.debug("Could not remove scheduler job {} of a replaced schedule", job.id, exc_info=True)
 
     def _reregister_loaded_schedules(self) -> None:
-        """Re-register every enabled in-memory schedule with APScheduler (D30).
+        """Re-register every enabled in-memory schedule with APScheduler.
 
         Called from :meth:`_load_schedules` after the JSON metadata has been
         loaded. Builds a trigger from each schedule's persisted
@@ -1692,7 +1692,7 @@ class ScheduleManager:
                         sched.get("name") or sched_id,
                         exc,
                     )
-                # Re-register the daily stop-cron (D20) if configured.
+                # Re-register the daily stop-cron if configured.
                 stop_hm = _saved_stop_hm(sched)
                 if stop_hm is not None:
                     self._register_stop_job(sched_id, stop_hm)
@@ -1998,7 +1998,7 @@ class ScheduleManager:
                 When set, jobs created by this schedule are pinned to that
                 server only — important when multiple servers share a
                 library name (e.g. both Plex and Emby have "Movies").
-            stop_time: Optional "HH:MM" container-local time (D20). When
+            stop_time: Optional "HH:MM" container-local time. When
                 set, registers a daily stop cron that pauses any RUNNING
                 job spawned by this schedule. The next start tick
                 resumes the paused job instead of spawning a new one,
@@ -2030,7 +2030,7 @@ class ScheduleManager:
         else:
             raise ValueError("Either cron_expression or interval_minutes must be provided")
 
-        # Multi-select libraries (Phase H7). Canonical store is library_ids
+        # Multi-select libraries. Canonical store is library_ids
         # (a list); library_id is kept as a derived back-compat field for any
         # legacy reader that hasn't migrated yet.
         ids_canonical = list(library_ids) if library_ids else ([library_id] if library_id else [])
@@ -2081,11 +2081,11 @@ class ScheduleManager:
         return schedule_meta
 
     def _stop_job_id(self, schedule_id: str) -> str:
-        """APScheduler job id for the per-schedule stop-cron (D20)."""
+        """APScheduler job id for the per-schedule stop-cron."""
         return f"{schedule_id}__stop"
 
     def _register_stop_job(self, schedule_id: str, stop_hm: tuple[int, int]) -> None:
-        """Add the daily stop-cron for ``schedule_id`` (D20)."""
+        """Add the daily stop-cron for ``schedule_id``."""
         hour, minute = stop_hm
         self.scheduler.add_job(
             execute_schedule_stop,
@@ -2096,7 +2096,7 @@ class ScheduleManager:
         )
 
     def _remove_stop_job(self, schedule_id: str) -> None:
-        """Best-effort removal of the per-schedule stop-cron (D20)."""
+        """Best-effort removal of the per-schedule stop-cron."""
         try:
             self.scheduler.remove_job(self._stop_job_id(schedule_id))
         except Exception:
@@ -2125,7 +2125,7 @@ class ScheduleManager:
         """Update an existing schedule.
 
         ``stop_time``: pass an "HH:MM" string to set, "" to clear, or
-        ``None`` to leave unchanged. D20.
+        ``None`` to leave unchanged.
 
         ``priority``: pass 1/2/3 to pin, ``None`` to clear the pin (the
         job then takes the global default — for Recently Added sweeps

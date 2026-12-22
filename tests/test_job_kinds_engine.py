@@ -1,4 +1,4 @@
-"""Per-kind handlers in the shared dispatcher/worker (spec §6.4)."""
+"""Per-kind handlers in the shared dispatcher/worker."""
 
 from __future__ import annotations
 

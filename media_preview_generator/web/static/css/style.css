@@ -1898,7 +1898,7 @@ html[data-bs-theme="light"] .jobs-table tbody tr:hover { background-color: rgba(
  * 8-worker deployment doesn't look like a wall of fake metrics on a
  * mostly-idle queue. Card height stays constant either way (the
  * structure is identical — only colours change), which is the
- * D34 anti-flash contract.
+ * anti-flash contract.
  * ────────────────────────────────────────────────────────────────────── */
 .workers-panel-card { transition: border-color 0.15s ease; }
 

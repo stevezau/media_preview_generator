@@ -446,14 +446,12 @@ class TestCheck:
 
     def test_the_check_reads_the_file_where_the_check_found_it(self):
         tracker = JobTracker("j1", _items(), _config(), MagicMock())
-        (item,) = _items("/data_16tb3/Film (2020).mkv")
+        (item,) = _items("/disk3/Film (2020).mkv")
 
-        parse = self._check(
-            tracker, item, lambda path, **_kw: _media_info("AV1"), result_path="/data_16tb/Film (2020).mkv"
-        )
+        parse = self._check(tracker, item, lambda path, **_kw: _media_info("AV1"), result_path="/disk/Film (2020).mkv")
 
-        assert parse.call_args_list == [call("/data_16tb/Film (2020).mkv", parse_speed=0)]
-        assert set(tracker.requirements) == {"/data_16tb3/Film (2020).mkv"}  # the queued item's path
+        assert parse.call_args_list == [call("/disk/Film (2020).mkv", parse_speed=0)]
+        assert set(tracker.requirements) == {"/disk3/Film (2020).mkv"}  # the queued item's path
 
     def test_a_file_whose_check_raised_is_queued_without_reading_it_again(self):
         tracker = JobTracker("j1", _items(), _config(), MagicMock())
@@ -815,7 +813,7 @@ class TestSiblingMount:
                     canonical_path=kwargs["canonical_path"], status=MultiServerStatus.NEEDS_GENERATION
                 )
             # FFmpeg's progress names the file where it found it, as ffmpeg_runner reports it.
-            kwargs["progress_callback"](50.0, 1.0, 2.0, "1.0x", media_file="/data_16tb/Film (2020).mkv")
+            kwargs["progress_callback"](50.0, 1.0, 2.0, "1.0x", media_file="/disk/Film (2020).mkv")
             return MagicMock(status=MultiServerStatus.PUBLISHED, publishers=[], message="", slow_path_interval=None)
 
         try:
@@ -827,7 +825,7 @@ class TestSiblingMount:
                 patch("media_preview_generator.web.jobs.get_job_manager"),
             ):
                 mediainfo.parse.return_value = _media_info("AV1")
-                tracker = dispatcher.submit_items("j1", _items("/data_16tb3/Film (2020).mkv"), _config(), MagicMock())
+                tracker = dispatcher.submit_items("j1", _items("/disk3/Film (2020).mkv"), _config(), MagicMock())
                 assert tracker.wait(timeout=15)
         finally:
             dispatcher.shutdown()

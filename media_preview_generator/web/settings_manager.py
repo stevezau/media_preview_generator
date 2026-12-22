@@ -95,7 +95,7 @@ class SettingsManager:
                 self._settings = loaded
                 logger.debug("Loaded settings from {}", self.settings_file)
             except Exception as e:
-                # J4: when a .bak exists from a prior atomic_json_save_with_backup,
+                # When a .bak exists from a prior atomic_json_save_with_backup,
                 # surface its path in the log so users have a one-line recovery
                 # hint without having to dig through docs.
                 bak = self.settings_file.with_suffix(self.settings_file.suffix + ".bak")

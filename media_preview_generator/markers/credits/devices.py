@@ -11,7 +11,7 @@ import threading
 from collections.abc import Mapping, Sequence
 
 _PCI_RE = re.compile(r"^(?:([0-9a-fA-F]{1,8}):)?([0-9a-fA-F]{2}):([0-9a-fA-F]{2})\.([0-7])$")
-# The metadata key onnxruntime-ep-webgpu 0.3.0 puts a device's PCI address under (measured on a lab machine).
+# The metadata key onnxruntime-ep-webgpu 0.3.0 puts a device's PCI address under (measured).
 PCI_METADATA_KEYS: tuple[str, ...] = ("pci_bus_id",)
 SYSFS_DRM = "/sys/class/drm"
 SYSFS_PCI_DEVICES = "/sys/bus/pci/devices"
@@ -21,9 +21,8 @@ SLPC_SYSFS_KERNEL = (6, 5)
 
 # Which physical GPU a Vulkan process runs on is decided by Mesa's device-select implicit layer
 # (mesa-vulkan-drivers, in the app image), which the Vulkan loader applies to every ICD including NVIDIA's
-# proprietary one. Measured on a lab machine:
-# DRI_PRIME's PCI tag plus MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE moved Dawn between a discrete GPU and llvmpipe
-# (12.2 vs 156.1 ms per frame); without the force flag, or with the layer off (NODEVICE_SELECT=1), nothing moved.
+# proprietary one. Measured: DRI_PRIME's PCI tag plus MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE moved Dawn between a
+# discrete GPU and llvmpipe (12.2 vs 156.1 ms per frame); without the force flag, or with the layer off (NODEVICE_SELECT=1), nothing moved.
 DRI_PRIME_ENV = "DRI_PRIME"
 FORCE_DEFAULT_DEVICE_ENV = "MESA_VK_DEVICE_SELECT_FORCE_DEFAULT_DEVICE"
 DEVICE_SELECT_ENV = "MESA_VK_DEVICE_SELECT"
@@ -254,7 +253,7 @@ def dri_prime_tag(pci_bus_id: str | None) -> str | None:
 def pin_env_to_gpu(env: Mapping[str, str], pci_bus_id: str | None) -> dict[str, str]:
     """A copy of ``env`` whose Vulkan adapter is pinned to the GPU at ``pci_bus_id``.
 
-    Passing a WebGPU EP device object does not choose the GPU (controller note N1): Dawn takes whichever adapter the
+    Passing a WebGPU EP device object does not choose the GPU: Dawn takes whichever adapter the
     process's Vulkan environment leaves it. Only an environment set before the process starts moves the work, so a
     helper per GPU needs its own.
 

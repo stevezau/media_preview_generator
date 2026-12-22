@@ -1,4 +1,4 @@
-"""Runs one heavy step on a node for a remote worker: start, poll, log lines, cancel, pause, errors (spec §6, §10.3).
+"""Runs one heavy step on a node for a remote worker: start, poll, log lines, cancel, pause, errors.
 
 A remote worker is an ordinary worker whose thread carries a :class:`Placement` (:func:`placed_on`). Each of the five
 call sites that run a heavy step asks :func:`current_placement` and either calls the local function or hands the same
@@ -50,7 +50,7 @@ from .registry import NodeRegistry, get_registry
 POLL_INTERVAL_S = 1.0
 _SLICE_S = 0.2
 # A task's node counts as gone once its polls have failed for this long, and at least MAX_FAILED_POLLS of them in a
-# row (spec §6). By time, not count alone: a refused connection fails at once, so three polls would be a 2 s blip.
+# row. By time, not count alone: a refused connection fails at once, so three polls would be a 2 s blip.
 NODE_GONE_AFTER_S = 12.0
 MAX_FAILED_POLLS = 3
 # A cancelled task the node still reports running after this long is given up on: the node's own unpolled-task expiry

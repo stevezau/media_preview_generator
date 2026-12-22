@@ -2,7 +2,7 @@
 
 Plex has no API for intro/credits markers. It serves markers from ``taggings`` rows on its single
 ``tags(tag_type=12, tag='')`` row, and rebuilds those rows from ``media_parts.extra_data`` when it re-detects, so
-both places are written in one short transaction. Proven on PMS 1.43.4 in the lab (1.43.5 and 1.43.6: same schema,
+both places are written in one short transaction. Proven on PMS 1.43.4 (1.43.5 and 1.43.6: same schema,
 see ``MIN_PMS_VERSION``); anything unexpected stops writes.
 
 SQLite is only safe to share when both processes lock the very same file, so ``capability()``, every write and every
@@ -912,12 +912,12 @@ def _row_is_final(extra_data: str | None) -> bool:
     try:
         fields = decode_extra_data(extra_data)[0]
     except PublishError:
-        return False  # never seen in a Plex database (lab or production): read as not final
+        return False  # never seen in a Plex database so far: read as not final
     return fields.get("pv:final") == "1"
 
 
 def _is_final_entry(entry: dict) -> bool:
-    # Plex's JSON writer stores true; its credits final migration stores 1 (lab and production DBs).
+    # Plex's JSON writer stores true; its credits final migration stores 1.
     final = entry.get("final")
     return final is True or (type(final) is int and final == 1)
 
@@ -2227,7 +2227,7 @@ class LocalPlexDb(PlexDatabase):
                 replaced.add(text)
         ours = [(_TYPE_TEXT[m.type], *_stored_row(m, duration_ms)) for m in wanted if _TYPE_TEXT[m.type] in replaced]
         kept = [r for r in rows if r.text not in replaced]
-        # Plex numbers all marker rows of an item by text, then start (every native row in the lab DB, PROOF P3).
+        # Plex numbers all marker rows of an item by text, then start (as every native row does).
         entries = [(r.text, r.time_offset, r.end_time_offset, r) for r in kept] + [(*o[:3], o) for o in ours]
         entries.sort(key=lambda e: (e[0], e[1], e[2]))
         inserts, reindex = [], []

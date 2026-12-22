@@ -83,7 +83,7 @@ def _not_found_message(not_found: int, total: int, *, nothing_succeeded: bool, r
     """What a finished job says about files that weren't on disk.
 
     Path mappings are only blamed when nothing succeeded: a scan that found 115,831 previews in place and 6 files
-    missing has working mappings (job c091d637).
+    missing has working mappings.
 
     Args:
         not_found: Files that ended ``skipped_file_not_found``.
@@ -324,7 +324,7 @@ def _classify_job_completion(
         paths, every file missing on disk), or ``"warning"`` for partial
         failures where at least one item succeeded.
 
-    Rule change (deea99db regression): the classifier used to start with
+    Rule change: the classifier used to start with
     ``bool(failures)`` — any single FFmpeg crash flipped the badge red
     regardless of how many items succeeded. On a 128k-item scan with one
     FFmpeg crash and 128000 successes, the badge reported "Failed".
@@ -345,7 +345,7 @@ def _classify_job_completion(
     # partial failure (amber) — the same rule every other gate already follows
     # (all_items_failed requires success_total == 0). Without the guard, a retry
     # job that generated N previews but couldn't register a few genuinely-
-    # missing files showed red "Failed" (job 67f7bf2a: generated 11, 0 hard
+    # missing files showed red "Failed" (generated 11, 0 hard
     # failures, 26 unregistered missing files → was red, should be amber).
     if all_items_failed or all_not_found or nothing_resolved or (retry_exhausted and success_total == 0):
         return "error"
@@ -366,8 +366,7 @@ def _retry_completion_message(
     (chain exhausted). The parent was being marked FAILED a few lines up with
     "Source server did not register N file(s)…", so the child's success log
     contradicted the chain's actual outcome and misled anyone reading
-    per-job logs. Verified across 4 separate exhausted chains
-    (``1e858ad7``, ``ef161db5``, ``41e4c860``, ``5db48618`` on 2026-05-14).
+    per-job logs. Verified on four exhausted chains.
 
     Returns:
         ``("INFO", "Retry job completed successfully")`` when the chain succeeded.
@@ -481,7 +480,7 @@ def _format_retry_wait_server_label(parent_job, run_job_config) -> str:
        the retry's top-level ``server_id``. The top-level fields are
        source attribution (who fired the webhook), so naming them when
        they don't match the pin would re-introduce the same source-vs-
-       target conflation that shipped as chain ``2f7132d5`` on 2026-05-13.
+       target conflation that once shipped.
     3. Otherwise, the generic ``"the media server"`` — accurate for both
        single-server and fan-out topologies.
     """
@@ -827,7 +826,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
 
             # Register THIS job's main thread under THIS job's id so the
             # per-job log handler captures only this job's messages, not a
-            # concurrently-running sibling job's (D5).
+            # concurrently-running sibling job's.
             register_job_thread(job_id)
 
             job_manager = get_job_manager()
@@ -856,7 +855,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 The thread→job_id mapping in worker.py is keyed per job, so
                 a sibling job's worker threads (e.g. a Radarr webhook
                 completing while a manual library scan is winding down)
-                won't leak into this job's log buffer (D5). A record bound
+                won't leak into this job's log buffer. A record bound
                 with ``JOB_LOG_SKIP`` is the app log's only.
                 """
                 return not record["extra"].get(JOB_LOG_SKIP) and is_job_thread_for(record["thread"].id, job_id)
@@ -958,7 +957,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                 config.plex_token = plex_token
             if plex_config_folder:
                 config.plex_config_folder = plex_config_folder
-            # K3: thread the per-server display name so log emitters in the
+            # Thread the per-server display name so log emitters in the
             # legacy resolver/worker path prefix lines as "[<name>] ...".
             # Critical when this job is pinned to a specific server in a
             # multi-Plex install — without this every log line would just
@@ -1415,7 +1414,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # mid-run would overwrite the long-running job's
                     # callback, and its `finally: set_file_result_callback(None)`
                     # would silence every subsequent file result on the
-                    # long-running job. Production incident: deea99db's
+                    # long-running job. It happened: a job's
                     # JSONL stopped growing after 6 seconds of a ~13min run.
                     set_file_result_callback(_file_result_cb, job_id=job_id)
 
@@ -1517,7 +1516,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     total_paths = resolution.get("total_paths", 0)
                     resolved_count = resolution.get("resolved_count", 0)
                     path_hints = resolution.get("path_hints") or []
-                    # Audit P4 \u2014 per-path hint map. Fallback to the flat
+                    # Per-path hint map. Fallback to the flat
                     # ``path_hints`` list (legacy callers may still
                     # produce it) when the map isn't present, but this
                     # is the canonical source post-unification.
@@ -1552,7 +1551,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         job_config.get("parent_job_id") if job_config.get("is_retry") else None
                     ) or job_id
                     for upath in unresolved_paths:
-                        # Audit P4: pick THIS path's hint, not slot 0
+                        # Pick THIS path's hint, not slot 0
                         # of the flat list. Multi-path webhooks with
                         # different mismatches now show the right hint
                         # on each row instead of borrowing the first
@@ -1617,7 +1616,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # spawned one Timer per pending file — for a 333-path
                     # Sonarr batch where 61 were pending this produced 191
                     # per-attempt child Jobs collapsed onto the dispatcher
-                    # row (job 756255aa, 2026-05-12). Routing all three
+                    # row. Routing all three
                     # failure classes through one job-level retry path
                     # collapses N timers into one and gives the user a single
                     # row per dispatch.
@@ -1637,7 +1636,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # read the parent's JSONL too — otherwise we'd see an
                     # empty list and incorrectly mark the chain "completed"
                     # even when files are still pending. Verified live:
-                    # chain ae4bb6aa marked COMPLETED while JellyTest still
+                    # one chain was marked COMPLETED while a Jellyfin server still
                     # reported published_pending_registration × 4.
                     _retry_scan_target = job_config.get("parent_job_id") if job_config.get("is_retry") else None
                     _retry_scan_target = _retry_scan_target or job_id
@@ -1691,7 +1690,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                     # A not-found file this job didn't dispatch has no webhook
                     # path and isn't resubmitted: a scan's own not-found files,
                     # which its retry reads in the chain head's rows, used to
-                    # make that retry resubmit every path it had (55b098af).
+                    # make that retry resubmit every path it had.
                     #
                     # webhook_paths lives on the JOB's config dict, not on
                     # global settings — older code read settings.get(...)
@@ -1733,8 +1732,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         the modal's "Retried Nx because…" banner survives
                         chain success — the live ``publishers`` snapshot
                         gets refreshed by ``merge_chain_publishers_best_per_path``
-                        once the chain succeeds (job ``4ad23f43``,
-                        2026-05-15: chain completed but the modal banner
+                        once the chain succeeds (the
+                        chain completed but the modal banner
                         was blank because every snapshot showed
                         ``published``/``skipped_output_exists``).
                         """
@@ -1773,7 +1772,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         backoff_delay = scaled_backoff_delay(attempt, retry_delay_sec)
                         scheduled_at = (datetime.now(UTC) + timedelta(seconds=backoff_delay)).isoformat()
                         parent_priority = current_job.priority if current_job else 2
-                        # K1: preserve the originating server triple so retry
+                        # Preserve the originating server triple so retry
                         # jobs stay scoped to whichever server fired the
                         # webhook. The TOP-LEVEL server_id flows through to
                         # the retry Job's row so the dashboard renders the
@@ -1793,7 +1792,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # set config.server_id — those should keep the pin
                         # on retry so the user-targeted server is the only
                         # one re-attempted. Live evidence the
-                        # distinction matters: chain ``2f7132d5`` (Plex
+                        # distinction matters: one chain (Plex
                         # source webhook) had Jellyfin
                         # ``published_pending_registration`` on the initial
                         # dispatch; the old code inherited ``parent_server_id``
@@ -1850,7 +1849,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                             retry_async_config.get("force_generate") or retry_async_config.get("regenerate_thumbnails")
                         ):
                             retry_async_config["regenerated_paths"] = regenerated_paths
-                        # K1: thread server_id through so the retry's worker
+                        # Thread server_id through so the retry's worker
                         # builds Config from the right per-server view.
                         # CRITICAL: only inherit the publish-pin when the
                         # parent had an EXPLICIT pin in its config. The
@@ -1864,8 +1863,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # match that semantics, otherwise pending
                         # registrations on Jellyfin/Emby get
                         # un-retried while the retry uselessly re-runs
-                        # against the already-done Plex (chain
-                        # ``2f7132d5``, 2026-05-13).
+                        # against the already-done Plex.
                         if parent_explicit_pin:
                             retry_async_config["server_id"] = parent_explicit_pin
                         # A multi-server pick has no single pin; the retry keeps the picked servers as its allow-list
@@ -1876,7 +1874,7 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                         # retry takes the orchestrator's hint short-circuit
                         # (skipping a slow Plex resolution roundtrip) instead
                         # of silently falling back to the legacy resolution
-                        # path. Audit #2 / round-1 fix: without this, retries
+                        # path. Without this, retries
                         # of a Jellyfin-only webhook would 500 in plex_server()
                         # because Plex isn't configured.
                         parent_hints_raw = (current_job.config or {}).get("webhook_item_id_hints")
@@ -2240,8 +2238,8 @@ def _start_job_async(job_id: str, config_overrides: dict | None = None):
                                 # ``run_processing`` when the multi-server
                                 # full-scan path collected enumeration
                                 # warnings (e.g. Jellyfin /Items timed
-                                # out and the library was skipped). Job
-                                # b6deeac3 reproducer: without this
+                                # out and the library was skipped).
+                                # Without this
                                 # branch a failed enumeration ended as
                                 # plain green "completed", misleading
                                 # the user into thinking nothing went

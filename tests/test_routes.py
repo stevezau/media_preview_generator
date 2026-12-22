@@ -553,7 +553,7 @@ class TestTokenEndpoints:
         assert "8 characters" in body["error"], body
 
     def test_setup_skip_marks_complete(self, client):
-        """Phase H8: /api/setup/skip lets Emby/Jellyfin users bypass the
+        """/api/setup/skip lets Emby/Jellyfin users bypass the
         Plex-first wizard and land on the dashboard."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -679,7 +679,7 @@ class TestJobsAPI:
         assert data["library_name"] == "Movies"
 
     def test_create_job_library_ids_propagate_to_overrides(self, client):
-        """Phase H6 Fix-4: library_ids array → selected_library_ids in overrides
+        """library_ids array → selected_library_ids in overrides
         (replaces the legacy comma-joined library_id hack)."""
         with patch("media_preview_generator.web.routes.api_jobs._start_job_async") as mock_start:
             resp = client.post(
@@ -711,7 +711,7 @@ class TestJobsAPI:
         assert resp.get_json()["library_id"] == "42"
 
     def test_create_job_infers_server_from_single_library_id(self, client):
-        """D2 — when caller picks one library but no server, infer from library."""
+        """When caller picks one library but no server, infer from library."""
         from media_preview_generator.web.settings_manager import get_settings_manager
 
         get_settings_manager().update(
@@ -750,7 +750,7 @@ class TestJobsAPI:
         """Multi-library jobs where every library belongs to one server
         must still get pinned to that server.
 
-        Regression from job c9253a85: user picked three Plex libraries
+        User picked three Plex libraries
         (Movies + Sports + TV Shows, all on the same Plex) expecting
         "only scan Plex", but because len(library_ids) > 1 the
         inference was short-circuited, server_id stayed empty, and the
@@ -807,7 +807,7 @@ class TestJobsAPI:
                 f"Inferred server_id must propagate into dispatcher overrides so "
                 f"the publish fan-out is scoped to plex-default only — without this, "
                 f"Emby and Jellyfin still receive bundles for every path they own "
-                f"(the user-visible symptom on job c9253a85). "
+                f"(the symptom users saw). "
                 f"Got overrides={overrides!r}."
             )
         finally:
@@ -1236,7 +1236,7 @@ class TestJobsAPI:
             assert entry["current_phase"] == "", entry
 
     def test_workers_endpoint_returns_synth_idle_during_enumeration_phase(self, client):
-        """Job b5651c8a follow-up — the Workers panel went BLANK for
+        """The Workers panel went BLANK for
         30-60+ seconds at the start of a Jellyfin Shows scan (118k
         items). Workers reappeared the moment the user cancelled.
 
@@ -1291,7 +1291,7 @@ class TestJobsAPI:
             "the API must return synthesised idle workers so the dashboard panel doesn't go blank "
             "for the 30-60+ seconds it takes Jellyfin to walk a 118k-item library. "
             "Got empty list — the user sees 'No active workers' during enumeration, which "
-            "was the b5651c8a-aftermath regression."
+            "was the regression."
         )
         assert len(workers) == 3, f"Expected 3 idle CPU workers (cpu_threads=3); got {len(workers)}"
         ids = [w["worker_id"] for w in workers]
@@ -2229,7 +2229,7 @@ class TestSettingsAPI:
         """Test that log_level, log_rotation_size, log_retention_count are persisted.
 
         Save-without-readback is the documented anti-pattern that hid the
-        D34 dispatcher bug for months — assert the GET round-trip matches
+        a dispatcher bug for months — assert the GET round-trip matches
         the POSTed values, not just that the POST returned ``success=True``.
         """
         resp = client.post(
@@ -2951,7 +2951,7 @@ class TestSetupWizardAPI:
 
 
 class TestQuietHoursAPI:
-    """D21 + D26 — /api/quiet-hours GET + POST (multi-window)."""
+    """/api/quiet-hours GET + POST (multi-window)."""
 
     def test_get_returns_default_when_unset(self, client):
         resp = client.get("/api/quiet-hours", headers=_api_headers())
@@ -2966,7 +2966,7 @@ class TestQuietHoursAPI:
         assert body["currently_in_quiet_window"] is False
 
     def test_post_legacy_single_window_body_still_accepted(self, client):
-        # Backwards-compat: D21-era front-ends posting {start, end} at the
+        # Backwards-compat: older front-ends posting {start, end} at the
         # top level get migrated server-side to a single all-week window.
         resp = client.post(
             "/api/quiet-hours",
@@ -4691,9 +4691,9 @@ class TestLibrariesAPI:
         """Libraries are fetched via HTTP when plex_url/token are set in settings.
 
         Mock at the HTTP boundary (requests.get), NOT at _fetch_libraries_via_http.
-        Mocking the helper itself was the D31-anti-pattern: it would let URL/header/
+        Mocking the helper itself was the anti-pattern: it would let URL/header/
         XML-parsing bugs inside the helper slip through unnoticed (exactly how the
-        D31 doubled-prefix bug shipped). With the boundary mock, we verify the
+        a doubled-prefix bug shipped). With the boundary mock, we verify the
         helper actually calls /library/sections with the correct URL+headers and
         parses the XML correctly.
         """
@@ -4735,7 +4735,7 @@ class TestLibrariesAPI:
         assert data["libraries"][0]["name"] == "Movies"
         # Verify the helper actually hit Plex at the right URL with the right token.
         # A regression that hit the wrong endpoint, omitted the token, or doubled
-        # the URL prefix (D31-shape) would now fail loudly here.
+        # the URL prefix would now fail loudly here.
         assert any(url.endswith("/library/sections") for url, _ in captured), (
             f"_fetch_libraries_via_http didn't query /library/sections; called: {[u for u, _ in captured]}"
         )
@@ -5086,7 +5086,7 @@ class TestPlexLibrariesAPI:
     def test_get_plex_libraries(self, mock_get, client):
         # Mock at the HTTP boundary (requests.get) instead of the in-module
         # _fetch_libraries_via_http helper. Mocking the helper lets a real bug
-        # in the helper slip past — the D31 webhook double-prefix regression
+        # in the helper slip past — the webhook double-prefix regression
         # is exactly what this rule guards against.
         from media_preview_generator.web.settings_manager import get_settings_manager
 
@@ -5794,7 +5794,7 @@ class TestBifSearchPhases:
 
     Mocks at the HTTP boundary (``requests.get``) — patching the
     intra-module helpers ``_item_to_result`` / ``_fetch_show_episodes``
-    would let bugs in those helpers slip past the test (D31 class).
+    would let bugs in those helpers slip past the test.
     """
 
     def _configure_plex(self):
@@ -6019,7 +6019,7 @@ class TestBifSearchPhases:
 
 
 # ---------------------------------------------------------------------------
-# Phase I7 — Folder browser endpoint
+# Folder browser endpoint
 # ---------------------------------------------------------------------------
 
 
@@ -6433,7 +6433,7 @@ class TestMediaSearch:
 
 
 # ---------------------------------------------------------------------------
-# Phase I3 — validate-plex-config-folder endpoint
+# validate-plex-config-folder endpoint
 # ---------------------------------------------------------------------------
 
 
@@ -6608,7 +6608,7 @@ class TestValidateJellyfinConfigFolder:
 
 
 # ---------------------------------------------------------------------------
-# Phase I5 — Per-server Plex webhook endpoints
+# Per-server Plex webhook endpoints
 # ---------------------------------------------------------------------------
 
 

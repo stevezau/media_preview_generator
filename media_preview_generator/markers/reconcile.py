@@ -311,7 +311,7 @@ def files_of_failed_items(
 def files_of_undelivered_locks(*, registry: Any, store: MarkerStore, limit: int) -> list[str]:
     """Files whose locked marker a server that Intro & Credits goes to never received.
 
-    The editor saves and locks first and publishes inside the request (ruling P-R1); a server that was down or not
+    The editor saves and locks first and publishes inside the request; a server that was down or not
     ready then is left for "the next Check servers run", as the editor tells the user. Nothing else lists such a file:
     the server shows what this app last left there, so it hasn't drifted, and a skipped publish isn't a failed item, so
     the retry backoff never reaches it. A user's own edit isn't left waiting a day, so each run lists the file again

@@ -4,7 +4,7 @@ The reactive logging (orchestrator + multi_server) tells you a job failed.
 This catches the cause *before* any job runs: a configured ``local_prefix``
 that's missing or — the stale-bind-mount signature — exists but is empty
 (the container captured the empty local underlay before the network share
-was mounted). See ``project_stale_bindmount_missing_on_disk``.
+was mounted).
 """
 
 from __future__ import annotations
@@ -19,8 +19,8 @@ def _mapping(local: str) -> dict:
 class TestDetectUnhealthyMediaMounts:
     def test_flags_empty_mount_as_likely_unmounted(self, tmp_path):
         """A configured prefix that exists but is empty is the stale-bind-mount
-        symptom — the bug that cost hours on job be0151d2."""
-        empty = tmp_path / "data_16tb3"
+        symptom."""
+        empty = tmp_path / "disk3"
         empty.mkdir()
         issues = detect_unhealthy_media_mounts([_mapping(str(empty))])
         assert len(issues) == 1
@@ -33,7 +33,7 @@ class TestDetectUnhealthyMediaMounts:
         assert [i["issue"] for i in issues] == ["missing"]
 
     def test_healthy_mount_with_content_is_not_flagged(self, tmp_path):
-        good = tmp_path / "data_16tb"
+        good = tmp_path / "disk"
         good.mkdir()
         (good / "TV Shows").mkdir()
         issues = detect_unhealthy_media_mounts([_mapping(str(good))])
@@ -72,9 +72,9 @@ class TestStartupMediaMountWarning:
 
         from media_preview_generator.web.app import _warn_unhealthy_media_mounts
 
-        empty = tmp_path / "data_16tb3"
+        empty = tmp_path / "disk3"
         empty.mkdir()
-        good = tmp_path / "data_16tb"
+        good = tmp_path / "disk"
         good.mkdir()
         (good / "x").write_text("hi")
 
@@ -99,7 +99,7 @@ class TestStartupMediaMountWarning:
     def test_no_warning_when_all_mounts_healthy(self, tmp_path):
         from media_preview_generator.web.app import _warn_unhealthy_media_mounts
 
-        good = tmp_path / "data_16tb"
+        good = tmp_path / "disk"
         good.mkdir()
         (good / "TV Shows").mkdir()
         assert _warn_unhealthy_media_mounts([{"path_mappings": [_mapping(str(good))]}]) == []

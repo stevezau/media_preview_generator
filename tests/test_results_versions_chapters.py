@@ -1,5 +1,5 @@
 # ruff: noqa: F401, F811
-"""Chapter thumbnails redo only the ones an earlier version made, and only when a job asks (results versions, Task 4)."""
+"""Chapter thumbnails redo only the ones an earlier version made, and only when a job asks."""
 
 import json
 from dataclasses import replace

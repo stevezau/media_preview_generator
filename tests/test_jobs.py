@@ -762,7 +762,7 @@ class TestRequeueInterruptedJobs:
 
 
 class TestPublishersAttribution:
-    """Phase H5: per-publisher rows persisted on Job for the Jobs UI."""
+    """Per-publisher rows persisted on Job for the Jobs UI."""
 
     def test_default_publishers_is_empty_list(self, config_dir):
         os.makedirs(config_dir, exist_ok=True)
@@ -832,7 +832,7 @@ class TestPublishersAttribution:
         assert jm.get_job(job.id).publishers == []
 
     def test_set_publishers_replaces_existing_rows(self, config_dir):
-        """D12 — set_publishers overwrites (replace), not appends. The
+        """set_publishers overwrites (replace), not appends. The
         dispatcher rebuilds a per-server aggregate every task and
         mirrors it onto the job; append semantics would re-introduce
         the unbounded-row bug this method exists to fix."""
@@ -997,7 +997,7 @@ class TestPublishersAttribution:
 
 
 class TestParentScheduleId:
-    """D20 — Jobs spawned by a schedule carry parent_schedule_id so the
+    """Jobs spawned by a schedule carry parent_schedule_id so the
     schedule's stop cron can later find them to pause, and the next
     start tick can resume them instead of spawning a fresh job."""
 
@@ -1055,7 +1055,7 @@ class TestJobUnknownFieldTolerance:
 
 
 class TestSqliteJobsBackend:
-    """Phase J8: jobs persistence moved from jobs.json to jobs.db."""
+    """Jobs persistence moved from jobs.json to jobs.db."""
 
     def test_creates_jobs_db_on_first_start(self, config_dir):
         os.makedirs(config_dir, exist_ok=True)

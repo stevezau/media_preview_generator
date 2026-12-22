@@ -16,7 +16,6 @@ from shapely.geometry import Polygon
 
 from media_preview_generator.markers.credits import textdet
 from tests.markers.credits import rapidocr_reference as ref
-from tools.markers_eval import textdet_bench
 
 SHAPES = ((192, 320), (96, 160), (64, 96))
 MODEL_BYTES = b"not a model"
@@ -412,59 +411,6 @@ def test_synthetic_frames_are_deterministic_and_mixed():
     assert np.array_equal(first, second)
     means = first.reshape(20, -1).mean(axis=1)
     assert (means < 30).sum() >= 8 and (means >= 30).sum() >= 8
-
-
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ["extract", "--out", "/data/bench"],
-        ["counts", "--impl", "vendored", "--model", "m.onnx", "--frames", "f.npy", "--out", "/data/counts.json"],
-    ],
-)
-def test_bench_refuses_an_explicit_output_under_data(argv, monkeypatch):
-    def must_not_run(*args, **kwargs):
-        raise AssertionError("the bench ran before checking its output path")
-
-    monkeypatch.setattr(textdet_bench, "extract", must_not_run)
-    monkeypatch.setattr(textdet_bench, "detect", must_not_run)
-    with pytest.raises(SystemExit, match=r"bench output must not be written under /data\*"):
-        textdet_bench.main(argv)
-
-
-def test_bench_gate_fails_when_a_box_moves_but_the_counts_match(tmp_path, capsys):
-    def result(name: str, frames: list) -> str:
-        path = tmp_path / name
-        path.write_text(json.dumps({"impl": name, "frames": len(frames), "counts": [len(f) for f in frames],
-                                    "boxes": frames}))  # fmt: skip
-        return str(path)
-
-    frames = [[] for _ in range(textdet_bench.EXPECTED_FRAMES)]
-    frames[7] = [[[10.0, 20.0], [60.0, 20.0], [60.0, 30.0], [10.0, 30.0]]]
-    moved = list(frames)
-    moved[7] = [[[11.0, 20.0], [60.0, 20.0], [60.0, 30.0], [11.0, 30.0]]]
-    assert textdet_bench.main(["compare", result("a.json", frames), result("same.json", frames)]) == 0
-    capsys.readouterr()
-    assert textdet_bench.main(["compare", result("a.json", frames), result("moved.json", moved)]) == 1
-    assert capsys.readouterr().out.splitlines() == [
-        "289 of 289 frames identical; differing frames: []",
-        "288 of 289 frames with identical box corners; differing frames: [7]",
-    ]
-
-
-def test_bench_gate_fails_when_both_runs_are_identical_but_truncated(tmp_path, capsys):
-    """A short extraction must not pass the equivalence gate: it proves nothing about the frames it never saw."""
-    frames = [[] for _ in range(5)]
-    paths = []
-    for name in ("short_a.json", "short_b.json"):
-        path = tmp_path / name
-        path.write_text(json.dumps({"impl": name, "frames": len(frames), "counts": [0] * len(frames),
-                                    "boxes": frames}))  # fmt: skip
-        paths.append(str(path))
-    assert textdet_bench.main(["compare", *paths]) == 1
-    assert capsys.readouterr().out.splitlines() == [
-        "5 of 5 frames identical; differing frames: []",
-        "5 of 5 frames with identical box corners; differing frames: []",
-    ]
 
 
 @pytest.mark.integration

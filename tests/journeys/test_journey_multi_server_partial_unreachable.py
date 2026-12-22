@@ -1,4 +1,4 @@
-"""TEST_AUDIT P1.4 — multi-server reliability under partial failure.
+"""Multi-server reliability under partial failure.
 
 User journey: 3 servers configured (Plex + Emby + Jellyfin), all own the
 same canonical_path. One server is down (network down, ConnectionError on

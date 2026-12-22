@@ -85,7 +85,7 @@ def nav_urls(config: dict) -> list[str]:
 
 
 def excluded_folders(docs_dir: Path) -> set[str]:
-    """Top-level folders _config.yml's `exclude:` keeps off the site, e.g. {"design", "benchmark"}.
+    """Top-level folders _config.yml's `exclude:` keeps off the site, e.g. {"superpowers"}.
 
     Args:
         docs_dir: The Jekyll source folder.

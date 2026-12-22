@@ -1056,7 +1056,7 @@
             return;
         }
         wizard.quickConnectSecret = r.data.secret;
-        // D22 — auto-open the Jellyfin Quick Connect entry page in a
+        // Auto-open the Jellyfin Quick Connect entry page in a
         // new tab so the user doesn't have to navigate manually. Best-
         // effort: popup blockers may refuse, in which case the inline
         // instruction below still tells them where to go. Strip any
@@ -1285,7 +1285,7 @@
     // other configured server (one click instead of N).
 
     let _editState = null;  // { server, allServers }
-    // D24 — Quick Connect poll handle for the Edit-modal flow. Distinct
+    // Quick Connect poll handle for the Edit-modal flow. Distinct
     // from the wizard's `wizard.quickConnectPoll` so opening Edit while
     // the Add wizard is mid-flight doesn't stomp the wizard's poll.
     let _editReauthQcPoll = null;
@@ -1849,7 +1849,7 @@
             runReadinessProbe(server.id, server.type || '');
         }
 
-        // D24 — vendor-aware re-auth UI: show ONE block matching the
+        // Vendor-aware re-auth UI: show ONE block matching the
         // server's type, hide the others, and reset all input state so
         // an old value from a previous Edit doesn't leak across.
         _resetEditReauthSection(server.type || '');
@@ -1929,7 +1929,7 @@
         // Always force the General tab active on open. Without this, opening a
         // Plex server, clicking "Webhook & Scanner", closing, then opening a
         // non-Plex server leaves the now-hidden Plex pane visible because
-        // Bootstrap doesn't auto-reset on modal hide. (Fix-2 from H code review.)
+        // Bootstrap doesn't auto-reset on modal hide.
         try {
             document.querySelectorAll('#editServerModal .nav-link').forEach((el) => el.classList.remove('active'));
             document.querySelectorAll('#editServerModal .tab-pane').forEach((el) => el.classList.remove('show', 'active'));
@@ -2067,7 +2067,7 @@
             ? row.webhook_prefixes.join('; ')
             : (row.webhook_prefixes || '');
         tr.innerHTML = `
-            <td data-l="Path on the server">${cellLabel('Path on the server', 'The path your server shows for the file.')}<input type="text" class="form-control form-control-sm pm-remote" value="${escapeHtml(remoteVal)}" placeholder="/data_16tb/movies"></td>
+            <td data-l="Path on the server">${cellLabel('Path on the server', 'The path your server shows for the file.')}<input type="text" class="form-control form-control-sm pm-remote" value="${escapeHtml(remoteVal)}" placeholder="/data/movies"></td>
             <td data-l="Path in this app">
                 ${cellLabel('Path in this app', "The path to the same file inside this app's container (your volume mount).")}
                 <div class="input-group input-group-sm has-validation sm-vf">
@@ -2254,7 +2254,7 @@
             exclude_paths: readExcludePathsFromForm(),
         };
 
-        // D24 — vendor-aware re-auth: build payload.auth from whichever
+        // Vendor-aware re-auth: build payload.auth from whichever
         // section is visible AND has new content. Empty section means
         // "leave existing auth alone" (matches api_servers.py PUT
         // redaction rules — omitting auth preserves the on-disk value).
@@ -2264,7 +2264,7 @@
         }
 
         // Per-library enabled toggles (preserve other library fields).
-        // D23 — build the payload from the DOM toggle inputs as the
+        // Build the payload from the DOM toggle inputs as the
         // source of truth (they're what the user actually clicked),
         // then merge any non-toggle fields (paths, kind, etc.) from
         // the cached server.libraries by id. The previous design
@@ -3741,7 +3741,7 @@
                 if (window.renderMarkersLibraryColumn) window.renderMarkersLibraryColumn();
                 if (window.renderLoudnessLibraryColumn) window.renderLoudnessLibraryColumn();
                 if (window.renderVoiceLibraryColumn) window.renderVoiceLibraryColumn();
-                // D23 — sync the cached server payload so saveEditedServer
+                // Sync the cached server payload so saveEditedServer
                 // sees the freshly-fetched libraries, not the stale [] it
                 // captured at modal open. Without this, ticking checkboxes
                 // and clicking Save would write libraries=[] to the
@@ -3897,7 +3897,7 @@
             const type = (_editState && _editState.server && _editState.server.type) || '';
             if (id) runReadinessProbe(id, type);
         });
-        // D24 — vendor-aware re-auth wiring inside the Edit modal.
+        // Vendor-aware re-auth wiring inside the Edit modal.
         document.querySelectorAll('input[name="editReauthJfMethod"]').forEach((r) =>
             r.addEventListener('change', _onEditReauthMethodChange));
         document.querySelectorAll('input[name="editReauthEmbyMethod"]').forEach((r) =>

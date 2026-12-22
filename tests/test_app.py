@@ -346,7 +346,7 @@ class TestRunScheduledJob:
                     f"Schedule with library_id=42 (owned by plex-tv) must produce a Job "
                     f"with server_id='plex-tv'; got server_id={job.server_id!r}. "
                     f"Pre-fix: server_id stayed empty → orchestrator fanned out to all "
-                    f"configured servers including the unrelated Emby (incident 933a26d)."
+                    f"configured servers including the unrelated Emby."
                 )
 
     @patch("media_preview_generator.web.routes._start_job_async")

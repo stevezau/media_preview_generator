@@ -1,5 +1,5 @@
 # ruff: noqa: F401, F811
-"""Previews redo only the files an earlier version made, and only when a job asks (results versions, Task 3)."""
+"""Previews redo only the files an earlier version made, and only when a job asks."""
 
 import json
 import os

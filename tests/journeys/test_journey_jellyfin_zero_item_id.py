@@ -930,7 +930,7 @@ class TestPluginResolvePath404FallsThroughToBase:
         so a regression that drops ``path=`` from the plugin call — or
         ``searchTerm=`` from the base call — is visible. Plain URL-
         substring assertions would have let both regressions through
-        (same shape as the D31 ?type= bug).
+        (same shape as the ?type= bug).
         """
         cfg = MagicMock()
         cfg.url = "http://x"

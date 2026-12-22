@@ -591,7 +591,7 @@ class TestSaveScheduleIntervalBranch:
         assert body["interval_minutes"] == expected_minutes, body
         # Interval schedules must NOT carry a cron_expression.
         assert "cron_expression" not in body or body["cron_expression"] is None, body
-        # And stop_time must be cleared for interval triggers (D20 rule).
+        # And stop_time must be cleared for interval triggers.
         assert body.get("stop_time") == "", body
 
 

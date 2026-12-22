@@ -1,4 +1,4 @@
-"""TEST_AUDIT P1.9 — cancel a running Job mid-flight.
+"""Cancel a running Job mid-flight.
 
 User journey: a job is dispatched, ``run_processing`` is in the middle
 of work (we model this by having the fake orchestrator block on a

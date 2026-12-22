@@ -505,7 +505,7 @@ class Job:
     # the multi-server transition (those render as "All servers" in the UI).
     # See ``_spawn_retry_job`` in ``web/routes/job_runner.py`` for the
     # source-vs-pin discrimination logic — getting this wrong has shipped
-    # before (chain ``2f7132d5``, 2026-05-13).
+    # before.
     server_id: str | None = None
     server_name: str | None = None
     server_type: str | None = None  # plex / emby / jellyfin
@@ -572,7 +572,7 @@ class Job:
 
 
 class JobStorage:
-    """SQLite-backed persistence for jobs (Phase J8).
+    """SQLite-backed persistence for jobs.
 
     One table, one connection (gunicorn runs a single worker, so no
     multi-process write contention). Free-form data — JobProgress, the
@@ -1149,7 +1149,7 @@ class JobManager:
                 # AttributeError covers untrusted-data shapes like progress="str"
                 # — Job.__post_init__ keeps it as a string, then to_dict() trips.
                 # Per-record skip mirrors the legacy JSON loader's behaviour
-                # (Phase H Fix-5) — one bad row never blocks the rest.
+                # — one bad row never blocks the rest.
                 skipped += 1
                 logger.warning(
                     "Skipping job {} during legacy import ({}: {}).",
@@ -1574,8 +1574,8 @@ class JobManager:
             server_id: Configured media-server id this job targets (optional).
             server_name: Display name of the targeted server (optional).
             server_type: Vendor type — "plex" / "emby" / "jellyfin".
-            parent_schedule_id: id of the schedule that spawned this job
-                (D20). Empty for manual / webhook-triggered jobs. Used
+            parent_schedule_id: id of the schedule that spawned this job.
+                Empty for manual / webhook-triggered jobs. Used
                 for pause-on-stop-time and resume-on-next-start lookups.
             kind: Job kind — previews or intro_credits.
         """
@@ -2443,7 +2443,7 @@ class JobManager:
             return self.start_job(job_id)
 
     def append_publishers(self, job_id: str, publisher_rows: list[dict]) -> None:
-        """Append per-publisher outcome rows to a job (Phase H5).
+        """Append per-publisher outcome rows to a job.
 
         Called by the multi-server dispatcher after each ``process_canonical_path``
         run so the Jobs UI can show "this file published to Plex (ok), Emby
@@ -2462,7 +2462,7 @@ class JobManager:
             self._emit_event("job_updated", job.to_dict())
 
     def set_publishers(self, job_id: str, publisher_rows: list[dict]) -> None:
-        """Replace the per-server publisher aggregate on a job (D12).
+        """Replace the per-server publisher aggregate on a job.
 
         Distinct from :meth:`append_publishers` — the dispatcher rebuilds
         a fixed-size per-server summary (one entry per server_id) on
@@ -3169,7 +3169,7 @@ class JobManager:
                 outcome key (e.g. "markers_published").
             reason: Human-readable detail (skip/failure reason).
             worker: Worker display name (e.g. "GPU Worker 1 (NVIDIA RTX 4090)").
-            servers: Per-publisher attribution list (D9). Each entry is the
+            servers: Per-publisher attribution list. Each entry is the
                 flat dict shape Worker._capture_publishers builds. The Jobs
                 UI uses this to show per-server pills on each file row
                 so the user can see which servers received each preview
@@ -3180,7 +3180,7 @@ class JobManager:
                 "Published" never matches the "Published to N servers" reason and would grow every row.
             uncapped: Write the row even when its outcome's bucket is full. For a retry's rows on its chain head:
                 they replace a file's earlier row, and a dropped one leaves the stale row as the file's latest
-                result, which the retry scan then retries until the chain runs out (scan 55b098af).
+                result, which the retry scan then retries until the chain runs out.
         """
         path = self._file_results_path(job_id)
         bucket = self._file_result_bucket(outcome, servers)

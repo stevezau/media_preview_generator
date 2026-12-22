@@ -87,7 +87,7 @@ def apply_webhook_prefixes(webhook_path: str, mappings: list[dict[str, Any]]) ->
     represent how an external sender (Sonarr, Radarr, Tdarr) sees the path
     before it lands on this app's local mount. The same disk often shows up
     under both the sender's view (``/data/Movies/X.mkv``) and the local view
-    (``/data_16tb/Movies/X.mkv``). Webhook breadcrumbs / ownership checks
+    (``/disk/Movies/X.mkv``). Webhook breadcrumbs / ownership checks
     should be done against the LOCAL path so per-server library remote_paths
     actually match.
 

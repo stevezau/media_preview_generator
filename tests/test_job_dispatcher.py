@@ -580,7 +580,7 @@ class TestJobDispatcher:
         dispatcher.shutdown()
 
     def test_merge_worker_outcome_aggregates_publishers_per_server(self):
-        """D12 — _merge_worker_outcome folds per-task publisher rows into
+        """_merge_worker_outcome folds per-task publisher rows into
         a per-server aggregate (server_id → status counts) on the
         tracker. The earlier per-task append path made job.publishers
         grow O(files × servers); the aggregate keeps it bounded by the
@@ -802,7 +802,7 @@ class TestInProgressFraction:
 
 
 class TestProgressBarMonotonicity:
-    """Regression: the bar must not bounce between 12% → 30% → 12% (D37).
+    """Regression: the bar must not bounce between 12% → 30% → 12%.
 
     Two emit paths can fire for the same job:
 
@@ -811,7 +811,7 @@ class TestProgressBarMonotonicity:
     * ``JobDispatcher._emit_progress_updates`` fires periodically
       (3s throttle) and includes ``in_progress_fraction``.
 
-    Before D37, the completion path emitted ``percent = completed/total``
+    Before the fix, the completion path emitted ``percent = completed/total``
     while the periodic path emitted ``percent = (completed +
     in_progress_fraction)/total``. With even one busy worker, the second
     value was higher — so the UI bar visibly jumped UP every 3s and
@@ -860,7 +860,7 @@ class TestProgressBarMonotonicity:
         in_flight = dispatcher._get_in_progress_fraction("monotone-job")
         path_b_percent = (tracker.completed + in_flight) / tracker.total_items * 100
 
-        # Path A's emit should match Path B's formula. Without the D37
+        # Path A's emit should match Path B's formula. Without the lock-step
         # wiring, Path A would have emitted 13.0 while Path B emitted
         # 13.8 (12 completed + 0.8 fraction)/100 — visible jump.
         path_a_percent = progress_calls[-1]["percent_override"]
@@ -908,8 +908,7 @@ class TestProgressCallbackPercentOverride:
         assert len(completions) >= 1, "Expected at least one completion callback"
         for c in completions:
             assert c["percent_override"] is not None, (
-                "record_completion should pass percent_override so it stays "
-                "in lock-step with _emit_progress_updates — see D37."
+                "record_completion should pass percent_override so it stays in lock-step with _emit_progress_updates."
             )
         dispatcher.shutdown()
 
@@ -1066,12 +1065,12 @@ class TestInflightJobGuard:
 
 
 # ---------------------------------------------------------------------------
-# D34 — sub-second worker visibility (state-change throttle bypass)
+# Sub-second worker visibility (state-change throttle bypass)
 # ---------------------------------------------------------------------------
 
 
 class TestEmitWorkerUpdatesStateChangeBypass:
-    """D34 hindsight test: ``_emit_worker_updates`` must bypass the 1Hz
+    """``_emit_worker_updates`` must bypass the 1Hz
     throttle whenever any worker's busy state has flipped since the
     previous emit pass.
 
@@ -1079,7 +1078,7 @@ class TestEmitWorkerUpdatesStateChangeBypass:
     cache hits) flickered processing→idle inside a single 1-second
     throttle window and the user saw NO worker activity at all (the
     user-flagged "I see progress sometimes but not for this job"
-    symptom from incident D34 / commit a64030c).
+    symptom of the missing worker updates).
 
     Pin point: in ``dispatcher.py``
     ``state_changed = current_busy != self._last_worker_busy_snapshot``
@@ -1334,7 +1333,7 @@ def _recording_tracker(job_id: str, total: int, callback) -> JobTracker:
 
 
 class TestProgressNeverEndsOnAStaleCount:
-    """A slower thread's older count must never land after a newer one (job 6f150bfe ended on 3 of 4, "2/4")."""
+    """A slower thread's older count must never land after a newer one (one job ended on 3 of 4, "2/4")."""
 
     @staticmethod
     def _run_overtake(stale_emit):

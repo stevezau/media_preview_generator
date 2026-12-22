@@ -42,8 +42,8 @@ the 24 s join: the join bounds the anchor, which takes at most ``ANCHOR_MAX_STEP
 step limit, and dropping a corner bug can move a story keyframe's median middle *into* the roll's band (pinned by
 ``test_rule_j.TestReachBack.test_dropping_a_bug_can_put_a_story_keyframe_in_the_band``). A start the overlay step moves
 later can carry a run past the guard's 30 s floor, so a file the guard refused can gain an answer. Neither direction is
-bounded by an argument; measured on the harness's sets, the lab and 51 broadcast recordings, no answer is earlier than
-the band steps alone put it.
+bounded by an argument; measured on the labelled sets, the synthetic files and 51 broadcast recordings, no answer is
+earlier than the band steps alone put it.
 
 ``coarse_end_s`` reads the run's latest credit frame in presentation order, so the end means the end of the roll rather
 than whichever of its keyframes ffmpeg emitted last, and ``fade_back`` never steps onto a later row. Everywhere else
@@ -84,11 +84,11 @@ KEEP_AFTER_CREDITS_S = 30.0
 REFINE_END_BEFORE_S = 1.0
 REFINE_END_AFTER_S = 20.0
 # A roll follows story. Text on screen all through the tail makes credit runs wherever its frames read enough boxes: a
-# dark frame with any, or a lit one that reads 3 now and then (the lab's burnt-in timecode). So there is no answer
-# unless the rows hold at least this much before the run (84 s or more on every file of the harness's sets) ...
+# dark frame with any, or a lit one that reads 3 now and then (a burnt-in timecode). So there is no answer
+# unless the rows hold at least this much before the run (84 s or more on every file of the labelled sets) ...
 STORY_BEFORE_RUN_S = 30.0
-# ... and fewer than this share of those keyframes carry any text. The harness's 245 files reach 0.54 (a stand-up
-# special); the lab's Synth Audio test pattern with its running timecode, 1.00. The cost: a channel logo or ticker
+# ... and fewer than this share of those keyframes carry any text. The 245 labelled files reach 0.54 (a stand-up
+# special); a synthetic test pattern with its running timecode, 1.00. The cost: a channel logo or ticker
 # boxed on this share of the story loses a real roll's answer too. On 51 broadcast recordings with channel logos (final
 # review) that was one answer (one episode on the GPU decode, 0.895), against five wrong ones this share and
 # the 30 s above took away over both decode paths.
@@ -98,7 +98,7 @@ TEXT_ALL_THROUGH_SHARE = 0.8
 # minutes long that ends on the real credits. Such a run is its captions, not a roll, when the lit keyframes without any
 # text inside it add up to more than one join (``RuleParams.gap_s``), each counted at most at the run's usual keyframe
 # spacing: story the join glued in (:func:`captions_all_through`).
-# Measured on the harness's sets and 1,387 real answers read at 320x180: every
+# Measured on the labelled sets and 1,387 real answers read at 320x180: every
 # run holding more than a join of text-free lit keyframes follows a story texted on at most 37 % of its keyframes
 # (credits over closing footage), the variety show's on 43-69 %. Every share from 0.37 to 0.43, and at 0.4 every length
 # from 17 to 27 s, gives the same answers.
@@ -113,11 +113,11 @@ CAPTIONED_STORY_SHARE = 0.4
 READ_BEFORE_TAIL_S = 120.0
 # A channel bug, a score bug, a ticker or a burnt-in timecode is text in the *same place* all through the story, while
 # a roll's text is only there for the roll. So a box position the detector keeps finding right across the story doesn't
-# count as text at all (:func:`overlay_boxes`). The five numbers below were chosen on the 80, the 205 and the lab's
-# synthetic files, never on the broadcast recordings they are for: the only set answer any of them moves is one 205 movie's, and it moves 22 s
-# closer to its truth at every keyframe share from 0.02 to 0.15 -- 0.20 loses it, 0.01 starts moving another.
-# Boxes of one overlay are rarely pixel-identical (the detector's quadrilateral breathes with the picture behind it),
-# so they are gathered by overlap rather than equality.
+# count as text at all (:func:`overlay_boxes`). The five numbers below were chosen on the 80, the 205 and the
+# synthetic files, never on the broadcast recordings they are for: the only set answer any of them moves is one 205
+# movie's, and it moves 22 s closer to its truth at every keyframe share from 0.02 to 0.15 -- 0.20 loses it, 0.01 starts
+# moving another. Boxes of one overlay are rarely pixel-identical (the detector's quadrilateral breathes with the
+# picture behind it), so they are gathered by overlap rather than equality.
 OVERLAY_IOU = 0.5
 # First to last sighting, as a share of the story's own span.
 OVERLAY_SPAN_SHARE = 0.8
@@ -225,11 +225,11 @@ class Coarse:
 def boxes_of(row: Row) -> tuple[Box, ...]:
     """Where a frame's text is, or nothing when the row doesn't say.
 
-    Every row the app decodes carries its boxes (``frames.decode_rows``), and the harness refuses a stored decode that
-    doesn't. The rows that don't are the 80-file fixture's (``tests/fixtures/markers/credits_rule_j_80.json.gz``, which
-    recorded how many boxes a frame held and never where they were) and a few raw tuples in the tests. A row without
-    them is read as a frame whose text could be anywhere: it has no overlay (:func:`overlay_boxes`) and is never taken
-    for a roll's own (:func:`same_roll`, :func:`reach_back`), so only the run itself is read.
+    Every row the app decodes carries its boxes (``frames.decode_rows``). The rows that don't are the 80-file fixture's
+    (``tests/fixtures/markers/credits_rule_j_80.json.gz``, which recorded how many boxes a frame held and never where
+    they were) and a few raw tuples in the tests. A row without them is read as a frame whose text could be anywhere: it
+    has no overlay (:func:`overlay_boxes`) and is never taken for a roll's own (:func:`same_roll`, :func:`reach_back`),
+    so only the run itself is read.
     """
     return row[3] if len(row) > 3 else ()
 
@@ -261,7 +261,7 @@ def overlay_boxes(rows: Sequence[Row], params: RuleParams = RULE_J) -> tuple[Box
     timecode.
 
     The story is the rows before the run rule J would otherwise pick, and only the story's boxes are gathered. That is
-    what keeps a roll long enough to fill the tail out of the gather while it is **one run** -- the lab's Heeramandi
+    what keeps a roll long enough to fill the tail out of the gather while it is **one run** -- Heeramandi's
     episodes, a 462 s roll against a 450 s tail, put the same card in the same place for most of the rows and are not
     read as their own overlay.
 
@@ -270,13 +270,13 @@ def overlay_boxes(rows: Sequence[Row], params: RuleParams = RULE_J) -> tuple[Box
     bug would be. :func:`same_roll` then reads the keyframes between the blocks as blank and refuses the merge the
     band step exists for, so the answer usually comes from the later block, the gain forfeited. It is the one place
     the overlay step and the band steps work against each other, and it needs a roll that fills
-    most of its own tail: no file of the sets, the lab or the 51 broadcast recordings has the shape, and every answer
-    the band steps move on them, the pair moves to the same second. The answer is **not** guaranteed to be no
-    earlier than the run's own start: this step's own non-monotonicity applies here as everywhere -- thinning the chosen run
-    can stop the anchor stepping over a glued-on frame, and dropping a bug's box can put a story keyframe in the
-    roll's band for a walk that has no step limit (see the module docstring and :func:`reach_back`) -- so this shape
-    too is bounded by neither the run nor the 24 s join, but by the tail. Three ways of reading round it were
-    measured and each cost a measured broadcast answer -- bounding the story by the merged roll, dropping the kept
+    most of its own tail: no file of the labelled sets, the synthetic files or the 51 broadcast recordings has the
+    shape, and every answer the band steps move on them, the pair moves to the same second. The answer is **not**
+    guaranteed to be no earlier than the run's own start: this step's own non-monotonicity applies here as everywhere --
+    thinning the chosen run can stop the anchor stepping over a glued-on frame, and dropping a bug's box can put a story
+    keyframe in the roll's band for a walk that has no step limit (see the module docstring and :func:`reach_back`) --
+    so this shape too is bounded by neither the run nor the 24 s join, but by the tail. Three ways of reading round it
+    were measured and each cost a measured broadcast answer -- bounding the story by the merged roll, dropping the kept
     runs' own rows, and reading the share on the rows as decoded. Pinned by
     ``test_rule_j.TestOverlayBoxes.test_a_split_roll_can_be_gathered_as_its_own_overlay``.
 
@@ -504,7 +504,7 @@ def _anchored(rows: Sequence[Row], first: int, last: int, params: RuleParams, *,
         # A frame further ahead of the next credit frame than the 24 s join reaches wasn't glued on by that join: only
         # the dark bridge joins across more, so every keyframe between them is dark. It is kept as the start, lit or
         # dark itself -- a roll's first card is usually followed by black or by dark cards too small to read (one card,
-        # then 65 s of such keyframes; stepping off it put the start 72 s late). On the harness's sets this
+        # then 65 s of such keyframes; stepping off it put the start 72 s late). On the labelled sets this
         # keeps the first frame on 9 files, 3 of them lit (credits over footage, an end-title card), and each of the 9
         # starts on the roll or inside it by frame check. The cost: a lit scene-text frame followed by more than 24 s of
         # dark keyframes before the roll is kept as the start too, that far early.
@@ -589,8 +589,8 @@ def same_roll(rows: Sequence[Row], runs: Sequence[tuple[int, int]], params: Rule
     that fills most of its tail and that the 24 s join split has its own opening block and names over footage in front
     of the last run, which is where :func:`overlay_boxes` looks for its story, so the roll's text can be gathered as
     an overlay and the keyframes between the blocks then read as blank -- and this merge is refused. See
-    :func:`overlay_boxes`; no file of the sets, the lab or the 51 broadcast recordings has that shape, and every way
-    of reading round it that was measured cost a broadcast answer.
+    :func:`overlay_boxes`; no file of the labelled sets, the synthetic files or the 51 broadcast recordings has that
+    shape, and every way of reading round it that was measured cost a broadcast answer.
 
     Args:
         rows: Keyframe rows of the tail, in decode order, with the overlays' boxes already dropped.
@@ -652,8 +652,8 @@ def reach_back(
     credit frame as well, whatever its band, lets the walk cross in-band text onto an earlier run :func:`same_roll`
     has just refused on that band, which makes the merge's own test moot
     (``test_rule_j.TestReachBack.test_it_stops_at_a_credit_frame_outside_the_band``). It moves no answer on either
-    set, the lab or the 51 broadcast recordings, on either decode path, and it can only ever take candidates away --
-    starts move later or stay -- so the narrower rule ships.
+    set, the synthetic files or the 51 broadcast recordings, on either decode path, and it can only ever take
+    candidates away -- starts move later or stay -- so the narrower rule ships.
 
     The dark bridge is deliberately not honoured here: :func:`credit_runs` has already joined everything it reaches
     across dark frames, so a stretch the run stopped at holds a lit frame. Letting the walk cross it as well takes the
@@ -686,7 +686,7 @@ def reach_back(
     earlier than the band steps alone
     (``test_rule_j.TestReachBack.test_dropping_a_bug_can_put_a_story_keyframe_in_the_band``). That flip happens on
     real rows -- 36 keyframes over the 17 of the 51 broadcast recordings that have an overlay -- and no answer of the
-    sets, the lab or the 51 moves because of it. That is measurement, not a guarantee.
+    sets, the synthetic files or the 51 moves because of it. That is measurement, not a guarantee.
 
     Args:
         rows: Keyframe rows of the tail, in decode order, with the overlays' boxes already dropped.
@@ -868,16 +868,16 @@ def text_all_through(rows: Sequence[Row], coarse: Coarse) -> bool:
     """Whether the text a run was found in is on screen all through the tail rather than a roll after story.
 
     Rule J counts boxes; it can't tell a timecode, a channel logo, a ticker or subtitles from a card, and text that
-    never leaves the screen makes credit runs wherever a frame reads enough boxes (the lab's Synth Audio episodes, a
+    never leaves the screen makes credit runs wherever a frame reads enough boxes (synthetic episodes showing a
     test pattern with a running timecode: answers 6 to 245 s into five-minute files, one published). So a run is only a
     roll when the tail before its start holds at least ``STORY_BEFORE_RUN_S`` of footage and fewer than
     ``TEXT_ALL_THROUGH_SHARE`` of those keyframes carry any text box at all, lit or dark.
 
     It can't tell that text from a logo or ticker on screen over real story either: such a file loses its answer when
-    text detection boxes the logo on that share of the keyframes (no file of the harness's sets comes near; one of 51
-    broadcast recordings did). And it
-    doesn't catch text that comes and goes: subtitles on a dark scene after text-free story are credit frames to rule
-    J, and a run of them joined to the roll still starts early (``test_rule_j.TestTextAllThrough``).
+    text detection boxes the logo on that share of the keyframes (no file of the labelled sets comes near; one of 51
+    broadcast recordings did). And it doesn't catch text that comes and goes: subtitles on a dark scene after text-free
+    story are credit frames to rule J, and a run of them joined to the roll still starts early
+    (``test_rule_j.TestTextAllThrough``).
 
     Args:
         rows: Keyframe rows of the tail, in decode order.
@@ -954,7 +954,7 @@ def opens_on_the_run(rows: Sequence[Row], coarse: Coarse, params: RuleParams = R
 
     True when the run starts less than ``STORY_BEFORE_RUN_S`` after the first row and every row before its first credit
     frame is dark (luma under ``params.dark``, as the dark bridge counts it: a roll's own dark ground reads 18 on the
-    lab's Heeramandi episodes). The detector then reads ``READ_BEFORE_TAIL_S`` more, and keeps it only when the run
+    Heeramandi episodes). The detector then reads ``READ_BEFORE_TAIL_S`` more, and keeps it only when the run
     continues into it (:func:`joined_before`). A run after a lit frame is not cut off by the tail -- story came first --
     so nothing more is read and it stays without an answer (a story caption 28 s into a tail, followed by 400 s of
     story, is one such run). Only the tail is asked: once the run has carried on into the step before it, the detector
@@ -1165,8 +1165,8 @@ def credits_start(
     before_s: float = REFINE_BEFORE_S,
     params: RuleParams = RULE_J,
 ) -> float | None:
-    """Coarse start then refinement on rows already decoded (the 80-file fixture's builder and its tests; the detector,
-    and the harness through it, decode the fine rows only after they know the coarse start).
+    """Coarse start then refinement on rows already decoded (the 80-file fixture's tests; the detector decodes the fine
+    rows only after it knows the coarse start).
 
     Returns:
         The credits start in seconds, or None when the keyframe rows hold no credit run, when the overlay leaves the

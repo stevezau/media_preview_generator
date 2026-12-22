@@ -94,7 +94,7 @@ class TestEditExistingServer:
 
         The re-read is the key step — without it we'd only be testing that the
         modal closed, not that the PUT actually wrote to disk. The real
-        bug class (D34-style) hides in the gap between "modal closed
+        bug class hides in the gap between "modal closed
         cheerfully" and "next page load shows the change".
         """
         app_url, config_dir = shared_backend_app

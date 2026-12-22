@@ -1365,7 +1365,7 @@ class TestLogsAndProgress:
         ids=["loudness", "fingerprint", "end-picture", "credits", "previews"],
     )
     def test_a_started_line_names_the_node_as_soon_as_it_takes_the_task(self, media, op, gpu, expected):
-        """The lab's loudness log said "[CPU]: Started processing" only when the file was done, and markers steps on
+        """A loudness log said "[CPU]: Started processing" only when the file was done, and markers steps on
         a node never named it."""
         lines: list[str] = []
         sink = logger.add(lambda m: lines.append(m.record["message"]), format="{message}")

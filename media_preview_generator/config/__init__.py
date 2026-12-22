@@ -186,7 +186,7 @@ class Config:
     # owning server" behaviour.
     server_id_filter: str | None = None
 
-    # Phase K2: human-readable name of the configured server this Config view
+    # Human-readable name of the configured server this Config view
     # was derived from (set by ``derive_legacy_plex_view`` when called with
     # ``server_id=``). Log emitters in plex_client.py / orchestrator.py use it
     # to prefix lines as ``[<name>] ...`` so multi-server installs get clear
@@ -404,7 +404,7 @@ def derive_legacy_plex_view(media_servers: list, server_id: str | None = None) -
     ep = plex_entry.get("exclude_paths")
     if isinstance(ep, list) and ep:
         view["exclude_paths"] = ep
-    # K2: pass the human-readable display name so log emitters that consume
+    # Pass the human-readable display name so log emitters that consume
     # the derived Config can prefix messages as "[<name>] ...". Falls back to
     # the entry id when no name is set.
     display_name = (plex_entry.get("name") or plex_entry.get("id") or "").strip()

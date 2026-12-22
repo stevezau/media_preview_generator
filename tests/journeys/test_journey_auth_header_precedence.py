@@ -1,4 +1,4 @@
-"""TEST_AUDIT P1.11 — pin the contract for ``_check_token_headers``.
+"""Pin the contract for ``_check_token_headers``.
 
 Auth path used by every API token-protected endpoint. Production reads
 in this order (auth.py:246-263):

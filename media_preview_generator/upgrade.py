@@ -552,7 +552,7 @@ def _migrate_schema(
     """
     current = sm.get("_schema_version", 1)
     if current > _CURRENT_SCHEMA_VERSION:
-        # J3: refuse to boot when settings.json is newer than the binary.
+        # Refuse to boot when settings.json is newer than the binary.
         # Silent acceptance would drop unknown fields on the next save —
         # the exact failure mode that wiped jobs.json on tag-drift.
         settings_path = getattr(sm, "settings_file", None) or "settings.json"
@@ -656,7 +656,7 @@ def _migrate_schema(
     # A version move with no notes still has to reach an unread card: left alone, it keeps naming the older
     # upgrade's copy as the way back (a fresh install's first-boot copy holds nothing) and the older "to".
     if announce and (log_notes or current < _CURRENT_SCHEMA_VERSION):
-        # J5: drop a one-shot flag the dashboard's notification bell reads
+        # Drop a one-shot flag the dashboard's notification bell reads
         # so the user sees a single "we migrated your config" card on next
         # login. Dismissal removes the flag (see notifications.py).
         from datetime import datetime as _dt
@@ -1107,8 +1107,7 @@ def _migrate_to_v7(sm, *, id_override: str | None = None) -> list:
 def _migrate_to_v8(sm) -> list:
     """Move global ``path_mappings`` / ``exclude_paths`` into ``media_servers[0]``.
 
-    Phase 0 + Phase 1 of the multi-server refactor taught readers and
-    writers to prefer the per-server view. v8 completes the move on
+    Readers and writers already prefer the per-server view. v8 completes the move on
     disk so the global keys can be removed entirely.
 
     Edge cases (every one identified in the pre-implementation audit):
@@ -1413,7 +1412,7 @@ def _migrate_to_v12(sm) -> list:
     resulting per-server webhook URLs diverged in shape:
 
         Plex:     /api/webhooks/server/plex-default
-        Jellyfin: /api/webhooks/server/e1be34e0570c413ab64755baf7d839cd
+        Jellyfin: /api/webhooks/server/<server id>
 
     This migration renames the slug to a UUID so every install ends up
     with consistently-shaped ids, and rewrites the runtime references
@@ -1991,7 +1990,7 @@ def _migrate_to_v24(sm) -> list[str]:
 
     Calling it twice changes nothing: a block that already has ``node_id`` keeps it (any ``url``/``token`` beside it
     is dropped), and a helper already on the nodes list (same address and key) is reused. Settings already at v24
-    never run it again, so a lab install whose earlier build of this migration kept ``url``/``token`` beside
+    never run it again, so an install whose earlier build of this migration kept ``url``/``token`` beside
     ``node_id`` keeps them until it restores the backup taken before that upgrade (``settings.json.pre-v<N>.bak``)
     and upgrades again. No released build ever wrote v24.
     """

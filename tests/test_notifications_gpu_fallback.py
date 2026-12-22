@@ -113,17 +113,17 @@ class TestGpuKeepsFailingNotification:
         class _Registry:
             def view(self, node_id):
                 assert node_id == "n1"
-                return reg.NodeView("n1", "Storage <box>", "http://n", True, reg.STATE_READY, "", "1", ("worker",),
+                return reg.NodeView("n1", "Tower <box>", "http://n", True, reg.STATE_READY, "", "1", ("worker",),
                                     (), 4, False, None)  # fmt: skip
 
         monkeypatch.setattr(reg, "_registry", _Registry())
         key = f"node:n1:{KEY}"
-        _flag(key, name="Storage <box> Intel Arc A380")
+        _flag(key, name="Tower <box> Intel Arc A380")
         (card,) = _build_gpu_keeps_failing_notifications()
         assert card["id"] == notification_id(key) and card["device"] == key
         assert card["body_html"] == (
-            "<p class='mb-0'>Storage &lt;box&gt; Intel Arc A380 couldn't process the last 5 files, so they ran on the "
-            "CPU (slower). Last reason: hevc not supported. Check the GPU driver on Storage &lt;box&gt;, then Rescan "
+            "<p class='mb-0'>Tower &lt;box&gt; Intel Arc A380 couldn't process the last 5 files, so they ran on the "
+            "CPU (slower). Last reason: hevc not supported. Check the GPU driver on Tower &lt;box&gt;, then Rescan "
             "GPUs on its Nodes page.</p>"
         )
         assert "Settings → GPU" not in card["body_html"]

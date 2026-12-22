@@ -1,7 +1,6 @@
 """End-to-end test: in-place upgrade does not delete live previews.
 
-Bug shape this test was written to catch (live regression 2026-05-09
-against EmbyTest with Gary (2026)):
+Bug shape this test was written to catch (a live regression):
 
   * Radarr's ``Download`` webhook for an in-place upgrade (same
     filename overwritten with new content) lists the path of the
@@ -156,7 +155,7 @@ class TestInPlaceUpgradeDoesNotDeleteLivePreviews:
                 "Emby BIF sidecar was deleted by the in-place upgrade dispatch. "
                 "The cleanup safety guard (os.path.exists check on deleted_paths) failed — "
                 "Radarr's deletedFiles[] echo of the new path tricked us into wiping "
-                "the live BIF. This is the Gary (2026) catastrophe regression."
+                "the live BIF. This is the regression seen in production."
             )
             assert trickplay.exists(), (
                 "Jellyfin trickplay directory was deleted by the in-place upgrade dispatch. "

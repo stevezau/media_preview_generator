@@ -165,7 +165,7 @@ class TestSettingsAuth:
 class TestSettingsBackupsPanel:
     def test_panel_renders_three_entries_newest_first(self, settings_page: Page) -> None:
         # Default mock has 2 timestamped + 1 legacy entry for settings.json.
-        # D17 — each file's snapshot list is now rendered as a single
+        # Each file's snapshot list is now rendered as a single
         # <select> with one <option> per backup (replacing the old per-row
         # Restore button list). Assert the option count instead of the
         # button count, and confirm the newest option is selected first.
@@ -176,7 +176,7 @@ class TestSettingsBackupsPanel:
 
     def test_restore_specific_backup_posts_filename(self, settings_page: Page) -> None:
         captured = capture_settings_backups_restore(settings_page)
-        # D17 — the dropdown defaults to the first <option> (the newest
+        # The dropdown defaults to the first <option> (the newest
         # 20260201-100000 timestamp from the default mock). The lone
         # "Restore selected" button reads the select's value, so a
         # plain click on it posts the newest backup filename. Restore

@@ -6,7 +6,7 @@ Usage:
 
 Boots the app in a temp config dir that has been pre-seeded with
 fake Plex / Jellyfin / Emby servers (see ``readme_fixture.py``) and a
-handful of plausible job rows (the lab's open films), then drives
+handful of plausible job rows (open films), then drives
 Playwright to capture one idea per shot, each one element, no full-page
 scrolls:
 
@@ -32,7 +32,8 @@ isolated temp config dir with fake servers, (b) stub
 don't depend on actually reaching the fake hosts, (c) override
 ``window.location.origin`` to a placeholder so the webhook URL panel
 renders ``http://192.168.1.10:8080/...``, and (d) run a
-MutationObserver that scrubs any stray IP / ``stevez0`` string that
+MutationObserver that scrubs any stray IP (and any name listed in
+``SCREENSHOT_SCRUB``, comma separated, e.g. your own domain) that
 slips into a text node — belt-and-braces, in case an unseen surface
 renders one. The four fake LAN addresses from ``readme_fixture.py``
 (``APP_HOST`` + one per vendor) are allow-listed in that scrub so they
@@ -45,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -89,19 +91,22 @@ PLACEHOLDER_ORIGIN = f"http://{APP_HOST}:{APP_PORT}"
 # of collapsing to one placeholder.
 FAKE_NODE_HOSTS = ["192.168.1.40", "192.168.1.41"]
 ALLOWED_IPS = [APP_HOST, PLEX_HOST, JELLYFIN_HOST, EMBY_HOST, *FAKE_NODE_HOSTS]
+# Names of your own that must never show in a published picture. Kept out of the repo on purpose.
+SCRUB_NAMES = [name.strip() for name in os.environ.get("SCREENSHOT_SCRUB", "").split(",") if name.strip()]
 
 # Init script (runs in every page before app JS boots). Two jobs:
 # 1. Override window.location.origin so _refreshWebhookUrls() in
 #    _automation_triggers.html writes placeholder URLs instead of the
 #    capture-host URL.
 # 2. Install a MutationObserver that rewrites text nodes + <input>
-#    values containing a real IP or "stevez0" to the placeholder host.
+#    values containing a real IP to the placeholder host.
 INIT_SCRIPT = (
     """
 (() => {
   const PLACEHOLDER_ORIGIN = '__PLACEHOLDER_ORIGIN__';
   const PLACEHOLDER_HOST = '__PLACEHOLDER_HOST__';
   const ALLOWED_IPS = __ALLOWED_IPS__;
+  const NAMES_RX = __NAMES_RX__;
   window.__scrubRan = true;
   try { localStorage.setItem('theme', 'dark'); } catch (e) {}
 
@@ -114,7 +119,6 @@ INIT_SCRIPT = (
   // fixture's own fake LAN addresses (readme_fixture.py) and are left
   // alone — everything else looks like a leak and gets rewritten.
   const IP_RX = /\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d+)?\\b/g;
-  const LEAK_RX = /stevez0[a-z0-9.-]*/gi;
   const LOCALHOST_RX = /https?:\\/\\/(?:localhost|127\\.0\\.0\\.1)(?::\\d+)?/gi;
 
   const scrubIps = (s) => s.replace(IP_RX, (match) => {
@@ -124,9 +128,8 @@ INIT_SCRIPT = (
 
   const scrub = (s) => {
     if (typeof s !== 'string') return s;
-    return scrubIps(
-      s.replace(LOCALHOST_RX, PLACEHOLDER_ORIGIN)
-    ).replace(LEAK_RX, PLACEHOLDER_HOST);
+    const clean = scrubIps(s.replace(LOCALHOST_RX, PLACEHOLDER_ORIGIN));
+    return NAMES_RX ? clean.replace(new RegExp(NAMES_RX, 'gi'), PLACEHOLDER_HOST) : clean;
   };
 
   const walkNode = (node) => {
@@ -175,6 +178,10 @@ INIT_SCRIPT = (
 """.replace("__PLACEHOLDER_ORIGIN__", PLACEHOLDER_ORIGIN)
     .replace("__PLACEHOLDER_HOST__", APP_HOST)
     .replace("__ALLOWED_IPS__", json.dumps(ALLOWED_IPS))
+    .replace(
+        "__NAMES_RX__",
+        json.dumps(f"(?:{'|'.join(map(re.escape, SCRUB_NAMES))})[a-z0-9.-]*" if SCRUB_NAMES else ""),
+    )
 )
 
 

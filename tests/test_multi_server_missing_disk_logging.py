@@ -7,8 +7,6 @@ returned a bare ``str | None`` and probed silently, so a failed probe left no
 trace — the operator couldn't tell whether the file was checked on the other
 disks at all. Now it returns the list of sibling paths it stat'd, the caller
 folds that into the warning, and a DEBUG line records each attempt.
-
-See ``project_stale_bindmount_missing_on_disk`` memory.
 """
 
 from __future__ import annotations
@@ -52,16 +50,16 @@ def _registry_with_three_disks():
     cfg = SimpleNamespace(
         enabled=True,
         path_mappings=[
-            {"local_prefix": "/data_16tb"},
-            {"local_prefix": "/data_16tb2"},
-            {"local_prefix": "/data_16tb3"},
+            {"local_prefix": "/disk"},
+            {"local_prefix": "/disk2"},
+            {"local_prefix": "/disk3"},
         ],
     )
     return SimpleNamespace(configs=lambda: [cfg])
 
 
-CANON = "/data_16tb/TV Shows/Show/Season 01/Show - S01E01.mkv"
-ON_DISK3 = "/data_16tb3/TV Shows/Show/Season 01/Show - S01E01.mkv"
+CANON = "/disk/TV Shows/Show/Season 01/Show - S01E01.mkv"
+ON_DISK3 = "/disk3/TV Shows/Show/Season 01/Show - S01E01.mkv"
 
 
 class TestProbeSiblingMountsContract:
@@ -84,18 +82,18 @@ class TestProbeSiblingMountsContract:
         ):
             rebound, tried = _probe_sibling_mounts(CANON, registry)
         assert rebound is None
-        # Both siblings (not the matched /data_16tb) were probed and reported.
+        # Both siblings (not the matched /disk) were probed and reported.
         # Order between equal-length prefixes isn't contractual, so compare sets.
         assert sorted(tried) == [
-            "/data_16tb2/TV Shows/Show/Season 01/Show - S01E01.mkv",
-            "/data_16tb3/TV Shows/Show/Season 01/Show - S01E01.mkv",
+            "/disk2/TV Shows/Show/Season 01/Show - S01E01.mkv",
+            "/disk3/TV Shows/Show/Season 01/Show - S01E01.mkv",
         ]
         debugs = " ".join(r.msg for r in loguru_debug_caplog.records)
-        assert "/data_16tb3/TV Shows/Show/Season 01/Show - S01E01.mkv" in debugs, debugs
+        assert "/disk3/TV Shows/Show/Season 01/Show - S01E01.mkv" in debugs, debugs
 
     def test_returns_empty_tried_list_when_no_siblings_to_probe(self):
         """Single-mount install → nothing to probe, empty tried list."""
-        cfg = SimpleNamespace(enabled=True, path_mappings=[{"local_prefix": "/data_16tb"}])
+        cfg = SimpleNamespace(enabled=True, path_mappings=[{"local_prefix": "/disk"}])
         registry = SimpleNamespace(configs=lambda: [cfg])
         rebound, tried = _probe_sibling_mounts(CANON, registry)
         assert rebound is None
@@ -104,13 +102,13 @@ class TestProbeSiblingMountsContract:
 
 class TestMissingOnDiskMessage:
     def test_lists_probed_siblings_and_mount_hint(self):
-        msg = _missing_on_disk_message(CANON, ["/data_16tb2/x.mkv", "/data_16tb3/x.mkv"])
+        msg = _missing_on_disk_message(CANON, ["/disk2/x.mkv", "/disk3/x.mkv"])
         assert CANON in msg
-        assert "/data_16tb2/x.mkv" in msg and "/data_16tb3/x.mkv" in msg
+        assert "/disk2/x.mkv" in msg and "/disk3/x.mkv" in msg
         # The diagnosis that would have saved hours: point at the mount.
         assert "mounted inside this container" in msg
 
-    @pytest.mark.parametrize("siblings", [[], ["/data_16tb2/x.mkv"]], ids=["no-siblings", "siblings-probed"])
+    @pytest.mark.parametrize("siblings", [[], ["/disk2/x.mkv"]], ids=["no-siblings", "siblings-probed"])
     def test_the_advice_is_true_for_a_scan_and_for_a_webhook(self, siblings):
         """The function isn't told where the path came from: a library scan's 286 missing files were each explained
         as a webhook arriving early, when the server's own listing still named a file deleted from disk."""

@@ -68,7 +68,7 @@ class TestMediaServerABC:
 
 
 class TestSearchItemsDefault:
-    """D4 — base class search_items default falls back to a brute-force walk.
+    """Base class search_items default falls back to a brute-force walk.
 
     The override on each vendor (Plex via library.search(), Emby/Jellyfin
     via /Items?searchTerm=) is what's actually used in production; the

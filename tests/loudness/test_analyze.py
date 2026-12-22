@@ -13,7 +13,7 @@ import pytest
 from media_preview_generator import utils
 from media_preview_generator.loudness import analyze
 
-# Plex's transcoder and ffmpeg 8.1.2 printed this for Puffin Rock S01E34-E36 stream 1 (2026-09-29); Plex stored the
+# Plex's transcoder and ffmpeg 8.1.2 printed this for one stereo AAC track; Plex stored the
 # ln:* fields below for it (media_streams.extra_data).
 REPORT = """[Parsed_loudnorm_0 @ 0x5da4] \n{
 \t"input_i" : "-23.23",
@@ -145,7 +145,7 @@ def test_silent_and_short_streams_preserve_plexs_verified_sentinels(peak):
 
 
 def test_a_near_silent_stream_gets_plexs_infinite_gain_offset():
-    # Deep Impact's mute AC3 track, as the bundled analyser measured it on a production server.
+    # A mute AC3 track, as the bundled analyser measured it.
     report = {
         **analyze.parse(REPORT),
         "input_i": "-inf",

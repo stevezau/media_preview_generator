@@ -82,8 +82,8 @@ class TestPlexSearchSuggestions:
         show.leafCount = 52
         show.librarySectionID = 3
         show.locations = [
-            "/data_16tb/TV Shows/Ben 10 - Ultimate Alien",
-            "/data_16tb2/TV Shows/Ben 10 - Ultimate Alien",
+            "/disk/TV Shows/Ben 10 - Ultimate Alien",
+            "/disk2/TV Shows/Ben 10 - Ultimate Alien",
         ]
         fake_plex = MagicMock()
         fake_plex.search.return_value = [show]
@@ -95,8 +95,8 @@ class TestPlexSearchSuggestions:
         s = results[0]
         assert s.kind == "show"
         assert s.remote_paths == (
-            "/data_16tb/TV Shows/Ben 10 - Ultimate Alien",
-            "/data_16tb2/TV Shows/Ben 10 - Ultimate Alien",
+            "/disk/TV Shows/Ben 10 - Ultimate Alien",
+            "/disk2/TV Shows/Ben 10 - Ultimate Alien",
         )
         assert s.child_count == 52
         assert s.library_id == "3"
@@ -110,7 +110,7 @@ class TestPlexSearchSuggestions:
         movie.title = "Inception"
         movie.year = 2010
         movie.librarySectionID = 1
-        movie.locations = ["/data_16tb/Movies/Inception (2010)/Inception.mkv"]
+        movie.locations = ["/disk/Movies/Inception (2010)/Inception.mkv"]
         fake_plex = MagicMock()
         fake_plex.search.return_value = [movie]
 
@@ -119,7 +119,7 @@ class TestPlexSearchSuggestions:
 
         assert len(results) == 1
         assert results[0].kind == "movie"
-        assert results[0].remote_paths == ("/data_16tb/Movies/Inception (2010)/Inception.mkv",)
+        assert results[0].remote_paths == ("/disk/Movies/Inception (2010)/Inception.mkv",)
 
     def test_season_episode_query_drills_to_single_episode(self):
         """``S##E##`` in the query drills the matched show straight to that

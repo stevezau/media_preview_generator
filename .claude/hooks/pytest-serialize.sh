@@ -3,7 +3,7 @@
 #
 # Several agent sessions share this host. Each `pytest` fans out to PYTEST_XDIST_AUTO_NUM_WORKERS
 # processes (and the suite's e2e tests start Chromium per worker), so concurrent sessions multiply that and can
-# swap a shared host to a halt. Scoped runs stay cheap and are still encouraged; what is not safe is two of
+# run the machine out of memory. Scoped runs stay cheap and are still encouraged; what is not safe is two of
 # them overlapping.
 #
 # Denies rather than waits: a hook that blocks holds the whole session, and the agent retrying a

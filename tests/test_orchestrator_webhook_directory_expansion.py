@@ -105,7 +105,7 @@ def test_plain_file_path_passes_through_unchanged(tmp_path):
 
 def test_directory_expanded_via_server_path_mappings(tmp_path):
     """A folder that only exists under a mapped local prefix is still expanded."""
-    local_root = tmp_path / "data_16tb" / "TV" / "Show (2024)"
+    local_root = tmp_path / "disk" / "TV" / "Show (2024)"
     local_root.mkdir(parents=True)
     (local_root / "S01E01.mkv").write_text("")
 
@@ -114,7 +114,7 @@ def test_directory_expanded_via_server_path_mappings(tmp_path):
     config.webhook_item_id_hints = {}
 
     server_cfg = SimpleNamespace(
-        path_mappings=[{"plex_prefix": "/data", "local_prefix": str(tmp_path / "data_16tb"), "webhook_prefixes": []}]
+        path_mappings=[{"plex_prefix": "/data", "local_prefix": str(tmp_path / "disk"), "webhook_prefixes": []}]
     )
     registry = MagicMock()
     registry.configs.return_value = [server_cfg]

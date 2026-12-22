@@ -42,9 +42,9 @@ media_preview_generator/   the Python package
 nodes/                     remote worker nodes and Plex database nodes (own CI)
 emby-plugin/ jellyfin-plugin/   C# plugins for the two servers (own CI)
 tests/                     flat tests/test_<topic>.py plus one folder per area; tests/e2e is Playwright
-tools/markers_eval/        offline evaluation for Intro & Credits detection
+tools/issue-bot/           the locked Claude Code CLI the CI bots run
 scripts/                   repo checks (check_prose.py), docs generation, release helpers
-docs/                      the user docs site (mediapreviewgenerator.dev) and, under docs/design/, design records
+docs/                      the user docs site (mediapreviewgenerator.dev)
 .claude/ .agents/          the AI agent team, rules and skills
 ```
 
@@ -66,9 +66,10 @@ Inside `media_preview_generator/`:
 - `gpu/`: GPU discovery for NVIDIA, AMD, Intel and Apple, VAAPI and Vulkan probes, FFmpeg capabilities.
 - `markers/`: Intro & Credits detection (`sources/`, `credits/`, `audio/`), the decision (`decide.py`) and one
   publisher per server (`publishers/`).
-- `loudness/`, `library_health/`, `inspector/`, `search/`: loudness analysis, the Library Health checks, the
-  Inspector page's per-file status, and library search.
-- `audio_jobs/`: the Plex audio-job runner that loudness and voice activity share.
+- `loudness/`, `voice/`: loudness analysis and voice activity for Plex. `audio_jobs/` is the job runner they share.
+- `library_health/`, `inspector/`, `search/`: the Library Health checks, the Inspector page's per-file status, and
+  library search.
+- `results_versions/`: which results version of a feature made a result, and the offer to redo older ones.
 - `nodes/`: the app's side of remote nodes (`registry.py`, `client.py`, `executor.py`).
 - `plex_client.py` (Plex API with `retry_plex_call`), `bif_reader.py` (BIF parsing for the web viewer),
   `utils.py` (`sanitize_path`, `is_docker_environment`), `worker_groups.py`, `version_check.py`.
@@ -84,13 +85,32 @@ Inside `media_preview_generator/`:
 - **One entry point per file.** Webhooks, full scans and schedules all reach `process_canonical_path`, so a file is
   handled the same way whichever way it arrived. A job can pin itself to one server; a webhook from Emby or
   Jellyfin pins to the sender.
-- **Write only preview outputs.** The three publishers are the only code that writes under a media or server
-  folder. Their rules are in [.claude/rules/library-safety.md](.claude/rules/library-safety.md).
+- **Write only preview outputs.** The three preview publishers and the chapter thumbnail writer
+  (`processing/chapters.py`) are the only code that writes files under a media or server folder. Markers, loudness and
+  voice activity go through a server's API or into Plex's own database. The rules are in
+  [.claude/rules/library-safety.md](.claude/rules/library-safety.md).
 - **Atomic writes.** A BIF is packed to a temp file and renamed over the old one. Jellyfin trickplay goes to a
   staging folder and is renamed into place. A crash leaves the old preview.
 - **Skip what is current.** The `.meta` journal records the source file's identity next to Emby and Jellyfin
   outputs, so a re-run skips a file that hasn't changed. Plex's bundle path is derived from the file's hash, so a
   changed file lands at a new path.
+- **An upgrade never redoes expensive finished work by itself.** Redoing a large library can take nights, so when a
+  release improves a feature's results the app offers **Redo** or **Keep**. A developer raises the feature's version in
+  `results_versions/registry.py` (for Intro & Credits, next to the code that reads the file) only when its results
+  change. The cheap Intro & Credits re-checks do run again automatically. A redo never replaces locked markers, or
+  chapter images and loudness that Plex made itself.
+- **Markers never trade story for coverage.** A wrong skip is worse than a missing one, and detection rules are
+  general: nothing is tuned to one file, show or library.
+- **Credits are checked by reading words.** Plex marks any on-screen text near the end as credits, which also skips
+  signs, scoreboards and epilogue cards. The roll is found from its text boxes, and any other section counts only
+  when its words are credit roles or names. Names over the final scenes count as credits; epilogue sentences and
+  dedications are story.
+- **A marker type's answer is a list of spans.** Credits can have several sections, so a scene inside them is never
+  skipped. Plex and Jellyfin get every section. Emby holds one credits start per item and gets the first.
+- **An intro is the title sequence**, with the theme montage before its card when that montage is the same in every
+  episode. A recap, a cold open, a network ident and an episode title card are not part of it.
+- **Voice activity matches Plex's own detector**: the same model, audio filter and track choice, so Plex's subtitle
+  sync works from it as from its own. The one difference: when FFmpeg can't decode that track, another one is tried.
 - **Docker only for the app.** The container is the supported deployment of the app; the worker and Plex database
   nodes may also run natively on macOS. `utils.is_docker_environment()` gates container-specific behaviour.
 
@@ -100,8 +120,9 @@ Inside `media_preview_generator/`:
   FFmpeg and the filesystem are mocked. Shared fixtures are in `tests/conftest.py`. HTTP behaviour is recorded
   in cassettes (`tests/cassettes/`, `tests/test_servers_*_vcr.py`).
 - **End to end:** Playwright drives the web UI (`tests/e2e/`, `-m e2e`).
-- **CI** (`.github/workflows/ci.yml`): `lint` (ruff, prose check, actionlint), `typecheck` (mypy and the tooling tests), `unit` tests feeding the required `test` check and `e2e`, both
-  split into shards by stored durations (`.test_durations`, `.test_durations_e2e`), then the Docker image build and publish. The plugins
+- **CI** (`.github/workflows/ci.yml`): `lint` (ruff, prose check, actionlint), `typecheck` (mypy and the tooling
+  tests), `unit` tests feeding the required `test` check and `e2e`, both split into shards (e2e by the durations stored
+  in `.test_durations_e2e`), then the Docker image build and publish. The plugins
   and nodes have their own workflows.
 - **Branches:** `dev` is the working branch and publishes the `:dev` image on every push. `main` moves only at
   release time, and `X.Y.Z` tags publish versioned images. The release steps are in
@@ -119,5 +140,4 @@ tests. The map is in [.claude/README.md](.claude/README.md); the rules agents fo
 - [README.md](README.md): what the app does and how to run it.
 - [nodes/README.md](nodes/README.md): worker nodes and Plex database nodes.
 - [.claude/rules/library-safety.md](.claude/rules/library-safety.md): what the app may write, and where.
-- [docs/design/](docs/design/): design records for larger features.
 - [CONTRIBUTING.md](CONTRIBUTING.md) and [AI_POLICY.md](AI_POLICY.md): how to contribute.

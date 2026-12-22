@@ -4,7 +4,7 @@ End-to-end against live Plex + Jellyfin. Both servers own the same path.
 Posting to the per-server webhook URL must publish to ONLY the named
 server, even though the universal URL would publish to both.
 
-Verifies the production behaviour the B2 fix added in commit 7ebe59f:
+Verifies the production behaviour added in commit 7ebe59f:
 ``server_id_filter`` flows from the URL through ``_dispatch_canonical_path``
 into ``process_canonical_path`` and there filters the publishers list.
 """

@@ -181,7 +181,7 @@ class TestReadBifFrame:
 
 
 class TestUnpackBifToJpegs:
-    """D34 — round-trip every JPEG inside a BIF back to disk so the
+    """Round-trip every JPEG inside a BIF back to disk so the
     multi-server dispatcher can reuse Plex's existing BIF instead of
     re-running FFmpeg for sibling publishers (Jellyfin trickplay, etc.).
     """

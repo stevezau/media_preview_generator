@@ -3059,7 +3059,7 @@ class TestVerifyReplacedFilesLater:
 
 
 class TestReadBackFailures:
-    """Files left "Up to date" because a server's markers couldn't be read back make the job say so (LOW-2)."""
+    """Files left "Up to date" because a server's markers couldn't be read back make the job say so."""
 
     def test_the_job_warns_per_server_how_many_files_it_couldnt_check(self, env, monkeypatch):
         unread = {"status": "markers_up_to_date", "message": "Up to date", "read_back_failed": True}
@@ -3144,7 +3144,7 @@ class TestClosingLogLines:
 
 
 class TestRetryCarriesTheSenderPath:
-    """A retry resolves the path the sender gave again, so it finds the disk the file landed on (pre-lab MED-1)."""
+    """A retry resolves the path the sender gave again, so it finds the disk the file landed on."""
 
     RAW = "/data/tv/Show/Season 01/Show - S01E01.mkv"
     TAIL = ("Show", "Season 01", "Show - S01E01.mkv")

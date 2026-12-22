@@ -8,19 +8,19 @@ the work with hardware decoding (CUDA, VAAPI, QSV, VideoToolbox) in parallel wor
 deploy the app; worker and Plex database nodes may also run natively on macOS. The web UI is the only interface (no
 CLI). The app also detects Intro & Credits markers and analyses loudness.
 
-Before feature work, read [ARCHITECTURE.md](ARCHITECTURE.md) (ten-minute tour) and, if the feature has one, its
-record under `docs/design/`. Environment-specific notes live in the gitignored `CLAUDE.local.md`.
+Before feature work, read [ARCHITECTURE.md](ARCHITECTURE.md) (ten-minute tour: code map, data flow, decisions).
+Environment-specific notes live in the gitignored `CLAUDE.local.md`.
 Keep hostnames, IPs and personal paths out of everything committed.
 
 ## Commands
 
 ```bash
 pip install -e ".[dev]"
-gunicorn media_preview_generator.web.wsgi:app --bind 0.0.0.0:8080 --worker-class gthread --workers 1  # web UI
+gunicorn media_preview_generator.web.wsgi:app --bind 0.0.0.0:8080 --worker-class gthread --workers 1 --threads 8  # web UI
 
 pytest --no-cov tests/test_config.py      # one file while editing (see Testing)
 pytest                                    # full suite: parallel (xdist, worksteal), skips gpu + e2e + integration + tooling
-pytest -m tooling --no-cov                # repo tooling: CI workflows, .claude hooks, docs site, dev scripts, markers_eval (CI `typecheck + tooling` job)
+pytest -m tooling --no-cov                # repo tooling: CI workflows, .claude hooks, docs site, dev scripts (CI `typecheck + tooling` job)
 pytest -m tooling --no-cov tests/test_claude_hooks.py   # one tooling file: it is deselected without -m tooling
 pytest -m e2e -n 8 --no-cov               # browser tests: never -n auto (see below)
 ruff check . --fix && ruff format .
@@ -37,16 +37,6 @@ docker build -t media-preview-generator:dev .
 
 ## Architecture contract
 
-```
-media_preview_generator/
-  config/ gpu/ jobs/ processing/ servers/ output/ markers/ loudness/ audio_jobs/ inspector/ search/ nodes/ library_health/
-  web/            Flask app factory, routes (api_*.py per area), settings_manager, scheduler, webhooks
-  plex_client.py  utils.py  upgrade.py  bif_reader.py
-nodes/            remote worker and Plex database nodes (own CI)
-emby-plugin/ jellyfin-plugin/   C# plugins (own CI)
-tests/            flat tests/test_<topic>.py plus one folder per area; tests/e2e is Playwright
-```
-
 Data flow: Web UI -> `settings_manager` (settings.json) -> `load_config()` -> `job_runner` builds workers from
 `gpu_config` -> `WorkerPool` -> `process_canonical_path()` (`processing/multi_server.py`) -> FFmpeg -> a
 publisher in `output/` writes the preview.
@@ -59,7 +49,7 @@ publisher in `output/` writes the preview.
 ## Testing
 
 - Write the test first, then run only that file or `-k <name>`.
-- Tests of what the app image doesn't ship (CI workflows, `.claude/`, the docs site, `scripts/`, `tools/`, the
+- Tests of what the app image doesn't ship (CI workflows, `.claude/`, the docs site, `scripts/`, the
   suite's own setup) carry `pytestmark = pytest.mark.tooling`. The unit shards skip them and the CI `typecheck + tooling` job runs
   them; a named file needs `-m tooling`, as e2e needs `-m e2e`. The stop gate sets `-m` itself, so it runs them.
 - The full suite takes minutes and runs on GitHub (CI shards it). Locally run the scoped files plus
@@ -85,7 +75,7 @@ publisher in `output/` writes the preview.
 - Errors: custom exceptions, and `retry_plex_call()` with backoff for the Plex API. `CodecNotSupportedError` drives
   the FFmpeg fallback.
 - Docker: `utils.is_docker_environment()` for container-specific behaviour.
-- Throwaway lab servers for proofs: `docs/design/lab-servers.md`. Remove them afterwards.
+- Prove server behaviour on the test stack (`tests/integration/up.sh`), never on a real media server.
 
 ## Security
 
@@ -116,20 +106,14 @@ don't read that folder, follow the same split by hand. The main session orchestr
 `.agents/skills/deliver-issue/SKILL.md`, and to review a pull request `.agents/skills/review-pr/SKILL.md`, which
 never runs the pull request's code. `python .claude/hooks/review_paths.py` lists the reviewers a change needs and when `safety-review` uses Opus.
 
-Never paste raw command output or whole files into the main session. Agents never merge pull requests and
-never push to `dev` or `main`. The owner merges in the GitHub UI. "Merge" in chat means "ready for me to merge". Agents
-never touch a real media server or the user's library. The main session may edit code; the implementer is the
-option for a large settled change.
+Never paste raw command output or whole files into the main session. Agents never merge pull requests, never push to
+`dev` or `main`, and never touch a real media server or the user's library. The owner merges in the GitHub UI; "merge"
+in chat means "ready for me to merge". The main session may edit code; the implementer is the option for a large
+settled change.
 
-Two things enforce this: the required checks `ai-review (dev)` and `ai-review (main)` (one per base branch; after
-changing a pull request's base, push a commit or close and reopen it so the new base's check runs) run the reviewers a
-pull request needs, and a local guard (`.claude/hooks/no_merge_guard.py`) refuses a pull request
-merge, a merge, a label change, or any `gh api` write other than a comment or a pull request's title or body, `gh pr review`, a force push, a push to `dev` or `main`, and applying `ai-review-override`, and the
-GitHub MCP equivalents. The stop gate (`.claude/hooks/stop_gate.py`) only runs ruff and the scoped tests; it does not
-check reviewers, so run the ones the change needs before opening a pull request: `python .claude/hooks/review_paths.py`
-prints them, and that file holds the path rules (including when `safety-review` uses Opus). The guard is a speed bump, not a
-boundary; the GitHub ruleset and the `ai-review` checks are the boundary. An agent running under the owner's login can still add the `ai-review-override` label, so the label is
-a speed bump locally too; the boundary there is the owner reading the pull request before it merges.
+The required checks `ai-review (dev)` and `ai-review (main)` run the reviewers a pull request needs (after changing its
+base, push a commit or close and reopen it). Run them locally before opening one. A local hook refuses merges, label
+changes and protected pushes. What is enforced and what is a speed bump: [.claude/README.md](.claude/README.md).
 
 ## Where a new rule goes
 

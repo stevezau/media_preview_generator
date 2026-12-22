@@ -225,7 +225,7 @@ def test_no_explanation_carries_library_data():
     "error", ["This app can't open /data/kids", "Timed out reading /data/kids (no answer within 20 s)"]
 )
 def test_a_library_this_app_cant_sample_never_blames_the_node(error):
-    """The lab's Synth libraries weren't mounted in the app: Setup Health said "the node can't see its files" (must
+    """Some libraries weren't mounted in the app: Setup Health said "the node can't see its files" (must
     fix, Open Media) although the node was never asked about them."""
     access = {
         "libraries": [

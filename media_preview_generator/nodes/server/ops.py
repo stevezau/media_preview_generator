@@ -1,4 +1,4 @@
-"""The heavy steps a worker node runs: the app's own functions, unchanged, called with the node's path (spec §3 Ops).
+"""The heavy steps a worker node runs: the app's own functions, unchanged, called with the node's path.
 
 Each op is ``(ctx, node_path, params) -> dict``. ``params`` carry only plain values the app decided (intervals,
 quality, tonemap, threads, durations, tracks, windows); the node picks its own FFmpeg the way the app picks its own,

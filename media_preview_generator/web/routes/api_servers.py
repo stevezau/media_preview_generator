@@ -1391,7 +1391,7 @@ def set_vendor_extraction(server_id: str):
       * Emby: flips ``Extract*ImagesDuringLibraryScan`` per library.
       * Jellyfin: flips ``ExtractTrickplayImagesDuringLibraryScan`` AND
         ``SaveTrickplayWithMedia`` per library. Always KEEPS
-        ``EnableTrickplayImageExtraction = True`` (D38: that flag is
+        ``EnableTrickplayImageExtraction = True`` (that flag is
         destructive — Jellyfin deletes our published trickplay when
         it's False). This route does NOT touch the daily
         "Refresh Trickplay Images" scheduled task — that's clearable

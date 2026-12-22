@@ -1,4 +1,4 @@
-"""README.md, DOCKERHUB_README.md and docs/llms.txt: the shape spec §6-§7 asks for.
+"""README.md, DOCKERHUB_README.md and docs/llms.txt: the shape they must keep.
 
 Each fails on a regression someone would actually ship: a relative link on Docker Hub (which has no
 repo to resolve it against), a README section that drifted back, a badge in the wrong colour, or an

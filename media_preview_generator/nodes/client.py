@@ -1,4 +1,4 @@
-"""The app's HTTP client for one node (spec §3).
+"""The app's HTTP client for one node.
 
 Every call raises one of the ``Node*Error`` classes below on anything but a clean answer, so callers branch on the
 class, never on status codes or message text. The key is sent only in the Authorization header and never logged.

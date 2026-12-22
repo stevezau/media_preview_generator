@@ -270,7 +270,7 @@ class TestListItems:
 
         Regression: pre-fix, ``list_items`` made a single un-paginated
         ``GET /Items`` request capped at ``Limit=5000`` and silently
-        truncated anything past that — job 9eb79d9c reported ``0/5000``
+        truncated anything past that — one job reported ``0/5000``
         on a >5000-item Jellyfin library. Fix: ``StartIndex`` pagination
         loop, terminate on short page.
         """
@@ -338,7 +338,7 @@ class TestListItems:
         assert req.call_count == mock_sleep.call_count + 1  # every attempt but the last backs off first
 
     def test_list_items_uses_extended_per_request_timeout(self, jelly):
-        """Job b5651c8a regression: cold-cache /Items query on a
+        """Cold-cache /Items query on a
         118k-item Jellyfin Shows library exceeds the default 30s
         ``_request`` timeout because Jellyfin has to walk the entire
         library before paginating. Pre-fix the request bailed at 30s
@@ -418,7 +418,7 @@ class TestListItems:
         assert req.call_args.kwargs["params"]["CollapseBoxSetItems"] == "false"
 
     def test_first_page_retries_on_transient_timeout_then_succeeds(self, jelly):
-        """Job b6deeac3 regression: Jellyfin took >30s to respond on a
+        """Jellyfin took >30s to respond on a
         118k-item Shows library, ``_request`` raised ``ReadTimeout``,
         and the existing first-page-fail path bailed silently. Same
         query ran in 0.2s minutes later — the failure was transient.
@@ -456,7 +456,7 @@ class TestListItems:
             f"Expected 3 attempts (fail, fail, succeed); got {len(attempts)}. "
             f"Without retry, a transient timeout fails the entire library scan and "
             f"the job UI silently reports 'completed' with zero items processed — "
-            f"the user-visible symptom of job b6deeac3."
+            f"the symptom users saw."
         )
         assert len(items) == 5
         # Pin the backoff: two sleeps between three attempts, growing
@@ -721,9 +721,9 @@ class TestResolveRemotePathToItemIdViaPlugin:
         resolver hits the SAME server with the SAME symptoms — a
         second 30s timeout is wasted. Skip it.
 
-        Live evidence: job baf4f9cc on 2026-05-06 08:36-37 fired 3
-        webhooks for Jersey Shore Family Vacation S04 episodes.
-        Sonarr's import had triggered a Jellyfin scan at 08:34.
+        Live evidence: one job got 3
+        webhooks for episodes of one show.
+        Sonarr's import had triggered a Jellyfin scan two minutes earlier.
         At 08:36 our webhook hit JellyTest mid-scan and EVERY one of
         the 3 files burned exactly 59.4-59.5s on JellyTest before
         moving on to Plex. 30s × 2 timeouts == 60s.
@@ -747,7 +747,7 @@ class TestResolveRemotePathToItemIdViaPlugin:
 
 
 class TestResolveWithMarkersLibraryScope:
-    """Intro & Credits passes the libraries holding the file (audit C MED-1). Jellyfin resolves by exact path, so the
+    """Intro & Credits passes the libraries holding the file. Jellyfin resolves by exact path, so the
     preview opt-in never mattered; the answer is the same with or without the scope."""
 
     PATH = "/tv/Show/Season 01/Show S01E01.mkv"
@@ -777,8 +777,7 @@ class TestResolveOnePathCacheSemantics:
     """``_resolve_one_path`` caches positive results but MUST NOT cache
     negatives.
 
-    Live regression — chain ``62e32c35`` (Jonestown movie,
-    2026-05-11 22:30 → 22:38): a ``PUBLISHED_PENDING_REGISTRATION``
+    Live regression: a ``PUBLISHED_PENDING_REGISTRATION``
     chain was armed because Jellyfin hadn't finished scanning the
     new MKV by the time the originating dispatch resolved its
     item id. The job-level retry path
@@ -833,7 +832,7 @@ class TestResolveOnePathCacheSemantics:
         ``None`` from cache; post-fix it must return the freshly
         resolved id.
         """
-        path = "/disk2/Movies/Jonestown (2006)/Jonestown (2006).mkv"
+        path = "/disk2/Movies/Film (2006)/Film (2006).mkv"
         with patch.object(JellyfinServer, "_uncached_resolve_remote_path_to_item_id") as uncached:
             uncached.side_effect = [None, "ecaae1ad830f417baa6c521237e86a64"]
 
@@ -905,7 +904,7 @@ class TestTriggerRefresh:
         ]
 
     def test_plugin_registration_uses_adapter_width_and_interval_not_hardcoded_defaults(self):
-        """Audit L1 — plugin's ``Trickplay`` endpoint MUST be called
+        """Plugin's ``Trickplay`` endpoint MUST be called
         with the same ``width`` and ``intervalMs`` the trickplay
         adapter wrote tiles for. The plugin's controller checks that
         ``<basename>.trickplay/<width> - 10x10/`` exists on disk
@@ -1434,7 +1433,7 @@ class TestApplyRecommendedSettings:
         # — the apply path must flip THAT flag (and only that flag) on
         # the library. Other flags retain their current values in the
         # POST'd LibraryOptions because Jellyfin's update endpoint is a
-        # wholesale replace, not a diff (D38 caveat).
+        # wholesale replace, not a diff.
         #
         # Pin plugin-installed → scan-extraction=False is the
         # recommendation, keeping this test insensitive to plugin state
@@ -1467,7 +1466,7 @@ class TestApplyRecommendedSettings:
         # Only EnableRealtimeMonitor was wrong; no other rows in results.
         assert results == {"1:EnableRealtimeMonitor": "ok"}
 
-        # And the POSTed body kept SomeUnrelatedFlag intact (D38: replace,
+        # And the POSTed body kept SomeUnrelatedFlag intact (replace,
         # not diff) and only flipped EnableRealtimeMonitor.
         post_call = next(c for c in req.call_args_list if c.args[0] == "POST")
         sent_options = post_call.kwargs["json_body"]["LibraryOptions"]

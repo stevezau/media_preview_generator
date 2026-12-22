@@ -3003,7 +3003,7 @@ class TestZscaleErrorRetry:
         mock_popen.side_effect = [mock_proc_skip, mock_proc_noskip, mock_proc_dv_safe]
 
         mock_exists.return_value = True
-        # Stderr containing the bracketed zscale error pattern (H1)
+        # Stderr containing the bracketed zscale error pattern
         mock_file.return_value.readlines.return_value = [
             "[Parsed_zscale_1 @ 0x55eb] Generic error in an external library\n"
         ]

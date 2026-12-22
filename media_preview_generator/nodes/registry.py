@@ -1,4 +1,4 @@
-"""The app's view of its nodes: who they are, their live state, and how much work each can take (spec §5, §10.2).
+"""The app's view of its nodes: who they are, their live state, and how much work each can take.
 
 The configured nodes come from settings.json (``nodes``, re-read whenever ``nodes_revision`` moves). Each one gets a
 live record the health loop keeps current: every 30 s a check asks the node for ``/v1/info`` (three attempts 4 s

@@ -14,8 +14,8 @@ pytestmark = pytest.mark.e2e
 
 NODES = [
     {
-        "id": "storage",
-        "name": "storage",
+        "id": "tower",
+        "name": "tower",
         "state": "ready",
         "reason": "",
         "devices": [{"device": "cuda:0", "name": "Quadro P5000", "type": "nvidia", "status": "ok"}],
@@ -83,12 +83,12 @@ def test_picker_lists_this_app_first_then_each_node_with_its_state(
     page.locator('[data-edit="cpu-night"]').click()
     picker = page.locator('[data-member="m-cpu"] [data-pick]')
     labels = picker.locator("optgroup").evaluate_all("groups => groups.map(g => g.label)")
-    assert labels == ["Main", "storage · Ready", "nuc · Access problem"]
-    storage = picker.locator('optgroup[label="storage · Ready"] option')
-    expect(storage).to_have_text(["storage · Quadro P5000", "storage · CPU (24 cores)"])
-    picker.select_option("node:storage:gpu:cuda:0")
+    assert labels == ["Main", "tower · Ready", "nuc · Access problem"]
+    tower = picker.locator('optgroup[label="tower · Ready"] option')
+    expect(tower).to_have_text(["tower · Quadro P5000", "tower · CPU (24 cores)"])
+    picker.select_option("node:tower:gpu:cuda:0")
     row = page.locator('[data-member="m-cpu"]')
-    expect(row.locator(".node-chip")).to_have_text("storage")
+    expect(row.locator(".node-chip")).to_have_text("tower")
     expect(row.locator("[data-node-zero]")).to_have_count(0)
     expect(row).to_contain_text("Loudness removed: it runs on CPU only.")
     page.locator('[data-member="m-cpu"] [data-kind="previews"]').click()
@@ -101,7 +101,7 @@ def test_picker_lists_this_app_first_then_each_node_with_its_state(
         "device": "cuda:0",
         "count": 2,
         "job_types": ["previews"],
-        "node": "storage",
+        "node": "tower",
     }
 
 
@@ -432,9 +432,9 @@ def test_a_member_switched_from_a_gpu_back_to_a_cpu_runs_loudness_again(
     page = authed_page
     page.locator('[data-edit="cpu-night"]').click()
     picker = page.locator('[data-member="m-cpu"] [data-pick]')
-    picker.select_option("node:storage:gpu:cuda:0")
+    picker.select_option("node:tower:gpu:cuda:0")
     expect(page.locator('[data-member="m-cpu"]')).to_contain_text("Loudness removed: it runs on CPU only.")
-    page.locator('[data-member="m-cpu"] [data-pick]').select_option("node:storage:cpu")
+    page.locator('[data-member="m-cpu"] [data-pick]').select_option("node:tower:cpu")
     row = page.locator('[data-member="m-cpu"]')
     expect(row).to_contain_text("Loudness added, as the group runs it.")
     expect(row.locator('[data-kind="loudness"]')).to_have_attribute("aria-pressed", "true")

@@ -979,7 +979,7 @@ def _missing_on_disk_message(canonical_path: str, sibling_candidates: list[str])
     without the full ``process_canonical_path`` harness. When sibling
     mounts were probed and none held the file, that's the signal the
     media volume may not be mounted in this container rather than a path
-    typo (see project_stale_bindmount_missing_on_disk).
+    typo.
 
     The advice covers both ways a path gets here, because this function isn't told which: a webhook's new download
     (often still copying) and a scan's listing (the server still names a file that was deleted or moved).
@@ -1032,7 +1032,7 @@ def _probe_sibling_mounts(canonical_path: str, registry) -> tuple[str | None, li
 
     # Collect every distinct local_prefix across all enabled servers
     # that has a non-empty value. Sort longest-first so a match against
-    # /data_16tb3 wins over /data_16tb (otherwise the trailing "3" would
+    # /disk3 wins over /disk (otherwise the trailing "3" would
     # remain in the suffix).
     prefixes: set[str] = set()
     for cfg in configs:
@@ -1364,7 +1364,7 @@ def with_cut_short_note(message: str, status: MultiServerStatus, cut_short_s: fl
 
 
 def _summarise_results(results: list[PublisherResult], status: MultiServerStatus) -> str:
-    """Build a user-facing one-liner describing what happened across servers (D16).
+    """Build a user-facing one-liner describing what happened across servers.
 
     Replaces the old "N of M publisher(s) succeeded" wording, which (a)
     leaked the internal "publisher" term into UIs that talk about
@@ -1930,11 +1930,11 @@ def _process_canonical_path_previews(
                 message=f"Path is a folder with no video files: {canonical_path}",
             )
 
-        # D35 — Sibling-disk probe before declaring the source missing.
+        # Sibling-disk probe before declaring the source missing.
         # When the user runs multiple data disks under one logical view
         # (mergerfs, etc.), Plex's indexed path can go stale: file was at
-        # /data_16tb3/X.mkv when Plex scanned, then *arr's post-import
-        # script moved it to /data_16tb/X.mkv (or vice-versa). Plex still
+        # /disk3/X.mkv when Plex scanned, then *arr's post-import
+        # script moved it to /disk/X.mkv (or vice-versa). Plex still
         # serves the old path, dispatch lands on the wrong mount, the
         # disk-probe fails, and the user blames the BIF generator.
         #
@@ -1957,10 +1957,10 @@ def _process_canonical_path_previews(
             # Re-resolve publishers against the rebound path.
             # The original publisher list was built from the stale path
             # and may be missing servers whose libraries actually cover
-            # the new disk (e.g. Plex library is rooted at /data_16tb3,
-            # Emby at /data_16tb; canonical was /data_16tb3/X.mkv,
+            # the new disk (e.g. Plex library is rooted at /disk3,
+            # Emby at /disk; canonical was /disk3/X.mkv,
             # publishers=[Plex] only; sibling probe rebinds to
-            # /data_16tb/X.mkv, but Emby — which owns /data_16tb —
+            # /disk/X.mkv, but Emby — which owns /disk —
             # never gets added). Without this re-resolve the rebound
             # path silently skips Emby's publish.
             #
@@ -2386,7 +2386,7 @@ def _process_canonical_path_previews(
             logger.info("Extracting frames for {}", canonical_path)
 
         if not cache_hit:
-            # K2: include server context. The dispatcher routes one canonical
+            # Include server context. The dispatcher routes one canonical
             # path through one shared FFmpeg invocation that may serve multiple
             # publishers; the per-publisher follow-up logs already include
             # server.name (line ~685). Here we identify the source config view.
@@ -2626,7 +2626,7 @@ def _process_canonical_path_previews(
         elif results and all(
             r.status in (PublisherStatus.SKIPPED_NOT_INDEXED, PublisherStatus.SKIPPED_NOT_IN_LIBRARY) for r in results
         ):
-            # D13 — distinct from SKIPPED so the file outcome and the
+            # Distinct from SKIPPED so the file outcome and the
             # per-server chip render the same thing. Otherwise the row
             # shows "Already Existed" while the chip says "Not indexed",
             # confusing users into thinking the BIF is on disk when in

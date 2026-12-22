@@ -410,7 +410,7 @@ def get_settings():
             # exactly as before until the user opts in.
             "config_backup_keep": settings.get("config_backup_keep", 10),
             "config_backup_max_age_days": settings.get("config_backup_max_age_days", 0),
-            # B0c — frame_reuse block. The Settings → Processing UI
+            # frame_reuse block. The Settings → Processing UI
             # populates its toggle/TTL/disk-cap inputs from this field;
             # without it here the panel shows defaults forever and
             # POST below silently drops user changes.
@@ -1501,7 +1501,7 @@ def skip_setup():
     """Mark setup as complete without configuring any media server.
 
     Used by the "Skip setup — I'll add my server later" link on Step 1 of the
-    setup wizard (Phase H8). Lets Emby/Jellyfin users bypass the Plex-first
+    setup wizard. Lets Emby/Jellyfin users bypass the Plex-first
     flow and add their server from the Servers page on the dashboard.
     """
     from ..settings_manager import get_settings_manager
@@ -1720,7 +1720,7 @@ def validate_paths():
 # Backup recovery (settings.json / schedules.json / webhook_history.json)
 # ============================================================================
 #
-# Each writer that uses ``atomic_json_save_with_backup`` (J1+J2) leaves a
+# Each writer that uses ``atomic_json_save_with_backup`` leaves a
 # rolling ``.bak`` next to the live file. These endpoints surface that on the
 # Settings page so a clobbered live file is one click away from recovery.
 # Job history (jobs.db) is not included — see the panel description.

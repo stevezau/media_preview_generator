@@ -44,9 +44,8 @@ the previous stage's output.
     `AGENTS.md`. The owner decides; it ships as its own PR.
 
 **Enforced, speed bumps, judgement.** Enforced: `ai-review` in CI and the GitHub ruleset (the reviewers the diff
-needs, no unreviewed merge; a change to a gate file, meaning anything that runs commands or steers agents, such as
-`.github/workflows/`, `.github/actions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `.mcp.json`,
-`.pre-commit-config.yaml` or an agent instruction file, fails until the owner reads it and overrides).
+needs, no unreviewed merge; a change to a gate file, listed in `.claude/README.md`, fails until the owner reads it and
+overrides).
 
 Local speed bumps, which a Bash command gets past: the merge guard (no
 merge and no protected push). The reviewers run whoever wrote the code.

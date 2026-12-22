@@ -1427,7 +1427,7 @@ class TestAccessStoreIoOutsideTheLock:
 
 
 class TestAccessResultSurvivesRestart:
-    """The lab's app restart made every node's Setup Health ask for Test access again: the result lived in memory."""
+    """An app restart made every node's Setup Health ask for Test access again: the result lived in memory."""
 
     RESULT = {"libraries": [{"server": "Home", "library": "TV", "checked": 3, "ok": True, "files": []}]}
 

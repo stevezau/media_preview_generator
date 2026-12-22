@@ -276,7 +276,7 @@ class TestAnchorSpacing:
 
     @pytest.mark.parametrize("first", [dark(400, 1), bright(400, 3)], ids=["dark-card", "lit-frame"])
     def test_a_first_frame_the_dark_bridge_joined_is_kept_lit_or_dark(self, first):
-        # What the 24 s limit keys on is the gap, not the frame: a lit first frame is kept too. On the harness's sets
+        # What the 24 s limit keys on is the gap, not the frame: a lit first frame is kept too. On the labelled sets
         # that is right (RocknRolla's lit end-title card, 3 boxes at luma 33.2, frame-checked), and it is the rule's
         # measured cost as well: a lit scene-text frame followed by more than 24 s of dark keyframes before the roll
         # becomes the start, that far early. With the lit frame 24 s or nearer, one step as before.
@@ -477,7 +477,7 @@ class TestRefine:
         # Pinned as measured: the anchor's distance is read in decode order, so a swapped pair at the run's
         # start reads as a negative gap and the first emitted credit row (102 s) is the start, not the earlier 100 s
         # one. Comparing in presentation order instead moves the coarse start of 4 of the 80 files (movie-11, -28,
-        # -38, tv-26) earlier, so it is a rule change for the harness gate, not a fix. Version 3's reach back walks in
+        # -38, tv-26) earlier, so it is a rule change to measure, not a fix. Version 3's reach back walks in
         # presentation order but never onto a row of the run, so it leaves this alone.
         body = [bright(t) for t in range(0, 100, 2)]
         rows = [*body, dark(102, 1), dark(100, 1), *[dark(t, 1) for t in range(104, 132, 2)]]
@@ -813,7 +813,7 @@ def _synth() -> dict:
 
 
 def _synth_rows(raw: list) -> list[rule_j.Row]:
-    """The lab fixture's rows whole: the app's own decode, box positions included."""
+    """The synthetic fixture's rows whole: the app's own decode, box positions included."""
     return [(float(r[0]), int(r[1]), float(r[2]), tuple(tuple(int(v) for v in box) for box in r[3])) for r in raw]
 
 
@@ -1148,7 +1148,7 @@ class TestAShortRollOverACardJustBrighterThanDark:
         # The first card (1162.2 s) is 2 boxes at luma 30.5, just over the dark line, where a frame needs 3. What is
         # left, 1170.3-1183.0 s, is 12.7 s of credit keyframes: under run_s, so no run and no answer. Counting 2 boxes
         # at luma 30-33 answers it and six more of the season within 1 s of their truth, but put a 2022 movie's start
-        # on its epilogue cards (photos on a dark ground): measured and not taken (phase3-harness.md, version 2).
+        # on its epilogue cards (photos on a dark ground): measured and not taken.
         assert not rule_j.is_credit(self.GPU[1])
         assert rule_j.credit_runs(self.GPU) == []
 
@@ -1172,10 +1172,8 @@ def _fixture() -> dict:
 def _rows(raw: list) -> list[tuple[float, int, float]]:
     """A fixture's rows as rule J reads them: time, box count, luma.
 
-    The 80-file fixture holds nothing else. It was built from the prototype's own measurements
-    (``tools/markers_eval/credits_fixture.py``), which recorded how many boxes each frame had and never where they
-    were, and re-measuring these files would replace the very rows the port is pinned against. Position work reads
-    the harness's decode cache, whose rows carry the boxes, or the fixture below.
+    The 80-file fixture holds nothing else: the measurements it was built from counted the boxes in each frame and
+    never recorded where they were. Tests that need positions use the fixture below.
     """
     return [(float(r[0]), int(r[1]), float(r[2])) for r in raw]
 
@@ -1183,8 +1181,7 @@ def _rows(raw: list) -> list[tuple[float, int, float]]:
 # Every file whose refined answer differs from the prototype's, as (prototype error, port error) against the
 # frame-check truth: the anchor's yardstick, its one step, and its 24 s limit (rule J version 2). All nine move the
 # same way -- closer to the truth -- and no other file moves. The fixture keeps
-# the prototype's numbers as they were, so both sides are pinned here; ``tools/markers_eval/credits_fixture.py``
-# repeats the id list for its rebuild guard and the two have to agree.
+# the prototype's numbers as they were, so both sides are pinned here.
 # Files the prototype had no answer for that a short run to the end of the rows (``end_run_s``) answers: id -> error.
 # movie-15's 30 s roll shows text only in its last 8 s at 320 px; late beats none.
 END_RUN_ANSWERS = {"movie-15": 19.755}
@@ -1229,11 +1226,11 @@ ANCHOR_WALKS_TO = {
 
 
 class TestEightyFiles:
-    def test_reproduces_the_prototype_at_the_spec_20_s_refine_span(self):
+    def test_reproduces_the_prototype_at_its_20_s_refine_span(self):
         # 64 / 1 / 7 / 4 against the prototype's 59 / 1 / 8 / 4. Five files enter the 10 s band: tv-09 (its start no
         # longer collapses onto the end of its run, 21.1 -> 0.1), movie-12, tv-07, tv-31 and movie-03 (71.7 ->
         # 5.6: the anchor no longer steps past the 24 s join, CREDITS_TEXT_VERSION 2). movie-25, movie-29, movie-38 and
-        # tv-22 improve without changing bucket, and nothing else moves at all. §5.4's table was measured at 10 s.
+        # tv-22 improve without changing bucket, and nothing else moves at all.
         # Version 7's anchor keeps movie-28's first card on black (10.4 -> 8.4): 65 within 10 s.
         tally = Counter()
         for item in _fixture()["items"]:
@@ -1339,7 +1336,7 @@ class TestWhereRuleJReadsPositions:
         assert rule_j.in_band((1.0, 2, 10.0), 160.0) is False
 
     def test_the_band_steps_only_ever_move_a_start_earlier_and_never_an_end(self):
-        # The lab fixture's rows are the app's own, so these are real boxes, not made-up ones.
+        # The synthetic fixture's rows are the app's own, so these are real boxes, not made-up ones.
         for item in _synth().values():
             key, fine = _synth_rows(item["key"]), _synth_rows(item["fine"])
             bare = [row[:3] for row in key]
@@ -1831,7 +1828,7 @@ class TestOverlayBoxes:
         # in the roll's band on every keyframe of the story and ``reach_back`` walks the start the whole way back to
         # the first one. The overlays are dropped first, so the walk has nothing to step onto and the start stays on
         # the roll's first card. Measured: read raw, this shape cost two right answers on the CPU decode of the 51
-        # broadcast recordings (`evidence/eval/broadcast-tv.md`, "Rule J version 3").
+        # broadcast recordings.
         rows = [(t, 1, 120.0, (self._bug(i),)) for i, t in enumerate(range(1000, 1400, 2))]  # the bug over story
         rows += [
             (t, 3, 8.0, (self._bug(i), (2, 60, 44, 78), (6, 90, 48, 108)))  # cards in the bug's own band

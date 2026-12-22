@@ -224,7 +224,7 @@ _NOTHING_WRITTEN = [
 
 
 def test_final_chapter_1_3s_before_mediainfo_end_falls_back_to_a_real_frame(extraction):
-    # The Originals S01E02: MediaInfo says the video lasts 2542.96s, its last frame is at 2541.497s, the last chapter
+    # A Blu-ray rip: MediaInfo says the video lasts 2542.96s, its last frame is at 2541.497s, the last chapter
     # starts at 2541.62s, and FFmpeg reports "nothing was written" rather than "no filtered frames".
     track, factory, extract, success, _ = extraction
     track.duration = "2542960"

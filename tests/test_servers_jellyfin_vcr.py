@@ -3,7 +3,7 @@
 Pins the URL contract for:
 - The Media Preview Bridge plugin's ``ResolvePath`` lookup.
 - The plugin's ``Trickplay/{itemId}`` registration endpoint
-  (audit L1 — params must include ``width`` + ``intervalMs``
+  (params must include ``width`` + ``intervalMs``
   matching the trickplay adapter's configured values).
 
 These initial cassettes are MISS-only — querying for a path that
@@ -66,7 +66,7 @@ class TestJellyfinResolveOnePathContract:
 
 
 class TestJellyfinTrickplayRegistrationContract:
-    """Audit L1 contract pin: ``trigger_refresh`` calls the plugin's
+    """Contract pin: ``trigger_refresh`` calls the plugin's
     ``POST /MediaPreviewBridge/Trickplay/{itemId}`` with ``width`` and
     ``intervalMs`` query params reflecting the trickplay adapter's
     configured values. The cassette records the EXACT request shape
@@ -128,7 +128,7 @@ class TestJellyfinTriggerPathRefreshContract:
 
 @pytest.fixture
 def jellyfin_lab():
-    """Jellyfin 10.11 of the storage lab (``mlab-jellyfin``); recording: tests/cassettes/README.md → "Markers (lab)"."""
+    """A Jellyfin 10.11 of your own; recording: tests/cassettes/README.md."""
     cfg = ServerConfig(
         id="jellyfin-vcr-lab",
         type=ServerType.JELLYFIN,
@@ -156,7 +156,7 @@ class TestJellyfinItemMissingContract:
         assert jellyfin_lab.item_missing(self.UNKNOWN_ITEM) is True
 
     def test_an_alternate_version_is_not_missing(self, jellyfin_lab):
-        # Recorded against Jellyfin 12.0 (mlab-jf12), which keeps the 720p file as an owned alternate version.
+        # Recorded against Jellyfin 12.0, which keeps the 720p file as an owned alternate version.
         alt = jellyfin_lab._uncached_resolve_remote_path_to_item_id(self.SYNTH_MOVIE_720P)
         assert alt
         # The premise: 12.0 leaves owned versions out of API-key item queries (10.11 lists them).

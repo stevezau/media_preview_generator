@@ -405,7 +405,7 @@ def test_kick_early_scan_swallows_per_server_failures(mock_job_mgr, mock_setting
 # Regression: webhook_paths MUST be persisted in job.config at batch-open and
 # on every merge. Without this, a container restart during the 60s debounce
 # window revives the job with no webhook_paths and the orchestrator silently
-# falls through to a full library scan. See Job e7968486 (May 2026): one
+# falls through to a full library scan. Seen once: one
 # Sonarr webhook for a single TV episode triggered 8 full-library scans
 # (128k items each) across 11 revivals because webhook_paths was None in
 # the persisted config.

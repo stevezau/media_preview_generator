@@ -1,7 +1,7 @@
 """Progress from a node reaches the worker: a real node over HTTP runs the real ops, the app's real NodeClient and
 executor poll it, and each op's progress values, step text and CPU notes arrive at the local callbacks.
 
-The lab run showed remote workers at 0% / 0.0x for a whole file: the node's task table turned the ``args`` list into
+Remote workers once showed at 0% / 0.0x for a whole file: the node's task table turned the ``args`` list into
 its text, so the app's relay found no list and dropped every update. Only the app functions the ops call are faked.
 """
 

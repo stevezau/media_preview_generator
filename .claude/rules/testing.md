@@ -20,17 +20,11 @@ paths:
 
 ## Mocking Patterns
 
-Environment variables:
-```python
-def test_config(monkeypatch):
-    monkeypatch.setenv('PLEX_URL', 'http://test:32400')
-```
-
 Subprocess (FFmpeg):
 ```python
-@patch('media_preview_generator.media_processing.subprocess.run')
-def test_ffmpeg(mock_run, mock_config):
-    mock_run.return_value = MagicMock(returncode=0, stderr=b'')
+@patch('media_preview_generator.processing.ffmpeg_runner.subprocess.Popen')
+def test_ffmpeg(mock_popen, mock_config):
+    mock_popen.return_value = MagicMock(returncode=0)
 ```
 
 File system:
@@ -51,13 +45,7 @@ def test_plex(mock_plex_class, mock_config):
 
 ## Markers
 
-```python
-@pytest.mark.gpu          # Requires GPU hardware (skipped in CI)
-@pytest.mark.integration  # Integration tests
-@pytest.mark.plex         # Requires Plex server
-@pytest.mark.slow         # Long-running
-@pytest.mark.e2e          # Browser tests (Playwright)
-```
+They are listed with their meaning under `markers` in `pyproject.toml`.
 
 ## Rules
 
@@ -67,7 +55,7 @@ def test_plex(mock_plex_class, mock_config):
 
 ## Asserting boundary calls
 
-When a test mocks a downstream call, **assert the kwargs the SUT controls — not just that the call happened**. The dispatcher → `process_canonical_path` regression that shipped to production (D34, job d9918149) hid for months because the test only checked `kwargs["canonical_path"]` and ignored `kwargs["server_id_filter"]`. The buggy code still called `process_canonical_path` once per item — the call count was right; the *arguments* were wrong.
+When a test mocks a downstream call, **assert the kwargs the SUT controls — not just that the call happened**. A dispatcher → `process_canonical_path` bug hid for months because the test only checked `kwargs["canonical_path"]` and ignored `kwargs["server_id_filter"]`. The buggy code still called `process_canonical_path` once per item — the call count was right; the *arguments* were wrong.
 
 ```python
 # BAD — bug-blind: passes regardless of which server_id_filter was forwarded
@@ -83,7 +71,7 @@ Rule of thumb: if removing a parameter from the SUT wouldn't break the test, the
 
 ## Cover the matrix, not one cell
 
-When a function branches on the type/state of an input (originator type, auth method, vendor, retry stage), write tests for **every cell** that produces different downstream behavior — not just the one happy path. The D34 dispatcher tested "Jellyfin pin" but not "Plex pin"; the buggy `if server_cfg.type is not ServerType.PLEX` branch was the one that mattered, and it had zero coverage.
+When a function branches on the type/state of an input (originator type, auth method, vendor, retry stage), write tests for **every cell** that produces different downstream behavior — not just the one happy path. That dispatcher's tests covered "Jellyfin pin" but not "Plex pin"; the buggy `if server_cfg.type is not ServerType.PLEX` branch was the one that mattered, and it had zero coverage.
 
 Quick checklist when writing tests for a branchy function:
 - List every distinct value the branching variable takes (ServerType.PLEX, .EMBY, .JELLYFIN; `pin=None` vs `pin="x"`; `retry_attempt=0` vs `>0`).

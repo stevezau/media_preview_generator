@@ -12,7 +12,7 @@ paths:
 # Writing for users
 
 Applies to every word a user reads: README, CONTRIBUTING, `DOCKERHUB_README.md`, the Unraid templates, plugin and
-node READMEs, `docs/` (not `docs/design/`), the app's templates and JS strings, and Python strings that reach a
+node READMEs, `docs/`, the app's templates and JS strings, and Python strings that reach a
 user (API errors, job logs, notifications, readiness cards, Library Health reasons, the container log). Release
 notes too. Code comments, docstrings, `.claude/` and commit messages are not covered.
 

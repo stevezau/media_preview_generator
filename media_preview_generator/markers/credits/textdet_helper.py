@@ -189,12 +189,12 @@ class TextDetShuttingDownError(TextDetUnavailableError):
 
 
 def model_path() -> str:
-    """The model file: ``MEDIA_PREVIEW_TEXTDET_MODEL`` (dev and harness runs), else the image's copy."""
+    """The model file: ``MEDIA_PREVIEW_TEXTDET_MODEL`` (development runs), else the image's copy."""
     return os.environ.get(MODEL_ENV) or DEFAULT_MODEL_PATH
 
 
 def rec_model_path() -> str:
-    """The recognition model file: ``MEDIA_PREVIEW_TEXTREC_MODEL`` (dev and harness runs), else the image's copy."""
+    """The recognition model file: ``MEDIA_PREVIEW_TEXTREC_MODEL`` (development runs), else the image's copy."""
     return os.environ.get(REC_MODEL_ENV) or DEFAULT_REC_MODEL_PATH
 
 
@@ -1015,7 +1015,7 @@ class TextDetectorPool:
         """What a worker's text detection runs on now: ``webgpu``, ``cpu``, or None while its device has no verdict
         and isn't waiting out a failure (its next request tries the GPU).
 
-        The app itself only logs it; this is how the lab scripts and the tests read it.
+        The app itself only logs it; this is how the tests read it.
         """
         key = device_key(gpu, gpu_device_path)
         if key == CPU_KEY:
@@ -1289,7 +1289,7 @@ class TextDetectorPool:
             # NVIDIA's ICD only loads with these; they hide other vendors' GPUs, so only NVIDIA helpers
             # get them.
             env.update(self._vulkan_env())
-        # Note N1: the EP device object picks the provider, not the GPU. This is what puts the helper on the
+        # The EP device object picks the provider, not the GPU. This is what puts the helper on the
         # worker's own card, so two GPU workers don't both land on GPU 0.
         env = pin_env_to_gpu(env, pci_bus_id)
         # Every start, not only the self-tested first one: a later helper serves without a self-test.
@@ -1616,7 +1616,7 @@ def credits_text_devices() -> list[dict[str, str]]:
 def _configured_cpu_workers() -> int:
     """The saved CPU worker count (Settings → Workers), or 1 when it can't be read.
 
-    Only the app's settings, never loaded here: a process that hasn't loaded them (the eval harness) gets 1.
+    Only the app's settings, never loaded here: a process that hasn't loaded them gets 1.
     """
     try:
         from ...web.settings_manager import peek_settings_manager
@@ -1827,7 +1827,7 @@ def _start_detector(textdet: Any, textrec: Any, args: argparse.Namespace) -> tup
     except textdet.ModelError:
         raise
     except textdet.WebGpuSessionError as exc:
-        # Expected on a host whose Vulkan environment leaves Dawn no adapter (note N2), or a GPU Dawn rejects, for the
+        # Expected on a host whose Vulkan environment leaves Dawn no adapter, or a GPU Dawn rejects, for the
         # detection or Latin model (the error names which): both run on the worker's one device, so the GPU can't run credit text here.
         # ONNX Runtime has already printed its own "falling back to CPUExecutionProvider" block to stderr above this.
         return cpu(), ready("cpu", None, f"this GPU has no usable WebGPU adapter: {exc}")

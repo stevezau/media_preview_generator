@@ -1,4 +1,4 @@
-"""TEST_AUDIT Phase 4 — Workers panel render-contract tests.
+"""Workers panel render-contract tests.
 
 Closes UI bug classes from recent commits:
   * 75c8da8 — Workers panel rows persist + show stable Device #N labels

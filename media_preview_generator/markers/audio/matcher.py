@@ -1,10 +1,10 @@
-"""Season intro matcher v3: a vectorised port of the reference matcher in tools/markers_eval/fp3_reference.py.
+"""Season intro matcher v3: a vectorised port of tests/helpers/season_matcher_reference.py.
 
 For every pair of episodes: the 40 best alignment shifts (inverted index, values within ±2), runs of points whose
 fingerprints differ in ≤ 6 bits with gaps ≤ 3.5 s, at least 8 s long, all non-overlapping runs kept (runs over 120 s are dropped per episode). Per episode: cluster
 its runs within ±4 s, rank by (≥ 15 s, supporting episodes, length), and require support from half of the other
-episodes (at least one). Orders that break ties are the reference's (tools/markers_eval/fp3_reference.py); the tests
-compare the two run for run.
+episodes (at least one). Orders that break ties are the reference's; the tests compare the two run for
+run.
 """
 
 from __future__ import annotations
@@ -306,7 +306,7 @@ def intro_candidates(hits: Sequence[Hit]) -> list[IntroCandidate]:
 
 
 def season_intros(points: Mapping[str, np.ndarray]) -> dict[str, IntroSegment | None]:
-    """Intros for a whole group at once (the harness; the pipeline decides one episode at a time).
+    """Intros for a whole group at once (used by the tests; the pipeline decides one episode at a time).
 
     Args:
         points: Fingerprint per episode key.

@@ -46,10 +46,10 @@ from .connection_messages import ssl_failed_message, timed_out_message, unreacha
 # re-querying the server. 5 min is a generous floor — the only way the
 # answer becomes wrong inside the window is the server gaining/losing
 # the file, which is exactly what the SKIPPED_NOT_IN_LIBRARY scan-nudge
-# + retry queue (D32) is built to handle on a follow-up dispatch. Cache
+# + retry queue is built to handle on a follow-up dispatch. Cache
 # eats the 30s Pass-2 enumeration cost on repeat lookups within the
 # window — matters most for full-library scans where the same server
-# is asked about 200+ files in quick succession (job 818c42b8 ran 418
+# is asked about 200+ files in quick succession (one job ran 418
 # such calls in 20 minutes, ~5.3s/item average; with this cache the
 # repeat calls collapse to ~0ms).
 _REVERSE_LOOKUP_TTL_S = 300.0
@@ -57,7 +57,7 @@ _REVERSE_LOOKUP_TTL_S = 300.0
 # Page size for full-library item enumeration. Jellyfin/Emby honour the
 # ``Limit`` query param on ``/Items`` and silently truncate above it —
 # pre-fix we sent ``Limit=5000`` once with no ``StartIndex`` follow-up
-# and capped every >5000-item library to 5000 (job 9eb79d9c reported
+# and capped every >5000-item library to 5000 (one job reported
 # ``0/5000`` on a multi-thousand-item movies library). 1000 matches
 # the reverse-lookup Pass-2 enumerate cap below and keeps single-page
 # round-trips small enough that a transient HTTP failure is cheap to
@@ -66,7 +66,7 @@ _REVERSE_LOOKUP_TTL_S = 300.0
 _LIST_ITEMS_PAGE_SIZE = 1000
 
 # Retry / backoff for transient ``/Items`` page failures during
-# ``list_items``. Job b6deeac3 reproducer: Jellyfin took >30s to
+# ``list_items``. Seen once: Jellyfin took >30s to
 # answer the first /Items query on a 118k-item Shows library
 # (transient — the same query ran in 0.2s minutes later), the
 # request timed out, and the library was silently skipped. With
@@ -996,7 +996,7 @@ class EmbyApiClient(MediaServer):
         Pages through ``/Items`` via ``StartIndex`` until exhausted —
         Jellyfin/Emby silently truncate at ``Limit``, so a single
         un-paginated request capped multi-thousand-item libraries
-        (job 9eb79d9c hit this on a >5000-item Jellyfin movies library).
+        (one job hit this on a >5000-item Jellyfin movies library).
         Terminates when a page returns fewer than ``_LIST_ITEMS_PAGE_SIZE``
         items, or when ``StartIndex`` reaches the server-reported
         ``TotalRecordCount`` (when present) — whichever is sooner.
@@ -1046,7 +1046,7 @@ class EmbyApiClient(MediaServer):
                     # Pass the extended timeout on EVERY attempt — a
                     # regression that drops the override on retries
                     # would silently revert to the 30s default and
-                    # re-introduce the b5651c8a symptom.
+                    # re-introduce the symptom.
                     response = self._request(
                         "GET",
                         "/Items",
@@ -1625,8 +1625,7 @@ class EmbyApiClient(MediaServer):
         300s positive-TTL window, so a cached ``None`` from the
         originating dispatch would force every early retry to
         short-circuit without re-querying — even after the server had
-        finished indexing the file seconds later. Live regression
-        (chain ``62e32c35``, Jonestown movie, 2026-05-11 22:30→22:38):
+        finished indexing the file seconds later. Seen on a real server:
         Jellyfin finished scanning within ~60s of the chain starting,
         but the cached ``None`` lasted the full 300s TTL and wasted
         attempts #1 and #2 (both returned in 0.0s instead of

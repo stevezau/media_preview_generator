@@ -475,8 +475,8 @@ class TestItemMissing:
         [
             (_resp(404, {"title": "Not Found", "status": 404}), True),
             # Jellyfin 12 leaves an alternate version (an item another item owns) out of /Items?Ids= (v12.0
-            # BaseItemRepository.TranslateQuery.cs:806-814), but finds it by id: the lab's 12.0 served our segments
-            # through /MediaSegments/<version id> (evidence/lab/phase1-results.md row 19). No cassette of that yet.
+            # BaseItemRepository.TranslateQuery.cs:806-814), but finds it by id: 12.0 served our segments
+            # through /MediaSegments/<version id>. No cassette of that yet.
             (_resp(200, {"Items": []}), False),
             (_resp(500, None), None),
             (requests.Timeout("slow"), None),

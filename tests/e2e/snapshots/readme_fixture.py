@@ -240,7 +240,7 @@ def seed_jobs(config_dir: str | Path) -> dict[str, Any]:
         now = datetime.now(UTC)
         rows: list[Job] = []
 
-        # 6 completed jobs: 5 single-file Radarr imports of the lab's open
+        # 6 completed jobs: 5 single-file Radarr imports of open
         # films (one per vendor, matching the screenshots' worker/publish
         # rows) plus one scheduled library pass so the table still shows
         # scale next to the single-file rows.

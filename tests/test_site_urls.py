@@ -33,8 +33,8 @@ def test_no_old_host_outside_the_allowlist() -> None:
     ).stdout.split("\n")
     offenders = []
     for relative in filter(None, tracked):
-        if relative.startswith("docs/design/") or relative in ALLOWED:
-            continue  # design docs are dated records and keep the URLs they were written with
+        if relative in ALLOWED:
+            continue
         try:
             text = (REPO_ROOT / relative).read_text(encoding="utf-8")
         except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):

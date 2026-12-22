@@ -86,7 +86,7 @@ function onScheduleTypeChange() {
     document.getElementById('scheduleFieldsTime').classList.toggle('d-none', selected !== 'specific-time');
     document.getElementById('scheduleFieldsInterval').classList.toggle('d-none', selected !== 'interval');
     document.getElementById('scheduleFieldsCron').classList.toggle('d-none', selected !== 'cron');
-    // D20 — stop_time only makes sense for time-of-day triggers.
+    // stop_time only makes sense for time-of-day triggers.
     // Hide the field for interval triggers so users aren't confused
     // (and so the value gets cleared in saveSchedule).
     const stopGroup = document.getElementById('scheduleStopTimeGroup');
@@ -220,7 +220,7 @@ function _resetScheduleForm() {
     // Reset Cron Expression field
     document.getElementById('scheduleCronInput').value = '';
 
-    // D20 — clear the optional stop time
+    // Clear the optional stop time
     const stopInput = document.getElementById('scheduleStopTime');
     if (stopInput) stopInput.value = '';
 }
@@ -255,7 +255,7 @@ function showEditScheduleModal(scheduleId) {
     const storedPriority = schedule.priority;
     document.getElementById('schedulePriority').value =
         storedPriority === null || storedPriority === undefined ? '' : String(storedPriority);
-    // D20 — pre-fill optional stop time
+    // Pre-fill optional stop time
     const stopInput = document.getElementById('scheduleStopTime');
     if (stopInput) stopInput.value = schedule.stop_time || '';
 
@@ -420,7 +420,7 @@ async function saveSchedule() {
         }
     }
 
-    // D20 — stop_time only applies to time-of-day triggers; for
+    // stop_time only applies to time-of-day triggers; for
     // interval triggers we always send an empty string so the backend
     // clears any pre-existing stop cron.
     const stopInputEl = document.getElementById('scheduleStopTime');
@@ -477,7 +477,7 @@ async function saveSchedule() {
         payload.cron_expression = cronInput;
     }
 
-    // D21 — warn the user when this schedule's fire time falls inside
+    // Warn the user when this schedule's fire time falls inside
     // the active Quiet Hours window. The processing_paused gate in
     // execute_scheduled_job will silently skip every fire from this
     // schedule until quiet hours ends — better to flag it now than

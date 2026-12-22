@@ -189,7 +189,7 @@ class TestMultiServerFullScan:
         assert mock_process.call_count == 2
 
     def test_empty_publisher_aggregate_statuses_are_counted(self, tmp_path):
-        """Counter reconciliation regression (job deea99db).
+        """Counter reconciliation regression.
 
         ``MultiServerResult`` can return ``publishers=[]`` for four aggregate
         statuses that still represent processed items:
@@ -333,7 +333,7 @@ class TestPinnedFilterForwardedToProcessCanonicalPath:
     """Regression for the cross-server contamination bug where a Plex-pinned
     full scan still attempted to publish to Jellyfin/Emby siblings.
 
-    Live reproducer: job d9918149 was configured with
+    Live reproducer: one job was configured with
     ``server_id: "plex-default"`` (the user picked "scan Movies on plex"
     from the UI). Enumeration correctly walked only the Plex library, but
     every per-item dispatch into ``process_canonical_path`` fanned out to
@@ -357,7 +357,7 @@ class TestPinnedFilterForwardedToProcessCanonicalPath:
     """
 
     def test_plex_pinned_forwards_filter_to_process_canonical_path(self, tmp_path):
-        """The exact d9918149 reproducer: Plex-pinned full scan must
+        """The exact reproducer: a Plex-pinned full scan must
         publish ONLY to Plex — never fan out to Jellyfin/Emby siblings."""
         cfg_plex = _server_config("plex-default", ServerType.PLEX)
 
@@ -507,7 +507,7 @@ class TestPinnedFilterForwardedToProcessCanonicalPath:
     def test_jellyfin_pinned_forwards_filter_to_process_canonical_path(self, tmp_path):
         """Pin=jellyfin must forward the filter to process_canonical_path.
 
-        Matrix gap: prior tests covered Plex-pinned (the d9918149 bug
+        Matrix gap: prior tests covered Plex-pinned (the bug
         site) but had NO test for Jellyfin-pinned with sibling servers
         present. A regression that drops the filter on the Jellyfin
         branch would let publishes leak into the Plex/Emby siblings.
@@ -708,7 +708,7 @@ class TestPinnedFilterForwardedToProcessCanonicalPath:
 
 
 class TestEnumerationStatusBanner:
-    """D28 — surface a "Querying {server} library…" status BEFORE each
+    """Surface a "Querying {server} library…" status BEFORE each
     server's enumeration walk and a "Dispatching N item(s)…" status the
     moment enumeration finishes. Without these the progress bar sits at
     0/0 with no message for the 10–60s the Emby/Jellyfin library walk
@@ -762,7 +762,7 @@ class TestEnumerationStatusBanner:
         Querying line updated the progress bar (briefly) but never
         landed in the per-job log tab — the log just jumped from
         "Started job ..." to "Multi-server full scan: dispatching N".
-        Users on live job c9253a85 thought the scan was frozen for 60s.
+        Users thought the scan was frozen for 60s.
 
         The ``job_runner`` log_sink captures every ``logger.*`` call
         whose thread maps to this job_id. Emitting the banner through
@@ -870,10 +870,10 @@ class TestEnumerationStatusBanner:
 
 
 class TestFileResultEmissionFromMultiServerDispatch:
-    """D34 — the multi-server dispatch path bypasses
+    """The multi-server dispatch path bypasses
     Worker → _persist → _notify_file_result, so without an explicit
     notify call the Files panel stays empty for the entire run despite
-    continuous activity in app.log. Live reproducer: job d9918149's
+    continuous activity in app.log. Live reproducer: a job's
     Files panel showed 0 rows mid-run; the user thought the job was
     stuck even though items were completing.
 
@@ -996,7 +996,7 @@ class TestFileResultEmissionFromMultiServerDispatch:
 
 
 class TestPerJobLogCapture:
-    """D27 — every executor-pool worker thread MUST register itself
+    """Every executor-pool worker thread MUST register itself
     under the active job's id so the per-job log handler captures the
     per-file Dispatch / FFmpeg / Publisher lines.
 
@@ -1033,7 +1033,7 @@ class TestPerJobLogCapture:
         ]
 
         # Reset registry. The dispatch-pool's threads should populate it
-        # with the test job_id; without the D27 fix they'd remain absent
+        # with the test job_id; without that they'd remain absent
         # (or registered to "" if a previous task on a recycled thread had
         # left a different mapping).
         _job_thread_to_job_id.clear()
@@ -1059,7 +1059,7 @@ class TestPerJobLogCapture:
                     config=_config(),
                     registry=MagicMock(),
                     selected_gpus=[],
-                    job_id="job-D27-test",
+                    job_id="job-thread-test",
                     label="full scan",
                 )
         finally:
@@ -1070,14 +1070,14 @@ class TestPerJobLogCapture:
         # missing registration both fail this.
         assert captured_thread_to_job, "no items processed?"
         for tid, mapped_job in captured_thread_to_job.items():
-            assert mapped_job == "job-D27-test", (
-                f"thread {tid} was registered to {mapped_job!r}, expected 'job-D27-test' — "
+            assert mapped_job == "job-thread-test", (
+                f"thread {tid} was registered to {mapped_job!r}, expected 'job-thread-test' — "
                 "per-job log filter would drop this thread's logs"
             )
 
 
 class TestPauseGate:
-    """D32: pause_check on the multi-server full-scan path.
+    """pause_check on the multi-server full-scan path.
 
     The dispatcher path (job_runner → JobDispatcher) honours pause via
     tracker.is_paused() in _assign_tasks, but the multi-server
@@ -1543,7 +1543,7 @@ class TestRealEndToEndMultiServerFullScan:
       * ``os.listdir`` for the mocked FFmpeg output. Source media is a
         real temporary file so the source identity checks run.
 
-    The point: D31 shipped because every test stubbed the function with
+    The point: a URL-form item id shipped because every test stubbed the function with
     the bug. This test is the canary — if any future change reshapes the
     canonical-path or item-id flow, this assertion fires.
     """
@@ -1663,7 +1663,7 @@ class TestRealEndToEndMultiServerFullScan:
         # (decoupled from the generation permit), then — on the generation
         # call — once more by that call's own freshness probe and once inside
         # _publish_one for the publish path. All three must see the same
-        # canonical path and the same bare item id — that's the D31 contract.
+        # canonical path and the same bare item id — that's the contract.
         assert len(captured_compute_calls) == 3
         assert len(captured_publish_calls) == 1
 
@@ -1671,14 +1671,14 @@ class TestRealEndToEndMultiServerFullScan:
             assert call["canonical_path"] == canonical
             assert call["item_id"] == "12345"
             assert not str(call["item_id"]).startswith("/library/metadata/"), (
-                f"D31 regression: URL-form item id leaked to compute_output_paths: {call['item_id']!r}"
+                f"URL-form item id leaked to compute_output_paths: {call['item_id']!r}"
             )
 
         publish_call = captured_publish_calls[0]
         assert publish_call["canonical_path"] == canonical
         assert publish_call["item_id"] == "12345"
         assert not str(publish_call["item_id"]).startswith("/library/metadata/"), (
-            f"D31 regression: URL-form item id leaked to publish: {publish_call['item_id']!r}"
+            f"URL-form item id leaked to publish: {publish_call['item_id']!r}"
         )
         # Frame count from generate_images flowed through to the bundle.
         assert publish_call["frame_count"] == 8
@@ -1927,7 +1927,7 @@ class TestMergeChainPublishersBestPerPath:
     """Per-(server, path) "best status wins" aggregation that backs the
     chain head's publishers_json snapshot.
 
-    Production bug (job ``9fef1fa1`` — a file upgrade): chain head
+    Production bug (a file upgrade): chain head
     showed ``skipped_output_exists`` for every server in the modal even
     though the head freshly generated previews. Root cause: the
     aggregation used ``dedup_by_path=True`` and took the LATEST status,
@@ -2223,7 +2223,7 @@ class TestFullScanUsesSetPublishersNotAppend:
     per-server (fixed-size) and ``set_publishers`` it, NEVER call
     ``append_publishers`` per file.
 
-    Live reproducer (job 41d19f28, 117963 items):
+    Live reproducer (117963 items):
     * ``publishers_json`` reached 11.8 MB and was re-encoded + SQLite
       UPSERTed after every item.
     * Sustained throughput dropped from ~30 items/sec (small list)
@@ -2372,7 +2372,7 @@ class TestFullScanUsesSetPublishersNotAppend:
 
 
 class TestEnumerationFailurePropagatesAsWarning:
-    """Job b6deeac3 regression: Jellyfin's /Items query timed out on a
+    """Jellyfin's /Items query timed out on a
     118k-item Shows library (transient — same query ran in 0.2s minutes
     later), ``list_items`` exhausted its retries, the library was
     skipped, and the job was marked "completed successfully" with a
@@ -2445,7 +2445,7 @@ class TestEnumerationFailurePropagatesAsWarning:
             f"_run_full_scan_multi_server appended no warning despite a failing "
             f"list_canonical_paths. The user sees 'completed' in the UI even though zero "
             f"items were processed and the library couldn't be reached — that's exactly "
-            f"the misleading green badge job b6deeac3 reproduced. counts={counts!r}"
+            f"the misleading green badge seen in production. counts={counts!r}"
         )
         # Pin the SUT's contract: the warning must name the failing
         # server so the user knows WHICH server timed out, and must
@@ -2479,7 +2479,7 @@ def _emit_worker_snapshot_now() -> None:
 
 
 class TestWorkerFFmpegStartedFlag:
-    """Job 2395774d regression: the dashboard Workers panel rendered
+    """The dashboard Workers panel rendered
     "Working…" for every multi-server worker instead of the real
     speed/ETA/progress bar, even while the API was returning live
     values like ``speed='28.5x', eta='3m 58s', progress_percent=3.2``.
@@ -2576,7 +2576,7 @@ class TestWorkerFFmpegStartedFlag:
             f"No 'processing & ffmpeg_started=True' snapshot observed AFTER the progress "
             f"callback fired. The renderer gates speed/ETA/progress on this flag "
             f"(app.js:2393-2438); without the flip the panel renders 'Working…' despite "
-            f"real FFmpeg progress — job 2395774d's symptom. All snapshots: {snapshots!r}"
+            f"real FFmpeg progress — the symptom seen in production. All snapshots: {snapshots!r}"
         )
 
     def test_slot_resets_ffmpeg_started_between_items(self, tmp_path):

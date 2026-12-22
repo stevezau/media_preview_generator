@@ -1701,7 +1701,7 @@ class TestSetupHealthMarkerRows:
         expect(authed_page.locator("#editReadinessBody")).not_to_contain_text("Plex's own detection can replace")
 
     def test_the_feature_off_row_lands_in_all_good(self, authed_page: Page, app_url: str) -> None:
-        """P-R6: emitted as recommended + ok, so it reads as a passing row rather than being dropped."""
+        """Emitted as recommended + ok, so it reads as a passing row rather than being dropped."""
         from media_preview_generator.markers.readiness import off_section
 
         payload = {"vendor": "plex", "overall_ok": True, "sections": [off_section()]}

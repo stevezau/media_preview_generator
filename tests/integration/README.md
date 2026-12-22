@@ -1,12 +1,8 @@
 # Integration test stack
 
-End-to-end test environment for the multi-media-server refactor. Brings up
-Emby, Jellyfin, and Plex against a shared synthetic media library so the
-dispatcher's path-centric fan-out can be exercised against real servers.
-
-This is **isolated from the maintainer's production Plex** — different
-host ports (Emby 8096, Jellyfin 8097, Plex 32401), separate config
-volumes, synthetic media generated locally.
+Brings up Emby, Jellyfin and Plex against a shared synthetic media library, so the app can be tested against real
+servers. It uses its own host ports (Emby 8096, Jellyfin 8097, Plex 32401) and config volumes, and media generated
+locally, so it never touches a server you already run.
 
 ## TL;DR — the four scripts
 
@@ -57,7 +53,7 @@ The persisted volumes keep Plex's library, Emby's auto-seeded admin and Jellyfin
 Reads `servers.env`, exports the env vars the cassette tests expect,
 runs `pytest --record-mode=once` against the three `test_servers_*_vcr`
 modules. Cassettes are scrubbed at record time (see
-`tests/conftest.py::_scrub_request_uri` / `_scrub_response_body`) and
+`tests/helpers/vcr_scrub.py`) and
 land under `tests/cassettes/`.
 
 After recording, verify no auth tokens leaked:
@@ -88,12 +84,3 @@ selected.
 Use `wipe.sh` only when you want a clean slate (testing the bootstrap
 flow itself, or recovering from a corrupt volume). Otherwise prefer
 `down.sh` — the captured tokens persist so iteration is fast.
-
-## Phase status
-
-| Phase | What lives here |
-|---|---|
-| Phase 1 | docker-compose, media generator, and `setup_servers.py` scaffold. |
-| Phase 2 | `setup_emby()` filled in; first integration scenarios for Plex + Emby. |
-| Phase 3 | `setup_jellyfin_via_api_key_injection()` (sqlite injection workaround for the upstream wizard bug); Jellyfin scenarios; cross-vendor fan-out tests. |
-| Phase 4 | Frame-cache assertions (FFmpeg ran exactly once for N publishers). |

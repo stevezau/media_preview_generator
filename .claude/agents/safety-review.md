@@ -24,16 +24,9 @@ otherwise `git diff --staged`, or `git diff HEAD` if nothing is staged. Read eac
 
 ## Check
 
-1. **Library safety, always HIGH.** Follow `.claude/rules/library-safety.md`.
-   - Writes only to the allowed output paths for the server type (Plex config folder bundle path, Emby sidecar BIF
-     next to the video, Jellyfin trickplay next to the video or in Jellyfin's config folder). Nothing else under
-     media paths.
-   - Deletes only what the app made (a `.meta` journal beside the file, a `.trickplay` folder, staging debris).
-   - A path built from user, webhook or server-supplied text goes through `sanitize_path()` or
-     `_safe_resolve_within()`; a Plex bundle hash is checked as 40 hex digits before it becomes a folder name.
-   - A file goes only to the servers that own it (`find_owning_servers`, `server_id_filter`,
-     `resolve_per_item_pin`). A job pinned to a server publishes only to that server.
-   - Writes are atomic (temp file or staging folder, then rename) and re-check the source file before publishing.
+1. **Library safety, always HIGH.** Read `.claude/rules/library-safety.md` and check the diff against
+   each of its rules: where it writes, what it deletes, how it builds paths from outside text, which servers it
+   publishes to, and whether writes are atomic.
 2. **Secrets.** A token or key in a log line, error message, URL that reaches a log, API payload or committed file.
 3. **Auth.** A route without `@login_required` or `@api_token_required` (`web/auth.py`); a webhook handler that
    trusts its input.
@@ -45,7 +38,7 @@ otherwise `git diff --staged`, or `git diff HEAD` if nothing is staged. Read eac
    anything in the worker pool or GPU detection that shares state between threads.
 6. **Un-wrapped `failure_scope`.** A new dispatch entry point (it calls `process_canonical_path` or
    `run_processing`, or schedules an APScheduler timer) must sit inside `with failure_scope(...)`. A missing scope
-   produced "Internal bookkeeping bug" warnings in production for an entire afternoon.
+   logs "Internal bookkeeping bug" warnings.
 7. **Vestigial blocking work.** Connection set-up, pre-fetches or other I/O on the hot path of a function whose
    result the downstream caller doesn't use. Watch for `plex_server(config)` calls whose return value is then
    passed to a function that doesn't use it.

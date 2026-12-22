@@ -1,4 +1,4 @@
-"""TEST_AUDIT P1.10 — schedule run-now produces a Job with the right wiring.
+"""Schedule run-now produces a Job with the right wiring.
 
 User journey:
   1. POST ``/api/schedules`` to create a schedule (cron-triggered).

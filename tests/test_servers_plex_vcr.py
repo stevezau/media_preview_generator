@@ -147,7 +147,7 @@ class TestResolveOnePathContract:
 class TestGetBundleMetadataContract:
     """Contract pin for ``PlexServer.get_bundle_metadata``.
 
-    Production bug history (D31): ``get_bundle_metadata`` was called
+    Production bug history: ``get_bundle_metadata`` was called
     with the full ``/library/metadata/<id>`` path instead of the bare
     ratingKey, building ``/library/metadata//library/metadata/<id>/tree``
     which 404'd. Plex's response was misinterpreted as "not indexed".

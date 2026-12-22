@@ -128,7 +128,7 @@ class TestFormatRetryWaitServerLabel:
 
 class TestClassifyJobCompletion:
     def test_single_ffmpeg_crash_amid_128k_successes_is_warning_not_failure(self):
-        """Production incident deea99db: 128000 succeeded, 1 FFmpeg crash,
+        """Production incident: 128000 succeeded, 1 FFmpeg crash,
         1 silent publisher failure. Users saw a red badge and assumed the
         whole run broke. Anything with even one successful publish is a
         warning, never a hard failure.
@@ -148,7 +148,7 @@ class TestClassifyJobCompletion:
         )
         assert result == "warning", (
             f"1-in-128k FFmpeg crash must not flip the badge red when 128000 items succeeded; "
-            f"got {result!r}. This was the deea99db regression."
+            f"got {result!r}. This was the regression in production."
         )
 
     def test_every_item_failed_is_hard_failure(self):
@@ -183,8 +183,8 @@ class TestClassifyJobCompletion:
 
     def test_retry_exhausted_with_successes_is_warning_not_failure(self):
         """A retry chain that exhausted but still GENERATED previews is a
-        partial failure (amber), not a total failure (red). Regression: job
-        67f7bf2a generated 11 previews with 0 hard failures but showed red
+        partial failure (amber), not a total failure (red). Regression: a job
+        generated 11 previews with 0 hard failures but showed red
         "Failed" purely because the chain couldn't register a few genuinely-
         missing files. retry_exhausted must respect success_total like every
         other gate.
@@ -219,7 +219,7 @@ class TestClassifyJobCompletion:
     @pytest.mark.parametrize("spawned_retry_id", [None, "retry-1"], ids=["no-retry", "retry-queued"])
     @pytest.mark.parametrize("success_key", ["generated", "skipped_bif_exists", "published", "skipped_output_exists"])
     def test_not_found_beside_any_success_is_warning(self, success_key, spawned_retry_id):
-        """Nightly scan c091d637: 115,831 previews already existed, 6 files weren't found, 2 failed, and the badge
+        """One nightly scan: 115,831 previews already existed, 6 files weren't found, 2 failed, and the badge
         was red "Failed … check path mapping configuration". Files not found only fail the job when nothing in any
         success column succeeded, whichever column that is.
         """
@@ -416,7 +416,7 @@ class TestItemCompleteLogLevel:
 class TestNotIndexedMessage:
     """The completion text for files still not indexed when this job queued no retry for them.
 
-    Job c95a5453, the last of 3 retries, said "They'll be retried automatically — slow backoff: 1m → 2m → 5m → 15m →
+    One job, the last of 3 retries, said "They'll be retried automatically — slow backoff: 1m → 2m → 5m → 15m →
     60m" while no retry was queued and its chain head was marked failed. Every cell must say what really happens.
     """
 
@@ -486,7 +486,7 @@ class TestNotFoundMessage:
 
 
 class TestFileProblemClauses:
-    """A finished job's summary says each count once. Scan f9ced906 ended "2 failed file(s). 286 file(s) weren't found
+    """A finished job's summary says each count once. One scan ended "2 failed file(s). 286 file(s) weren't found
     on disk. 2 of 116125 item(s) failed (but 115806 succeeded)": the two failed files twice."""
 
     PATH_MAPPINGS = "item(s) weren't found on disk. See each file's reason in the Files panel."
@@ -597,7 +597,7 @@ class TestRetryJobLabel:
 
 class TestChainLeftoverWarning:
     """A retry chain that finished keeps a warning for its job's files that no retry covered, instead of ending
-    green: scan 55b098af had 27 files not on disk beside the one file its retries were for."""
+    green: one scan had 27 files not on disk beside the one file its retries were for."""
 
     @pytest.mark.parametrize(
         ("not_found", "failed", "expected"),

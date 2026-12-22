@@ -672,7 +672,7 @@ class TestFindCredits:
         assert (decodes.calls[2]["start_s"], decodes.calls[2]["length_s"]) == (5680.0, 21.0)  # refined at the roll
         assert (result.start_s, result.end_s, result.scale) == (5690.0, None, 2)
         assert result.key_rows == tuple(at_640)  # handed back as decoded, the card's boxes included
-        # ... and beside them the rows rule J found the run on, without the card, which the harness reads it from.
+        # ... and beside them the rows rule J found the run on, without the card.
         assert result.run_rows[288:290] == ((5676.0, 0, 5.0, ()), (5678.0, 0, 5.0, ()))
         assert result.run_rows[300:] == tuple(small(ROLL))
 
@@ -1244,7 +1244,7 @@ class TestFindCredits:
         # A night scene under the bug after the roll. Version 2 answers on it; version 3 keeps it as the run the rows
         # as decoded give, finds no credit frame of its own in it, and answers nothing. Dropping the bug's boxes
         # *before* the runs are found would hand the answer to the earlier roll instead -- on Mayday S11E11 that moved
-        # a wrong answer 209 s earlier, onto story (evidence/eval/broadcast-tv.md).
+        # a wrong answer 209 s earlier, onto story.
         bug = (4, 6, 46, 24)
         lit = lambda t, i: (t, 1, 120.0, (bug,)) if i % 4 == 0 else (t, 0, 120.0, ())  # noqa: E731
         rows = [lit(5100.0 + 2 * i, i) for i in range(150)]
@@ -1439,8 +1439,8 @@ class FileDecodes:
     """Every decode answered from one file's rows cut to the window asked for, ``[start_s, start_s + length_s)`` (to the
     end with no length): lit story without text, then the roll from ``roll_from`` to the end, a keyframe every
     ``keyframe_s`` except in ``no_keyframes`` (a ``[from, to)`` span, as in a long GOP), and a 1 fps frame every second.
-    A keyframe pass over a window with no keyframe in it gives the first keyframe after the window, as ffmpeg does
-    (``evidence/credits/empty-window-decode.md``). Keyframe windows (by start) in ``timeouts`` run out of time, and in
+    A keyframe pass over a window with no keyframe in it gives the first keyframe after the window, as ffmpeg does.
+    Keyframe windows (by start) in ``timeouts`` run out of time, and in
     ``gpu_fails`` fail on the GPU."""
 
     def __init__(self, roll_from: float, *, duration_s: int = LONG_EPISODE_S, keyframe_s: int = 2,
@@ -2304,8 +2304,7 @@ class TestDetect:
         assert "-threads" not in call["command"] and "-filter_threads" not in call["command"]
         assert call["hw_active"] is False
 
-    def test_the_harness_decodes_on_the_gpu_it_is_given_without_a_check(self, monkeypatch, probes):
-        # find_credits alone (tools/markers_eval) measures the decode path it is handed.
+    def test_find_credits_decodes_on_the_gpu_it_is_given_without_a_check(self, monkeypatch, probes):
         probes.thinning = frames.KeyframeThinning(None, False, DOWNLOAD)
         check_decodes = self._checks(monkeypatch, matches=False)
         decodes = Decodes([], [])

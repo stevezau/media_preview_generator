@@ -39,7 +39,7 @@ MAX_INTRO_MS = 300_000
 MOVIE_CREDITS_MAX_FROM_END_MS = 900_000
 INTRO_RECAP_MAX_OVERLAP_MS = 5_000
 PREVIEW_CREDITS_MAX_OVERLAP_MS = 10_000
-# Finding F1 (phase-1 scale run): streaming releases can label story "Intro" (one episode: 126 s against
+# Streaming releases can label story "Intro" (one episode: 126 s against
 # the season's 3-11 s). With at least this many other episodes of the season carrying an intro chapter, one lasting
 # more than max(2 x their median, median + 30 s) needs an agreeing source.
 SEASON_INTRO_CHAPTERS_MIN_OTHERS = 2
@@ -101,7 +101,8 @@ SEASON_AUDIO_WITH_SERVER_REASON = (
     "Season audio and a server's own marker agree, but both come from matching audio; needs another source"
 )
 # The level the app decides at: one source that checks the file itself may decide alone (rule 6). The stricter "high"
-# (always two agreeing sources) left most of a library undecided and was removed from Settings; ``DecisionContext`` still takes it for the evaluation harness.
+# (always two agreeing sources) left most of a library undecided and was removed from Settings; ``DecisionContext`` still
+# takes it, for measurements and tests.
 APP_PUBLISH_WHEN = "medium"
 # How a reason names a source (the words Settings uses for it).
 _SOURCE_LABELS = {
@@ -820,7 +821,7 @@ def intro_chapter_length_ms(candidates: Iterable[Candidate], duration_ms: int) -
 
 
 def intro_chapter_limit_ms(other_lengths_ms: Sequence[int]) -> int | None:
-    """The longest intro chapter that may still decide alone, from the season's other intro chapters (finding F1).
+    """The longest intro chapter that may still decide alone, from the season's other intro chapters.
 
     Args:
         other_lengths_ms: :func:`intro_chapter_length_ms` of every other episode of the season that has one.
@@ -1191,7 +1192,7 @@ def _may_decide_alone(candidate: Candidate) -> bool:
     text, and season audio for intros.
 
     Season audio was only ever measured on intros (its credits were rejected at 54 % precision), so only an intro of it
-    decides. SkipDB never does (``_AGREEMENT_ONLY``): its lone credits started early on the lab scale run, some by
+    decides. SkipDB never does (``_AGREEMENT_ONLY``): its lone credits started early on a scale run, some by
     minutes (one episode: 6.7 min of story), and its lone intros missed their edges.
     """
     if candidate.source in _AGREEMENT_ONLY:
@@ -1470,7 +1471,7 @@ def _decide_type(
 def _shorten_to_server_markers(decision: TypeDecision, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision:
     """Move a decided credits/preview start later to the servers' own detection when it gives a shorter skip (rule 7).
 
-    Intros and recaps are never moved: on the lab scale run every checked intro end was already right, and Plex's own
+    Intros and recaps are never moved: on a scale run every checked intro end was already right, and Plex's own
     intro ended partway through the opening. Only ``server_markers`` count: an importer plugin's copy isn't checked
     against this file's cut. When any server's own marker covers the decided start or starts within the tolerance of
     it, that server says the credits are already running there, so nothing moves. Otherwise each server offers its

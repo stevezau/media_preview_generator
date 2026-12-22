@@ -1049,7 +1049,7 @@ class TestSingleSource:
                 DecisionStatus.NO_EVIDENCE,
                 "only SkipDB has the intro; an online answer needs a check against the file",
             ),
-            # credit text reads the file. Only "high" (the evaluation harness; the app decides at "medium") holds it back.
+            # credit text reads the file. Only "high" (never set by the app, which decides at "medium") holds it back.
             (
                 [intro(S.CREDITS_TEXT, 127_000, 157_000)],
                 DecisionStatus.DECIDED,
@@ -1303,7 +1303,7 @@ class TestMediumContradiction:
 
 
 class TestMediumSkipDbWithAnotherSource:
-    """Rule 6: SkipDB alone never decides (lab scale run: every lone SkipDB credits answer started early, Battlestar
+    """Rule 6: SkipDB alone never decides (on a scale run every lone SkipDB credits answer started early, Battlestar
     Galactica S04E05 by 6.7 min; lone intros missed their edges, ``TestALoneSkipDbAnswerNeverDecides``),
     but it still decides with an agreeing independent source."""
 
@@ -1321,7 +1321,7 @@ def _permutations(cands):
 
 class TestServerMarkersShortenTheDecidedEdge:
     """Rule 7: once credits or a preview are decided, the servers' own markers pull the start later, toward a shorter
-    skip. Intros and recaps never move (lab scale run frame check: every intro end was already right)."""
+    skip. Intros and recaps never move (frame check on a scale run: every intro end was already right)."""
 
     PLEX_CREDITS = credits(S.SERVER_MARKERS, 1_255_500, None, "plex-1")  # 16.5 s after 1_239_000
 
@@ -2382,7 +2382,7 @@ def _ref_decide_type(mtype, cands, x):
             if _ref_times_sane(Candidate(mtype, moved.start_ms, moved.end_ms, S.CHAPTERS), x):
                 result, reason, overruled = moved, _REF_TEXT_MOVES, True
         backing = [c for c in others if abs(_ref_value(c, d) - _ref_marker_value(result)) <= tol]
-        # Finding F1: an intro chapter far longer than the season's other intro chapters needs one agreeing source.
+        # An intro chapter far longer than the season's other intro chapters needs one agreeing source.
         limit = x.intro_chapter_limit_ms
         suspect = mtype is T.INTRO and limit is not None and result.end_ms - result.start_ms > limit
         if suspect and not [c for c in backing if c.source not in _REF_SERVER]:
@@ -3142,7 +3142,7 @@ class TestSeasonAudioSources:
     )
     def test_season_audio_and_markers_on_servers_alone_decide_nothing(self, publish_when, audio, server):
         # a server's own intro detection matches audio across episodes too, so they aren't independent;
-        # the previous season's hint never decides alone, and "high" (the harness) needs two sources.
+        # the previous season's hint never decides alone, and "high" needs two sources.
         c = [
             Candidate(MarkerType.INTRO, 126_000, 157_000, audio, 1.0, "9/9"),
             Candidate(MarkerType.INTRO, 125_000, 158_000, server, 1.0, "plex-1"),

@@ -13,7 +13,6 @@ tests/
 htmlcov/
 coverage.xml
 *.cover
-.hypothesis/
 
 # Build artifacts
 dist/
@@ -55,7 +54,6 @@ env/
 
 # Documentation
 docs/
-*.rst
 
 # Unraid templates (not needed in image)
 unraid-templates/

@@ -26,7 +26,5 @@ comment:
 ignore:
   - "tests/**/*"
   - "**/__pycache__/**/*"
-  - "**/venv/**/*"
-  - "**/test_env/**/*"
   - "media_preview_generator/_version.py"  # Auto-generated version file
   - "media_preview_generator/web/routes/api_test.py"  # Test-only routes, loaded only by the e2e harness

@@ -1,4 +1,4 @@
-"""TEST_AUDIT P1.8 — webhook → debounce → JobManager → run_processing.
+"""Webhook → debounce → JobManager → run_processing.
 
 Drives the full chain on real production wiring. Mocks ONLY:
   - the debounce delay (collapsed to 0s via webhook_delay setting)

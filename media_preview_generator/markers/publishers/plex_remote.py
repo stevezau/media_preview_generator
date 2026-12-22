@@ -87,7 +87,7 @@ NODE_FULL_RETRY_S = 0.5
 # The body fields that say how long the node may wait for the database; a request asked again sends what is left.
 _WAIT_FIELDS = ("deadline_s", "budget_s")
 # The most of one answer this app reads: Library Health's rows, the largest answer (~2 KB per media part measured on
-# a lab library of 778 parts), so 512 MB fits ~250,000 parts. Answers are never compressed, so a small reply can't
+# a library of 778 parts), so 512 MB fits ~250,000 parts. Answers are never compressed, so a small reply can't
 # expand into gigabytes here.
 MAX_ANSWER_BYTES = 512 * 1024 * 1024
 # Library Health's rows are parsed as they arrive and each is counted at what it takes in memory here (``_RowsReader``):
@@ -95,7 +95,7 @@ MAX_ANSWER_BYTES = 512 * 1024 * 1024
 # rows take 248 MB (their 105 MB answer peaked at 336 MB read whole, 234 MB now), so this fits ~430,000.
 MAX_ROWS_MEMORY_BYTES = 1024 * 1024 * 1024
 # Every other answer: JSON parses into ~25x its size here (each 3-byte ``[],`` is a 64-byte list), and each is about
-# one item, a check or 50 read-back items (the largest item of that lab library: 13 KB).
+# one item, a check or 50 read-back items (the largest item of that library: 13 KB).
 MAX_SMALL_ANSWER_BYTES = 1024 * 1024
 _READ_CHUNK_BYTES = 64 * 1024
 # Agent states the Edit tab badges (``capability().details["agent"]["state"]``).

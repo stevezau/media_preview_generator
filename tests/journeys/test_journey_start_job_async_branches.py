@@ -1,4 +1,4 @@
-"""TEST_AUDIT P1.7 — _start_job_async branch coverage.
+"""_start_job_async branch coverage.
 
 The TOP bug-rate function in the repo (4 fixes in 90 days, ZERO direct
 tests). Each test below drives a real Job through ``_start_job_async``
@@ -22,7 +22,7 @@ Branches covered:
 Each test asserts ``run_processing.call_args.kwargs`` (or
 ``call_args.args``) on the SUT-controlled values — never just
 ``called_once()``. Asserting only the call_count would have hidden the
-D34 dispatcher → ``process_canonical_path`` regression for months.
+dispatcher → ``process_canonical_path`` regression for months.
 """
 
 from __future__ import annotations
@@ -299,14 +299,14 @@ class TestStartJobAsyncHappyPath:
             f"Status snapshots during run_processing: {status_snapshots}. "
             f"A PENDING value here means a large-library scan would sit "
             f"at 'Pending' for 30-120s while actively querying — the "
-            f"exact UX regression of job 0c5d65af."
+            f"exact regression this test pins."
         )
 
     def test_multi_server_dispatch_fires_on_dispatch_start_when_items_flow(self, app, tmp_path):
         """Regression pin: the multi-server full-scan path must call
         ``on_dispatch_start`` so the job transitions PENDING → RUNNING.
 
-        Live bug (job 91c20505): the webhook / legacy-plex-phase paths
+        Live bug: the webhook / legacy-plex-phase paths
         call the hook via ``_dispatch_items`` (orchestrator.py ~1956),
         but the newer multi-server path uses
         ``_dispatch_processable_items`` which had no hook invocation.
@@ -384,7 +384,7 @@ class TestStartJobAsyncHappyPath:
         assert len(hook_calls) == 1, (
             f"on_dispatch_start must be called exactly once when items flow through the "
             f"multi-server dispatch path; got {len(hook_calls)} calls. "
-            f"Regression of live bug on job 91c20505 (Plex 'Movies' full-scan showed "
+            f"Regression of a live bug (a Plex 'Movies' full-scan showed "
             f"status=pending with 5071/9993 items processed)."
         )
 
@@ -627,7 +627,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
 
     Matrix cells covered (one row per status, plus a negative case):
       - published_pending_registration (Jellyfin/Emby tile-on-disk but
-        not registered yet — the original 756255aa bug)
+        not registered yet — the case that broke)
       - skipped_not_indexed (Plex hasn't analysed the file)
       - skipped_not_in_library (server doesn't see the file at all)
       - generated (success — must NOT trigger retry)
@@ -635,7 +635,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
     Without per-cell coverage, a refactor that drops one of the three
     statuses from the trigger set (or adds a 4th that should also
     trigger) goes unnoticed until the 191-pill bug returns in
-    production. Mirrors the lesson from the D34 dispatcher matrix:
+    production. Mirrors the lesson from the dispatcher matrix:
     'cover the matrix, not one cell'.
     """
 
@@ -755,7 +755,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
         )
 
     def test_last_retry_that_stays_unindexed_says_it_gave_up(self, app, tmp_path):
-        """Job c95a5453 (the last retry of chain d10ef2f9) logged "They'll be retried automatically — slow backoff:
+        """The last retry of a chain logged "They'll be retried automatically — slow backoff:
         1m → 2m → 5m → 15m → 60m" although it queued no retry and the chain head was marked failed. The last retry
         must say the file wasn't indexed after N retries and that the next scheduled scan picks it up.
         """
@@ -980,7 +980,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
         re-running ONLY against Plex and leaving Jellyfin's pending
         registration un-retried.
 
-        Live evidence: chain ``2f7132d5`` (Law & Order S04E12, Plex
+        Live evidence: one chain (Plex
         media.added source). Initial dispatch hit all 3 servers;
         Jellyfin returned ``published_pending_registration``. The
         retry inherited ``config.server_id=plex-default`` and only
@@ -1087,7 +1087,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
             f"Retry must NOT carry config.server_id when parent had no explicit pin; "
             f"got config.server_id={retry_config_pin!r}. This would restrict the retry to "
             f"Plex only and leave Jellyfin's pending registration un-retried — the production "
-            f"bug observed on chain 2f7132d5."
+            f"bug observed on one chain."
         )
         # And confirm at the orchestrator boundary: the retry's
         # run_processing call MUST have config.server_id_filter == None
@@ -1383,7 +1383,7 @@ class TestStartJobAsyncRetryBranchPublisherStatuses:
         assert retry_jobs == [], f"Success must spawn 0 retries; got {len(retry_jobs)}"
 
     def test_file_gone_from_disk_spawns_no_retry_and_completes_green(self, app, tmp_path):
-        """Production 2026-09-24: Plex's webhook named Slow Horses S06E02 ``-CAKES.mkv``, which Sonarr had replaced
+        """Production: Plex's webhook named a file Sonarr had replaced
         a minute earlier. That row was ``skipped_file_not_found``, so the job rescanned Plex, retried for 16 minutes
         and failed on "check path mapping configuration". A ``skipped_source_gone`` row must end the job green on its
         first run: no Plex rescan, no retry job, no warning or error text.
@@ -1522,7 +1522,7 @@ class TestStartJobAsyncServerIdPin:
          media_servers[0]) — when pinned to a Plex server. Pinning to
          non-Plex (emby) leaves plex_url empty (no Plex view derivable).
 
-    Pre-K1: pinning to a non-Plex server still tried to use media_servers[0]'s
+    Before the server was carried through, pinning to a non-Plex server still tried to use media_servers[0]'s
     Plex URL/token, fanning to every server. Pin both halves of the contract."""
 
     def test_server_id_pin_to_emby_sets_filter_and_clears_plex_view(self, app, tmp_path):
@@ -1664,7 +1664,7 @@ class TestStartJobAsyncSimplifiedPayload:
         )
 
     def test_a_file_its_node_failed_is_a_failure_not_a_file_no_server_found(self, app, tmp_path):
-        """A file a node dropped twice was found and owned: the lab run's job said "no configured library matches
+        """A file a node dropped twice was found and owned: the job said "no configured library matches
         it" and "5 not found on any server". Its failed row stays, it gets no "not found" row or hint, and the retry
         line names the node."""
 
@@ -1705,7 +1705,7 @@ class TestStartJobAsyncSimplifiedPayload:
         assert len(runs) == 2  # still retried once, as any failed webhook file is
 
     def test_multi_path_webhook_each_row_gets_its_own_hint(self, app, tmp_path):
-        """Audit P4 — multi-path webhook with DIFFERENT mismatches per
+        """Multi-path webhook with DIFFERENT mismatches per
         path: each file_result row must carry the hint for THAT path,
         not slot 0 of the flat list.
 
@@ -1813,8 +1813,8 @@ class TestRetryReasonPersistedOnSpawn:
     MUST land on the spawned child's ``config["retry_reason"]``. The
     modal's "Retried N× because…" banner reads this field instead of
     re-deriving from the live ``publishers`` snapshot — so a chain that
-    SUCCEEDS still shows why it ever needed to retry (job ``4ad23f43``,
-    2026-05-15: chain completed but the modal banner was blank because
+    SUCCEEDS still shows why it ever needed to retry (once, the
+    chain completed but the modal banner was blank because
     ``merge_chain_publishers_best_per_path`` had refreshed every snapshot
     to ``published`` / ``skipped_output_exists`` and ``_pending_servers()``
     correctly returned ``[]``).
@@ -2069,7 +2069,7 @@ def no_retry_wait():
 
 
 class TestFilesNotFoundBesideSuccesses:
-    """Nightly scan c091d637: 0 generated, 115,831 already existed, 6 not found, 2 failed. It ended red "Failed …
+    """One nightly scan: 0 generated, 115,831 already existed, 6 not found, 2 failed. It ended red "Failed …
     check path mapping configuration", though working path mappings had found 115,831 files."""
 
     def test_scan_with_a_few_files_not_found_ends_amber_with_a_plain_message(self, app, tmp_path):
@@ -2332,8 +2332,8 @@ def test_chapter_progress_survives_job_runner_status_and_socket_serialization(ap
 
 
 class TestRetryRunsOnlyTheUnresolvedFiles:
-    """Production chains 861c0385 ("10 files": 6 done, 4 not found, every retry re-ran all 10 and the chain ended
-    "did not register 10 file(s)") and f928a863 ("Retry: 18 files" ran 6)."""
+    """Two production chains: one ("10 files": 6 done, 4 not found, every retry re-ran all 10 and the chain ended
+    "did not register 10 file(s)") and one ("Retry: 18 files" ran 6)."""
 
     @pytest.mark.parametrize("mapped", [False, True], ids=["same-path", "webhook-path-mapped"])
     def test_one_done_one_not_found_retries_just_the_missing_file(self, app, tmp_path, no_retry_wait, mapped):
@@ -2394,7 +2394,7 @@ class TestRetryRunsOnlyTheUnresolvedFiles:
         assert ends == [("completed", "completed", None, None)]
 
     def test_a_scans_own_not_found_files_do_not_make_its_retry_run_again(self, app, tmp_path, no_retry_wait):
-        """Scan 55b098af had 27 files not on disk and 1 not indexed. Its retries ran the 1 file, but each one saw
+        """One scan had 27 files not on disk and 1 not indexed. Its retries ran the 1 file, but each one saw
         the scan's 27 not-found rows, resubmitted its own path and the chain ran out. The retry of the indexed-late
         file ends the chain; the scan's not-found files stay on its row as a warning, not wiped to green.
         """
@@ -2506,7 +2506,7 @@ class TestExhaustedChainEnd:
         ]
 
     def test_a_file_a_retry_finished_counts_as_a_success_of_the_chain(self, app, tmp_path, no_retry_wait):
-        """Chain ca328838: 8 files none indexed at first, 3 finished on retries, 5 never were. The head's own run
+        """One chain: 8 files none indexed at first, 3 finished on retries, 5 never were. The head's own run
         had no successes, but the chain did: amber, counting the files still waiting."""
         a, b = "/data/tv/Show/S01E01.mkv", "/data/tv/Show/S01E02.mkv"
         waiting = "skipped_not_indexed"
@@ -2560,7 +2560,7 @@ class TestExhaustedChainEnd:
 
 
 class TestRetryRowPastTheFileResultsCap:
-    """Scan 55b098af: retries 2 and 3 found the late file's preview done, but the chain head's Files-panel bucket
+    """One scan: retries 2 and 3 found the late file's preview done, but the chain head's Files-panel bucket
     for "already existed" was full, their row was dropped, and the stale "not indexed" row kept the chain retrying
     until it failed."""
 
@@ -2809,7 +2809,7 @@ def test_proven_chapter_corruption_settles_with_warning_without_spawning_retry(a
 
 
 class TestAFileThatFailedIsAFailureNotAFileNoServerFound:
-    """Lab run (a node that couldn't use its temp folder refused every file): the job rewrote each file's row to "Not
+    """A node that couldn't use its temp folder refused every file: the job rewrote each file's row to "Not
     found on any configured media server … Add the webhook's path root" and said "N not found on any server, retry
     scheduled … (retry 1 of 5)", though every server owned the files. The orchestrator runs for real here; only the
     dispatcher is stood in for, writing the row a worker writes."""

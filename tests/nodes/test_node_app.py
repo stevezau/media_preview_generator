@@ -1,4 +1,4 @@
-"""The node's Flask app: auth, the protocol header, the node routes, roles and the Plex database hook (spec §3)."""
+"""The node's Flask app: auth, the protocol header, the node routes, roles and the Plex database hook."""
 
 from __future__ import annotations
 
@@ -548,7 +548,7 @@ print(heavy)
         assert done.stdout.strip().splitlines()[-1] == "[]"
 
     def test_worker_node_loads_the_ops_code_before_two_tasks_can_race_to_import_it(self, tmp_path):
-        # Two first tasks importing it at once deadlocked on its circular imports and one failed (storage, 2026-10-28).
+        # Two first tasks importing it at once deadlocked on its circular imports and one failed.
         script = f"""
 import ast, importlib.util, sys, threading
 from media_preview_generator.nodes.server import ops

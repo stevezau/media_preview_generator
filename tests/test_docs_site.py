@@ -93,9 +93,9 @@ OLD_FAQ_IDS = [
     "why-is-it-skipping-some-files",
     "why-does-eta-show-calculating-for-so-long",
 ]
-# The films on the lab servers the site's player and HDR pictures were captured from, with each
+# The films the site's player and HDR pictures were captured from, with each
 # film's and each poster's licence as checked at source. docs/credits.md must credit every one.
-FILMS: list[dict] = json.loads((DOCS_DIR / "design" / "site-redesign-lab" / "films.json").read_text(encoding="utf-8"))
+FILMS: list[dict] = json.loads((Path(__file__).parent / "data" / "site_films.json").read_text(encoding="utf-8"))
 FILMS_SECTION = re.compile(r'<h2 id="films">.*?</h2>(.*?)(?=<h2)', re.DOTALL)
 LIST_ITEM = re.compile(r"<li>(.*?)</li>", re.DOTALL)
 
@@ -507,7 +507,7 @@ class TestCrawlerFiles:
         locs = [loc.text for loc in ET.parse(site / "sitemap.xml").getroot().findall("sm:url/sm:loc", namespace)]
         assert SITE_ROOT in locs
         assert all(loc.startswith(SITE_ROOT) for loc in locs), locs
-        assert [loc for loc in locs if re.search(r"design/|README|llms|search\.json|404", loc)] == []
+        assert [loc for loc in locs if re.search(r"README|llms|search\.json|404", loc)] == []
 
     def test_robots_allows_everything_and_names_the_absolute_sitemap(self, site: Path) -> None:
         lines = (site / "robots.txt").read_text(encoding="utf-8").splitlines()
@@ -670,7 +670,7 @@ class TestLanding:
         assert [tag for tag in pictures if not re.search(r'alt="[^"]+"', tag)] == []
 
     def test_no_placeholder_figure_ships(self, site: Path) -> None:
-        # The hero, three-player and HDR figures once stood in as marked placeholders until the lab
+        # The hero, three-player and HDR figures once stood in as marked placeholders until the test servers
         # captures were approved. None may come back, and each figure shows its
         # capture; test_landing_pictures_reserve_half_their_pixel_size opens every one.
         home = (site / "index.html").read_text(encoding="utf-8")

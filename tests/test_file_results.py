@@ -301,7 +301,7 @@ class TestFileResultCallback:
         assert len(captured) == 2
         assert captured[0]["outcome"] == "generated"
         assert captured[1]["outcome"] == "failed"
-        # D9 — per-server attribution flows through the callback so the JSONL
+        # Per-server attribution flows through the callback so the JSONL
         # gets a `servers` field per file row.
         assert captured[1]["servers"] == [{"server_id": "plex-default", "server_name": "Plex", "status": "failed"}]
 
@@ -350,9 +350,9 @@ class TestFileResultCallback:
 class TestFileResultCallbackConcurrency:
     """Callback registration must be per-job, not a single process-wide global.
 
-    Production incident: job ``deea99db`` scanned 128007 items; its file-
+    Production incident: one job scanned 128007 items; its file-
     results JSONL only grew for the first 6 seconds (1192 rows), then froze
-    — because a concurrent 5-second job ``bb68e6cc`` started, installed its
+    — because a concurrent 5-second job started, installed its
     own callback, and then cleared the shared global on its way out. The
     long-running job's remaining ~127k items silently no-op'd on the
     callback for the next 11 minutes. The Files panel was empty for the
@@ -397,7 +397,7 @@ class TestFileResultCallbackConcurrency:
         assert b_received == ["/b1.mkv"]
 
     def test_job_b_completion_does_not_silence_job_a_callback(self):
-        """Regression for the deea99db incident: if job B enters its scope,
+        """If job B enters its scope,
         installs its callback, then clears it on exit, job A's callback
         must still fire for the remainder of job A's run.
         """
@@ -425,7 +425,7 @@ class TestFileResultCallbackConcurrency:
 
         assert a_received == ["/a_before.mkv", "/a_after.mkv"], (
             "Job A's callback was silenced after job B cleared the shared global — this is the "
-            "production deea99db clobber bug. Per-job callback routing must be independent."
+            "clobber bug seen in production. Per-job callback routing must be independent."
         )
         assert b_received == ["/b_only.mkv"]
 
@@ -732,7 +732,7 @@ class TestFileResultServerAttribution:
 
 
 class TestFileResultBifPath:
-    """D34 — surface the absolute BIF path on the file row so the
+    """Surface the absolute BIF path on the file row so the
     Files-panel inspector button can deep-link straight to the BIF
     instead of running Plex's title-search heuristic (which mis-resolves
     episodes whose release-group suffix collides with the SxxExx tag).
@@ -986,7 +986,7 @@ class TestFileResultsCap:
         assert latest["/media/late.mkv"] == "skipped_not_indexed"
 
     def test_an_uncapped_row_is_written_past_the_cap(self, config_dir, monkeypatch):
-        """Scan 55b098af: 115,608 previews already existed, so the ``skipped_bif_exists`` rows were capped at 5,000.
+        """One scan: 115,608 previews already existed, so the ``skipped_bif_exists`` rows were capped at 5,000.
         One file wasn't indexed; retries 2 and 3 found its preview done, but their ``skipped_bif_exists`` row was
         dropped by the cap, the stale "not indexed" row stayed the file's latest, and the scan ended Failed. A
         retry's row (``uncapped=True``) must be written whatever the cap, and must not add a second marker.
@@ -1136,7 +1136,7 @@ class TestFileResultsAPI:
         assert data["count"] == 2
         assert data["total"] == 2
         assert len(data["files"]) == 2
-        # D35 — endpoint stopped shipping the capped `summary` dict; the
+        # Endpoint stopped shipping the capped `summary` dict; the
         # top-of-modal Servers block is the source of truth for per-outcome
         # counts (uncapped, from job.publishers). The API now surfaces the
         # real processed total + a truncation flag so pagination can render

@@ -60,7 +60,7 @@ class NodeLogBuffer:
             text += "\n" + "".join(traceback.format_exception(exc.type, exc.value, exc.traceback)).rstrip()
         when = record["time"]
         # ``time`` is the node's own wall clock (its offset included); ``ts`` (epoch seconds) is the same instant with
-        # no zone to read, so the app shows it in its own time (protocol §3: added beside ``time``, not replacing it).
+        # no zone to read, so the app shows it in its own time (added beside ``time``, not replacing it).
         line = {
             "time": when.isoformat(timespec="seconds"),
             "ts": round(when.timestamp(), 3),

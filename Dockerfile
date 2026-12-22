@@ -26,7 +26,7 @@ ARG FFMPEG_LOUDNESS_JOBS=4
 RUN chmod +x /tmp/ffmpeg-loudness/build.sh && \
     FFMPEG_LOUDNESS_JOBS="$FFMPEG_LOUDNESS_JOBS" /tmp/ffmpeg-loudness/build.sh
 
-# Credit text models (Intro & Credits, spec §5.4): PP-OCRv4 detection from the pinned rapidocr_onnxruntime 1.4.4 wheel
+# Credit text models (Intro & Credits): PP-OCRv4 detection from the pinned rapidocr_onnxruntime 1.4.4 wheel
 # and PP-OCRv5 Latin, Chinese/Japanese and Korean recognition from RapidOCR's model repository at a pinned tag, all
 # verified by sha256 (scripts/fetch_textdet_model.py). A stage of its own, so an edit to the fetch script never
 # invalidates the dependency wheel cache (Layer A), and BuildKit fetches it while the wheels build.

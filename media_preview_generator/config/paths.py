@@ -321,7 +321,7 @@ def expand_path_mapping_candidates(path: str, path_mappings: list[dict[str, Any]
     This helper expands a single input path into every plausible equivalent path
     using each mapping row. It is used for webhook matching so paths like
     ``/data/...`` can be tested against all mapped Plex roots (for example
-    ``/data_16tb...``, ``/data_16tb2...``), not just the first matching row.
+    ``/disk...``, ``/disk2...``), not just the first matching row.
 
     Args:
         path: Absolute path reported by webhook/Plex/app.
@@ -386,12 +386,12 @@ def local_path_to_webhook_aliases(path: str, path_mappings: list[dict[str, Any]]
     """Return webhook-style paths that could refer to the same file as the given local path.
 
     Used when matching webhook payloads (e.g. /data/...) to Plex items whose
-    location is a specific disk (e.g. /data_16tb1/...). For each mapping where
+    location is a specific disk (e.g. /disk1/...). For each mapping where
     path starts with local_prefix and webhook_prefixes is set, returns path with
     local_prefix replaced by that webhook prefix.
 
     Args:
-        path: Local path (e.g. /data_16tb1/Movies/foo.mkv).
+        path: Local path (e.g. /disk1/Movies/foo.mkv).
         path_mappings: List from normalize_path_mappings().
 
     Returns:

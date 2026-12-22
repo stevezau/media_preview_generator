@@ -1,6 +1,6 @@
-"""The node's Flask app: auth, the node routes of protocol 1 (spec §3), and the roles it was started with.
+"""The node's Flask app: auth, the node routes of protocol 1, and the roles it was started with.
 
-Import discipline (spec §10.1): this module loads only Flask, loguru, ``nodes.protocol`` and the small server
+Import discipline: this module loads only Flask, loguru, ``nodes.protocol`` and the small server
 modules at import. GPU detection and the ops (FFmpeg, numpy, ONNX) are imported only when the worker role is on, and
 the Plex database role only when that role is on, so the slim Plex database builds can run ``create_node_app``.
 """

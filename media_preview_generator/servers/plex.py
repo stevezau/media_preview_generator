@@ -1109,7 +1109,7 @@ class PlexServer(MediaServer):
         # --- Intro & Credits -----------------------
         # Built from the facts the Intro & Credits tab already asked for, never a second probe — except Plex's
         # per-library "Intro markers" / "Credits markers" settings, read fresh (see markers_readiness.marker_facts);
-        # a server with the feature off gets the one row that says so and nothing else (plan P-R6).
+        # a server with the feature off gets the one row that says so and nothing else.
         from ..markers import readiness as markers_readiness
 
         marker_facts = markers_readiness.marker_facts(self, self._server_config)
@@ -2043,7 +2043,7 @@ class PlexServer(MediaServer):
             "movie": 1,
             "episode": 4,
         }
-        # Audit L3: respect the user's enabled-library selection. The
+        # Respect the user's enabled-library selection. The
         # legacy ``_search_by_file_path`` in plex_client.py honours
         # this; the new resolver must too. Without it, a same-basename
         # collision in a user-disabled library (e.g. a 4K mirror of a
@@ -2319,7 +2319,7 @@ class PlexServer(MediaServer):
         querying ``/library/metadata//library/metadata/557676/tree`` (404,
         previously misreported as ``not_indexed``). The path-form input
         used to be the silent root cause of every Sonarr/Radarr → Plex
-        webhook returning ``skipped_not_indexed`` — see D31.
+        webhook returning ``skipped_not_indexed``.
 
         With ``quiet=True`` (the per-file fast path in bulk scans) the call is not
         retried and a failure logs at DEBUG: the caller falls back to hashing the
@@ -2334,7 +2334,7 @@ class PlexServer(MediaServer):
         """
         from ..plex_client import retry_plex_call
 
-        # D31 — accept either bare ratingKey or full /library/metadata/<id>
+        # Accept either bare ratingKey or full /library/metadata/<id>
         # form. Strip any prefix segments so the f-string below can't double.
         item_id_str = str(item_id or "").strip()
         bare_id = item_id_str.rsplit("/", 1)[-1] if item_id_str else ""
