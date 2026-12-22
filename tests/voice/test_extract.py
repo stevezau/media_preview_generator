@@ -42,6 +42,14 @@ def test_command_exact(index):
     ]
 
 
+def test_part_of_a_file_is_sought_before_it_is_opened():
+    command = extract.command("ffmpeg", "/m/a.mkv", 1, start_s=1262.5, length_s=30)
+    whole = extract.command("ffmpeg", "/m/a.mkv", 1)
+    at = command.index("-i")
+    assert command[at - 4 : at] == ["-ss", "1262.500", "-t", "30.000"]
+    assert command[: at - 4] + command[at:] == whole
+
+
 @pytest.mark.parametrize("index", [-1, True, False, 1.0, "1", None])
 def test_rejects_negative_or_bool_index(index):
     with pytest.raises(ValueError):

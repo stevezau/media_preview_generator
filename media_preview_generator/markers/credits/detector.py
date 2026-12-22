@@ -25,6 +25,8 @@ from loguru import logger
 
 from ...media_length import is_cut_short
 from ...shutdown import is_shutting_down
+from ...voice import analyze as voice_analyze
+from ...voice.analyze import VoiceCancelled, VoiceError, VoiceNoDecoder
 from ..decide import (
     CREDITS_START_TOLERANCE_MS,
     chapter_hint,
@@ -38,9 +40,10 @@ from ..decide import (
 from ..freeze import Freeze
 from ..job_log import clock
 from ..models import ONLINE_SOURCES, SERVER_SOURCES, Candidate, FileIdentity, MarkerType, Source
+from ..probe import ProbeError, ProbeStalledError, audio_streams, ffprobe_path_for
 from ..progress import WorkerProgress
 from ..speed import online_time_scale
-from . import cards, credit_words, frames, rule_j
+from . import cards, credit_words, final_scene, frames, rule_j
 from .textdet_helper import TextDetCancelledError, TextDetShuttingDownError, TextDetUnavailableError, get_textdet_pool
 
 if TYPE_CHECKING:
@@ -83,7 +86,9 @@ if TYPE_CHECKING:
 # Version 14 counts names listed between commas, in lower case, and parts beside actors in capitals, matches a role
 # read without its spaces or with a small kana read full size, and walks every section's start back over the cards
 # that open it; every file is read once more.
-CREDITS_TEXT_VERSION = 14
+# Version 15 starts an episode's last credits after the scene its first names are shown over, while people still talk
+# (:func:`_after_final_scene`).
+CREDITS_TEXT_VERSION = 15
 # A stored answer's version is CREDITS_TEXT_VERSION for Automatic and CREDITS_TEXT_VERSION + window seconds * this
 # for a window the user chose; a version bump reads every file again. The smallest window
 # (300 s) gives 300,000 plus the version, so a chosen window's version never equals Automatic's, and another window's
@@ -178,11 +183,15 @@ JOIN_GAP_S = 1.0
 # Plex reads the last tenth of a file for credits; Automatic never reads less than that on a long file.
 TAIL_FRACTION = 0.10
 SERVER_SECTIONS_TIMEOUT_S = 60.0
+# How far past the credits start the end of a scene under the names is looked for, and the time limit of that step.
+FINAL_SCENE_MAX_S = 300.0
+FINAL_SCENE_TIMEOUT_S = 120.0
 READING_SERVER_SECTIONS_PHASE = "Checking the server's credits sections…"
 READING_PHASE = "Reading the credits…"
 READING_SECTIONS_PHASE = "Finding the credits sections…"
 REFINING_PHASE = "Refining the credits start…"
 REFINING_END_PHASE = "Finding where the credits end…"
+CHECKING_SCENE_PHASE = "Checking whether a scene is still playing…"
 READING_CARD_PHASE = "Reading the card the credits start on…"
 # The first card read has to start within this of the start's own text: two 1 fps decodes sample up to a second apart,
 # and a card fading in can box a second later.
@@ -236,6 +245,8 @@ class CreditsTextResult:
             the section holding the roll.
         server_sections_unread: The servers' credits sections handed in weren't all checked (the check ran out of
             time or its reading failed): a "nothing found" doesn't count them as read (:func:`detect_credits_text`).
+        scene_start_s: Where the last section's names began when they were shown over a scene and its start moved to
+            the scene's end (:func:`_after_final_scene`); None when it didn't move.
     """
 
     start_s: float | None
@@ -249,6 +260,7 @@ class CreditsTextResult:
     prose_start_s: float | None = None
     sections: tuple[Section, ...] = ()
     server_sections_unread: bool = False
+    scene_start_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -456,8 +468,13 @@ def find_credits(
     # Right before its credits, a show's logo card is the ending's as much as a film's title card is.
 
     def finish(found: CreditsTextResult) -> CreditsTextResult:
-        return _read_on(path, check(found), decode=decode, read_text=read_text, show=show, picture_end=picture_end,
-                        titles=own_titles)  # fmt: skip
+        read_on = _read_on(path, check(found), decode=decode, read_text=read_text, show=show, picture_end=picture_end,
+                           titles=own_titles)  # fmt: skip
+        return (
+            _after_final_scene(path, read_on, decode=decode, show=show, picture_end=picture_end)
+            if is_episode
+            else read_on
+        )
 
     if found.start_s is None:
         return finish(found)
@@ -540,6 +557,104 @@ def _read_on(
     opens_at_start = new.start_s < old.start_s and abs(old.start_s - found_s) <= JOIN_GAP_S
     start_s = min(found_s, new.start_s) if opens_at_start else found_s
     return dataclasses.replace(found, start_s=start_s, end_s=new.end_s, sections=tuple(sections))
+
+
+def _after_final_scene(
+    path: str,
+    found: CreditsTextResult,
+    *,
+    decode: dict[str, Any],
+    show: Callable[[str], None],
+    picture_end: float,
+) -> CreditsTextResult:
+    """``found`` with its last section starting where the scene under its first names ends.
+
+    An episode often shows its first names over the closing scene, with logos or cards after it. The picture is read
+    at 1 fps from the section's start, and the start moves to where footage gives way to cards
+    (``final_scene.cards_after_scene``) when people talk in that stretch (``final_scene.is_spoken``). Everything else
+    keeps its start: credits that open on cards, names over a montage with music, and a scene that runs to the end of the
+    file, which leaves no credits to skip. Only a section running to the end of the file is looked at. A read that
+    fails the way the sections' reading may keeps ``found`` as it was, and so does speech that can't be told.
+    """
+    sections = list(found.sections)
+    if not sections and found.start_s is not None:
+        sections = [Section(found.start_s, found.end_s)]
+    if not sections or sections[-1].end_s is not None:
+        return found
+    last = sections[-1]
+    length_s = min(FINAL_SCENE_MAX_S, picture_end - last.start_s)
+    if length_s < final_scene.MIN_SCENE_S + final_scene.MIN_CREDITS_LEFT_S:
+        return found
+    name = os.path.basename(path)
+    freeze = Freeze.of(decode["pause_check"])
+    deadline = freeze.clock() + FINAL_SCENE_TIMEOUT_S
+    show(CHECKING_SCENE_PHASE)
+
+    def plain(length_s: float) -> list[bool]:
+        seen: list[bool] = []
+
+        def look(planes: np.ndarray) -> list[tuple[rule_j.Box, ...]]:
+            seen.extend(final_scene.is_plain(plane) for plane in planes)
+            return [() for _ in planes]
+
+        frames.decode_rows(path, **{**decode, "detect_boxes": look}, start_s=last.start_s, length_s=length_s,
+                           keyframes_only=False, skip_non_ref=True, fps=1,
+                           timeout_s=max(1.0, deadline - freeze.clock()))  # fmt: skip
+        return seen
+
+    try:
+        # Most credits open on cards: a few seconds tell, and the rest isn't decoded.
+        if final_scene.opens_on_cards(plain(final_scene.OPENING_S)):
+            return found
+        scene_s = final_scene.cards_after_scene(plain(length_s))
+        if scene_s is None or not final_scene.is_spoken(
+            _speech(path, last.start_s, scene_s, decode, timeout_s=max(1.0, deadline - freeze.clock()))
+        ):
+            return found
+    except (frames.GpuDecodeError, frames.ReadStalledError):
+        raise
+    except (frames.FrameDecodeError, VoiceError, ProbeError) as exc:
+        logger.warning("Kept the credits start of {} at {:.1f} s: checking for a scene under it failed: {}",
+                       name, last.start_s, exc)  # fmt: skip
+        return found
+    start_s = last.start_s + scene_s
+    logger.info("{}: people still talk behind the first names at {}; the credits start after that scene, at {}",
+                name, clock(int(last.start_s * 1000)), clock(int(start_s * 1000)))  # fmt: skip
+    sections[-1] = dataclasses.replace(last, start_s=start_s)
+    moves_the_roll = found.start_s is not None and found.start_s >= last.start_s
+    return dataclasses.replace(
+        found,
+        start_s=max(cast(float, found.start_s), start_s) if moves_the_roll else found.start_s,
+        sections=tuple(sections),
+        scene_start_s=last.start_s,
+    )
+
+
+def _speech(path: str, start_s: float, seconds: int, decode: dict[str, Any], *, timeout_s: float) -> list[bool]:
+    """Whether someone speaks, one flag a second from ``start_s``, on the audio stream ffmpeg would play; the next one
+    in its order when it has no decoder for that. Empty without a readable stream.
+
+    Raises:
+        frames.DecodeCancelledError: The job was cancelled.
+        frames.ReadStalledError: Earlier ffprobes are stuck on their files, so none was started.
+        VoiceError: The audio couldn't be analysed.
+        ProbeError: The audio streams couldn't be listed.
+    """
+    ffmpeg = decode["ffmpeg"]
+    probe_s = min(frames.PROBE_TIMEOUT_S, timeout_s)
+    try:
+        streams = audio_streams(path, ffprobe=ffprobe_path_for(ffmpeg), timeout_s=probe_s)
+    except ProbeStalledError as exc:
+        raise frames.ReadStalledError(f"couldn't list the audio of {os.path.basename(path)}: {exc}") from exc
+    for stream in streams:
+        try:
+            return voice_analyze.run(ffmpeg, path, stream.index, seconds, start_s=start_s, timeout_s=timeout_s,
+                                     cancel_check=decode["cancel_check"], pause_check=decode["pause_check"])  # fmt: skip
+        except VoiceNoDecoder:
+            continue
+        except VoiceCancelled as exc:
+            raise frames.DecodeCancelledError(str(exc)) from exc
+    return []
 
 
 def _from_cards_before(
@@ -2189,15 +2304,19 @@ def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:
     start_s = result.start_s
     if start_s is None:
         raise ValueError("a credits chapter is only read against a found start")
-    prose_s = result.prose_start_s
-    if prose_s is not None and prose_s - rule_j.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < start_s:
-        # The chapter sits on the prose cards the start moved past, or agrees with where they begin (A Beautiful
-        # Imperfection: chapter and rule J both on the epilogue): their words show it off the roll, so it moves too.
-        return chapter_hint(chapter_ms, moves=True)
+    for passed_s in (result.prose_start_s, result.scene_start_s):
+        # The chapter sits on what the start moved past, or agrees with where it begins: prose cards (A Beautiful
+        # Imperfection: chapter and rule J both on the epilogue) whose words show it off the roll, or a scene still
+        # playing under the first names. So it moves too.
+        if passed_s is not None and passed_s - rule_j.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < start_s:
+            return chapter_hint(chapter_ms, moves=True)
     rows = rule_j.without_overlays(result.key_rows, result.overlays)
     moved_s = rule_j.chapter_moves_to(rows, start_s, chapter_ms / 1000.0)
     if moved_s is None:
         return chapter_hint(chapter_ms, moves=False)
+    if result.scene_start_s is not None and result.scene_start_s - rule_j.CHAPTER_AGREES_S <= moved_s < start_s:
+        # The first text after a chapter before the scene is the names over it.
+        moved_s = start_s
     to_ms = int(round(moved_s * 1000))
     return chapter_hint(chapter_ms, moves=True, to_ms=None if to_ms == int(round(start_s * 1000)) else to_ms)
 

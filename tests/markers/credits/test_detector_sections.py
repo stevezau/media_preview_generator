@@ -615,8 +615,8 @@ def test_a_chosen_window_ignores_the_files_length() -> None:
     assert detector.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
 
 
-def test_version_is_fourteen() -> None:
-    assert detector.CREDITS_TEXT_VERSION == 14
+def test_version_is_fifteen() -> None:
+    assert detector.CREDITS_TEXT_VERSION == 15
 
 
 class TestServerSections:

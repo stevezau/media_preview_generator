@@ -48,8 +48,8 @@ def timeout_for(duration_ms: int | None) -> float:
     return min(MAX_TIMEOUT_S, max(MIN_TIMEOUT_S, 3 * (duration_ms or 0) / 1000))
 
 
-def _helper_command(ffmpeg: str, path: str, stream_index: int, n_seconds: int) -> list[str]:
-    return [
+def _helper_command(ffmpeg: str, path: str, stream_index: int, n_seconds: int, start_s: float) -> list[str]:
+    command = [
         sys.executable,
         "-m",
         "media_preview_generator.voice.helper",
@@ -62,6 +62,7 @@ def _helper_command(ffmpeg: str, path: str, stream_index: int, n_seconds: int) -
         "--seconds",
         str(n_seconds),
     ]
+    return [*command, "--start", f"{start_s:.3f}"] if start_s > 0 else command
 
 
 def _read_progress(stream, on_progress: Callable[[float], None] | None, tail: list[str]) -> None:
@@ -86,6 +87,7 @@ def run(
     stream_index: int,
     n_seconds: int,
     *,
+    start_s: float = 0.0,
     cancel_check: Callable[[], bool] | None = None,
     pause_check: Callable[[], bool] | Freeze | None = None,
     on_progress: Callable[[float], None] | None = None,
@@ -99,6 +101,7 @@ def run(
         path: The media file.
         stream_index: The track's absolute stream index in the file.
         n_seconds: How many seconds the result has (the file's duration in whole seconds).
+        start_s: Where in the file the first of them is; only those seconds are read.
         cancel_check: Returns True when the job was cancelled.
         pause_check: Holds the helper where it is while paused; the paused time doesn't count toward ``timeout_s``.
         on_progress: Called with the seconds of audio read so far.
@@ -116,7 +119,7 @@ def run(
     name = os.path.basename(path)
     if cancel_check and cancel_check():
         raise VoiceCancelled(f"Voice activity analysis of {name} cancelled")
-    command = _helper_command(ffmpeg, path, stream_index, n_seconds)
+    command = _helper_command(ffmpeg, path, stream_index, n_seconds, start_s)
     return _run_helper(command, name, cancel_check, pause_check, on_progress, nice_level, timeout_s)
 
 
