@@ -223,6 +223,19 @@ class TestStoryTextTakenForTheRoll:
         result, _ = self._run(monkeypatch, said)
         assert (result.start_s is not None) is kept
 
+    @pytest.mark.parametrize("said, kept", [([], False), (["TAP", "()"], True), (["ЖИCCEP", "PEXHCCEP"], True)])
+    def test_text_nobody_can_read_goes_when_proven_credits_follow(self, monkeypatch, said, kept: bool) -> None:
+        # Sleepy Hollow: candle light taken for text, a minute before the credits.
+        result, _ = self._run(monkeypatch, spoken((700, 800, said), (980, 1000, DARK_ROLE)))
+        assert [section.start_s for section in result.sections] == ([700.0, 980.0] if kept else [980.0])
+        assert result.start_s == (700.0 if kept else 980.0)
+
+    def test_proven_credits_before_unread_ones_leave_them(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 640, (3, 10.0)), (700, 800, (3, 10.0)))
+        result, _ = run(monkeypatch, video, spoken((600, 640, DARK_ROLE)), roll_s=700.0, roll_end_s=800.0,
+                        is_episode=True)  # fmt: skip
+        assert result.start_s == 700.0 and len(result.sections) == 2
+
     def test_signs_are_read_apart_from_the_names_over_the_last_scene(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Brooklyn Nine-Nine: a printed shirt all through the last act, then names over its last scene, in one stretch.
         said = spoken((700, 800, self.SIGNS), (802, 1000, ["Dr. Goor", "ARTS"]))

@@ -1555,10 +1555,11 @@ def _bills_people(readings: Sequence[list[str]]) -> bool:
     return len(billed) >= SECTION_NAME_CARDS
 
 
-def _prove_roll(times: Sequence[float], read: Callable[[float], list[str]]) -> tuple[_Proof, bool]:
-    """The stretch holding an episode's roll read at ``SECTION_ROLL_READS`` frames: what proves it, and whether it is
-    text of the story instead (signs, captions, a scoreboard): nothing proves it, and everyday words are read on at least
-    ``SIGNS_SHARE`` of the frames."""
+def _prove_roll(times: Sequence[float], read: Callable[[float], list[str]]) -> tuple[_Proof, bool, bool]:
+    """The stretch holding an episode's roll read at ``SECTION_ROLL_READS`` frames: what proves it, whether it is text
+    of the story instead (signs, captions, a scoreboard): nothing proves it, and everyday words are read on at least
+    ``SIGNS_SHARE`` of the frames; and whether it is in doubt: that many read everyday words or nothing at all. Lights
+    and patterns taken for text read nothing, and so do credits in a script the reader can't read."""
     seen: dict[float, list[str]] = {}
 
     def read_once(at_s: float) -> list[str]:
@@ -1568,9 +1569,11 @@ def _prove_roll(times: Sequence[float], read: Callable[[float], list[str]]) -> t
 
     proof = _prove(times, read_once, SECTION_ROLL_READS)
     if proof.proven or _bills_people(list(seen.values())):
-        return proof, False
+        return proof, False, False
     everyday = sum(credit_words.has_everyday_word(lines) for lines in seen.values())
-    return proof, everyday > 0 and everyday >= SIGNS_SHARE * len(seen)
+    unread = sum(not lines for lines in seen.values())
+    enough = SIGNS_SHARE * len(seen)
+    return proof, everyday > 0 and everyday >= enough, everyday + unread >= enough
 
 
 def _sections(
@@ -1593,7 +1596,8 @@ def _sections(
     text, split by scenes of ``SCENE_MIN_S`` (``rule_j.stretches``), are each read for words (:func:`_prove`), at most
     ``SECTION_MAX_STRETCHES`` of them, the ones nearest the roll's. A stretch is a section when the words prove it
     (:func:`_prove`). The stretch holding the roll is a section whatever it reads, so nothing the roll found is lost,
-    except text of an episode's story (:func:`_prove_roll`): the last section the words prove then stands in for it.
+    except text of an episode's story (:func:`_prove_roll`), or a stretch in doubt with proven credits after it: the
+    last section the words prove then stands in for it.
     Its start moves earlier only to an earlier credit card of the same stretch, and never over prose the start was moved
     past.
 
@@ -1663,6 +1667,7 @@ def _sections(
     sections: list[Section] = []
     holds_roll = False
     story_text = False
+    doubtful: Section | None = None
     # A roll from only a short run at the file's end (``rule_j.short_end_run_only``) is kept only where its words prove
     # it (:func:`_prove`): a short card at the end (a "next time" card, a sign) leaves the same run.
     short = rule_j.short_end_run_only(found.key_rows)
@@ -1675,10 +1680,11 @@ def _sections(
         roll_end_s = rows[last][0] if found.end_s is None else min(rows[last][0], found.end_s)
         times = [row[0] for row in rows[first : last + 1] if row[1] > 0]
         proof = _prove(times, read)
+        in_doubt = False
         if has_roll and short and not proof.proven:
             has_roll = False
         elif has_roll and is_episode and not proof.proven and rule_j.keeps_a_scene_after(roll_end_s, duration_s):
-            proof, story_text = _prove_roll([at_s for at_s in times if at_s <= roll_end_s] or times, read)
+            proof, story_text, in_doubt = _prove_roll([at_s for at_s in times if at_s <= roll_end_s] or times, read)
             has_roll = not story_text
         if not (proof.proven or has_roll):
             continue
@@ -1697,6 +1703,11 @@ def _sections(
         holds_roll = holds_roll or has_roll
         end_s = _section_end(rows, first, last, next_first_s, found, duration_s, one_fps)
         sections.append(Section(start_s, end_s, proof.words))
+        doubtful = sections[-1] if in_doubt else doubtful
+    if doubtful is not None and any(s.words and s.start_s > doubtful.start_s for s in sections):
+        # Credits the reader can read follow after a scene, so a stretch it can't read is no credits in another script.
+        sections.remove(doubtful)
+        holds_roll, story_text = False, True
     no_roll = not holds_roll and (short or story_text)
     if no_roll:
         logger.debug("{}: the text at {:.1f} s reads as no credits", name, roll_start)
