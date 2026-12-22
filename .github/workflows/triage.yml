@@ -113,9 +113,9 @@ jobs:
         # binary from the next step, which runs it with the secret.
         run: |
           set -euo pipefail
-          npm ci --prefix .github/issue-bot --ignore-scripts --no-audit --no-fund
-          node .github/issue-bot/node_modules/@anthropic-ai/claude-code/install.cjs
-          .github/issue-bot/node_modules/.bin/claude --version
+          npm ci --prefix tools/issue-bot --ignore-scripts --no-audit --no-fund
+          node tools/issue-bot/node_modules/@anthropic-ai/claude-code/install.cjs
+          tools/issue-bot/node_modules/.bin/claude --version
       - name: Classify the issue (no tools)
         if: steps.gather.outputs.model == 'true'
         env:
@@ -125,7 +125,7 @@ jobs:
           set -euo pipefail
           # An empty working directory, so no project settings, hooks or CLAUDE.md load.
           cd "$(mktemp -d)"
-          "$GITHUB_WORKSPACE/.github/issue-bot/node_modules/.bin/claude" -p --model sonnet --max-turns 3 --tools= --strict-mcp-config --setting-sources "" \
+          "$GITHUB_WORKSPACE/tools/issue-bot/node_modules/.bin/claude" -p --model sonnet --max-turns 3 --tools= --strict-mcp-config --setting-sources "" \
             --no-session-persistence --output-format json --json-schema "$(cat "$RUNNER_TEMP/bot/answer.schema")" \
             < "$RUNNER_TEMP/bot/prompt.txt" > "$RUNNER_TEMP/bot/raw.json" || {
             # The CLI reports its failure (auth, limits) in the JSON, which would otherwise go unseen.

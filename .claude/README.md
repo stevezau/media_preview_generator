@@ -50,7 +50,7 @@ Each agent uses the cheapest model that does its job well.
 - `python .claude/hooks/review_paths.py` prints the reviewers the current branch needs. Its path rules are the ones
   `ai-review` uses in CI.
 - A pull request that changes a gate file fails `ai-review` until the owner reads it and overrides. Gate files are
-  anything that runs commands or steers agents: `.github/workflows/`, `.github/actions/`, `.github/issue-bot/`,
+  anything that runs commands or steers agents: `.github/workflows/`, `.github/actions/`, `tools/issue-bot/`,
   `.github/instructions/`, `.claude/`, `.agents/`, `.codex/`, `.gemini/`, `.cursor/`, `scripts/ai_review.py`,
   `ARCHITECTURE.md`, `.github/copilot-instructions.md`, `.mcp.json`, `.pre-commit-config.yaml` and every agent
   instruction file (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`). Paths match without regard to case. Dependabot bumps are reviewed normally; a bump of a gate file needs the override.

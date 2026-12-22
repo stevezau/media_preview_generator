@@ -156,7 +156,7 @@ class TestSelect:
             **{
                 ".github__workflows__ai-review.yml": "on: x\n",
                 ".github__workflows__second.yml": "on: x\n",
-                ".github__issue-bot__package-lock.json": "{}\n",
+                "tools__issue-bot__package-lock.json": "{}\n",
                 ".claude__agents__code-review.md": "x\n",
                 ".claude__rules__library-safety.md": "x\n",
                 ".claude__hooks___hooklib.py": "X = 1\n",
@@ -176,10 +176,10 @@ class TestSelect:
             ".claude/hooks/stop_gate.py",
             ".claude/rules/library-safety.md",
             ".claude/settings.json",
-            ".github/issue-bot/package-lock.json",
             ".github/workflows/ai-review.yml",
             ".github/workflows/second.yml",
             "scripts/ai_review.py",
+            "tools/issue-bot/package-lock.json",
         ]
 
     @pytest.mark.parametrize(
@@ -1201,7 +1201,7 @@ class TestVerifyStep:
         assert "[0-9]" in step["run"]
         assert step["if"] == "steps.secret.outputs.present == 'true'"
         assert step["env"]["ATTEMPT"] == "${{ github.run_attempt }}"
-        assert '--cli "$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude"' in step["run"]
+        assert '--cli "$GITHUB_WORKSPACE/gate/tools/issue-bot/node_modules/.bin/claude"' in step["run"]
         assert "Bash" not in step["run"]
 
     def test_the_review_step_is_capped_so_verify_always_has_time(self):
@@ -1244,9 +1244,9 @@ class TestWorkflow:
         runs = " ".join(step.get("run", "") for step in steps_of("review"))
 
         assert "npm ci --prefix gate/" in runs
-        assert '"$GITHUB_WORKSPACE/gate/.github/issue-bot/node_modules/.bin/claude" -p' in runs
+        assert '"$GITHUB_WORKSPACE/gate/tools/issue-bot/node_modules/.bin/claude" -p' in runs
         assert 'chmod -R a-w "$GITHUB_WORKSPACE/gate"' in runs
-        assert "pr/.github/issue-bot" not in runs
+        assert "pr/tools/issue-bot" not in runs
 
     def test_the_check_name_includes_the_base_branch_so_a_retarget_needs_a_new_review(self):
         assert workflow()["jobs"]["ai-review"]["name"] == "ai-review (${{ github.event.pull_request.base.ref }})"
@@ -1474,9 +1474,9 @@ class TestDependabot:
 
     def test_dependabot_bump_of_a_workflow_or_issue_bot_lockfile_is_a_gate_file(self, repo, tmp_path, capsys):
         base, head = commit_files(
-            repo, **{".github__workflows__ci.yml": "a: 1\n", ".github__issue-bot__package-lock.json": "{}\n"}
+            repo, **{".github__workflows__ci.yml": "a: 1\n", "tools__issue-bot__package-lock.json": "{}\n"}
         )
 
         result = select(capsys, base, head, event_file(tmp_path, sender="dependabot[bot]"))
 
-        assert result["gate_files"] == [".github/issue-bot/package-lock.json", ".github/workflows/ci.yml"]
+        assert result["gate_files"] == [".github/workflows/ci.yml", "tools/issue-bot/package-lock.json"]

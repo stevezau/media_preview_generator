@@ -754,7 +754,18 @@ def test_the_cli_installs_from_the_lockfile_without_install_scripts_and_without_
 
     assert "--ignore-scripts" in install["run"]
     assert "env" not in install
-    assert (ROOT / ".github" / "issue-bot" / "package-lock.json").is_file()
+    assert (ROOT / "tools" / "issue-bot" / "package-lock.json").is_file()
+
+
+def test_dependabot_only_looks_under_dotgithub_for_actions():
+    # GitHub refuses Dependabot pull requests that change files under .github/ for npm, so an entry there fails weekly.
+    updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text())["updates"]
+    folders = {u["package-ecosystem"]: u.get("directories") or [u["directory"]] for u in updates}
+
+    assert (ROOT / folders["npm"][0].strip("/") / "package-lock.json").is_file()
+    for ecosystem, paths in folders.items():
+        if ecosystem != "github-actions":
+            assert not [path for path in paths if path.startswith("/.github")], ecosystem
 
 
 @pytest.mark.parametrize(("workflow", "name", "job"), _claude_jobs(), ids=lambda v: v if isinstance(v, str) else "")
