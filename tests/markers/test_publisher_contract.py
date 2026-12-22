@@ -2182,7 +2182,7 @@ class TestEmbyVersions:
 
 # --- Settings v17: season audio's guards change its answers; the decide-again job takes a lost intro off Plex ---
 
-LOGO_INTRO = Candidate(T.INTRO, 0, 9_400, Source.SEASON_AUDIO, confidence=1.0, origin="4/4")  # the A&E ident
+LOGO_INTRO = Candidate(T.INTRO, 2_500, 11_900, Source.SEASON_AUDIO, confidence=1.0, origin="4/4")  # the A&E ident
 TITLE_HINT = Candidate(T.INTRO, 70_000, 82_000, Source.SEASON_AUDIO_PREVIOUS, confidence=1.0, origin="4/4")
 PLEX_OWN_CREDITS = ("credits", 1_282_000, 1_300_000)  # served from Plex's own row at 1_280_000-1_302_000
 
@@ -2221,8 +2221,8 @@ class TestSeasonAudioAnswerLost:
         path, name = item.paths["1080p"], os.path.basename(item.paths["1080p"])
         _plex_native_credits(item, 1_280_000, 1_302_000)
         assert _outcomes(item.run("1080p", detectors=(_season_audio(4, LOGO_INTRO),))) == ["published"]
-        assert item.served() == [("intro", 0, 9_400), PLEX_OWN_CREDITS]
-        assert item.part_types() == {name: ["pv:intros"]} and item.recorded() == [("intro", 0, 9_400)]
+        assert item.served() == [("intro", 2_500, 11_900), PLEX_OWN_CREDITS]
+        assert item.part_types() == {name: ["pv:intros"]} and item.recorded() == [("intro", 2_500, 11_900)]
         assert item.store.files_with_season_audio_intro() == [path]
 
         out = item.run("1080p", detectors=(_season_audio(5, *now),), redo_older=True)
@@ -2247,10 +2247,10 @@ class TestSeasonAudioAnswerLost:
         path, name = item.paths["1080p"], os.path.basename(item.paths["1080p"])
         item.run("1080p", detectors=(_season_audio(4, LOGO_INTRO),))
         rec = item.store.get_file(path)
-        item.store.lock_marker(rec.id, (Marker(T.INTRO, 0, 9_400, (Source.USER.value,), locked=True),))
+        item.store.lock_marker(rec.id, (Marker(T.INTRO, 2_500, 11_900, (Source.USER.value,), locked=True),))
         assert item.store.files_with_season_audio_intro() == []  # the decide-again job doesn't list it
 
         item.run("1080p", detectors=(_season_audio(5),))
 
-        assert item.served() == [("intro", 0, 9_400)] and item.part_types() == {name: ["pv:intros"]}
+        assert item.served() == [("intro", 2_500, 11_900)] and item.part_types() == {name: ["pv:intros"]}
         assert item.store.get_markers(rec.id)[T.INTRO][0].locked is True

@@ -87,7 +87,7 @@ FEATURES: dict[str, Feature] = {
         Feature(
             "intro_credits",
             "Intro & Credits",
-            "finds the whole intro when part of it differs between episodes, and ignores the logos and rating cards that open an episode",
+            "finds short title sequences that open an episode, once IntroDB or TheIntroDB confirms them",
             None,
         ),
         Feature("loudness", "Loudness analysis", "", (1,)),

@@ -102,7 +102,7 @@ class TestTwoOpenings:
         )  # fmt: skip
         runs_between = runs(points)
         candidates = season.intro_candidates(file_hits(files[0], files, runs_between))
-        assert meets_opening_quorum(files[0], candidates[0], files, runs_between, season._season_and_episode) is False
+        assert meets_opening_quorum(files[0], candidates[0], files, runs_between, season.season_and_episode) is False
 
 
 class TestFloats:

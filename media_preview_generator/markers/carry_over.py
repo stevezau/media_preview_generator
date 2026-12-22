@@ -48,6 +48,7 @@ from .decide import (
     MIN_SEGMENT_MS,
     NO_EVIDENCE_REASON,
     PREVIEW_CREDITS_MAX_OVERLAP_MS,
+    UNCONFIRMED_OPENING_REASON,
     DecisionStatus,
     TypeDecision,
 )
@@ -181,7 +182,7 @@ def carry_over(
     wanted = frozenset(
         mtype
         for mtype, d in decisions.items()
-        if d.status is DecisionStatus.NO_EVIDENCE and d.reason == NO_EVIDENCE_REASON
+        if d.status is DecisionStatus.NO_EVIDENCE and d.reason in (NO_EVIDENCE_REASON, UNCONFIRMED_OPENING_REASON)
     )
     if not wanted:
         return out

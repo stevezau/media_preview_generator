@@ -11,7 +11,12 @@ import pytest
 
 from media_preview_generator.markers import carry_over as co
 from media_preview_generator.markers import job_log, missing, pipeline
-from media_preview_generator.markers.decide import NO_EVIDENCE_REASON, DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide import (
+    NO_EVIDENCE_REASON,
+    UNCONFIRMED_OPENING_REASON,
+    DecisionStatus,
+    TypeDecision,
+)
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
 from media_preview_generator.markers.probe import Chapter, MediaProbe
@@ -65,6 +70,14 @@ class TestCarryOver:
         assert {t: d for t, d in out.items() if t is not mtype} == {
             t: d for t, d in decisions.items() if t is not mtype
         }
+
+    def test_a_logo_only_season_audio_found_is_no_evidence(self):
+        out = co.carry_over(
+            _decisions(intro=_none(T.INTRO, UNCONFIRMED_OPENING_REASON)),
+            DUR,
+            lambda wanted: {T.INTRO: _previous(T.INTRO, INTRO)},
+        )
+        assert out[T.INTRO] == _carried(T.INTRO, *INTRO)
 
     def test_three_credits_spans_carry_over_fitted(self):
         # The new file is 1 s shorter (the most a carry-over allows): the span that no longer fits is dropped and a
@@ -539,10 +552,10 @@ class TestContentDetectorsReadingTheNewFile:
     it read the new file and found nothing ; the same version
     finding nothing, a read that fails and a cancel leave it carried."""
 
-    LOGO = Candidate(T.INTRO, 0, 12_012, Source.SEASON_AUDIO, 1.0, "1/1")
+    LOGO = Candidate(T.INTRO, 2_500, 12_012, Source.SEASON_AUDIO, 1.0, "1/1")
     ROLL = Candidate(T.CREDITS, 1_330_000, None, Source.CREDITS_TEXT)
     CASES = {
-        "season-audio": (Source.SEASON_AUDIO, T.INTRO, LOGO, Marker(T.INTRO, 0, 12_012, (co.CARRIED_OVER,))),
+        "season-audio": (Source.SEASON_AUDIO, T.INTRO, LOGO, Marker(T.INTRO, 2_500, 12_012, (co.CARRIED_OVER,))),
         "credit-text": (Source.CREDITS_TEXT, T.CREDITS, ROLL, Marker(T.CREDITS, 1_330_000, DUR, (co.CARRIED_OVER,))),
     }
 
