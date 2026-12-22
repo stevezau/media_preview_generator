@@ -110,7 +110,7 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Set up Ruby (tests/test_docs_site.py builds the Jekyll site)
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.348.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0 # zizmor: ignore[cache-poisoning] test job; no publish job restores a cache (the image build uses a registry cache only owner jobs write)
         with:
           working-directory: docs
           bundler-cache: true
