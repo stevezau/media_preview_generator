@@ -1066,8 +1066,8 @@ How a file is decided:
 - An online database's answer is published once an independent source agrees with it: credit text, season audio, another
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
-  lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening under 20 seconds at the
-  very start of the file, IntroDB or TheIntroDB has to confirm it.
+  lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening of 10 to 20 seconds
+  at the very start of the file, IntroDB or TheIntroDB has to confirm it.
 - Answers fail the sanity checks if an intro starts after 35% of the file or runs to its end, or credits start before the
   last 25%. On an episode under 30 minutes, credit text and an online database that agree on a credits start may place
   it anywhere in the part searched for credit text.

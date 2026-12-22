@@ -183,7 +183,7 @@ LATER_SECTIONS_REASON = "plus {n} later {sections} from server markers"
 NO_EVIDENCE_REASON = "no evidence"
 # The same, for a file whose only answer is season audio's short opening (:func:`without_audio_openings`).
 UNCONFIRMED_OPENING_REASON = (
-    "only season audio found an intro, under 20 s at the very start of the file;"
+    "only season audio found an intro, 10 to 20 s at the very start of the file;"
     " IntroDB or TheIntroDB needs to confirm it, on this episode or on two others of the season"
 )
 # A short opening decided by the season's other episodes (:func:`_season_confirms`); the reason starts with this, so it
@@ -2010,7 +2010,8 @@ def decide(
         with_opening = _decide_types(candidates, ctx, locked, opening)
         if with_opening[MarkerType.INTRO].status is DecisionStatus.DECIDED:  # no recap overlaps it
             return with_opening
-    if len(usual) < len(candidates) and out[MarkerType.INTRO].reason == NO_EVIDENCE_REASON:
+    heard = any(c.source in _SEASON_AUDIO_GROUP for c in openings(candidates, ctx.duration_ms))
+    if heard and out[MarkerType.INTRO].reason == NO_EVIDENCE_REASON:
         out[MarkerType.INTRO] = replace(out[MarkerType.INTRO], reason=UNCONFIRMED_OPENING_REASON)
     return out
 

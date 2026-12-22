@@ -1956,6 +1956,7 @@ class TestShortOpeningAtTheFileStart:
     @pytest.mark.parametrize("audio", [S.SEASON_AUDIO, S.SEASON_AUDIO_PREVIOUS])
     def test_an_unconfirmed_one_says_what_it_needs(self, audio):
         assert self._decide(intro(audio, 0, 16_000)).reason == UNCONFIRMED_OPENING_REASON
+        assert self._decide(intro(audio, 0, 9_000)).reason == "no evidence"  # nothing can confirm one that short
 
 
 class TestRecapAndPreview:
@@ -2760,7 +2761,8 @@ def _ref_decide(cands, x, locked):
         late = _ref_decide_with(cands, x, locked, opening)
         if late[T.INTRO].status is DecisionStatus.DECIDED:
             return late
-    if usual[T.INTRO].reason == "no evidence" and any(_ref_audio_opening(c, x) for c in cands):
+    long_enough = [c for c in cands if _ref_end(c, x.duration_ms) - c.start_ms >= 10_000]
+    if usual[T.INTRO].reason == "no evidence" and any(_ref_audio_opening(c, x) for c in long_enough):
         usual[T.INTRO] = replace(usual[T.INTRO], reason=UNCONFIRMED_OPENING_REASON)
     return usual
 

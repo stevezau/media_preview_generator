@@ -2450,8 +2450,8 @@ How a file is decided:
 - An online database's answer is published once an independent source agrees with it: credit text, season audio, another
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
-  lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening under 20 seconds at the
-  very start of the file, IntroDB or TheIntroDB has to confirm it.
+  lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening of 10 to 20 seconds
+  at the very start of the file, IntroDB or TheIntroDB has to confirm it.
 - Answers fail the sanity checks if an intro starts after 35% of the file or runs to its end, or credits start before the
   last 25%. On an episode under 30 minutes, credit text and an online database that agree on a credits start may place
   it anywhere in the part searched for credit text.
@@ -4023,7 +4023,7 @@ Shared detection settings. Set them in **Settings → Intro & Credits**.
 | `detect.recap` | bool | `false` | Only Jellyfin's player has a Skip Recap button. |
 | `credits_window` | object | `{"tv_s": null, "movie_s": null}` | **Settings → Intro & Credits → Advanced → Where to look for credits.** How far from the end of a file on-screen credit text is searched for. `tv_s` applies to TV episodes, `movie_s` to movies and files of unknown kind. Each is `null` (Automatic: the last 450 s of an episode, 900 s of a movie) or one of `300`, `600`, `900`, `1200`, `1800` seconds. Anything else is refused with a `400` naming the key. |
 | `sources` | array | see above | Evidence sources in checking and precedence order. Reordering in the UI reorders this array. |
-| `sources[].id` | string | | `chapters`, `theintrodb`, `introdb`, `skipdb`, `season_audio`, `credits_text` or `server_markers`. `credits_text` runs where text detection is available and decides credits alone. `season_audio` runs where ffmpeg has chromaprint and decides an intro alone when nothing else answers. IntroDB or TheIntroDB has to confirm an opening under 20 seconds at the very start of the file first, on that episode or on two others of the season. `GET /api/markers/sources/local` reports both. |
+| `sources[].id` | string | | `chapters`, `theintrodb`, `introdb`, `skipdb`, `season_audio`, `credits_text` or `server_markers`. `credits_text` runs where text detection is available and decides credits alone. `season_audio` runs where ffmpeg has chromaprint and decides an intro alone when nothing else answers. IntroDB or TheIntroDB has to confirm an opening of 10 to 20 seconds at the very start of the file first, on that episode or on two others of the season. `GET /api/markers/sources/local` reports both. |
 | `sources[].enabled` | bool | `true` | `theintrodb` is `false` by default. |
 | `sources[].api_key` | string | `""` | `theintrodb` only, optional. `GET` and `POST /api/settings` mask a set key as `****`. Posting `****` keeps the stored key. The key is never logged. |
 | `sources[].share` | bool | `false` | `theintrodb` only. Sends this app's own markers to TheIntroDB under your key. Needs a key and the source turned on. Must be `true` or `false`. |
