@@ -41,7 +41,6 @@ from loguru import logger
 from ..logging_config import PER_FILE_LOG
 from .carry_over import CARRIED_OVER
 from .decide import (
-    AUDIO_OVER_CHAPTER_REASON,
     KEPT_BEFORE_RULE_CHANGE,
     TEXT_MOVES_CHAPTER_REASON,
     TEXT_OVER_CHAPTER_REASON,
@@ -50,6 +49,7 @@ from .decide import (
     TypeDecision,
     kept_before_rule_change,
     read_chapter_hint,
+    season_audio_overruled_chapter,
     shortened_by,
     took_start_from_text,
 )
@@ -603,8 +603,8 @@ def type_phrase(decision: TypeDecision, chapters: Mapping[MarkerType, Mapping[in
         notes = []
         if not marker.locked and took_start_from_text(decision.reason):
             notes.append(TEXT_START_NOTE)
-        if not marker.locked and decision.reason.startswith(AUDIO_OVER_CHAPTER_REASON):
-            notes.append(f"{overruled} runs on into the episode")
+        if not marker.locked and season_audio_overruled_chapter(decision.reason):
+            notes.append(f"used instead of {overruled}")
         if not marker.locked and decision.reason.startswith(TEXT_OVER_CHAPTER_REASON):
             notes.append(f"{overruled} is off the credit roll")
         if not marker.locked and shortened_by(decision.reason) is not None:

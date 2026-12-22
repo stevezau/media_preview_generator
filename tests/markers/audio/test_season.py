@@ -22,7 +22,7 @@ import pytest
 from media_preview_generator import shutdown
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import POINT_S, end_picture, fingerprint, matcher, season
-from media_preview_generator.markers.decide import LONG_INTRO_CHAPTER_REASON, DecisionStatus
+from media_preview_generator.markers.decide import AUDIO_OVER_CHAPTER_REASON, LONG_INTRO_CHAPTER_REASON, DecisionStatus
 from media_preview_generator.markers.external_ids import ids_from_path
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FileOutcome
@@ -1969,7 +1969,9 @@ class TestFailures:
         [("registered", "available"), ("none", "absent"), ("none", "unknown")],
         ids=["registered", "absent", "unknown"],
     )
-    def test_a_stale_season_audio_answer_can_still_hold_a_chapter_undecided(self, store, show, detectors, chromaprint):
+    def test_a_chapter_a_stored_season_audio_answer_overrules_is_never_published(
+        self, store, show, detectors, chromaprint
+    ):
         (path,) = show(1, 1)
         rec = store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR, season_key=None, is_movie=False)
         store.set_frame_rate(rec.id, None, identity=(rec.size, rec.mtime_ns))  # probed as this build probes a file
@@ -1988,14 +1990,35 @@ class TestFailures:
 
         decision = pipeline._decide(ctx, rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO]
 
-        # IntroDB and season audio agree against the chapter (and end after it, so they don't outvote it); without the
-        # detector the chapter alone would decide.
-        assert (decision.status, decision.reason, next(iter(decision.markers), None)) == (
-            DecisionStatus.NO_EVIDENCE,
-            "chapters contradicted by agreeing sources: introdb, season_audio",
-            None,
-        )
-        assert decision.proposed == Marker(MarkerType.INTRO, 0, 60_000, ("chapters",))
+        # IntroDB and season audio agree against the chapter. Where season audio can't run any more its stored answer
+        # doesn't decide, and the chapter alone, which would without it, stays unpublished.
+        assert decision.reason == AUDIO_OVER_CHAPTER_REASON + "introdb, season_audio"
+        if chromaprint == "absent":
+            assert (decision.status, decision.markers) == (DecisionStatus.NO_EVIDENCE, ())
+            assert decision.proposed == Marker(MarkerType.INTRO, 0, 60_000, ("chapters",))
+        else:
+            assert decision.status is DecisionStatus.DECIDED
+            assert decision.markers == (Marker(MarkerType.INTRO, 300_000, 390_000, ("introdb", "season_audio")),)
+
+    def test_a_stored_credit_text_answer_this_job_cant_repeat_leaves_the_overruling_intro(self, store, show):
+        # Season audio runs here and credit text doesn't: only what credit text decided is decided again without it.
+        (path,) = show(1, 1)
+        rec = store.upsert_file(FileIdentity(path, *_identity(path)), duration_ms=DUR, season_key=None, is_movie=False)
+        store.set_frame_rate(rec.id, None, identity=(rec.size, rec.mtime_ns))
+        intro_chapter = chapter_candidates(_chapter_probe(60_000, at_ms=0))
+        store.replace_evidence(rec.id, Source.CHAPTERS, intro_chapter, version=CHAPTER_RULES_VERSION)
+        store.replace_evidence(rec.id, Source.INTRODB, [Candidate(MarkerType.INTRO, 300_000, 390_000, Source.INTRODB)])
+        audio = Candidate(MarkerType.INTRO, 300_000, 390_000, Source.SEASON_AUDIO, 1.0, "2/2")
+        store.replace_evidence(rec.id, Source.SEASON_AUDIO, [audio])
+        roll = Candidate(MarkerType.CREDITS, DUR - 60_000, None, Source.CREDITS_TEXT)
+        store.replace_evidence(rec.id, Source.CREDITS_TEXT, [roll])
+        ctx = _ctx(store, _registry(path, ServerType.PLEX), settings_raw=SEASON_RAW, detectors=(season_spec(),))
+        ctx.credits_text = pipeline.TextDetState.ABSENT
+
+        decision = pipeline._decide(ctx, rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO]
+
+        assert decision.reason == AUDIO_OVER_CHAPTER_REASON + "introdb, season_audio"
+        assert decision.markers == (Marker(MarkerType.INTRO, 300_000, 390_000, ("introdb", "season_audio")),)
 
     def test_no_chromaprint_registers_no_detector(self, loguru_caplog):
         from media_preview_generator.markers.settings import load_global, validate_global

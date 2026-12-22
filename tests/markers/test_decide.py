@@ -308,28 +308,13 @@ class TestChapters:
         cands = [
             intro(S.CHAPTERS, 11_000, 37_000),
             intro(S.THEINTRODB, 127_000, 157_000),
-            intro(S.SEASON_AUDIO, 128_000, 158_000),
+            intro(S.SKIPDB, 128_000, 158_000),
         ]
         d = decide(cands, ctx(), {})[T.INTRO]
         assert d.status is DecisionStatus.NO_EVIDENCE
         assert next(iter(d.markers), None) is None
         assert d.proposed == Marker(T.INTRO, 11_000, 37_000, ("chapters",))
-        assert d.reason == "chapters contradicted by agreeing sources: theintrodb, season_audio"
-
-    def test_season_audio_agreeing_with_the_chapter_doesnt_keep_it_against_a_contradicting_cluster(self):
-        # Season audio ends where the chapter does; TheIntroDB and SkipDB agree on an intro 90 s later. An intro
-        # disagreement writes nothing: the chapter is proposed, not published.
-        cands = [
-            intro(S.CHAPTERS, 11_000, 37_000),
-            intro(S.SEASON_AUDIO, 12_000, 38_000),
-            intro(S.THEINTRODB, 127_000, 157_000),
-            intro(S.SKIPDB, 128_000, 158_000),
-        ]
-        for order in (cands, cands[::-1]):
-            d = decide(order, ctx(), {})[T.INTRO]
-            assert (d.status, next(iter(d.markers), None)) == (DecisionStatus.NO_EVIDENCE, None)
-            assert d.proposed == Marker(T.INTRO, 11_000, 37_000, ("chapters",))
-            assert d.reason == "chapters contradicted by agreeing sources: theintrodb, skipdb"
+        assert d.reason == "chapters contradicted by agreeing sources: theintrodb, skipdb"
 
     def test_credit_text_agreeing_with_the_chapter_keeps_it_against_a_contradicting_cluster(self):
         # Credit text starts where the chapter does; TheIntroDB and SkipDB agree on credits 60 s later. The chapter
@@ -2126,6 +2111,33 @@ class TestCrossTypeOverlap:
             assert (out[T.INTRO].proposed, out[T.RECAP].proposed) == (intro_marker, recap_marker)
             assert out[T.INTRO].reason == out[T.RECAP].reason == "intro and recap overlap"
 
+    @pytest.mark.parametrize(
+        ("recap_sources", "lock", "intro_status", "recap_status"),
+        [
+            ((S.CHAPTERS,), False, DecisionStatus.DECIDED, DecisionStatus.NO_EVIDENCE),
+            ((S.CHAPTERS, S.SKIPDB, S.THEINTRODB), False, DecisionStatus.DECIDED, DecisionStatus.NO_EVIDENCE),
+            ((S.SKIPDB, S.THEINTRODB), False, DecisionStatus.NO_EVIDENCE, DecisionStatus.NO_EVIDENCE),
+            ((S.CHAPTERS,), True, DecisionStatus.NO_EVIDENCE, DecisionStatus.DECIDED),
+        ],
+        ids=["chapter", "chapter-and-online", "online-only", "locked"],
+    )
+    def test_an_intro_that_overrules_its_chapter_beats_the_same_chapters_recap(
+        self, recap_sources, lock, intro_status, recap_status
+    ):
+        # Severance S02E10: the chapters' "Recap" covers the titles and their "Intro" comes after them.
+        cands = [
+            intro(S.CHAPTERS, 122_363, 202_238),
+            intro(S.INTRODB, 10_500, 90_438),
+            intro(S.SEASON_AUDIO, 10_526, 89_165, "8/9"),
+        ]
+        cands += [Candidate(T.RECAP, 12_889, 111_363, source) for source in recap_sources]
+        locks = {T.RECAP: (Marker(T.RECAP, 12_889, 111_363, ("chapters",)),)} if lock else {}
+        out = decide(cands, ctx(types=(T.INTRO, T.RECAP)), locks)
+        assert (out[T.INTRO].status, out[T.RECAP].status) == (intro_status, recap_status)
+        if intro_status is DecisionStatus.DECIDED:
+            assert out[T.INTRO].markers == (Marker(T.INTRO, 10_526, 89_165, ("introdb", "season_audio")),)
+            assert out[T.RECAP].reason == "intro and recap overlap"
+
     def test_preview_overlapping_credits_demotes_preview_only(self):
         cands = [credits(S.CHAPTERS, 1_200_000, None), Candidate(T.PREVIEW, 1_190_000, 1_215_000, S.CHAPTERS)]
         out = decide(cands, ctx(types=(T.PREVIEW, T.CREDITS)), {})
@@ -2502,15 +2514,14 @@ def _ref_sets_decide(sets, mtype, x, text_start=False):
     return _ref_own_marker(min(reads, key=lambda c: _ref_rank(c, x)), x) if reads else None
 
 
-def _ref_rests_on_credit_text(marker, sane, x):
-    """Credited credit text gave the marker's checked edge (within the tolerance)."""
+def _ref_rests_on_a_file_read(marker, sane, x):
+    """Credited credit text gave the marker's checked edge (within the tolerance), or season audio agrees with the end
+    of an intro a chapter gave."""
     checked = _ref_marker_value(marker)
-    return any(
-        c.source in _REF_WINS_A_DISAGREEMENT
-        and c.source.value in marker.decided_by
-        and abs(_ref_value(c, x.duration_ms) - checked) <= _ref_tolerance(marker.type)
-        for c in sane
-    )
+    near = [c for c in sane if abs(_ref_value(c, x.duration_ms) - checked) <= _ref_tolerance(marker.type)]
+    if marker.type is T.INTRO and "chapters" in marker.decided_by and any(c.source is S.SEASON_AUDIO for c in near):
+        return True
+    return any(c.source in _REF_WINS_A_DISAGREEMENT and c.source.value in marker.decided_by for c in near)
 
 
 def _ref_confirmed_short_openings(of_type, x):
@@ -2676,24 +2687,29 @@ def _ref_decide_sane(mtype, of_type, sane, x):
                 if won is not None and len(won.decided_by) > 1:
                     result, reason, overruled = won, f"{_REF_TEXT_WINS}: " + ", ".join(won.decided_by), True
             # Rule 3 for intros: sets that each hold this season's audio and a non-server source of another
-            # group decide, as rule 4 would decide them, when the intro they compose ends inside the chapter.
+            # group decide, as rule 4 would decide them, unless season audio agrees with an earlier chapter end too.
             audio_paired = mtype is T.INTRO and all(
                 any(c.source is S.SEASON_AUDIO for c in members)
                 and any(c.source not in _REF_SERVER and _ref_group(c) != "season_audio" for c in members)
                 for members, _ in against
             )
+            chapter_heard = mtype is T.INTRO and any(
+                c.source in (S.SEASON_AUDIO, *_REF_WINS_A_DISAGREEMENT) and abs(_ref_end(c, d) - result.end_ms) <= tol
+                for c in others
+            )
             if audio_paired:
                 won = _ref_sets_decide([members for members, _ in against], mtype, x)
-                if won is not None and len(won.decided_by) > 1 and result.start_ms < won.end_ms < result.end_ms:
+                shorter = won is not None and (won.end_ms <= result.end_ms or not chapter_heard)
+                if won is not None and len(won.decided_by) > 1 and shorter:
                     result, reason, overruled = won, f"{_REF_AUDIO_WINS}: " + ", ".join(won.decided_by), True
             if not overruled:
                 names = ", ".join(against[0][1].decided_by)
                 contradicted = "chapters contradicted by agreeing sources: " + names
-                # Credit text agreeing with the chapter's checked edge keeps the chapter, credited.
+                # Credit text (season audio for an intro) agreeing with the chapter's checked edge keeps the
+                # chapter, credited.
+                keeps = (*_REF_WINS_A_DISAGREEMENT, S.SEASON_AUDIO) if mtype is T.INTRO else _REF_WINS_A_DISAGREEMENT
                 reads = [
-                    c
-                    for c in others
-                    if c.source in _REF_WINS_A_DISAGREEMENT and abs(_ref_value(c, d) - _ref_marker_value(result)) <= tol
+                    c for c in others if c.source in keeps and abs(_ref_value(c, d) - _ref_marker_value(result)) <= tol
                 ]
                 if not reads:
                     return no_evidence(result, contradicted)
@@ -2847,7 +2863,7 @@ def _ref_decide_sane(mtype, of_type, sane, x):
         if _ref_group(a) != _ref_group(b) and _ref_agree(a, b, d)
         for c in (a, b)
     }
-    if contradicting and not _ref_rests_on_credit_text(result, sane, x):
+    if contradicting and not _ref_rests_on_a_file_read(result, sane, x):
         return no_evidence(result, "agreeing sources contradict the result: " + ", ".join(sorted(contradicting)))
 
     return decided(result, reason)
@@ -2923,7 +2939,10 @@ def _ref_decide_with(cands, x, locked, opening):
 
     decided = {t: next(iter(o.markers), None) for t, o in out.items() if o.status is DecisionStatus.DECIDED}
     if T.INTRO in decided and T.RECAP in decided and _ref_overlap(decided[T.INTRO], decided[T.RECAP]) > 5_000:
-        for t in (T.INTRO, T.RECAP):
+        overrules_its_chapter = "season audio and agreeing sources contradict" in out[T.INTRO].reason
+        recap = decided[T.RECAP]
+        recap_goes_alone = overrules_its_chapter and not recap.locked and "chapters" in recap.decided_by
+        for t in (T.RECAP,) if recap_goes_alone else (T.INTRO, T.RECAP):
             if not decided[t].locked:
                 out[t] = demote(out[t], "intro and recap overlap")
     if T.PREVIEW in decided and T.CREDITS in decided and _ref_overlap(decided[T.PREVIEW], decided[T.CREDITS]) > 10_000:
@@ -5190,7 +5209,7 @@ class TestSeasonAudioChecksAnIntroChapter:
         [
             (intro(S.INTRODB, 0, 129_000), False),  # agrees with the chapter's end (5 s)
             (intro(S.INTRODB, 0, 128_999), True),
-            (intro(S.INTRODB, 0, 150_000), False),  # ends after the chapter: it can only show more intro
+            (intro(S.INTRODB, 0, 150_000), False),  # ends after the chapter, the shorter skip
             (intro(S.SKIPDB, 0, 103_000), True),
             (intro(S.SERVER_MARKERS_IMPORTED, 0, 103_000, "jellyfin-1"), True),  # an importer's copy of one
             (intro(S.SERVER_MARKERS, 0, 103_000, "plex-1"), False),  # a server's own detection is no online answer
@@ -5218,18 +5237,145 @@ class TestSeasonAudioChecksAnIntroChapter:
         d = decide(cands, ctx("medium"), {})[T.INTRO]
         assert (d.status, d.markers[0].end_ms) == (DecisionStatus.DECIDED, 134_000)
 
-    def test_a_chapter_ending_before_season_audio_and_the_online_answer_is_left_undecided(self):
-        # Family Guy S14 on the library chapter set: a 15 s title card chapter, season audio and SkipDB running 15 s on
-        # into the episode. The chapter was right; the shorter skip is never overruled this way, and season audio
-        # agreeing with SkipDB, not with the chapter, doesn't decide either.
-        cands = [intro(S.CHAPTERS, 0, 15_200, "Intro"), intro(S.SKIPDB, 0, 31_000), intro(S.SEASON_AUDIO, 0, 29_226)]
+    def test_a_chapter_ending_partway_through_the_titles_gives_way_to_season_audio_and_the_online_answers(self):
+        # Issue #629, Silo S03E04: the chapter stops before the title card and five sources share its start.
+        cands = [
+            intro(S.CHAPTERS, 197_800, 295_500, "Intro"),
+            intro(S.INTRODB, 198_100, 306_800),
+            intro(S.SKIPDB, 197_800, 310_000),
+            intro(S.THEINTRODB, 200_000, 311_000),
+            intro(S.SEASON_AUDIO, 200_600, 309_600, "7/9"),
+        ]
+        for order in (cands, cands[::-1]):
+            d = decide(order, ctx("medium", duration=2_867_000), {})[T.INTRO]
+            assert d.status is DecisionStatus.DECIDED
+            assert d.markers == (
+                Marker(T.INTRO, 200_600, 310_000, ("theintrodb", "introdb", "skipdb", "season_audio")),
+            )
+            assert d.reason == decide_module.AUDIO_OVER_CHAPTER_REASON + "theintrodb, introdb, skipdb, season_audio"
+
+    @pytest.mark.parametrize(
+        "chapter",
+        [
+            intro(S.CHAPTERS, 120_000, 194_999),
+            intro(S.CHAPTERS, 10_000, 60_000),
+            intro(S.CHAPTERS, 260_000, 320_000),
+            intro(S.CHAPTERS, 60_000, 194_000),
+        ],
+        ids=["ends-partway", "wholly-before", "wholly-after", "starts-in-the-story"],
+    )
+    @pytest.mark.parametrize("online", [S.INTRODB, S.THEINTRODB, S.SKIPDB])
+    def test_season_audio_and_one_online_answer_beat_the_chapter_wherever_it_lies(self, chapter, online):
+        cands = [chapter, intro(online, 120_000, 201_000), intro(S.SEASON_AUDIO, 121_000, 200_000, "8/9")]
         d = decide(cands, ctx("medium"), {})[T.INTRO]
-        assert (d.status, next(iter(d.markers), None), d.reason) == (
-            DecisionStatus.NO_EVIDENCE,
-            None,
-            "chapters contradicted by agreeing sources: skipdb, season_audio",
-        )
-        assert d.proposed == Marker(T.INTRO, 0, 15_200, ("chapters",))
+        assert d.status is DecisionStatus.DECIDED
+        assert d.reason.startswith(decide_module.AUDIO_OVER_CHAPTER_REASON)
+        assert d.markers[0].start_ms == 121_000
+        assert d.markers[0].end_ms == (201_000 if online is S.SKIPDB else 200_000)
+        assert set(d.markers[0].decided_by) == {online.value, "season_audio"}
+
+    @pytest.mark.parametrize(
+        "agreeing",
+        [
+            (intro(S.THEINTRODB, 60_000, 82_000), intro(S.SKIPDB, 60_000, 78_900)),
+            (intro(S.SKIPDB, 60_000, 78_900), intro(S.SERVER_MARKERS, 60_000, 79_000, "plex-1")),
+            (intro(S.SKIPDB, 60_000, 78_900), intro(S.SEASON_AUDIO_PREVIOUS, 60_000, 79_000)),
+        ],
+        ids=["online", "with-a-server", "with-the-previous-season"],
+    )
+    def test_agreeing_answers_without_this_seasons_audio_never_beat_the_chapter(self, agreeing):
+        # As on Curb Your Enthusiasm S07E01: the titles end where the chapter does, TheIntroDB and SkipDB run on into
+        # the episode.
+        d = decide([intro(S.CHAPTERS, 65_000, 72_000), *agreeing], ctx("medium"), {})[T.INTRO]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+        assert d.proposed == Marker(T.INTRO, 65_000, 72_000, ("chapters",))
+        assert d.reason.startswith("chapters contradicted by agreeing sources: ")
+
+    @pytest.mark.parametrize("server", [S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
+    def test_season_audio_and_a_servers_marker_never_beat_the_chapter(self, server):
+        # Neither is an independent second opinion for season audio (rule 7), so nothing outvotes the chapter.
+        cands = [
+            intro(S.CHAPTERS, 120_000, 190_000),
+            intro(server, 120_000, 201_000, "plex-1"),
+            intro(S.SEASON_AUDIO, 121_000, 200_000, "8/9"),
+        ]
+        d = decide(cands, ctx("medium"), {})[T.INTRO]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+        assert d.proposed == Marker(T.INTRO, 120_000, 190_000, ("chapters",))
+
+    def test_season_audio_must_be_in_every_cluster_that_contradicts_the_chapter(self):
+        # Silo S02E09: season audio and IntroDB end 15 s after TheIntroDB and SkipDB do.
+        cands = [
+            intro(S.CHAPTERS, 415_500, 492_600),
+            intro(S.INTRODB, 314_000, 406_000),
+            intro(S.SEASON_AUDIO, 317_700, 405_400, "9/9"),
+            intro(S.THEINTRODB, 314_200, 391_200),
+            intro(S.SKIPDB, 314_200, 390_900),
+        ]
+        d = decide(cands, ctx("medium"), {})[T.INTRO]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    @pytest.mark.parametrize(
+        ("audio_end", "kept"), [(251_999, False), (252_000, True), (262_000, True), (262_001, False)]
+    )
+    def test_season_audio_agreeing_with_the_chapter_keeps_it_against_agreeing_online_answers(self, audio_end, kept):
+        # Star Trek: The Next Generation S07E18: the titles end where the chapter and season audio do; IntroDB and
+        # SkipDB run on into the episode.
+        cands = [
+            intro(S.CHAPTERS, 151_000, 257_000, "Intro"),
+            intro(S.SEASON_AUDIO, 152_000, audio_end, "24/24"),
+            intro(S.INTRODB, 152_000, 297_000),
+            intro(S.SKIPDB, 153_000, 293_000),
+        ]
+        for order in (cands, cands[::-1]):
+            d = decide(order, ctx("medium"), {})[T.INTRO]
+            if kept:
+                assert d.status is DecisionStatus.DECIDED
+                assert d.markers == (Marker(T.INTRO, 151_000, 257_000, ("chapters", "season_audio")),)
+                assert d.reason == (
+                    "chapters, season audio agrees; chapters contradicted by agreeing sources: introdb, skipdb"
+                )
+            else:
+                assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    def test_season_audio_keeps_the_chapter_when_the_contradicting_pair_hides_behind_a_bridge(self):
+        # TheIntroDB agrees with the chapter and with SkipDB, so its cluster doesn't contradict the chapter; SkipDB and
+        # the imported IntroDB answer still agree with each other beyond it.
+        cands = [
+            intro(S.CHAPTERS, 10_000, 100_000),
+            intro(S.SEASON_AUDIO, 10_000, 98_000, "8/9"),
+            intro(S.THEINTRODB, 10_000, 105_000),
+            intro(S.SKIPDB, 10_000, 106_000),
+            intro(S.INTRODB, 10_000, 107_000),
+        ]
+        d = decide(cands, ctx("medium"), {})[T.INTRO]
+        assert d.status is DecisionStatus.DECIDED
+        assert d.markers[0].end_ms == 100_000
+
+    def test_the_previous_seasons_audio_doesnt_keep_a_contradicted_chapter(self):
+        cands = [
+            intro(S.CHAPTERS, 11_000, 37_000),
+            intro(S.SEASON_AUDIO_PREVIOUS, 12_000, 38_000),
+            intro(S.THEINTRODB, 127_000, 157_000),
+            intro(S.SKIPDB, 128_000, 158_000),
+        ]
+        d = decide(cands, ctx("medium"), {})[T.INTRO]
+        assert (d.status, d.markers) == (DecisionStatus.NO_EVIDENCE, ())
+
+    @pytest.mark.parametrize(
+        ("audio_end", "skipdb_end", "expected"),
+        [(104_000, 108_000, 100_000), (96_000, 92_000, 92_000)],
+        ids=["the-agreed-end-is-later", "the-agreed-end-is-earlier"],
+    )
+    def test_season_audio_agreeing_with_both_sides_takes_the_one_that_ends_first(self, audio_end, skipdb_end, expected):
+        cands = [
+            intro(S.CHAPTERS, 10_000, 100_000),
+            intro(S.SEASON_AUDIO, 10_000, audio_end, "8/9"),
+            intro(S.SKIPDB, 10_000, skipdb_end),
+        ]
+        d = decide(cands, ctx("medium"), {})[T.INTRO]
+        assert d.status is DecisionStatus.DECIDED
+        assert d.markers[0].end_ms == expected
 
 
 class TestAPartialSeasonMatchDoesntSetTheStart:
