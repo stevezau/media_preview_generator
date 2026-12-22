@@ -17,7 +17,7 @@ import os
 import stat
 import threading
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -54,6 +54,7 @@ from .decide import (
     APP_PUBLISH_WHEN,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
+    INTRO_RECAP_OVERLAP_REASON,
     NO_EVIDENCE_REASON,
     DecisionContext,
     DecisionStatus,
@@ -67,6 +68,7 @@ from .decide import (
     fit_to_readable_end,
     keep_published,
     kept_before_rule_change,
+    season_audio_overruled_chapter,
     unusable_server_marker,
     without_audio_openings,
 )
@@ -1366,7 +1368,8 @@ def _decide(
 
     Stored answers of a local detector this job doesn't have can't be produced again by this job (season audio can't be
     re-matched as the season changes; credit text can't be re-read at all), so they may leave a type undecided but never
-    help decide it: a type the decision with them decides is decided again without them. When the chromaprint check
+    help decide it: a type the decision with them decides is decided again without them, and an intro chapter they
+    overrule isn't published instead (:func:`_decided_again_without_them`). When the chromaprint check
     didn't answer (``ctx.chromaprint`` UNKNOWN), stored season audio answers count as usual until it does, and the same
     for credit text while ``ctx.credits_text`` is UNKNOWN.
     ``intro_chapter_limit`` is the season's limit on an intro chapter deciding alone (``season_intro_chapter_limit``).
@@ -1443,9 +1446,22 @@ def _decide(
         return decisions
     without = decide_from(tuple(source_id for source_id in order if source_id not in unavailable))
     return {
-        mtype: without[mtype] if decision.status is DecisionStatus.DECIDED else decision
+        mtype: _decided_again_without_them(decision, without[mtype])
+        if decision.status is DecisionStatus.DECIDED
+        else decision
         for mtype, decision in decisions.items()
     }
+
+
+def _decided_again_without_them(decision: TypeDecision, without: TypeDecision) -> TypeDecision:
+    """The decision without the stored answers this job can't produce again. An intro chapter stored season audio
+    overrules is left undecided instead of published: those answers may leave a type undecided."""
+    overrules_the_chapter = season_audio_overruled_chapter(decision.reason)
+    if without.status is not DecisionStatus.DECIDED or not overrules_the_chapter:
+        return without
+    if season_audio_overruled_chapter(without.reason):  # season audio still runs here; another detector doesn't
+        return without
+    return TypeDecision(without.type, DecisionStatus.NO_EVIDENCE, (), without.markers[0], decision.reason)
 
 
 def _may_still_answer(ctx: PipelineContext, rec: FileRecord, source: Source) -> bool:
@@ -1591,8 +1607,13 @@ def _keep_published_before_rule_change(
     of the type whose stored answer is today's verdict on the file (``_read_now``: at their version now, with something
     to compare it with, not due) go with it (``read_by``): a lone online answer isn't kept once one of them read the file without an answer agreeing
     with it. Season audio with no other episode to match finds nothing whatever the file holds, so it doesn't count.
+    A recap today's intro took the place of isn't kept: it would lie over that intro.
     """
-    undecided = [t for t, d in decisions.items() if d.status is DecisionStatus.NO_EVIDENCE]
+    undecided = [
+        t
+        for t, d in decisions.items()
+        if d.status is DecisionStatus.NO_EVIDENCE and not _intro_took_its_place(t, decisions)
+    ]
     if not undecided:
         return decisions
     stored = ctx.store.get_decisions(rec.id)
@@ -1632,6 +1653,17 @@ def _keep_published_before_rule_change(
             read_by=[spec.source for spec in _read_now(ctx, rec, mtype)],
         )
     return out
+
+
+def _intro_took_its_place(mtype: MarkerType, decisions: Mapping[MarkerType, TypeDecision]) -> bool:
+    """Whether this is a recap left undecided because it overlaps an intro that is decided."""
+    intro = decisions.get(MarkerType.INTRO)
+    return (
+        mtype is MarkerType.RECAP
+        and decisions[mtype].reason == INTRO_RECAP_OVERLAP_REASON
+        and intro is not None
+        and intro.status is DecisionStatus.DECIDED
+    )
 
 
 def _season_audio_is_current(ctx: PipelineContext, rec: FileRecord) -> bool:

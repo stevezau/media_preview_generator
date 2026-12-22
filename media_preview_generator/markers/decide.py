@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 9
+DECIDE_RULES_VERSION = 10
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -38,6 +38,7 @@ MIN_SEGMENT_MS = 3_000
 MAX_INTRO_MS = 300_000
 MOVIE_CREDITS_MAX_FROM_END_MS = 900_000
 INTRO_RECAP_MAX_OVERLAP_MS = 5_000
+INTRO_RECAP_OVERLAP_REASON = "intro and recap overlap"
 PREVIEW_CREDITS_MAX_OVERLAP_MS = 10_000
 # Streaming releases can label story "Intro" (one episode: 126 s against
 # the season's 3-11 s). With at least this many other episodes of the season carrying an intro chapter, one lasting
@@ -50,9 +51,9 @@ LONG_INTRO_CHAPTER_REASON = "Intro chapter is much longer than the rest of the s
 TEXT_CHECKS_CHAPTER_REASON = "chapters contradicted by skipdb; waiting for credit text to check them"
 TEXT_OVER_CHAPTER_REASON = "credit text and agreeing sources contradict the chapters: "
 TEXT_MOVES_CHAPTER_REASON = "chapters, the start moved to the credit roll the frames show"
-# The same for an intro chapter (a streaming release's "Intro" chapter ran 28 s into the episode, where IntroDB ended
-# at the title card): an online answer ending before it has season audio read the file, and season audio
-# with an independent source outvotes the chapter.
+# The same for an intro chapter: an online answer ending inside it (one release's ran 28 s into the episode, where
+# IntroDB ended at the title card) has season audio read the file, and season audio with an independent source outvotes
+# the chapter wherever it lies.
 AUDIO_CHECKS_CHAPTER_REASON = "chapters contradicted by an online answer; waiting for season audio to check them"
 AUDIO_OVER_CHAPTER_REASON = "season audio and agreeing sources contradict the chapters: "
 # Credit text reads this file's own frames; an online credits start was timed on whichever release its users had. In a
@@ -119,7 +120,9 @@ _SOURCE_LABELS = {
 }
 _READS_THE_FILE = frozenset({Source.CHAPTERS, Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, Source.CREDITS_TEXT})
 # The file reads that win a disagreement with online or server answers: where those can't settle credits, credit text
-# decides, and an agreeing pair of them doesn't overrule it. Season audio doesn't: an intro disagreement writes nothing.
+# decides, and an agreeing pair of them doesn't overrule it. Season audio doesn't: an intro disagreement writes nothing,
+# unless it is about a chapter, which season audio settles by agreeing with either side (:func:`_reads_that_agree`,
+# :func:`_audio_over_chapter`).
 # Measured: where season audio and an online or server
 # intro disagreed, both sides were wrong 6/10; where credit text disagreed it was right or late 45/60 while the
 # disagreeing Plex/SkipDB answer was early twice as often. Chapters are a release's labels, not a read of the file.
@@ -821,16 +824,24 @@ def _no_evidence(mtype: MarkerType, proposed: Marker | None, reason: str) -> Typ
     return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), proposed, reason)
 
 
-def _rests_on_credit_text(marker: Marker, candidates: list[Candidate], ctx: DecisionContext) -> bool:
-    """Whether a decided marker's checked edge (an intro's or recap's end, credits' or a preview's start) is one a
-    source that wins a disagreement (``_WINS_A_DISAGREEMENT``, credit text) gave: that source is credited and its answer
-    agrees with the edge. Credit text credited for the other edge alone doesn't make the result its own."""
+def _reads_that_agree(marker: Marker, candidates: list[Candidate], ctx: DecisionContext) -> list[Candidate]:
+    """The file reads that settle a disagreement about a marker's checked edge (an intro's or recap's end, credits' or a
+    preview's start) and agree with it: credit text (``_WINS_A_DISAGREEMENT``), and for an intro a chapter gave, season
+    audio, which hears where the titles the season shares stop."""
+    settles = _WINS_A_DISAGREEMENT
+    if marker.type is MarkerType.INTRO and Source.CHAPTERS.value in marker.decided_by:
+        settles = settles | {Source.SEASON_AUDIO}
     checked = _checked_value(marker.type, marker)
+    tol = _tolerance_ms(marker.type)
+    return [c for c in candidates if c.source in settles and abs(_agree_value(c, ctx.duration_ms) - checked) <= tol]
+
+
+def _rests_on_a_file_read(marker: Marker, candidates: list[Candidate], ctx: DecisionContext) -> bool:
+    """Whether a read of this file backs a decided marker (:func:`_reads_that_agree`). Credit text must be credited with
+    it; season audio agreeing with an intro chapter backs it even where the chapter decided alone."""
     return any(
-        c.source in _WINS_A_DISAGREEMENT
-        and c.source.value in marker.decided_by
-        and abs(_agree_value(c, ctx.duration_ms) - checked) <= _tolerance_ms(marker.type)
-        for c in candidates
+        c.source is Source.SEASON_AUDIO or c.source.value in marker.decided_by
+        for c in _reads_that_agree(marker, candidates, ctx)
     )
 
 
@@ -1043,8 +1054,10 @@ def _decide_from_chapters(
     of none, and not markers already on a server (a chapter they alone confirm still counts as chapters alone, rule
     7); the agreeing candidates then shorten the skip the same way and are always credited.
 
-    Agreeing clusters that contradict the chapter leave the type undecided, unless credit text (``_WINS_A_DISAGREEMENT``)
-    agrees with the chapter: the chapter then stands, credited with it. Credits (rule 3):
+    Agreeing clusters that contradict the chapter leave the type undecided, unless the detector that reads this file
+    settles it (:func:`_reads_that_agree`: credit text, season audio for an intro). Agreeing with the chapter, it keeps
+    the chapter, credited with it. An intro's agreeing clusters decide when season audio is in each
+    (:func:`_audio_over_chapter`). Credits (rule 3):
     a cluster holding credit text is weighed at credit text's start. When every cluster that contradicts the chapter
     holds credit text and a source of another group, a server's own marker included, they decide instead
     (:func:`_text_over_chapter`). A SkipDB answer contradicting a chapter nothing else agrees with leaves it undecided
@@ -1067,17 +1080,12 @@ def _decide_from_chapters(
         if text_start:
             overruled = _text_over_chapter(clusters, mtype, ctx)
         elif mtype is MarkerType.INTRO:
-            overruled = _audio_over_chapter(clusters, chapter_marker, ctx)
+            overruled = _audio_over_chapter(clusters, chapter_marker, others, ctx)
         if overruled is not None:
             return overruled
         names = ", ".join(contradicting[0][1].decided_by)
         reason = f"chapters contradicted by agreeing sources: {names}"
-        reads = [
-            c
-            for c in others
-            if c.source in _WINS_A_DISAGREEMENT and abs(_agree_value(c, ctx.duration_ms) - chapter_value) <= tol
-        ]
-        if reads:
+        if reads := _reads_that_agree(chapter_marker, others, ctx):
             other_edge = chapter_marker.start_ms if mtype in _START_SEGMENTS else chapter_marker.end_ms
             sources = {Source.CHAPTERS, *(c.source for c in reads)}
             marker = _composed_marker(mtype, chapter_value, other_edge, sources, ctx)
@@ -1270,18 +1278,20 @@ def _text_moves_chapter(
     return TypeDecision(MarkerType.CREDITS, DecisionStatus.DECIDED, (marker,), None, TEXT_MOVES_CHAPTER_REASON)
 
 
-def _audio_over_chapter(clusters: list[list[Candidate]], chapter: Marker, ctx: DecisionContext) -> TypeDecision | None:
+def _audio_over_chapter(
+    clusters: list[list[Candidate]], chapter: Marker, others: list[Candidate], ctx: DecisionContext
+) -> TypeDecision | None:
     """An intro decided by the agreeing clusters that contradict an intro chapter, when each holds this season's audio
-    answer and a source of another group that isn't a server's marker, and they end the intro inside the chapter (rule
-    3): the chapter then runs past the intro the file's own audio and an independent answer both end, into the episode
-    (a streaming release's "Intro" chapter ran 28 s into the episode). Composed as rule 4 composes, so
-    season audio supplies the end (rule 13). A chapter that ends *before* them is left undecided, as before: on the
-    library chapter set the chapter was the right one every time (Family Guy S14, a 15 s title card where season audio
-    and SkipDB ran on 15 s into the episode).
+    answer and a source of another group that isn't a server's marker (rule 3). Season audio is the sound this file
+    shares with the season's other episodes, so with an independent answer it outvotes a release's label: the chapter may
+    run on into the episode, stop partway through the titles (before the title card, or at a chorus) or lie off them
+    altogether (a release's chapters 60-100 s late, over the story). Composed as rule 4 composes. Without season audio
+    the online answers don't decide: they can agree on an end that runs into the episode.
 
     Returns:
-        The decision, or None when a cluster lacks such a pair, the clusters disagree with each other, or the decided
-        marker doesn't end inside the chapter: the chapter is then judged as before (``_decide_from_chapters``).
+        The decision, or None when a cluster lacks such a pair, the clusters disagree with each other, or season audio
+        agrees with the chapter too and the chapter ends first: the chapter is then judged as before
+        (``_decide_from_chapters``).
     """
     for cluster in clusters:
         if not any(c.source is Source.SEASON_AUDIO for c in cluster):
@@ -1291,7 +1301,7 @@ def _audio_over_chapter(clusters: list[list[Candidate]], chapter: Marker, ctx: D
     decision = _decide_from_cliques(MarkerType.INTRO, clusters, ctx)
     if not _agreed(decision):
         return None
-    if not chapter.start_ms < _decided_marker(decision).end_ms < chapter.end_ms:
+    if _decided_marker(decision).end_ms > chapter.end_ms and _reads_that_agree(chapter, others, ctx):
         return None
     return replace(decision, reason=AUDIO_OVER_CHAPTER_REASON + ", ".join(_decided_marker(decision).decided_by))
 
@@ -1300,8 +1310,9 @@ def _audio_should_check_chapter(chapter: Marker, others: list[Candidate], ctx: D
     """Whether an intro chapter waits for season audio (rule 3): an online answer (IntroDB, TheIntroDB, SkipDB or an
     importer plugin's copy of one) ends inside the chapter, more than the tolerance before its end, nothing else agrees
     with the chapter's end, and season audio is among the sources and hasn't answered. Only an end inside the chapter
-    asks: the chapter may then run on into the episode, where a later end would only show more of the intro. One source
-    still never overrides a chapter; season audio agreeing with the online answer does (:func:`_audio_over_chapter`)."""
+    asks: the chapter may then skip into the episode. Any other lone answer leaves the chapter deciding without the
+    season being read for it: one source still never overrides a chapter. Season audio agreeing with the online answer
+    does, wherever they end (:func:`_audio_over_chapter`)."""
     if Source.SEASON_AUDIO.value not in ctx.source_order:
         return False
     if any(c.source in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS) for c in others):
@@ -1366,6 +1377,12 @@ def _decide_from_cliques(
         if others:
             reason += f"; {TEXT_START_NOTE}"
     return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, reason)
+
+
+def season_audio_overruled_chapter(reason: str) -> bool:
+    """Whether an intro decision's reason says season audio and an independent source decided it over the file's own
+    chapter (:func:`_audio_over_chapter`). A kept marker's reason only quotes what today's rules would do."""
+    return AUDIO_OVER_CHAPTER_REASON in (reason or "") and not kept_before_rule_change(reason)
 
 
 def took_start_from_text(reason: str) -> bool:
@@ -1652,8 +1669,8 @@ def _decide_type(
     else:
         decision = _decide_from_single_source(mtype, sane, ctx)
 
-    # An agreeing pair that contradicts the result undoes it, unless the result rests on credit text.
-    if decision.status is DecisionStatus.DECIDED and not _rests_on_credit_text(_decided_marker(decision), sane, ctx):
+    # An agreeing pair that contradicts the result undoes it, unless the result rests on a read of this file.
+    if decision.status is DecisionStatus.DECIDED and not _rests_on_a_file_read(_decided_marker(decision), sane, ctx):
         contradicting = _contradicting_groups(_decided_marker(decision), guard_pool, ctx)
         if contradicting:
             reason = f"agreeing sources contradict the result: {', '.join(contradicting)}"
@@ -2020,10 +2037,17 @@ def _apply_overlap_demotions(out: dict[MarkerType, TypeDecision]) -> None:
         and recap_d.status is DecisionStatus.DECIDED
         and _overlap_ms(intro_d, recap_d) > INTRO_RECAP_MAX_OVERLAP_MS
     ):
-        if not _is_locked(intro_d):
-            out[MarkerType.INTRO] = _demote(intro_d, "intro and recap overlap")
+        # Season audio found the file's "Intro" chapter off the titles, so its "Recap" chapter over them is off too:
+        # the intro stays (Smoke S01, Severance S02E10: the "Recap" chapter covers the title sequence).
+        chapters_are_off = (
+            season_audio_overruled_chapter(intro_d.reason)
+            and not _is_locked(recap_d)
+            and Source.CHAPTERS.value in _decided_marker(recap_d).decided_by
+        )
+        if not _is_locked(intro_d) and not chapters_are_off:
+            out[MarkerType.INTRO] = _demote(intro_d, INTRO_RECAP_OVERLAP_REASON)
         if not _is_locked(recap_d):
-            out[MarkerType.RECAP] = _demote(recap_d, "intro and recap overlap")
+            out[MarkerType.RECAP] = _demote(recap_d, INTRO_RECAP_OVERLAP_REASON)
 
     preview_d, credits_d = out[MarkerType.PREVIEW], out[MarkerType.CREDITS]
     if (

@@ -9,8 +9,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from media_preview_generator.markers import decide
 from media_preview_generator.markers.audio import season
-from media_preview_generator.markers.decide import AUDIO_OVER_CHAPTER_REASON, DecisionStatus
+from media_preview_generator.markers.decide import (
+    AUDIO_OVER_CHAPTER_REASON,
+    DECIDE_RULES,
+    DECIDE_RULES_VERSION,
+    DecisionStatus,
+)
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.outcomes import FILE_BUSY, FileOutcome, ServerStatus
 from media_preview_generator.markers.pipeline import DetectorUnavailableError, LocalDetectorSpec
@@ -641,7 +647,7 @@ class TestAnotherJobsRunOfTheFile:
 
 class TestSeasonAudioChecksAnIntroChapter:
     """An intro chapter an online answer ends inside waits for season audio in the same
-    run; season audio and the online answer ending the intro inside the chapter overrule it, and season audio that
+    run; season audio and an online answer that agree overrule it, wherever they end the intro, and season audio that
     failed on the file or found nothing leaves the chapter deciding, without being asked again for it."""
 
     CHAPTERS = (
@@ -652,11 +658,11 @@ class TestSeasonAudioChecksAnIntroChapter:
     INTRODB = Candidate(T.INTRO, 126_500, 145_000, Source.INTRODB)
     SETTINGS = {
         "sources": [{"id": "chapters", "enabled": True}, {"id": "introdb", "enabled": True},
-                    {"id": "season_audio", "enabled": True}],
+                    {"id": "skipdb", "enabled": True}, {"id": "season_audio", "enabled": True}],
         "detect": {"intro": True, "credits": False},
     }  # fmt: skip
 
-    def _run(self, store, media, detect):
+    def _run(self, store, media, detect, introdb=INTRODB, skipdb=None):
         spec = _spec(detect, needs_worker=lambda file, ctx: False, failed_here=season.season_audio_failed_here)
         reg = _registry(media, ServerType.PLEX)
         ctx = _ctx(
@@ -664,7 +670,9 @@ class TestSeasonAudioChecksAnIntroChapter:
             reg,
             detectors=(spec,),
             settings_raw=self.SETTINGS,
-            clients=_clients(introdb=LookupResult("ok", (self.INTRODB,))),
+            clients=_clients(
+                introdb=LookupResult("ok", (introdb,)), skipdb=LookupResult("ok", (skipdb,) if skipdb else ())
+            ),
         )
         out, _ = _run(ctx, media, _pubs(), probe=_probe(self.CHAPTERS))
         rec = store.get_file(media)
@@ -680,6 +688,71 @@ class TestSeasonAudioChecksAnIntroChapter:
         assert marker.end_ms == 145_600
         assert set(marker.decided_by) == {"introdb", "season_audio"}
         detect.assert_called_once()
+
+    @pytest.mark.parametrize(
+        ("audio", "expected"),
+        [
+            ((126_900, 169_600), Marker(T.INTRO, 126_900, 170_200, ("introdb", "skipdb", "season_audio"))),
+            ((126_900, 157_300), Marker(T.INTRO, 126_771, 157_068, ("chapters", "season_audio"))),
+            (None, None),
+        ],
+        ids=["agrees-with-them", "agrees-with-the-chapter", "nothing"],
+    )
+    def test_season_audio_settles_a_chapter_two_online_answers_end_after(self, store, media, audio, expected):
+        # Issue #629: IntroDB and SkipDB end the intro 13 s after the chapter does. Season audio is asked in the same
+        # run and settles it; without its answer nothing is published.
+        found = [Candidate(T.INTRO, *audio, Source.SEASON_AUDIO, 1.0, "7/9")] if audio else []
+        detect = MagicMock(return_value=found)
+        out, decision, marker = self._run(
+            store,
+            media,
+            detect,
+            introdb=Candidate(T.INTRO, 126_500, 170_000, Source.INTRODB),
+            skipdb=Candidate(T.INTRO, 126_500, 170_200, Source.SKIPDB),
+        )
+        detect.assert_called_once()
+        assert marker == expected
+        assert (decision.status is DecisionStatus.DECIDED) is (expected is not None)
+        assert (out.outcome_key == FileOutcome.PUBLISHED.value) is (expected is not None)
+
+    @pytest.mark.parametrize("published_before", [False, True], ids=["new-file", "recap-published-by-older-rules"])
+    def test_the_same_chapters_recap_over_the_titles_goes(self, store, media, monkeypatch, published_before):
+        # Severance S02E10: the "Recap" chapter covers the titles. The rules before left the intro undecided and
+        # published that recap; keeping what they published must not put it back over the intro.
+        chapters = (
+            Chapter(0, 12_889, "Chapter 1"),
+            Chapter(12_889, 111_363, "Recap"),
+            Chapter(111_363, 122_363, "Chapter 2"),
+            Chapter(122_363, 202_238, "Intro"),
+            Chapter(202_238, None, "Chapter 3"),
+        )
+        detect = MagicMock(return_value=[Candidate(T.INTRO, 10_526, 89_165, Source.SEASON_AUDIO, 1.0, "8/9")])
+        ctx = _ctx(
+            store,
+            _registry(media, ServerType.JELLYFIN),
+            detectors=(_spec(detect, needs_worker=lambda file, ctx: False),),
+            settings_raw={**self.SETTINGS, "detect": {"intro": True, "recap": True, "credits": False}},
+            clients=_clients(
+                introdb=LookupResult("ok", (Candidate(T.INTRO, 10_500, 90_438, Source.INTRODB),)),
+                skipdb=LookupResult("ok", (Candidate(T.INTRO, 7_700, 87_500, Source.SKIPDB),)),
+            ),
+        )
+        server = ready_publisher("jellyfin_bridge", ("intro", "credits", "recap"))
+        pubs = {"jellyfin-1": server}
+        if published_before:
+            with monkeypatch.context() as older:
+                older.setattr(decide, "_audio_over_chapter", lambda *args: None)
+                _run(ctx, media, pubs, probe=_probe(chapters))
+            before = store.get_markers(store.get_file(media).id)
+            assert before == {T.RECAP: (Marker(T.RECAP, 12_889, 111_363, ("chapters",)),)}
+            assert server.write.call_args.args[1] == list(before[T.RECAP])
+            store.record_version_reruns([(media, DECIDE_RULES, DECIDE_RULES_VERSION - 1)])
+
+        _run(ctx, media, pubs, probe=_probe(chapters))
+
+        after = store.get_markers(store.get_file(media).id)
+        assert after == {T.INTRO: (Marker(T.INTRO, 10_526, 87_500, ("introdb", "skipdb", "season_audio")),)}
+        assert server.write.call_args.args[1] == list(after[T.INTRO])
 
     @pytest.mark.parametrize("answer", ["fails", "nothing"])
     def test_season_audio_that_cant_check_it_leaves_the_chapter_deciding(self, store, media, answer):
