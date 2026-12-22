@@ -12,6 +12,8 @@ Be respectful. This project is for Plex, Emby and Jellyfin users alike.
 
 Check [existing issues](https://github.com/stevezau/media_preview_generator/issues) first, then open one with the [bug report form](https://github.com/stevezau/media_preview_generator/issues/new?template=bug_report.yml). It asks for the app version, your OS, GPU and Docker setup, and the relevant logs.
 
+Report a security problem privately instead: see the [security policy](SECURITY.md).
+
 ### Suggesting features
 
 Check [existing issues](https://github.com/stevezau/media_preview_generator/issues) for similar requests, then open one with the [feature request form](https://github.com/stevezau/media_preview_generator/issues/new?template=feature_request.yml). Describe the use case and your proposed solution.
