@@ -54,9 +54,10 @@ updates:
         patterns: ["*"]
         update-types: ["minor", "patch"]
 
-  # The Claude Code CLI that the issue bot installs from .github/issue-bot/package-lock.json.
+  # The Claude Code CLI that the issue bot installs from tools/issue-bot/package-lock.json.
+  # GitHub refuses Dependabot npm pull requests that change files under .github/, so it lives in tools/.
   - package-ecosystem: npm
-    directory: /.github/issue-bot
+    directory: /tools/issue-bot
     target-branch: dev
     schedule:
       interval: weekly
