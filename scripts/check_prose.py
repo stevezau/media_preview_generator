@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_GLOBS = [
     "README.md",
     "CONTRIBUTING.md",
+    "SECURITY.md",
     "DOCKERHUB_README.md",
     "ca_profile.xml",
     "unraid-templates/*.xml",
