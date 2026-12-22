@@ -257,10 +257,11 @@ class CreditsTextResult:
             the section holding the roll.
         server_sections_unread: The servers' credits sections handed in weren't all checked (the check ran out of
             time or its reading failed): a "nothing found" doesn't count them as read (:func:`detect_credits_text`).
-        scene_start_s: Where the names of the section holding the roll began when they were shown over a scene
-            (:func:`_without_scenes`): its start moved to the scene's end, or the section went. None without such a scene.
-        scene_end_s: Where that scene ends when nothing was left to skip, so a credits chapter on it is story too
-            (:func:`_chapter_over_story`); None otherwise.
+        scene_start_s: Where the names of the section holding the roll began when they were shown over a scene and its
+            start moved to the scene's end (:func:`_without_scenes`); None when it didn't move.
+        story_start_s: Where a section that went began, because people talk behind its names until they end
+            (:func:`_without_scenes`): a credits chapter on it is story too (:func:`_chapter_over_story`). None for none.
+        story_end_s: Where that section ended.
     """
 
     start_s: float | None
@@ -275,7 +276,8 @@ class CreditsTextResult:
     sections: tuple[Section, ...] = ()
     server_sections_unread: bool = False
     scene_start_s: float | None = None
-    scene_end_s: float | None = None
+    story_start_s: float | None = None
+    story_end_s: float | None = None
 
 
 @dataclass(frozen=True)
@@ -602,7 +604,8 @@ def _without_scenes(
     kept: list[Section] = []
     roll_start_s = found.start_s
     scene_start_s: float | None = None
-    scene_end_s: float | None = None
+    story_start_s: float | None = None
+    story_end_s: float | None = None
     for section in sections:
         end_s = picture_end if section.end_s is None else section.end_s
         try:
@@ -627,21 +630,21 @@ def _without_scenes(
         else:
             logger.info("{}: people talk behind the names from {} until they end; that is story, so no credits there",
                         name, clock(int(section.start_s * 1000)))  # fmt: skip
+            story_start_s, story_end_s = section.start_s, end_s
         if holds_roll:
-            scene_start_s, scene_end_s = section.start_s, end_s
+            scene_start_s = section.start_s if stays else None
             roll_start_s = max(cast(float, found.start_s), start_s) if stays else None
     if len(kept) == len(sections) and all(new is old for new, old in zip(kept, sections, strict=True)):
         return found
     if not kept:
-        return dataclasses.replace(found, start_s=None, end_s=None, sections=(), scene_start_s=scene_start_s,
-                                   scene_end_s=scene_end_s)  # fmt: skip
-    if roll_start_s is None:
+        roll_start_s = roll_end_s = None
+    elif roll_start_s is None:
         roll_start_s, roll_end_s = kept[-1].start_s, kept[-1].end_s
     else:
         roll_end_s = found.end_s
-    return dataclasses.replace(
-        found, start_s=roll_start_s, end_s=roll_end_s, sections=tuple(kept), scene_start_s=scene_start_s
-    )
+    return dataclasses.replace(found, start_s=roll_start_s, end_s=roll_end_s, sections=tuple(kept),
+                               scene_start_s=scene_start_s, story_start_s=story_start_s,
+                               story_end_s=story_end_s)  # fmt: skip
 
 
 def _scene_under(
@@ -2343,16 +2346,14 @@ def detect_credits_text(
         raise DetectorUnavailableError(str(exc), this_file=True) from exc
     if result.start_s is None:
         logger.debug("No credit roll in the end of {}", os.path.basename(rec.canonical_path))
-        if result.scene_end_s is not None:
-            chapter_ms = credits_chapter_hint_ms(rec, ctx)
-            story_chapter = _chapter_over_story(result, chapter_ms, cast(int, rec.duration_ms))
-            if story_chapter is not None:
-                return DetectorAnswer((story_chapter,), _basis(chapter_ms))
         checked = () if result.server_sections_unread else server_sections_ms
-        return DetectorAnswer((), _nothing_found_basis(online_starts_ms, checked))
+        chapter_ms = None if result.story_end_s is None else credits_chapter_hint_ms(rec, ctx)
+        story = _chapter_over_story(result, chapter_ms, cast(int, rec.duration_ms))
+        return DetectorAnswer(story, _nothing_found_basis(online_starts_ms, checked, chapter_ms if story else None))
     chapter_ms = credits_chapter_hint_ms(rec, ctx)
-    chapter_label = "" if chapter_ms is None else chapter_origin(result, chapter_ms)
-    return DetectorAnswer(_section_candidates(result, chapter_label), _basis(chapter_ms))
+    story = _chapter_over_story(result, chapter_ms, cast(int, rec.duration_ms))
+    chapter_label = "" if chapter_ms is None or story else chapter_origin(result, chapter_ms)
+    return DetectorAnswer((*_section_candidates(result, chapter_label), *story), _basis(chapter_ms))
 
 
 def _section_candidates(result: CreditsTextResult, chapter_label: str) -> tuple[Candidate, ...]:
@@ -2423,23 +2424,25 @@ def chapter_origin(result: CreditsTextResult, chapter_ms: int) -> str:
     return chapter_hint(chapter_ms, moves=True, to_ms=None if to_ms == int(round(start_s * 1000)) else to_ms)
 
 
-def _chapter_over_story(result: CreditsTextResult, chapter_ms: int | None, duration_ms: int) -> Candidate | None:
+def _chapter_over_story(result: CreditsTextResult, chapter_ms: int | None, duration_ms: int) -> tuple[Candidate, ...]:
     """What tells the rules that a credits chapter sits on story, when the reader left out the credits there because
-    people talk behind them until they end (:func:`_without_scenes`), or None when it doesn't."""
-    if chapter_ms is None or result.scene_start_s is None or result.scene_end_s is None:
-        return None
-    if not result.scene_start_s - rule_j.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < result.scene_end_s:
-        return None
-    return chapter_over_story(chapter_ms, duration_ms)
+    people talk behind them until they end (:func:`_without_scenes`); empty when it doesn't."""
+    if chapter_ms is None or result.story_start_s is None or result.story_end_s is None:
+        return ()
+    if not result.story_start_s - rule_j.CHAPTER_AGREES_S <= chapter_ms / 1000.0 < result.story_end_s:
+        return ()
+    return (chapter_over_story(chapter_ms, duration_ms),)
 
 
 def _nothing_found_basis(
-    online_starts_ms: Sequence[int], server_sections_ms: Sequence[tuple[int, int | None]] = ()
+    online_starts_ms: Sequence[int],
+    server_sections_ms: Sequence[tuple[int, int | None]] = (),
+    story_chapter_ms: int | None = None,
 ) -> str:
     """What a "nothing found" is based on (``detector_runs``): the look-back, the online credits starts the frames were
     read at again (:func:`_read_at_online_start`) and the servers' credits sections checked
     (:func:`_proven_server_sections`), so a file the online sources or a server give a start for later, or another
-    one, is read again (:func:`credits_text_due`)."""
+    one, is read again (:func:`credits_text_due`). Also the credits chapter found on story."""
     basis = LOOK_BACK_BASIS
     if online_starts_ms:
         basis += f"; online credits start at {', '.join(f'{ms} ms' for ms in online_starts_ms)}"
@@ -2448,6 +2451,8 @@ def _nothing_found_basis(
             f"{start_ms}-{'' if end_ms is None else end_ms} ms" for start_ms, end_ms in server_sections_ms
         )
         basis += f"; server credits sections at {sections}"
+    if story_chapter_ms is not None:
+        basis += f"; credits chapter at {story_chapter_ms} ms"
     return basis
 
 
@@ -2654,7 +2659,7 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
         return False
     run = ctx.store.get_detector_run(rec.id, Source.CREDITS_TEXT)
     stored = [row for row in ctx.store.evidence_rows(rec.id) if row.source is Source.CREDITS_TEXT]
-    found = any(row.type is not None for row in stored)
+    found = any(not row.found_nothing for row in stored)
     if found and run is not None and run.startswith(LOOK_BACK_BASIS):
         # Read again only against a chapter it wasn't read against: the chapter never changes the start, and a label
         # for a chapter the rules don't choose now moves nothing (``decide._text_moves_chapter`` matches its start).
@@ -2664,7 +2669,11 @@ def credits_text_due(rec: FileRecord, ctx: PipelineContext) -> bool:
         return False
     online_starts_ms = online_credits_starts_ms(rec, ctx)
     server_sections_ms = server_credits_sections_ms(rec, ctx)
-    if (online_starts_ms or server_sections_ms) and run != _nothing_found_basis(online_starts_ms, server_sections_ms):
+    on_story = any(row.type is not None for row in stored)  # the answer that the file's credits chapter is story
+    chapter_ms = credits_chapter_hint_ms(rec, ctx) if on_story else None
+    if (online_starts_ms or server_sections_ms or chapter_ms is not None) and run != _nothing_found_basis(
+        online_starts_ms, server_sections_ms, chapter_ms
+    ):
         return True
     if run is not None and run.startswith(LOOK_BACK_BASIS):
         return False

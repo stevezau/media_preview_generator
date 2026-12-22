@@ -2520,13 +2520,57 @@ class TestDetect:
             detector,
             "find_credits",
             lambda path, **kwargs: detector.CreditsTextResult(
-                None, None, (), (), (), scene_start_s=5_652.0, scene_end_s=rec.duration_ms / 1000
+                None, None, (), (), (), story_start_s=5_652.0, story_end_s=rec.duration_ms / 1000
             ),
         )
         assert detector.detect_credits_text(rec, ctx=ctx) == DetectorAnswer(
             (chapter_over_story(5_650_000, rec.duration_ms),),
             "steps back to the earliest kept start; credits chapter at 5650000 ms",
         )
+
+    def test_a_chapter_on_dropped_credits_is_story_beside_an_earlier_section(self, monkeypatch, pool, ctx):
+        # The roll went; the earlier section stands in for it, and no label of its own may keep the chapter.
+        rec = self._with_chapter(ctx, 5_650_000)
+        monkeypatch.setattr(
+            detector,
+            "find_credits",
+            lambda path, **kwargs: detector.CreditsTextResult(
+                5_580.0, 5_600.0, (), (), (), sections=(detector.Section(5_580.0, 5_600.0, ("casting",)),),
+                story_start_s=5_652.0, story_end_s=rec.duration_ms / 1000,
+            ),
+        )  # fmt: skip
+        earlier = Candidate(
+            MarkerType.CREDITS, 5_580_000, 5_600_000, Source.CREDITS_TEXT, origin="casting", credit_roll=True
+        )
+        assert detector.detect_credits_text(rec, ctx=ctx).candidates == (
+            earlier,
+            chapter_over_story(5_650_000, rec.duration_ms),
+        )
+
+    @pytest.mark.parametrize(
+        ("stored_basis", "chapters_off", "due"),
+        [
+            ("steps back to the earliest kept start; credits chapter at 5650000 ms", False, False),
+            ("steps back to the earliest kept start; credits chapter at 5600000 ms", False, True),
+            ("steps back to the earliest kept start; credits chapter at 5650000 ms", True, False),
+        ],
+        ids=["same-chapter", "other-chapter", "chapters-off"],
+    )
+    def test_a_chapter_on_story_is_asked_again_as_nothing_found_is(
+        self, monkeypatch, ctx, stored_basis, chapters_off, due
+    ):
+        rec = self._with_chapter(ctx, 5_650_000)
+        ctx.settings.off = {"chapters"} if chapters_off else set()
+        ctx.store.replace_detector_answer(
+            rec.id,
+            {Source.CREDITS_TEXT: [chapter_over_story(5_650_000, rec.duration_ms)]},
+            version=detector.CREDITS_TEXT_VERSION,
+            run=(Source.CREDITS_TEXT, stored_basis),
+        )
+        assert detector.credits_text_due(rec, ctx) is due
+        # An online start that arrives later is read once, as for any other file without credits.
+        monkeypatch.setattr(detector, "online_credits_starts_ms", lambda rec, ctx: (5_600_000,))
+        assert detector.credits_text_due(rec, ctx)
 
     def test_with_chapters_off_the_answer_is_read_without_one(self, monkeypatch, pool, ctx):
         rec = self._with_chapter(ctx, 5_650_000)

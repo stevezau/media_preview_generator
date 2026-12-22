@@ -550,7 +550,8 @@ def credits_result(raw: dict) -> CreditsTextResult:
         ),
         server_sections_unread=bool(raw.get("server_sections_unread", False)),
         scene_start_s=seconds(raw.get("scene_start_s")),
-        scene_end_s=seconds(raw.get("scene_end_s")),
+        story_start_s=seconds(raw.get("story_start_s")),
+        story_end_s=seconds(raw.get("story_end_s")),
     )
 
 

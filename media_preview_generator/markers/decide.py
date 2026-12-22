@@ -52,7 +52,8 @@ TEXT_CHECKS_CHAPTER_REASON = "chapters contradicted by skipdb; waiting for credi
 TEXT_OVER_CHAPTER_REASON = "credit text and agreeing sources contradict the chapters: "
 TEXT_MOVES_CHAPTER_REASON = "chapters, the start moved to the credit roll the frames show"
 # A credits chapter credit text found on story that runs until the names end (:func:`chapter_over_story`).
-CHAPTER_OVER_STORY_REASON = "people talk over the credits chapter until it ends, so there are no credits to skip"
+CHAPTER_OVER_STORY_DETAIL = "people talk over the credits chapter until it ends"
+CHAPTER_OVER_STORY_REASON = f"{CHAPTER_OVER_STORY_DETAIL}, so there are no credits to skip"
 # The same for an intro chapter: an online answer ending inside it (one release's ran 28 s into the episode, where
 # IntroDB ended at the title card) has season audio read the file, and season audio with an independent source outvotes
 # the chapter wherever it lies.

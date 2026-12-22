@@ -1234,6 +1234,16 @@ class TestSourceLines:
             'Checking credit text… none found (people talk over the "End Credits" chapter at 41:10 until it ends; asked now)'
         ]
 
+    def test_a_chapter_over_story_is_a_note_on_the_credits_before_it(self):
+        story = chapter_over_story(2_470_000, 2_590_000)
+        rows = [
+            _row(Source.CREDITS_TEXT, T.CREDITS, 2_400_000, 2_410_000, label="casting"),
+            _row(Source.CREDITS_TEXT, T.CREDITS, story.start_ms, story.end_ms, label=story.origin),
+        ]
+        assert _lines_for(["credits_text"], rows, _asked(Source.CREDITS_TEXT)) == [
+            "Checking credit text… credits 40:00–40:10 (people talk over the credits chapter at 41:10 until it ends; asked now)"
+        ]
+
     def test_a_chapter_moved_to_the_first_text_after_it_says_where(self):
         rows = [
             _row(Source.CHAPTERS, T.CREDITS, 2_470_000, 2_590_000, label="End Credits"),

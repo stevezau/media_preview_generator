@@ -834,9 +834,7 @@ def _row_phrase(row: EvidenceRow, chapters: Mapping[MarkerType, Mapping[int, str
     if row.source in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS):
         return phrase, _season_detail(row.source, row.label)
     if row.source is Source.CREDITS_TEXT:
-        check = _chapter_check(row.label, start_ms, chapters)
-        # A chapter found on story is an answer without credits (``decide.chapter_over_story``).
-        return ("none found" if row.end_ms == start_ms else phrase), check
+        return phrase, _chapter_check(row.label, start_ms, chapters)
     # A server's marker made for an earlier file is shown, but counted for nothing (``Candidate.stale``).
     return phrase, "made for an earlier file" if row.detail == STALE_SERVER_MARKERS_DETAIL else ""
 
@@ -862,7 +860,8 @@ def _answer(
             r.label,
         ),
     )
-    phrases = [_row_phrase(r, chapters or {}) for r in typed]
+    phrases = [_row_phrase(r, chapters or {}) for r in typed if not r.found_nothing]
+    extras = [*(_row_phrase(r, chapters or {})[1] for r in typed if r.found_nothing), *extras]
     if len(phrases) == 1 and phrases[0][1]:
         text, extras = phrases[0][0], [phrases[0][1], *extras]
     else:

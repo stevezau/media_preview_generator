@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from media_preview_generator.markers import inspect
-from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers.decide import DecisionStatus, TypeDecision, chapter_over_story
 from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, MediaIds, Source
 from media_preview_generator.markers.publishers.base import Capability, CapabilityReport
 from media_preview_generator.markers.publishers.jellyfin import MARKERS_FEATURE
@@ -1054,6 +1054,19 @@ def test_known_file_decisions_and_evidence(store, factory):
             "label": "",
         },
     ]
+
+
+def test_a_credits_chapter_on_story_shows_as_an_answer_without_times(store, factory):
+    rec = _known_file(store, {t: _none(t) for t in MarkerType})
+    store.replace_evidence(rec.id, Source.CREDITS_TEXT, [chapter_over_story(CREDITS_TEXT.start_ms, DURATION)])
+
+    row = inspect.item_payload(PATH, registry=_registry(), store=store)["evidence"][-1]
+    assert (row["source"], row["type"], row["start_ms"], row["end_ms"], row["detail"]) == (
+        "credits_text", None, None, None, "people talk over the credits chapter until it ends",
+    )  # fmt: skip
+    assert inspect._chips(store.evidence_rows(rec.id)) == inspect._chips(
+        [r for r in store.evidence_rows(rec.id) if r.source is not Source.CREDITS_TEXT]
+    )
 
 
 def test_decision_lists_every_span(store, factory):

@@ -535,6 +535,12 @@ class EvidenceRow:
     fetched_at: str
     label: str = ""
 
+    @property
+    def found_nothing(self) -> bool:
+        """Whether the row gives no times: an empty lookup, or credit text's answer that a credits chapter sits on
+        story (``decide.chapter_over_story``), which ends where it starts."""
+        return self.type is None or (self.source is Source.CREDITS_TEXT and self.start_ms == self.end_ms)
+
 
 @dataclass(frozen=True)
 class DecisionRow:
