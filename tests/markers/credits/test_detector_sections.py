@@ -223,6 +223,13 @@ class TestStoryTextTakenForTheRoll:
         result, _ = self._run(monkeypatch, said)
         assert (result.start_s is not None) is kept
 
+    def test_signs_are_read_apart_from_the_names_over_the_last_scene(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Brooklyn Nine-Nine: a printed shirt all through the last act, then names over its last scene, in one stretch.
+        said = spoken((700, 800, self.SIGNS), (802, 1000, ["Dr. Goor", "ARTS"]))
+        video = video_of((700, 1000, (3, 10.0)))
+        result, _ = run(monkeypatch, video, said, roll_s=700.0, roll_end_s=800.0, is_episode=True)
+        assert (result.start_s, result.sections) == (None, ())
+
     def test_an_ending_to_the_files_end_is_not_read_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # A studio's own card proves nothing either, and it is what a skip is for.
         result, fake = self._run(monkeypatch, spoken((700, 1000, self.SIGNS)), end_s=1000.0)

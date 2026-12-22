@@ -1671,12 +1671,14 @@ def _sections(
         first, last = spans[k]
         next_first_s = rows[spans[k + 1][0]][0] if k + 1 < len(spans) else math.inf
         has_roll = rows[first][0] - ROLL_LEAD_S <= roll_start <= rows[last][0]
+        # The names over the episode's last scene can end the stretch that a roll read from its story began.
+        roll_end_s = rows[last][0] if found.end_s is None else min(rows[last][0], found.end_s)
         times = [row[0] for row in rows[first : last + 1] if row[1] > 0]
         proof = _prove(times, read)
         if has_roll and short and not proof.proven:
             has_roll = False
-        elif has_roll and is_episode and not proof.proven and rule_j.keeps_a_scene_after(rows[last][0], duration_s):
-            proof, story_text = _prove_roll(times, read)
+        elif has_roll and is_episode and not proof.proven and rule_j.keeps_a_scene_after(roll_end_s, duration_s):
+            proof, story_text = _prove_roll([at_s for at_s in times if at_s <= roll_end_s] or times, read)
             has_roll = not story_text
         if not (proof.proven or has_roll):
             continue
