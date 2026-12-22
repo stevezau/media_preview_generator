@@ -12,6 +12,7 @@ on:
       # Only what ci.yml's paths-ignore skips: any other push runs these tests in ci.yml's typecheck + tooling job.
       - "docs/**"
       - "*.md"
+      - "ca_profile.xml"
       - "unraid-templates/**"
       - "docker-compose.example.yml"  # tests/test_docs_site.py reads it
       - ".github/workflows/docs-check.yml"

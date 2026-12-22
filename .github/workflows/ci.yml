@@ -20,6 +20,7 @@ on:
       - 'docs/**'
       - '*.md'
       - 'LICENSE'
+      - 'ca_profile.xml'
       - 'unraid-templates/**'
       - 'docker-compose.example.yml'
   # No paths-ignore on PRs: the dev ruleset requires `test` and `lint`, and a docs-only PR
