@@ -240,7 +240,7 @@ To choose your own token instead, set `WEB_AUTH_TOKEN` on the container. See [Ac
      - **Emby:** enter the server URL, then choose **Username + Password** or **API Key**. Click **Test connection**, then **Save server**.
      - **Jellyfin:** enter the server URL, then choose **Quick Connect**, **Username + Password** or **API Key**. For Quick Connect, a Jellyfin admin must first turn it on under **Server → Quick Connect** in Jellyfin. Click **Start Quick Connect** and enter the code it shows in your Jellyfin profile menu. Then click **Test connection** and **Save server**.
      - **Skip for now** ends the wizard and takes you to **Servers**, where you can add servers later.
-   - **Connect** (Plex only): pick the Plex server, then tick the libraries to monitor. Tick none to monitor all. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
+   - **Connect** (Plex only): pick the Plex server, then tick the libraries to monitor. For Emby and Jellyfin, choose libraries later in **Servers → Edit → Libraries**.
    - **Paths:** for Plex, confirm the Plex config folder (usually `/plex` in this container). **Check a real file** confirms this container can read a media file at the path your server reports. Under **Advanced**, add path mappings and excluded paths if you need them.
    - **Options:** **GPU device tuning** lists detected GPUs (**Rescan GPUs** detects them again). Below it, set up your worker groups, then the preview interval and quality under **Thumbnails**. These apply to every server.
    - **Security:** choose a new access token (at least 8 characters, different from the current one) and click **Finish setup**. If `WEB_AUTH_TOKEN` is set, the token is fixed and this step says so.
@@ -1889,7 +1889,8 @@ thumbnails, loudness, voice activity or Intro & Credits. There is one card per s
 - A file a job found broken (a protected or unknown video codec, no frames, damaged audio, no readable length) counts as
   **can't be read** until the file changes. Loudness doesn't count files with no audio.
 - **Off for this library** means the feature is turned off in Servers. **Not used for films** is Intro on a movie
-  library. **Plex only** is Loudness or Voice on Emby or Jellyfin.
+  library. **Plex only** is Loudness or Voice on Emby or Jellyfin. **Movies and TV only** is Intro, Credits,
+  Loudness or Voice on a Plex Photo library.
 - Click a number to list those files. From the list you can open a file in the Inspector, or start the matching job
   (previews, loudness, voice activity or Intro & Credits) for exactly those files. Past 1,000 files, the job covers the whole library.
   Chapters starts preview jobs for exactly those files, and existing previews are skipped.
@@ -2421,7 +2422,7 @@ server is off by default, even after you set up the shared settings.
 
 Once the switch is on, that server's **Libraries** tab gets an **Intro & Credits** column beside **Previews**. Switch on the
 libraries that get markers. The two columns are independent: a library can get markers without previews, or previews without
-markers. Sports libraries start off, and you can switch one on by hand.
+markers. Sports libraries start off, and you can switch one on by hand. Plex Photo libraries aren't supported.
 
 Turning the per-server switch off, or revoking the Plex database-write confirmation, takes effect immediately, including for a
 job that's already running: its next per-file write to that server is skipped.
@@ -4091,7 +4092,7 @@ An Emby server's block has `"emby": {"on_emby_redetect": "restore"}` in place of
 | Key | Type | Default | Notes |
 |---|---|---|---|
 | `enabled` | bool | `false` | On a Plex server, setting `true` needs `plex.db_write_confirmed_at` already set or in the same request (`400` otherwise). |
-| `library_ids` | array of strings or `null` | `null` | `null` = every library except sports libraries (matched by the whole word "sport" or "sports" in the name). An explicit list is used as given. |
+| `library_ids` | array of strings or `null` | `null` | `null` = every library except sports libraries (matched by the whole word "sport" or "sports" in the name) and Plex Photo libraries. An explicit list is used as given, except that Photo libraries are always skipped. |
 | `plex` | object | | Plex servers only. |
 | `emby` | object | | Emby servers only. |
 | `emby.on_emby_redetect` | `"restore"` or `"keep_emby"` | `"restore"` | **When Emby has its own markers.** `restore` ("Use this app's markers") has the Media Preview Bridge for Emby plugin replace them. `keep_emby` ("Keep Emby's") keeps Emby's markers of a type and shows this app's markers only for the other types. |
@@ -4480,7 +4481,7 @@ Plex servers only. Set it up in **Servers → Edit → Processing → Loudness**
 | Key | Type | Notes |
 |---|---|---|
 | `enabled` | bool | Default `false`. Independent of Intro & Credits and its write confirmation. Needs a [supported Plex](https://mediapreviewgenerator.dev/reference/#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.2.0 or newer; 1.2.1 or newer for Plex 1.43.6 and later) beside a Plex on another machine. Setup Health checks readiness. |
-| `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects video libraries only. Music and other non-video types are refused. |
+| `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects movie and TV libraries only. Photo, Music and other types are refused. |
 
 ### Jobs
 
@@ -4522,7 +4523,7 @@ Plex servers only. Set it up in **Servers → Edit → Processing → Voice acti
 | Key | Type | Notes |
 |---|---|---|
 | `enabled` | bool | Default `false`. Needs a [supported Plex](https://mediapreviewgenerator.dev/reference/#media-servers) with its database on this machine, or a Plex database node (`markers.plex.agent`, version 1.3.0 or newer) beside a Plex on another machine. Setup Health checks readiness. |
-| `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects video libraries only. Music and other non-video types are refused. |
+| `library_ids` | array of strings or `null` | Libraries it goes to. `null` = every movie and TV library. An explicit list selects movie and TV libraries only. Photo, Music and other types are refused. |
 
 ### Jobs
 
@@ -5975,6 +5976,18 @@ See [Access token](https://mediapreviewgenerator.dev/getting-started/#authentica
 ### Can I make previews for some libraries only?
 
 Yes. On the **Servers** page, click **Edit** on a server and use its **Libraries** tab to choose which libraries get previews.
+
+### Can I make previews for videos in a Plex Photo library?
+
+Yes. Switch on **Previews** for it on the server's **Libraries** tab (**Servers → Edit**). Photo libraries start off.
+The videos get previews and the photos are skipped. Intro & Credits, loudness analysis and voice activity don't run on
+Photo libraries.
+
+Phone videos are often short: at the default 10 seconds, a 15-second video gets one or two thumbnails. A lower
+**Thumbnail interval** (**Settings → Processing options**) gives more, and it applies to every library.
+
+If Library Health shows **No files** for a Photo library that has videos, update your
+[Plex database node](https://mediapreviewgenerator.dev/remote-nodes/).
 
 ### How do I redo previews that already exist?
 

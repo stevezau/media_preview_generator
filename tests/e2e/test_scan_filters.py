@@ -306,3 +306,32 @@ def test_schedule_filters_follow_the_ticked_library_types(authed_page: Page, app
     authed_page.locator("#scheduleLibraryAll").check()
     expect(authed_page.locator('#scheduleScanFilters [data-filter-type="tv"]')).to_be_visible()
     expect(authed_page.locator('#scheduleScanFilters [data-filter-type="movie"]')).to_be_visible()
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(
+    ("picked", "movie_filter"), [(["photos"], False), (["photos", "movies"], True)], ids=["photo-only", "with-movies"]
+)
+def test_a_photo_library_offers_no_tv_or_movie_filter(
+    authed_page: Page, app_url: str, picked: list[str], movie_filter: bool
+) -> None:
+    page = authed_page
+    _seed(
+        page,
+        libraries=[
+            {"id": "movies", "name": "Movies", "type": "movie", "server_id": "plex-1"},
+            {"id": "photos", "name": "Phone", "type": "photo", "server_id": "plex-1"},
+        ],
+    )
+    page.goto(app_url)
+    page.wait_for_function("libraries.length === 2")
+    page.locator('.dashboard-quick-card button:has-text("Start new job")').click()
+    page.locator("#jobLibraryAll").uncheck()
+    for library_id in picked:
+        page.locator(f'.job-library-checkbox[value="{library_id}"]').check()
+    page.locator("#jobScanFilters > summary").click()
+
+    expect(page.locator(".ov-lib", has=page.locator('.job-library-checkbox[value="photos"]'))).to_contain_text("Photos")
+    expect(page.locator('#jobScanFilters [data-filter-type="movie"]')).to_be_visible(visible=movie_filter)
+    expect(page.locator('#jobScanFilters [data-filter-type="tv"]')).to_be_hidden()
+    expect(page.locator("#jobScanFilters [data-filter-scope-note]")).to_be_hidden()

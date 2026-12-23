@@ -298,3 +298,51 @@ def test_app_jobs_includes_voice():
 
     assert "voice" not in jobs.app_jobs(config({"enabled": False}))
     assert jobs.app_jobs(config({"enabled": True, "library_ids": None})) == {"voice"}
+
+
+def test_a_photo_library_is_recorded_as_one_plex_runs_no_jobs_in():
+    photo = SimpleNamespace(key="5", type="photo", settings=MagicMock())
+    server = _plex_server({}, [_section("1", enableLoudnessAnalysis="1"), photo, _section("7", "artist")])
+
+    assert jobs.read_library_prefs(server) == {"1": {"enableLoudnessAnalysis": True}, "5": None}
+    photo.settings.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("library_id", "expected"),
+    [("5", []), ("1", ["loudness", "chapter_thumbs"]), ("9", ["loudness", "chapter_thumbs"])],
+    ids=["photo", "movie", "unknown"],
+)
+def test_no_job_is_held_for_a_photo_library(library_id, expected):
+    server = {"LoudnessAnalysisBehavior": "scheduled", "GenerateChapterThumbBehavior": "scheduled"}
+    settings = _settings(server, {"1": {}, "5": None})
+    assert _keys(jobs.held_jobs(settings, library_id)) == expected
+
+
+@pytest.mark.parametrize(
+    ("library_id", "held"), [("5", False), ("1", True), ("9", True)], ids=["photo", "movie", "unknown"]
+)
+def test_a_photo_library_never_waits_for_the_window(library_id, held):
+    server = _plex_server(
+        {"LoudnessAnalysisBehavior": "scheduled", "ButlerStartHour": 2, "ButlerEndHour": 5},
+        [_section("1"), _section("5", "photo")],
+    )
+    assert jobs.should_hold(server, library_id, datetime(2026, 10, 21, 12)) is held
+
+
+def test_readiness_has_no_row_when_only_a_photo_library_is_covered():
+    prefs = {"LoudnessAnalysisBehavior": "scheduled"}
+    assert _readiness(prefs, {"5": None}, libraries=("5",)) is None
+    assert _readiness(prefs, {"5": None, "1": {}}, libraries=("5", "1")) is not None
+
+
+def test_a_photo_library_is_never_still_on_for_plexs_job():
+    from media_preview_generator.servers.base import Library
+
+    server = _plex_server({}, [_section("1"), _section("5", "photo")])
+    selected = [Library("1", "Movies", (), kind="movie"), Library("5", "Phone", (), kind="photo")]
+
+    still_on, has_other = jobs.plex_library_state(server, selected, "enableLoudnessAnalysis")
+
+    assert [lib.id for lib in still_on] == ["1"]
+    assert has_other is False

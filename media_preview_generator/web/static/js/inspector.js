@@ -374,9 +374,11 @@
         fetchStatuses(seq);
     }
 
+    const RESULT_ICONS = { show: 'tv', file: 'file-earmark-play', clip: 'camera-video' };
+
     function resultIcon(kind) {
         const tile = el('div', 'insp-row-ico');
-        tile.appendChild(icon(kind === 'show' ? 'tv' : kind === 'file' ? 'file-earmark-play' : 'film'));
+        tile.appendChild(icon(RESULT_ICONS[kind] || 'film'));
         return tile;
     }
 
@@ -403,13 +405,19 @@
         return (r.servers || []).map(function (s) { return s.name || VENDOR_NAMES[s.type] || s.id; });
     }
 
+    function kindWord(kind) {
+        return { episode: 'Episode', clip: 'Video' }[kind] || 'Film';
+    }
+
     function metaLine(r, status) {
         const parts = [];
         if (r.kind === 'show') {
             parts.push('TV show');
             if (r.child_count) parts.push(`${r.child_count.toLocaleString()} episodes`);
         } else {
-            parts.push(r.kind === 'episode' ? 'Episode' : 'Film');
+            parts.push(kindWord(r.kind));
+            // Phones reuse names like IMG_0001, so the folder says which clip this is.
+            if (r.kind === 'clip') parts.push(r.paths[0].split('/').slice(-2)[0]);
             if (status && status.quality) parts.push(status.quality);
         }
         const names = status && status.servers && status.servers.length ? status.servers : serverNames(r);
@@ -796,7 +804,7 @@
     }
 
     function fileWord() {
-        return state.file && state.file.kind === 'episode' ? 'episode' : 'film';
+        return kindWord(state.file && state.file.kind).toLowerCase();
     }
 
     function decision(type) {
@@ -1008,7 +1016,7 @@
     }
 
     function headChips() {
-        const chips = [state.file.kind === 'episode' ? 'Episode' : 'Film'];
+        const chips = [kindWord(state.file.kind)];
         const dur = duration();
         if (dur) {
             const c = el('span', 'insp-chip insp-mono', clock(dur));

@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..config.paths import windows_native_path
-from .base import Library, ServerConfig
+from .base import PHOTO_LIBRARY_KIND, Library, ServerConfig
 
 
 @dataclass(frozen=True)
@@ -244,7 +244,11 @@ def server_owns_path(
 
 
 def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[Library]) -> Iterator[OwnershipMatch]:
-    """Yield a match for each of ``libraries`` (in order) whose mapped folder covers ``canonical_path``."""
+    """Yield a match for each of ``libraries`` whose mapped folder covers ``canonical_path``.
+
+    In order, but photo libraries last: a caller that takes the first match gets the movie or TV library, the one Plex
+    runs its own jobs on and every other feature works with.
+    """
     # NFC-normalise the canonical path *before* splitting; the basename
     # may be the bit that differs (NFD vs NFC) when the parent dir is
     # ASCII but the filename has accented characters.
@@ -256,7 +260,7 @@ def _library_matches(canonical_path: str, server: ServerConfig, libraries: list[
     canonical_path = unicodedata.normalize("NFC", canonical_path).replace("\\", "/")
     norm_path = _normalize(os.path.dirname(canonical_path)) + os.path.basename(canonical_path)
 
-    for library in libraries:
+    for library in sorted(libraries, key=lambda lib: lib.kind == PHOTO_LIBRARY_KIND):
         for remote_path in library.remote_paths:
             # An empty/whitespace remote path would normalise to "/" and
             # match every absolute file path; reject those explicitly.
@@ -292,7 +296,7 @@ def find_library_matches(canonical_path: str, servers: list[ServerConfig]) -> li
         servers: Server configs in registry order.
 
     Returns:
-        Matches ordered by server, then by library.
+        Matches ordered by server, then by library with photo libraries last.
     """
     matches: list[OwnershipMatch] = []
     for server in servers:
