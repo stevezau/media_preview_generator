@@ -7,6 +7,7 @@ from __future__ import annotations
 import os
 import re
 import zlib
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -15,6 +16,7 @@ import pytest
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.audio.matcher import IntroSegment
+from media_preview_generator.markers.credits import frames
 from media_preview_generator.markers.decide import UNCONFIRMED_OPENING_REASON, DecisionStatus
 from media_preview_generator.markers.models import MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
@@ -538,3 +540,160 @@ def test_the_detector_hands_the_pipeline_a_signature_it_finds_current(store, sho
         view = season._season_view(ctx, s1[0])
         assert stored == f"{view.signature(s1[0])}+{view.other_seasons_signature()}"
         assert pipeline._detector_due(ctx, store.get_file(s1[0]), season_spec()) is False
+
+
+START, CARD = 31, 32
+
+
+def _talked_over(path: str, *, start_s: float = 0.0, card_at_s: float = 15.0, card_s: float = 4.0) -> np.ndarray:
+    """3 s of the titles, a presenter talking over them until the title card's own 4 s: Top Gear's early seasons."""
+    body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+    Plant(START, start_s, 3.0).into(body, 0)
+    Plant(CARD, start_s + card_at_s, card_s).into(body, 0)
+    return body
+
+
+class TestOpeningPieces:
+    """Stretches at the start of episodes that sound alike the same distance apart, whatever plays between them."""
+
+    @staticmethod
+    def _pieces(others: list[np.ndarray], own: np.ndarray | None = None, **kwargs):
+        own = _talked_over("/tv/own.mkv") if own is None else own
+        return [tuple(round(at) for at in piece) for piece in season.opening_pieces(own, others, **kwargs)]
+
+    @staticmethod
+    def _episodes(count: int, **kwargs) -> list[np.ndarray]:
+        return [_talked_over(f"/tv/{n}.mkv", **kwargs) for n in range(count)]
+
+    def test_the_card_after_a_presenters_words_ends_them(self):
+        assert self._pieces(self._episodes(2)) == [(0, 15, 19)]
+
+    @pytest.mark.parametrize(("agreeing", "found"), [(1, [(0, 15, 19)]), (2, [])])
+    def test_two_other_episodes_must_end_alike(self, agreeing, found):
+        others = [*self._episodes(1), noise(9, N_POINTS)]
+        assert self._pieces(others, agreeing=agreeing) == found
+
+    @pytest.mark.parametrize(("moved_s", "found"), [(0.2, True), (1.0, False)])
+    def test_the_card_comes_as_long_after_the_start_in_every_episode(self, moved_s, found):
+        assert bool(self._pieces(self._episodes(3, card_at_s=15.0 + moved_s))) is found
+
+    @pytest.mark.parametrize(("start_s", "found"), [(28.0, True), (31.0, False)])
+    def test_they_start_within_30_s(self, start_s, found):
+        own = _talked_over("/tv/own.mkv", start_s=start_s)
+        assert bool(self._pieces(self._episodes(3), own)) is found
+
+    @pytest.mark.parametrize(("card_at_s", "found"), [(5.0, False), (22.0, True), (25.0, False)])
+    def test_they_last_10_s_and_leave_no_gap_over_20_s(self, card_at_s, found):
+        own = _talked_over("/tv/own.mkv", card_at_s=card_at_s)
+        assert bool(self._pieces(self._episodes(3, card_at_s=card_at_s), own)) is found
+
+    def test_another_cut_only_two_episodes_play_comes_before_what_the_season_shares(self):
+        """Futurama S06E15, E19 and E20 play 28 s; the other 22 share 12 s of it."""
+
+        def cut(n: int, length_s: float) -> np.ndarray:
+            body = noise(900 + n, N_POINTS)
+            Plant(TITLES, 0.0, length_s).into(body, 0)
+            return body
+
+        own, others = cut(0, 28.0), [cut(n, 28.0 if n < 3 else 12.0) for n in range(1, 9)]
+        assert [round(p.end_s) for p in season.opening_pieces(own, others)][:1] == [28]
+        assert {round(p.end_s) for p in season.opening_pieces(own, others)} == {12, 28}
+
+    def test_silence_isnt_an_opening(self):
+        silent = [e.copy() for e in self._episodes(3)]
+        for body in silent:
+            body[: pts(19.0)] = SIL
+        assert self._pieces(silent[1:], silent[0]) == []
+
+
+class TestTitlesByName:
+    PIECES = [season.OpeningPiece(1.0, 15.0, 19.0), season.OpeningPiece(1.0, 1.0, 12.0)]
+
+    @pytest.mark.parametrize(
+        ("shown_at", "end_s"),
+        [([17.5], 19.0), ([14.0], 19.0), ([21.0], 19.0), ([13.9], 12.0), ([5.0], 12.0), ([5.0, 17.5], 19.0),
+         ([21.5], None), ([], None)],
+        ids=["on-the-card", "a-second-early", "2-s-after", "after-the-first", "in-the-first", "both", "later", "never"],
+    )  # fmt: skip
+    def test_the_last_piece_that_shows_it_ends_them(self, shown_at, end_s):
+        found = season.titles_by_name(self.PIECES, shown_at)
+        assert (None if found is None else (found.start_s, found.end_s)) == (None if end_s is None else (1.0, end_s))
+
+
+def _name_at(*seconds: float):
+    """The show's name, alone on the screen at these seconds of every episode."""
+    return lambda _path: [["SHOW"] if frame / 2 in seconds else [] for frame in range(60)]
+
+
+class TestTitlesTheShowsNameConfirms:
+    """Episodes whose presenter talks over the titles (:func:`_talked_over`): season audio finds no intro by its usual
+    rules, and the frames of the card tell."""
+
+    @pytest.mark.parametrize(("shown_at", "intro"), [(17.5, (0, 19)), (8.0, None), (24.0, None)])
+    def test_they_are_published_when_the_name_is_on_the_card(self, store, show, shown_at, intro):
+        episodes = show(3)
+        with Audio(points=_talked_over, words=_name_at(shown_at)) as audio:
+            assert _publish(store, episodes[0])[0] == intro
+        ((path, end_s, _how),) = audio.read
+        assert path == episodes[0] and end_s == pytest.approx(19.0, abs=0.3)
+
+    def test_titles_the_usual_rules_find_arent_read_for_it(self, store, show):
+        whole = lambda path: _talked_over(path, card_at_s=3.0, card_s=25.0)  # noqa: E731
+        with Audio(points=whole, words=_name_at(17.5)) as audio:
+            assert _publish(store, show(3)[0]) == ((0, 28), "single source (season_audio)")
+        assert audio.read == []
+
+    def test_reading_is_a_workers_job_done_once(self, store, show):
+        episodes = show(3)
+        with Audio(points=_talked_over, words=_name_at(17.5)) as audio:
+            assert _publish(store, episodes[1])[0] == (0, 19)
+            audio.read.clear()
+            assert season.season_audio_needs_worker(store.get_file(episodes[1]), _context(store, episodes[1])) is False
+            assert _publish(store, episodes[1])[0] == (0, 19)
+        assert audio.read == []
+
+    def test_an_episode_needs_a_worker_until_its_frames_are_read(self, store, show):
+        episodes = show(3)
+        with Audio(points=_talked_over, words=_name_at(17.5)):
+            _fingerprint(store, episodes)
+            member = store.get_file(episodes[1])
+            assert season.season_audio_needs_worker(member, _context(store, episodes[1])) is True
+
+    @pytest.mark.parametrize("force", [False, True])
+    def test_frames_that_cant_be_read_are_read_again_a_day_later(self, store, show, force):
+        episodes, now = show(3), [datetime(2026, 12, 23, tzinfo=UTC)]
+
+        def unreadable(_path):
+            raise frames.DecodeTimeoutError("timed out")
+
+        with Audio(points=_talked_over, words=unreadable) as audio:
+            assert _publish(store, episodes[0], now=lambda: now[0])[0] is None
+            audio.words = _name_at(17.5)
+            now[0] += timedelta(hours=23)
+            assert _due(store, episodes[0], now=lambda: now[0]) is False
+            now[0] += timedelta(hours=1)
+            assert _due(store, episodes[0], now=lambda: now[0]) is True
+            assert _publish(store, episodes[0], now=lambda: now[0])[0] == (0, 19)
+            audio.words = unreadable
+            assert _publish(store, episodes[0], now=lambda: now[0], force=force)[0] == (0, 19)  # what was read stands
+            now[0] += timedelta(days=30)
+            assert _due(store, episodes[0], now=lambda: now[0]) is False
+
+    def test_a_season_with_two_episodes_asks_the_shows_other_seasons(self, store, show):
+        s1, s2 = show(1, episodes=2), show(2, episodes=4)
+        with Audio(points=_talked_over, words=_name_at(17.5)) as audio:
+            assert _publish(store, s1[0])[0] is None
+            assert audio.read == [] and _due(store, s1[0]) is False
+            _fingerprint(store, s2)
+            assert _due(store, s1[0]) is True
+            assert season.season_audio_needs_worker(store.get_file(s1[0]), _context(store, s1[0])) is True
+            assert _publish(store, s1[0])[0] == (0, 19)
+            assert _due(store, s1[0]) is False
+
+    def test_a_season_of_two_with_no_other_season_is_never_read(self, store, show):
+        episodes = show(1, episodes=2)
+        with Audio(points=_talked_over, words=_name_at(17.5)) as audio:
+            assert _publish(store, episodes[0])[0] is None
+            rec = store.get_file(episodes[0])
+            assert season.season_audio_needs_worker(rec, _context(store, episodes[0])) is False
+        assert audio.read == []

@@ -78,29 +78,50 @@ class TestReadOpening:
             self._read(monkeypatch, (None,), gpu=None, gpu_device_path=None)
 
 
-class TestShowsName:
+class TestNameShownAt:
     @pytest.mark.parametrize(
         ("words", "shown"),
         [
-            ([[], ["TOP", "GEAR"]], True),
-            ([["Top Gear"], ["BBC"]], True),
-            ([["BBC", "Top Gear"]], False),  # a channel's promo
-            ([["TOP"], ["GEAR"]], False),  # never whole on one frame
-            ([["NETFLIX"], ["A NETFLIX SERIES"]], False),
-            ([], False),
+            ([[], ["TOP", "GEAR"], [], ["Top Gear"]], [0.5, 1.5]),
+            ([["Top Gear"], ["BBC"]], [0.0]),
+            ([["BBC", "Top Gear"], ["BBC One"], []], []),  # a channel's promo
+            ([["TOP"], ["GEAR"]], []),  # never whole on one frame
+            ([["NETFLIX"], ["A NETFLIX SERIES"]], []),
+            ([], []),
         ],
     )
     def test_a_frame_must_show_the_name_and_nothing_else(self, words, shown):
-        assert title_text.shows_name(words, PATH) is shown
+        assert title_text.name_shown_at(words, PATH) == shown
+
+    @pytest.mark.parametrize(
+        ("words", "shown"),
+        [
+            ([["BBC"], ["B BC"], ["BBC", "TopGear"], ["BBC"]], [1.0]),
+            ([["BBC"], [], [], ["BBC", "TopGear"], []], []),  # on under half the frames
+            ([["Top Gear"], ["Top Gear"]], [0.0, 0.5]),  # the name itself is no mark
+            ([["TOP"], ["TOP", "GEAR"]], [0.5]),
+        ],
+    )
+    def test_a_channels_mark_that_stays_on_screen_is_left_out(self, words, shown):
+        assert title_text.name_shown_at(words, PATH) == shown
+
+    @pytest.mark.parametrize(
+        ("show", "card", "shown"),
+        [
+            ("Futurama", "EUTURAMA", True),
+            ("Futurama", "EUTUBAMA", False),
+            ("Futurama", "FUTURAM", False),
+            ("Top Gear", "TOP CEAR", False),  # 7 letters: too short to know by the rest
+        ],
+    )
+    def test_one_letter_of_a_long_name_may_be_misread(self, show, card, shown):
+        path = f"/tv/{show}/Season 01/{show} - S01E01.mkv"
+        assert bool(title_text.name_shown_at([[card]], path)) is shown
 
     def test_the_original_language_title_counts(self):
-        assert (
-            title_text.shows_name([["LA CASA", "DE PAPEL"]], "/tv/Money Heist/Season 01/Money Heist - S01E01.mkv")
-            is False
-        )
-        assert title_text.shows_name(
-            [["LA CASA", "DE PAPEL"]], "/tv/Money Heist/Season 01/Money Heist - S01E01.mkv", "La casa de papel"
-        )  # fmt: skip
+        words, path = [["LA CASA", "DE PAPEL"]], "/tv/Money Heist/Season 01/Money Heist - S01E01.mkv"
+        assert title_text.name_shown_at(words, path) == []
+        assert title_text.name_shown_at(words, path, "La casa de papel") == [0.0]
 
 
 def _points(length_s: float):

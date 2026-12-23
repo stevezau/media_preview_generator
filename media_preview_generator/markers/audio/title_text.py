@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import os
+from collections import Counter
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -23,6 +24,7 @@ FPS = 2
 SCALE = 2
 # The card can come right after the music ends (Here We Go S01E01's by half a second, Citadel S02E03's by a second).
 PAST_END_S = 2.0
+MISREAD_MIN_CHARS = 8
 
 
 def read_opening(
@@ -97,9 +99,10 @@ def read_opening(
     return decoded(None, None, None)
 
 
-def shows_name(words: Sequence[Sequence[str]], path: str, original_title: str | None = None) -> bool:
-    """Whether a frame shows the show's name and nothing else. A frame with other words beside it doesn't count: a
-    channel's promo or a "previously on" card names the show too.
+def name_shown_at(words: Sequence[Sequence[str]], path: str, original_title: str | None = None) -> list[float]:
+    """When the show's name is on screen and nothing else is. A frame with other words beside it doesn't count: a
+    channel's promo or a "previously on" card names the show too. A channel's own mark in the corner is left out, and
+    one letter may be misread.
 
     Args:
         words: :func:`read_opening`'s.
@@ -107,14 +110,32 @@ def shows_name(words: Sequence[Sequence[str]], path: str, original_title: str | 
         original_title: Its original-language title, when known.
 
     Returns:
-        True when one does.
+        Those frames' times, in seconds into the file.
     """
-    keys = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
-    return any(credit_words.shows_title(lines, keys) for lines in words)
+    names = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
+    frames_read = [[credit_words.title_key(line) for line in lines] for lines in words]
+    seen_on = Counter(line for lines in frames_read for line in set(lines))
+    marks = {
+        line
+        for line, count in seen_on.items()
+        if count * 2 >= len(words) and not any(line in n or _reads_as(line, n) for n in names)
+    }
+    cards = ["".join(line for line in lines if line not in marks) for lines in frames_read]
+    return [frame / FPS for frame, card in enumerate(cards) if any(_reads_as(card, name) for name in names)]
 
 
-def look_for_name(path: str, end_s: float, *, ffmpeg: str, original_title: str | None, **how: Any) -> bool | None:
-    """Whether a short opening shows the show's name (:func:`shows_name`), read on the worker's device or its node.
+def _reads_as(card: str, name: str) -> bool:
+    """Whether a card's letters are a name's, but for one in a name long enough to know by the rest ("JEDPARDY")."""
+    if card == name:
+        return True
+    misread = sum(a != b for a, b in zip(card, name, strict=False))
+    return len(card) == len(name) >= MISREAD_MIN_CHARS and misread == 1
+
+
+def look_for_name(
+    path: str, end_s: float, *, ffmpeg: str, original_title: str | None, **how: Any
+) -> list[float] | None:
+    """When an opening shows the show's name (:func:`name_shown_at`), read on the worker's device or its node.
 
     Args:
         path: The episode (read only).
@@ -124,7 +145,7 @@ def look_for_name(path: str, end_s: float, *, ffmpeg: str, original_title: str |
         **how: The rest of :func:`read_opening`'s arguments.
 
     Returns:
-        The answer; None when the frames can't be read now.
+        The times, none when it doesn't; None when the frames can't be read now.
 
     Raises:
         frames.DecodeCancelledError: Cancelled, or the app is shutting down.
@@ -146,4 +167,4 @@ def look_for_name(path: str, end_s: float, *, ffmpeg: str, original_title: str |
             raise frames.DecodeCancelledError("cancelled") from exc
         logger.info("Couldn't look for the show's name in {}: {}", os.path.basename(path), exc)
         return None
-    return shows_name(words, path, original_title)
+    return name_shown_at(words, path, original_title)

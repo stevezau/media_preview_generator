@@ -27,7 +27,7 @@ from .speed import online_time_scale
 # file's marker only content detectors decided isn't carried to a file they read now and found nothing in, so the
 # version re-run lists the files holding a carried marker too.
 DECIDE_RULES = "decide_rules"
-DECIDE_RULES_VERSION = 11
+DECIDE_RULES_VERSION = 12
 # A decided type whose published marker today's rules would leave without one keeps it, until new or changed evidence
 # contradicts it (``keep_published``); the reason starts with this.
 KEPT_BEFORE_RULE_CHANGE = "kept: published before a rule change"
@@ -209,6 +209,8 @@ NAME_SHOWN_REASON = "the show's name is on screen during or just after the openi
 # ``audio.season``: what the other episodes told stands when they are deleted or can't be read.
 PLAYS_LATER_REASON = "two other episodes of the show play the same sound after their opening scene"
 HEARD_OPENING_REASON = "two other episodes of the season play the sound of the opening IntroDB or TheIntroDB lists"
+# An intro season audio and another source have, but start or end apart (:func:`_part_both_have`).
+SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
 # An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);
 # read back by ``audio.season.copied_opening_unheard``.
 COPIED_OPENING_REASON = (
@@ -1505,6 +1507,37 @@ def _decide_from_single_source(mtype: MarkerType, sane: list[Candidate], ctx: De
     return _no_evidence(mtype, _own_marker(ranked[0], ctx), reason)
 
 
+def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionContext) -> TypeDecision | None:
+    """The intro of a file where season audio and another source have the same titles, but start or end them too far
+    apart to agree: the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long. People leave a cast card or a
+    fade out of the titles, and season audio stops where a season's episodes stop sounding alike. Whichever of the two
+    is right, what they share lies inside the titles.
+
+    Args:
+        mtype: The marker type (only intros are decided so).
+        sane: Its candidates that passed the sanity checks, none agreeing with another independent one.
+        ctx: The file's context.
+
+    Returns:
+        The decision with the longest such part, or None.
+    """
+    if mtype is not MarkerType.INTRO or ctx.publish_when != "medium":
+        return None
+    shared = []
+    for audio in (c for c in sane if c.source is Source.SEASON_AUDIO):
+        for other in (c for c in sane if _group(c) != _group(audio)):
+            spans = [(c.start_ms, resolve_end_ms(c, ctx.duration_ms)) for c in (audio, other)]
+            start, end = max(a for a, _ in spans), min(b for _, b in spans)
+            if end - start >= MIN_ONLINE_INTRO_AT_START_MS:
+                shared.append((end - start, -_ENUM_ORDER[other.source], start, end, other.source))
+    if not shared:
+        return None
+    _length, _order, start, end, source = max(shared)
+    marker = _composed_marker(mtype, end, start, {Source.SEASON_AUDIO, source}, ctx)
+    names = " and ".join(_SOURCE_LABELS.get(Source(s), s) for s in marker.decided_by)
+    return TypeDecision(mtype, DecisionStatus.DECIDED, (marker,), None, f"{SHARED_PART_REASON}: {names}")
+
+
 def _lone_answer_reason(mtype: MarkerType, sane: list[Candidate], best: Candidate, *, alone_allowed: bool) -> str:
     """Why a type nothing disagrees about is still undecided: only one source (or only copies of one) answered.
 
@@ -1707,6 +1740,8 @@ def _decide_type(
         decision = _decide_from_cliques(mtype, cliques, ctx)
     else:
         decision = _decide_from_single_source(mtype, sane, ctx)
+        if decision.status is not DecisionStatus.DECIDED:
+            decision = _part_both_have(mtype, sane, ctx) or decision
 
     # An agreeing pair that contradicts the result undoes it, unless the result rests on a read of this file.
     if decision.status is DecisionStatus.DECIDED and not _rests_on_a_file_read(_decided_marker(decision), sane, ctx):

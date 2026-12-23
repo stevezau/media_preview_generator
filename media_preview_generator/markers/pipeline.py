@@ -58,6 +58,7 @@ from .decide import (
     DECIDE_RULES_VERSION,
     INTRO_RECAP_OVERLAP_REASON,
     NO_EVIDENCE_REASON,
+    SHARED_PART_REASON,
     DecisionContext,
     DecisionStatus,
     FileLimits,
@@ -1744,16 +1745,22 @@ def _rests_only_on(decision: TypeDecision, sources: frozenset[str]) -> bool:
 
 
 def _decided_beyond_chapters(decision: TypeDecision) -> bool:
-    """Decided, and not by chapters alone nor by season audio alone: two agreeing sources may still veto a chapter
-    and one disagreeing source sends a season-audio intro to review. A marker
-    carried over from a replaced file stands only until the file has evidence of its own.
+    """Decided, and not by chapters alone nor by season audio alone (:func:`_needs_another_source`): two agreeing
+    sources may still veto a chapter. A marker carried over from a replaced file stands only until the file has evidence
+    of its own.
 
     A chapter or season audio answer that markers already on servers shortened or confirmed still stands alone: server
     markers never decide on their own (rule 7).
     """
     if decision.status is not DecisionStatus.DECIDED or any(is_carried_over(m) for m in decision.markers):
         return False
-    return not (_rests_only_on(decision, _CHAPTERS_AND_SERVERS) or _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS))
+    return not (_rests_only_on(decision, _CHAPTERS_AND_SERVERS) or _needs_another_source(decision))
+
+
+def _needs_another_source(decision: TypeDecision) -> bool:
+    """Whether season audio decided a type alone, where one disagreeing source takes it back, or decided the part it
+    shares with a source that disagrees, where one more source can give the whole of it."""
+    return _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or decision.reason.startswith(SHARED_PART_REASON)
 
 
 def _all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:
@@ -1763,12 +1770,12 @@ def _all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[Mar
 def _only_confirming_chapters(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:
     """Every type is decided and some only by chapters, so the search goes on only to let sources contradict them.
 
-    A type season audio decided alone isn't: TheIntroDB is asked for it on its usual schedule, like every online source.
+    A type that :func:`_needs_another_source` isn't: TheIntroDB is asked for it on its usual schedule, like every online source.
     """
     return (
         all(decisions[t].status is DecisionStatus.DECIDED for t in types)
         and not _all_decided(decisions, types)
-        and not any(_rests_only_on(decisions[t], _SEASON_AUDIO_AND_SERVERS) for t in types)
+        and not any(_needs_another_source(decisions[t]) for t in types)
     )
 
 

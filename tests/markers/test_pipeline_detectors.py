@@ -15,6 +15,7 @@ from media_preview_generator.markers.decide import (
     AUDIO_OVER_CHAPTER_REASON,
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
+    SHARED_PART_REASON,
     DecisionStatus,
 )
 from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
@@ -175,6 +176,30 @@ class TestStoredAnswers:
         assert out is not None and out.outcome_key == FileOutcome.UP_TO_DATE.value
         detector.assert_not_called()
         due.assert_not_called()  # a decision made without it costs nothing more
+
+    @pytest.mark.parametrize("skipdb_ends", [None, 171_000], ids=["it-has-nothing", "it-agrees-with-the-longer"])
+    def test_a_source_after_the_two_that_share_only_a_part_is_still_asked(self, store, media, skipdb_ends):
+        skipdb = (Candidate(T.INTRO, 126_000, skipdb_ends, Source.SKIPDB),) if skipdb_ends else ()
+        clients = _clients(
+            introdb=LookupResult("ok", (Candidate(T.INTRO, 126_000, 170_000, Source.INTRODB),)),
+            skipdb=LookupResult("ok" if skipdb else "no_data", skipdb),
+        )
+        raw = {
+            "sources": [{"id": source, "enabled": True} for source in ("season_audio", "introdb", "skipdb")],
+            "detect": {"intro": True, "credits": False},
+        }
+        detector = MagicMock(return_value=[AUDIO_INTRO])
+        ctx = _ctx(
+            store, _registry(media, ServerType.PLEX), detectors=(_spec(detector),), settings_raw=raw, clients=clients
+        )
+        _run(ctx, media, _pubs(), stage="process")
+        rec = store.get_file(media)
+        (marker,), reason = store.get_markers(rec.id)[T.INTRO], store.get_decisions(rec.id)[T.INTRO].reason
+        assert len(clients["skipdb"].calls) == 1
+        if skipdb:
+            assert (marker.end_ms, reason) == (170_000, "sources agree: introdb, skipdb")
+        else:
+            assert marker.end_ms == 158_000 and reason.startswith(SHARED_PART_REASON)
 
     @pytest.mark.parametrize("due", [False, True], ids=["answer-current", "answer-due"])
     @pytest.mark.parametrize("answer", [AUDIO_INTRO, HINT_INTRO], ids=["season-audio", "previous-season-hint"])
