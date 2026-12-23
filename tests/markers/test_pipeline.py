@@ -47,6 +47,7 @@ from media_preview_generator.markers.publishers.base import (
     PublishError,
     Shown,
 )
+from media_preview_generator.markers.publishers.jellyfin import SEGMENT_TYPES
 from media_preview_generator.markers.settings import load_global, validate_global
 from media_preview_generator.markers.sources import ratelimit
 from media_preview_generator.markers.sources.online import LookupResult
@@ -2137,10 +2138,32 @@ class TestServerMarkers:
         clients = _clients(theintrodb=LookupResult("ok", (TIDB_INTRO,)))
         _run(_ctx(store, reg, clients=clients, settings_raw=INTRO_ONLY), media, {"jellyfin-1": jf})
         assert jf.write.call_count == 1
-        ctx = _ctx(store, reg, clients=clients, settings_raw=INTRO_ONLY, force=True)
+        ctx = _ctx(store, reg, clients=clients, settings_raw=INTRO_ONLY)
         out, _ = _run(ctx, media, {"jellyfin-1": jf})
         reg.get("jellyfin-1").get_media_segments.assert_called_once_with("item-jellyfin-1")
         assert out.outcome_key == FileOutcome.UP_TO_DATE.value
+
+    @pytest.mark.parametrize("asked_by", ["force", "redo_older"])
+    def test_redetecting_drops_an_intro_jellyfin_no_longer_has(self, store, media, asked_by):
+        """With credits published there, the intro it had once would contradict the other sources for good."""
+        reg = _registry(media, ServerType.JELLYFIN)
+        jellyfin, publisher = reg.get("jellyfin-1"), ready_publisher("jellyfin_bridge")
+        _serve_intro(reg, "jellyfin-1", 127_000, 158_000)
+        _run(_ctx(store, reg), media, {"jellyfin-1": publisher}, probe=_probe(CHAPTERS_BOTH))
+        rec = store.get_file(media)
+        published = store.get_publish_state(rec.id, "jellyfin-1").markers
+        assert MarkerType.CREDITS in {m.type for m in published}
+
+        ours = [(SEGMENT_TYPES[m.type], _ticks(m.start_ms), _ticks(m.end_ms)) for m in published]
+        jellyfin.get_media_segments.return_value = [
+            {"Type": kind, "StartTicks": start, "EndTicks": end} for kind, start, end in ours
+        ]
+        jellyfin.get_bridge_markers.return_value = [
+            {"type": kind, "startTicks": start, "endTicks": end} for kind, start, end in ours
+        ]
+        _run(_ctx(store, reg, **{asked_by: True}), media, {"jellyfin-1": publisher}, probe=_probe(CHAPTERS_BOTH))
+        stored = [r for r in store.evidence_rows(rec.id) if r.source is Source.SERVER_MARKERS]
+        assert [(r.origin, r.type) for r in stored] == [("jellyfin-1", None)]
 
 
 # A season of Blu-rays: the markers Plex serves (its own detection, prod), IntroDB's
