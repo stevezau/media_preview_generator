@@ -214,6 +214,9 @@ NAME_SHOWN_REASON = "the show's name is on screen during or just after the openi
 # ``audio.season``: what the other episodes told stands when they are deleted or can't be read.
 PLAYS_LATER_REASON = "two other episodes of the show play the same sound after their opening scene"
 HEARD_OPENING_REASON = "two other episodes of the season play the sound of the opening IntroDB or TheIntroDB lists"
+# Titles nothing in the file settles, told by other episodes that have them as their intro (``audio.season.known_titles``,
+# which reads it back: such an intro is no proof for the next episode, and stays when the others are deleted).
+KNOWN_TITLES_REASON = "two other episodes of the show have the same sound as their intro"
 # An intro season audio and another source have, but start or end apart (:func:`_part_both_have`).
 SHARED_PART_REASON = "sources disagree on where the titles start or end, so only the part they share counts"
 # An opening left out because no other episode of the season has its sound (``DecisionContext.copied_opening_unheard``);

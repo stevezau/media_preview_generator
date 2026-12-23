@@ -1514,6 +1514,39 @@ class MarkerStore:
             files.setdefault(path, (path, r["duration_ms"], []))[2].append(candidate)
         return list(files.values())
 
+    def season_intros(self, season_key: str) -> list[tuple[str, Marker, str]]:
+        """The intros decided for a season's files, read at once.
+
+        Args:
+            season_key: The season's key (``files.season_key``).
+
+        Returns:
+            Path, intro and the decision's reason of each file that has one, sorted by path; files missing from disk are
+            left out.
+        """
+        with self._reading() as conn:
+            rows = conn.execute(
+                "SELECT f.canonical_path, m.start_ms, m.end_ms, m.decided_by, m.locked, d.reason FROM files f "
+                "JOIN markers m ON m.file_id = f.id AND m.type=? "
+                "LEFT JOIN decisions d ON d.file_id = f.id AND d.type = m.type "
+                "WHERE f.season_key=? AND f.missing_since IS NULL ORDER BY f.canonical_path, m.start_ms",
+                (MarkerType.INTRO.value, season_key),
+            ).fetchall()
+        return [
+            (
+                r["canonical_path"],
+                Marker(
+                    MarkerType.INTRO,
+                    r["start_ms"],
+                    r["end_ms"],
+                    tuple(json.loads(r["decided_by"])),
+                    bool(r["locked"]),
+                ),
+                r["reason"] or "",
+            )
+            for r in rows
+        ]
+
     def files_waiting_for_other_versions(self, detector: str | None = None, version: int = 0) -> list[str]:
         """Canonical paths of the files whose last publish to a server waits for its item's other versions to agree
         (``outcomes.VERSIONS_WAITING``), sorted; files missing from disk are left out.

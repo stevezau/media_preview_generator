@@ -42,6 +42,7 @@ from .audio.season import (
     SeasonReadAhead,
     copied_opening_unheard,
     frame_rate_of,
+    known_titles,
     listed_opening_heard,
     opening_plays_later,
     season_audio_spec,
@@ -57,6 +58,8 @@ from .decide import (
     DECIDE_RULES,
     DECIDE_RULES_VERSION,
     INTRO_RECAP_OVERLAP_REASON,
+    KNOWN_TITLES_REASON,
+    NAME_SHOWN_REASON,
     NO_EVIDENCE_REASON,
     SHARED_PART_REASON,
     DecisionContext,
@@ -114,6 +117,7 @@ from .locks import FILE_RUN_LOCKS
 from .locks import KeyedLocks as _KeyedLocks
 from .missing import adopt_moved, gone_now, mark_if_missing
 from .models import (
+    ONLINE_SOURCES,
     SERVER_SOURCES,
     STALE_SERVER_MARKERS_DETAIL,
     Candidate,
@@ -1378,7 +1382,8 @@ def _decide(
     """Decide from everything stored for the enabled sources, so a forced and a normal run always agree.
 
     Titles that count for the show's name on screen (``Candidate.shows_name``) give an intro where nothing else does: too
-    few of the season's episodes share them for the sound to outweigh what the other answers decide.
+    few of the season's episodes share them for the sound to outweigh what the other answers decide. Where they don't
+    give one either, the show's other episodes that have an intro can tell this one's (``audio.season.known_titles``).
 
     Args:
         ctx: The job's context.
@@ -1396,7 +1401,48 @@ def _decide(
         intro = decisions[MarkerType.INTRO]
         if intro.status is not DecisionStatus.NO_EVIDENCE:
             return decisions
-    return _decide_by(ctx, rec, types, evidence, intro_chapter_limit)
+    decisions = _decide_by(ctx, rec, types, evidence, intro_chapter_limit)
+    if MarkerType.INTRO not in types or decisions[MarkerType.INTRO].status is not DecisionStatus.NO_EVIDENCE:
+        return decisions
+    return _decide_by_known_titles(ctx, rec, types, evidence, intro_chapter_limit) or decisions
+
+
+def _decide_by_known_titles(
+    ctx: PipelineContext,
+    rec: FileRecord,
+    types: frozenset[MarkerType],
+    evidence: list[Candidate],
+    intro_chapter_limit: int | None,
+) -> dict[MarkerType, TypeDecision] | None:
+    """:func:`_decide` with the titles the show's other episodes tell (``known_titles``) in place of what season audio
+    found in the season; None when they tell none, or the other sources contradict them. Season audio looks first.
+
+    One online listing alone doesn't: it can be timed on another release, or list the recap. In a sample of 22 files
+    where one did, these were the titles each time.
+    """
+    titles = known_titles(ctx, rec) if _answered_at_this_version(ctx, rec, Source.SEASON_AUDIO) else None
+    if titles is None:
+        return None
+    enabled = _decision_order(ctx.settings)
+    others = [
+        c
+        for c in evidence
+        if c.source.value in enabled and c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
+    ]
+    decisions = _decide_by(ctx, rec, types, [*others, titles], intro_chapter_limit)
+    listed = {c.source for c in others if c.type is MarkerType.INTRO}
+    if (
+        decisions[MarkerType.INTRO].status is not DecisionStatus.DECIDED
+        and len(listed) == 1
+        and listed <= ONLINE_SOURCES
+    ):
+        others = [c for c in others if c.type is not MarkerType.INTRO]
+        decisions = _decide_by(ctx, rec, types, [*others, titles], intro_chapter_limit)
+    intro = decisions[MarkerType.INTRO]
+    if intro.status is not DecisionStatus.DECIDED:
+        return None
+    reason = f"{KNOWN_TITLES_REASON}; {intro.reason.removeprefix(f'{NAME_SHOWN_REASON}; ')}"
+    return {**decisions, MarkerType.INTRO: replace(intro, reason=reason)}
 
 
 def _decide_by(

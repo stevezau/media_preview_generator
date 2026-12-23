@@ -1071,7 +1071,8 @@ How a file is decided:
   intro.
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
   lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening of 10 to 20 seconds
-  at the very start of the file, IntroDB, TheIntroDB or the show's other episodes have to confirm it.
+  at the very start of the file, the show's name on screen, IntroDB, TheIntroDB or the show's other episodes have to
+  confirm it.
 - Answers fail the sanity checks if an intro starts after 35% of the file or runs to its end, or credits start before the
   last 25%. On an episode under 30 minutes, credit text and an online database that agree on a credits start may place
   it anywhere in the part searched for credit text.
@@ -1240,6 +1241,13 @@ Season audio compares an episode with the other episodes of its season.
   for the name.
 - An intro found by the show's name on screen is used only when the other sources don't settle on one. When they do,
   theirs stays as it is.
+- When nothing else gives an episode an intro, the show's other episodes can. It gets one if two of them already have an
+  intro whose sound this episode plays in its first 10 minutes: at least half of it, and 6 seconds or more.
+  - The intros that count are those set by hand, from a chapter, from an online listing another source agrees with, or of
+    20 seconds or more. One found this way doesn't count for the next episode.
+  - One online listing of another place doesn't stop it. Two listings, a chapter or a server's own marker do.
+  - It takes an episode's intro from the episodes nearest to it, in any season. An episode checked before they have
+    theirs gets its intro the next time a job checks it.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
   the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
   seasons tell where the titles end. Everything up to there counts as one intro if:

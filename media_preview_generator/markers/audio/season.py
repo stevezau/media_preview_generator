@@ -34,11 +34,13 @@ from loguru import logger
 
 from ...plex_client import VIDEO_EXTENSIONS
 from ...shutdown import is_shutting_down
+from ..carry_over import is_carried_over
 from ..credits import frames
 from ..decide import (
     COPIED_OPENING_REASON,
     HEARD_OPENING_REASON,
     INTRO_END_TOLERANCE_MS,
+    KNOWN_TITLES_REASON,
     LISTED_PAST_OPENING_MS,
     MIN_SEASON_OPENINGS,
     PLAYS_LATER_REASON,
@@ -56,7 +58,7 @@ from ..decide import (
 from ..external_ids import FolderNames, ids_from_path, is_extra, same_show_names, season_folder_number
 from ..freeze import Freeze
 from ..missing import adopt_moved, library_folders
-from ..models import Candidate, FileIdentity, Marker, MarkerType, Source
+from ..models import SERVER_SOURCES, Candidate, FileIdentity, Marker, MarkerType, Source
 from ..probe import MediaProbe, ProbeError, ProbeStalledError, probe_media
 from ..progress import StepProgress, WorkerProgress
 from ..season_cache import SeasonCache, SeasonResults
@@ -217,6 +219,12 @@ MAX_GROUP_EPISODES = 40
 # A season member ffprobe couldn't read, or ffmpeg couldn't fingerprint, is left out of other episodes' season steps for
 # this long (while unchanged).
 UNREADABLE_MEMBER_RETRY = timedelta(days=1)
+# Titles nothing in an episode settles, told by other episodes whose intro plays in it too (:func:`known_titles`): the
+# shortest intro that counts, and how much of it must be heard: a presenter can talk over the rest (Top Gear S13E03).
+MIN_KNOWN_TITLES_S = 6.0
+KNOWN_TITLES_SHARE = 0.5
+# An intro only these decided rests on its sound alone.
+_HEARD_ONLY = frozenset(s.value for s in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS, *SERVER_SOURCES))
 # How much of an opening's sound another episode must share for it to be heard there, and in how many episodes it must be
 # missing to count as unheard (:func:`_opening_heard`). Of 147 short openings only the online databases gave,
 # 145 shared 5 s or more with another episode.
@@ -1813,6 +1821,130 @@ def opening_plays_later(
     return len(later) >= MIN_SEASON_OPENINGS
 
 
+def _tells_others(marker: Marker, reason: str) -> bool:
+    """Whether an episode's intro can tell another's (:func:`known_titles`).
+
+    One a user set or two sources agree on does, as does an intro chapter. Season audio's own word, a server's agreeing
+    or not, does from ``MIN_FILE_START_LENGTH_S`` on: a shorter stretch every episode plays can be a logo. An intro told
+    by other episodes or carried over from a replaced file doesn't, or one wrong answer could go through a whole show.
+    """
+    if marker.locked:
+        return True
+    if is_carried_over(marker) or reason.startswith(KNOWN_TITLES_REASON):
+        return False
+    return marker.end_ms - marker.start_ms >= MIN_FILE_START_LENGTH_S * 1000 or not _HEARD_ONLY.issuperset(
+        marker.decided_by
+    )
+
+
+def _intros_known(ctx: PipelineContext, rec: FileRecord) -> Iterator[tuple[tuple[int, int], str, Marker]]:
+    """The files of the show's other episodes whose intro can tell this one's, with their episode: the season's, the
+    nearest first, then the other seasons'."""
+    own = cast(tuple[int, int], season_and_episode(rec.canonical_path))
+    view = _season_view(ctx, rec.canonical_path)
+    for files in (view.group().episodes, *view.other_seasons()):
+        found = {
+            path: marker
+            for folder in dict.fromkeys(os.path.dirname(path) for path in files)
+            for path, marker, reason in ctx.store.season_intros(folder)
+            if _tells_others(marker, reason)
+        }
+        numbered = [(episode, path) for path in files if path in found and (episode := season_and_episode(path))]
+        for episode, path in sorted(numbered, key=lambda e: (abs(e[0][1] - own[1]), e)):
+            if episode != own:
+                yield episode, path, found[path]
+
+
+def known_titles(ctx: PipelineContext, rec: FileRecord) -> Candidate | None:
+    """The titles of an episode no other rule finds an intro in, as at least two other episodes of the show have them as
+    theirs: this one plays the same sound in its first 10 minutes. Where only those episodes have their titles listed,
+    in chapters, or at a place their season shares, nothing in this file tells them.
+
+    An intro told this way before stays when too few of the others are left to compare, or one of them still has it: they
+    can be deleted since, or be on a disk that can't be read now. It goes when theirs were corrected. A forced run only
+    counts what they tell now.
+
+    Args:
+        ctx: The job's context.
+        rec: The file.
+
+    Returns:
+        Season audio's answer: from where two of them start to share its sound, to where the most of them end alike.
+        None when they don't, or the file has no fingerprint yet.
+    """
+    if rec.season_key is None or season_and_episode(rec.canonical_path) is None:
+        return None
+    memo = ctx.run_memo(rec.canonical_path)
+    if "known titles" not in memo:
+        memo["known titles"] = _known_titles_heard(ctx, rec)
+    compared, heard = memo["known titles"]
+    before = _intro_decided_for(ctx, rec, KNOWN_TITLES_REASON)
+    alike = max(
+        ([span for span in heard if abs(span[1] - end_s) <= PIECE_END_TOLERANCE_S] for _start_s, end_s in heard),
+        key=len,
+        default=[],
+    )
+    if len(alike) >= MIN_SEASON_OPENINGS:
+        start_ms = round(sorted(alike)[MIN_SEASON_OPENINGS - 1][0] * 1000)
+        end_ms = round(float(np.median([end_s for _start_s, end_s in alike])) * 1000)
+        moved = before is None or max(abs(start_ms - before.start_ms), abs(end_ms - before.end_ms))
+        if before is None or moved >= KEEP_STORED_TIMES_MS:
+            return Candidate(MarkerType.INTRO, start_ms, end_ms, Source.SEASON_AUDIO, shows_name=True)
+    elif before is None or (
+        compared >= MIN_SEASON_OPENINGS
+        and all(abs(end_s * 1000 - before.end_ms) > INTRO_END_TOLERANCE_MS for _start_s, end_s in heard)
+    ):
+        return None
+    return Candidate(MarkerType.INTRO, before.start_ms, before.end_ms, Source.SEASON_AUDIO, shows_name=True)
+
+
+def _known_titles_heard(ctx: PipelineContext, rec: FileRecord) -> tuple[int, list[tuple[float, float]]]:
+    """How many other episodes' intros this one was compared with, and where it plays each it has."""
+    own = _cached_points(ctx, rec)
+    if own is None:
+        return 0, []
+    own, speed = own[: round(LATER_TITLES_WITHIN_S / POINT_S)], playback_speed(ctx.store.get_frame_rate(rec.id)[1])
+
+    def sound_of(path: str, intro: Marker) -> np.ndarray | None:
+        other = _current_record(ctx, path)
+        points = _cached_points(ctx, other)
+        if other is None or points is None or playback_speed(ctx.store.get_frame_rate(other.id)[1]) != speed:
+            return None
+        titles = points[round(intro.start_ms / 1000 / POINT_S) : round(intro.end_ms / 1000 / POINT_S)]
+        return titles if len(titles) * POINT_S >= MIN_KNOWN_TITLES_S else None
+
+    known: dict[tuple[int, int], np.ndarray] = {}
+    for episode, path, intro in _intros_known(ctx, rec):
+        if episode not in known and (titles := sound_of(path, intro)) is not None:
+            known[episode] = titles
+        if len(known) == MAX_GROUP_EPISODES:
+            break
+    if len(known) < MIN_SEASON_OPENINGS:
+        return len(known), []
+    heard = []
+    for titles in known.values():
+        runs = _longest_in_step(pair_runs(own, titles, MIN_HEARD_RUN_S))
+        least_s = max(MIN_KNOWN_TITLES_S, KNOWN_TITLES_SHARE * len(titles) * POINT_S)
+        if sum(run.a_end_s - run.a_start_s for run in runs) >= least_s:
+            start_s, end_s = min(run.a_start_s for run in runs), max(run.a_end_s for run in runs)
+            if not _mostly_silence(own, IntroSegment(start_s, end_s, 0)):
+                heard.append((start_s, end_s))
+    return len(known), heard
+
+
+def _longest_in_step(runs: Sequence[Run]) -> list[Run]:
+    """Of the stretches two files share, those at one distance from each other that add up to the most: titles talked
+    over in between."""
+    return max(
+        (
+            [run for run in runs if abs((run.a_start_s - run.b_start_s) - (at.a_start_s - at.b_start_s)) <= 1]
+            for at in runs
+        ),
+        key=lambda alike: sum(run.a_end_s - run.a_start_s for run in alike),
+        default=[],
+    )
+
+
 def _intro_decided_for(ctx: PipelineContext, rec: FileRecord, *reasons: str) -> Marker | None:
     """The file's stored intro (these rules decide one) when its decision's reason starts with one of these. A forced run
     checks the other episodes again instead."""
@@ -2136,12 +2268,9 @@ def season_audio_due(rec: FileRecord, ctx: PipelineContext) -> bool:
         folders = ", ".join(sorted(view.unreadable))
         _log_once_in_a_while(folders, "Season audio waits for {} to be read again", folders)
         return False
-    stored, _unread, failed_at = (ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) or "").partition(
-        _OPENING_UNREAD
-    )
+    stored, _reads, failed_at = _stored_run(ctx, rec)
     if failed_at and ctx.now().timestamp() - int(failed_at) >= OPENING_RETRY.total_seconds():
         return True
-    stored = stored.partition(_NAME_READ)[0]
     of_the_season, asked, of_the_others = stored.partition(_OTHER_SEASONS)
     if asked and of_the_season == current:
         completed = of_the_others == _COMPLETED
@@ -2823,14 +2952,19 @@ class _NameRead(NamedTuple):
     shown: title_text.NameShown
 
 
+def _stored_run(ctx: PipelineContext, rec: FileRecord) -> tuple[str, str, str]:
+    """The parts of the file's stored detector run: the signature of what it was matched with, what the frames read for
+    the show's name showed, and when they couldn't be read (each "" when there is none)."""
+    stored, _sep, failed_at = (ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) or "").partition(_OPENING_UNREAD)
+    signature, _sep, reads = stored.partition(_NAME_READ)
+    return signature, reads, failed_at
+
+
 def _names_read_before(ctx: PipelineContext, rec: FileRecord) -> list[_NameRead]:
     """What this version read of the file's frames for the show's name."""
     if ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) != SEASON_AUDIO_ANSWER_VERSION:
         return []
-    stored, _unread, _failed_at = (ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) or "").partition(
-        _OPENING_UNREAD
-    )
-    _signature_part, _sep, reads = stored.partition(_NAME_READ)
+    _signature_part, reads, _failed_at = _stored_run(ctx, rec)
     return [
         _NameRead(start_s, end_s, title_text.NameShown(alone, beside_others))
         for start_s, end_s, alone, beside_others in json.loads(reads or "[]")
@@ -2858,7 +2992,7 @@ def _read_of(wanted: _ToRead, reads: Sequence[_NameRead]) -> _NameRead | None:
 
 def _completed_before(ctx: PipelineContext, rec: FileRecord) -> bool:
     """Whether the other seasons completed the file's stored season audio answer, and this version made it."""
-    stored = ctx.store.get_detector_run(rec.id, Source.SEASON_AUDIO) or ""
+    stored, _reads, _failed_at = _stored_run(ctx, rec)
     current = ctx.store.evidence_version(rec.id, Source.SEASON_AUDIO) == SEASON_AUDIO_ANSWER_VERSION
     return current and stored.partition(_OTHER_SEASONS)[2] == _COMPLETED
 
@@ -3107,7 +3241,7 @@ def detect_season_audio(
                 ctx, rec, view, points[rec.canonical_path], opening, turned_down=segment is None
             )
 
-    def name_shown_at(end_s: float, start_s: float = 0.0) -> title_text.NameShown | None:
+    def read_for_name(end_s: float, start_s: float = 0.0) -> title_text.NameShown | None:
         phase("Reading the opening's text…")
         try:
             return title_text.look_for_name(
@@ -3131,7 +3265,7 @@ def detect_season_audio(
         found = candidate(segment)
         shown = _shown_in_opening_before(ctx, rec, found)
         if _is_unread_opening(ctx, rec, found):
-            shown_at = name_shown_at(cast(int, found.end_ms) / 1000)
+            shown_at = read_for_name(cast(int, found.end_ms) / 1000)
             shown = shown if shown_at is None else bool(shown_at.alone)
             opening_unread = shown is None
         candidates.append(replace(found, shows_name=shown))
@@ -3143,7 +3277,7 @@ def detect_season_audio(
         for wanted in to_read:
             read = _read_of(wanted, [*unnamed, *reads] if ctx.force else [*unnamed, *reads, *before])
             if read is None:
-                shown_at = name_shown_at(wanted.end_s, wanted.start_s)
+                shown_at = read_for_name(wanted.end_s, wanted.start_s)
                 if shown_at is not None:
                     read = _NameRead(round(wanted.start_s, 1), round(wanted.end_s, 1), shown_at)
                 else:

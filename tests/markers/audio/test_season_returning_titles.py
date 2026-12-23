@@ -373,7 +373,7 @@ class TestTheDetector:
 
         def points(path: str) -> np.ndarray:
             here = any(path in paths for paths in (own, *alike))
-            return _episode_points(path) if here else noise(zlib.crc32(path.encode()), N_POINTS)
+            return _episode_points(path) if here else noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
 
         with Audio(points=points):
             _fingerprint(store, *alike, *between)
@@ -399,7 +399,7 @@ class TestTheDetector:
         def points(path: str) -> np.ndarray:
             body = rest(path)
             if path in s3[3:]:
-                body[: pts(60.0)] = noise(zlib.crc32(path.encode()), pts(60.0))
+                body[: pts(60.0)] = noise(zlib.crc32(os.path.basename(path).encode()), pts(60.0))
             return body
 
         with Audio(points=points):
@@ -408,7 +408,10 @@ class TestTheDetector:
             assert _due(store, s3[0]) is False
             _fingerprint(store, s1, s2)
             assert _due(store, s3[0]) is True
-            assert _publish(store, s3[0])[0] == intro
+            # Either way the show's first two seasons have all of it as their intro (``known_titles``).
+            assert _publish(store, s3[0])[0] == (intro or (0, 26))
+            found = [c for c in store.get_evidence(store.get_file(s3[0]).id) if c.source is Source.SEASON_AUDIO]
+            assert [(round(c.start_ms / 1000), round(c.end_ms / 1000)) for c in found] == ([intro] if intro else [])
             assert _due(store, s3[0]) is False
 
     def test_it_doesnt_stay_once_the_other_seasons_say_otherwise(self, store, show):
@@ -530,7 +533,7 @@ def test_a_25_fps_release_in_a_film_rate_season_is_answered_in_its_own_time(stor
     def at_film_rate(path: str) -> np.ndarray:
         body = _episode_points(path)
         if path in s3[sharing:]:
-            body[: pts(60.0)] = noise(zlib.crc32(path.encode()), pts(60.0))
+            body[: pts(60.0)] = noise(zlib.crc32(os.path.basename(path).encode()), pts(60.0))
         return body
 
     def points(path: str) -> np.ndarray:
@@ -801,7 +804,7 @@ def _first_part(path: str) -> np.ndarray:
     """A season of six: the first four episodes share the first 12 s of the titles, and the first and the last two the
     card at their end, with a little of what comes before."""
     body, number = (
-        noise(zlib.crc32(path.encode()), N_POINTS),
+        noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS),
         int(re.search(r"E(\d+)", os.path.basename(path)).group(1)),
     )
     titles = np.zeros(N_POINTS, dtype=np.uint32)
@@ -811,6 +814,15 @@ def _first_part(path: str) -> np.ndarray:
     if number in (1, 5, 6):
         Plant(CARD, 26.0, 4.0).into(body, 0)
     return body
+
+
+def _talked_over_in(paths: set[str]):
+    """:func:`_talked_over` in these episodes; the others share nothing."""
+
+    def points(path: str) -> np.ndarray:
+        return _talked_over(path) if path in paths else noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+
+    return points
 
 
 def _name_at(*seconds: float):
@@ -879,7 +891,11 @@ class TestTitlesTheShowsNameConfirms:
         episodes = show(1, episodes=8)
 
         def points(path: str) -> np.ndarray:
-            return _after_a_scene(path) if path in episodes[:3] else noise(zlib.crc32(path.encode()), N_POINTS)
+            return (
+                _after_a_scene(path)
+                if path in episodes[:3]
+                else noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
+            )
 
         words = lambda _path: [["SHOW"] if n == frame else [] for n in range(60)]  # noqa: E731
         with Audio(points=points, words=words) as audio:
@@ -897,7 +913,7 @@ class TestTitlesTheShowsNameConfirms:
         episodes = show(1, episodes=9)
 
         def points(path: str) -> np.ndarray:
-            body = noise(zlib.crc32(path.encode()), N_POINTS)
+            body = noise(zlib.crc32(os.path.basename(path).encode()), N_POINTS)
             own = path == episodes[0]
             if path in episodes[:4]:
                 Plant(LOGO, 50.0 if own else 0.0, 8.0).into(body, 0)
@@ -977,8 +993,7 @@ class TestTitlesTheShowsNameConfirms:
         """Top Gear S09E03: a later broadcast's file, with that broadcast's titles."""
         own, between, far = show(1), [show(n, 1) for n in range(2, 11)], show(11)
         plays = {own[0], *far}
-        points = lambda path: _talked_over(path) if path in plays else noise(zlib.crc32(path.encode()), N_POINTS)  # noqa: E731
-        with Audio(points=points, words=_name_at(17.5)):
+        with Audio(points=_talked_over_in(plays), words=_name_at(17.5)):
             _fingerprint(store, *between, far)
             assert _publish(store, own[0])[0] == (0, 19)
 
@@ -999,8 +1014,7 @@ class TestTitlesTheShowsNameConfirms:
         ninth = s2[7].replace("E08", "E09")
         assert season._sample([*s2, ninth]) == season._sample(s2)
         alike = {s1[0], s2[0], ninth}
-        points = lambda path: _talked_over(path) if path in alike else noise(zlib.crc32(path.encode()), N_POINTS)  # noqa: E731
-        with Audio(points=points, words=_name_at(17.5)):
+        with Audio(points=_talked_over_in(alike), words=_name_at(17.5)):
             _fingerprint(store, s2)
             assert _publish(store, s1[0])[0] is None
             assert _due(store, s1[0]) is False

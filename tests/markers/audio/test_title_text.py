@@ -194,7 +194,6 @@ class TestTheDetector:
     def test_its_frames_are_read_once_but_for_a_re_detect(self, store, episodes, words, force, reads):
         with Audio(points=_points(14.0), words=words) as audio:
             first = _publish(store, episodes[0])
-            store.get_file(episodes[0])
             season.detect_season_audio(store.get_file(episodes[0]), ctx=_context(store, episodes[0], force=force))
             assert _publish(store, episodes[0]) == first
         assert len(audio.read) == reads

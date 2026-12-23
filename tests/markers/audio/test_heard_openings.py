@@ -1,11 +1,13 @@
 """Short openings the season's own sound confirms: one IntroDB or TheIntroDB lists that season audio didn't find (Bob's
-Burgers S03E01), and one season audio found that other episodes play after a scene (Mayday)."""
+Burgers S03E01), and one season audio found that other episodes play after a scene (Mayday). And titles nothing in
+the file settles, told by other episodes that have them as their intro."""
 
 from __future__ import annotations
 
 import os
 import re
 import zlib
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -13,7 +15,8 @@ import pytest
 from media_preview_generator.markers import pipeline
 from media_preview_generator.markers.audio import season
 from media_preview_generator.markers.audio.matcher import pair_runs
-from media_preview_generator.markers.models import Candidate, MarkerType, Source
+from media_preview_generator.markers.decide import DecisionStatus, TypeDecision
+from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
 from media_preview_generator.markers.probe import MediaProbe
 from media_preview_generator.markers.speed import FILM_FPS, PAL_FPS
 from media_preview_generator.servers.base import ServerType
@@ -60,7 +63,7 @@ def episodes(tmp_path):
 
 def _context(store, path, *, sources=(*ONLINE, "season_audio"), detectors=None, force=False):
     settings = {
-        "sources": [{"id": name, "enabled": name in sources} for name in (*ONLINE, "season_audio")],
+        "sources": [{"id": name, "enabled": name in sources} for name in (*ONLINE, "season_audio", "server_markers")],
         "detect": {"intro": True, "credits": False},
     }
     detectors = (season_spec(),) if detectors is None else detectors
@@ -76,7 +79,7 @@ def _fingerprint(store, paths, points, *, rates=None, fail=None) -> None:
 def _answers(store, path, **times: tuple[int, int]) -> None:
     """The file's stored answers: each source's intro, and nothing from season audio unless given."""
     rec = store.get_file(path)
-    for source in (Source.INTRODB, Source.THEINTRODB, Source.SKIPDB, Source.SEASON_AUDIO):
+    for source in (Source.INTRODB, Source.THEINTRODB, Source.SKIPDB, Source.SEASON_AUDIO, Source.SERVER_MARKERS):
         found = [Candidate(MarkerType.INTRO, *times[source.value], source)] if source.value in times else []
         version = season.SEASON_AUDIO_ANSWER_VERSION if source is Source.SEASON_AUDIO else None
         store.replace_evidence(rec.id, source, found, version=version)
@@ -360,3 +363,306 @@ class TestOpeningOthersPlayAfterAScene:
         for path in paths[1:]:
             os.remove(path)
         assert _intro(store, paths[0], force=force) == ([(0, 14)] if known and not force else [])
+
+
+BY_TWO = ("introdb", "season_audio")
+LENGTH_S = 12.0
+
+
+def _know(store, path: str, span: tuple[float, float], *, by=BY_TWO, locked=False, reason="sources agree") -> None:
+    """What an earlier job decided for a file."""
+    rec = store.get_file(path)
+    start_ms, end_ms = (round(s * 1000) for s in span)
+    marker = Marker(MarkerType.INTRO, start_ms, end_ms, by, locked)
+    if locked:
+        store.lock_marker(rec.id, (marker,))
+        return
+    decision = TypeDecision(MarkerType.INTRO, DecisionStatus.DECIDED, (marker,), None, reason)
+    store.save_decisions(rec.id, {MarkerType.INTRO: decision}, settings_fingerprint="f")
+
+
+def _show(store, paths, at: dict[int, float | None], known=(2, 3), *, length_s=LENGTH_S, **kwargs) -> None:
+    """Every episode plays the titles where ``at`` says; those of ``known`` have them as their intro. Season audio found
+    nothing in the first."""
+    _fingerprint(store, paths, _points({e: None if s is None else (s, 0.0) for e, s in at.items()}, length_s=length_s))
+    _answers(store, paths[0])
+    for episode in known:
+        _know(store, paths[episode - 1], (at[episode], at[episode] + length_s), **kwargs)
+
+
+EVERYWHERE = {1: 200.0, 2: 40.0, 3: 90.0, 4: None, 5: None, 6: None}
+
+
+class TestKnownTitles:
+    @pytest.mark.parametrize("at", [0.0, 30.0, 200.0, 440.0], ids=["file-start", "early", "after-a-scene", "late"])
+    def test_an_episode_playing_the_intro_of_two_others_gets_it(self, store, episodes, at):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE | {1: at})
+        assert _intro(store, paths[0]) == [(round(at), round(at + LENGTH_S))]
+
+    def test_the_reason_says_so(self, store, episodes):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE | {1: 0.0})
+        reason = _decide(store, paths[0])[MarkerType.INTRO].reason
+        assert (
+            reason == "two other episodes of the show have the same sound as their intro; single source (season_audio)"
+        )
+
+    @pytest.mark.parametrize(
+        ("at", "known"),
+        [
+            (EVERYWHERE, (2,)),
+            (EVERYWHERE, ()),
+            (EVERYWHERE | {1: None}, (2, 3)),
+        ],
+        ids=["one-other", "no-other", "not-played-here"],
+    )
+    def test_otherwise_it_gets_none(self, store, episodes, at, known):
+        paths = episodes(*SIX)
+        _show(store, paths, at, known)
+        assert _intro(store, paths[0]) == []
+
+    @pytest.mark.parametrize("known", [(1, 2), (3, 4)], ids=["two-of-another", "one-of-its-own"])
+    def test_two_files_of_one_episode_count_once(self, store, episodes, known):
+        """Files 1 and 2 are another episode's; file 3 is this one's other version."""
+        paths = episodes("S01E01 1080p", "S01E02 1080p", "S01E02 2160p", "S01E01 2160p", "S01E03", "S01E04")
+        at = {1: (200.0, 0.0), 2: (40.0, 0.0), 3: (90.0, 0.0), 4: None}
+        _fingerprint(store, paths, _points(at, length_s=LENGTH_S))
+        _answers(store, paths[0])
+        for n in known:
+            start_s = at[int(re.search(r"E(\d\d)", paths[n]).group(1))][0]
+            _know(store, paths[n], (start_s, start_s + LENGTH_S))
+        assert _intro(store, paths[0]) == []
+
+    @pytest.mark.parametrize(
+        ("length_s", "by", "locked", "reason", "counts"),
+        [
+            (12.0, ("chapters",), False, "single source", True),
+            (12.0, ("season_audio",), False, "single source", False),
+            (12.0, ("season_audio",), True, "locked", True),
+            (24.0, ("season_audio",), False, "single source", True),
+            (24.0, ("season_audio",), False, season.KNOWN_TITLES_REASON + "; single source", False),
+            (5.0, ("chapters",), False, "single source", False),
+            (12.0, ("season_audio", "server_markers"), False, "sources agree", False),
+            (12.0, ("theintrodb", "server_markers"), False, "sources agree", True),
+            (12.0, ("season_audio_previous",), False, "single source", False),
+            (24.0, ("carried_over",), False, "carried over", False),
+            (24.0, ("carried_over",), True, "locked", True),
+        ],
+        ids=[
+            "chapters",
+            "short-by-sound",
+            "short-set-by-hand",
+            "long-by-sound",
+            "told-by-this-rule",
+            "too-short",
+            "short-by-sound-and-server",
+            "listed-and-server",
+            "short-by-last-season",
+            "carried-over",
+            "carried-over-set-by-hand",
+        ],
+    )
+    def test_which_intros_count(self, store, episodes, length_s, by, locked, reason, counts):
+        """One told by others this way isn't proof for the next, or one wrong intro would spread through the show."""
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE, length_s=length_s, by=by, locked=locked, reason=reason)
+        assert bool(_intro(store, paths[0])) is counts
+
+    @pytest.mark.parametrize(
+        ("length_s", "skipped", "found"),
+        [(20.0, 9.0, [(200, 211)]), (20.0, 11.0, []), (10.0, 4.5, [])],
+        ids=["most-of-it", "under-half", "under-6-s"],
+    )
+    def test_enough_of_the_intro_must_be_heard(self, store, episodes, length_s, skipped, found):
+        paths = episodes(*SIX)
+        titles = {1: (200.0, skipped), 2: (40.0, 0.0), 3: (90.0, 0.0), 4: None, 5: None, 6: None}
+        _fingerprint(store, paths, _points(titles, length_s=length_s))
+        _answers(store, paths[0])
+        for episode in (2, 3):
+            _know(store, paths[episode - 1], (titles[episode][0], titles[episode][0] + length_s))
+        assert _intro(store, paths[0]) == found
+
+    def test_both_must_be_heard(self, store, episodes):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE, known=(2,))
+        _know(store, paths[3], (60.0, 72.0))
+        assert _intro(store, paths[0]) == []
+
+    def test_the_other_seasons_count_too(self, store, episodes):
+        others = episodes("S02E01", "S02E02")
+        paths = episodes(*SIX)
+        titles = _points(EVERYWHERE | {2: (40.0, 0.0)} | {1: (200.0, 0.0), 3: None}, length_s=LENGTH_S)
+        _fingerprint(store, others, _points({1: (30.0, 0.0), 2: (50.0, 0.0)}, length_s=LENGTH_S))
+        _fingerprint(store, paths, titles)
+        _answers(store, paths[0])
+        _know(store, others[0], (30.0, 42.0))
+        assert _intro(store, paths[0]) == []
+        _know(store, others[1], (50.0, 62.0))
+        assert _intro(store, paths[0]) == [(200, 212)]
+
+    @pytest.mark.parametrize(("others", "found"), [(FILM_FPS, [(200, 212)]), (PAL_FPS, [])], ids=["same", "another"])
+    def test_only_files_at_its_speed_count(self, store, episodes, others, found):
+        paths = episodes(*SIX)
+        rates = {path: others if path in paths[1:3] else FILM_FPS for path in paths}
+        _fingerprint(
+            store, paths, _points({e: None if s is None else (s, 0.0) for e, s in EVERYWHERE.items()}, LENGTH_S),
+            rates=rates,
+        )  # fmt: skip
+        for path in paths:
+            rec = store.get_file(path)
+            store.set_frame_rate(rec.id, rates[path], identity=(rec.size, rec.mtime_ns))
+        _answers(store, paths[0])
+        for episode in (2, 3):
+            _know(store, paths[episode - 1], (EVERYWHERE[episode], EVERYWHERE[episode] + LENGTH_S))
+        assert _intro(store, paths[0]) == found
+
+    def test_another_file_of_an_episode_counts_when_the_first_cant_be_compared(self, store, episodes):
+        paths = episodes("S01E01", "S01E02 1080p", "S01E02 2160p", "S01E03", "S01E04")
+        _fingerprint(store, paths, _points({1: (200.0, 0.0), 2: (40.0, 0.0), 3: (90.0, 0.0), 4: None}, LENGTH_S))
+        _answers(store, paths[0])
+        for path, at in ((paths[1], 40.0), (paths[2], 40.0), (paths[3], 90.0)):
+            _know(store, path, (at, at + LENGTH_S))
+        os.utime(paths[1], (1, 1))
+        assert _intro(store, paths[0]) == [(200, 212)]
+
+
+class TestOtherAnswersComeFirst:
+    def test_what_the_sources_settle_on_stays(self, store, episodes):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        _answers(store, paths[0], introdb=(100_000, 130_000), skipdb=(100_000, 130_000))
+        assert _intro(store, paths[0]) == [(100, 130)]
+
+    @pytest.mark.parametrize("source", ONLINE)
+    def test_a_lone_listing_of_another_place_doesnt_count(self, store, episodes, source):
+        """It is timed on another release, or lists the recap."""
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        _answers(store, paths[0], **{source: (100_000, 130_000)})
+        decided = _decide(store, paths[0])[MarkerType.INTRO]
+        assert [(m.start_ms // 1000, m.decided_by) for m in decided.markers] == [(200, ("season_audio",))]
+
+    @pytest.mark.parametrize(
+        "answers",
+        [{"server_markers": (100_000, 130_000)}, {"introdb": (100_000, 130_000), "skipdb": (300_000, 330_000)}],
+        ids=["the-servers-own", "two-listings"],
+    )
+    def test_other_answers_that_contradict_it_leave_the_episode_without(self, store, episodes, answers):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        _answers(store, paths[0], **answers)
+        sources = (*ONLINE, "season_audio", "server_markers")
+        assert _intro(store, paths[0], sources=sources) == []
+
+    def test_a_source_turned_off_since_contradicts_nothing(self, store, episodes):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        _answers(store, paths[0], introdb=(100_000, 130_000), server_markers=(300_000, 330_000))
+        assert _intro(store, paths[0]) == [(200, 212)]
+
+    def test_one_listing_of_the_same_titles_agrees(self, store, episodes):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        _answers(store, paths[0], introdb=(200_000, 212_000))
+        decided = _decide(store, paths[0])[MarkerType.INTRO]
+        assert [m.decided_by for m in decided.markers] == [("introdb", "season_audio")]
+
+    def test_a_short_opening_season_audio_found_is_replaced(self, store, episodes):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        _answers(store, paths[0], season_audio=(0, 14_000))
+        assert _intro(store, paths[0]) == [(200, 212)]
+
+    @pytest.mark.parametrize("off", ["turned-off", "no-detector"])
+    def test_it_needs_season_audio(self, store, episodes, off):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        kwargs = {"sources": ("introdb",)} if off == "turned-off" else {"detectors": ()}
+        ctx = _context(store, paths[0], **kwargs)
+        with ctx._running(paths[0]):
+            decided = pipeline._decide(ctx, store.get_file(paths[0]), frozenset({MarkerType.INTRO}))
+        assert decided[MarkerType.INTRO].markers == ()
+
+    def test_season_audio_looks_first(self, store, episodes):
+        """The file is fingerprinted for another episode's sake, and hasn't been matched itself."""
+        paths = episodes(*SIX)
+        points = _points({e: None if s is None else (s, 0.0) for e, s in EVERYWHERE.items()}, length_s=LENGTH_S)
+        _fingerprint(store, [paths[3], *paths[:3], *paths[4:]], points)
+        for episode in (2, 3):
+            _know(store, paths[episode - 1], (EVERYWHERE[episode], EVERYWHERE[episode] + LENGTH_S))
+        assert _intro(store, paths[0]) == []
+        _answers(store, paths[0])
+        assert _intro(store, paths[0]) == [(200, 212)]
+
+
+class TestItIsAskedAgain:
+    def test_an_episode_checked_before_the_others_gets_it_the_next_time(self, store, episodes):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE, known=())
+        published = []
+        for known in ((), (2, 3)):
+            for episode in known:
+                _know(store, paths[episode - 1], (EVERYWHERE[episode], EVERYWHERE[episode] + LENGTH_S))
+            _run(_context(store, paths[0]), paths[0], {"plex-1": ready_publisher()}, probe=MediaProbe(DUR, ()))
+            published.append(store.get_markers(store.get_file(paths[0]).id).get(MarkerType.INTRO, ()))
+        assert published[0] == ()
+        assert [(round(m.start_ms / 1000), round(m.end_ms / 1000)) for m in published[1]] == [(200, 212)]
+
+
+class TestItStays:
+    @pytest.mark.parametrize("force", [False, True], ids=["checked", "re-detected"])
+    def test_when_the_others_are_deleted(self, store, episodes, force):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+        for path in paths[1:]:
+            os.remove(path)
+        assert _intro(store, paths[0], force=force) == ([] if force else [(200, 212)])
+
+    @pytest.mark.parametrize(
+        ("corrected", "intro"), [((2,), [(200, 212)]), ((2, 3), [])], ids=["one-still-has-it", "both-corrected"]
+    )
+    def test_until_theirs_are_corrected(self, store, episodes, corrected, intro):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        store.save_decisions(store.get_file(paths[0]).id, _decide(store, paths[0]), settings_fingerprint="f")
+        for episode in corrected:
+            _know(store, paths[episode - 1], (300.0, 330.0), locked=True)
+        assert _intro(store, paths[0]) == intro
+
+    @pytest.mark.parametrize(("earlier_ms", "start_ms"), [(300, 199_700), (900, None)], ids=["a-little", "more"])
+    def test_with_its_times_when_they_move_a_little(self, store, episodes, earlier_ms, start_ms):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        found = _decide(store, paths[0])
+        (marker,) = found[MarkerType.INTRO].markers
+        shifted = replace(marker, start_ms=200_000 - earlier_ms)
+        before = {MarkerType.INTRO: replace(found[MarkerType.INTRO], markers=(shifted,))}
+        store.save_decisions(store.get_file(paths[0]).id, before, settings_fingerprint="f")
+        (now,) = _decide(store, paths[0])[MarkerType.INTRO].markers
+        assert now.start_ms == (start_ms or marker.start_ms)
+
+    def test_the_others_are_compared_once_a_run(self, store, episodes, monkeypatch):
+        paths = episodes(*SIX)
+        _show(store, paths, EVERYWHERE)
+        ctx, rec, compared = _context(store, paths[0], detectors=(season_spec(),)), store.get_file(paths[0]), []
+        monkeypatch.setattr(season, "pair_runs", lambda *args: compared.append(1) or pair_runs(*args))
+        with ctx._running(paths[0]):
+            for _ in range(2):
+                assert pipeline._decide(ctx, rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO].markers
+        assert len(compared) == 2
+
+
+def test_a_seasons_intros_are_read_with_what_decided_them(store, episodes):
+    paths = episodes(*SIX)
+    _show(store, paths, EVERYWHERE, known=(3, 2), by=("chapters",), reason="single source")
+    _know(store, paths[3], (60.0, 90.0), locked=True)
+    expected = [
+        (paths[1], Marker(MarkerType.INTRO, 40_000, 52_000, ("chapters",)), "single source"),
+        (paths[2], Marker(MarkerType.INTRO, 90_000, 102_000, ("chapters",)), "single source"),
+        (paths[3], Marker(MarkerType.INTRO, 60_000, 90_000, BY_TWO, locked=True)),
+    ]
+    found = store.season_intros(os.path.dirname(paths[0]))
+    assert found[:2] == expected[:2]
+    assert found[2][:2] == expected[2]
