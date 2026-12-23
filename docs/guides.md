@@ -1143,9 +1143,11 @@ These rules cover what the table and the list above leave open.
   not needed. Your servers' own markers are always read.
 - If SkipDB's credits disagree with a credits chapter, credit text is read too. If it agrees with SkipDB, those two decide.
   If not, the chapter stands.
-- If two sources agree on a different end for an intro chapter, season audio settles it. When it agrees with an online
-  answer, those two replace the chapter. When it agrees with the chapter, the chapter stands. When it agrees with both, the
-  one that ends first is used. Otherwise no intro is written.
+- If two other sources (season audio can be one of them) agree on a different end for an intro chapter, season audio
+  settles it. When it agrees with an online answer, those two replace the chapter. When it agrees with the chapter, the
+  chapter stands. When it agrees with both, the one that ends first is used. Otherwise no intro is written.
+- When season audio replaces an intro chapter, a recap from the file's own chapters that overlaps the new intro by more than
+  5 seconds is left out, even one already on your servers. A recap you locked stays, and the intro is left out instead.
 - When a credits chapter is off the credit roll, the skip starts at the first credit text and still ends where the chapter
   ends.
 - When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
