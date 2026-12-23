@@ -1062,7 +1062,7 @@ How a file is decided:
 
 - Each marker type is decided on its own, so one can be sent when the other isn't found.
 - Two answers agree when their intro ends are within 5 seconds, or their credits starts within 10 seconds. When sources
-  agree, the one higher in your order supplies the times.
+  agree, the one higher in your order supplies the times, except that credit text can set where credits start.
 - Chapters decide on their own, unless two other independent sources agree on something different.
 - An online database's answer is published once an independent source agrees with it: credit text, season audio, another
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
@@ -1161,7 +1161,8 @@ These rules cover what the table and the list above leave open.
 - When a credits chapter is off the credit roll, the skip starts at the first credit text and still ends where the chapter
   ends.
 - When sources agree on credits, the start comes from the first one in your order. Credit text supplies the start instead
-  when it is more than 5 seconds from that one.
+  when the two are more than 5 seconds apart. On an episode, it also does when that first one is an online database that
+  starts more than 1 second before credit text.
 - An online database's credits may end up to 5 seconds past the end of your file. The skip then stops at the end of the file.
 - A lone SkipDB answer never publishes credits: they often start minutes before the real credit roll. Previous season
   audio never publishes alone either.

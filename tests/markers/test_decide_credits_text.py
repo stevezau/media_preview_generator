@@ -233,6 +233,36 @@ class TestWithIntroDb:
             ("introdb", "credits_text"),
         )
 
+    @pytest.mark.parametrize("online", [Source.INTRODB, Source.THEINTRODB, Source.SKIPDB])
+    @pytest.mark.parametrize(
+        ("online_ms", "is_movie", "takes_the_text"),
+        [
+            (1_249_000, False, False),  # 1 s before the text: the order's
+            (1_248_999, False, True),
+            (1_245_000, False, True),
+            (1_255_000, False, False),  # after the text it can't cut the scene
+            (1_247_000, True, False),
+        ],
+        ids=["1s-early", "over-1s-early", "5s-early", "5s-late", "movie"],
+    )
+    def test_an_episodes_online_start_over_1_s_early_gives_way_to_the_text(
+        self, online, online_ms, is_movie, takes_the_text
+    ):
+        d = credits(
+            [Candidate(T.CREDITS, online_ms, None, online), text(1_250_000)], duration=EPISODE_MS, is_movie=is_movie
+        )[T.CREDITS]
+        assert d.status is DecisionStatus.DECIDED
+        assert d.markers[0].start_ms == (1_250_000 if takes_the_text else online_ms)
+        assert d.markers[0].decided_by == (online.value, "credits_text")
+        assert d.reason.endswith("; start from credit text") is takes_the_text
+
+    def test_a_servers_far_later_start_still_wins_over_the_texts(self):
+        # A scene can still be playing behind the first names (Modern Family S05E01): the server's later start keeps it.
+        first_card = Candidate(T.CREDITS, 1_250_000, None, Source.CREDITS_TEXT, 1.0, "directed by")
+        plex = Candidate(T.CREDITS, 1_265_000, None, Source.SERVER_MARKERS, 1.0, "plex-1")
+        d = credits([introdb(1_247_000), first_card, plex], level="medium", duration=EPISODE_MS, is_movie=False)
+        assert d[T.CREDITS].markers[0].start_ms == 1_265_000
+
     @pytest.mark.parametrize("online", [Source.INTRODB, Source.THEINTRODB])
     def test_a_disagreeing_online_answer_loses_to_the_text_at_medium(self, online):
         answer = Candidate(T.CREDITS, 5_730_000, None, online)
@@ -444,7 +474,7 @@ class TestWithChapters:
 
 
 class TestTextOverAnOnlineStart:
-    """Rule 4: credit text supplies an agreed credits start when the source-order winner starts more
+    """Rule 4: credit text supplies an agreed credits start of a movie when the source-order winner starts more
     than 5 s from it (Stargate Atlantis S01E06/E07: IntroDB, read at 25/23.976, 6-7 s into the roll)."""
 
     @pytest.mark.parametrize("online", [skipdb, introdb], ids=["skipdb", "introdb"])
