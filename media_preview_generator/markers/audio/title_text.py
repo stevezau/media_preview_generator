@@ -25,6 +25,8 @@ SCALE = 2
 # The card can come right after the music ends (Here We Go S01E01's by half a second, Citadel S02E03's by a second).
 PAST_END_S = 2.0
 MISREAD_MIN_CHARS = 8
+# Text up this long while the name isn't is a channel's mark ("BBC THREE"). A promo's words come and go with the name.
+MARK_MIN_S = 3.0
 
 
 def read_opening(
@@ -101,8 +103,8 @@ def read_opening(
 
 def name_shown_at(words: Sequence[Sequence[str]], path: str, original_title: str | None = None) -> list[float]:
     """When the show's name is on screen and nothing else is. A frame with other words beside it doesn't count: a
-    channel's promo or a "previously on" card names the show too. A channel's own mark in the corner is left out, and
-    one letter may be misread.
+    channel's promo or a "previously on" card names the show too. A channel's own mark in the corner
+    (:data:`MARK_MIN_S`) is left out, and one letter may be misread.
 
     Args:
         words: :func:`read_opening`'s.
@@ -114,11 +116,10 @@ def name_shown_at(words: Sequence[Sequence[str]], path: str, original_title: str
     """
     names = credit_words.title_keys(path) | credit_words.title_keys_of(original_title)
     frames_read = [[credit_words.title_key(line) for line in lines] for lines in words]
-    seen_on = Counter(line for lines in frames_read for line in set(lines))
+    nameless = [lines for lines in frames_read if not any(_reads_as(line, name) for line in lines for name in names)]
+    seen_on = Counter(line for lines in nameless for line in set(lines))
     marks = {
-        line
-        for line, count in seen_on.items()
-        if count * 2 >= len(words) and not any(line in n or _reads_as(line, n) for n in names)
+        line for line, count in seen_on.items() if count >= MARK_MIN_S * FPS and not any(line in name for name in names)
     }
     cards = ["".join(line for line in lines if line not in marks) for lines in frames_read]
     return [frame / FPS for frame, card in enumerate(cards) if any(_reads_as(card, name) for name in names)]

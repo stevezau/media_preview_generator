@@ -2449,6 +2449,8 @@ How a file is decided:
 - Chapters decide on their own, unless two other independent sources agree on something different.
 - An online database's answer is published once an independent source agrees with it: credit text, season audio, another
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
+- When season audio and another source both have the titles but don't agree on where they end, the intro is the part they
+  share. That part has to be at least 20 seconds long.
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
   lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening of 10 to 20 seconds
   at the very start of the file, IntroDB, TheIntroDB or the show's other episodes have to confirm it.
@@ -2566,7 +2568,8 @@ Season audio compares an episode with the other episodes of its season.
   intro the next time a job checks it. The opening counts as an intro when one of these is true:
   - IntroDB or TheIntroDB agrees with season audio or SkipDB on where it ends.
   - Season audio finds it, and at least one frame of it, or of the 2 seconds after it, shows the show's name and no other
-    text. The worker reads them with the same text detection as credit text.
+    text. A channel's logo that stays in the corner doesn't count as text. The worker reads the frames with the same text
+    detection as credit text.
   - Season audio finds it, and two other episodes of the season have the same opening. Each of those shows the show's name
     on screen, or has it listed by IntroDB or TheIntroDB.
   - Season audio finds it, and IntroDB or TheIntroDB lists an opening for this episode that ends up to 10 seconds later.
@@ -2579,6 +2582,13 @@ Season audio compares an episode with the other episodes of its season.
   least three other episodes of the season can be compared and none has that sound, the episode gets no intro.
 - Title music can run on into the show. If an opening that starts in the first 30 seconds ends on a different picture in
   each episode, the intro can end at the last picture most of them share, within 8 seconds of where the music stops.
+- In some shows a presenter talks over the titles, so episodes share only the first and last seconds of the sound. In
+  others, a few episodes play a longer version of the titles. When season audio finds no other intro, the worker reads the
+  start of the video for the show's name. The titles count as an intro if:
+  - two other episodes of the show share the start and the end of the sound, the same distance apart, with gaps of at
+    most 20 seconds;
+  - the show's name is on screen during the last part they share;
+  - they start in the first 30 seconds of the file and last at least 10 seconds.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
   the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
   seasons tell where the titles end. Everything up to there counts as one intro if:

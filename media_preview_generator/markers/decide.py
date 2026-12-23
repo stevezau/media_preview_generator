@@ -177,7 +177,8 @@ ONLINE_END_PAST_FILE_MS = 5_000
 # segment's edges (two other shows: season audio wrong), so it still disagrees.
 OTHER_RELEASE_MIN_SHIFT_MS = 15_000
 # Both must be at least this long: a short card matches a stretch of another length by chance (one episode,
-# a 16 s title card beside a 15 s season audio answer elsewhere).
+# a 16 s title card beside a 15 s season audio answer elsewhere). The show's name on screen in season audio's rules that
+# out (Top Gear S04E04: 21 s from the file's start, listed 20 s long and 30 s later).
 OTHER_RELEASE_MIN_LENGTH_MS = 30_000
 SHORTENED_NOTE = "shortened to the server's own marker"
 # The credits answer is the reader's sections (:func:`_credit_sections`). It replaces the start rules' reason, so it
@@ -502,7 +503,7 @@ def _decide_short_opening(of_type: list[Candidate], ctx: DecisionContext) -> Typ
         return None
     logos = [c for c in of_type if c.source in _SEASON_AUDIO_GROUP and is_short_opening(c, ctx.duration_ms)]
     sane = _on_file_clock([c for c in of_type if c in found or c not in logos], ctx)
-    pool = [*sane, *(c for c in found if all(c is not s for s in sane))]
+    pool = _without_another_releases_intro([*sane, *(c for c in found if all(c is not s for s in sane))], ctx)
     if why and all(is_short_opening(c, ctx.duration_ms) for c in confirmed):
         agreed_to = max(resolve_end_ms(c, ctx.duration_ms) for c in confirmed) + INTRO_END_TOLERANCE_MS
         listed = [c for c in openings(pool, ctx.duration_ms) if c.source in _TIMED_ON_ANY_RELEASE]
@@ -1655,7 +1656,8 @@ def _without_another_releases_intro(sane: list[Candidate], ctx: DecisionContext)
 
     An answer :func:`timed_on_any_release` is left out when, as it is, it agrees with no candidate of another group, and
     a season audio answer (this season's, not the previous season's hint) has its length within the 5 s end tolerance,
-    a start more than ``OTHER_RELEASE_MIN_SHIFT_MS`` away, and both are at least ``OTHER_RELEASE_MIN_LENGTH_MS`` long.
+    a start more than ``OTHER_RELEASE_MIN_SHIFT_MS`` away, and both are at least ``OTHER_RELEASE_MIN_LENGTH_MS`` long
+    or season audio's shows the show's name (``Candidate.shows_name``).
     Its times then say where the intro sits on a release with more or less before it, nothing about this file: it
     neither confirms nor contradicts, so season audio decides as it would alone. Each answer is judged against the
     candidates as they came, so the result doesn't depend on their order.
@@ -1681,7 +1683,7 @@ def _without_another_releases_intro(sane: list[Candidate], ctx: DecisionContext)
         if any(_group(o) != _group(c) and _agree(c, o, d) for o in sane):
             return False
         return any(
-            min(length(c), length(a)) >= OTHER_RELEASE_MIN_LENGTH_MS
+            (a.shows_name or min(length(c), length(a)) >= OTHER_RELEASE_MIN_LENGTH_MS)
             and abs(length(c) - length(a)) <= INTRO_END_TOLERANCE_MS
             and abs(c.start_ms - a.start_ms) > OTHER_RELEASE_MIN_SHIFT_MS
             for a in audio

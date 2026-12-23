@@ -2770,7 +2770,8 @@ def _ref_decide_sane(mtype, of_type, sane, x):
         return TypeDecision(mtype, DecisionStatus.NO_EVIDENCE, (), None, reason)
 
     # Rule 14: an IntroDB/TheIntroDB intro (or recap) agreeing with nothing else, of season audio's length (5 s) but
-    # starting more than 15 s from it, both at least 30 s long, is timed on another release: it is left out.
+    # starting more than 15 s from it, both at least 30 s long or the show's name on screen in season audio's, is timed
+    # on another release: it is left out.
     def another_release(c):
         if c.type not in _REF_START_TYPES or not _ref_timed_on_any_release(c):
             return False
@@ -2779,7 +2780,8 @@ def _ref_decide_sane(mtype, of_type, sane, x):
         own_length = _ref_end(c, d) - c.start_ms
         for a in (a for a in sane if a.source is S.SEASON_AUDIO):
             audio_length = _ref_end(a, d) - a.start_ms
-            same = abs(own_length - audio_length) <= 5_000 and min(own_length, audio_length) >= 30_000
+            long_enough = a.shows_name or min(own_length, audio_length) >= 30_000
+            same = abs(own_length - audio_length) <= 5_000 and long_enough
             if same and abs(c.start_ms - a.start_ms) > 15_000:
                 return True
         return False
@@ -5107,8 +5109,8 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
     """Westworld S03E03-E08's IntroDB intros have season audio's
     length (within 5 s) but sit 50-80 s earlier: a release without the episode's recap. An IntroDB or TheIntroDB intro
     (or an importer plugin's copy of one) agreeing with no other source, with season audio's length and a start more
-    than 15 s from it, both at least 30 s long, is that intro on another release's clock and is left out, so season
-    audio decides as it would alone. A few seconds' shift is two answers disagreeing about one segment's edges
+    than 15 s from it, both at least 30 s long or the show's name on screen in season audio's, is that intro on another
+    release's clock and is left out, so season audio decides as it would alone. A few seconds' shift is two answers disagreeing about one segment's edges
     (Daredevil S03, Invasion S03: season audio wrong), and a short one matches by chance (The Big Door Prize's 16 s
     card)."""
 
@@ -5130,7 +5132,7 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
         assert (d.status, d.reason) == (DecisionStatus.DECIDED, "single source (season_audio)")
         assert next(iter(d.markers), None) == Marker(T.INTRO, 293_253, 390_838, ("season_audio",))
 
-    def test_westworld_s03e07_five_seconds_longer_still_disagrees(self):
+    def test_westworld_s03e07_five_seconds_longer_leaves_the_part_they_share(self):
         d = self._decide([intro(S.INTRODB, 232_000, 334_000), self._audio(288_051, 385_018)], 3_617_638)
         assert d.markers == (Marker(T.INTRO, 288_051, 334_000, ("introdb", "season_audio")),)
         assert d.reason.startswith(SHARED_PART_REASON)
@@ -5183,6 +5185,18 @@ class TestAnotherReleasesIntroBesideSeasonAudio:
                 None,
                 self.DISAGREE,
             )
+
+    @pytest.mark.parametrize("shows_name", [True, False, None])
+    @pytest.mark.parametrize(
+        ("listed", "heard"),
+        [((29_850, 49_660), (0, 20_805)), ((17_090, 36_900), (124, 18_576))],
+        ids=["top-gear-s04e04", "top-gear-s04e05"],
+    )
+    def test_a_shorter_one_counts_when_the_shows_name_is_on_screen_in_season_audios(self, listed, heard, shows_name):
+        d = self._decide([intro(S.INTRODB, *listed), replace(self._audio(*heard), shows_name=shows_name)])
+        assert [(m.start_ms, m.end_ms, m.decided_by) for m in d.markers] == (
+            [(*heard, ("season_audio",))] if shows_name else []
+        )
 
     @pytest.mark.parametrize(
         ("source", "copied_from", "left_out"),

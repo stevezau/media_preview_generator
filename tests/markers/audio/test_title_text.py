@@ -96,10 +96,11 @@ class TestNameShownAt:
     @pytest.mark.parametrize(
         ("words", "shown"),
         [
-            ([["BBC"], ["B BC"], ["BBC", "TopGear"], ["BBC"]], [1.0]),
-            ([["BBC"], [], [], ["BBC", "TopGear"], []], []),  # on under half the frames
-            ([["Top Gear"], ["Top Gear"]], [0.0, 0.5]),  # the name itself is no mark
-            ([["TOP"], ["TOP", "GEAR"]], [0.5]),
+            ([["BBC"], ["B BC"], ["BBC", "THREE"], *[["BBC"]] * 3, ["BBC", "TopGear"]], [3.0]),
+            ([*[["BBC"]] * 5, ["BBC", "TopGear"]], []),  # up for under 3 seconds before the name
+            ([*[["BBC", "TopGear"]] * 9], []),  # a promo's words stay as long as the name does
+            ([["Top Gear"]] * 7, [i / 2 for i in range(7)]),  # the name itself is no mark
+            ([*[["TOP"]] * 7, ["TOP", "GEAR"]], [3.5]),
         ],
     )
     def test_a_channels_mark_that_stays_on_screen_is_left_out(self, words, shown):
