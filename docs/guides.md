@@ -1234,7 +1234,7 @@ Season audio compares an episode with the other episodes of its season.
   - IntroDB or TheIntroDB agrees with season audio or SkipDB on where it ends.
   - Season audio finds it, and at least one frame of it, or of the 2 seconds after it, shows the show's name and no other
     text. A channel's logo that stays on screen for 3 seconds without the name doesn't count as text. Most of a long
-    name is enough.
+    name is enough. The name doesn't count in a promo that also names two other shows from your library.
   - Season audio finds it, and two other episodes of the season have the same opening. Each of those shows the show's name
     on screen, or has it listed by IntroDB or TheIntroDB.
   - Season audio finds it, and IntroDB or TheIntroDB lists an opening for this episode that ends up to 10 seconds later.
@@ -1285,6 +1285,16 @@ Season audio compares an episode with the other episodes of its season.
   - One online listing of another place doesn't stop it. Two listings, a chapter or a server's own marker do.
   - It takes an episode's intro from the episodes nearest to it, in any season. An episode checked before they have
     theirs gets its intro the next time a job checks it.
+- When their sound isn't in the episode either, the worker compares pictures: a presenter can talk over the titles, or a
+  release can have other music. The same intros of the same season count.
+  - The episode gets the intro if it shows at least half the pictures of two of them and both end at the same point, or
+    80% and 10 seconds or more of one. A match of under 20 seconds at the very start of the file doesn't count, because
+    it is usually a logo.
+  - Pictures shared with only one other episode of the season, with or without an intro, count when they last 8 seconds
+    or more and the name of the show or of the episode is on screen during them or in the 3 seconds after. The intro
+    then runs to the end of that title card.
+  - The worker reads an episode's pictures once, from a minute before the season's earliest intro to a minute after its
+    latest one, in the first 10 minutes at most.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
   the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
   seasons tell where the titles end. Everything up to there counts as one intro if:

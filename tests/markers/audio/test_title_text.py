@@ -22,7 +22,7 @@ from media_preview_generator.markers.decide import (
     DecisionStatus,
     TypeDecision,
 )
-from media_preview_generator.markers.models import Candidate, Marker, MarkerType, Source
+from media_preview_generator.markers.models import Candidate, FileIdentity, Marker, MarkerType, Source
 from media_preview_generator.nodes import remote_ops
 from media_preview_generator.nodes.executor import Placement, placed_on
 from media_preview_generator.servers.base import ServerType
@@ -198,6 +198,40 @@ class TestNameShownAt:
         path = f"/tv/Show/Season 02/Show - S02E03 - {name}.mkv"
         assert bool(title_text.name_shown_at([card], path).episode) is shown
 
+    RESIDENT = "/tv/The Resident (2018)/Season 05/The Resident (2018) - S05E12 - Now You See Me.mkv"
+    SHOWS = ("911lonestar", "thecleaninglady", "lost", "resident", "theresident", "joemillionaire")
+
+    @pytest.mark.parametrize(
+        ("others", "alone"),
+        [
+            ([["9-1-1", "LONE STAR"], ["THE CLEANING LADY", "MONDAY"]], [5.0]),
+            ([["9-1-1", "LONE STAR"], ["9-1-1 LONE STAR"]], [0.0, 0.5, 5.0]),
+            ([["LOST"], ["THE CLEANING LADY"]], [0.0, 0.5, 5.0]),
+            ([["RESIDENT"], ["THE CLEANING LADY"]], [0.0, 0.5, 1.0, 5.0]),
+            ([["THE CLEANING LADY RETURNS"], ["9-1-1 LONE STAR TONIGHT"]], [0.0, 0.5, 5.0]),
+        ],
+        ids=["two-others", "one-other-twice", "an-everyday-word", "part-of-its-own-name", "longer-lines"],
+    )
+    def test_a_promo_that_names_other_shows_isnt_the_titles(self, others, alone):
+        """FOX before The Resident S05E12."""
+        words = [["THE RESIDENT"]] * 2 + others + [[]] * 6 + [["THE RESIDENT"]]
+        assert title_text.name_shown_at(words, self.RESIDENT, other_shows=lambda: self.SHOWS).alone == alone
+
+    def test_a_promo_long_after_the_title_card_leaves_the_card(self):
+        words = [["THE RESIDENT"], *[[]] * 30, ["THE RESIDENT"], ["9-1-1 LONE STAR"], ["THE CLEANING LADY"]]
+        assert title_text.name_shown_at(words, self.RESIDENT, other_shows=lambda: self.SHOWS).alone == [0.0]
+
+    def test_its_names_beside_other_words_dont_count_either(self):
+        words = [["THE RESIDENT", "TUESDAY"], ["9-1-1 LONE STAR", "MONDAY"], ["THE CLEANING LADY"]]
+        shown = title_text.name_shown_at(words, self.RESIDENT, other_shows=lambda: self.SHOWS)
+        assert shown[:2] == ([], [])
+
+    def test_the_library_is_only_asked_when_the_shows_name_was_read(self):
+        def other_shows():
+            raise AssertionError
+
+        assert title_text.name_shown_at([["9-1-1 LONE STAR"]], self.RESIDENT, other_shows=other_shows).alone == []
+
     def test_the_original_language_title_counts(self):
         words, path = [["LA CASA", "DE PAPEL"]], "/tv/Money Heist/Season 01/Money Heist - S01E01.mkv"
         assert title_text.name_shown_at(words, path).alone == []
@@ -369,8 +403,24 @@ class TestTheDetector:
             reader, "read_opening", lambda path, end_s, **how: asked.append((end_s, how["start_s"])) or [[], ["Top Gear"]]
         )  # fmt: skip
         with placed_on(Placement("n1", "NAS")) if on_node else contextlib.nullcontext():
-            shown = title_text.look_for_name(PATH, 30.0, ffmpeg="/ff", original_title=None, start_s=20.0, gpu=None)
+            shown = title_text.look_for_name(
+                PATH, 30.0, ffmpeg="/ff", original_title=None, other_shows=tuple, start_s=20.0, gpu=None
+            )
         assert asked == [(30.0, 20.0)] and shown == ([20.5], [], [], [])
+
+    @pytest.mark.parametrize("others", [("Fargo Nights", "Westworld"), ("Westworld",)], ids=["two-others", "one"])
+    def test_a_promo_naming_other_shows_of_the_library_isnt_the_titles(self, store, episodes, tmp_path, others):
+        rec = self._stored(store, episodes)
+        for name in ("Fargo Nights", "Westworld"):
+            other = tmp_path / "media" / "tv" / name / "Season 01" / f"{name} - S01E01.mkv"
+            other.parent.mkdir(parents=True)
+            other.write_bytes(b"x")
+            store.upsert_file(
+                FileIdentity(str(other), 1, 1), duration_ms=1, season_key=str(other.parent), is_movie=False
+            )
+        with Audio(points=_points(14.0), words=lambda _path: [["TOP GEAR"], *([name] for name in others)]):
+            answer = season.detect_season_audio(rec, ctx=_context(store, episodes[0], force=True))
+        assert answer.candidates[0].shows_name is (len(others) < 2)
 
     def test_a_remote_worker_reads_on_its_node(self, store, episodes, monkeypatch):
         asked = []

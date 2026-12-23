@@ -48,6 +48,7 @@ from .audio.season import (
     listed_titles,
     listing_shifts,
     opening_plays_later,
+    pictured_titles,
     season_audio_spec,
     season_intro_chapter_limit,
     season_opening_ends,
@@ -62,6 +63,7 @@ from .decide import (
     DECIDE_RULES_VERSION,
     HEARD_OVER_LISTED_REASON,
     INTRO_RECAP_OVERLAP_REASON,
+    KNOWN_PICTURES_REASON,
     KNOWN_TITLES_REASON,
     LISTED_TITLES_REASON,
     NAME_SHOWN_REASON,
@@ -1428,6 +1430,18 @@ def _decide(
     )
 
 
+def intro_settled(
+    ctx: PipelineContext, rec: FileRecord, found: Iterable[Candidate], intro_chapter_limit: int | None
+) -> bool:
+    """Whether the file gets an intro from the other sources' stored answers and what season audio found now, so nothing
+    else has to look for one."""
+    evidence = [
+        c for c in ctx.store.get_evidence(rec.id) if c.source not in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS)
+    ]
+    decided = _decide_by(ctx, rec, frozenset({MarkerType.INTRO}), [*evidence, *found], intro_chapter_limit)
+    return decided[MarkerType.INTRO].status is DecisionStatus.DECIDED
+
+
 def _told_by_the_name(found: Candidate, rec: FileRecord) -> bool:
     """Whether these are titles only the show's name on screen tells: season audio's that show it, but for those half of
     the season plays, which its sound tells too. A short opening needs the name however many play it."""
@@ -1487,11 +1501,12 @@ def _decide_by_other_episodes(
     intro_chapter_limit: int | None,
 ) -> dict[MarkerType, TypeDecision] | None:
     """:func:`_decide` with the titles the show's other episodes tell in place of what season audio found in the season:
-    the ones listed online that they play too (``listed_titles``), or the ones they have as their intro
-    (``known_titles``). None when they tell none, or the other sources contradict them. Season audio looks first.
+    the ones listed online that they play too (``listed_titles``), or the ones they have as their intro, by their sound
+    (``known_titles``) or their pictures (``pictured_titles``). None when they tell none, or the other sources
+    contradict them. Season audio looks first.
 
-    One online listing alone doesn't contradict the second: it can be timed on another release, or list the recap. In a
-    sample of 22 files where one did, these were the titles each time.
+    One online listing alone doesn't contradict their own intros: it can be timed on another release, or list the recap.
+    In a sample of 22 files where one did, these were the titles each time.
     """
     if not _answered_at_this_version(ctx, rec, Source.SEASON_AUDIO):
         return None
@@ -1504,9 +1519,11 @@ def _decide_by_other_episodes(
     listed = {c.source for c in others if c.type is MarkerType.INTRO}
     without_listing = [c for c in others if c.type is not MarkerType.INTRO]
     alone = len(listed) == 1 and listed <= ONLINE_SOURCES
+    over_a_listing = (others, without_listing) if alone else (others,)
     for told_by, tell, against in (
         (LISTED_TITLES_REASON, lambda: listed_titles(ctx, rec, others), (others,)),
-        (KNOWN_TITLES_REASON, lambda: known_titles(ctx, rec), (others, without_listing) if alone else (others,)),
+        (KNOWN_TITLES_REASON, lambda: known_titles(ctx, rec), over_a_listing),
+        (KNOWN_PICTURES_REASON, lambda: pictured_titles(ctx, rec), over_a_listing),
     ):
         if (titles := tell()) is None:
             continue

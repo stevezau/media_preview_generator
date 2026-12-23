@@ -464,6 +464,18 @@ class Reader:
         found = self._both(target, partner, card_times(start_s, end_s), offset_s)
         return () if found is None else card_ends(*found)
 
+    def stretch(self, path: str, start_s: float, length_s: float, *, partner: bool = False) -> Frames:
+        """The frames of any stretch of a file, not kept: none when it has no video. Errors are :meth:`share`'s.
+
+        Args:
+            path: The file.
+            start_s: Seconds from the start of the file.
+            length_s: How long.
+            partner: Whether it is another file than the worker's own.
+        """
+        starts = self._read_starts(path)
+        return self._decode(path, starts, start_s, length_s, partner=partner) if starts.has_video else []
+
     def _both(
         self, target: str, partner: str, times: list[float], offset_s: float
     ) -> tuple[list[float], Frames, float, Frames, float] | None:
@@ -496,38 +508,41 @@ class Reader:
     def _decoded(
         self, path: str, starts: StreamStarts, times: Sequence[float], shift_s: float, *, partner: bool = False
     ) -> Frames:
-        if path in self._failed:
-            raise self._failed[path]
         start_s, length_s = window(times, shift_s)
         key = (path, start_s, length_s)
-        if key not in self._frames:
-            from ...nodes import remote_ops
-            from ...nodes.executor import FileNotVisibleError, current_placement, reading_other_file
-
-            decode = remote_ops.decode_frames if current_placement() else decode_frames
-            try:
-                with reading_other_file(partner):
-                    self._frames[key] = decode(
-                        path,
-                        start_s,
-                        length_s,
-                        ffmpeg=self._ffmpeg,
-                        gpu=self._gpu,
-                        gpu_device_path=self._gpu_device_path,
-                        container_start_s=starts.container_s,
-                        cancel_check=self._cancel_check,
-                        download_format=frames.surface_format(starts.pix_fmt, turned=starts.turned),
-                        **self._worker,
-                    )
-            except frames.DecodeCancelledError as exc:
-                raise CheckUnavailableError("cancelled") from exc
-            except frames.FrameDecodeError as exc:  # a timeout or a non-zero exit on the CPU included
-                raise self._fail(path, exc) from exc
-            except FileNotVisibleError as exc:
-                if not partner:
-                    raise  # the worker hands the episode back for a worker that can see it
-                raise self._fail(path, exc, not_visible=True) from exc
+        if path in self._failed or key not in self._frames:
+            self._frames[key] = self._decode(path, starts, start_s, length_s, partner=partner)
         return self._frames[key]
+
+    def _decode(self, path: str, starts: StreamStarts, start_s: float, length_s: float, *, partner: bool) -> Frames:
+        if path in self._failed:
+            raise self._failed[path]
+        from ...nodes import remote_ops
+        from ...nodes.executor import FileNotVisibleError, current_placement, reading_other_file
+
+        decode = remote_ops.decode_frames if current_placement() else decode_frames
+        try:
+            with reading_other_file(partner):
+                return decode(
+                    path,
+                    start_s,
+                    length_s,
+                    ffmpeg=self._ffmpeg,
+                    gpu=self._gpu,
+                    gpu_device_path=self._gpu_device_path,
+                    container_start_s=starts.container_s,
+                    cancel_check=self._cancel_check,
+                    download_format=frames.surface_format(starts.pix_fmt, turned=starts.turned),
+                    **self._worker,
+                )
+        except frames.DecodeCancelledError as exc:
+            raise CheckUnavailableError("cancelled") from exc
+        except frames.FrameDecodeError as exc:  # a timeout or a non-zero exit on the CPU included
+            raise self._fail(path, exc) from exc
+        except FileNotVisibleError as exc:
+            if not partner:
+                raise  # the worker hands the episode back for a worker that can see it
+            raise self._fail(path, exc, not_visible=True) from exc
 
     def _fail(self, path: str, exc: Exception, *, not_visible: bool = False) -> ReadFailedError:
         gpu_attempt = isinstance(exc, GpuAttemptFailedError)

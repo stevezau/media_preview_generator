@@ -10,7 +10,7 @@ import functools
 import os
 import re
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from pathlib import PurePath
 from typing import Any, NamedTuple
 
@@ -40,6 +40,12 @@ _NUMBERED = re.compile(r"(?:episode|part|chapter)\d+")
 # name is that card's too: its smaller words fade in later (The Night Agent).
 RECAP_CARD_S = 2.0
 _RECAP = re.compile("previously|wasbisher|bisherbei|precedemment|anteriormente|neiprecedenti")
+# A channel's promo in front of the episode names more of its shows (FOX: "THE RESIDENT", then "9-1-1 LONE STAR" and
+# "THE CLEANING LADY"): how many others it takes, how long before the first of them the show's own name is still the
+# promo's, and the fewest letters of a name that is no everyday word.
+PROMO_MIN_SHOWS = 2
+PROMO_NAMED_BEFORE_S = 10.0
+PROMO_NAME_MIN_CHARS = 6
 EPISODE_NAME_MIN_CHARS = 5
 
 
@@ -132,17 +138,25 @@ def read_opening(
 
 
 def name_shown_at(
-    words: Sequence[Sequence[str]], path: str, original_title: str | None = None, *, start_s: float = 0.0
+    words: Sequence[Sequence[str]],
+    path: str,
+    original_title: str | None = None,
+    *,
+    start_s: float = 0.0,
+    other_shows: Callable[[], Collection[str]] = tuple,
 ) -> NameShown:
     """When the show's name is on screen, by whether anything else is: a channel's promo names the show beside other
-    words, and so does a "Previously on" card, which doesn't count at all (:data:`_RECAP`). A channel's own mark in the corner (:data:`MARK_MIN_S`) doesn't count as one, and one
-    letter may be misread.
+    words, and so does a "Previously on" card, which doesn't count at all (:data:`_RECAP`), nor does a promo that names
+    other shows too (:data:`PROMO_MIN_SHOWS`). A channel's own mark in the corner (:data:`MARK_MIN_S`) doesn't count as
+    one, and one letter may be misread.
 
     Args:
         words: :func:`read_opening`'s.
         path: The episode, whose folder and file name give the show's name.
         original_title: Its original-language title, when known.
         start_s: Where the first frame is.
+        other_shows: The names of shows a channel could announce, as ``credit_words.title_key`` gives them; only asked
+            for when the show's own name is found.
 
     Returns:
         The frames that show it alone, those that show it on lines of its own beside other words, those that show the
@@ -165,12 +179,32 @@ def name_shown_at(
         shown and any(_reads_as(card, name) or _reads_most_of(card, name) for name in names)
         for card, shown in zip(cards, counts, strict=True)
     ]
+    promo = _promo(frames_read, names, other_shows()) if any(alone) or any(named) else range(0)
     return NameShown(
-        [start_s + frame / FPS for frame, shown in enumerate(alone) if shown],
-        [start_s + frame / FPS for frame, shown in enumerate(named) if shown and not alone[frame]],
+        [start_s + frame / FPS for frame, shown in enumerate(alone) if shown and frame not in promo],
+        [
+            start_s + frame / FPS
+            for frame, shown in enumerate(named)
+            if shown and not alone[frame] and frame not in promo
+        ],
         [start_s + frame / FPS for frame, lines in enumerate(frames_read) if _names_episode(lines, path)],
         [start_s + frame / FPS for frame in recap],
     )
+
+
+def _promo(frames_read: Sequence[Sequence[str]], names: Collection[str], other_shows: Collection[str]) -> range:
+    """The frames of a promo: from ``PROMO_NAMED_BEFORE_S`` before the first that names another show to the last. None
+    when they name fewer than ``PROMO_MIN_SHOWS``."""
+    others = {
+        show
+        for show in other_shows
+        if len(show) >= PROMO_NAME_MIN_CHARS and not any(show in name or name in show for name in names)
+    }
+    announced = [others.intersection(_in_one_piece(lines)) for lines in frames_read]
+    if len(set().union(*announced)) < PROMO_MIN_SHOWS:
+        return range(0)
+    naming = [frame for frame, shows in enumerate(announced) if shows]
+    return range(naming[0] - round(PROMO_NAMED_BEFORE_S * FPS), naming[-1] + 1)
 
 
 def _in_one_piece(lines: Sequence[str]) -> Iterator[str]:
@@ -208,7 +242,14 @@ def _reads_most_of(card: str, name: str) -> bool:
 
 
 def look_for_name(
-    path: str, end_s: float, *, ffmpeg: str, original_title: str | None, start_s: float = 0.0, **how: Any
+    path: str,
+    end_s: float,
+    *,
+    ffmpeg: str,
+    original_title: str | None,
+    other_shows: Callable[[], Collection[str]],
+    start_s: float = 0.0,
+    **how: Any,
 ) -> NameShown | None:
     """When an opening shows the show's name (:func:`name_shown_at`), read on the worker's device or its node.
 
@@ -217,6 +258,7 @@ def look_for_name(
         end_s: Where the opening ends, in seconds from the file's start.
         ffmpeg: ffmpeg binary.
         original_title: The show's original-language title, when known.
+        other_shows: The names of shows a promo could announce (:func:`name_shown_at`).
         start_s: Where to start reading.
         **how: The rest of :func:`read_opening`'s arguments.
 
@@ -243,4 +285,4 @@ def look_for_name(
             raise frames.DecodeCancelledError("cancelled") from exc
         logger.info("Couldn't look for the show's name in {}: {}", os.path.basename(path), exc)
         return None
-    return name_shown_at(words, path, original_title, start_s=start_s)
+    return name_shown_at(words, path, original_title, start_s=start_s, other_shows=other_shows)
