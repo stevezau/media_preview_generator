@@ -130,6 +130,22 @@ class TestNameShownAt:
         path = f"/tv/{show}/Season 01/{show} - S01E01.mkv"
         assert bool(title_text.name_shown_at([[card]], path).alone) is shown
 
+    @pytest.mark.parametrize(
+        ("show", "card", "alone"),
+        [
+            ("A Real Bug's Life", ["bug's", "life"], True),  # the small "a Real" above it isn't read
+            ("A Real Bug's Life", ["Real", "bugs"], True),
+            ("A Real Bug's Life", ["life"], False),
+            ("A Real Bug's Life", ["bug's", "life", "narrated by"], False),
+            ("Top Gear", ["GEAR"], False),  # too short to know by the rest
+            ("The Walking Dead World Beyond", ["THE WALKING DEAD"], False),  # another show's name
+        ],
+    )
+    def test_a_card_with_most_of_a_long_name_is_the_shows(self, show, card, alone):
+        path = f"/tv/{show}/Season 01/{show} - S01E01.mkv"
+        shown = title_text.name_shown_at([card], path)
+        assert (bool(shown.alone), shown.beside_others) == (alone, [])
+
     @pytest.mark.parametrize("recap", ["PREVIOUSLY ON", "Previously...", "Was bisher geschah"])
     def test_a_recaps_card_isnt_the_shows(self, recap):
         """Its smaller words can fade in after the name."""
@@ -373,14 +389,15 @@ class TestAnOpeningListedAsLonger:
         os.rename(episodes[0], path)
         return [path, *episodes[1:]]
 
-    def _run(self, store, paths, listed_s: float, card: str, at=(16.5, 18.0), **kwargs):
+    def _run(self, store, paths, listed_s: float, card: str, at=(16.5, 18.0), listed_from_s=0.0, **kwargs):
         words = lambda _path: [self.CARDS[card] if frame / 2 in at else [] for frame in range(60)]  # noqa: E731
         with Audio(points=_points(14.0), words=words) as audio:
             _publish(store, paths[1])
             _publish(store, paths[0])
             rec = store.get_file(paths[0])
             audio.read.clear()
-            listing = Candidate(MarkerType.INTRO, 0, round(listed_s * 1000), Source.INTRODB)
+            times = round(listed_from_s * 1000), round(listed_s * 1000)
+            listing = Candidate(MarkerType.INTRO, *times, Source.INTRODB)
             store.replace_evidence(rec.id, Source.INTRODB, [listing])
             ctx = _context(store, paths[0], **kwargs)
             assert season.season_audio_needs_worker(rec, ctx)
@@ -397,6 +414,13 @@ class TestAnOpeningListedAsLonger:
         (found,) = answer.candidates
         assert found.end_ms / 1000 == pytest.approx(end_s, abs=0.3) and found.shows_name is named_so
         assert read_to_s == 20.0
+
+    @pytest.mark.parametrize(("listed_from_s", "end_s"), [(9.0, 18.5), (15.0, 14.0)])
+    def test_the_listing_can_start_inside_the_opening_but_not_after_it(self, store, named, listed_from_s, end_s):
+        """A Real Bug's Life: a channel's logo comes first, and the listing starts at the title card."""
+        _rec, answer, _read_to_s = self._run(store, named, 20.0, "show", listed_from_s=listed_from_s)
+        (found,) = answer.candidates
+        assert (found.start_ms, found.end_ms / 1000) == (0, pytest.approx(end_s, abs=0.3))
 
     def test_the_intro_runs_to_that_card_although_the_season_plays_less_of_it(self, store, named):
         """SkipDB stops short, and the season's other episodes play only the sound before the card."""

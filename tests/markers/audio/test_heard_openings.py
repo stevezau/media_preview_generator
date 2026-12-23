@@ -18,6 +18,7 @@ from media_preview_generator.markers.audio.matcher import pair_runs
 from media_preview_generator.markers.decide import (
     HEARD_OPENING_REASON,
     LISTED_TITLES_REASON,
+    LISTING_MOVED_REASON,
     DecisionStatus,
     TypeDecision,
 )
@@ -766,6 +767,72 @@ class TestItStays:
             for _ in range(2):
                 assert pipeline._decide(ctx, rec, frozenset({MarkerType.INTRO}))[MarkerType.INTRO].markers
         assert len(compared) == 2
+
+
+class TestListingsOffAllSeason:
+    """TheIntroDB lists every episode's titles 10 s before this release plays them."""
+
+    HEARD = (93_000, 108_000)
+    NONE: list[tuple[int, int]] = []
+
+    @staticmethod
+    def _off_by(store, paths, *seconds: float | None) -> None:
+        """Each episode's titles, at another time in each, listed this much earlier; None: not listed."""
+        for n, (path, off) in enumerate(zip(paths, seconds, strict=True)):
+            start, end = (ms + 20_000 * n for ms in TestListingsOffAllSeason.HEARD)
+            listed = {} if off is None else {"theintrodb": (round(start - off * 1000), round(end - off * 1000))}
+            _answers(store, path, season_audio=(start, end), **listed)
+
+    def _season(self, store, episodes, *seconds: float | None) -> list[str]:
+        paths = episodes(*SIX[: len(seconds)])
+        _fingerprint(store, paths, _points(dict.fromkeys(range(1, 10))))
+        self._off_by(store, paths, *seconds)
+        return paths
+
+    @pytest.mark.parametrize(
+        ("seconds", "decided"),
+        [
+            ((10, 10, 11), True),
+            ((10, 8.5, 11.5), True),  # timed by eye
+            ((-10, -10, -10), True),
+            ((10, 10, None), False),  # one other episode
+            ((10, 10, 14), False),
+            ((10, 0, 0), False),
+        ],
+    )
+    def test_two_other_episodes_off_by_the_same_move_it(self, store, episodes, seconds, decided):
+        paths = self._season(store, episodes, *seconds)
+        assert _intro(store, paths[0]) == ([(93, 108)] if decided else self.NONE)
+
+    def test_a_logo_before_the_listed_titles_isnt_them(self, store, episodes):
+        paths = self._season(store, episodes, 10, 10, 10)
+        for path in paths:
+            _answers(store, path, season_audio=(0, 12_000), theintrodb=(12_000, 24_000))
+        assert _intro(store, paths[0]) == self.NONE
+
+    def test_two_files_of_one_episode_count_once(self, store, episodes):
+        paths = self._season(store, episodes, 10, 10, None)
+        copy = os.path.join(os.path.dirname(paths[1]), "Show (2011) - S01E02 - Copy.mkv")
+        with open(copy, "wb") as f:
+            f.write(b"x" * 300)
+        _fingerprint(store, [copy], _points(dict.fromkeys(range(1, 10))))
+        self._off_by(store, [paths[0], copy], 10, 10)
+        assert _intro(store, paths[0]) == self.NONE
+
+    def test_sources_turned_off_dont_count(self, store, episodes):
+        paths = self._season(store, episodes, 10, 10, 10)
+        found = _decide(store, paths[0], sources=("introdb", "season_audio"))[MarkerType.INTRO]
+        assert not found.reason.startswith(LISTING_MOVED_REASON)
+
+    def test_it_stays_once_the_others_are_gone_but_a_redo_asks_them_again(self, store, episodes):
+        paths = self._season(store, episodes, 10, 10, 10)
+        found = _decide(store, paths[0])
+        assert found[MarkerType.INTRO].reason.startswith(LISTING_MOVED_REASON)
+        store.save_decisions(store.get_file(paths[0]).id, found, settings_fingerprint="f")
+        for path in paths[1:]:
+            _answers(store, path)
+        assert _intro(store, paths[0]) == [(93, 108)]
+        assert _intro(store, paths[0], force=True) == self.NONE
 
 
 def test_a_seasons_intros_are_read_with_what_decided_them(store, episodes):
