@@ -15,6 +15,7 @@ from media_preview_generator.markers.credits import credit_words, detector, rule
 from media_preview_generator.markers.credits.detector import CreditsTextResult, Section
 from media_preview_generator.markers.freeze import Freeze
 from media_preview_generator.markers.models import Candidate, MarkerType, Source
+from media_preview_generator.markers.probe import AudioStream, ProbeError
 from tests.markers.credits.helpers import cards
 
 DURATION_S = 1000.0
@@ -87,6 +88,7 @@ def run(
     prose_start_s: float | None = None,
     scale: int = 1,
     decode: dict[str, Any] | None = None,
+    is_episode: bool = False,
 ) -> tuple[CreditsTextResult, Fake]:
     fake = Fake(video, words)
     monkeypatch.setattr(detector.frames, "decode_rows", fake.decode_rows)
@@ -98,7 +100,7 @@ def run(
     )  # fmt: skip
     result = detector._sections(
         "/media/Movie.mkv", found, decode=decode or decode_arguments(), read_text=lambda planes: [], show=lambda text: None,
-        tail_start_s=tail_start_s, earliest_start_s=earliest_start_s,
+        tail_start_s=tail_start_s, earliest_start_s=earliest_start_s, is_episode=is_episode,
     )  # fmt: skip
     return result, fake
 
@@ -166,6 +168,167 @@ class TestShortEndRun:
         result, _ = run(monkeypatch, video, spoken((900, 1000, ["NEXT TIME", "ON THE SHOW"])), roll_s=900.0)
 
         assert result.start_s is not None
+
+
+class TestStoryTextTakenForTheRoll:
+    """Signs in an episode's story can look like a roll; the frames' words tell."""
+
+    SIGNS = ["KEEP CLEAR", "Members Only"]
+
+    @pytest.fixture(autouse=True)
+    def _untagged_audio(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._audio_in(monkeypatch, None)
+
+    @staticmethod
+    def _audio_in(monkeypatch: pytest.MonkeyPatch, *languages: str | None) -> None:
+        streams = [AudioStream(i, "aac", 2, language) for i, language in enumerate(languages, start=1)]
+        monkeypatch.setattr(detector, "audio_streams", lambda path, **_: streams)
+
+    def _run(self, monkeypatch, said, *, is_episode: bool = True, end_s: float = 800.0, **kwargs):
+        video = video_of((700, end_s, (3, 10.0)), (980, 1000, (3, 10.0)))
+        return run(monkeypatch, video, said, roll_s=700.0, roll_end_s=end_s, is_episode=is_episode, **kwargs)
+
+    def test_signs_with_a_scene_after_them_are_no_credits(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, _ = self._run(monkeypatch, spoken((700, 800, self.SIGNS)))
+        assert (result.start_s, result.end_s, result.sections) == (None, None, ())
+
+    def test_the_credits_after_the_signs_stand_in_for_them(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, _ = self._run(monkeypatch, spoken((700, 800, self.SIGNS), (980, 1000, DARK_ROLE)))
+        assert [section.start_s for section in result.sections] == [980.0]
+        assert (result.start_s, result.end_s) == (980.0, None)
+
+    def test_the_credits_before_the_signs_keep_their_own_end(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 640, (3, 10.0)), (700, 800, (3, 10.0)))
+        said = spoken((600, 640, DARK_ROLE), (700, 800, self.SIGNS))
+        result, _ = run(monkeypatch, video, said, roll_s=700.0, roll_end_s=800.0, is_episode=True)
+        assert result.start_s == 600.0 and result.end_s is not None and result.end_s < 650
+
+    def test_credits_the_first_three_frames_miss_are_proven_by_more(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Power Book II: Ghost: a legal line and a logo on the frames read first, roles and names between them.
+        said = spoken((700, 710, ["Filmed with Support"]), (740, 760, ["STUDIO ORIGINALS"]),
+                      (790, 800, ["STUDIO ORIGINALS"]), (710, 740, DARK_ROLE), (760, 790, DARK_ROLE))  # fmt: skip
+        result, fake = self._run(monkeypatch, said)
+        assert result.start_s == 700.0 and "directed by" in result.sections[0].words
+        assert len(fake.reads) <= detector.SECTION_READS + detector.SECTION_ROLL_READS
+
+    @pytest.mark.parametrize("said", [[], ["TAP", "()"], ["ЖИCCEP", "PEXHCCEP"]])
+    def test_credits_in_a_script_the_reader_cant_read_stay(self, monkeypatch, said: list[str]) -> None:
+        result, _ = self._run(monkeypatch, spoken((700, 800, said)))
+        assert result.start_s == 700.0
+
+    @pytest.mark.parametrize("languages, kept", [
+        (["eng"], False), (["eng", "fre"], False),
+        (["rus"], True), (["eng", "jpn"], True), (["eng", None], True), (["und"], True), ([], True),
+    ])  # fmt: skip
+    @pytest.mark.parametrize("said", [[], ["299"], ["HK", "BRAGA", "Dafne"]])
+    def test_text_that_proves_nothing_is_story_in_a_show_with_latin_letters(self, monkeypatch, said, languages, kept):
+        # Hell's Kitchen: the names on its cooks' jackets. Its credits would be in letters the reader knows.
+        self._audio_in(monkeypatch, *languages)
+        result, _ = self._run(monkeypatch, spoken((700, 800, said)))
+        assert (result.start_s is not None) is kept
+
+    def test_a_cast_list_stays_in_a_show_with_latin_letters(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._audio_in(monkeypatch, "eng")
+        names = [["Grace Park", "Marko Stone"], ["Will Okafor", "Ann Hunter"], ["John Petrov", "May Rivers"]]
+        said = spoken(*((700 + 34 * i, 734 + 34 * i, lines) for i, lines in enumerate(names)))
+        result, _ = self._run(monkeypatch, said)
+        assert result.start_s == 700.0
+
+    @pytest.mark.parametrize("language, said, kept", [("eng", [], False), ("rus", [], True), ("eng", DARK_ROLE, True)])
+    def test_a_roll_no_stretch_holds_is_read_too(self, monkeypatch, language: str, said: list[str], kept: bool) -> None:
+        # The Sylvester and Tweety Mysteries: the roll's own rows were dropped, and credits followed a scene later.
+        self._audio_in(monkeypatch, language)
+        video = video_of((900, 1000, (3, 10.0)))
+        words = spoken((700, 800, said), (900, 1000, DARK_ROLE))
+        result, _ = run(monkeypatch, video, words, roll_s=700.0, roll_end_s=800.0, is_episode=True)
+        assert [section.start_s for section in result.sections] == ([700.0, 900.0] if kept else [900.0])
+        assert result.sections[0].words == (("directed by", "Jane Doe") if said or not kept else ())
+
+    @pytest.mark.parametrize("last, starts", [(["299"], [700.0]), (DARK_ROLE, [900.0])])
+    def test_unproven_names_on_both_sides_of_a_scene_stay(self, monkeypatch, last: list[str], starts) -> None:
+        # Credits to the file's end with a scene inside them, in letters the reader hardly reads.
+        self._audio_in(monkeypatch, "eng")
+        video = video_of((700, 800, (3, 10.0)), (900, 1000, (3, 10.0)))
+        words = spoken((700, 800, ["299"]), (900, 1000, last))
+        result, _ = run(monkeypatch, video, words, roll_s=700.0, is_episode=True)
+        assert [section.start_s for section in result.sections] == starts
+
+    def test_captions_with_job_titles_never_pull_the_start_back_over_the_story(self, monkeypatch) -> None:
+        # Undercover Billionaire: two people's captions before the roll, which the normal reads miss.
+        video = video_of((640, 800, (3, 10.0)))
+        captions = spoken((650, 670, ["RJ MESSENGER", "Director of BBQ"]),
+                          (685, 700, ["KATHI DANIELSON", "Producer, Erie Rib Fest"]))  # fmt: skip
+        result, _ = run(monkeypatch, video, captions, roll_s=740.0, roll_end_s=800.0, is_episode=True)
+        assert result.start_s == 740.0
+        assert "director" in result.sections[0].words
+
+    def test_an_audio_list_that_cant_be_read_keeps_the_credits(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def fail(path: str, **_: Any) -> list:
+            raise ProbeError("no ffprobe")
+
+        monkeypatch.setattr(detector, "audio_streams", fail)
+        result, _ = self._run(monkeypatch, spoken())
+        assert result.start_s == 700.0
+
+    def test_proven_credits_never_ask_for_the_language(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(detector, "audio_streams", lambda path, **_: pytest.fail("asked"))
+        result, _ = self._run(monkeypatch, spoken((700, 800, DARK_ROLE)))
+        assert result.start_s == 700.0
+
+    @pytest.mark.parametrize("signs_s, kept", [(40, True), (60, False)])
+    def test_a_few_everyday_words_among_unread_credits_are_no_sign(self, monkeypatch, signs_s: int, kept: bool) -> None:
+        # Black Clover: three song and studio names in English among a page of Japanese.
+        result, _ = self._run(monkeypatch, spoken((700, 700 + signs_s, self.SIGNS)))
+        assert (result.start_s is not None) is kept
+
+    @pytest.mark.parametrize(("cards_shown", "kept"), [
+        ([["Young Woman", "Grace Nguyen"], ["Store Clerk", "Will Okafor"], ["Old Man", "John Petrov"]], True),
+        ([["Grace Park", "Marko Stone"], ["Will Okafor", "Ann Hunter"], ["John Petrov", "May Rivers"]], True),
+        ([["Grace Nguyen", "Local Baker"]] * 3, False),
+        ([["Members Only", "Keep Clear"], ["Fresh Bread", "Two Dollars"], ["No Parking", "Main Street"]], False),
+    ], ids=["characters-and-actors", "names-alone", "one-caption", "signs"])  # fmt: skip
+    def test_a_cast_list_without_a_role_stays(self, monkeypatch, cards_shown: list[list[str]], kept: bool) -> None:
+        said = spoken(*((700 + 34 * i, 734 + 34 * i, lines) for i, lines in enumerate(cards_shown)))
+        result, _ = self._run(monkeypatch, said)
+        assert (result.start_s is not None) is kept
+
+    @pytest.mark.parametrize("said, kept", [([], False), (["TAP", "()"], True), (["ЖИCCEP", "PEXHCCEP"], True)])
+    def test_text_nobody_can_read_goes_when_proven_credits_follow(self, monkeypatch, said, kept: bool) -> None:
+        # Sleepy Hollow: candle light taken for text, a minute before the credits.
+        result, _ = self._run(monkeypatch, spoken((700, 800, said), (980, 1000, DARK_ROLE)))
+        assert [section.start_s for section in result.sections] == ([700.0, 980.0] if kept else [980.0])
+        assert result.start_s == (700.0 if kept else 980.0)
+
+    def test_proven_credits_before_unread_ones_leave_them(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        video = video_of((600, 640, (3, 10.0)), (700, 800, (3, 10.0)))
+        result, _ = run(monkeypatch, video, spoken((600, 640, DARK_ROLE)), roll_s=700.0, roll_end_s=800.0,
+                        is_episode=True)  # fmt: skip
+        assert result.start_s == 700.0 and len(result.sections) == 2
+
+    def test_a_title_in_english_beside_japanese_is_no_sign(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Dragon Ball Super: its logo reads "SUPER" over the Japanese title.
+        result, _ = self._run(monkeypatch, spoken((700, 800, ["SUPER", "ドラゴンボール"]), (980, 1000, DARK_ROLE)))
+        assert result.start_s == 700.0
+
+    def test_a_section_says_its_credits_are_in_japanese(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, _ = self._run(monkeypatch, spoken((700, 800, ["CAST", "Yuji Itadori", "榎木淳也"])), end_s=1000.0)
+        assert "榎木淳也" in result.sections[0].words
+
+    def test_signs_are_read_apart_from_the_names_over_the_last_scene(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Brooklyn Nine-Nine: a printed shirt all through the last act, then names over its last scene, in one stretch.
+        said = spoken((700, 800, self.SIGNS), (802, 1000, ["Dr. Goor", "ARTS"]))
+        video = video_of((700, 1000, (3, 10.0)))
+        result, _ = run(monkeypatch, video, said, roll_s=700.0, roll_end_s=800.0, is_episode=True)
+        assert (result.start_s, result.sections) == (None, ())
+
+    def test_an_ending_to_the_files_end_is_not_read_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # A studio's own card proves nothing either, and it is what a skip is for.
+        result, fake = self._run(monkeypatch, spoken((700, 1000, self.SIGNS)), end_s=1000.0)
+        assert result.start_s == 700.0 and len(fake.reads) == detector.SECTION_READS
+
+    def test_films_keep_their_roll(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        result, _ = self._run(monkeypatch, spoken((700, 800, self.SIGNS)), is_episode=False)
+        assert result.start_s == 700.0
 
 
 class TestDenseRowsCost:
@@ -615,8 +778,8 @@ def test_a_chosen_window_ignores_the_files_length() -> None:
     assert detector.tail_length_s(is_episode=False, duration_ms=180 * 60_000, movie_s=600) == 600.0
 
 
-def test_version_is_fourteen() -> None:
-    assert detector.CREDITS_TEXT_VERSION == 14
+def test_version_is_sixteen() -> None:
+    assert detector.CREDITS_TEXT_VERSION == 16
 
 
 class TestServerSections:

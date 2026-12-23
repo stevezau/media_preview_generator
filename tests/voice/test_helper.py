@@ -188,6 +188,26 @@ def test_a_truncated_file_says_how_long_the_file_runs(tmp_path, monkeypatch, cap
     )
 
 
+def test_part_of_a_file_is_judged_against_what_is_left_after_its_start(tmp_path, monkeypatch, capsys):
+    _stub_probe(monkeypatch, 1300_000)
+    ffmpeg = _fake_ffmpeg(
+        tmp_path,
+        f"assert sys.argv[sys.argv.index('-ss') + 1] == '1262.000' and sys.argv[sys.argv.index('-t') + 1] == '60.000'\n"
+        f"sys.stdout.buffer.write({_pcm(38, 0)!r})",
+    )
+    monkeypatch.setattr(detector, "load_session", lambda: FakeSession(lambda w: 1.0))
+    code = helper.main(["--ffmpeg", ffmpeg, "--path", "/m/x.mkv", "--index", "1", "--seconds", "60", "--start", "1262"])
+    assert code == 0
+    # The last second's trailing partial window is dropped.
+    assert json.loads(capsys.readouterr().out)["bits"] == "1" * 37 + "0" * 23
+
+
+def test_analyze_passes_the_start_on_only_when_there_is_one():
+    whole = analyze._helper_command("ffmpeg", "/m/x.mkv", 1, 30, 0.0)
+    assert "--start" not in whole
+    assert analyze._helper_command("ffmpeg", "/m/x.mkv", 1, 30, 1262.0) == [*whole, "--start", "1262.000"]
+
+
 def test_truncated_audio_fails_analyze_with_the_message(tmp_path, monkeypatch):
     body = "print('the audio has only 10.0 s of 100 s', file=sys.stderr); sys.exit(2)"
     with pytest.raises(analyze.VoiceError, match="only 10.0 s of 100 s"):

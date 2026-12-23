@@ -171,6 +171,19 @@ def roles_in(lines: Sequence[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+# Languages (ISO 639-1) written in Latin letters, whose credits the reader can read. Serbian and others written in two
+# scripts are left out.
+LATIN_LANGUAGES = frozenset(
+    "af ca cs cy da de en es et eu fi fil fr ga gl hr hu id is it lt lv ms mt nb nl nn no pl pt ro sk sl sq sv sw tl tr vi"
+    .split()
+)  # fmt: skip
+
+
+def is_cjk(text: str) -> bool:
+    """Whether a text holds Japanese, Chinese or Korean characters."""
+    return bool(_CJK.search(text))
+
+
 def cjk_staff_card(lines: Sequence[str]) -> bool:
     """Whether a card in Japanese, Chinese or Korean is a staff or cast card: two different roles on it, or a line
     starting with a role on a card of ``CJK_CARD_LINES`` lines or more. These roles are everyday words too ("撮影を始めよう",
@@ -349,6 +362,19 @@ def _one_edit(word: str) -> set[str]:
         | {head + c + tail[1:] for head, tail in splits if tail for c in letters}
         | {head + c + tail for head, tail in splits for c in letters}
     )
+
+
+# Shorter everyday words turn up by chance in text the reader can't read.
+EVERYDAY_LINE_MIN_LETTERS = 4
+
+
+def has_everyday_word(lines: Sequence[str]) -> bool:
+    """Whether any word of ``EVERYDAY_LINE_MIN_LETTERS`` or more letters on a card is an everyday English one. A card
+    with Japanese, Chinese or Korean on it is no English card, whatever title or studio it names."""
+    if any(is_cjk(line) for line in lines):
+        return False
+    words = (word for line in lines for word in _WORD.findall(line))
+    return any(len(word) >= EVERYDAY_LINE_MIN_LETTERS and is_everyday(word) for word in words)
 
 
 def is_everyday(word: str) -> bool:

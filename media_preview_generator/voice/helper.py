@@ -1,11 +1,11 @@
 """The voice activity helper process: ffmpeg's audio in, one speech bit per second out.
 
-    python -m media_preview_generator.voice.helper --ffmpeg F --path P --index N --seconds S
+    python -m media_preview_generator.voice.helper --ffmpeg F --path P --index N --seconds S [--start T]
     python -m media_preview_generator.voice.helper --check
 
 A process of its own so ONNX Runtime never loads into the web app and a kill (cancel, timeout) takes ffmpeg with it.
 It writes ``progress <audio seconds>`` lines to stderr and, last, one JSON line to stdout:
-``{"bits": "0101...", "audio_s": 123.4}``. Exit 0 on success, 2 when ffmpeg failed or the audio is much shorter than the file's video and audio run, 3 when the model can't be used.
+``{"bits": "0101...", "audio_s": 123.4}``. With ``--start`` only the ``--seconds`` from there are read. Exit 0 on success, 2 when ffmpeg failed or the audio is much shorter than the file's video and audio run, 3 when the model can't be used.
 """
 
 from __future__ import annotations
@@ -41,7 +41,15 @@ def _stream(args: argparse.Namespace, windows: detector.WindowProbabilities) -> 
     errors = tempfile.TemporaryFile()
     # Dies with this helper: one killed while a pause holds them both would leave ffmpeg stopped for good.
     proc = subprocess.Popen(
-        utils.dies_with_parent(extract.command(args.ffmpeg, args.path, args.index)),
+        utils.dies_with_parent(
+            extract.command(
+                args.ffmpeg,
+                args.path,
+                args.index,
+                start_s=args.start,
+                length_s=args.seconds if args.start else None,
+            )
+        ),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=errors,
@@ -85,10 +93,11 @@ def _expected_audio_s(args: argparse.Namespace) -> float:
     reports its short real end, so it is judged against that end.
 
     Args:
-        args: The parsed helper arguments (``ffmpeg``, ``path``, ``seconds``).
+        args: The parsed helper arguments (``ffmpeg``, ``path``, ``seconds``, ``start``).
 
     Returns:
-        The probed length when it is positive and below ``--seconds``; otherwise ``--seconds`` (also when ffprobe fails).
+        What the probed length leaves after ``--start`` when that is below ``--seconds``; otherwise ``--seconds`` (also
+        when ffprobe fails or finds no length).
     """
     from ..markers.probe import ProbeError, ffprobe_path_for, probe_media
 
@@ -98,7 +107,7 @@ def _expected_audio_s(args: argparse.Namespace) -> float:
         return float(args.seconds)
     if found.duration_ms is None or found.duration_ms <= 0:
         return float(args.seconds)
-    return min(float(args.seconds), found.duration_ms / 1000)
+    return min(float(args.seconds), max(0.0, found.duration_ms / 1000 - args.start))
 
 
 def check() -> int:
@@ -123,6 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--path")
     parser.add_argument("--index", type=int)
     parser.add_argument("--seconds", type=int)
+    parser.add_argument("--start", type=float, default=0.0)
     args = parser.parse_args(argv)
     if args.check:
         return check()

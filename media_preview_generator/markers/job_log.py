@@ -51,6 +51,7 @@ from .decide import (
     read_chapter_hint,
     season_audio_overruled_chapter,
     shortened_by,
+    story_chapter_ms,
     took_start_from_text,
 )
 from .external_ids import ids_from_path, is_season_folder
@@ -804,7 +805,7 @@ def _season_detail(source: Source, label: str) -> str:
     return f"same theme found in {int(support) + 1} of {int(others) + 1} episodes"
 
 
-def _chapter_check(label: str, chapters: Mapping[MarkerType, Mapping[int, str]]) -> str:
+def _chapter_check(label: str, start_ms: int, chapters: Mapping[MarkerType, Mapping[int, str]]) -> str:
     """What a credit text answer read against the file's credits chapter found (``decide.chapter_hint``): the chapter
     off the roll, so the answer moves its start, or the chapter kept; "" for an answer read without one."""
     hint = read_chapter_hint(label)
@@ -813,6 +814,8 @@ def _chapter_check(label: str, chapters: Mapping[MarkerType, Mapping[int, str]])
     chapter_ms, moves, to_ms = hint
     name = (chapters.get(MarkerType.CREDITS) or {}).get(chapter_ms) or _chapter_of(chapters, MarkerType.CREDITS, None)
     chapter = f'the "{name}" chapter' if name else "the credits chapter"
+    if story_chapter_ms(start_ms, label) is not None:
+        return f"people talk over {chapter} at {clock(chapter_ms)} until it ends"
     if moves and to_ms is not None:
         return f"moves {chapter} at {clock(chapter_ms)} to the first text after it, {clock(to_ms)}"
     if moves:
@@ -832,7 +835,7 @@ def _row_phrase(row: EvidenceRow, chapters: Mapping[MarkerType, Mapping[int, str
     if row.source in (Source.SEASON_AUDIO, Source.SEASON_AUDIO_PREVIOUS):
         return phrase, _season_detail(row.source, row.label)
     if row.source is Source.CREDITS_TEXT:
-        return phrase, _chapter_check(row.label, chapters)
+        return phrase, _chapter_check(row.label, start_ms, chapters)
     # A server's marker made for an earlier file is shown, but counted for nothing (``Candidate.stale``).
     return phrase, "made for an earlier file" if row.detail == STALE_SERVER_MARKERS_DETAIL else ""
 
@@ -858,7 +861,8 @@ def _answer(
             r.label,
         ),
     )
-    phrases = [_row_phrase(r, chapters or {}) for r in typed]
+    phrases = [_row_phrase(r, chapters or {}) for r in typed if not r.found_nothing]
+    extras = [*(_row_phrase(r, chapters or {})[1] for r in typed if r.found_nothing), *extras]
     if len(phrases) == 1 and phrases[0][1]:
         text, extras = phrases[0][0], [phrases[0][1], *extras]
     else:

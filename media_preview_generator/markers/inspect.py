@@ -21,7 +21,7 @@ from ..servers.base import PHOTO_LIBRARY_KIND, ServerConfig, ServerType
 from ..servers.ownership import OwnershipMatch, apply_path_mappings
 from . import share
 from .audio.season import season_group, season_size, season_videos
-from .decide import DecisionStatus, shortened_by
+from .decide import CHAPTER_OVER_STORY_DETAIL, DecisionStatus, shortened_by
 from .external_ids import ids_from_path, is_season_folder
 from .models import SERVER_SOURCES, Marker, MarkerType, Source
 from .outcomes import is_kept_own, kept_note, kept_own_reason, lock_overrides_note, with_kept_note, with_sentence
@@ -32,7 +32,7 @@ from .publishers.factory import publisher_for
 from .publishers.plex_db import SAME_HOST_PATH_ADVICE
 from .settings import ServerMarkersSettings, get_global_settings, is_sports_library, load_server
 from .sources.server_markers import SAME_CUT_MS, read_server_markers
-from .store import DecisionRow, FileRecord, MarkerStore, PublishStateRow
+from .store import DecisionRow, EvidenceRow, FileRecord, MarkerStore, PublishStateRow
 from .versions import AnswerVersion, answer_versions
 
 # The marker types each server can show at all. The editor refuses a type no enabled owner is in this table for
@@ -1163,20 +1163,7 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
             "shortened_by": _shortened_by(d, registry) if d else None,
         }
     if rec:
-        payload["evidence"] = [
-            {
-                "source": r.source.value,
-                "origin": r.origin,
-                "type": r.type.value if r.type else None,
-                "start_ms": r.start_ms,
-                "end_ms": r.end_ms,
-                "confidence": r.confidence,
-                "detail": r.detail,
-                "fetched_at": r.fetched_at,
-                "label": r.label,
-            }
-            for r in store.evidence_rows(rec.id)
-        ]
+        payload["evidence"] = [_evidence_dict(r) for r in store.evidence_rows(rec.id)]
         payload["sharing"] = _sharing(store, rec, stored_markers)
     for cfg, server, matches in owners:
         try:
@@ -1194,6 +1181,22 @@ def item_payload(canonical_path: str, *, registry: Any, store: MarkerStore) -> d
             row = _degraded_row(cfg, exc)
         payload["servers"].append(row)
     return payload
+
+
+def _evidence_dict(row: EvidenceRow) -> dict:
+    """One evidence row for the Inspector; a credits chapter found on story is an answer without times."""
+    on_story = row.type is not None and row.found_nothing
+    return {
+        "source": row.source.value,
+        "origin": row.origin,
+        "type": None if row.type is None or on_story else row.type.value,
+        "start_ms": None if on_story else row.start_ms,
+        "end_ms": None if on_story else row.end_ms,
+        "confidence": row.confidence,
+        "detail": CHAPTER_OVER_STORY_DETAIL if on_story else row.detail,
+        "fetched_at": row.fetched_at,
+        "label": row.label,
+    }
 
 
 def _sharing(store: MarkerStore, rec: FileRecord, markers: dict[MarkerType, tuple[Marker, ...]]) -> dict | None:
@@ -1223,7 +1226,7 @@ def _chips(rows: list[Any]) -> list[dict]:
     """
     chips: dict[str, str] = {}
     for row in rows:
-        if row.type in _SEASON_TYPES and row.source not in SERVER_SOURCES:
+        if row.type in _SEASON_TYPES and row.source not in SERVER_SOURCES and not row.found_nothing:
             chips.setdefault(row.source.value, row.label if row.source in _SEASON_AUDIO_SOURCES else "")
     return [{"source": source, "label": label} for source, label in chips.items()]
 

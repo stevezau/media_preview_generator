@@ -506,9 +506,11 @@ def _intra_only_stride(packets: tuple[VideoPacket, ...], name: str) -> int | Non
     return stride if stride > 1 else None
 
 
-def _read_frames(stream: BinaryIO, frames: queue.Queue, stop: threading.Event, y_bytes: int = _Y_BYTES) -> None:
-    """Reader thread: each whole frame's Y plane (``y_bytes`` long) into the bounded queue, then ``_END``. The first
-    frame goes in whole, its chroma too, for the check of a GPU decode's frames (``_gpu_misdecoded``).
+def _read_frames(stream: BinaryIO, frames: queue.Queue, stop: threading.Event, y_bytes: int = _Y_BYTES, *,
+                 with_colour: bool = False) -> None:  # fmt: skip
+    """Reader thread: each whole frame's Y plane (``y_bytes`` long), with ``with_colour`` its chroma after it, into the
+    bounded queue, then ``_END``. The first frame always goes in whole, for the check of a GPU decode's frames
+    (``_gpu_misdecoded``).
 
     Every put waits for room for as long as it takes (text detection on the consumer side can take longer per chunk than
     the reader takes to fill the queue), so neither a frame nor the end marker is ever dropped. Only ``stop`` (the
@@ -531,7 +533,7 @@ def _read_frames(stream: BinaryIO, frames: queue.Queue, stop: threading.Event, y
             data = stream.read(nv12_bytes)
             if len(data) < nv12_bytes:
                 break  # end of stream (a partial trailing frame is dropped)
-            if not put(data if first else data[:y_bytes]):
+            if not put(data if first or with_colour else data[:y_bytes]):
                 return
             first = False
     except (OSError, ValueError):
@@ -694,6 +696,7 @@ def run_decode(
     progress_callback: WorkerProgress | None = None,
     window_start_s: float = 0.0,
     window_length_s: float | None = None,
+    with_colour: bool = False,
 ) -> list[Row]:
     """Run one decode and read its text boxes chunk by chunk.
 
@@ -722,6 +725,8 @@ def run_decode(
             timestamps ffmpeg has written so far, at most every ``_PROGRESS_EVERY_S``.
         window_start_s: Seconds from the start of the file the decode starts at (``decode_command``'s ``start_s``).
         window_length_s: Seconds the decode covers; None (the caller doesn't know) reports nothing.
+        with_colour: ``detect_boxes`` gets each frame whole, as NV12: the luma plane's rows, then half as many rows of
+            U and V bytes in turn.
 
     Returns:
         ``(pts, box count, luma, boxes)`` per frame, in decode order, the boxes in the 320×180 frame's pixels at every
@@ -755,6 +760,7 @@ def run_decode(
     if cancel_check and cancel_check():
         raise DecodeCancelledError(f"cancelled before decoding {name}")
     deadline = freeze.clock() + timeout_s
+    y_bytes = _Y_BYTES * scale * scale
     stderr_seen = 0
     first_frame = True
     misdecoded: str | None = None
@@ -773,9 +779,7 @@ def run_decode(
             step.update(pts - window_start_s)
 
     def flush() -> None:
-        planes = np.frombuffer(b"".join(pending), dtype=np.uint8).reshape(
-            len(pending), FRAME_H * scale, FRAME_W * scale
-        )
+        planes = np.frombuffer(b"".join(pending), dtype=np.uint8).reshape(len(pending), -1, FRAME_W * scale)
         found = detect_boxes(planes)
         if len(found) != len(pending):
             raise FrameDecodeError(f"text detection answered {len(found)} frames' boxes for {len(pending)} frames")
@@ -789,7 +793,7 @@ def run_decode(
             # The helper's own answer is checked before it gets here; this is any other text detector's, and the
             # caller only handles the decode errors this module names.
             raise FrameDecodeError(f"text detection answered boxes that aren't four numbers each: {exc}") from exc
-        luma.extend(round(float(plane.mean()), 1) for plane in planes)
+        luma.extend(round(float(plane.mean()), 1) for plane in planes[:, : FRAME_H * scale])
         pending.clear()
 
     with tempfile.TemporaryFile(dir=scratch_dir()) as stderr_file:
@@ -806,8 +810,8 @@ def run_decode(
         except OSError as exc:
             raise FrameDecodeError(f"could not run {command[0]} for {name}: {exc}") from exc
         reader = threading.Thread(
-            target=_read_frames, args=(proc.stdout, frames, stop, _Y_BYTES * scale * scale), daemon=True,
-            name="credits-frames",
+            target=_read_frames, args=(proc.stdout, frames, stop, y_bytes), kwargs={"with_colour": with_colour},
+            daemon=True, name="credits-frames",
         )  # fmt: skip
         reader.start()
         done, cancelled = threading.Event(), threading.Event()
@@ -848,7 +852,6 @@ def run_decode(
                     break
                 if first_frame:
                     first_frame = False
-                    y_bytes = _Y_BYTES * scale * scale
                     misdecoded = (
                         _gpu_misdecoded(command, stderr_file, item[:y_bytes], item[y_bytes:]) if hw_active else None
                     )
@@ -856,7 +859,8 @@ def run_decode(
                         logger.debug("{}: {}; its GPU decode is stopped at the first frame", name, misdecoded)
                         _kill(proc)
                         break
-                    item = item[:y_bytes]
+                    if not with_colour:
+                        item = item[:y_bytes]
                 pending.append(item)
                 if len(pending) == chunk_frames:
                     flush()
@@ -1027,6 +1031,7 @@ def decode_rows(
     ffmpeg_threads: int | None = None,
     progress_callback: WorkerProgress | None = None,
     duration_s: float | None = None,
+    with_colour: bool = False,
 ) -> list[Row]:
     """:func:`decode_command` then :func:`run_decode` (other arguments as there; ``scale`` goes to both).
 
@@ -1044,6 +1049,7 @@ def decode_rows(
         progress_callback: As :func:`run_decode`.
         duration_s: The file's length, for a decode to its end (``length_s`` None); without it such a decode reports no
             progress.
+        with_colour: As :func:`run_decode`.
 
     Raises:
         DecodeCancelledError: Already cancelled (nothing is probed or decoded).
@@ -1069,7 +1075,7 @@ def decode_rows(
     return run_decode(command, hw_active=hw_active, detect_boxes=detect_boxes, cancel_check=cancel_check,
                       pause_check=pause_check, timeout_s=timeout_s, pts_offset_s=offset_s, name=name, scale=scale,
                       chunk_frames=max(1, CHUNK_FRAMES // (scale * scale)), progress_callback=progress_callback,
-                      window_start_s=start_s,
+                      window_start_s=start_s, with_colour=with_colour,
                       window_length_s=_window_length_s(start_s, length_s, duration_s))  # fmt: skip
 
 
