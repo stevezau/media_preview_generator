@@ -141,10 +141,10 @@ class TestOtherSeasonFiles:
         (other,) = _touch(tmp_path / "Show" / "Season 02", "Show - S02E01.mkv")
         assert season.other_season_files(own, ()) == ((other,),)
 
-    def test_the_eight_nearest_seasons_are_asked(self, tmp_path):
-        paths = {n: _touch(tmp_path / f"Season {n:02d}", f"Show - S{n:02d}E01.mkv")[0] for n in range(1, 15)}
+    def test_a_long_shows_seasons_are_all_there(self, tmp_path):
+        paths = {n: _touch(tmp_path / f"Season {n:02d}", f"Show - S{n:02d}E01.mkv")[0] for n in range(1, 13)}
         found = season.other_season_files(paths[10], ())
-        assert found == tuple((paths[n],) for n in (9, 11, 8, 12, 7, 13, 6, 14))
+        assert found == tuple((paths[n],) for n in (9, 11, 8, 12, 7, 6, 5, 4, 3, 2, 1))
 
     def test_specials_are_neither_asked_for_nor_counted(self, tmp_path):
         (own,) = _touch(tmp_path / "Show" / "Season 01", "Show - S01E01.mkv", )  # fmt: skip
@@ -367,6 +367,21 @@ class TestTheDetector:
             assert _publish(store, s3[0])[0] == (0, 31)
             assert _publish(store, new) == (None, UNCONFIRMED_OPENING_REASON)  # it never had the other seasons
 
+    @pytest.mark.parametrize(("far", "end_s"), [(9, 31), (10, 14)])
+    def test_the_eight_nearest_seasons_are_asked_where_the_titles_end(self, store, show, far, end_s):
+        own, alike = show(1), (show(2), show(far))
+        between = [show(n, 1) for n in range(3, far)]
+
+        def points(path: str) -> np.ndarray:
+            here = any(path in paths for paths in (own, *alike))
+            return _episode_points(path) if here else noise(zlib.crc32(path.encode()), N_POINTS)
+
+        with Audio(points=points):
+            _fingerprint(store, *alike, *between)
+            _publish(store, own[0])
+            (found,) = [c for c in store.get_evidence(store.get_file(own[0]).id) if c.source is Source.SEASON_AUDIO]
+            assert round(found.end_ms / 1000) == end_s
+
     def test_an_opening_the_season_itself_found_longer_isnt_kept_when_it_shortens(self, store, show):
         paths = show(1, 3)
         with Audio(points=_rest_played(lambda _season, e: 14.0 if e < 4 else None)):
@@ -571,9 +586,38 @@ class TestOpeningPieces:
     def test_two_other_episodes_must_end_alike(self):
         assert self._pieces([*self._episodes(1), noise(9, N_POINTS)]) == []
 
-    @pytest.mark.parametrize(("moved_s", "found"), [(0.2, True), (1.0, False)])
-    def test_the_card_comes_as_long_after_the_start_in_every_episode(self, moved_s, found):
+    @pytest.mark.parametrize(("moved_s", "found"), [(0.2, True), (2.9, True), (3.3, False)])
+    def test_the_card_comes_about_as_long_after_the_start_in_every_episode(self, moved_s, found):
         assert bool(self._pieces(self._episodes(3, card_at_s=15.0 + moved_s))) is found
+
+    @pytest.mark.parametrize(("own_start_s", "found"), [(1.6, True), (0.9, False)])
+    def test_some_episodes_can_share_the_start_and_others_the_card(self, own_start_s, found):
+        """Top Gear S01E07: talked over so soon that no episode shares both."""
+        own = self._playing("own", start_s=own_start_s, card_at_s=15.0)
+        starts = [self._playing(f"start-{n}", start_s=3.0) for n in range(2)]
+        cards = [self._playing(f"card-{n}", card_at_s=16.0) for n in range(2)]
+        assert self._pieces([*starts, *cards], own) == ([(0, 15, 19)] if found else [])
+
+    def test_a_name_beside_other_words_doesnt_count_when_no_episode_shares_both_ends(self):
+        """Betty S01E06: "previously on", after the rating card every episode opens on."""
+        (piece,) = [season.OpeningPiece(0.0, 11.6, 16.6, 2, start_shared_too=False)]
+        assert season.titles_by_name([piece], title_text.NameShown([], [12.5])) is None
+        assert season.titles_by_name([piece], title_text.NameShown([12.5], [])) is not None
+
+    def test_a_card_after_a_start_no_other_episode_shares_is_no_answer(self):
+        """The scene an episode opens on can end on the card of the titles."""
+        own = self._playing("own", card_at_s=15.0)
+        assert self._pieces([self._playing(f"card-{n}", card_at_s=15.0) for n in range(3)], own) == []
+
+    @staticmethod
+    def _playing(name: str, *, start_s: float = 0.0, card_at_s: float | None = None) -> np.ndarray:
+        """An episode that plays this much of the titles' start, and their card there."""
+        body = noise(zlib.crc32(name.encode()), N_POINTS)
+        if start_s:
+            Plant(START, 0.0, start_s).into(body, 0)
+        if card_at_s is not None:
+            Plant(CARD, card_at_s, 4.0).into(body, 0)
+        return body
 
     @pytest.mark.parametrize(("start_s", "found"), [(28.0, True), (31.0, False)])
     def test_they_start_within_30_s(self, start_s, found):
@@ -682,6 +726,15 @@ class TestTitlesTheShowsNameConfirms:
             assert _publish(store, episodes[0], now=lambda: now[0], force=force)[0] == (0, 19)  # what was read stands
             now[0] += timedelta(days=30)
             assert _due(store, episodes[0], now=lambda: now[0]) is False
+
+    def test_a_season_however_far_off_is_compared(self, store, show):
+        """Top Gear S09E03: a later broadcast's file, with that broadcast's titles."""
+        own, between, far = show(1), [show(n, 1) for n in range(2, 11)], show(11)
+        plays = {own[0], *far}
+        points = lambda path: _talked_over(path) if path in plays else noise(zlib.crc32(path.encode()), N_POINTS)  # noqa: E731
+        with Audio(points=points, words=_name_at(17.5)):
+            _fingerprint(store, *between, far)
+            assert _publish(store, own[0])[0] == (0, 19)
 
     def test_a_season_with_two_episodes_asks_the_shows_other_seasons(self, store, show):
         s1, s2 = show(1, episodes=2), show(2, episodes=4)

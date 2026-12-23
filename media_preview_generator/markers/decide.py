@@ -1513,7 +1513,7 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
     apart to agree: the part they share, at least ``MIN_ONLINE_INTRO_AT_START_MS`` long, or ``MIN_SHORT_OPENING_MS``
     with the show's name on screen in season audio's. People leave a cast card or a fade out of the titles, and season
     audio stops where a season's episodes stop sounding alike. Whichever of the two is right, what they share lies
-    inside the titles.
+    inside the titles. A server's own marker isn't such a source: with nothing written, its intro stays as it is.
 
     Args:
         mtype: The marker type (only intros are decided so).
@@ -1528,7 +1528,7 @@ def _part_both_have(mtype: MarkerType, sane: list[Candidate], ctx: DecisionConte
     shared = []
     for audio in (c for c in sane if c.source is Source.SEASON_AUDIO):
         least_ms = MIN_SHORT_OPENING_MS if audio.shows_name else MIN_ONLINE_INTRO_AT_START_MS
-        for other in (c for c in sane if _group(c) != _group(audio)):
+        for other in (c for c in sane if _group(c) != _group(audio) and c.source is not Source.SERVER_MARKERS):
             spans = [(c.start_ms, resolve_end_ms(c, ctx.duration_ms)) for c in (audio, other)]
             start, end = max(a for a, _ in spans), min(b for _, b in spans)
             if end - start >= least_ms:

@@ -2744,7 +2744,7 @@ def _ref_part_both_have(mtype, sane, x):
     best = None
     for a in sane:
         for o in sane:
-            if a.source is not S.SEASON_AUDIO or o.source in _REF_AUDIO:
+            if a.source is not S.SEASON_AUDIO or o.source in (*_REF_AUDIO, S.SERVER_MARKERS):
                 continue
             start, end = max(a.start_ms, o.start_ms), min(_ref_end(a, x.duration_ms), _ref_end(o, x.duration_ms))
             if end - start < (10_000 if a.shows_name else 20_000):
@@ -3446,7 +3446,7 @@ class TestThePartBothHave:
     def _decide(*cands, publish_when="medium"):
         return decide(list(cands), ctx(publish_when=publish_when), {})[T.INTRO]
 
-    @pytest.mark.parametrize("other", [S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS, S.SERVER_MARKERS_IMPORTED])
+    @pytest.mark.parametrize("other", [S.INTRODB, S.THEINTRODB, S.SKIPDB, S.SERVER_MARKERS_IMPORTED])
     @pytest.mark.parametrize(
         ("audio", "listed", "both"),
         [((0, 25_000), (0, 38_000), (0, 25_000)), ((200_000, 260_000), (205_000, 250_000), (205_000, 250_000))],
@@ -3480,6 +3480,16 @@ class TestThePartBothHave:
         audio = replace(intro(S.SEASON_AUDIO, 13_746, 39_505), shows_name=shows_name)
         d = self._decide(audio, intro(S.THEINTRODB, 14_000, 14_000 + listed_ms))
         assert [(m.start_ms, m.end_ms) for m in d.markers] == ([(14_000, 14_000 + listed_ms)] if decided else [])
+
+    def test_a_servers_own_marker_is_left_as_it_is(self):
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 44_000), intro(S.SERVER_MARKERS, 1_000, 60_000, "plex"))
+        assert (d.status, d.reason) == (DecisionStatus.NO_EVIDENCE, "sources disagree: season_audio, server_markers")
+
+    def test_a_longer_server_marker_doesnt_stretch_it(self):
+        """Downton Abbey S01E02: IntroDB ends the titles on their last card, Plex 10 s into the first scene."""
+        plex = intro(S.SERVER_MARKERS, 1_000, 60_000, "plex")
+        d = self._decide(intro(S.SEASON_AUDIO, 0, 44_500), intro(S.INTRODB, 0, 32_000), plex)
+        assert [(m.start_ms, m.end_ms) for m in d.markers] == [(0, 32_000)]
 
     def test_the_source_that_shares_the_most_is_taken(self):
         audio, apart = intro(S.SEASON_AUDIO, 0, 114_000), intro(S.THEINTRODB, 183_000, 293_000)

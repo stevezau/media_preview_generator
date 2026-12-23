@@ -160,7 +160,9 @@ MAX_COMPLETED_START_S = 10.0
 MIN_CLIPS_S = 5.0
 SAME_OPENING_SHARE = 0.6
 MIN_OTHER_SEASONS = 2
-# How many are asked, the nearest first: a show can have dozens, and its titles change over the years.
+# How many are asked where such titles end, the nearest first: a show can have dozens, and its titles change over the
+# years. :func:`opening_pieces` compares with them all: an old episode can be a later broadcast's, with its titles (Top
+# Gear S09E03).
 MAX_OTHER_SEASONS = 8
 OPENING_HEAD_S = 75.0
 # Where all that finds no intro, the show's name on screen tells titles that sound alike only in part (:func:`opening_pieces`):
@@ -172,6 +174,10 @@ PIECE_END_TOLERANCE_S = 1.0
 MAX_NAMED_START_S = 30.0
 # How long before a piece's sound starts its title card may already be up.
 PIECE_NAME_BEFORE_S = 1.0
+# A presenter can leave so little of the titles' start that no episode shares both that and their end the same distance
+# apart. Then some episodes tell the start, by a stretch this long, and others the end, this near the same time.
+PIECE_START_MIN_RUN_S = 1.25
+PIECE_MAX_END_SHIFT_S = 3.0
 MIN_DENSE_CORE_S = 8.0
 DENSE_CORE_GAP_PTS = 4
 # A theme sung or played under dialogue has no dense core either, so two kinds of stretch are let off it:
@@ -450,7 +456,7 @@ def other_season_files(
     unreadable: set[str] | None = None,
     listings: SeasonCache | None = None,
 ) -> tuple[tuple[str, ...], ...]:
-    """The files of each of the ``MAX_OTHER_SEASONS`` seasons of a file's show nearest to its own, the nearest first.
+    """The files of each other season of a file's show, the nearest to its own first.
 
     Args:
         canonical_path: Local path of one episode.
@@ -476,7 +482,7 @@ def other_season_files(
             seasons.setdefault(video.season, []).append(video)
     return tuple(
         tuple(video.path for video in sorted(seasons[number], key=lambda v: (v.episode or 0, v.path)))
-        for number in sorted(seasons, key=lambda n: (abs(n - own), n))[:MAX_OTHER_SEASONS]
+        for number in sorted(seasons, key=lambda n: (abs(n - own), n))
     )
 
 
@@ -957,13 +963,14 @@ def _walk(
 
 
 class OpeningPiece(NamedTuple):
-    """A stretch of an opening's sound that other episodes share: where the opening starts, the stretch itself, and how
-    many of them end one there."""
+    """A stretch of an opening's sound that other episodes share: where the opening starts, the stretch itself, how many
+    of them end one there, and whether one episode shares both it and the opening's start."""
 
     start_s: float
     piece_start_s: float
     end_s: float
     support: int = 1
+    start_shared_too: bool = True
 
 
 def _head(points: np.ndarray) -> np.ndarray:
@@ -1050,9 +1057,8 @@ def opening_pieces(own: np.ndarray, others: Iterable[np.ndarray]) -> list[Openin
     """The pieces of an episode's opening that end where other episodes' do, the last one first.
 
     Too weak an answer by themselves: the show's name must be on screen during one (:func:`titles_by_name`). A
-    presenter can talk over the middle of the titles, so only their first and last seconds sound alike, the same
-    distance apart in every episode (Top Gear's early seasons), or a few episodes play another cut of the titles than
-    the rest of the season (Futurama).
+    presenter can talk over the middle of the titles, so only their first and last seconds sound alike (Top Gear's early
+    seasons), or a few episodes play another cut of the titles than the rest of the season (Futurama).
 
     Args:
         own: The episode's fingerprint, as it plays.
@@ -1062,21 +1068,51 @@ def opening_pieces(own: np.ndarray, others: Iterable[np.ndarray]) -> list[Openin
         The pieces ending at least ``MIN_SHORT_OPENING_S`` after the opening starts, within ``PIECE_END_TOLERANCE_S`` of
         where ``MIN_SEASON_OPENINGS`` of the others end one.
     """
-    own = _head(own)
-    shared = [pieces for pieces in (_pieces_shared(own, _head(other)) for other in others) if pieces]
+    own, heads = _head(own), [_head(other) for other in others]
+    return _ending_alike(own, [_pieces_shared(own, other) for other in heads]) or _ending_alike(
+        own, _pieces_after_a_shared_start(own, heads)
+    )
 
-    def ending_alike(end_s: float) -> int:
+
+def _ending_alike(own: np.ndarray, shared: Sequence[Sequence[OpeningPiece]]) -> list[OpeningPiece]:
+    """The pieces that ``MIN_SEASON_OPENINGS`` episodes end alike, of those each other episode shares; the last first."""
+
+    def support(end_s: float) -> int:
         return sum(any(abs(end_s - p.end_s) <= PIECE_END_TOLERANCE_S for p in pieces) for pieces in shared)
 
     found = {
-        piece._replace(support=support)
+        piece._replace(support=others)
         for pieces in shared
         for piece in pieces
         if piece.end_s - piece.start_s >= MIN_SHORT_OPENING_S
-        and (support := ending_alike(piece.end_s)) >= MIN_SEASON_OPENINGS
+        and (others := support(piece.end_s)) >= MIN_SEASON_OPENINGS
         and not _mostly_silence(own, IntroSegment(piece.start_s, piece.end_s, 0))
     }
     return sorted(found, key=lambda piece: (-piece.end_s, piece))
+
+
+def _pieces_after_a_shared_start(own: np.ndarray, others: Sequence[np.ndarray]) -> list[list[OpeningPiece]]:
+    """The later pieces of an opening whose first moments ``MIN_SEASON_OPENINGS`` episodes share, whichever episodes
+    share the pieces: each other episode's, at about the same time in both files (their heads)."""
+    runs = [pair_runs(own, other, PIECE_START_MIN_RUN_S) for other in others]
+    starts = [
+        next((run for run in of_one if max(run.a_start_s, run.b_start_s) < FILE_START_S), None) for of_one in runs
+    ]
+    known = [run for run in starts if run is not None]
+    if len(known) < MIN_SEASON_OPENINGS:
+        return []
+    start_s = min(run.a_start_s for run in known)
+    start_ends_s = sorted((run.a_end_s for run in known), reverse=True)[MIN_SEASON_OPENINGS - 1]
+    return [
+        [
+            OpeningPiece(start_s, run.a_start_s, run.a_end_s, start_shared_too=False)
+            for run in of_one
+            if 0 < run.a_start_s - start_ends_s <= RETURN_MAX_GAP_S
+            and run.a_end_s - run.a_start_s >= PIECE_MIN_RUN_S
+            and abs(run.a_start_s - run.b_start_s) <= PIECE_MAX_END_SHIFT_S
+        ]
+        for of_one in runs
+    ]
 
 
 def _pieces_shared(own: np.ndarray, other: np.ndarray) -> list[OpeningPiece]:
@@ -1096,7 +1132,8 @@ def _pieces_shared(own: np.ndarray, other: np.ndarray) -> list[OpeningPiece]:
 
 def titles_by_name(pieces: Sequence[OpeningPiece], shown: title_text.NameShown) -> IntroSegment | None:
     """The titles, by the last of an opening's pieces with the show's name on screen. Other words may stand beside it
-    (a channel's logo) after a stretch the episodes don't share, which no promo or recap card has within it.
+    (a channel's logo) after a stretch the episodes don't share, which no promo or recap card has within it; but not
+    where no episode shares both ends (a "previously on" card after a rating card).
 
     Args:
         pieces: :func:`opening_pieces`'.
@@ -1107,7 +1144,7 @@ def titles_by_name(pieces: Sequence[OpeningPiece], shown: title_text.NameShown) 
     """
     for piece in pieces:
         first_s, last_s = piece.piece_start_s - PIECE_NAME_BEFORE_S, piece.end_s + title_text.PAST_END_S
-        after_a_gap = piece.piece_start_s > piece.start_s
+        after_a_gap = piece.start_shared_too and piece.piece_start_s > piece.start_s
         if any(first_s <= at_s <= last_s for at_s in (*shown.alone, *(shown.beside_others if after_a_gap else ()))):
             return IntroSegment(piece.start_s, piece.end_s, piece.support)
     return None
@@ -1649,7 +1686,7 @@ def opening_plays_later(
         }
 
     later = playing_it_later()
-    for files in _season_view(ctx, rec.canonical_path).other_seasons():
+    for files in _season_view(ctx, rec.canonical_path).other_seasons()[:MAX_OTHER_SEASONS]:
         if len(later) >= MIN_SEASON_OPENINGS:
             break
         if playing_it_later(_sample(files)):
@@ -2552,7 +2589,7 @@ def _whole_opening(
     signature = view.other_seasons_signature()  # before the files are read: one fingerprinted since makes this due
     ends: list[float] = []
     compared = 0
-    for files in view.other_seasons():
+    for files in view.other_seasons()[:MAX_OTHER_SEASONS]:
         others = [
             p for p in (_cached_points(ctx, _current_record(ctx, path)) for path in _sample(files)) if p is not None
         ]

@@ -1065,8 +1065,9 @@ How a file is decided:
 - Chapters decide on their own, unless two other independent sources agree on something different.
 - An online database's answer is published once an independent source agrees with it: credit text, season audio, another
   database, or a server's own marker. IntroDB and TheIntroDB count as one source.
-- When season audio and another source both have the titles but don't agree on where they end, the intro is the part both
-  cover. That part has to be at least 20 seconds long, or 10 when the show's name is on screen in season audio's intro.
+- When season audio and an online database both have the titles but don't agree on where they end, the intro is the part
+  both cover. That part has to be at least 20 seconds long, or 10 when the show's name is on screen in season audio's
+  intro.
 - A single answer decides alone only when it checks your file's own cut: credit text (credits) or season audio (intros). A
   lone IntroDB, TheIntroDB or SkipDB answer never publishes. When season audio finds an opening of 10 to 20 seconds
   at the very start of the file, IntroDB, TheIntroDB or the show's other episodes have to confirm it.
@@ -1162,8 +1163,8 @@ These rules cover what the table and the list above leave open.
 - Once credits are decided, a server's own credits start can move this app's later: when none of that server's markers
   covers the decided start and one starts more than 10 seconds after it. The job log then says "start moved to the
   server's own marker". Intro ends never move this way.
-- Season audio and a server's own marker never confirm each other. When they disagree on where the titles end, the part
-  both cover can still be the intro.
+- Season audio and a server's own marker never confirm each other. When only those two have an intro and they disagree,
+  the server keeps its own.
 - Markers a Jellyfin or Emby plugin imported from an online database (an AniSkip importer, say) count with the online
   databases, not as a second opinion.
 - Markers this app wrote never count as the server's own on Jellyfin, or on Emby while the Media Preview Bridge plugin is
@@ -1208,6 +1209,8 @@ Season audio compares an episode with the other episodes of its season.
   - two other episodes of the show share sound that ends at the same point. The sound can have gaps of up to 20 seconds,
     as long in every episode;
   - the show's name is on screen where the shared sound ends. Other text can be beside it only after a gap.
+- When no episode shares both the start and the end of such titles, two can share the start and two others the end, up to
+  3 seconds earlier or later. The show's name must then be the only text on screen.
 - Some shows start their titles, play clips of the episode, then finish the titles, so a season's episodes share only
   the first part. When that part starts in the first 10 seconds of the file and lasts 10 to 20 seconds, the show's other
   seasons tell where the titles end. Everything up to there counts as one intro if:
