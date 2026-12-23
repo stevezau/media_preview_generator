@@ -768,13 +768,13 @@ class TestSeasonAudioChecksAnIntroChapter:
         [
             ((126_900, 169_600), Marker(T.INTRO, 126_900, 170_200, ("introdb", "skipdb", "season_audio"))),
             ((126_900, 157_300), Marker(T.INTRO, 126_771, 157_068, ("chapters", "season_audio"))),
-            (None, None),
+            (None, Marker(T.INTRO, 126_771, 157_068, ("chapters", "introdb", "skipdb"))),
         ],
         ids=["agrees-with-them", "agrees-with-the-chapter", "nothing"],
     )
     def test_season_audio_settles_a_chapter_two_online_answers_end_after(self, store, media, audio, expected):
         # Issue #629: IntroDB and SkipDB end the intro 13 s after the chapter does. Season audio is asked in the same
-        # run and settles it; without its answer nothing is published.
+        # run and settles it; without its answer only the part the chapter and they share is published.
         found = [Candidate(T.INTRO, *audio, Source.SEASON_AUDIO, 1.0, "7/9")] if audio else []
         detect = MagicMock(return_value=found)
         out, decision, marker = self._run(
@@ -786,8 +786,8 @@ class TestSeasonAudioChecksAnIntroChapter:
         )
         detect.assert_called_once()
         assert marker == expected
-        assert (decision.status is DecisionStatus.DECIDED) is (expected is not None)
-        assert (out.outcome_key == FileOutcome.PUBLISHED.value) is (expected is not None)
+        assert decision.status is DecisionStatus.DECIDED
+        assert out.outcome_key == FileOutcome.PUBLISHED.value
 
     @pytest.mark.parametrize("published_before", [False, True], ids=["new-file", "recap-published-by-older-rules"])
     def test_the_same_chapters_recap_over_the_titles_goes(self, store, media, monkeypatch, published_before):

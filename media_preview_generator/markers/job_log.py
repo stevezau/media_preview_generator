@@ -49,6 +49,7 @@ from .decide import (
     TypeDecision,
     kept_before_rule_change,
     read_chapter_hint,
+    rests_on_a_disagreement,
     season_audio_overruled_chapter,
     shortened_by,
     story_chapter_ms,
@@ -593,6 +594,9 @@ def type_phrase(decision: TypeDecision, chapters: Mapping[MarkerType, Mapping[in
             core = f"{span} (locked by you)"
         elif decision.reason.startswith(TEXT_MOVES_CHAPTER_REASON):
             core = f"{span} ({overruled}, moved to the first credit card by credit text)"
+        elif rests_on_a_disagreement(decision.reason):
+            used = "the part they share is" if decision.type is MarkerType.INTRO else "the latest start is"
+            core = f"{span} ({_and(names)} disagree, so only {used} used)"
         elif len(names) > 1:
             core = f"{span} ({_and(names)} agree)"
         elif names == [CARRIED_OVER_LABEL]:

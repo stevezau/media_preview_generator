@@ -64,7 +64,6 @@ from .decide import (
     NAME_SHOWN_REASON,
     NO_EVIDENCE_REASON,
     SEASON_OPENING_TOLERANCE_MS,
-    SHARED_PART_REASON,
     DecisionContext,
     DecisionStatus,
     FileLimits,
@@ -80,6 +79,7 @@ from .decide import (
     listed_opening_ends_ms,
     openings,
     resolve_end_ms,
+    rests_on_a_disagreement,
     season_audio_overruled_chapter,
     unusable_server_marker,
     without_audio_openings,
@@ -1872,9 +1872,9 @@ def _decided_beyond_chapters(decision: TypeDecision) -> bool:
 
 
 def _needs_another_source(decision: TypeDecision) -> bool:
-    """Whether season audio decided a type alone, where one disagreeing source takes it back, or decided the part it
-    shares with a source that disagrees, where one more source can give the whole of it."""
-    return _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or SHARED_PART_REASON in decision.reason
+    """Whether season audio decided a type alone, where one disagreeing source takes it back, or sources that disagree
+    left only what they have in common, where one more source can give the whole of it."""
+    return _rests_only_on(decision, _SEASON_AUDIO_AND_SERVERS) or rests_on_a_disagreement(decision.reason)
 
 
 def _all_decided(decisions: dict[MarkerType, TypeDecision], types: frozenset[MarkerType]) -> bool:
@@ -1958,8 +1958,8 @@ def _detector_pending(
 
     A forced run runs it once per file, and again (on the worker after the checking thread ran it) only when its answer
     is due. A normal run runs it when its stored answer is from another version, even for decided types (like an older
-    parser's answer), or when its answer is due and a type it can decide is still undecided or was decided with that
-    answer, or (``checks_chapters``) by chapters alone, or (``reads_every_answer``) whoever decided it, unless the user
+    parser's answer), or when its answer is due and a type it can decide is still undecided, holds only what its disagreeing sources
+    have in common, or was decided with that answer, or (``checks_chapters``) by chapters alone, or (``reads_every_answer``) whoever decided it, unless the user
     locked it. A read that only checks a decided file isn't asked again once it failed on the file as it is now
     (``failed_here``).
     """
@@ -1972,7 +1972,10 @@ def _detector_pending(
         return True
     asks = (
         ctx.force
-        or any(decisions[t].status is not DecisionStatus.DECIDED for t in wanted)
+        or any(
+            decisions[t].status is not DecisionStatus.DECIDED or rests_on_a_disagreement(decisions[t].reason)
+            for t in wanted
+        )
         or _rests_on_detector(spec, decisions, wanted)
         or (
             (
