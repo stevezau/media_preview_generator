@@ -700,8 +700,9 @@ def _scene_under(
                            timeout_s=max(1.0, time_left()))  # fmt: skip
         return final_scene.shows_cards(planes), looks
 
-    # Most credits open on cards: a few seconds tell, and the rest isn't decoded.
-    if final_scene.opens_on_cards(seconds(start_s, final_scene.OPENING_S)[0]):
+    # Most credits open on cards: a few seconds tell, and the rest isn't decoded. One more second tells whether the last
+    # of them is a night scene or a fade.
+    if final_scene.opens_on_cards(seconds(start_s, min(length_s, final_scene.OPENING_S + 1))[0]):
         return None
     plain, looks = seconds(start_s, length_s)
     scene_s = final_scene.scene_end(plain)

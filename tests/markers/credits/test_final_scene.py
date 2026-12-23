@@ -112,6 +112,13 @@ class TestShowsCards:
             page[:20] = page[160:] = bars
         assert final_scene.shows_cards([page] * 2) == [True, True]
 
+    def test_a_grey_card_in_close_shades_is_a_card(self) -> None:
+        # Only a near-black picture can be a night scene.
+        grey = np.full((180, 320), 60, dtype=np.uint8)
+        grey[:, 140:230] = 61
+        grey[:, 230:] = 63
+        assert final_scene.shows_cards([grey] * 2) == [True, True]
+
     def test_no_seconds(self) -> None:
         assert final_scene.shows_cards([]) == []
 
@@ -344,6 +351,12 @@ class TestTheDetectorsStep:
         step.dark = range(19, 30)
         assert step.run().start_s == DURATION_S - 8
 
+    def test_a_scene_that_turns_dark_at_the_end_of_the_opening_is_still_one(self, monkeypatch) -> None:
+        # Two of the first six seconds are cards; the sixth is the first of a night scene, not a third card.
+        step = Step(monkeypatch, [CARD] * 2 + [SCENE] * 28 + [CARD] * 8)
+        step.dark = range(5, 30)
+        assert step.run().start_s == DURATION_S - 8
+
     def test_a_quiet_scene_that_carries_on_moves_the_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Brooklyn Nine-Nine S06E14: two men eat under the names without a word.
         step = Step(monkeypatch, [SCENE] * 24 + [CARD] * 8, talk=0.0, before=0)
@@ -397,7 +410,7 @@ class TestTheDetectorsStep:
     def test_credits_on_cards_cost_one_short_decode(self, monkeypatch: pytest.MonkeyPatch) -> None:
         step = Step(monkeypatch, [CARD] * 40)
         assert step.run() == step.found()
-        assert step.decodes == [(1260.0, final_scene.OPENING_S)] and step.heard == []
+        assert step.decodes == [(1260.0, final_scene.OPENING_S + 1)] and step.heard == []
 
     @pytest.mark.parametrize("cards_s", [0, 2])
     def test_a_scene_to_the_end_leaves_no_credits(self, monkeypatch: pytest.MonkeyPatch, cards_s: int) -> None:
